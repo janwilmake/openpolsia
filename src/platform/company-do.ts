@@ -1,9 +1,10 @@
 import type { DryRunVersion } from "../capabilities/hosting/app-trust";
-import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
+import { pricingV3BillingOn } from "./pricing";
+import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
 import { companyCap } from "../capabilities/payments/wallet";
 import { budgetAlertText, payerAlertText } from "./budget-alert";
-import { COVERED_SQL, payerOf, payersReady } from "../capabilities/payments/payer-of";
+import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
@@ -30,7 +31,7 @@ import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailC
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { includedForPrice, usd, type CloudAnswer, type UsageStatus } from "./usage";
+import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import type { BuiltCode } from "../capabilities/hosting/app-copies";
@@ -213,8 +214,7 @@ export class CompanyDO extends DurableObject<Env> {
       env: this.env,
       inTrash: () => this.inTrash(),
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
-      isPaid: () => this.isTrialOrPaid(),
-      planIncluded: () => this.planIncluded(),
+      isPaid: () => this.isPaid(),
       allowanceMode: () => this.allowanceMode(),
       agentTrial: () => this.isUnclaimedAgentTrial(),
       onServed: (info) => this.onServed(info),
@@ -613,7 +613,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The apps' monthly budget, set from the admin API only (founders have no
-   *  field for it): lower than the plan's default, or above it up to $500
+   *  field for it): lower than the default (usage.ts USAGE_CAPS), or above it up to $500
    *  for a paid company while raising is allowed (usage.ts raiseAllowed). */
   async appSetBudget(value: unknown, force = false): Promise<{ usage: UsageStatus } | { error: string }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
@@ -2015,17 +2015,6 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(out, { status: out.error ? 404 : 200 });
     }
 
-    // Internal: the company became active, or the owner left the
-    // subscription (plan.ts)
-    if (url.pathname === "/wake" && request.method === "POST") {
-      // Crons paused for the plan get another look (app-crons.ts), and a
-      // plan that changed is asked again at the next tick
-      this.cronsAllowedAt = 0;
-      this.apps.resumeCrons();
-      await this.ensureAlarm();
-      return Response.json({ ok: true });
-    }
-
     // POST /admin/eval-init: an eval company (evals.ts): its metadata and
     // optional seed documents
     if (url.pathname === "/admin/eval-init" && request.method === "POST") {
@@ -2362,58 +2351,22 @@ export class CompanyDO extends DurableObject<Env> {
     }
   }
 
-  /** The owner has an active trial or paid subscription. */
-  /** The apps' included usage (USD) by the owner's plan price (usage.ts
-   *  includedForPrice): $50 while the subscription is on the old price or
-   *  the price isn't known, $10 on the $20 price. Throws when D1 fails (the
-   *  caller keeps what it knew). */
-  private async planIncluded(): Promise<number> {
-    try {
-      const companyId = (await this.ctx.storage.get("companyId")) as string;
-      if (!companyId) return includedForPrice(null);
-      const row = await this.env.DB.prepare(`SELECT b.plan_unit_cents, b.plan_legacy_until FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
-        .bind(companyId)
-        .first<{ plan_unit_cents: number | null; plan_legacy_until: string | null }>();
-      return includedForPrice(row?.plan_unit_cents ?? null, row?.plan_legacy_until ?? null);
-    } catch (e) {
-      // Before migration 0069: every subscription is on the old price
-      if (/no such (table|column)/i.test(String(e))) return includedForPrice(null);
-      throw e;
-    }
-  }
-
-  /** The owner has no running subscription: the company's included usage
-   *  comes from the account's free allowance (pricing.ts).
-   *  Before v3's billing part only for an owner with auto-charge ready (the
-   *  new way to run worker apps) or a grandfathered company whose
-   *  subscription ended (never the plan's included amount for free): an
-   *  account without a card keeps the free plan's included amount per
-   *  company until the notice's date. `subscribed`: one runs (only what is
-   *  used under it stays free when it ends, wallet.ts keepIncluded). */
-  private async allowanceMode(): Promise<{ allowance: boolean; subscribed: boolean }> {
-    const companyId = (await this.ctx.storage.get("companyId")) as string;
-    if (!companyId) return { allowance: false, subscribed: false };
-    // Someone in the team pays, or did until days ago (payer-of.ts): from
-    // the payer's free allowance too, never the plan's included amount
-    const payers = await payersReady(this.env);
-    const r = await this.env.DB.prepare(
-      `SELECT ${SUBSCRIBED_SQL("c.user_id")} AS sub, ${AUTO_CHARGE_READY_SQL("c.user_id")} OR ${COVERED_SQL(payers)} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ready FROM company c WHERE c.id = ?`
-    )
-      .bind(companyId)
-      .first<{ sub: number; ready: number }>();
-    const subscribed = r?.sub === 1;
-    return { allowance: !!r && !subscribed && (r.ready === 1 || pricingV3BillingOn(this.env)), subscribed };
-  }
-
-  private async isTrialOrPaid(): Promise<boolean> {
+  /** The company's included usage comes from the account's free allowance
+   *  (pricing.ts). Before v3's billing part only for a company with the paid
+   *  limits: one without a card keeps the free included amount per company
+   *  until then. Throws when D1 fails (the caller keeps what it knew). */
+  private async allowanceMode(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
-    // Pricing v3 (pricing.ts): a subscription still running, or the owner's
-    // saved card with auto-recharge on; a company whose apps could run when
-    // v3 started (v3_grandfather, migration 0094) keeps running
-    const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} OR ${COVERED_SQL(await payersReady(this.env))} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ok FROM company c WHERE c.id = ?`)
-      .bind(companyId)
-      .first<{ ok: number }>();
+    const r = await this.env.DB.prepare(`SELECT ${COMPANY_PAID_SQL(await payersReady(this.env))} AS ready FROM company c WHERE c.id = ?`).bind(companyId).first<{ ready: number }>();
+    return !!r && (r.ready === 1 || pricingV3BillingOn(this.env));
+  }
+
+  /** The company has the paid limits (plan.ts COMPANY_PAID_SQL). */
+  private async isPaid(): Promise<boolean> {
+    const companyId = (await this.ctx.storage.get("companyId")) as string;
+    if (!companyId) return false;
+    const r = await this.env.DB.prepare(`SELECT ${COMPANY_PAID_SQL(await payersReady(this.env))} AS ok FROM company c WHERE c.id = ?`).bind(companyId).first<{ ok: number }>();
     return r?.ok === 1;
   }
 
@@ -2434,8 +2387,8 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Make sure an alarm is set for the next cron of an app (app-crons.ts),
    *  the trash's next purge or the upkeep, without moving an earlier
-   *  alarm. Called after live crons change outside the alarm (promote),
-   *  after a deletion and on /wake. */
+   *  alarm. Called after live crons change outside the alarm (promote)
+   *  and after a deletion. */
   private async ensureAlarm() {
     let at: number | null = null;
     const cronAt = this.apps.nextCronAt();
@@ -2504,7 +2457,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Crons of worker apps run like routines: only while the owner passes
-   *  the gate (isTrialOrPaid). */
+   *  the gate (isPaid). */
   private async cronsAllowed(): Promise<boolean> {
     // A yes is trusted a few minutes: a cron every minute doesn't ask D1
     // every minute (a no pauses the crons, so it is never cached)
@@ -2517,7 +2470,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** No plan slots: the same gate as worker apps. */
   private cronsAllowedNow(): Promise<boolean> {
-    return this.isTrialOrPaid();
+    return this.isPaid();
   }
 
   /** A tool changed company data: something deleted into the trash needs

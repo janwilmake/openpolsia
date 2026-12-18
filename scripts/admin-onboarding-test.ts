@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { handleAdmin } from "../src/platform/admin";
 import { adminOnboardingHTML, profileChange } from "../src/platform/pages/admin-onboarding";
+import { setPaid } from "./paid-fixture";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -47,7 +48,6 @@ const db = new DatabaseSync(":memory:");
 db.exec(`
   CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, emailVerified INTEGER NOT NULL DEFAULT 0, image TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL, brand TEXT);
   CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT);
-  CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT);
   CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT, client_name TEXT, created_at TEXT, last_used_at TEXT, revoked_at TEXT);
   CREATE TABLE mcp_token (grant_id TEXT, created_at INTEGER);
   CREATE TABLE admin_token (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
@@ -66,6 +66,7 @@ user("old2", "Old Researched", "old2@example.com", daysAgo(200));
 user("admin1", "Admin", "admin@example.com", daysAgo(1));
 user("ev", "Eval", "x@trial.invalid", daysAgo(1));
 db.exec(`INSERT INTO company (id, user_id, name) VALUES ('c1', 'u1', 'Olive Grove')`);
+setPaid(db, "u1");
 db.exec(`INSERT INTO founder_step (user_id, step, since, reason, stuck, milestones, updated_at) VALUES ('u1', 'live', '${daysAgo(1)}', 'the page is not live', 1, '{}', '${daysAgo(0)}')`);
 db.exec(`INSERT INTO mcp_grant (id, user_id, client_name, created_at) VALUES ('g1', 'u1', 'Claude', '${daysAgo(1)}')`);
 db.exec(`INSERT INTO founder_intro (user_id, links) VALUES ('u2', '["https://dave.example/", "javascript:alert(1)"]')`);

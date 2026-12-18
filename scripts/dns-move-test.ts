@@ -27,6 +27,7 @@ import { mcpDashboardTools } from "../src/mcp/mcp-dashboard";
 import { connectAppDomain, setupDomain } from "../src/capabilities/domains/domain-setup";
 import { DOMAIN_PANEL_SCRIPT, domainPanelHTML } from "../src/capabilities/domains/pages/domain-panel";
 import { runDomainsTool } from "../src/mcp/mcp-domains";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -72,12 +73,13 @@ function freshDb() {
       ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@other.example', 1, '${now}', '${now}'), ('u3', 'Cy', 'cy@free.example', 1, '${now}', '${now}');
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES
       ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Other', 'other', 'manual', '${now}', 1), ('c3', 'u3', 'Free', 'free', 'manual', '${now}', 1);
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u1', 'cus_1', 'active'), ('u2', 'cus_2', 'active');
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_1'), ('u2', 'cus_2');
     INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at)
       VALUES ('dr_1', 'bought.com', 'c2', 'u2', 'site', 1, 'registered', 0, 1000, 1000, 1100, '{}', '${now}', '${now}', '${now}');
     INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, created_at, updated_at)
       VALUES ('shop.example.com', 'c1', 'shop', 'production', 't', '${now}', 'cf1', 'active', '${now}', '${now}');
   `);
+  for (const u of ["u1", "u2"]) setPaid(db, u);
   return { db, d1: fakeD1(db) };
 }
 const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));

@@ -32,6 +32,7 @@ import { fileObjects } from "./file-index-fakes";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
 import RECIPE from "../skills/start-my-business/customer-login.md";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -66,7 +67,7 @@ main.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emai
   INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u2', 'admin'), ('c1', 'u3', 'member');`);
 main.exec(readFileSync("migrations/0022_files.sql", "utf8"));
 main.exec(readFileSync("migrations/0120_file_total.sql", "utf8"));
-main.exec(`CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT); INSERT INTO user_billing VALUES ('u1', 'active');`);
+setPaid(main, "u1");
 main.prepare(`INSERT INTO "user" VALUES ('u1', ?, 'Fay', 1), ('u2', ?, 'Ada', 1), ('u3', ?, 'Mia', 1), ('u4', ?, 'Stan', 1), ('u9', ?, 'Olga', 1)`).run(OWNER, ADMIN, MEMBER, STRANGER, OTHER_OWNER);
 function d1(db: DatabaseSync) {
   const stmt = (sql: string, args: any[] = []) => ({

@@ -41,11 +41,9 @@
 //    it is the default domain). Not verified within
 //    72 hours: deleted at Resend (an unverified domain uses a slot of the
 //    Resend plan too), marked failed, and the founder gets an email.
-// 4. The owner lost the gate (KEEPS_SQL: no running Company plan, no saved
-//    card with auto-recharge or a monthly top-up; a paused monthly top-up
-//    counts as none): the company's email domains are paused, as phone is
-//    (mailDomainGate, every 15 minutes, and the subscription.deleted
-//    webhook). The AI sends from its brand's address (<slug>@openpolsia.app
+// 4. The owner lost the gate (KEEPS_SQL: no saved card with auto-recharge
+//    or a monthly top-up; a paused monthly top-up counts as none): the company's email domains are paused, as phone is
+//    (mailDomainGate, every 15 minutes). The AI sends from its brand's address (<slug>@openpolsia.app
 //    or <slug>@firmkit.cloud; verifiedMailDomains in mail.ts), mail to the
 //    domain still arrives, and the founder gets one email saying until when.
 //    Back within 15 minutes once the owner passes again. Still paused after
@@ -73,7 +71,7 @@
 
 import { requireDpa } from "../../platform/subprocessors";
 import { escapeHtml, type Env } from "../../platform/types";
-import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS, GATE_SQL } from "../../platform/pricing";
+import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
 import { COVERED_SQL, payersReady } from "../payments/payer-of";
 import { boughtBy, normalizeHostname } from "../domains/domains";
 import { findZone, mxHosts } from "../domains/domain-dns";
@@ -381,9 +379,8 @@ export async function setDefaultMailDomain(db: D1Database, companyId: string, do
   return { ok: true };
 }
 
-/** SQL: company ?1's owner passes the gate (pricing.ts: a running
- *  subscription or auto-charge ready), or someone in the team pays (payer-of.ts); checked again inside the INSERT. */
-const ELIGIBLE_SQL = (payers: boolean) => `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND (${GATE_SQL("c.user_id")} OR ${COVERED_SQL(payers)}))`;
+/** SQL: company ?1 may have email on own domains (KEEPS_SQL); checked again inside the INSERT. */
+const ELIGIBLE_SQL = (payers: boolean) => `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${KEEPS_SQL(payers)})`;
 
 type Fail = { ok: false; error: string; status: number };
 
@@ -816,11 +813,10 @@ export async function pruneForwardDests(db: D1Database, companyId: string): Prom
     .run();
 }
 
-/** SQL: company row c keeps email on own domains: its owner has a Company
- *  plan (past_due too: Stripe is still trying the payment) or auto-charge
- *  ready (pricing.ts), or someone in the team pays (payer-of.ts). */
-const KEEPS_SQL = (payers: boolean) =>
-  `(EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = c.user_id AND b.subscription_status IN ('active', 'past_due')) OR ${AUTO_CHARGE_READY_SQL("c.user_id")} OR ${COVERED_SQL(payers)})`;
+/** SQL: company row c may have email on own domains, and keeps it: its
+ *  owner's auto-charge is ready (pricing.ts), or someone in the team pays
+ *  (payer-of.ts). */
+const KEEPS_SQL = (payers: boolean) => `(${AUTO_CHARGE_READY_SQL("c.user_id")} OR ${COVERED_SQL(payers)})`;
 
 const DAY_MS = 86_400_000;
 /** Tries a day per company to send the paused email (mailDomainGate) */
@@ -838,37 +834,34 @@ export async function mailRemoveOn(db: D1Database, companyId: string): Promise<s
  *  back; companies with an email domain whose owner doesn't are paused (the
  *  AI sends from its brand's address, mail to the domain still arrives) and
  *  the founder hears once, with the day it is removed (sweepMailDomains).
- *  userId: that owner's companies only (the subscription.deleted webhook).
  *  Every 15 minutes (worker.ts) and before the daily sweep. Answers how
  *  many companies were paused now. */
-export async function mailDomainGate(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, opts: { userId?: string; now?: number } = {}): Promise<number> {
+export async function mailDomainGate(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, opts: { now?: number } = {}): Promise<number> {
   const now = opts.now ?? Date.now();
   const at = new Date(now).toISOString();
   const keeps = KEEPS_SQL(await payersReady(env));
   // Back: the owner passes again, the company has another owner since (a
   // handover: the clock starts again for them), or its domains are gone
-  const back = env.DB.prepare(
-    `DELETE FROM mail_domain_pause WHERE EXISTS (SELECT 1 FROM "company" c WHERE c.id = mail_domain_pause.company_id${opts.userId ? " AND c.user_id = ?1" : ""}
+  await env.DB.prepare(
+    `DELETE FROM mail_domain_pause WHERE EXISTS (SELECT 1 FROM "company" c WHERE c.id = mail_domain_pause.company_id
          AND (c.user_id != mail_domain_pause.user_id OR ${keeps}))
        OR NOT EXISTS (SELECT 1 FROM mail_domain m WHERE m.company_id = mail_domain_pause.company_id)`
-  );
-  await (opts.userId ? back.bind(opts.userId) : back).run();
+  ).run();
   // Paused: once (a row already there keeps its day)
   const { results } = await env.DB.prepare(
     `INSERT INTO mail_domain_pause (company_id, user_id, paused_at)
      SELECT DISTINCT m.company_id, c.user_id, ?1 FROM mail_domain m JOIN "company" c ON c.id = m.company_id
-     WHERE NOT ${keeps}${opts.userId ? " AND c.user_id = ?2" : ""}
+     WHERE NOT ${keeps}
      ON CONFLICT (company_id) DO NOTHING RETURNING company_id`
   )
-    .bind(...(opts.userId ? [at, opts.userId] : [at]))
+    .bind(at)
     .all<{ company_id: string }>();
   if (results?.length) console.log("mail domains paused", results.length);
   // The founder's email: until it went out (the daily cap, Resend down), tried again on every run
-  const unwarned = env.DB.prepare(
+  const { results: todo } = await env.DB.prepare(
     `SELECT p.company_id, p.paused_at FROM mail_domain_pause p JOIN "company" c ON c.id = p.company_id
-     WHERE p.warned_at IS NULL AND c.user_id = p.user_id${opts.userId ? " AND c.user_id = ?1" : ""} LIMIT 50`
-  );
-  const { results: todo } = await (opts.userId ? unwarned.bind(opts.userId) : unwarned).all<{ company_id: string; paused_at: string }>();
+     WHERE p.warned_at IS NULL AND c.user_id = p.user_id LIMIT 50`
+  ).all<{ company_id: string; paused_at: string }>();
   for (const r of todo || []) {
     if (await emailPaused(env, r.company_id, r.paused_at)) {
       await env.DB.prepare(`UPDATE mail_domain_pause SET warned_at = ? WHERE company_id = ? AND paused_at = ?`).bind(at, r.company_id, r.paused_at).run();

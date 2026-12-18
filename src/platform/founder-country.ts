@@ -44,9 +44,8 @@ export interface CountryCounts {
   signupsAll: number;
   /** Weekly active founders now (a doing call in the last 7 days) */
   waf: number;
-  /** Companies on a paid plan, out of its trial / on trial */
+  /** Companies whose owner's card is ready to charge (retention.ts paidCompanyRows) */
   paid: number;
-  onTrial: number;
 }
 
 export interface CountryReport {
@@ -57,7 +56,7 @@ export interface CountryReport {
   total: CountryCounts;
 }
 
-const zero = (): CountryCounts => ({ signups: 0, signupsAll: 0, waf: 0, paid: 0, onTrial: 0 });
+const zero = (): CountryCounts => ({ signups: 0, signupsAll: 0, waf: 0, paid: 0 });
 
 /** Founders by country: sign-ups, WAF and paid companies. */
 export async function countryReport(env: { DB: D1Database; ADMIN_EMAILS?: string }, opts: { now?: number; days?: number } = {}): Promise<CountryReport> {
@@ -91,8 +90,8 @@ export async function countryReport(env: { DB: D1Database; ADMIN_EMAILS?: string
   for (const id of await weeklyActiveFounderIds(env, now)) {
     for (const r of [row(countryOfUser.get(id)), total]) r.waf++;
   }
-  for (const p of await paidCompanyRows(db, owner, now)) {
-    for (const r of [row(countryOfUser.get(p.userId)), total]) p.onTrial ? r.onTrial++ : r.paid++;
+  for (const p of await paidCompanyRows(db, owner)) {
+    for (const r of [row(countryOfUser.get(p.userId)), total]) r.paid++;
   }
   const byCountry = [...per]
     .map(([country, c]) => ({ country, ...c }))

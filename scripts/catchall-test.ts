@@ -46,6 +46,7 @@ import { mcpDashboardTools } from "../src/mcp/mcp-dashboard";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { edgeControlOf, fakeCompany, hostControlOf } from "./app-fakes";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -94,8 +95,9 @@ function freshDb() {
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES
       ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c1b', 'u1', 'Acme Two', 'acme-two', 'manual', '${now}', 1),
       ('c2', 'u2', 'Other', 'other', 'manual', '${now}', 1), ('c3', 'u3', 'Free', 'free', 'manual', '${now}', 1);
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u1', 'cus_1', 'active'), ('u2', 'cus_2', 'active');
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_1'), ('u2', 'cus_2');
   `);
+  for (const u of ["u1", "u2"]) setPaid(db, u);
   const reg = (id: string, domain: string, company: string, user: string, o: { sandbox?: number; state?: string } = {}) =>
     db
       .prepare(
@@ -549,9 +551,9 @@ await test("changes a day: 20 for a free company (its refusal says paying raises
   const free = await setCatchall(env, "c1", "example.com", "hub");
   assert.equal(free.ok, false);
   assert.match((free as any).error, /That's 20 catch-all changes today/);
-  assert.match((free as any).error, /Paying \(a wallet top-up or the plan\) raises this limit 10×/);
-  // Paid (a paid plan invoice): ten times the free limit, never lifted
-  db.prepare(`INSERT INTO revenue_event (id, created_at, user_id, amount_usd, kind) VALUES ('in_1', ?, 'u1', 50, 'subscription')`).run(new Date().toISOString());
+  assert.match((free as any).error, /Paying \(a wallet top-up\) raises this limit 10×/);
+  // Paid (a wallet top-up): ten times the free limit, never lifted
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 50000000, 'pi:pi_1', 'pi_1', ?)`).run(new Date().toISOString());
   forgetPaidAccounts();
   assert.equal((await setCatchall(env, "c1", "example.com", "hub")).ok, true);
   db.prepare(`UPDATE daily_cap SET n = ? WHERE kind = 'catchall:c1'`).run(CATCHALL_CHANGES_PER_DAY * 10);

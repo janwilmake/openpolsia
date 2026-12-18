@@ -40,6 +40,7 @@ import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
 import { toolRole } from "../src/platform/tool-roles";
 import { fakeCompany } from "./app-fakes";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -86,8 +87,9 @@ function freshDb(walletUsd = 50) {
   db.exec(`
     INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@free.example', 1, '${now}', '${now}');
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Free', 'free', 'manual', '${now}', 1);
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1);
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada');
   `);
+  setPaid(db, "u1");
   if (walletUsd) db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:test', ?)`).run(walletUsd * 1_000_000, now);
   return { db, d1: fakeD1(db) };
 }
@@ -612,15 +614,15 @@ await test("the 15-minute tick: the cap stops for the day and lifts the next; mo
   assert.equal((await phoneAccount(g.d1, "c1"))!.status, "closed");
 });
 
-await test("the gate: an owner without a subscription or auto-charge is stopped (grace), back when past the gate again; the cap can be set within bounds and remakes the trigger", async () => {
+await test("the gate: an owner without auto-charge is stopped (grace), back when past the gate again; the cap can be set within bounds and remakes the trigger", async () => {
   resetTwilio();
   const { db, d1 } = freshDb(30);
   const env = envOf(d1);
   assert.ok((await enablePhone(env, "c1")).ok);
-  db.exec(`UPDATE user_billing SET subscription_status = 'canceled' WHERE user_id = 'u1'`);
+  setPaid(db, "u1", false);
   await phoneTick(env);
   assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "plan");
-  db.exec(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'`);
+  setPaid(db, "u1");
   await phoneTick(env);
   assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
   assert.ok(!(await setDailyCap(env, "c1", 50)).ok);
@@ -733,7 +735,8 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   const env = envOf(d1);
   assert.ok((await enablePhone(env, "c1")).ok);
   // A transfer: the new owner's wallet pays from then on
-  db.exec(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u2', 'cus_bob', 'active', 1); UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  setPaid(db, "u2");
+  db.exec(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u2', 'cus_bob'); UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u2', 'topup', 20000000, 'pi:bob', ?)`).run(new Date().toISOString());
   const now = Date.now();
   const day = new Date(now - DAY).toISOString().slice(0, 10);

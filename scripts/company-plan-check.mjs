@@ -2,22 +2,18 @@
 // Companies are free since 8 Dec 2026 (src/platform/pricing.ts); what is
 // gated needs a saved card with a monthly top-up or auto-recharge. Looks at
 // skills/, the public pages and the strings in src/ (code comments are left
-// out, and the terms and privacy archives in public/). Only the old
-// subscribers' own lines may name the plan (ALLOWED).
+// out, and the terms and privacy archives in public/). The plan's code is
+// gone since 18 Dec 2026: only the lines in ALLOWED may name it.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Lines that may name it: about an old subscription that still runs or was paid */
+/** Lines that may name it: older chats' tool texts, and past payments */
 const ALLOWED = {
-  "public/pricing.html": /I had the Company plan/,
-  "src/mcp/mcp-account.ts": /An old Company plan subscription still runs/,
   "src/mcp/mcp.ts": /A tool description that still names the Company plan or the trial is older text/,
-  "src/capabilities/payments/finances.ts": /"Company plan \(old\)"|\? "Company plan" : "Credits"/,
-  "src/capabilities/payments/stripe.ts": /A second Company plan subscription was cancelled/,
-  "src/capabilities/payments/v3-subscribers.ts": /op_was: "company plan"/
+  "src/capabilities/payments/finances.ts": /\? "Company plan" : "Credits"/
 };
 
 const files = (d) => readdirSync(join(root, d)).flatMap((f) => (statSync(join(root, d, f)).isDirectory() ? files(`${d}/${f}`) : [`${d}/${f}`]));

@@ -42,10 +42,8 @@ shasum -a 256 public/terms-2027-02-01.html public/privacy-2027-02-01.html
 | `{{first_name}}` | first word of the name if it is one plain word, else "there" |
 | `{{brand}}`, `{{site}}`, `{{apps_domain}}` | Firmkit, firmkit.cc, firmkit.cloud (or OpenPolsia's) |
 | `{{companies}}` | companies they own |
-| `{{plan_companies}}`, `{{plan_monthly_old}}` | companies on their subscription, and its price now |
-| `{{plan_companies_new}}`, `{{plan_monthly_new}}` | the $20 plan move (#221), superseded by pricing v3: not used by the notice below |
 
-Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `free`, `paid` (an active subscription: `paid_one` or `paid_many`), `paid_one`, `paid_many`, `unpaid` (a live subscription whose period isn't paid: past due, unpaid, incomplete, paused), `firmkit`, `openpolsia`, `moves` (the account was made under W, before `BV_FROM`: `entity.ts`). A text with `{{#if moves}}` is refused while `BV_FROM` is unset, and for accounts that move once fewer than 30 days are left. A variant is brand × plan (`firmkit/paid_one`, `openpolsia/unpaid`, …), with `/bv` behind it for accounts made under the BV. A trial counts as active in our records (`user_billing`), but v3 credits nothing for it; trials ended by 11 Dec (none start under v3). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[fee date]") blocks the send. The block must name the date in `BV_ALL_FROM`. Until that date a text that names the BV outside the block is refused, at saving and at the send.
+Blocks: `{{#if moves}}…{{/if}}`, `{{#unless firmkit}}…{{/unless}}`; flags `firmkit`, `openpolsia`, `moves` (the account was made under W, before `BV_FROM`: `entity.ts`). A text with `{{#if moves}}` is refused while `BV_FROM` is unset, and for accounts that move once fewer than 30 days are left. A variant is the brand (`firmkit`), with `/bv` behind it for accounts made under the BV; sends before 18 December 2026 also have the old plan in it (`firmkit/free`). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[fee date]") blocks the send. The block must name the date in `BV_ALL_FROM`. Until that date a text that names the BV outside the block is refused, at saving and at the send.
 
 **Steps** (admin token: `scripts/opadmin.sh login`):
 
@@ -68,13 +66,11 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 **Not sent, and not going to be** (Jan, 18 Dec 2026: "no notice needed"). Kept as the checked example of a notice. Jan's text of 8 December 2026 with, on 18 December:
 
 - The prices and the move to Wilmake B.V. start on 21 December 2026, not on 1 February and 16 January 2027 (Jan: "just change it now", "lets do the bv, now"). The notice of 16 December promised a refund to who closes their account before 16 January 2027: that right stays, now for the prices too.
-- The Company plan doesn't end with 2 months of credit. It becomes a monthly top-up of the same amount (`v3-subscribers.ts`), by Jan's click on /admin.
+- The paragraphs about the old Company plan are gone, with the plan itself (and the template's flags for it).
 
 The new terms and privacy page are version `2027-02-01` (the id is the date first planned; `terms-versions.ts` SCHEDULED_VERSIONS): readable at `/terms/2027-02-01` and `/privacy/2027-02-01`, and served as `/terms` and `/privacy` from 21 December 2026, 00:00 UTC.
 
 **On the day** (admin token): deploy; publish `2027-02-01` again with the new date and texts.
-
-`{{#if paid}}` is an active subscription; `{{#if unpaid}}` a live one that isn't paid (trial, past due, unpaid): that one ends.
 
 Subject: `{{brand}}: your companies are now free`
 
@@ -91,11 +87,7 @@ From 21 December 2026:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
 - Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. It was $0.0011 per person.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
-{{#if paid}}
-Your Company plan ({{plan_monthly_old}} a month) becomes a monthly top-up of the same amount. From your next charge, what you pay is added to your wallet as credit, and your card is saved there: your AI can then also buy domains and phone numbers, within your limits. Change or stop it any time on [your billing page](https://{{site}}/billing). Don't want it? Reply and I stop it.
-{{/if}}{{#if unpaid}}
-Your Company plan ends. Nothing more is charged for it.
-{{/if}}
+
 The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Close your account before 16 January 2027 and we refund the credit you paid for and didn't use. Using {{brand}} after that means you accept them.
 
 The privacy page adds [where you are in getting started](https://{{site}}/privacy/2027-02-01): the first time you reached each step and the step you are on, to show you the next one.

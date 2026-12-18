@@ -255,7 +255,7 @@ run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_
 run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'admin', 'u1', ?)`, nowIso);
 run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_1', 'h1', 'c3', 'olive@example.com', 'admin', 'u2', ?, ?)`, nowIso, Date.now() + 86400_000);
 run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by, why, task) VALUES ('inv_2', 'h2', 'c3', 'olive@example.com', 'admin', 'u2', ?, ?, ?, 'u1', 'Cover for her leave', 'Look at it')`, nowIso, Date.now(), Date.now());
-run(`INSERT INTO user_billing (user_id, subscription_status, stripe_customer_id, subscribed_company_count) VALUES ('u1', 'active', 'cus_olive', 2)`);
+run(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_olive')`);
 run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c3', 'mcp', 'u1', 'olive@example.com', 'Claude', 'writeFile', 'x', 1)`, nowIso);
 run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', 'email', 'trig_1', 'SEALED-ROUTINE-TOKEN', ?, ?)`, nowIso, nowIso);
 run(`INSERT INTO phone_account (company_id, user_id, account_sid, auth_token_sealed, key_secret_sealed, status, created_at, updated_at) VALUES ('c1', 'u1', 'ACx', 'SEALED-AUTH', 'SEALED-KEY', 'closed', ?, ?)`, nowIso, nowIso);

@@ -12,7 +12,7 @@
 // the tool: the caller's verified email from their account, the answer
 // (body, Location, errors) wrapped as untrusted and capped, only the content
 // type's media type, a failing stream's text never shown, the platform's
-// derived keys masked, the sign-in hint, the per-company limits (a trial
+// derived keys masked, the sign-in hint, the per-company limits (a card
 // isn't paid). The activity record is in
 // members-test (the real worker's mcp.ts). Worker apps really run
 // (scripts/app-fakes.ts).
@@ -61,7 +61,6 @@ const db = new DatabaseSync(":memory:");
 db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emailVerified INTEGER);
   CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
   CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT);
-  CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT, trial_ends_at TEXT);
   CREATE TABLE revenue_event (user_id TEXT, kind TEXT, amount_usd REAL);
   CREATE TABLE wallet_ledger (user_id TEXT, kind TEXT, amount_micros INTEGER, ref TEXT, stripe_id TEXT);
   CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (company_id, user_id));
@@ -287,12 +286,11 @@ await test("the team: callApp's user.team is the caller's own role; an internal 
 
 // ---------- The tool ----------
 
-// The company owner's account: free, on the trial (the session's
+// The company owner's account: free, with a card (the session's
 // paidSubscriber is true then, but it hasn't paid) or paid (a wallet top-up)
-type Plan = "free" | "trial" | "paid";
+type Plan = "free" | "card" | "paid";
 function plan(p: Plan) {
-  db.exec("DELETE FROM user_billing; DELETE FROM revenue_event; DELETE FROM wallet_ledger");
-  if (p === "trial") db.prepare(`INSERT INTO user_billing VALUES ('u1', 'active', ?)`).run(new Date(Date.now() + 7 * 86400_000).toISOString());
+  db.exec("DELETE FROM revenue_event; DELETE FROM wallet_ledger");
   if (p === "paid") db.exec(`INSERT INTO wallet_ledger VALUES ('u1', 'topup', 20000000, 'pi:pi_1', 'pi_1')`);
   forgetPaidAccounts();
 }
@@ -364,7 +362,7 @@ await test("the platform's keys for an app environment (AUTH_SECRET, MEET_WEBHOO
   assert.match(next.body, /\[secret AUTH_SECRET of portal production\]/);
 });
 
-await test("the tool: calls per company a minute and a day (paid: ten times the minute, no day cap; the trial isn't paid)", async () => {
+await test("the tool: calls per company a minute and a day (paid: ten times the minute, no day cap; a saved card alone isn't paid)", async () => {
   db.exec("DELETE FROM daily_cap");
   const day = new Date().toISOString().slice(0, 10);
   const minute = () => new Date().toISOString().slice(11, 16);
@@ -375,12 +373,12 @@ await test("the tool: calls per company a minute and a day (paid: ten times the 
   const limited = await run("u1", { app: "portal", path: "/me" });
   assert.match(limited.error, /Limit: 30 useAppAsFounder calls a minute per company/);
   assert.equal(limited.status, undefined, "no request");
-  assert.match((await run("u1", { app: "portal", path: "/me" }, "trial")).error, /Limit: 30 useAppAsFounder calls a minute per company/, "the trial: a free company's limit");
+  assert.match((await run("u1", { app: "portal", path: "/me" }, "card")).error, /Limit: 30 useAppAsFounder calls a minute per company/, "the trial: a free company's limit");
   assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: ten times the minute");
   db.exec("DELETE FROM daily_cap");
   fill("call_app:c1", CALL_APP_LIMITS.perDay);
   assert.match((await run("u1", { app: "portal", path: "/me" })).error, /Limit: 1000 useAppAsFounder calls a day per company/);
-  assert.match((await run("u1", { app: "portal", path: "/me" }, "trial")).error, /Limit: 1000 useAppAsFounder calls a day per company/, "the trial: a free company's limit");
+  assert.match((await run("u1", { app: "portal", path: "/me" }, "card")).error, /Limit: 1000 useAppAsFounder calls a day per company/, "the trial: a free company's limit");
   assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: no day cap");
 });
 

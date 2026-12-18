@@ -1125,7 +1125,7 @@ export async function pendingInfo(
 }
 
 /** May this founder still use Connect with Cloudflare for this company
- *  (owner, active company of a subscriber, the button shown to them)? The
+ *  (owner, the button shown to them)? The
  *  routes check it again for a waiting question, as start does. */
 export type CfAllowed = (companyId: string) => Promise<boolean>;
 

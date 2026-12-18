@@ -26,7 +26,7 @@
 import { CLAUDE_APP_IDS } from "../mcp/client-ids";
 import { TOOL_META } from "../mcp/mcp-tool-meta";
 import { notEvalUser } from "./evals";
-import { GATE_SQL } from "./pricing";
+import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
 
@@ -362,7 +362,7 @@ function sources(mine: (col: string) => string): string[] {
     // What can change back
     `SELECT a.actor_id AS u, '=did' AS k, MAX(a.at) AS v FROM company_audit a ${w("a.actor_id", "a.at > {week} AND a.actor_kind = 'mcp' AND a.ok = 1")} GROUP BY 1`,
     `SELECT e.user_id AS u, '=paywall' AS k, MAX(e.last_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'paywall'")} GROUP BY 1`,
-    `SELECT e.user_id AS u, '=card' AS k, 1 AS v FROM funnel_event e ${w("e.user_id", `e.kind = 'paywall' AND ${GATE_SQL("e.user_id")}`)} GROUP BY 1`,
+    `SELECT e.user_id AS u, '=card' AS k, 1 AS v FROM funnel_event e ${w("e.user_id", `e.kind = 'paywall' AND ${AUTO_CHARGE_READY_SQL("e.user_id")}`)} GROUP BY 1`,
     `SELECT e.user_id AS u, '=help' AS k, MAX(e.last_at) || '|' || e.feature AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'stuck'")} GROUP BY 1`,
     `SELECT g.user_id AS u, '=error' AS k, m.tool AS v FROM mcp_call m JOIN mcp_grant g ON g.id = m.grant_id ${w("g.user_id", "m.ok = 0 AND m.error IS NOT NULL AND m.at > {day}")} GROUP BY g.user_id, m.tool, m.error HAVING COUNT(*) >= 3`
   ];

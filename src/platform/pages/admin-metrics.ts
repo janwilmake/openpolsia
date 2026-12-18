@@ -1,7 +1,6 @@
 import { walletOverview } from "../../capabilities/payments/wallet";
 import { adminEmails, escapeHtml as esc, type Env } from "../types";
 import { usd } from "../monitor";
-import { subscriptionStats } from "../../capabilities/payments/stripe";
 import { notEvalCompany, notEvalUser } from "../evals";
 import { mailDomainCount } from "../../capabilities/email/mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
@@ -475,7 +474,7 @@ ${table("?ref=", r.byRef)}`;
 }
 
 /** What came in and what it cost, per week (from Monday, UTC): wallets and
- *  the sales fee, and the old plan's payments while they last. */
+ *  the sales fee, and the old plan's past payments. */
 export interface MoneyWeek {
   week: string;
   plan: number;
@@ -532,40 +531,15 @@ export async function moneyByWeek(db: D1Database, now = Date.now(), weeks = 8): 
   });
 }
 
-export function moneySection(rows: MoneyWeek[] | null, oldPlan: number | null): string {
+export function moneySection(rows: MoneyWeek[] | null): string {
   const head = `<h2>Money per week</h2>`;
   if (!rows) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
   const trs = rows
     .map((r, i) => `<tr><td>${esc(r.week)}${i ? "" : " <small>(so far)</small>"}</td><td>${r.signups}</td><td>${usd(r.walletIn)}</td><td>${usd(r.walletUsed)}</td><td>${esc(r.fee || "–")}</td><td>${usd(r.plan)}</td><td>${usd(r.cost)}</td></tr>`)
     .join("");
   return `${head}
-<p class="note">Paid in is credit we owe until it is used; of what is used we keep the 10%.${oldPlan ? ` Still on the old plan: ${oldPlan}.` : ""} Our own companies are in it.</p>
+<p class="note">Paid in is credit we owe until it is used; of what is used we keep the 10%. Our own companies are in it.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th title="Top-ups, less refunds and disputes">Paid into wallets</th><th title="Usage, phone, domains, ads">Used from wallets</th><th title="Live payments of founders' customers, less what went back">Sales fee</th><th>Old plan</th><th title="Companies' apps as Cloudflare counts them, evals included; the company AI until December 2026">Cost</th></tr></thead><tbody>${trs}</tbody></table></div>`;
-}
-
-/** The old Company plans that become monthly top-ups (v3-subscribers.ts):
- *  read from Stripe on a click, one button per customer, which asks once
- *  more with the amount and the day, and one for all top-ups together, which
- *  asks with their number and total. Nothing while there are none. */
-export function planTopupSection(oldPlan: number | null): string {
-  if (!oldPlan) return "";
-  return `<h2 id="plans">Old plans to monthly top-ups</h2>
-<p class="note">Each keeps its amount, card and billing day. What they pay goes into their wallet. <button onclick="plansLoad(this)">Show the ${oldPlan}</button> <button id="plans-all" hidden></button></p>
-<div class="box" id="plans-box" hidden><table><thead><tr><th>Customer</th><th>A month</th><th title="Without VAT; lower with a discount">Paid last time</th><th>Next charge</th><th>State</th><th></th></tr></thead><tbody></tbody></table></div>
-<script>async function plansCall(body){try{const r=await fetch('/admin/api/billing/v3-subscribers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));return r.ok?j:{...j,error:j.error||'Failed'}}catch{return{error:'No answer: reload to see whether it was done'}}}
-// The second click, not a double click
-const plansSure=(b,go)=>{b.onclick=null;setTimeout(()=>b.onclick=go,800)}
-const plansUsd=c=>c==null?'–':'$'+(c/100).toFixed(2)
-let plansGo=[]
-async function plansLoad(b){plansGo=[];b.disabled=true;const j=await plansCall({});b.disabled=false;if(!j.rows){b.textContent=j.error;return}
-const box=document.getElementById('plans-box'),tb=box.querySelector('tbody');box.hidden=false;tb.replaceChildren(...j.rows.map(r=>{const tr=document.createElement('tr');
-for(const t of [r.email||r.customer,plansUsd(r.cents),plansUsd(r.lastPaidCents)+(r.discount?' (discount)':''),r.nextChargeOn||'–',r.status+(r.paused?', paused':'')+(r.card?'':', no card')]){const td=document.createElement('td');td.textContent=t;tr.append(td)}
-const td=document.createElement('td');if(r.action==='skip')td.textContent=r.why;else{const a=document.createElement('button');const up=r.action==='top-up';a.textContent=up?'Make it a top-up':'End it ('+r.why+')';
-const go=async()=>{if(a.disabled)return;a.disabled=true;const d=await plansCall({subscription:r.subscription,action:r.action,cents:r.cents});td.textContent=d.error?d.error:up?'Top-up, next charge '+(d.done.nextChargeOn||'?'):'Ends by itself'};if(up)plansGo.push({r,go,a});
-a.onclick=()=>{a.textContent=up?'Sure? '+plansUsd(r.cents)+' a month, next '+(r.nextChargeOn||'?'):'Sure? It ends';plansSure(a,go)};td.append(a)}
-tr.append(td);return tr}));
-const all=document.getElementById('plans-all'),left=()=>plansGo.filter(x=>!x.a.disabled),say=()=>left().length+' top-ups, '+plansUsd(left().reduce((n,x)=>n+x.r.cents,0))+' a month';all.hidden=!plansGo.length;all.disabled=false;all.textContent='All '+say();
-all.onclick=()=>{const seen=left(),was=say();all.textContent='Sure? '+was;plansSure(all,async()=>{all.disabled=true;for(const x of seen)await x.go();all.textContent='Done: see each row'})}}</script>`;
 }
 
 /** "Jan builds your first version" (start-build.ts): the companies Jan is in,
@@ -712,7 +686,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
   const flatFrom = await feeFlatFrom(env);
   // Everyone's milestones (founder-step.ts), for the sign-up funnel and the onboarding
   const milestonesP = founders(env).then((all) => new Map([...all].map(([id, f]) => [id, f.milestones])));
-  const [signup, steps, brands, campaigns, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+  const [signup, steps, brands, campaigns, money, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
     read("signup funnel", milestonesP.then((milestones) => signupFunnel(db, milestones, PERIOD, Date.now(), adminEmails(env)))),
     read(
       "onboarding",
@@ -723,7 +697,6 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     read("brand report", brandReport(db, PERIOD, Date.now(), adminEmails(env))),
     read("campaign report", campaignReport(db, PERIOD, Date.now(), adminEmails(env))),
     read("money per week", moneyByWeek(db)),
-    read("stripe stats", subscriptionStats(env)),
     read("retention report", retentionReport(env)),
     read("ideas funnel", ideasFunnel(db)),
     read("start builds", startBuilds(db)),
@@ -796,8 +769,7 @@ ${onboardingSection(steps?.[0] ?? null, steps?.[1] ?? null)}
 ${brandSection(brands)}
 ${campaignSection(campaigns)}
 ${startBuildsSection(builds ?? [])}
-${moneySection(money, subs ? subs.paying + subs.pastDue + subs.unpaid : null)}
-${planTopupSection(subs ? subs.paying + subs.trialing + subs.pastDue + subs.unpaid : null)}
+${moneySection(money)}
 ${retentionSection(retention)}
 ${ideasFunnelSection(ideas)}
 ${more("Where founders come from", signupSourcesSection(sources) + sourceFunnelSection(funnelBySource) + countrySection(countries))}

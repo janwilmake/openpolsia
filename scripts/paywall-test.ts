@@ -1,15 +1,14 @@
-// Checks for the free -> trial -> paid work (no Cloudflare): node scripts/check.mjs funnel
+// Checks for the card gate's paywalls and the funnel (no Cloudflare): node scripts/check.mjs funnel
 // - the paywall helper (src/platform/paywall.ts): the refusal and its
 //   marker, the card hint (owner, not the owner, ChatGPT, an agent trial),
-//   the expansion of a tool answer, "trial ends in N hours", the funnel
-//   events
+//   the expansion of a tool answer, the funnel events
 // - the marker on each paywalled company tool (the company DO's side; the
 //   endpoint's expansion of it: mcp-test.ts, setupDomain and
 //   setupMailDomain): deployApp (code, database, payments, crons), more apps,
 //   queryAppDb, runAppScript, runAppCron, createRepo
 // - the funnel queries (src/platform/trial-funnel.ts): steps per ?ref and
-//   client, rates, median times, paywalls per feature, trial outcomes, and
-//   the backfill from revenue_event, Stripe's subscriptions and the DOs
+//   client, rates, median times, paywalls per feature, the old plan's trials
+//   (history: nothing writes those steps any more)
 // - sign-ups on static sites (static-signups.ts): the limits per visitor,
 //   day and company by plan, a repeat, Turnstile, the newsletter box, and
 //   testAppWrite and queryAppDb on a free company's site
@@ -18,9 +17,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PAYWALL_FEATURES, PAYWALL_WHY, cardHint, expandPaywall, paywall, paywallError, paywallOf, planState, recordFunnel, trialEndsIn, trialUsedOf } from "../src/platform/paywall";
+import { PAYWALL_FEATURES, PAYWALL_WHY, cardHint, expandPaywall, paywall, paywallError, paywallOf, recordFunnel } from "../src/platform/paywall";
 import { CARD_HOW } from "../src/platform/pricing";
-import { backfillTrialFunnel, median, trialFunnel } from "../src/platform/trial-funnel";
+import { median, trialFunnel } from "../src/platform/trial-funnel";
 import { STATIC_SIGNUP_LIMITS, handleStaticSignup, readStaticSignups, storeStaticSignup, visitorNet, type StaticSignup } from "../src/capabilities/hosting/static-signups";
 import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
 import { REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
@@ -103,29 +102,7 @@ await test("cardHint: how to add the card and the offer for the owner; ask the o
   assert.equal((cardHint("payments", { origin: ORIGIN, claimUrl: `${ORIGIN}/claim/x` }) as any).claim.link, `${ORIGIN}/claim/x`);
 });
 
-await test("trialUsedOf reads our records (the funnel's backfill)", async () => {
-  const main = mainDb();
-  const db = d1(main);
-  main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u1', 'none'), ('u2', 'cancelled'), ('u3', 'none')`).run();
-  main.prepare(`UPDATE user_billing SET stripe_subscription_id = 'sub_x' WHERE user_id = 'u3'`).run();
-  await recordFunnel(db, "u4", "trial_started");
-  assert.deepEqual(await Promise.all(["u1", "u2", "u3", "u4", "u9"].map((u) => trialUsedOf(db, u))), [false, true, true, true, false]);
-  assert.equal((await planState(db, "u2", null)).trialUsed, true);
-});
-
-await test("trialEndsIn", () => {
-  const now = Date.parse("2026-12-06T10:00:00Z");
-  assert.equal(trialEndsIn(new Date(now + 31 * H).toISOString(), now), "trial ends in 31 hours");
-  assert.equal(trialEndsIn(new Date(now + 10 * 60_000).toISOString(), now), "trial ends in 1 hour");
-  assert.equal(trialEndsIn(new Date(now - 1).toISOString(), now), "trial ends now");
-  assert.equal(trialEndsIn(null, now), null);
-});
-
 await test("expandPaywall: a marked answer gets the card hint for this connection; others come back as they are", async () => {
-  const main = mainDb();
-  const db = d1(main);
-  main.prepare(`INSERT INTO "company" (id, user_id, name, active) VALUES ('c1', 'u1', 'Acme', NULL), ('c2', 'u2', 'Beta', 0)`).run();
-  main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u2', 'active')`).run();
   const answer = (v: unknown, isError = true) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 1) }], isError });
   const marked = answer(paywallError("database"));
   const x = await expandPaywall(marked, { origin: ORIGIN });
@@ -142,28 +119,24 @@ await test("expandPaywall: a marked answer gets the card hint for this connectio
     assert.equal(y.feature, null);
   }
   assert.equal((await expandPaywall({ unknownTool: true }, { origin: ORIGIN })).feature, null);
-  // planState: the trial's end only while active
-  main.prepare(`UPDATE user_billing SET trial_ends_at = '2026-12-09T10:00:00.000Z' WHERE user_id = 'u2'`).run();
-  assert.deepEqual(await planState(db, "u2", "c2"), { status: "active", trialEndsAt: "2026-12-09T10:00:00.000Z", covered: false, trialUsed: true });
-  assert.deepEqual(await planState(db, "u9", null), { status: "none", trialEndsAt: null, covered: false, trialUsed: false });
 });
 
-await test("recordFunnel: one row per founder, step and feature; first and last time, hits; a backfill only moves the first time earlier; no table: no error", async () => {
+await test("recordFunnel: one row per founder, step and feature; first and last time, hits; an earlier time moves only the first; no table: no error", async () => {
   const main = mainDb();
   const db = d1(main);
   await recordFunnel(db, "u1", "paywall", { feature: "payments", companyId: "c1", at: "2026-12-02T10:00:00.000Z" });
   await recordFunnel(db, "u1", "paywall", { feature: "payments", at: "2026-12-03T10:00:00.000Z" });
-  await recordFunnel(db, "u1", "paywall", { feature: "payments", at: "2026-12-01T10:00:00.000Z", backfill: true });
+  await recordFunnel(db, "u1", "paywall", { feature: "payments", at: "2026-12-01T10:00:00.000Z" });
   await recordFunnel(db, "u1", "paywall", { feature: "own_domain", at: "2026-12-04T10:00:00.000Z" });
   assert.deepEqual(
     main.prepare(`SELECT feature, company_id, first_at, last_at, hits FROM funnel_event ORDER BY feature`).all().map((r) => ({ ...r })),
     [
       { feature: "own_domain", company_id: null, first_at: "2026-12-04T10:00:00.000Z", last_at: "2026-12-04T10:00:00.000Z", hits: 1 },
-      { feature: "payments", company_id: "c1", first_at: "2026-12-01T10:00:00.000Z", last_at: "2026-12-03T10:00:00.000Z", hits: 2 }
+      { feature: "payments", company_id: "c1", first_at: "2026-12-01T10:00:00.000Z", last_at: "2026-12-03T10:00:00.000Z", hits: 3 }
     ]
   );
   main.exec("DROP TABLE funnel_event");
-  await recordFunnel(db, "u1", "paid"); // logs, never throws
+  await recordFunnel(db, "u1", "site_live"); // logs, never throws
 });
 
 // ---------- The marker on each paywalled tool (the company DO's side) ----------
@@ -265,31 +238,33 @@ await test("trialFunnel: steps per ?ref and client, rates of the step before, me
     main
       .prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref) VALUES (?, ?, '', 'full', ?, ?, ?, ?)`)
       .run(id, user, clientId, client, created, ref);
+  // A step of the old plan, as its code stored it
+  const old = (user: string, kind: string, when: string, feature = "") =>
+    main.prepare(`INSERT INTO funnel_event (user_id, kind, feature, company_id, first_at, last_at, hits) VALUES (?, ?, ?, NULL, ?, ?, 1)`).run(user, kind, feature, when, when);
   // u1: ?ref=mcp-so, Claude: live after 2 h, paywall (payments) after 4 h, trial after 6 h, paid after 78 h
   grant("g1", "u1", at(100), "mcp-so", "Claude");
   grant("g1b", "u1", at(50), null, "Cursor"); // a later grant doesn't change the source
   await recordFunnel(db, "u1", "site_live", { feature: "site", at: at(98) });
   await recordFunnel(db, "u1", "paywall", { feature: "payments", at: at(96) });
   await recordFunnel(db, "u1", "paywall", { feature: "own_domain", at: at(95) });
-  await recordFunnel(db, "u1", "checkout", { feature: "payments", at: at(95) });
-  await recordFunnel(db, "u1", "trial_started", { at: at(94) });
-  await recordFunnel(db, "u1", "paid", { at: at(22) });
+  old("u1", "checkout", at(95), "payments");
+  old("u1", "trial_started", at(94));
+  old("u1", "paid", at(22));
   // u2: no ref, ChatGPT: live after 4 h, paywall (own_domain), trial, cancelled
   grant("g2", "u2", at(80), null, "ChatGPT", "https://chatgpt.com/oauth/client.json");
   await recordFunnel(db, "u2", "site_live", { at: at(76) });
   await recordFunnel(db, "u2", "paywall", { feature: "own_domain", at: at(70) });
-  await recordFunnel(db, "u2", "trial_started", { at: at(60) });
-  await recordFunnel(db, "u2", "cancelled", { at: at(1) });
+  old("u2", "trial_started", at(60));
+  old("u2", "cancelled", at(1));
   // u3: ?ref=mcp-so, Claude Code (its server name dropped): connected only
   grant("g3", "u3", at(10), "mcp-so", "Claude Code (openpolsia)");
   // u4: connected before the window, a trial in it (counts for the trials, not the cohort)
   grant("g4", "u4", at(40 * 24), null, "Claude");
   await recordFunnel(db, "u4", "paywall", { feature: "database", at: at(30) });
-  await recordFunnel(db, "u4", "trial_started", { at: at(20) });
-  main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u4', 'active')`).run();
+  old("u4", "trial_started", at(20));
   // An eval user: never counted
   grant("ge", EVAL_USER_IDS.free, at(5), "mcp-so", "Claude");
-  await recordFunnel(db, EVAL_USER_IDS.free, "trial_started", { at: at(4) });
+  old(EVAL_USER_IDS.free, "trial_started", at(4));
 
   const r = await trialFunnel({ DB: db }, { days: 30, now });
   assert.deepEqual(
@@ -318,57 +293,9 @@ await test("trialFunnel: steps per ?ref and client, rates of the step before, me
     { feature: "database", founders: 1, hits: 1, trialAfter: 1 },
     { feature: "payments", founders: 1, hits: 1, trialAfter: 1 }
   ]);
-  assert.deepEqual(r.trials, { started: 3, paid: 1, cancelled: 1, open: 1, endedUnpaid: 0 });
+  assert.deepEqual(r.trials, { started: 3, paid: 1, cancelled: 1, endedUnpaid: 1 });
   assert.equal(median([]), null);
   assert.equal(median([3, 1, 2, 10]), 2.5);
-});
-
-await test("backfillTrialFunnel: paid from revenue_event, trials and ends from Stripe's subscriptions, the first live app from the DOs; twice changes nothing", async () => {
-  const main = mainDb();
-  const db = d1(main);
-  const now = Date.parse("2026-12-06T12:00:00Z");
-  const s = (iso: string) => Date.parse(iso) / 1000;
-  main.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, stripe_subscription_id) VALUES ('u1', 'cus_1', 'cancelled', NULL), ('u2', 'cus_2', 'active', 'sub_2'), ('u3', 'cus_3', 'active', 'sub_3')`).run();
-  main.prepare(`INSERT INTO revenue_event (id, created_at, user_id, amount_usd, kind) VALUES ('in_1', '2026-11-20T00:00:00.000Z', 'u3', 50, 'subscription'), ('in_2', '2026-12-20T00:00:00.000Z', 'u3', 50, 'subscription'), ('in_0', '2026-11-01T00:00:00.000Z', 'u2', 0, 'subscription')`).run();
-  main.prepare(`INSERT INTO "company" (id, user_id, created_at) VALUES ('c1', 'u1', '2026-11-01'), ('c2', 'u2', '2026-11-02'), ('c3', 'u3', '2026-11-03'), ('c4', 'u4', '2026-11-04')`).run();
-  const subscriptions = [
-    { id: "sub_1", customer: "cus_1", status: "canceled", created: s("2026-11-10T00:00:00Z"), trial_start: s("2026-11-10T00:00:00Z"), trial_end: s("2026-11-13T00:00:00Z"), canceled_at: s("2026-11-11T00:00:00Z"), ended_at: s("2026-11-13T00:00:00Z") },
-    { id: "sub_2", customer: "cus_2", status: "trialing", created: s("2026-12-05T00:00:00Z"), trial_start: s("2026-12-05T00:00:00Z"), trial_end: s("2026-12-08T00:00:00Z"), canceled_at: null, ended_at: null },
-    { id: "sub_3", customer: "cus_3", status: "active", created: s("2026-11-17T00:00:00Z"), trial_start: s("2026-11-17T00:00:00Z"), trial_end: s("2026-11-20T00:00:00Z"), canceled_at: null, ended_at: null },
-    { id: "sub_x", customer: "cus_other", status: "active", created: 1, trial_start: 1, trial_end: 2, canceled_at: null, ended_at: null }
-  ];
-  const LIVE: Record<string, string | null | "boom"> = { c1: "2026-11-02T00:00:00.000Z", c2: null, c3: "2026-11-04T00:00:00.000Z", c4: "boom" };
-  const liveAt = async (id: string) => {
-    if (LIVE[id] === "boom") throw new Error("DO unreachable");
-    return LIVE[id] as string | null;
-  };
-  const r = await backfillTrialFunnel({ DB: db }, { subscriptions, liveAt, now });
-  assert.deepEqual(r, { paid: 1, subscriptions: 3, trialsStarted: 3, cancelled: 1, trialEnds: 1, siteLive: 2, companiesRead: 3, companiesUnread: 1, next: null });
-  const rows = () => main.prepare(`SELECT user_id, kind, first_at, hits FROM funnel_event ORDER BY user_id, kind`).all().map((x) => ({ ...x }));
-  const first = rows();
-  assert.deepEqual(first, [
-    { user_id: "u1", kind: "cancelled", first_at: "2026-11-13T00:00:00.000Z", hits: 1 },
-    { user_id: "u1", kind: "site_live", first_at: "2026-11-02T00:00:00.000Z", hits: 1 },
-    { user_id: "u1", kind: "trial_started", first_at: "2026-11-10T00:00:00.000Z", hits: 1 },
-    { user_id: "u2", kind: "trial_started", first_at: "2026-12-05T00:00:00.000Z", hits: 1 },
-    { user_id: "u3", kind: "paid", first_at: "2026-11-20T00:00:00.000Z", hits: 1 },
-    { user_id: "u3", kind: "site_live", first_at: "2026-11-04T00:00:00.000Z", hits: 1 },
-    { user_id: "u3", kind: "trial_started", first_at: "2026-11-17T00:00:00.000Z", hits: 1 }
-  ]);
-  assert.equal((main.prepare(`SELECT trial_ends_at FROM user_billing WHERE user_id = 'u2'`).get() as any).trial_ends_at, "2026-12-08T00:00:00.000Z");
-  await backfillTrialFunnel({ DB: db }, { subscriptions, liveAt, now });
-  assert.deepEqual(rows(), first, "a second run changes nothing");
-  // Stripe not read: the rest still runs
-  assert.equal((await backfillTrialFunnel({ DB: db }, { subscriptions: null, liveAt, now })).subscriptions, 0);
-  // Many companies never live: read a few at a time, going on from next (no stall on the first ones)
-  for (let i = 0; i < 5; i++) main.prepare(`INSERT INTO "company" (id, user_id, created_at) VALUES (?, ?, '2026-11-10')`).run(`n${i}`, `un${i}`);
-  const read: string[] = [];
-  const quiet = async (id: string) => (read.push(id), null);
-  let page = await backfillTrialFunnel({ DB: db }, { subscriptions: null, liveAt: quiet, maxCompanies: 2, now });
-  const seen = [...read];
-  while (page.next) page = await backfillTrialFunnel({ DB: db }, { subscriptions: null, liveAt: quiet, maxCompanies: 2, now, after: page.next });
-  assert.deepEqual(seen, ["c2", "c4"], "the first page");
-  assert.deepEqual(read, ["c2", "c4", "n0", "n1", "n2", "n3", "n4"], "every company once, in order");
 });
 
 // ---------- Sign-ups on static sites ----------

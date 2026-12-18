@@ -82,11 +82,8 @@ import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "../platform/founder-cards";
 import { analyticsSummary } from "../capabilities/analytics/analytics-summary";
 import { appRules, changeAppRule, paymentsSummary, type MonthLine, type RevenueLine } from "../capabilities/payments/stripe-connect";
-import { planPriceText } from "../capabilities/payments/stripe";
 import { moneyText } from "../capabilities/payments/money";
 import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
-import { getPlan } from "../platform/plan";
-import { PLAN_PRICE, trialEndsAtOf, trialEndsIn } from "../platform/paywall";
 import { STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_OWNER_ACTIONS, monthText } from "../capabilities/payments/stripe-tools";
 import { SECRET_REQUEST_ACTION } from "../platform/secrets";
 import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
@@ -295,7 +292,7 @@ const APPROVALS_OUTPUT = obj(
 const REVENUE_LINE = obj({ currency: STR, payments: NUM, gross: NUM, refunds: NUM, fee: NUM, net: NUM });
 const OVERVIEW_OUTPUT = obj({
   company: obj({ name: STR, slug: STR }),
-  plan: obj({ subscribed: BOOL, tier: { type: ["string", "null"], enum: ["paid", "free", null] }, trialEndsAt: orNull("string") }),
+  plan: obj({ tier: { type: ["string", "null"], enum: ["paid", "free", null], description: "paid: past the free limits (a saved card with a monthly top-up or auto-recharge)" } }),
   apps: {
     type: "array",
     description: "The website first; numbers of the last 7 days, live version (null: no numbers)",
@@ -1403,7 +1400,7 @@ async function postRule(x: AppToolContext, company: McpAppCompany, a: Record<str
 const monthStart = (now = new Date()) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 
 async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpCallAnswer> {
-  const [inDo, domains, payments, plan, contexts] = await Promise.all([
+  const [inDo, domains, payments, contexts] = await Promise.all([
     x.stub.mcpAppData(company, "overview", x.origin),
     storedDomainSummaries(x.env.DB, company.id).catch(() => []),
     // As the old dashboard's Payments section: a mode whose webhook events
@@ -1411,21 +1408,14 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
     x.env.STRIPE_TEST_SECRET_KEY
       ? paymentsSummary(x.env, company.id, { fromStripe: true, waitMs: 1_500, waitUntil: x.waitUntil, since: monthStart() }).catch(() => null)
       : Promise.resolve(null),
-    // The company's plan is its owner's (members.ts)
-    getPlan(x.env, x.company.owner_id || x.userId),
     // What it is, its stage, KPIs and momentum (company-context.ts)
     readContexts(x.env.DB, [company.id])
   ]);
-  // The trial's end, while trialing (paywall.ts)
-  const trialEndsAt = plan.subscribed ? await trialEndsAtOf(x.env.DB, x.company.owner_id || x.userId) : null;
   const revenue = (lines: RevenueLine[]) => lines.map((r) => ({ currency: r.currency, payments: r.payments, gross: r.gross, refunds: r.refunds + r.disputes, fee: r.fee, net: r.net }));
   const data = {
     company: { name: company.name, slug: company.slug },
-    plan: {
-      subscribed: plan.subscribed,
-      tier: inDo.tier,
-      trialEndsAt
-    },
+    // (subscribed and trialEndsAt: an AI that still holds the old output schema requires them)
+    plan: { tier: inDo.tier, subscribed: false, trialEndsAt: null },
     apps: inDo.apps,
     revenue: payments
       ? {
@@ -1457,25 +1447,18 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
       documents: inDo.contextDocs ?? []
     }
   };
-  // While trialing: the price Stripe charges after it (stripe.ts planPriceText)
-  return answer(overviewText(data, trialEndsAt && x.env ? await planPriceText(x.env) : PLAN_PRICE), data);
+  return answer(overviewText(data), data);
 }
 
 const money = (lines: { currency: string; gross: number; fee: number; net: number; payments: number }[]) =>
   lines.map((r) => `${moneyText(r.gross, r.currency)} from ${r.payments} payment${r.payments === 1 ? "" : "s"} (fee ${moneyText(r.fee, r.currency)}, net ${moneyText(r.net, r.currency)})`).join("; ");
 const usd = (n: number) => (n >= 100 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`);
 
-function overviewText(d: any, price = PLAN_PRICE): string {
-  const ends = trialEndsIn(d.plan.trialEndsAt);
-  const plan = d.plan.subscribed
-    ? ends
-      ? `on the trial (${ends}; then ${price}, or without a card with auto-recharge apps with code pause)`
-      : "subscribed"
-    : `free plan${d.plan.tier === "paid" ? " (trial)" : ""}`;
+function overviewText(d: any): string {
   const c = d.context ?? {};
   const m = c.momentum;
   const lines = [
-    `${d.company.name} (${d.company.slug}) · ${plan}`,
+    `${d.company.name} (${d.company.slug}) · ${d.plan.tier === "paid" ? "card on file" : "free"}`,
     ...(c.oneLiner || c.stage ? [[c.oneLiner, c.stage ? `stage: ${c.stage}` : ""].filter(Boolean).join(" · ")] : []),
     ...(c.kpis?.length ? [`KPIs: ${c.kpis.map((k: Kpi) => `${k.name} ${k.value}${k.period ? ` (${k.period})` : ""}${k.asOf ? ` as of ${k.asOf}` : ""}`).join("; ")}`] : []),
     ...(m ? [`Done this week (${m.week}): ${m.founderAndTeam} by the founder and team, ${m.engine} by routines`] : []),

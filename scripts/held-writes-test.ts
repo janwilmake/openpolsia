@@ -58,9 +58,8 @@ async function company(o: { paid?: boolean } = {}) {
   const waits: Promise<unknown>[] = [];
   d.ctx = { storage: st, waitUntil: (p: Promise<unknown>) => void waits.push(Promise.resolve(p).catch(() => {})), id: { toString: () => "c1" }, exports: f.hosts.exports, facets: undefined };
   d.env = f.workerEnv;
-  d.isTrialOrPaid = async () => o.paid !== false;
-  d.planIncluded = async () => 50;
-  d.allowanceMode = async () => ({ allowance: false, subscribed: false });
+  d.isPaid = async () => o.paid !== false;
+  d.allowanceMode = async () => false;
   d.notifySSE = () => {};
   await st.put({ companyId: "c1", companySlug: "acme", companyName: "Acme" });
   await d.ensureInit();
