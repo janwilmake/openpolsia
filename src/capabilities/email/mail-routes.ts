@@ -316,24 +316,34 @@ function confirmPage(status: number, title: string, body: string): Response {
 
 /** GET (a page with a Confirm button) and POST (the button) on
  *  FORWARD_CONFIRM_PATH?t=<token>: no session, the token is the proof that
- *  the destination got our email. */
+ *  the destination got our email. The confirmed row keeps its token's hash,
+ *  so a link opened again says "Already confirmed"; a spam complaint
+ *  (mail-forward.ts) clears it, so an old link never confirms again. */
 export async function handleForwardConfirm(request: Request, env: Pick<Env, "DB">): Promise<Response> {
   const url = new URL(request.url);
   const token = url.searchParams.get("t") || "";
-  const invalid = () => confirmPage(400, "Link not valid", "<p>This link isn't valid any more. Ask the sender to set up the forward again for a new one.</p>");
+  const invalid = () => confirmPage(400, "Link not valid", "<p>This link was used already, or it is too old. If your email isn't forwarded yet, ask the sender to set up the forward again for a new link.</p>");
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return invalid();
   const hash = await sha256Hex(token);
-  const dest = await env.DB.prepare(`SELECT * FROM mail_forward_dest WHERE token_hash = ?`).bind(hash).first<ForwardDestRow>();
+  const find = () => env.DB.prepare(`SELECT * FROM mail_forward_dest WHERE token_hash = ?`).bind(hash).first<ForwardDestRow>();
+  // Names no address or domain: a used link has no end date, and the domain may have left since
+  const already = () => confirmPage(200, "Already confirmed", "<p>You confirmed this forward before, so there is nothing left to do. You can close this page.</p>");
+  const dest = await find();
+  if (dest?.status === "verified") return already();
   if (!dest || dest.status !== "pending" || !dest.sent_at || Date.now() - Date.parse(dest.sent_at) > FORWARD_CONFIRM_TTL_MS) return invalid();
   // Only the verified domain is named (never the company's name: founder text)
   const where = dest.domain ? `addresses at ${escapeHtml(dest.domain)}` : "a domain";
   if (request.method === "POST") {
     const done = await env.DB.prepare(
-      `UPDATE mail_forward_dest SET status = 'verified', verified_at = ?, token_hash = NULL WHERE company_id = ? AND address = ? AND token_hash = ? AND status = 'pending' RETURNING address`
+      `UPDATE mail_forward_dest SET status = 'verified', verified_at = ? WHERE company_id = ? AND address = ? AND token_hash = ? AND status = 'pending' RETURNING address`
     )
       .bind(new Date().toISOString(), dest.company_id, dest.address, hash)
       .first();
-    if (!done) return invalid();
+    if (!done) {
+      // Two clicks at once: the other one confirmed it
+      const now = await find();
+      return now?.status === "verified" ? already() : invalid();
+    }
     return confirmPage(200, "Confirmed", `<p>Email to ${where} may now be forwarded to ${escapeHtml(dest.address)}.</p>`);
   }
   return confirmPage(
