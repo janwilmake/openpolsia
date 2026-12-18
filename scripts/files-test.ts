@@ -140,9 +140,7 @@ const TOTALS = readFileSync("migrations/0120_file_total.sql", "utf8");
 function d1(totals = true) {
   const raw = new DatabaseSync(":memory:");
   raw.exec(`CREATE TABLE company (id TEXT, slug TEXT, name TEXT, user_id TEXT);
-    CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT);
-    INSERT INTO company VALUES ('c1', 'acme', 'Acme', 'u1'), ('c2', 'other', 'Other', 'u2');
-    INSERT INTO user_billing VALUES ('u1', 'active'), ('u2', 'canceled');`);
+    INSERT INTO company VALUES ('c1', 'acme', 'Acme', 'u1'), ('c2', 'other', 'Other', 'u2');`);
   raw.exec(readFileSync("migrations/0022_files.sql", "utf8"));
   raw.exec(readFileSync("migrations/0132_company_trash.sql", "utf8").split("-- The confirm links")[0]);
   if (totals) raw.exec(TOTALS);

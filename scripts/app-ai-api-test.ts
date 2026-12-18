@@ -577,14 +577,15 @@ await test("errors in each format, with the provider's words only about the requ
 // ---------- the company's budget ----------
 
 await test("the budget: calls at once can't pass it together; each is settled once; one that never reports counts at its most", async () => {
-  const c = fakeCompany({ planIncluded: 1 });
+  const c = fakeCompany();
   try {
+    await c.apps.setBudget(1);
     c.write("apps/chat/index.js", "export default { fetch: () => new Response('x') }");
     c.write("apps/chat/openpolsia.json", '{"ai": true}');
     c.write("apps/plain/index.js", "export default { fetch: () => new Response('x') }");
     for (const name of ["chat", "plain"]) assert.ok(!((await c.apps.deploy({ name, goLive: true }, "acme")) as any).error);
     const neurons = (usd: number) => usd / USAGE_PRICES.ai_neurons;
-    // $1 included: ten calls of up to $0.30 at once, three fit
+    // A budget of $1: ten calls of up to $0.30 at once, three fit
     const all = await Promise.all([...Array(10)].map((_, i) => c.apps.aiHold("chat", "production", `h${i}`, neurons(0.3))));
     assert.equal(all.filter((x) => x === null).length, 3);
     assert.match(all.find((x) => x)!, /can't cover this call: it could cost up to \$0\.30, and \$0\.\d\d is left next to the calls running now/);

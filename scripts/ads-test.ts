@@ -42,6 +42,7 @@ import { CARD_REJECTED } from "../src/platform/cards";
 import { LINK_ONLY_ACTIONS } from "../src/capabilities/payments/stripe-approval-link";
 import { toolRole } from "../src/platform/tool-roles";
 import { toolNames } from "../src/mcp/tools";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -178,7 +179,7 @@ function fresh(walletUsd = 500, walletAgeDays = 10) {
   db.exec(`
     INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@free.example', 1, '${now}', '${now}');
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Free', 'free', 'manual', '${now}', 1);
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1);
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada');
     INSERT INTO company_identity (company_id, name, organization, country, updated_at) VALUES ('c1', 'Ada Lovelace', 'Acme B.V.', 'NL', '${now}');
     -- The founder verified who they are (ads-kyc.ts), and the sanctions lists are loaded (no one on them here)
     INSERT INTO ad_kyc (user_id, status, method, name, country, verified_at, updated_at) VALUES ('u1', 'verified', 'identity', 'Ada Lovelace', 'NL', '${new Date(Date.now() - 130 * DAY).toISOString()}', '${now}');
@@ -187,6 +188,7 @@ function fresh(walletUsd = 500, walletAgeDays = 10) {
       VALUES ('adc_history', 'c_old', 'u1', 'google', 'old', 'closed', '{}', 'h', 1000, 150000, 1000, 'balance', 1200000000, 1320000000, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');
     INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES ('ofac', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('ofac_alt', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('eu', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('uk', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('un', '2026-01-01T00:00:00.000Z', 1, '${now}');
   `);
+  setPaid(db, "u1");
   // The company's ad balance at the BV (ads-balance.ts), paid some days ago
   if (walletUsd) db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', ?, 'topup:cs_test', ?)`).run(walletUsd * 1_000_000, new Date(Date.now() - walletAgeDays * DAY).toISOString());
   const r2 = new FakeR2();
@@ -1593,7 +1595,8 @@ await test("an approval is for the owner who gave it and lasts 24 hours; a trans
   const r2 = await approved(e);
   d.db.exec(`UPDATE ad_balance_ledger SET amount_micros = 50000000 WHERE kind = 'topup'`);
   await approveCampaign(e, "c1", r2.id, r2.spec_hash);
-  d.db.exec(`UPDATE ad_balance_ledger SET amount_micros = 500000000 WHERE kind = 'topup'; UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'; INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`);
+  d.db.exec(`UPDATE ad_balance_ledger SET amount_micros = 500000000 WHERE kind = 'topup'; UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  setPaid(d.db, "u2");
   assert.match(((await launchCampaign(e, "c1", r2.id)) as any).error, /from another owner/);
   d.db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
   // Running on Ada's money, the company moves: stopped, all back to Ada
@@ -1710,8 +1713,7 @@ await test("our shared accounts carry only our own company's ads: another compan
   const now = new Date().toISOString();
   d.db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Beta', 'beta', 'manual', '${now}', 1);
     INSERT INTO company_identity (company_id, organization, country, updated_at) VALUES ('c3', 'Beta B.V.', 'NL', '${now}');
-    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c3', 'u1', 'topup', 500000000, 'topup:cs_c3', '2026-01-01T00:00:00.000Z');
-    UPDATE user_billing SET subscribed_company_count = 2 WHERE user_id = 'u1'`);
+    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c3', 'u1', 'topup', 500000000, 'topup:cs_c3', '2026-01-01T00:00:00.000Z')`);
   const e = env(d);
   const beta = { id: "c3", slug: "beta" };
   // Meta: refused before anything is made

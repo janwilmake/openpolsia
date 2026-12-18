@@ -936,7 +936,7 @@ export async function buyNumber(
   let spend: string | null = null;
   if (o.yes !== undefined && cents > o.yes) return { ok: false, error: `The price changed: now ${money(price / MICROS)}. Nothing was bought.` };
   const r = await reservePurchase(env.DB, { userId: a.row.user_id, companyId, kind: "phone_number", ref: `phone:buy:${buyId}`, what: `phone number ${number}, first month`, cents, now, yes: o.yes !== undefined });
-  // Not auto-charge ready (a subscriber still running, a card in its
+  // Not auto-charge ready (a card in its
   // grace): the wallet pays as before, without a recharge
   if (!r.ok && r.reason !== "not_ready") {
     const raise = r.reason === "purchase_limit" ? " To buy it, the founder raises purchaseLimit (walletSettings limits gives a confirm link they click)." : r.reason === "month_limit" ? " To buy it, the founder raises monthlyLimit (walletSettings limits gives a confirm link they click)." : "";

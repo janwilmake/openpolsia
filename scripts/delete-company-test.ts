@@ -58,6 +58,7 @@ import { domainSalesTick, runDomainRenewals } from "../src/capabilities/domains/
 import { pruneDailyCaps } from "../src/platform/caps";
 import { sha256Hex } from "../src/platform/encode";
 import { fileObjects } from "./file-index-fakes";
+import { setPaid } from "./paid-fixture";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 const SECRET = "test-auth-secret";
@@ -180,7 +181,8 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
   for (const [id, email] of [["u1", "ada@acme.example"], ["u2", "bob@other.example"]]) run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, 'A', ?, 1, ?, ?)`, id, email, now, now);
   for (const [id, name] of Object.entries(names)) run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, 'u1', ?, ?, 'manual', ?, 1)`, id, name, name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40), now);
   run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('x1', 'u2', 'Others', 'others', 'manual', ?, 1)`, now);
-  run(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1)`);
+  run(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada')`);
+  setPaid(db, "u1");
   run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:test', ?)`, now);
   const DB = fakeD1(db);
   const r2 = { list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }), get: async () => null, head: async () => null, put: async () => ({}), delete: async () => {} };

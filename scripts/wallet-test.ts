@@ -34,6 +34,7 @@ import {
   companyWalletState,
   creditPayment,
   drawHold,
+  holdStep,
   expireCredits,
   ledgerRows,
   setCompanyCap,
@@ -48,6 +49,7 @@ import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { CHATGPT_HIDDEN_TOOLS } from "../src/mcp/mcp-chatgpt";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -109,7 +111,7 @@ function freshDb() {
     CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT, ref TEXT);
     INSERT INTO "user" (id, email, name) VALUES ('u1', 'ada@acme.example', 'Ada'), ('u2', 'bob@other.example', 'Bob');
     INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 1, '2026-01-01'), ('c2', 'u1', 'Beta', 'beta', 1, '2026-01-02'), ('c3', 'u2', 'Other', 'other', 1, '2026-01-03');
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u1', 'cus_ada', 'active'), ('u2', NULL, 'active');
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada'), ('u2', NULL);
     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01'), ('g2', 'u2', 'c3', 'full', 'cl', 'Claude', '2026-01-01');
   `);
   for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0132_company_trash.sql", "0022_files.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8").split("-- The confirm links")[0]);
@@ -372,8 +374,8 @@ await test("CompanyApps: ... and at most $10 past the budget, however short; not
   const u = await drawsFail(100);
   const realNow = Date.now;
   try {
-    // What its plan includes was never read: $25 may be far within it ($50)
-    (u.c.apps as any).o.planIncluded = async () => { throw new Error(OVERLOADED); };
+    // Whether it is on the account's allowance was never read
+    (u.c.apps as any).o.allowanceMode = async () => { throw new Error(OVERLOADED); };
     u.fail.with = OVERLOADED;
     u.c.apps.usage.add("shop", { rows_written: 25e6 });
     const b = u.again();
@@ -406,7 +408,7 @@ await test("CompanyApps: the same for the account's free allowance: a draw that 
   const { c, fail, told, admins, again } = await drawsFail(0.01);
   const realNow = Date.now;
   try {
-    (c.apps as any).o.allowanceMode = async () => ({ allowance: true, subscribed: false });
+    (c.apps as any).o.allowanceMode = async () => true;
     fail.when = /allowance_month/;
     fail.with = CONSTRAINT;
     const a = again();
@@ -431,6 +433,131 @@ await test("CompanyApps: the same for the account's free allowance: a draw that 
     c.cleanup();
   }
 });
+
+await test("many small companies on one wallet: each holds about what it uses, not $2, so a small wallet keeps all 42 online; a company that really spends still draws up to $2 at a time", async () => {
+  const { db, d1 } = freshDb();
+  db.exec("CREATE TABLE IF NOT EXISTS allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, month))");
+  reconciledNow(db);
+  await credit(d1, 46.6);
+  const all: ReturnType<typeof fakeCompany>[] = [];
+  const log = console.error;
+  console.error = () => {};
+  try {
+    for (let i = 0; i < 42; i++) {
+      const id = `m${i}`;
+      db.prepare(`INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES (?1, 'u1', ?1, ?1, 1, '2026-01-01')`).run(id);
+      const c = fakeCompany({ companyId: id });
+      all.push(c);
+      c.workerEnv.DB = d1;
+      c.workerEnv.RECONCILE_OK = "true";
+      (c.apps as any).o.allowanceMode = async () => true;
+      c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+      assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, id)).error);
+      // $0.004, then a cent more: the account's free $2 runs out after the first ten or so
+      c.apps.usage.add("shop", { rows_written: 4e3 });
+      await c.apps.usageStatus(true);
+    }
+    for (const c of all) {
+      c.apps.usage.add("shop", { rows_written: 1e4 });
+      const s = await c.apps.usageStatus(true);
+      assert.equal(s.reached, false, JSON.stringify(s));
+    }
+    const held = async () => (await walletNumbers(d1, "u1")).reserved / M;
+    assert.ok((await held()) > 1 && (await held()) < 10, `held ${await held()}`);
+    // One of them grows: its holds grow along, never further above its cost than before ($3)
+    const big = all[41];
+    for (let i = 0; i < 12; i++) {
+      big.apps.usage.add("shop", { rows_written: 5e5 });
+      const s = await big.apps.usageStatus(true);
+      assert.equal(s.reached, false, JSON.stringify(s));
+      assert.ok(s.wallet!.held <= s.cost + WALLET.chunk + WALLET.lowWater, `${s.wallet!.held} for ${s.cost}`);
+    }
+    // The steps: at least $0.20, at most $2
+    assert.deepEqual([0, 0.2, 1, 2, 30].map((c) => holdStep(c)), [
+      { chunk: 0.2, lowWater: 0.1 }, { chunk: 0.2, lowWater: 0.1 }, { chunk: 1, lowWater: 0.5 }, { chunk: 2, lowWater: 1 }, { chunk: 2, lowWater: 1 }
+    ]);
+  } finally {
+    console.error = log;
+    for (const c of all) c.cleanup();
+  }
+});
+
+await test("sixty AI calls at once on a small wallet: one draw at a time, so all fit and the wallet isn't held for calls that cost cents", async () => {
+  const { db, d1 } = freshDb();
+  reconciledNow(db);
+  await credit(d1, 5);
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    // D1 takes a moment, as live: the calls really overlap
+    c.workerEnv.DB = new Proxy(d1 as any, { get: (t, p) => (p === "prepare" ? (sql: string) => slow(t.prepare(sql)) : t[p]) });
+    c.workerEnv.RECONCILE_OK = "true";
+    (c.apps as any).o.allowanceMode = async () => true;
+    db.exec("CREATE TABLE IF NOT EXISTS allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, month))");
+    // The account's free $2 is used up by its other companies
+    db.prepare("INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', ?, ?, '')").run(monthOf(Date.now()), 2 * M);
+    c.write("apps/chat/index.js", "export default { fetch: () => new Response('x') }");
+    c.write("apps/chat/openpolsia.json", '{"ai": true}');
+    assert.ok(!(await c.apps.deploy({ name: "chat", goLive: true }, "acme")).error);
+    const all = await Promise.all([...Array(60)].map((_, i) => c.apps.aiHold("chat", "production", `h${i}`, 0.01 / USAGE_PRICES.ai_neurons)));
+    assert.deepEqual(all.filter((x) => x !== null), []);
+    const held = (await walletNumbers(d1, "u1")).reserved / M;
+    assert.ok(held >= 0.6 && held < 3, `held ${held}`);
+  } finally {
+    c.cleanup();
+  }
+});
+await test("ten calls of up to $3 at once within the wallet and the cap: all fit, though others take the room a call drew", async () => {
+  const { db, d1 } = freshDb();
+  reconciledNow(db);
+  await credit(d1, 200);
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    c.workerEnv.DB = new Proxy(d1 as any, { get: (t, p) => (p === "prepare" ? (sql: string) => slow(t.prepare(sql)) : t[p]) });
+    c.workerEnv.RECONCILE_OK = "true";
+    (c.apps as any).o.allowanceMode = async () => true;
+    db.exec("CREATE TABLE IF NOT EXISTS allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, month))");
+    db.prepare("INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', ?, ?, '')").run(monthOf(Date.now()), 2 * M);
+    c.write("apps/chat/index.js", "export default { fetch: () => new Response('x') }");
+    c.write("apps/chat/openpolsia.json", '{"ai": true}');
+    assert.ok(!(await c.apps.deploy({ name: "chat", goLive: true }, "acme")).error);
+    const ask = (from: number, n: number) => Promise.all([...Array(n)].map((_, i) => c.apps.aiHold("chat", "production", `h${from + i}`, 3 / USAGE_PRICES.ai_neurons)));
+    assert.deepEqual((await ask(0, 10)).filter((x) => x !== null), []);
+    // The cap ($50) still ends it: sixteen in all
+    assert.equal((await ask(10, 10)).filter((x) => x === null).length, 6);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("D1 failing on the free allowance: checks at once don't ask it one by one", async () => {
+  const { db, d1 } = freshDb();
+  reconciledNow(db);
+  const c = fakeCompany({ companyId: "c1" });
+  const log = console.error;
+  let asked = 0;
+  try {
+    c.workerEnv.RECONCILE_OK = "true";
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    c.workerEnv.DB = d1;
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    (c.apps as any).o.allowanceMode = async () => true;
+    c.workerEnv.DB = new Proxy(d1 as any, {
+      get: (t, p) => (p === "prepare" ? (sql: string) => { if (/allowance_month/.test(sql)) { asked++; throw new Error(OVERLOADED); } return t.prepare(sql); } : t[p])
+    });
+    console.error = () => {};
+    c.apps.usage.add("shop", { rows_written: 1e4 });
+    const all = await Promise.all([...Array(30)].map(() => c.apps.usageStatus(true)));
+    assert.equal(asked, 1);
+    assert.ok(all.every((s) => !s.reached && s.unsure), "undecided: nothing stops");
+  } finally {
+    console.error = log;
+    c.cleanup();
+  }
+});
+function slow(s: any): any {
+  const later = (f: string) => async () => (await new Promise((r) => setTimeout(r, 2)), s[f]());
+  return { bind: (...a: any[]) => slow(s.bind(...a)), first: later("first"), all: later("all"), run: later("run"), runNow: () => s.runNow() };
+}
 
 await test("isDbTrouble: Cloudflare's messages for a database in trouble, never a query's own error", () => {
   for (const m of [OVERLOADED, "D1_ERROR: D1 DB is overloaded. Too many requests queued.", "D1 DB reset because its code was updated.", "Network connection lost.", "D1_ERROR: Currently processing a long-running import.", "Internal error in D1 DB storage caused object to be reset.", "Cannot resolve D1 DB due to transient issue on remote node.", "D1_ERROR: internal error; reference = abc"]) assert.equal(isDbTrouble(new Error(m)), true, m);
@@ -1055,6 +1182,7 @@ await test("tools: the four account tools, hidden from ChatGPT, each with a titl
   assert.equal(TOOL_META.wallet.annotations.readOnlyHint, false, "its monthlyTopUp lowers, pauses or stops the top-up");
   const { db, d1 } = freshDb();
   const { env } = envOf(d1);
+  setPaid(db, "u1");
   reconciledNow(db);
   let w = await call(env, caller(d1), "wallet", {});
   assert.equal(w.json.balanceUsd, 0);
@@ -1070,14 +1198,8 @@ await test("tools: the four account tools, hidden from ChatGPT, each with a titl
   const acme = w.json.companies.find((x: any) => x.company === "acme");
   assert.deepEqual(acme, { company: "acme", plan: "paid", includedUsd: 50, includedUsedUsd: 50, walletUsedUsd: 1.25, walletCapUsd: 50, walletHeldUsd: 2 });
   assert.ok(!w.json.companies.some((x: any) => x.company === "other"), "only the founder's companies");
-  // A company without its usage row this month yet: the plan's own included amount ($50 on the old price, and before migration 0069), $10 on the new
-  assert.equal(w.json.companies.find((x: any) => x.company === "beta").includedUsd, 50);
-  db.exec("ALTER TABLE user_billing ADD COLUMN plan_unit_cents INTEGER; ALTER TABLE user_billing ADD COLUMN plan_legacy_until TEXT");
-  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 50, "price not known yet: $50");
-  db.exec("UPDATE user_billing SET plan_unit_cents = 2000 WHERE user_id = 'u1'");
-  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 10, "on the $20 price: $10");
-  db.exec("UPDATE user_billing SET plan_legacy_until = '2999-01-01T00:00:00.000Z' WHERE user_id = 'u1'");
-  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 50, "moved this month: $50 to its end");
+  // A company without its usage row this month yet: nothing drawn of the free allowance
+  assert.equal(w.json.companies.find((x: any) => x.company === "beta").includedUsd, 0);
   assert.equal(w.json.ledger[0].kind, "topup");
   assert.equal(w.json.autoRecharge.on, false);
   // Gate off: said plainly
@@ -1305,14 +1427,15 @@ await test("review 4: a missing or detached card turns auto-recharge off with on
   assert.equal(keys.length, 2, "no recharge past the maximum");
 });
 
-await test("review 5: a top-up's invoice isn't counted as subscription revenue; a subscription invoice still is", async () => {
+await test("a paid invoice of a top-up, or of the old plan: no revenue row and no credit", async () => {
   const { db, d1 } = freshDb();
   db.exec("CREATE TABLE revenue_event (id TEXT PRIMARY KEY, created_at TEXT, user_id TEXT, stripe_customer_id TEXT, amount_usd REAL, kind TEXT, billing_reason TEXT)");
   const { env } = envOf(d1);
   await webhook(env, "invoice.paid", { id: "in_top", object: "invoice", customer: "cus_ada", amount_paid: 2000, metadata: { op_kind: TOPUP_KIND, user_id: "u1" } });
   assert.equal(q(db, "SELECT COUNT(*) AS n FROM revenue_event")[0].n, 0);
   await webhook(env, "invoice.paid", { id: "in_sub", object: "invoice", customer: "cus_ada", amount_paid: 5000, billing_reason: "subscription_cycle", metadata: {} });
-  assert.deepEqual(q(db, "SELECT id, kind FROM revenue_event"), [{ id: "in_sub", kind: "subscription" }]);
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM revenue_event")[0].n, 0);
+  assert.equal(await balance(d1), 0);
 });
 
 await test("review 6: the terms authorise auto-recharge (saved card, threshold, amount, monthly maximum, off on failure, cancel any time)", () => {

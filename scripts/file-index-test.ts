@@ -82,7 +82,6 @@ class FakeR2 {
 function d1(o: { old?: boolean } = {}) {
   const raw = new DatabaseSync(":memory:");
   raw.exec(`CREATE TABLE company (id TEXT, slug TEXT, name TEXT, user_id TEXT);
-    CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT);
     CREATE TABLE company_usage (company_id TEXT, month TEXT, app TEXT, metric TEXT, amount REAL, updated_at TEXT);
     INSERT INTO company VALUES ('c1', 'acme', 'Acme', 'u1'), ('c2', 'other', 'Other', 'u2'), ('c3', 'third', 'Third', 'u3');`);
   raw.exec(readFileSync("migrations/0022_files.sql", "utf8"));

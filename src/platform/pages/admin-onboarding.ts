@@ -10,6 +10,7 @@
 // with a profile.
 import { STEPS, stepOfId, type StepId } from "../founder-step";
 import { notEvalUser } from "../evals";
+import { AUTO_CHARGE_READY_SQL } from "../pricing";
 import { escapeHtml as esc } from "../types";
 
 const DAY = 86_400_000;
@@ -60,7 +61,8 @@ export interface OnboardingRow {
   phone: boolean;
   /** The plan and summary they pasted after the interview (first-run.ts), their own text */
   firstPlan?: { summary: string; plan: string; at: string; source?: string | null } | null;
-  plan: string | null;
+  /** Their card is ready to charge (pricing.ts, the gate) */
+  card: boolean;
   signupLinks: string[];
   profile: Profile | null;
 }
@@ -165,7 +167,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
   const { results } = await db
     .prepare(
       `SELECT u.id, u.email, u.name, u.image, u.country, COALESCE(u.brand, 'openpolsia') AS brand, u."createdAt" AS joined,
-              s.step, s.since, s.stuck, s.reason, fi.links AS signup_links, (w.phone IS NOT NULL) AS phone, b.subscription_status AS plan,
+              s.step, s.since, s.stuck, s.reason, fi.links AS signup_links, (w.phone IS NOT NULL) AS phone, ${AUTO_CHARGE_READY_SQL("u.id")} AS card,
               (SELECT g.client_name FROM mcp_grant g WHERE g.user_id = u.id AND g.revoked_at IS NULL ORDER BY COALESCE(g.last_used_at, g.created_at) DESC LIMIT 1) AS ai,
               (SELECT GROUP_CONCAT(c.name, ' · ') FROM company c WHERE c.user_id = u.id) AS companies,
               fp.summary AS first_summary, fp.plan AS first_plan, fp.updated_at AS first_plan_at, fp.source AS first_plan_source,
@@ -174,7 +176,6 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
          LEFT JOIN founder_step s ON s.user_id = u.id
          LEFT JOIN founder_intro fi ON fi.user_id = u.id
          LEFT JOIN waitlist_contact w ON w.user_id = u.id
-         LEFT JOIN user_billing b ON b.user_id = u.id
          LEFT JOIN founder_profile p ON p.user_id = u.id
          LEFT JOIN first_plan fp ON fp.user_id = u.id
         WHERE ${notEvalUser("u.id")} AND (u."createdAt" >= ? OR p.user_id IS NOT NULL)
@@ -200,7 +201,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
       ai: r.ai ?? null,
       companies: r.companies ?? null,
       phone: !!r.phone,
-      plan: r.plan ?? null,
+      card: Number(r.card) === 1,
       signupLinks: linksOf(r.signup_links).map((l) => httpsUrl(l)).filter((l): l is string => !!l),
       firstPlan: r.first_plan ? { summary: String(r.first_summary ?? ""), plan: String(r.first_plan), at: String(r.first_plan_at ?? ""), source: r.first_plan_source == null ? null : String(r.first_plan_source) } : null,
       profile: r.has_profile ? profileOf(r) : null
@@ -260,7 +261,7 @@ ${p?.finding ? `<p><b>Found:</b> ${esc(p.finding)}</p>` : ""}
 ${p?.next ? `<p><b>Next:</b> ${esc(p.next)}</p>` : ""}
 ${r.firstPlan ? `<details class="fp"><summary>Interview plan${r.firstPlan.source === "email" ? " (by email)" : r.firstPlan.source === "email-unverified" ? " (by email, sender not verified)" : ""} · ${esc(day(r.firstPlan.at))}</summary><p>${esc(r.firstPlan.summary)}</p><pre>${esc(r.firstPlan.plan)}</pre></details>` : ""}
 <p class="st"><b>${esc(step)}</b>${r.stuck ? " · stuck" : ""}${r.reason ? ` <small>${esc(r.reason)}</small>` : ""}</p>
-<p class="facts">${[r.ai ? `AI: ${r.ai}` : "no AI", r.companies ? `Companies: ${r.companies}` : null, r.phone ? "left a number" : null, r.plan ? `plan: ${r.plan}` : null]
+<p class="facts">${[r.ai ? `AI: ${r.ai}` : "no AI", r.companies ? `Companies: ${r.companies}` : null, r.phone ? "left a number" : null, r.card ? "card on file" : null]
       .filter(Boolean)
       .map((x) => esc(x!))
       .join(" · ")}</p>

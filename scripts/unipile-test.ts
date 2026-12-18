@@ -49,6 +49,7 @@ import { pruneSocialInboxes, sendSocialReply, storeInboxMessages, type InboxMess
 import { pollUnipileInboxes } from "../src/capabilities/social/inbox-unipile";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { UNIPILE_ACCOUNT_DAY } from "../src/platform/caps";
+import { setPaid } from "./paid-fixture";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -97,8 +98,9 @@ main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u3', 'Poor', 'poor', 'describe', ?, 1)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g3', 'u3', 'c3', 'full', 'cl1', 'Claude', ?)`).run(now);
-// u1 passes the card gate (a running subscription); u3 doesn't
-main.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_1', 'active', 1)`).run();
+// u1 passes the card gate; u3 doesn't
+main.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_1')`).run();
+setPaid(main, "u1");
 const topUp = (usd: number) => main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, ?, ?)`).run(usd * 1e6, "pi:" + crypto.randomUUID(), now);
 const balance = () => Number((main.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS b FROM wallet_ledger WHERE user_id = 'u1'`).get() as any).b) / 1e6;
 const emptyWallet = () => main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'adjustment', ?, ?, ?)`).run(-Math.round(balance() * 1e6), "adj:" + crypto.randomUUID(), now);

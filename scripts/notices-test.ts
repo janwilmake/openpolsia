@@ -77,7 +77,6 @@ main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT, brand TEXT);
   CREATE TABLE eval_company (id TEXT PRIMARY KEY, tier TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
-  CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', subscribed_company_count INTEGER DEFAULT 0, plan_unit_cents INTEGER);
   CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_name TEXT, created_at TEXT, last_used_at TEXT, revoked_at TEXT);
   CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, PRIMARY KEY (company_id, user_id));
   ALTER TABLE "user" ADD COLUMN brand TEXT;
@@ -119,13 +118,12 @@ user("bad", "not an address", "Bad");
 main.prepare(`INSERT INTO "company" (id, user_id, name) VALUES ('c1', 'u1', 'A1'), ('c2', 'u1', 'A2'), ('c4', 'u4', 'D'), ('ce', 'u2', 'Eval co')`).run();
 main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('ce', 'free', ?)`).run(iso(NOW));
 main.prepare(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u6', 'member')`).run();
-main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count, plan_unit_cents) VALUES ('u1', 'past_due', 1, NULL), ('u4', 'active', 3, 5000), ('u2', 'cancelled', 0, NULL)`).run();
 main.prepare(`INSERT INTO weekly_review_stop (user_id, at) VALUES ('u5', ?)`).run(iso(NOW));
 
 const SUBJECT = "{{brand}}: changes to our terms";
 const BODY = `Hi {{first_name}},
 
-{{#if paid_one}}Your plan now covers {{plan_companies_new}} companies for {{plan_monthly_new}} a month (was {{plan_companies}} for {{plan_monthly_old}}).{{/if}}{{#if paid_many}}Your plan stays at {{plan_companies}} companies: {{plan_monthly_new}} a month instead of {{plan_monthly_old}}.{{/if}}{{#if free}}You're on the free plan: nothing changes in what you pay.{{/if}}
+{{#if firmkit}}You have {{companies}} companies on Firmkit.{{/if}}{{#unless firmkit}}You aren't on Firmkit.{{/unless}}
 
 - Ads are sold by the BV.
 - **From 1 February 2027** the BV runs {{brand}}.
@@ -135,30 +133,28 @@ The details: [the terms](https://{{site}}/terms) and [the prices](https://{{site
 Jan
 {{brand}}`;
 
-const rec = (over: Partial<Recipient> = {}): Recipient => ({ userId: "x", email: "x@example.com", name: "Ann", brand: BRANDS.firmkit, companies: 2, plan: "paid_one", planCompanies: 1, planUnitCents: null, moves: true, ...over });
+const rec = (over: Partial<Recipient> = {}): Recipient => ({ userId: "x", email: "x@example.com", name: "Ann", brand: BRANDS.firmkit, companies: 2, moves: true, ...over });
 
 await test("the template: placeholders and blocks per variant, markdown as text and HTML, the brand's site", () => {
   const a = renderNotice({ subject: SUBJECT, body: BODY }, rec());
   assert.ok(!("error" in a));
   if ("error" in a) return;
   assert.equal(a.subject, "Firmkit: changes to our terms");
-  assert.equal(a.variant, "firmkit/paid_one");
-  assert.match(a.text, /^Hi Ann,\n\nYour plan now covers 2 companies for \$40 a month \(was 1 for \$50\)\.\n\n- Ads are sold/);
+  assert.equal(a.variant, "firmkit");
+  assert.match(a.text, /^Hi Ann,\n\nYou have 2 companies on Firmkit\.\n\n- Ads are sold/);
   assert.match(a.text, /- From 1 February 2027 the BV runs Firmkit\./, "bold markers gone from the text");
   assert.match(a.text, /The details: the terms \(https:\/\/firmkit\.ai\/terms\) and the prices \(https:\/\/firmkit\.ai\/pricing\)\./);
   assert.match(a.html, /<ul><li>Ads are sold by the BV\.<\/li><li><strong>From 1 February 2027<\/strong> the BV runs Firmkit\.<\/li><\/ul>/);
   assert.match(a.html, /<a href="https:\/\/firmkit\.ai\/terms">the terms<\/a> and <a href="https:\/\/firmkit\.ai\/pricing">the prices<\/a>/);
   assert.match(a.html, /<p>Jan<br>Firmkit<\/p>/);
   assert.deepEqual(a.unfilled, []);
-  const many = renderNotice({ subject: SUBJECT, body: BODY }, rec({ brand: BRANDS.openpolsia, plan: "paid_many", planCompanies: 3, planUnitCents: 5000 }));
-  assert.ok(!("error" in many) && many.variant === "openpolsia/paid_many");
-  if (!("error" in many)) {
-    assert.match(many.text, /Your plan stays at 3 companies: \$60 a month instead of \$150\./);
-    assert.match(many.text, /openpolsia\.com\/terms/);
-    assert.doesNotMatch(many.text, /covers|free plan/);
+  const bv = renderNotice({ subject: SUBJECT, body: BODY }, rec({ brand: BRANDS.openpolsia, moves: false }));
+  assert.ok(!("error" in bv) && bv.variant === "openpolsia/bv");
+  if (!("error" in bv)) {
+    assert.match(bv.text, /^Hi Ann,\n\nYou aren't on Firmkit\.\n/);
+    assert.match(bv.text, /openpolsia\.com\/terms/);
+    assert.doesNotMatch(bv.text, /You have/);
   }
-  const free = renderNotice({ subject: SUBJECT, body: BODY }, rec({ plan: "free", planCompanies: 0 }));
-  assert.ok(!("error" in free) && /You're on the free plan/.test(free.text) && !/Your plan/.test(free.text));
 });
 
 await test("values can't add markup: a name that isn't one plain word is \"there\"; HTML in values is escaped", () => {
@@ -178,9 +174,9 @@ await test("template errors: an unknown placeholder or flag, a block that doesn'
   assert.ok("error" in e1 && /unknown placeholder \{\{last_name\}\}/.test(e1.error));
   const e2 = renderNotice({ subject: "x", body: "{{#if rich}}a{{/if}}" }, rec());
   assert.ok("error" in e2 && /unknown flag "rich"/.test(e2.error));
-  const e3 = renderNotice({ subject: "x", body: "{{#if paid}}a" }, rec());
+  const e3 = renderNotice({ subject: "x", body: "{{#if moves}}a" }, rec());
   assert.ok("error" in e3 && /doesn't open or close/.test(e3.error));
-  const e4 = renderNotice({ subject: "x", body: "{{#if paid}}{{#if free}}a{{/if}}{{/if}}" }, rec());
+  const e4 = renderNotice({ subject: "x", body: "{{#if moves}}{{#if firmkit}}a{{/if}}{{/if}}" }, rec());
   assert.ok("error" in e4);
   const b = renderNotice({ subject: "x", body: "From [move date] on, [a link](https://x.example) stays." }, rec());
   assert.ok(!("error" in b) && b.unfilled.join() === "[move date]");
@@ -188,7 +184,7 @@ await test("template errors: an unknown placeholder or flag, a block that doesn'
   // The words are the link, the template's own only; saveNotice refuses an address that stays
   assert.equal(markdownToMail("Object? Reply. The full list: https://b.example/x").html, '<p>Object? Reply. <a href="https://b.example/x">The full list</a>.</p>');
   assert.match(renderNotice({ subject: "x", body: "{{first_name}} says: https://b.example" }, rec()) as any && (renderNotice({ subject: "x", body: "{{first_name}} says: https://b.example" }, rec()) as any).html, />https:\/\/b\.example<\/a>/, "never with a value in the words");
-  for (const body of ["The new {{brand}} terms: https://{{site}}/terms", "See https://{{site}}/terms.", "Hi.\n\n{{#if unpaid}}Pay at https://{{site}}/billing{{/if}}"]) {
+  for (const body of ["The new {{brand}} terms: https://{{site}}/terms", "See https://{{site}}/terms.", "Hi.\n\n{{#unless moves}}Pay at https://{{site}}/billing{{/unless}}"]) {
     const r = await saveNotice({ DB: env.DB, BV_FROM: env.BV_FROM } as any, { id: "shows-it", subject: "x", body }, "t");
     assert.ok("error" in r && /The words are the link/.test(r.error) && /\(https:\/\/openpolsia\.com\/(terms|billing)\)/.test(r.error), `${body}: ${JSON.stringify(r)}`);
   }
@@ -202,14 +198,14 @@ const approvedDoc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8"
 const approvedSection = approvedDoc.slice(approvedDoc.indexOf("## The notice: terms-2027-02 (approved by Jan 8 Dec 2026"));
 const APPROVED = { subject: approvedSection.match(/Subject: `([^`]+)`/)![1], body: approvedSection.match(/```\n([\s\S]*?)\n```/)![1] };
 
-await test("the approved notice: Jan's text word for word per variant; the credit only for a paid period, the plan line also for an unpaid one; the brand's terms link; nothing unfilled", () => {
+await test("the approved notice: the text word for word per variant; the move only for an account that moves; the brand's terms link; nothing unfilled", () => {
   assert.ok(approvedSection.length > 100, "the section is in the doc");
-  const paid = renderNotice(APPROVED, rec({ plan: "paid_one", planCompanies: 1, planUnitCents: 5000 }));
-  assert.ok(!("error" in paid), "error" in paid ? paid.error : "");
-  if ("error" in paid) return;
-  assert.equal(paid.subject, "Firmkit: your companies are now free");
+  const moves = renderNotice(APPROVED, rec());
+  assert.ok(!("error" in moves), "error" in moves ? moves.error : "");
+  if ("error" in moves) return;
+  assert.equal(moves.subject, "Firmkit: your companies are now free");
   assert.equal(
-    paid.text,
+    moves.text,
     `Hi Ann,
 
 Your companies on Firmkit are now free, as many as you like.
@@ -223,8 +219,6 @@ From 21 December 2026:
 - Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. It was $0.0011 per person.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
 
-Your Company plan ($50 a month) becomes a monthly top-up of the same amount. From your next charge, what you pay is added to your wallet as credit, and your card is saved there: your AI can then also buy domains and phone numbers, within your limits. Change or stop it any time on your billing page (https://firmkit.ai/billing). Don't want it? Reply and I stop it.
-
 The new terms: https://firmkit.ai/terms/2027-02-01. Don't agree? Close your account before 16 January 2027 and we refund the credit you paid for and didn't use. Using Firmkit after that means you accept them.
 
 The privacy page adds where you are in getting started (https://firmkit.ai/privacy/2027-02-01): the first time you reached each step and the step you are on, to show you the next one.
@@ -237,36 +231,23 @@ Firmkit
 This email is about your contract, so it also goes to you if you turned off our reminders.
 `
   );
-  assert.deepEqual(paid.unfilled, []);
-  assert.match(paid.html, /<p>From 21 December 2026:<\/p><ul><li>What your companies use/, "the lead-in, then a real list");
-  assert.match(paid.html, /<p><a href="https:\/\/firmkit\.ai\/terms\/2027-02-01">The new terms<\/a>\. Don/, "the words are the link");
-  const many = renderNotice(APPROVED, rec({ plan: "paid_many", planCompanies: 3, planUnitCents: 2000, brand: BRANDS.openpolsia }));
-  assert.ok(!("error" in many) && many.variant === "openpolsia/paid_many");
-  if (!("error" in many)) {
-    assert.match(many.text, /Your Company plan \(\$60 a month\) becomes a monthly top-up of the same amount\./, "3 × $20");
-    assert.match(many.text, /The new terms: https:\/\/openpolsia\.com\/terms\/2027-02-01\./);
-    assert.match(many.subject, /^OpenPolsia: /);
-  }
-  const unpaid = renderNotice(APPROVED, rec({ plan: "unpaid", planCompanies: 1 }));
-  assert.ok(!("error" in unpaid) && unpaid.variant === "firmkit/unpaid");
-  if (!("error" in unpaid)) {
-    assert.match(unpaid.text, /for your OK\.\n\nYour Company plan ends\. Nothing more is charged for it\.\n\nThe new terms/);
-    assert.doesNotMatch(unpaid.text, /top-up|added to your wallet/);
-  }
-  const free = renderNotice(APPROVED, rec({ plan: "free", planCompanies: 0 }));
-  assert.ok(!("error" in free) && free.variant === "firmkit/free");
-  if (!("error" in free)) {
-    assert.match(free.text, /for your OK\.\n\nThe new terms/);
-    assert.doesNotMatch(free.text, /Company plan|top-up/);
+  assert.deepEqual(moves.unfilled, []);
+  assert.match(moves.html, /<p>From 21 December 2026:<\/p><ul><li>What your companies use/, "the lead-in, then a real list");
+  assert.match(moves.html, /<p><a href="https:\/\/firmkit\.ai\/terms\/2027-02-01">The new terms<\/a>\. Don/, "the words are the link");
+  const other = renderNotice(APPROVED, rec({ brand: BRANDS.openpolsia }));
+  assert.ok(!("error" in other) && other.variant === "openpolsia");
+  if (!("error" in other)) {
+    assert.match(other.text, /The new terms: https:\/\/openpolsia\.com\/terms\/2027-02-01\./);
+    assert.match(other.subject, /^OpenPolsia: /);
   }
   // An account made under the BV: the prices, not the move
-  const bv = renderNotice(APPROVED, rec({ plan: "free", planCompanies: 0, moves: false }));
-  assert.ok(!("error" in bv) && bv.variant === "firmkit/free/bv");
+  const bv = renderNotice(APPROVED, rec({ moves: false }));
+  assert.ok(!("error" in bv) && bv.variant === "firmkit/bv");
   if (!("error" in bv)) {
     assert.match(bv.text, /as many as you like\.\n\nOur fee on your sales is now 10% of each payment, at least €0\.30, Stripe's fees included\. Until the end of January no month costs more than the old fee\.\n\nFrom 21 December 2026:\n/);
     assert.doesNotMatch(bv.text, /Wilmake|My last email|sole proprietorship/);
   }
-  for (const out of [paid, many, unpaid, free, bv]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
+  for (const out of [moves, other, bv]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
 });
 
 // The move and the new sub-processors and controllers (research/notice-mailer.md), one email, 16 January 2027
@@ -277,8 +258,8 @@ await test("the move and sub-processors notice: the code's date, the move only f
   assert.ok(moveSection.length > 100, "the section is in the doc");
   // (sent before Jan moved the date forward, 18 Dec 2026: it keeps its own, the day the refund right ends)
   const date = day(Date.parse(LEAVE_BEFORE));
-  const moves = renderNotice(MOVE, rec({ plan: "paid_one", planCompanies: 1, planUnitCents: 5000 }));
-  const bv = renderNotice(MOVE, rec({ plan: "free", planCompanies: 0, moves: false, brand: BRANDS.openpolsia }));
+  const moves = renderNotice(MOVE, rec());
+  const bv = renderNotice(MOVE, rec({ moves: false, brand: BRANDS.openpolsia }));
   assert.ok(!("error" in moves) && !("error" in bv));
   if ("error" in moves || "error" in bv) return;
   assert.equal(moves.subject, `Firmkit: changes on ${date}`);
@@ -473,11 +454,7 @@ await test("recipients: every account of both brands, marketing opt-outs and mem
   assert.deepEqual(suppressed.map((r) => r.userId), ["u7"]);
   assert.deepEqual(excluded, { invalid: 1, suppressed: 1 }, "the trial is never counted; 'not an address' is invalid");
   const by = Object.fromEntries(recipients.map((r) => [r.userId, r]));
-  assert.equal(by.u1.plan, "unpaid", "past due: a live subscription whose period isn't paid (no v3 credit)");
-  assert.equal(by.u1.planCompanies, 1);
   assert.equal(by.u1.companies, 2);
-  assert.equal(by.u4.plan, "paid_many");
-  assert.equal(by.u2.plan, "free", "a cancelled subscription is free");
   assert.equal(by.u2.companies, 0, "eval companies not counted");
   assert.equal(by.u2.brand.id, "openpolsia", "no brand: OpenPolsia");
   assert.equal(by.u3.brand.id, "firmkit");
@@ -548,10 +525,10 @@ await test("a notice: saved as a draft (checked), the dry run counts per brand a
   assert.equal(d.hash, hash);
   assert.equal(d.recipients, 6);
   assert.deepEqual(d.perBrand, { firmkit: 3, openpolsia: 3 });
-  assert.deepEqual(d.perVariant, { "firmkit/unpaid": 1, "openpolsia/free": 2, "firmkit/free": 2, "openpolsia/paid_many": 1 });
-  assert.deepEqual(Object.keys(d.samples).sort(), ["firmkit/free", "firmkit/unpaid", "openpolsia/free", "openpolsia/paid_many"]);
-  assert.equal(d.samples["firmkit/free"].forUser, "u3");
-  assert.match(d.samples["firmkit/free"].text, /^Hi there,/, "the odd name");
+  assert.deepEqual(d.perVariant, { firmkit: 3, openpolsia: 3 });
+  assert.deepEqual(Object.keys(d.samples).sort(), ["firmkit", "openpolsia"]);
+  assert.equal(d.samples.firmkit.forUser, "u1");
+  assert.match(d.samples.firmkit.text, /^Hi Ann,/);
   assert.equal(d.pending, 6);
   assert.equal(d.list.length, 6);
   assert.deepEqual(d.suppressedList.map((x: any) => x.user), ["u7"]);
@@ -612,7 +589,7 @@ await test("send in batches: from the user's brand, reply to a person, tags, one
   assert.equal(first.body.reply_to, "jan@firmkit.ai");
   assert.deepEqual(first.body.tags, [{ name: "op_kind", value: "notice" }, { name: "op_notice", value: "terms-2027-02" }]);
   assert.equal(first.body.headers, undefined, "no List-Unsubscribe: a contractual notice");
-  assert.match(first.body.text, /^Hi Ann,\n\n- Ads are sold/, "past due: no paid text");
+  assert.match(first.body.text, /^Hi Ann,\n\nYou have 2 companies on Firmkit\.\n\n- Ads are sold/);
   assert.equal(resend[1].body.from, "OpenPolsia <noreply@openpolsia.com>");
   assert.equal(main.prepare(`SELECT status FROM notice WHERE id = 'terms-2027-02'`).get()!.status, "sending");
   const b = await sendNotice(env, "terms-2027-02", { confirm: hash, limit: 50 }, () => NOW);

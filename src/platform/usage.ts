@@ -286,33 +286,18 @@ export function markupOf(cost: { total: number; byMetric: Record<string, number>
   return Math.round(((over * Math.min(1, own / cost.total) * USAGE_MARKUP_BPS) / 10_000) * 1e6) / 1e6;
 }
 
-/** What the plan includes each month (USD), and when the owner hears about
- *  it (warnAt: of the included amount). A paid company's included $10 (Jan,
- *  6 Dec 2026: was $50) is spent first; above it the founder's wallet pays (wallet.ts), up to the
+/** What a company may use each month (USD) when it isn't on the account's
+ *  free allowance (allowanceMode: every company that passes the card gate,
+ *  and from PRICING_V3_BILLING_FROM on every company), and when the owner
+ *  hears about it (warnAt: of that amount). `paid` counts only while the
+ *  account's facts disagree for a moment. Above it the founder's wallet pays
+ *  (wallet.ts), up to the
  *  company's wallet cap, while reconciliation runs (raiseAllowed). Founders
  *  don't set the included amount (no field, no tool); the admin API can
  *  lower it (to `min`) and, for a paid company, raise it above the default
  *  (up to `raised`, a gift) only once reconciliation with Cloudflare's
- *  numbers runs (RECONCILE_OK, see raiseAllowed). A subscription still on
- *  the old $50 price keeps `legacyPaid` ($50) until it moves to the $20
- *  price (plan-move.ts): no included usage is cut without notice
- *  (includedForPrice). */
-export const USAGE_CAPS = { free: 1, paid: 10, legacyPaid: 50, min: 1, raised: 500, warnAt: 0.8 } as const;
-/** The plan's price per company (cents a month) at and above which the
- *  old included amount stays */
-export const LEGACY_PLAN_CENTS = 5000;
-
-/** A paid company's included amount (USD) by its subscription's price per
- *  company (user_billing.plan_unit_cents): $10 on the $20 price (or a lower
- *  one), $50 on the old $50 price, and while it isn't known (every
- *  subscription before the change was $50). `legacyUntil`
- *  (user_billing.plan_legacy_until, set by the plan move): the old amount
- *  until then, the end of the calendar month of the move. */
-export const includedForPrice = (unitCents: number | null | undefined, legacyUntil?: string | null, nowMs = Date.now()): number =>
-  typeof unitCents === "number" && Number.isFinite(unitCents) && unitCents < LEGACY_PLAN_CENTS && !(legacyUntil && Date.parse(legacyUntil) > nowMs)
-    ? USAGE_CAPS.paid
-    : USAGE_CAPS.legacyPaid;
-
+ *  numbers runs (RECONCILE_OK, see raiseAllowed). */
+export const USAGE_CAPS = { free: 1, paid: 10, min: 1, raised: 500, warnAt: 0.8 } as const;
 /** The wallet's part of a company's month, as the company DO last saw it
  *  (wallet.ts CompanyWallet): what the budget may add above the included
  *  amount. */
@@ -464,7 +449,7 @@ export interface UsageStatus {
   /** The limit now (USD): the included amount plus what the wallet
    *  granted this month (held, at most the company's wallet cap) */
   cap: number;
-  /** The plan's included amount (USD) and whether the admin set it */
+  /** The included amount (USD) and whether the admin set it */
   included: number;
   capSet: boolean;
   capMax: number;
@@ -567,17 +552,13 @@ class Held {
 export class CompanyUsage {
   private ready = false;
   private daySince = "";
-  /** A paid company's included amount (USD): by its plan's price (includedForPrice), set by CompanyApps */
-  paidIncluded: number = USAGE_CAPS.paid;
   /** When the usage mark-up starts (ms, usageMarkupStart; Infinity: never),
    *  set by CompanyApps from USAGE_MARKUP_FROM */
   markupFrom = Infinity;
-  /** Pricing v3 (pricing.ts), the owner without a running subscription:
-   *  the included amount is what this company drew of the account's free
-   *  allowance this month (allowanceDrawn), not the plan's. Set by CompanyApps. */
+  /** Pricing v3 (pricing.ts): the included amount is what this company drew
+   *  of the account's free allowance this month (allowanceDrawn), not
+   *  USAGE_CAPS. Set by CompanyApps. */
   allowanceMode = false;
-  /** The owner has a running subscription, as last known. Set by CompanyApps. */
-  subscribed = false;
   /** atomic: its writes all or nothing (the DO's transactionSync) */
   constructor(private sql: any, private atomic: (write: () => void) => void = (write) => write()) {}
 
@@ -604,9 +585,9 @@ export class CompanyUsage {
     this.setSetting("allowance_empty", "");
     this.sql.exec("DELETE FROM usage_alert WHERE month = ? AND (kind = 'warn' OR kind LIKE 'reached%')", month);
   }
-  /** The plan's included amount for this company (USD) */
+  /** The included amount for this company without the allowance (USD) */
   defaultOf(tier: Tier): number {
-    return tier === "paid" ? this.paidIncluded : USAGE_CAPS.free;
+    return tier === "paid" ? USAGE_CAPS.paid : USAGE_CAPS.free;
   }
 
   ensure() {
@@ -1094,18 +1075,18 @@ export class CompanyUsage {
     return row && Number.isFinite(v) && v > 0 ? v : null;
   }
 
-  /** The most the budget may be set to: the plan's default, or USAGE_CAPS.raised
+  /** The most the budget may be set to: the default, or USAGE_CAPS.raised
    *  for a paid company once raising is allowed (reconciliation runs and
    *  RECONCILE_OK: CompanyApps.raiseAllowed). */
-  static capMax(tier: Tier, raise = false, paidIncluded: number = USAGE_CAPS.paid): number {
-    return raise && tier === "paid" ? Math.max(USAGE_CAPS.raised, paidIncluded) : tier === "paid" ? paidIncluded : USAGE_CAPS.free;
+  static capMax(tier: Tier, raise = false): number {
+    return tier === "paid" ? (raise ? USAGE_CAPS.raised : USAGE_CAPS.paid) : USAGE_CAPS.free;
   }
 
-  /** The budget: the one set (admin API), else the plan's, never above
+  /** The budget: the one set (admin API), else the default, never above
    *  capMax (a raised budget falls back to the default while raising isn't
    *  allowed), unless the admin forced it. */
   capOf(tier: Tier, raise = false): number {
-    const max = this.capForced() ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise, this.paidIncluded);
+    const max = this.capForced() ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise);
     return Math.min(this.capSetting() ?? this.defaultOf(tier), max);
   }
 
@@ -1119,7 +1100,7 @@ export class CompanyUsage {
    *  whatever the gate says (an override, e.g. after a wrong stop). */
   setCap(value: unknown, tier: Tier = "paid", raise = false, force = false): { cap: number } | { error: string } {
     const v = Math.round(Number(value) * 100) / 100;
-    const max = force ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise, this.paidIncluded);
+    const max = force ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise);
     if (!Number.isFinite(v) || v < USAGE_CAPS.min || v > max) {
       return {
         error: max > this.defaultOf(tier)
@@ -1183,8 +1164,7 @@ export class CompanyUsage {
     const useCloud = enforce && !!cloudCost && cloudCost.total > ours.total;
     const amounts = useCloud ? cloud!.amounts : total;
     const cost = useCloud ? cloudCost! : ours;
-    // Pricing v3 without a subscription: what this company drew of the
-    // account's allowance; else the plan's
+    // Pricing v3: what this company drew of the account's allowance
     const included = this.allowanceMode ? this.allowanceDrawn(month) : this.capOf(tier, raise);
     // Above the included amount, from USAGE_MARKUP_FROM on: cost + 10%
     // (paid companies: a free one stops at its included amount, no wallet)
@@ -1231,7 +1211,7 @@ export class CompanyUsage {
       ...(free > 0 ? { free } : {}),
       ...(this.allowanceMode ? { allowance: true as const } : {}),
       capSet: this.capSetting() !== null,
-      capMax: CompanyUsage.capMax(tier, raise, this.paidIncluded),
+      capMax: CompanyUsage.capMax(tier, raise),
       ratio,
       // Pricing v3: the warning is the account's allowance used up (the wallet pays from here)
       warn: this.allowanceMode ? this.allowanceEmpty(month) : billed >= USAGE_CAPS.warnAt * included,

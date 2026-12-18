@@ -1,8 +1,6 @@
 // /billing (mcp-account.ts handleBillingPage): the founder's stable billing
-// address, on both brands. A subscriber goes straight on to Stripe's
-// billing portal; on the free plan this page: the plan, its limits, one
-// Subscribe button (a POST to /billing, same-origin only: worker.ts) and
-// the pricing page. The site's look (public/pricing.html: paper and ink,
+// address, on both brands: the card, the monthly top-up, auto-recharge and
+// limits (POSTs to /billing, same-origin only: worker.ts). The site's look (public/pricing.html: paper and ink,
 // the forest green, Georgia headings, rounded cards; light or dark with
 // the system) in a stylesheet of its own; the secret link pages' headers
 // (pages/mcp-secret.ts): no script, nothing from elsewhere, never framed
@@ -174,7 +172,8 @@ export interface BillingV3View {
   paused: string | null;
   companies: { name: string; usd: number }[];
   statement: { month: string; costUsd: number; earnedUsd: number; netUsd: number } | null;
-  subscribed: boolean;
+  /** Had the old plan: the link to its invoices */
+  oldInvoices: boolean;
   /** The monthly top-up running (monthly-topup.ts), or null */
   monthly?: { amountUsd: number; status: string; nextChargeOn: string | null } | null;
   /** The amount filled in (the agent's propose, /pricing), USD */
@@ -240,7 +239,7 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
     ? `<section class="card"><h3>Last month<small>${escapeHtml(v.statement.month)}</small></h3><table>${row("Cost", m(v.statement.costUsd))}${v.statement.earnedUsd ? row("Builder share", m(v.statement.earnedUsd)) + row("Net", m(v.statement.netUsd), "tot") : ""}</table></section>`
     : "";
   const usage = v.fin ? statement : companies && statement ? `<div class="grid">${companies}${statement}</div>` : companies || statement;
-  const footer = `${v.subscribed ? `<form method="post" action="/billing"><input type="hidden" name="op" value="portal"><button type="submit" class="link">Old plan: invoices</button></form>` : ""}<a href="/pricing">Pricing</a>`;
+  const footer = `${v.oldInvoices ? `<form method="post" action="/billing"><input type="hidden" name="op" value="portal"><button type="submit" class="link">Old plan: invoices</button></form>` : ""}<a href="/pricing">Pricing</a>`;
   return shell(
     `Billing — ${brand.name}`,
     `<div class="head"><h1>Billing</h1><p class="muted">${escapeHtml(v.email)}</p></div>
@@ -362,7 +361,7 @@ const STATE_PILL: Record<Recurring["state"], string> = {
 };
 
 /** Every item charged again: domains (a year), numbers (a month), the
- *  monthly top-up and the old plan (the account's). The total: fees a month
+ *  monthly top-up (the account's). The total: fees a month
  *  and fees a year side by side, never a year spread over months (a
  *  renewal is charged in full on its own day). */
 function recurringHTML(f: Finances): string {

@@ -49,6 +49,7 @@
 import { open, seal } from "../../platform/secrets";
 import { b64url, fromB64url, timingSafeEqual, sha256Hex } from "../../platform/encode";
 import { FilesError, ScopedFiles, download, parseFilesTarget, type FilesTier } from "../files/files";
+import { companyTier } from "../../platform/plan";
 import { isImagePath } from "../../platform/doc-store";
 import { MAX_POST_MEDIA } from "../../platform/cards";
 import type { Env } from "../../platform/types";
@@ -544,15 +545,6 @@ export function docImage(sql: any, path: string): { contentType: string; size: n
 
 const apiPath = (path: string) => "/" + path.split("/").map(encodeURIComponent).join("/");
 
-export async function tierOf(db: D1Database, companyId: string): Promise<FilesTier> {
-  const b = await db
-    .prepare(`SELECT b.subscription_status AS s FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
-    .bind(companyId)
-    .first<{ s: string }>()
-    .catch(() => null);
-  return b?.s === "active" ? "paid" : "free";
-}
-
 /** The card's media as stored: an image document, else a file. */
 export async function resolveMedia(env: Env, companyId: string, paths: string[], docs?: DocLookup): Promise<MediaItem[] | { error: string }> {
   const out: MediaItem[] = [];
@@ -567,7 +559,7 @@ export async function resolveMedia(env: Env, companyId: string, paths: string[],
     const t = parseFilesTarget(apiPath(path));
     if ("error" in t || t.folder) return { error: `payload.media: ${path} isn't a file (listFiles, or an image uploaded with uploadLink).` };
     if (!env.FILES) return { error: "Files aren't available right now: approve again later." };
-    tier ??= await tierOf(env.DB, companyId);
+    tier ??= await companyTier(env, companyId);
     const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier, scope: t.scope });
     const f = await files.head(t.path).catch((e) => (e instanceof FilesError ? { error: e.message } : null));
     if (f && "error" in f) return { error: `payload.media: ${f.error}` };
@@ -689,7 +681,7 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
     }
     const t = parseFilesTarget(apiPath(d.p));
     if ("error" in t || t.folder || !env.FILES) return fail(404);
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: d.c, tier: await tierOf(env.DB, d.c), scope: t.scope });
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: d.c, tier: await companyTier(env, d.c), scope: t.scope });
     // A part of it: a video player asks for ranges (Safari plays a video only so)
     const range = request.method === "GET" ? byteRange(request.headers.get("range")) : null;
     let unsatisfiable = false;

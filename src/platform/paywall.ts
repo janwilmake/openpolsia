@@ -18,12 +18,6 @@ import type { McpCallAnswer } from "../mcp/mcp-tools";
 import { pricingUrl } from "./billing-urls";
 import { CARD_HOW, CARD_WHY } from "./pricing";
 
-export const TRIAL_DAYS = 3;
-/** The plan's price in words when Stripe's can't be read: no amount, never a
- *  guess. The founder and the AI are told the price Stripe charges
- *  (stripe.ts planPriceText: $50 before the switch, $20 after). */
-export const PLAN_PRICE = "the plan's monthly price per company (shown at checkout)";
-
 /** Each paywall: one plain sentence the agent can say as it is. */
 export const PAYWALL_WHY = {
   server_code: "Worker apps past the free limits (email, sign-in, outgoing requests, more CPU and the like) need a saved card with a monthly top-up or auto-recharge.",
@@ -44,64 +38,6 @@ export const PAYWALL_KEY = "paywall";
 export const paywall = (feature: PaywallFeature) => ({ [PAYWALL_KEY]: feature }) as { paywall: PaywallFeature };
 /** A refusal for the gate: the why, what still works (optional), and the marker. */
 export const paywallError = (feature: PaywallFeature, instead = "") => ({ error: instead ? `${PAYWALL_WHY[feature]} ${instead}` : PAYWALL_WHY[feature], ...paywall(feature) });
-
-/** Had the founder a subscription or a trial before (our side: a status
- *  other than none, a subscription id, or a trial or payment in the
- *  funnel)? Checkout also asks Stripe (mcp-account.ts checkoutFor). A read
- *  that fails counts as not used: Checkout's own check still holds. */
-export async function trialUsedOf(db: D1Database, userId: string): Promise<boolean> {
-  try {
-    const b = await db
-      .prepare(`SELECT 1 AS x FROM user_billing WHERE user_id = ? AND (COALESCE(subscription_status, 'none') NOT IN ('none', '') OR stripe_subscription_id IS NOT NULL)`)
-      .bind(userId)
-      .first();
-    if (b) return true;
-  } catch {}
-  try {
-    return !!(await db.prepare(`SELECT 1 AS x FROM funnel_event WHERE user_id = ? AND kind IN ('trial_started', 'paid') LIMIT 1`).bind(userId).first());
-  } catch {
-    return false;
-  }
-}
-
-export interface PlanState {
-  /** user_billing.subscription_status ('none' without a row) */
-  status: string;
-  /** Set while the subscription is trialing */
-  trialEndsAt: string | null;
-  /** This company is one the plan covers (company.active = 1) */
-  covered: boolean;
-  /** Had a subscription or a trial before: no second trial */
-  trialUsed?: boolean;
-}
-
-/** When the founder's trial ends (user_billing.trial_ends_at, migration
- *  0063), or null: not trialing, or the column isn't there yet (a deploy
- *  before the migration reads as "no trial", never as an error). */
-export async function trialEndsAtOf(db: D1Database, userId: string): Promise<string | null> {
-  try {
-    const r = await db
-      .prepare(`SELECT trial_ends_at FROM user_billing WHERE user_id = ? AND subscription_status = 'active'`)
-      .bind(userId)
-      .first<{ trial_ends_at: string | null }>();
-    return r?.trial_ends_at || null;
-  } catch {
-    return null;
-  }
-}
-
-/** The founder's plan and whether it covers this company. */
-export async function planState(db: D1Database, userId: string, companyId: string | null): Promise<PlanState> {
-  const r = await db
-    .prepare(
-      `SELECT b.subscription_status AS status, c.active AS active
-         FROM (SELECT 1) LEFT JOIN user_billing b ON b.user_id = ?1 LEFT JOIN "company" c ON c.id = ?2 AND c.user_id = ?1`
-    )
-    .bind(userId, companyId)
-    .first<{ status: string | null; active: number | null }>();
-  const status = r?.status || "none";
-  return { status, trialEndsAt: status === "active" ? await trialEndsAtOf(db, userId) : null, covered: r?.active === 1, trialUsed: await trialUsedOf(db, userId) };
-}
 
 /** The hint for a refusal: the card gate, for this founder and connection. */
 export function cardHint(feature: PaywallFeature, o: { origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean }): Record<string, unknown> {
@@ -154,16 +90,16 @@ export async function expandPaywall(
 
 // ---------- The funnel's events ----------
 
-export type FunnelKind = "site_live" | "paywall" | "checkout" | "trial_started" | "paid" | "cancelled" | "start_ai" | "start_install" | "stuck" | "voice" | "interview_ai" | "interview_connect" | "first_plan" | "start_fetched";
+export type FunnelKind = "site_live" | "paywall" | "start_ai" | "start_install" | "stuck" | "voice" | "interview_ai" | "interview_connect" | "first_plan" | "start_fetched";
 
 /** One funnel step for a founder (funnel_event: first and last time, and
- *  how often). backfill: only an earlier first time counts, not a hit.
- *  Never throws: the funnel must not break what it measures. */
+ *  how often). The old plan's kinds (checkout, trial_started, paid,
+ *  cancelled) are still in the table, nothing writes them. Never throws: the funnel must not break what it measures. */
 export async function recordFunnel(
   db: D1Database,
   userId: string,
   kind: FunnelKind,
-  o: { feature?: string; companyId?: string | null; at?: string; backfill?: boolean } = {}
+  o: { feature?: string; companyId?: string | null; at?: string } = {}
 ): Promise<void> {
   if (!userId) return;
   const at = o.at || new Date().toISOString();
@@ -174,24 +110,12 @@ export async function recordFunnel(
          ON CONFLICT(user_id, kind, feature) DO UPDATE SET
            first_at = MIN(first_at, excluded.first_at),
            last_at = MAX(last_at, excluded.last_at),
-           hits = hits + ?6,
+           hits = hits + 1,
            company_id = COALESCE(company_id, excluded.company_id)`
       )
-      .bind(userId, kind, String(o.feature || "").slice(0, 40), o.companyId || null, at, o.backfill ? 0 : 1)
+      .bind(userId, kind, String(o.feature || "").slice(0, 40), o.companyId || null, at)
       .run();
   } catch (e) {
     console.error("funnel event not recorded", kind, String(e).slice(0, 160));
   }
-}
-
-// ---------- Trial status (whoami, overview) ----------
-
-/** "trial ends in 31 hours" (at least 1), or null when not trialing. */
-export function trialEndsIn(trialEndsAt: string | null, now = Date.now()): string | null {
-  if (!trialEndsAt) return null;
-  const ms = Date.parse(trialEndsAt) - now;
-  if (!Number.isFinite(ms)) return null;
-  if (ms <= 0) return "trial ends now";
-  const hours = Math.max(1, Math.round(ms / 3_600_000));
-  return `trial ends in ${hours} hour${hours === 1 ? "" : "s"}`;
 }

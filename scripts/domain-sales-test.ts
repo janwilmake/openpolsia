@@ -131,7 +131,7 @@ function freshDb() {
   db.exec(`
     INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@free.example', 1, '${now}', '${now}');
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Free', 'free', 'manual', '${now}', 1);
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u1', 'cus_ada', 'active');
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada');
   `);
   return { db, d1: fakeD1(db) };
 }
@@ -3977,7 +3977,7 @@ function withOthers() {
   emails.length = 0;
   const { db, d1 } = freshDb();
   db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Second', 'second', 'manual', '2026-01-01', 1);
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u2', 'cus_bob', 'active');`);
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u2', 'cus_bob');`);
   return { db, d1, env: envOf(d1) };
 }
 const held = (db: DatabaseSync) =>

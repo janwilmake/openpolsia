@@ -1,11 +1,10 @@
 // The usage wallet and Stripe (wallet.ts is the ledger): top-ups through
-// Stripe Checkout in payment mode on OpenPolsia's own Stripe account (the
-// one the subscription uses, not Connect), auto-recharge with the card a
+// Stripe Checkout in payment mode on OpenPolsia's own Stripe account (not
+// Connect), auto-recharge with the card a
 // top-up saved, and the webhook events that credit or debit the wallet.
 //
-// - topUpSession: the founder's Stripe customer (the subscription's,
-//   created if needed), one line "<brand> usage credit", $10 to $1,000,
-//   an invoice after payment (as the subscription has invoices).
+// - topUpSession: the founder's Stripe customer (created if needed), one
+//   line "<brand> usage credit", $10 to $1,000, an invoice after payment.
 //   saveCard: setup_future_usage off_session, for auto-recharge.
 // - VAT (Jan, 6 Dec 2026, behind STRIPE_TAX: stripe-tax.ts checkoutTaxParams):
 //   taxed at top-up, on top of the credit (the credit is only for our own
@@ -520,12 +519,11 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
 
 /**
  * The wallet's events of OpenPolsia's own Stripe webhook (stripe.ts runs
- * this first): true when the event was the wallet's (handled), false to
- * let the subscription's handling go on.
+ * this after the domains'): true when the event was the wallet's (handled),
+ * false when it is none of ours (ignored).
  */
 export async function handleWalletEvent(env: WalletEnv, event: { type: string; data: { object: any } }): Promise<boolean> {
-  // The monthly top-up's subscription and invoices (monthly-topup.ts), before
-  // the Company plan's handling could take them for its own
+  // The monthly top-up's subscription and invoices (monthly-topup.ts)
   if (await handleMonthlyEvent(env, event)) return true;
   const o = event.data.object || {};
   switch (event.type) {

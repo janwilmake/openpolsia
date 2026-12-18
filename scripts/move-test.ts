@@ -59,7 +59,6 @@ import { BRANDS, brandText } from "../src/platform/brand";
 import { alsoWorksIn, landingHTML } from "../src/platform/pages/landing";
 import { withMicrosoft } from "../src/platform/pages/sign-in-choices";
 import { GUIDE_PAGES } from "../src/platform/pages/guides";
-import { forgetPlanPrice, planPriceCheck } from "../src/capabilities/payments/stripe";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -837,13 +836,9 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
     assert.ok(!/href="\/new"/.test(html), `${name}: no link to the old start page`);
     assert.ok(!/href="\/about"/.test(html), `${name}: no link to the About page`);
   }
-  // Before the fee switch (FEE_FLAT_FROM unset, STRIPE_TAX unset; an old $50 plan price in
-  // Stripe): every public page says pricing v3 with the brackets, and no plan price
-  const saved = { key: env.STRIPE_SECRET_KEY, price: env.STRIPE_PRICE_COMPANY, flat: env.FEE_FLAT_FROM, tax: env.STRIPE_TAX };
+  // Before the fee switch (FEE_FLAT_FROM and STRIPE_TAX unset): every public page says pricing v3 with the brackets, and no plan price
+  const saved = { key: env.STRIPE_SECRET_KEY, flat: env.FEE_FLAT_FROM, tax: env.STRIPE_TAX };
   env.STRIPE_SECRET_KEY = "sk_test_pre_switch";
-  env.STRIPE_PRICE_COMPANY = "price_company50";
-  forgetPlanPrice();
-  await planPriceCheck(env, async (id: string) => ({ id, currency: "usd", unit_amount: 5000, recurring: { interval: "month", interval_count: 1 }, tax_behavior: null }) as any);
   try {
     const paths = ["/", "/pricing", "/terms", "/privacy", "/docs", ...Object.keys(GUIDE_PAGES)];
     for (const path of paths) {
@@ -883,12 +878,9 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
     }
   } finally {
     env.STRIPE_SECRET_KEY = saved.key;
-    env.STRIPE_PRICE_COMPANY = saved.price;
     env.FEE_FLAT_FROM = saved.flat;
     env.STRIPE_TAX = saved.tax;
-    forgetPlanPrice();
   }
-  // Without Stripe's price: the same page (no plan price on it any more)
   const pricing = await (await call("/pricing")).text();
   assert.ok(!/per company \/ month/.test(pricing) && !pricing.includes("{{"));
   assert.match(pricing, /No card needed/);

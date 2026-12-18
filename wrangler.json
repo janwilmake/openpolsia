@@ -105,7 +105,6 @@
         "TEAM_PAYER": "true",
         "MCP_FILES": "",
         "BV_FROM": "2026-12-16T00:00:00Z",
-        "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",
         "RECONCILE_OK": "true",
         "RECONCILE_ENFORCE": "true",
