@@ -112,7 +112,7 @@ This email is about your contract, so it also goes to you if you turned off our 
 
 One email to every account (as above: not deleted, not an eval or trial user, a valid address, not suppressed). Two changes on the same date, 16 January 2027: the contract moves to Wilmake B.V. (only accounts made before `BV_FROM`: the `moves` block; the sale contract art. 9.1: cancel and get unused paid credit back), and the new providers: two new sub-processors with the right to object (DPA §5; the list from #658 as corrected in the DPA-in-terms PR: Deepgram dropped, as Cloudflare hosts its models on Workers AI under Cloudflare's DPA), and three separate controllers named for openness (no objection right needed: not sub-processors). No price change in it: that is `terms-2027-02`. Terms version `2026-12-16` (the live text that names both parties), so the send records the users as notified of it.
 
-After the send: `listedFrom: "2027-01-16"` on the five rows in `subprocessor-list.ts` (unipile, whatsapp; microsoft-signin, google-apis, tiktok-ads).
+After the send: `listedFrom: "2027-01-16"` on the five rows in `subprocessor-list.ts` (unipile, whatsapp; microsoft-signin, google-apis, tiktok-ads). Unipile was taken off again on 18 December (it is off; `listedFrom: null`): turning it on needs a new notice.
 
 Subject: `{{brand}}: changes on 16 January 2027`
 
