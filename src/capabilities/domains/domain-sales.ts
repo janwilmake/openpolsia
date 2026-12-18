@@ -117,7 +117,7 @@ export const DOMAIN_SALES = {
    *  Cloudflare's + $3 a year, as agreed then, until legacyUntil; from then
    *  on + marginBps like every domain (the terms of 2027-02-01, §8) */
   legacyMarginCents: 300,
-  legacyUntil: "2027-02-01T00:00:00Z",
+  legacyUntil: "2026-12-21T00:00:00Z",
   maxYears: 10,
   /** We charge the founder this many days before expiry (Cloudflare: about 30) */
   renewDays: 35,

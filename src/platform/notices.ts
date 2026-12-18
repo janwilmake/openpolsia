@@ -25,14 +25,13 @@
 // The template (markdown) has placeholders and blocks:
 //   {{first_name}} {{brand}} {{site}} {{apps_domain}} {{companies}}
 //   {{plan_companies}} {{plan_monthly_old}} {{plan_companies_new}} {{plan_monthly_new}}
-//   {{credit_usd}} (pricing v3's credit when the plan ends: only for paid)
 //   {{#if paid_one}} ... {{/if}}  {{#unless free}} ... {{/unless}}
 //   flags: free, paid, paid_one, paid_many, unpaid, firmkit, openpolsia,
 //   moves (the account is W's and moves to the BV: entity.ts)
 // A variant is the brand and the plan: free; paid_one or paid_many (an
-// active subscription: it paid for its period, so it gets pricing v3's
-// credit, v3-subscribers.ts); unpaid (a live subscription whose period
-// isn't paid: trialing, past due, unpaid, incomplete, paused: no credit). The
+// active subscription: it becomes a monthly top-up, v3-subscribers.ts);
+// unpaid (a live subscription whose period isn't paid: trialing, past due,
+// unpaid, incomplete, paused: it ends). The
 // values are put in after the markdown is turned into text and HTML, so a
 // name can't add a link; a first name that isn't one plain word is
 // "there". Text left in [brackets] (an unfilled "[move date]") stops the
@@ -56,7 +55,6 @@
 //   starts the count again.
 // - sent: user_terms gets the notice's terms version as notified
 //   (terms-versions.ts).
-import { EARLY_BUILDER_MONTHS } from "./pricing";
 import { ALL_BRANDS, brandMail, brandOf, type Brand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
@@ -98,7 +96,7 @@ export const NOTICE_STOP = { bounces: 5, bounceRate: 0.02, complaints: 2, compla
 /** stripe.ts LIVE_SUBSCRIPTION_STATES (not imported: that module brings Stripe's SDK) */
 const LIVE_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
 
-export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new", "credit_usd"] as const;
+export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new"] as const;
 export const FLAGS = ["free", "paid", "paid_one", "paid_many", "unpaid", "firmkit", "openpolsia", "moves"] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
 type Flag = (typeof FLAGS)[number];
@@ -164,9 +162,7 @@ export function valuesFor(r: Recipient): { values: Record<Placeholder, string>; 
     plan_companies: String(n),
     plan_monthly_old: usd((r.planUnitCents ?? 5000) * n),
     plan_companies_new: String(newCount),
-    plan_monthly_new: usd(PLAN_MOVE_UNIT_CENTS * newCount),
-    // Pricing v3: the credit when the plan ends (v3-subscribers.ts: EARLY_BUILDER_MONTHS of the fee they pay now)
-    credit_usd: usd((r.planUnitCents ?? 5000) * n * EARLY_BUILDER_MONTHS)
+    plan_monthly_new: usd(PLAN_MOVE_UNIT_CENTS * newCount)
   };
   const flags: Record<Flag, boolean> = {
     free: r.plan === "free",
@@ -303,6 +299,8 @@ export async function noticeHash(env: Pick<Env, "DB" | "BV_FROM">, n: Draft): Pr
   return (await sha256Hex(JSON.stringify([n.subject, n.body, n.reply_to || "", n.terms_version || "", v?.terms_hash || "", v?.privacy_hash || "", env.BV_FROM || "", BV_ALL_FROM]))).slice(0, 16);
 }
 
+/** The notice of 16 December 2026 that told every account about the move */
+const MOVE_TOLD = "move-subprocessors-2027-01";
 const MOVES_BLOCK = /\{\{#if moves\}\}([\s\S]*?)\{\{\/if\}\}/g;
 
 /** Why a text can't tell people about the BV, or null. Until every account
@@ -365,8 +363,8 @@ export async function noticeRecipients(
       continue;
     }
     // A live subscription (stripe.ts LIVE_SUBSCRIPTION_STATES). Only an
-    // active one paid for its period: pricing v3 credits only those
-    // (v3-subscribers.ts), so the others are "unpaid" (no credit text)
+    // active one becomes a monthly top-up (v3-subscribers.ts), so the
+    // others are "unpaid" (theirs ends)
     const status = String(u.subscription_status || "");
     const live = LIVE_STATES.includes(status);
     const n = live ? Math.max(1, Number(u.subscribed_company_count) || 0) : 0;
@@ -594,12 +592,14 @@ export async function sendNotice(
   const move = moveProblem(n, t);
   if (move) return { status: 400, body: { error: move } };
   // The line on the move to the BV (entity.ts): only once the sale is signed
-  // (BV_FROM), and to an account that moves at least 30 days ahead (terms §16)
+  // (BV_FROM), and to an account that moves at least 30 days ahead (terms
+  // §16), unless the earlier notice of it (MOVE_TOLD) is done: they know, and
+  // keep that notice's right to leave with a refund (entity.ts LEAVE_BEFORE)
   if (n.body.includes("{{#if moves}}")) {
     if (bvFrom(env) === null) return { status: 409, body: { error: "BV_FROM isn't set: the sale to the BV isn't signed, so nobody can be told they move to it" } };
     if (!bvSignsUp(env, t)) return { status: 409, body: { error: `Wait until BV_FROM (${env.BV_FROM}): until then W sells, and the text says the BV does` } };
     const left = Math.floor((Date.parse(BV_ALL_FROM) - t) / 86400_000);
-    if (left < 30 && recipients.some((r) => r.moves && due(r))) return { status: 409, body: { error: `Only ${left} days until ${BV_ALL_FROM}: accounts that move get 30 (terms §16). Set a later BV_ALL_FROM, in the notice and the pages too` } };
+    if (left < 30 && recipients.some((r) => r.moves && due(r)) && (await getNotice(env.DB, MOVE_TOLD))?.status !== "done") return { status: 409, body: { error: `Only ${left} days until ${BV_ALL_FROM}: accounts that move get 30 (terms §16). Set a later BV_ALL_FROM, in the notice and the pages too` } };
   }
   /** Not sent and not tried again by itself: a person checks Resend's log
    *  (then retryUsers). Until none are left the notice isn't done. */

@@ -24,7 +24,8 @@ import { creditBuilderShares, shareWindow } from "../src/capabilities/payments/b
 import { TOPUP_KIND, rechargeFailed, rechargeNow, settlePayment } from "../src/capabilities/payments/wallet-stripe";
 import { handleWalletLink, runWalletTool, type WalletCaller } from "../src/capabilities/payments/wallet-tools";
 import { PAYWALL_KEY, expandPaywall, paywall } from "../src/platform/paywall";
-import { v3Subscribers, v3SubscribersStripe } from "../src/capabilities/payments/v3-subscribers";
+import { v3Subscribers, v3SubscribersStripe, type OldPlan } from "../src/capabilities/payments/v3-subscribers";
+import { syncMonthly } from "../src/capabilities/payments/monthly-topup";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 
 let passed = 0;
@@ -130,7 +131,7 @@ await test("the billing part's flag: unset, empty or not a time is off; a time i
   assert.equal(usageMarkupStart({ PRICING_V3_BILLING_FROM: V3 }), Date.parse(V3), "the billing part starts the mark-up");
   const wrangler = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8"));
   const prod = wrangler.env?.prod?.vars ?? {};
-  assert.equal(prod.PRICING_V3_BILLING_FROM ?? "", "", "the notice's date: Jan sets it");
+  assert.equal(prod.PRICING_V3_BILLING_FROM, "2026-12-21T00:00:00Z", "Jan, 18 Dec 2026");
 });
 
 // ---------- The gate ----------
@@ -477,35 +478,58 @@ await test("pages: every marker and block resolved, no plan, trial or plan price
 
 // ---------- The subscribers' route ----------
 
-await test("subscribers: refused without the flag; a dry run changes nothing; apply cancels at period end and credits 2 months once (active only), companies active", async () => {
+await test("old plans to monthly top-ups: the table changes nothing; one at a time, at the amount seen, before the prices start too; a trial ends, a cancelled one is left alone", async () => {
   const { db, d1 } = freshDb();
+  db.exec(readFileSync(join(ROOT, "migrations/0087_notices.sql"), "utf8"));
   db.prepare(`UPDATE "company" SET active = 0 WHERE id = 'c2'`).run();
-  db.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u3', 'cus_trial', 'active') ON CONFLICT DO NOTHING`).run();
-  const cancelled: string[] = [];
+  db.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u3', 'cus_trial', 'active') ON CONFLICT(user_id) DO UPDATE SET stripe_customer_id = 'cus_trial'`).run();
+  db.prepare(`UPDATE user_billing SET stripe_subscription_id = 'sub_a', subscription_status = 'active' WHERE stripe_customer_id = 'cus_ada'`).run();
+  const plan = (id: string, customer: string, o: Partial<OldPlan> = {}, quantity = 1): OldPlan => ({
+    id, customer, status: "active", paused: true, ending: false, discount: false, next: Date.parse("2027-01-09T00:00:00Z") / 1000, card: "pm_" + id, ...o,
+    item: { id: "si_" + id, quantity, price: { id: "price_50", product: "prod_company", unitAmount: 5000, currency: "usd", interval: "month", intervalCount: 1 } }
+  });
+  let plans = [plan("sub_a", "cus_ada", {}, 2), plan("sub_t", "cus_trial", { status: "trialing" }), plan("sub_c", "cus_bob", { ending: true }), plan("sub_x", "cus_nobody")];
+  const did: string[] = [];
+  const keep = { ...v3SubscribersStripe };
   v3SubscribersStripe.product = async () => "prod_company";
-  v3SubscribersStripe.subscriptions = async () => [
-    { id: "sub_a", customer: "cus_ada", status: "active", item: { id: "si_a", quantity: 2, price: { id: "price_50", product: "prod_company", unitAmount: 5000, currency: "usd", interval: "month", intervalCount: 1 } } },
-    { id: "sub_t", customer: "cus_trial", status: "trialing", item: { id: "si_t", quantity: 1, price: { id: "price_50", product: "prod_company", unitAmount: 5000, currency: "usd", interval: "month", intervalCount: 1 } } },
-    { id: "sub_c", customer: "cus_bob", status: "active", item: { id: "si_c", quantity: 1, price: { id: "price_50", product: "prod_company", unitAmount: 5000, currency: "usd", interval: "month", intervalCount: 1 } } },
-    { id: "sub_x", customer: "cus_nobody", status: "active", item: { id: "si_x", quantity: 1, price: { id: "price_50", product: "prod_company", unitAmount: 5000, currency: "usd", interval: "month", intervalCount: 1 } } }
-  ];
-  v3SubscribersStripe.cancelAtPeriodEnd = async (_e, s) => void cancelled.push(s);
-  // sub_a paid in full; a 100% coupon would have paid 0
-  v3SubscribersStripe.lastPaidCents = async (_e, s) => (s === "sub_a" ? 10000 : 0);
-  const base = { DB: d1, STRIPE_SECRET_KEY: "sk", STRIPE_PRICE_COMPANY: "price_50" } as any;
-  const off = await v3Subscribers(base, { apply: true });
-  assert.ok(off.error && cancelled.length === 0, "refused without the notice's date (PRICING_V3_BILLING_FROM)");
-  const env = { ...base, PRICING_V3_BILLING_FROM: V3 };
-  const dry = await v3Subscribers(env);
-  assert.equal(dry.apply, false);
-  assert.equal(cancelled.length, 0);
-  assert.equal(dry.totals.creditUsd, 200, "2 months of $100");
-  assert.deepEqual(dry.ends.map((e) => e.action), ["cancel and credit", "cancel", "cancel", "skip"], "a trial and a 100% coupon: no credit");
-  await v3Subscribers(env, { apply: true });
-  await v3Subscribers(env, { apply: true });
-  assert.deepEqual([...new Set(cancelled)], ["sub_a", "sub_t", "sub_c"]);
-  assert.equal(q(db, "SELECT SUM(amount_micros) AS n FROM wallet_ledger WHERE user_id = 'u1' AND kind = 'plan_credit'")[0].n, 200 * M, "credited once");
-  assert.equal(q(db, `SELECT active FROM "company" WHERE id = 'c2'`)[0].active, 1);
+  v3SubscribersStripe.subscriptions = async () => plans;
+  v3SubscribersStripe.lastPaidCents = async () => 10000;
+  v3SubscribersStripe.cancelAtPeriodEnd = async (_e, id) => void did.push(`end ${id}`);
+  v3SubscribersStripe.toTopup = async (_e, s, userId, cents) => {
+    did.push(`top-up ${s.id} ${userId} ${cents} ${s.card}`);
+    plans = plans.filter((p) => p.id !== s.id);
+    return { id: s.id, customer: s.customer, status: "active", paused: false, userId, itemId: s.item.id, cents, product: "op_wallet_monthly_topup", next: s.next, card: { id: s.card!, label: "visa 4242", fingerprint: "fp_" + s.id } };
+  };
+  try {
+    const off = { DB: d1, STRIPE_SECRET_KEY: "sk", STRIPE_PRICE_COMPANY: "price_50" } as any;
+    const env = { ...off, PRICING_V3_BILLING_FROM: "2099-01-01T00:00:00Z" };
+    const how = async (e = env) => Object.fromEntries((await v3Subscribers(e)).rows.map((r) => [r.subscription, r.action]));
+    assert.deepEqual(await how(), { sub_a: "top-up", sub_t: "end", sub_c: "skip", sub_x: "skip" });
+    const a = (await v3Subscribers(env)).rows.find((r) => r.subscription === "sub_a")!;
+    assert.deepEqual([a.cents, a.nextChargeOn, a.paused], [10000, "2027-01-09", true]);
+    assert.match((await v3Subscribers(env, { subscription: "sub_a", action: "top-up", cents: 5000 })).error!, /It changed/);
+    assert.match((await v3Subscribers(env, { subscription: "sub_c", action: "top-up", cents: 5000 })).error!, /cancelled already/);
+    assert.match((await v3Subscribers(env, { subscription: "sub_t", action: "top-up", cents: 5000 })).error!, /It changed/, "ends now, seen as a top-up");
+    assert.deepEqual(did, [], "nothing so far");
+    assert.deepEqual((await v3Subscribers(env, { subscription: "sub_a", action: "top-up", cents: 10000 })).done, { subscription: "sub_a", action: "top-up", nextChargeOn: "2027-01-09" });
+    await v3Subscribers(env, { subscription: "sub_t", action: "end", cents: 5000 });
+    assert.match((await v3Subscribers(env, { subscription: "sub_a", action: "top-up", cents: 10000 })).error!, /Not on the old plan/, "a second click");
+    assert.deepEqual(did, ["top-up sub_a u1 10000 pm_sub_a", "end sub_t"]);
+    assert.deepEqual({ ...q(db, `SELECT subscription_id, amount_cents, status FROM monthly_topup WHERE user_id = 'u1'`)[0] }, { subscription_id: "sub_a", amount_cents: 10000, status: "active" });
+    assert.deepEqual({ ...q(db, `SELECT subscription_status AS s, stripe_subscription_id AS id FROM user_billing WHERE user_id = 'u1'`)[0] }, { s: "cancelled", id: null }, "no plan any more");
+    assert.equal(q(db, `SELECT active FROM "company" WHERE id = 'c2'`)[0].active, 1);
+    assert.equal((await autoChargeOf(d1, "u1")).ready, true, "the card gate stays open: nothing of theirs stops");
+    assert.equal(q(db, `SELECT purchase_limit_cents AS c FROM wallet WHERE user_id = 'u1'`)[0].c, 0, "their AI buys nothing on the saved card without their yes");
+    // The click died after Stripe's change: Stripe's event puts our records right
+    db.prepare(`UPDATE user_billing SET subscription_status = 'active', stripe_subscription_id = 'sub_a' WHERE user_id = 'u1'`).run();
+    await syncMonthly(env, "sub_a", Date.now(), { id: "sub_a", customer: "cus_ada", status: "active", paused: false, userId: "u1", itemId: "si", cents: 10000, product: "op_wallet_monthly_topup", next: null, card: null });
+    assert.equal(q(db, `SELECT stripe_subscription_id AS id FROM user_billing WHERE user_id = 'u1'`)[0].id, null);
+    // One with a top-up already: the plan only ends, never two charges
+    plans = [plan("sub_b", "cus_ada")];
+    assert.equal((await how()).sub_b, "end");
+  } finally {
+    Object.assign(v3SubscribersStripe, keep);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

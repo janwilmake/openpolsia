@@ -546,7 +546,7 @@ async function v3Plan(env: Env, userId: string, subscribed: boolean): Promise<Re
     name: "free",
     means: `Companies are free and unlimited. Apps' use: $${allowance.usd} a month free for the whole account, then from the usage wallet at cost + 10%.`,
     autoCharge: { ready: auto.ready, card: auto.card },
-    ...(subscribed ? { subscription: "An old Company plan subscription still runs until the end of its paid period." } : {}),
+    ...(subscribed ? { subscription: "An old Company plan subscription still runs. It becomes a monthly top-up of the same amount: what they pay goes into the wallet." } : {}),
     ...(auto.ready ? {} : { next: `Worker apps, phone, ads and email on an own domain need a card: ask the founder once, early. ${CARD_HOW}` })
   };
 }

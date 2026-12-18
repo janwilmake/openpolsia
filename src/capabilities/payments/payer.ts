@@ -51,7 +51,7 @@ const GRACE: readonly PayerEnd[] = ["stopped", "right", "left", "failed", "accou
 /** The price in words: at cost until the mark-up starts (usage.ts) */
 export function priceWords(env: MarkupEnv): string {
   const from = usageMarkupStart(env);
-  return usageMarkupOn(env) ? "cost + 10%" : `at cost, + 10% from ${Number.isFinite(from) ? new Date(from).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : "1 February 2027"}`;
+  return usageMarkupOn(env) ? "cost + 10%" : `at cost, + 10% from ${Number.isFinite(from) ? new Date(from).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : "21 December 2026"}`;
 }
 export const FREE_SHARED = `The first ${money(FREE_ALLOWANCE_USD).replace(".00", "")} a month is free, once for this and your own companies together.`;
 /** What the page says they pay for, kept with the acceptance. */

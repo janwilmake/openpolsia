@@ -103,7 +103,7 @@ const FILES = {
   "launch/payments.md": [[" as Stripe's docs (https://docs.stripe.com/api), mode", " as Stripe's own API, mode"]],
   "launch/legal.md": [
     [/- A live privacy page that names "W, Groningen" as the host:.*\n/, ""],
-    ["- OpenPolsia ({account made before 16 December 2026: until 15 January 2027 W, Groningen, the Netherlands; from 16 January 2027 }Wilmake B.V., Amsterdam, the Netherlands):", "- OpenPolsia ({the business that runs OpenPolsia, its city and country, as https://openpolsia.com/privacy names them} [CONFIRM]):"]
+    ["- OpenPolsia ({account made before 16 December 2026: until 20 December 2026 W, Groningen, the Netherlands; from 21 December 2026 }Wilmake B.V., Amsterdam, the Netherlands):", "- OpenPolsia ({the business that runs OpenPolsia, its city and country, as https://openpolsia.com/privacy names them} [CONFIRM]):"]
   ],
   "launch/invoices.md": [],
   "launch/launch-day.md": [],

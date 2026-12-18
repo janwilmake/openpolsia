@@ -98,7 +98,7 @@
         "JAN_BUILDS_PER_DAY": "0",
         "USAGE_MARKUP_FROM": "",
         "STORAGE_BILLING_FROM": "",
-        "PRICING_V3_BILLING_FROM": "",
+        "PRICING_V3_BILLING_FROM": "2026-12-21T00:00:00Z",
         "APP_TRUST_FROM": "2026-12-16T09:00:00Z",
         "EMA_FROM": "",
         "EMA_COMPANIES": "",

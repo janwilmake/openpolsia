@@ -437,8 +437,8 @@ await test("accepting: only the person themselves, signed in, on this site, with
   assert.deepEqual([row.user_id, row.owner_id, row.limit_cents, row.ended_at], ["pete", "olive", 2500, null]);
   assert.ok(row.told_at, "the company knows");
   assert.match(row.accepted_text, /Not domains, phone numbers, ads/);
-  assert.match(row.accepted_text, /Price: at cost, \+ 10% from 1 February 2027\. The first \$2 a month is free, once for this and your own companies together/);
-  for (const t of [ready.html, mails.find((m) => m.to === "pete@payer.example")!.text]) assert.match(t, /at cost, \+ 10% from 1 February 2027/);
+  assert.match(row.accepted_text, /Price: at cost, \+ 10% from 21 December 2026\. The first \$2 a month is free, once for this and your own companies together/);
+  for (const t of [ready.html, mails.find((m) => m.to === "pete@payer.example")!.text]) assert.match(t, /at cost, \+ 10% from 21 December 2026/);
   assert.equal(priceWords({ USAGE_MARKUP_FROM: "2026-01-01T00:00:00Z" }), "cost + 10%");
   assert.equal((await w.payer()).userId, "pete");
   assert.deepEqual(mails.map((m) => m.to).sort(), ["olive@owner.example", "pete@payer.example"]);

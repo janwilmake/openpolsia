@@ -289,6 +289,9 @@ export async function syncMonthly(env: MonthlyEnv, subscriptionId: string, now =
     )
     .bind(userId, s.id, s.cents || had?.amount_cents || 0, status, live(status) ? next : null, nowIso(now))
     .run();
+  // It was this founder's Company plan (v3-subscribers.ts): no plan any more.
+  // Here, so Stripe's event does it too when the click died halfway
+  await db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled', stripe_subscription_id = NULL WHERE user_id = ? AND stripe_subscription_id = ?`).bind(userId, s.id).run();
   if (endTrialNow) await endTrial(env, userId, s.id, now);
   if (carded) await notifyCompanies(env, userId).catch(() => undefined);
   return monthlyOf(db, userId);
@@ -406,7 +409,7 @@ export async function handleMonthlyEvent(env: MonthlyEnv, event: { type: string;
 // ---------- Changes ----------
 
 /** The subscription's item at `cents` (price_data on our product). */
-const itemPrice = (env: Pick<Env, "STRIPE_TAX">, product: string, cents: number) => ({
+export const itemPrice = (env: Pick<Env, "STRIPE_TAX">, product: string, cents: number) => ({
   currency: "usd",
   product,
   unit_amount: cents,

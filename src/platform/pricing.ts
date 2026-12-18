@@ -29,9 +29,6 @@ export const FREE_ALLOWANCE_USD = 2;
  *  (basis points: 5000 = 50%), and for how long after the handover */
 export const BUILDER_SHARE_BPS = 5000;
 export const BUILDER_SHARE_MONTHS = 12;
-/** Early-builder credit for subscribers when the plan ends: this many
- *  months of their current monthly fee */
-export const EARLY_BUILDER_MONTHS = 2;
 
 /** When v3 went live (ms): builder shares count from here (builder-share.ts). */
 export const PRICING_V3_START = Date.parse("2026-12-08T11:00:00Z");
