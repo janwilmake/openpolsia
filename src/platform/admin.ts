@@ -554,7 +554,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const rows = await onboardingRows(env.DB, adminEmails(env)).catch(() => null);
     // The interview's pasted plan: on the page only; here whether there is one, its size and date
-    const lean = (r: OnboardingRow) => ({ ...r, firstPlan: r.firstPlan ? { summaryLength: r.firstPlan.summary.length, planLength: r.firstPlan.plan.length, at: r.firstPlan.at, text: "on the page" } : null });
+    const lean = (r: OnboardingRow) => ({ ...r, firstPlan: r.firstPlan ? { summaryLength: r.firstPlan.summary.length, planLength: r.firstPlan.plan.length, at: r.firstPlan.at, source: r.firstPlan.source ?? null, text: "on the page" } : null });
     return rows ? json({ people: rows.map((r) => lean(r.profile ? { ...r, profile: { ...r.profile, photo: r.profile.photo ? `${r.profile.photo.length} characters (on the page)` : null } } : r)) }) : json({ error: "Not available (migration 0172 not applied, or the query failed)." }, 503);
   }
   const profileMatch = path.match(/^\/admin\/api\/onboarding\/([A-Za-z0-9_-]{1,64})$/);

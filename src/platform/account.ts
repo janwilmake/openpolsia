@@ -428,7 +428,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // What we noted about them from public sources (pages/admin-onboarding.ts)
       profile: cleanAll(await rows(db, `SELECT headline, business, niche, fit, finding, next, links, photo, photo_source, updated_at FROM founder_profile WHERE user_id = ?`, userId)),
       // The plan and summary they pasted after the interview (first-run.ts)
-      firstPlan: cleanAll(await rows(db, `SELECT summary, plan, created_at, updated_at FROM first_plan WHERE user_id = ?`, userId)),
+      firstPlan: cleanAll(await rows(db, `SELECT summary, plan, source, created_at, updated_at FROM first_plan WHERE user_id = ?`, userId)),
+      planMailCode: cleanAll(await rows(db, `SELECT code, lang, created_at FROM plan_mail_code WHERE user_id = ?`, userId)),
       // The waiting list: the number they left for a call, Jan's welcome (waitlist.ts)
       waitlist: cleanAll(await rows(db, `SELECT phone, phone_at, consented_at, consent_text, welcome_at, notified_at, links_at, links_noted_at FROM waitlist_contact WHERE user_id = ?`, userId)),
       // The daily ideas (ideas/): the days it ran, the emails, the ideas, their answers to them
@@ -784,6 +785,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM founder_profile WHERE user_id = ?`,
     `DELETE FROM waitlist_contact WHERE user_id = ?`,
     `DELETE FROM first_plan WHERE user_id = ?`,
+    `DELETE FROM plan_mail_code WHERE user_id = ?`,
     `DELETE FROM mail_steps WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
