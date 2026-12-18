@@ -31,7 +31,7 @@
 import type { Env } from "../../platform/types";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { reserveDailyLimit } from "../../platform/caps";
-import { companyBrand, onBrandSite } from "../../platform/brand";
+import { companyBrand } from "../../platform/brand";
 import { inTeamOrInvited, inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { sendPlatformEmail } from "../email/mail";
 import { CONSENT_HEADERS, teamPageHTML } from "../../mcp/pages/mcp-consent";
@@ -200,7 +200,7 @@ async function clientSetupOn(db: D1Database): Promise<boolean> {
 export async function startClientSetup(
   env: Env,
   companyId: string,
-  o: { country?: string; email: string; name: string | null; invitedBy: { id: string; email: string; name: string | null }; origin: string },
+  o: { country?: string; email: string; name: string | null; invitedBy: { id: string; email: string; name: string | null; /** Their address is verified: answers go to it */ verified?: boolean }; origin: string },
   now = Date.now()
 ): Promise<{ emailed: boolean; to: string; expiresAt: string; replaced: boolean } | { error: string; status: number }> {
   if (!(await clientSetupOn(env.DB))) return { error: NOT_ON, status: 503 };
@@ -243,8 +243,7 @@ export async function startClientSetup(
   const who = o.invitedBy.name ? `${o.invitedBy.name} (${o.invitedBy.email})` : o.invitedBy.email;
   const short = o.invitedBy.name || o.invitedBy.email;
   const brand = await companyBrand(env.DB, companyId);
-  // On the brand's site, the sender's own domain (not firmkit.cc, the connection's)
-  const base = onBrandSite(`${o.origin.replace(/\/$/, "")}/`, brand).replace(/\/$/, "");
+  const base = o.origin.replace(/\/$/, "");
   const url = base + PAYMENTS_SETUP_PATH + token;
   const first = (o.name || "").split(/\s+/)[0];
   const fee = feeTextNow(env);
@@ -264,7 +263,7 @@ export async function startClientSetup(
         "",
         `Start here: ${url}`,
         "",
-        `The link works ${SETUP_LINK_DAYS} days. How we handle your details: ${base}/privacy. Questions: reply to this email to reach ${short}. Don't know them? Ignore this email.`,
+        `The link works ${SETUP_LINK_DAYS} days. How we handle your details: ${base}/privacy. Questions: ${o.invitedBy.verified ? `reply to this email to reach ${short}` : `ask ${short}`}. Don't know them? Ignore this email.`,
         "",
         `Sent by OpenPolsia for ${short}`
       ].join("\n"),
@@ -276,7 +275,7 @@ export async function startClientSetup(
       },
       brand,
       // A letter from the one who builds it (PlatformEmail.sentFor), as a team invite
-      sentFor: o.invitedBy
+      sentFor: { name: o.invitedBy.name, email: o.invitedBy.email, verified: !!o.invitedBy.verified }
     },
     `payments-setup:${companyId}:${now}`
   ).catch(() => false);

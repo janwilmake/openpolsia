@@ -57,6 +57,7 @@ import { moneyText as money } from "./stripe-connect";
 import type { CompanyApps } from "../hosting/apps";
 import type { CompanyStripe } from "./stripe-apps";
 import { DEFAULT_BRAND, companyBrand, linkSite } from "../../platform/brand";
+import { emailVerified } from "../../platform/invite-why";
 import { localMethodsNote, localMethodsOn } from "./stripe-local-methods";
 import { isSharing, sharingBlocker } from "./stripe-sharing";
 import { liveAccountIdOf, makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, sellerError, sharedOn, sharedView, supportPhoneOf } from "./stripe-owner";
@@ -424,7 +425,7 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
           country: String(p.country || ""),
           email: p._for_email,
           name: typeof p._for_name === "string" ? p._for_name : null,
-          invitedBy: { id: owner.id, email: owner.email, name: owner.name },
+          invitedBy: { id: owner.id, email: owner.email, name: owner.name, verified: await emailVerified(o.env.DB, owner.id) },
           origin: site
         });
         if ("error" in r) return { error: r.error, close: r.status === 409 };

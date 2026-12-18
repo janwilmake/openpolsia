@@ -402,7 +402,7 @@ await test("invite: the owner invites by email; we email the link; the answer ha
   assert.equal(mails[0].from, '"Olive Owner via OpenPolsia" <noreply@openpolsia.com>');
   assert.equal(mails[0].replyTo, "owner@example.com");
   assert.ok(mails[0].text.includes(bobInvite), "the email has the link");
-  assert.match(mails[0].text, /The link is for bob@example\.com and works 7 days\. Reply to this email to reach Olive Owner\. Don't know Olive Owner\? Ignore this email\.\n\nSent by OpenPolsia for Olive Owner$/);
+  assert.match(mails[0].text, /It's for bob@example\.com\. The link works 7 days\. Reply to this email to reach Olive Owner\. Don't know Olive Owner\? Ignore this email\.\n\nSent by OpenPolsia for Olive Owner$/);
   assert.ok(notes.some((n) => n.company === "c1" && n.text === "owner@example.com invited bob@example.com as a member."));
   const row = q(`SELECT email, role, invited_by, token_hash FROM company_invite`)[0];
   assert.deepEqual([row.email, row.role, row.invited_by], ["bob@example.com", "member", "u1"]);
@@ -2126,12 +2126,8 @@ await test("both brands: the members tool is the same on firmkit.cc; its invite 
   const b = (await rpc(bob.token, "tools/list")).result.tools.find((t: any) => t.name === "manageTeam");
   assert.deepEqual(a.inputSchema, b.inputSchema);
   assert.equal(a.annotations.destructiveHint, true);
-  mails.length = 0;
   const r = await tool(fk.token, "members", { action: "invite", email: "frank@example.com", company: "acme" }, FIRMKIT);
   assert.match(r.data.url, /^https:\/\/firmkit\.cc\/invite\/opiv_/);
-  // The email's link is on the sender's own domain (the company's brand), no redirect
-  assert.ok(mails[0].text.includes(`Join Acme: https://openpolsia.com${new URL(r.data.url).pathname}`), mails[0].text);
-  assert.ok(!mails[0].text.includes("firmkit.cc"));
 });
 
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, description, method, created_at) VALUES ('c50', 'u1', 'Why <b>Co</b>', 'whyco', 'Handmade lamps from Utrecht. Since 1990.', 'describe', ?)`).run(nowIso);

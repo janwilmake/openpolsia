@@ -80,8 +80,8 @@ import { recordAccepted, unacceptedTerms } from "../platform/terms-versions";
 import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
-import { companyBrand, linkSite, onBrandSite } from "../platform/brand";
-import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, mailName, oneLine, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
+import { companyBrand, linkSite } from "../platform/brand";
+import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, emailVerified, inviteMail, mailName, oneLine, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
 import { startForMember } from "../platform/start-flow";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
@@ -303,7 +303,7 @@ async function teamNote(env: Env, companyId: string, text: string): Promise<void
 /** The handover email: what moves, the link, who may use it. A letter
  *  from the owner, sent by us for them (PlatformEmail.sentFor), as the
  *  invite (invite-why.ts inviteMail). */
-function handoverMailOf(v: { to: string; url: string; company: string; by: { email: string; name: string | null }; carries: HandoverCarries; origin: string; invite: boolean; days: number }) {
+function handoverMailOf(v: { to: string; url: string; company: string; by: { email: string; name: string | null; verified?: boolean }; carries: HandoverCarries; origin: string; invite: boolean; days: number }) {
   const name = mailName(v.by.name, []);
   const from = name || v.by.email;
   return {
@@ -320,19 +320,19 @@ function handoverMailOf(v: { to: string; url: string; company: string; by: { ema
       "",
       `Review and accept: ${v.url}`,
       "",
-      `${v.invite ? `Sign in as ${v.to} with Google, or get a sign-in link by email on the page.` : `Sign in with Google as ${v.to}.`} The link works ${v.days} day${v.days === 1 ? "" : "s"}. Nothing changes until you accept. Reply to this email to reach ${from}.`,
+      `${v.invite ? `Sign in as ${v.to} with Google, or get a sign-in link by email on the page.` : `Sign in with Google as ${v.to}.`} The link works ${v.days} day${v.days === 1 ? "" : "s"}. Nothing changes until you accept.${v.by.verified ? ` Reply to this email to reach ${from}.` : ""}`,
       "",
       "Don't know them? Ignore this email.",
       "",
       `Sent by OpenPolsia for ${from}`
     ].join("\n"),
     look: { links: [{ url: billingUrl(v.origin), words: "your card with auto-recharge" }] },
-    sentFor: { name, email: v.by.email }
+    sentFor: { name, email: v.by.email, verified: !!v.by.verified }
   };
 }
 
 /** The invite's email (a member or an admin), with `send`. false: it didn't go out. */
-async function emailInvite(env: Env, send: typeof sendMail, v: { id: string; email: string; url: string; companyId: string; company: string; why: string | null; by: { email: string; name: string | null }; /** Sent again: the days left, and a key of its own */ again?: { days: number; key: string } }): Promise<boolean> {
+async function emailInvite(env: Env, send: typeof sendMail, v: { id: string; email: string; url: string; companyId: string; company: string; why: string | null; by: { email: string; name: string | null; verified?: boolean }; /** Sent again: the days left, and a key of its own */ again?: { days: number; key: string } }): Promise<boolean> {
   // A company that holds customer data: the invite goes out, without the
   // inviter's own words, while Resend has no DPA (subprocessors.ts)
   const why = v.why && (await requireDpa(env.DB, v.companyId, "resend").catch(() => "unread")) ? null : v.why;
@@ -388,9 +388,10 @@ export async function sendHeldInvites(env: Env, now = Date.now()): Promise<numbe
   return sent;
 }
 
-async function userOf(db: D1Database, id: string): Promise<{ id: string; email: string; name: string | null } | null> {
+/** verified: the address is verified (sentFor: only then Reply-To it) */
+async function userOf(db: D1Database, id: string): Promise<{ id: string; email: string; name: string | null; verified: boolean } | null> {
   const u = await db.prepare(`SELECT id, email, name FROM "user" WHERE id = ?`).bind(id).first<{ id: string; email: string | null; name: string | null }>();
-  return u ? { id: u.id, email: String(u.email ?? ""), name: u.name } : null;
+  return u ? { id: u.id, email: String(u.email ?? ""), name: u.name, verified: await emailVerified(db, u.id) } : null;
 }
 
 /** The members tool (mcp-account.ts runs it as an account tool). */
@@ -511,12 +512,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const by = `${me.email}`;
   const days = INVITE_TTL_MS / 86400_000;
 
-  // Its links on the brand's site (onBrandSite: not on firmkit.cc, the connection's)
-  const handoverMail = async (to: string, url: string, carries: HandoverCarries, invite = false) => {
-    const brand = await companyBrand(db, c.id);
-    const origin = onBrandSite(`${state.origin}/`, brand).replace(/\/$/, "");
-    return { ...handoverMailOf({ to, url: onBrandSite(url, brand), company: c.name, by: me, carries, origin, invite, days: TRANSFER_TTL_MS / 86400_000 }), brand };
-  };
+  const handoverMail = (to: string, url: string, carries: HandoverCarries, invite = false) => handoverMailOf({ to, url, company: c.name, by: me, carries, origin: state.origin, invite, days: TRANSFER_TTL_MS / 86400_000 });
 
   /** A handover, an admin invite, a member made admin: only the founder's
    *  own confirm in their browser, with a passkey (confirmations.ts). Nothing
@@ -592,7 +588,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || "Another handover opened just now: list shows it.");
     }
     const url = state.origin + TRANSFER_PATH + token;
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, await handoverMail(p.email, url, carries), `team-transfer:${c.id}:${now}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(p.email, url, carries), brand: await companyBrand(db, c.id) }, `team-transfer:${c.id}:${now}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} proposed ${p.email} as the new owner.`));
     return answer({
       proposed: p.email,
@@ -624,7 +620,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || full());
     }
     const url = state.origin + INVITE_PATH + token;
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, await handoverMail(email, url, carries, true), `team-invite:${id}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, carries, true), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} invited ${email} as the owner (handover).`));
     return answer({
       invited: email,

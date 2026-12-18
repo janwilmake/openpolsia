@@ -25,7 +25,7 @@ import { LANG_CODES } from "../src/platform/strings";
 import { janWelcome } from "../src/platform/waitlist";
 import { addressProblem, SENT_FOR } from "./email-addresses";
 import { sendPlatformEmail, type PlatformEmail } from "../src/capabilities/email/mail";
-import { viaName } from "../src/capabilities/email/platform-email";
+import { displayName, SENT_FOR_PER_DAY, viaName } from "../src/capabilities/email/platform-email";
 import { sampleReminders } from "../src/capabilities/payments/stripe-onboarding-reminder";
 import { ownerEmail, restEmail } from "../src/capabilities/email/owner-mail";
 
@@ -301,40 +301,75 @@ await test("a person's letter to another (sentFor): only in the files listed, ea
 await test("viaName: the person's name as words, else the brand's", () => {
   assert.equal(viaName("Sam Baker", "Firmkit"), "Sam Baker via Firmkit");
   assert.equal(viaName("  J. van der Berg ", "Firmkit"), "J. van der Berg via Firmkit");
-  assert.equal(viaName('Baker, "Sam" <sam@evil.example>', "Firmkit"), "Firmkit", "an address in it");
-  assert.equal(viaName("Booking.com", "Firmkit"), "Firmkit", "a domain");
+  assert.equal(viaName("ＰａｙＰａｌ", "Firmkit"), "PayPal via Firmkit", "as a mail app reads it (NFKC)");
+  assert.equal(viaName("Zoë Müller", "Firmkit"), "Zoë Müller via Firmkit");
+  for (const bad of ['Baker, "Sam" <sam@evil.example>', "Booking.com", "paypal。com", "paypal．com", "paypal｡com", "x".repeat(61), "=?utf-8?B?PGNlb0BiYW5rLmNvbT4=?=", "Firmkit Security", "FIRMKIT support", "Open Polsia", "ＦｉｒｍＫｉｔ", "12345"])
+    assert.equal(viaName(bad, "Firmkit"), "Firmkit", bad);
   assert.equal(viaName("Sam\r\nBcc: x", "Firmkit"), "Sam Bcc x via Firmkit", "no header in it");
+  assert.equal(viaName("Sam? =x", "Firmkit"), "Sam x via Firmkit", "no = or ?");
   assert.equal(viaName(null, "OpenPolsia"), "OpenPolsia");
-  assert.equal(viaName("x".repeat(61), "Firmkit"), "Firmkit");
 });
 
-/** One mail as it goes to Resend (sendPlatformEmail with a fake fetch); the
- *  Cloudflare binding on, to see it isn't used */
-async function onTheWire(mail: PlatformEmail, key?: string): Promise<{ url: string; key: string | null; body: any; cloudflare: number }> {
+await test("the From name on the wire: ASCII quoted; else MIME encoded words of at most 75 characters (SES needs them)", () => {
+  assert.equal(displayName("Sam Baker via Firmkit"), '"Sam Baker via Firmkit"');
+  const decode = (h: string) => h.split(" ").map((w) => new TextDecoder().decode(Uint8Array.from(atob(w.match(/^=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=$/)![1]), (c) => c.charCodeAt(0)))).join("");
+  for (const name of ["Zoë Müller via Firmkit", "李小龙 via Firmkit", "Ærøskøbing Bådeværft Æblegården Sønderjylland via Firmkit"]) {
+    const h = displayName(name);
+    assert.match(h, /^=\?UTF-8\?B\?/);
+    assert.ok(h.split(" ").every((w) => w.length <= 75), h);
+    assert.equal(decode(h), name);
+  }
+});
+
+/** One mail as it goes to Resend (sendPlatformEmail with a fake fetch): the
+ *  Cloudflare binding on, to see it isn't used; daily_cap counted in a map.
+ *  refuse: Resend says the first address's domain isn't verified */
+const caps = new Map<string, number>();
+async function onTheWire(mail: PlatformEmail, key?: string, refuse = false): Promise<{ sent: boolean; url: string; key: string | null; body: any; bodies: any[]; cloudflare: number }> {
   const real = globalThis.fetch;
   const w = (globalThis as any).__workersEnv;
+  const had = { PLATFORM_MAIL: w.PLATFORM_MAIL, DB: w.DB };
   let cloudflare = 0;
-  const had = w.PLATFORM_MAIL;
   w.PLATFORM_MAIL = { send: async () => (cloudflare++, { messageId: "cf" }) };
-  let got: { url: string; key: string | null; body: any } = { url: "", key: null, body: null };
-  globalThis.fetch = (async (u: string, init: RequestInit) => ((got = { url: String(u), key: new Headers(init.headers).get("idempotency-key"), body: JSON.parse(String(init.body)) }), new Response('{"id":"1"}'))) as typeof fetch;
+  w.DB = {
+    prepare: (sql: string) => ({
+      bind: (...a: any[]) => ({
+        first: async () => {
+          if (!sql.includes("INSERT INTO daily_cap")) return null;
+          const n = (caps.get(a[1]) ?? 0) + 1;
+          if (n > a[2]) return null;
+          caps.set(a[1], n);
+          return { n };
+        },
+        run: async () => ({})
+      })
+    })
+  };
+  const bodies: any[] = [];
+  let got = { url: "", key: null as string | null };
+  globalThis.fetch = (async (u: string, init: RequestInit) => {
+    got = { url: String(u), key: new Headers(init.headers).get("idempotency-key") };
+    bodies.push(JSON.parse(String(init.body)));
+    return refuse && bodies.length === 1 ? new Response('{"message":"The firmkit.ai domain is not verified"}', { status: 403 }) : new Response('{"id":"1"}');
+  }) as typeof fetch;
   try {
-    assert.equal(await sendPlatformEmail("k", mail, key), true);
+    const sent = await sendPlatformEmail("k", mail, key);
+    return { sent, ...got, body: bodies.at(-1), bodies, cloudflare };
   } finally {
     globalThis.fetch = real;
-    w.PLATFORM_MAIL = had;
+    Object.assign(w, had);
   }
-  return { ...got, cloudflare };
 }
+
+const SAMPLE_CARD = (brand: Brand) => ({ line: "Sourdough bread, baked every morning in Utrecht.", slug: "sample-bakery", hosts: [`sample-bakery.${brand.appsDomain}`] });
+const SAM = { email: "sam@example.com", name: "Sam Baker", verified: true };
 
 await test("the team invite on the wire: from the inviter via the brand, Reply-To them, a plain letter with one link of ours, through Resend", async () => {
   for (const brand of ALL_BRANDS) {
-    const card = { line: "Sourdough bread, baked every morning in Utrecht.", slug: "sample-bakery", hosts: [`sample-bakery.${brand.appsDomain}`] };
-    // The connection's site may be a former one (firmkit.cc): the link is on the brand's
-    const url = `https://${brand.formerSiteDomains[0] ?? brand.siteDomain}/invite/opiv_sample`;
-    const m = inviteMail({ to: "alex@example.com", url, company: "Sample Bakery", by: { email: "sam@example.com", name: "Sam Baker" }, why: "Can you do the photos and the opening hours?", card, brand, days: 7 });
-    const sent = await onTheWire(m, "team-invite:inv_1");
     const link = `https://${brand.siteDomain}/invite/opiv_sample`;
+    const m = inviteMail({ to: "alex@example.com", url: link, company: "Sample Bakery", by: SAM, why: "Can you do the photos and the opening hours?", card: SAMPLE_CARD(brand), brand, days: 7 });
+    const sent = await onTheWire(m, "team-invite:inv_1");
+    assert.ok(sent.sent);
     assert.equal(sent.url, "https://api.resend.com/emails");
     assert.equal(sent.cloudflare, 0, "not through Cloudflare, even with it on");
     assert.equal(sent.key, "team-invite:inv_1", "the idempotency key kept");
@@ -354,7 +389,7 @@ await test("the team invite on the wire: from the inviter via the brand, Reply-T
         "",
         `Join Sample Bakery: ${link}`,
         "",
-        "The link is for alex@example.com and works 7 days. Reply to this email to reach Sam Baker. Don't know Sam Baker? Ignore this email.",
+        "It's for alex@example.com. The link works 7 days. Reply to this email to reach Sam Baker. Don't know Sam Baker? Ignore this email.",
         "",
         `Sent by ${brand.name} for Sam Baker`
       ].join("\n")
@@ -371,17 +406,40 @@ await test("the team invite on the wire: from the inviter via the brand, Reply-T
   }
 });
 
-await test("the team invite: no name, or one that holds an address: the email, and the brand's name in From", async () => {
+await test("the team invite: an address not verified: no Reply-To and no reply line; no name, or one that holds an address: the email, and the brand's name in From", async () => {
   const brand = ALL_BRANDS[1];
   const card = { line: null, slug: "acme", hosts: [] };
   for (const name of [null, "Go to evil.example now"]) {
     const sent = await onTheWire(inviteMail({ to: "a@example.com", url: "https://firmkit.ai/invite/x", company: "Acme", by: { email: "owner@example.com", name }, why: null, card, brand, days: 1 }));
     assert.equal(sent.body.from, `"${brand.name}" <noreply@${brand.mailDomain}>`);
-    assert.equal(sent.body.reply_to, "owner@example.com");
+    assert.equal(sent.body.reply_to, undefined, "not verified: no Reply-To");
     assert.equal(sent.body.subject, "owner@example.com invited you to Acme");
-    assert.match(sent.body.text, /^Hi,\n\nowner@example\.com invited you to join Acme on Firmkit\.\n\nJoin Acme: https:\/\/firmkit\.ai\/invite\/x\n\nThe link is for a@example\.com and works 1 day\./);
+    assert.equal(sent.body.text, "Hi,\n\nowner@example.com invited you to join Acme on Firmkit.\n\nJoin Acme: https://firmkit.ai/invite/x\n\nIt's for a@example.com. The link works 1 day. Don't know owner@example.com? Ignore this email.\n\nSent by Firmkit for owner@example.com");
     assert.ok(!/evil/.test(JSON.stringify(sent.body)));
   }
+});
+
+await test("a person's letter: a Unicode name goes as encoded words; from OpenPolsia's address (firmkit.ai not verified at Resend) it says via OpenPolsia", async () => {
+  const brand = ALL_BRANDS.find((b) => b.id === "firmkit")!;
+  const m = inviteMail({ to: "a@example.com", url: "https://firmkit.ai/invite/x", company: "Acme", by: { email: "zoe@example.com", name: "Zoë", verified: true }, why: null, card: { line: null, slug: "acme", hosts: [] }, brand, days: 7 });
+  const sent = await onTheWire(m, "team-invite:inv_2", true);
+  assert.ok(sent.sent);
+  assert.deepEqual(sent.bodies.map((b) => b.from), [`${displayName("Zoë via Firmkit")} <noreply@firmkit.ai>`, `${displayName("Zoë via OpenPolsia")} <noreply@openpolsia.com>`]);
+  assert.match(sent.bodies[0].from, /^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?= <noreply@firmkit\.ai>$/);
+  assert.equal(sent.key, "team-invite:inv_2:openpolsia");
+});
+
+await test("one sender: at most SENT_FOR_PER_DAY letters a day, all kinds together; another sender isn't held up", async () => {
+  caps.clear();
+  const brand = ALL_BRANDS[1];
+  const letter = (email: string, subject: string) => ({ to: "x@example.com", subject, text: "Hi", brand, sentFor: { name: "Sam", email, verified: true } });
+  for (let i = 0; i < SENT_FOR_PER_DAY; i++) assert.ok((await onTheWire(letter("Sam@Example.com", i % 2 ? "Sam invited you to A" : "Sam wants to hand A over to you"))).sent, `letter ${i + 1}`);
+  const over = await onTheWire(letter("sam@example.com", "Sam invited you to B"));
+  assert.equal(over.sent, false);
+  assert.equal(over.bodies.length, 0, "nothing sent");
+  assert.ok((await onTheWire(letter("ann@example.com", "Ann invited you to C"))).sent);
+  // Our own mail isn't counted
+  assert.ok((await onTheWire({ to: "x@example.com", subject: "s", text: "Hi", brand })).sent);
 });
 
 await test("a mail of ours that isn't a person's: as before (brand's name, no Reply-To, our look, Cloudflare when on)", async () => {

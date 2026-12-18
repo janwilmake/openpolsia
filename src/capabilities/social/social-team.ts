@@ -45,7 +45,7 @@ import { channelNetwork, decidePostForAccounts, isAccountChannel, networksOf, po
 import { companyBrand } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { sendPlatformEmail, singleAddress } from "../email/mail";
-import { mailName } from "../../platform/invite-why";
+import { emailVerified, mailName } from "../../platform/invite-why";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
 import { readCapped } from "../../mcp/mcp-secret";
@@ -197,7 +197,7 @@ async function emailInvite(env: Env, db: D1Database, companyId: string, companyN
   const code = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const brand = await companyBrand(db, companyId);
   const u = userId ? await db.prepare(`SELECT email, name FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; name: string | null }>().catch(() => null) : null;
-  const by = u?.email ? { email: u.email, name: mailName(u.name, []) } : null;
+  const by = u?.email && userId ? { email: u.email, name: mailName(u.name, []), verified: await emailVerified(db, userId) } : null;
   const who = by ? by.name || by.email : null;
   const text = [
     `Hi ${name},`,
@@ -207,7 +207,7 @@ async function emailInvite(env: Env, db: D1Database, companyId: string, companyN
     `Open it: ${url}?v=${code}`,
     `(works ${INVITE_TTL_MS / 86400_000} days; it also confirms this email, where you then get each post to approve)`,
     "",
-    `Not expecting this? Ignore it.${who ? ` Reply to this email to reach ${who}.` : ""}`,
+    `Not expecting this? Ignore it.${by?.verified ? ` Reply to this email to reach ${who}.` : ""}`,
     "",
     who ? `Sent by ${brand.name} for ${who}` : brand.name
   ].join("\n");

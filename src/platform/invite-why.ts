@@ -8,7 +8,7 @@
 // read by someone else's AI. So: short, one line, no web addresses but the
 // company's own, never in a link, always marked as the inviter's words.
 import { activeOwnDomains, websiteAddress } from "../capabilities/hosting/app-address";
-import { companyBrand, onBrandSite, type Brand } from "./brand";
+import { brandText, companyBrand, type Brand } from "./brand";
 
 export const WHY_MAX = 200;
 export const TASK_MAX = 400;
@@ -55,6 +55,13 @@ export const mailName = (name: string | null, hosts: string[]): string | null =>
   const n = oneLine(name);
   return n && (/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+){1,2}$/u.test(n) || !foreignAddress(n, hosts)) ? n : null;
 };
+
+/** This account's address is verified (a letter sent for them, sentFor:
+ *  only then Reply-To it). Not known, or not readable: no. */
+export async function emailVerified(db: D1Database, userId: string): Promise<boolean> {
+  const u = await db.prepare(`SELECT "emailVerified" AS v FROM "user" WHERE id = ?`).bind(userId).first<{ v: number | null }>().catch(() => null);
+  return Number(u?.v) === 1;
+}
 
 /** What the invite says about the company, from its own records: the first
  *  sentence of its description, when it holds no address (the invite has
@@ -150,11 +157,12 @@ export async function invitedFor(db: D1Database | undefined, companyId: string, 
 
 /** The invite's email: a letter from the inviter, sent by us for them
  *  (PlatformEmail.sentFor: "Sam via Firmkit", answers go to Sam, plain, no
- *  logo or button). Who, why, what the company is, one link on the brand's
- *  site and nothing else: no link to the company's own site (another,
- *  younger domain than the sender's), no images. It holds people's own
- *  words: sent as given (textIsData), with the brand already in it. */
-export function inviteMail(v: { to: string; url: string; company: string; by: { email: string; name: string | null }; why: string | null; card: CompanyCard; brand: Brand; days: number }) {
+ *  logo or button). Who, why, what the company is, one link of ours and
+ *  nothing else: no link to the company's own site (another, younger
+ *  domain than the sender's), no images. "Reply" only when their address
+ *  is verified (then it is the Reply-To). It holds people's own words:
+ *  sent as given (textIsData), with the brand already in it. */
+export function inviteMail(v: { to: string; url: string; company: string; by: { email: string; name: string | null; verified?: boolean }; why: string | null; card: CompanyCard; brand: Brand; days: number }) {
   const name = mailName(v.by.name, v.card.hosts);
   const company = mailName(v.company, v.card.hosts) ?? v.card.slug ?? "a company";
   const who = name ?? v.by.email;
@@ -168,13 +176,13 @@ export function inviteMail(v: { to: string; url: string; company: string; by: { 
       ...(v.why ? ["", `“${v.why}”`] : []),
       ...(v.card.line ? ["", `${company}: ${v.card.line}`] : []),
       "",
-      `Join ${company}: ${onBrandSite(v.url, v.brand)}`,
+      `Join ${company}: ${brandText(v.url, v.brand)}`,
       "",
-      `The link is for ${v.to} and works ${v.days} day${v.days === 1 ? "" : "s"}. Reply to this email to reach ${who}. Don't know ${who}? Ignore this email.`,
+      `It's for ${v.to}. The link works ${v.days} day${v.days === 1 ? "" : "s"}.${v.by.verified ? ` Reply to this email to reach ${who}.` : ""} Don't know ${who}? Ignore this email.`,
       "",
       `Sent by ${v.brand.name} for ${who}`
     ].join("\n"),
-    sentFor: { name, email: v.by.email },
+    sentFor: { name, email: v.by.email, verified: !!v.by.verified },
     brand: v.brand,
     textIsData: true
   };
