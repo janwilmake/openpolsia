@@ -228,7 +228,7 @@ export const CLIENTS: ClientGuide[] = [
     ],
     usesSub: "Mention @OpenPolsia, then ask. Payments, keys and buying are for elsewhere.",
     faq: [
-      ["Why no Stripe in ChatGPT?", 'The payment and billing tools (<code>stripeRead</code>, <code>stripeWrite</code>, <code>walletSettings</code>) are left out in ChatGPT. Setting up payments for your customers works in ChatGPT; charges, refunds and your own card are at <a href="/">openpolsia.com</a> or in Claude.'],
+      ["Why no Stripe in ChatGPT?", 'The payment and billing tools (<code>stripeRead</code>, <code>stripeWrite</code>, <code>walletSettings</code>) are left out in ChatGPT. Setting up payments for your customers works in ChatGPT. Refund a customer in your Stripe dashboard or from Claude; your own card is at <a href="/">openpolsia.com</a>.'],
       ["What else is left out?", "OpenAI's rules for plugins: no adding of API keys or passwords, and no selling of digital goods, so no buying of domains, phone numbers or ads. Also working in your app as you, and moving in an app's data. Do those from Claude or another AI app; your company is the same there."],
       ["Do I need a paid ChatGPT plan?", "OpenAI names Business, Enterprise and Edu for custom MCP servers, with an admin's OK. It isn't clear about Plus and Pro."],
       ["How do I use it in a chat?", "Type <code>@</code>, pick OpenPolsia, then ask in plain words."],

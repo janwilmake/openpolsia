@@ -4373,6 +4373,8 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     for (const id of [CHATGPT_CLIENT_ID, gptName.clientId]) {
       const html = await allowPage(id);
       assert.match(html, /It can't charge or refund in your Stripe account itself/);
+      assert.match(html, /and refund them where you allowed that app to/);
+      assert.match(html, /can use your credit, and your saved card if auto-recharge is on, within your limits/);
       assert.doesNotMatch(html, /Take and refund|spending limits/);
     }
     assert.match(await allowPage(stepClient), /Take and refund Stripe payments/);
