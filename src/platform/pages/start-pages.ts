@@ -44,7 +44,7 @@ export interface StartCompany {
 
 /** First, on every device: a good phone app with many users that takes a
  *  server of your own. Gemini's does only in the US. The rest is under Other. */
-const big = (v: StartView): string[] => ["claude", ...(v.us ? ["gemini-app"] : []), "grok"];
+const big = (v: StartView): string[] => ["claude", ...(v.us ? ["gemini-app"] : []), "grok-bot"];
 /** Can this visitor add it here? */
 const worksHere = (v: StartView, c: ClientGuide): boolean => !v.phone || c.phone === true || (c.phone === "iphone" && !v.android);
 
@@ -223,7 +223,7 @@ const joined = (v: StartView, s: Strings) => (v.joined ? `<p class="in">${icon("
 /** /start/ai: which AI. more: the ones under Other */
 export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }): string {
   const s = stringsOf(v.lang);
-  const hints: Record<string, string> = { claude: s.ai.claude, "gemini-app": s.ai.gemini, grok: s.ai.grok, poke: s.ai.text, pally: s.ai.text };
+  const hints: Record<string, string> = { claude: s.ai.claude, "gemini-app": s.ai.gemini, "grok-bot": s.ai.grokBot, poke: s.ai.text, pally: s.ai.text };
   const opt = (c: ClientGuide, hint = "", off = false) =>
     `<li><button class="opt" name="ai" value="${c.ref}"${off ? " disabled" : ""}><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}${hint ? `<small>${esc(hint)}</small>` : ""}</span>${o.more ? "" : icon("arrow")}</button></li>`;
   const first = big(v);

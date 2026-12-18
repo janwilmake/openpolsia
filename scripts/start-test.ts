@@ -724,7 +724,8 @@ await test("signed in: straight to which AI; noindex, no-store, a strict CSP; no
   assert.equal(end.res.headers.get("x-frame-options"), "DENY");
   assert.match(end.res.headers.get("content-security-policy")!, /default-src 'none'.*frame-ancestors 'none'/);
   assert.match(end.html, /noindex/);
-  assert.deepEqual(choices(end.html), ["claude", "grok"]);
+  assert.deepEqual(choices(end.html), ["claude", "grok-bot"]);
+  assert.ok(end.html.includes(en.ai.grokBot) && !/>Grok<small/.test(end.html), "Grok Bot, not Grok, with its own hint");
   assert.ok(end.html.includes('href="/start/ai?more=1"'));
   assert.ok(!/surprise|your idea|grow my company/i.test(end.html));
   assert.equal(onboardingOf("ann@example.com"), null);
@@ -1001,14 +1002,14 @@ await test("install steps: each AI's own link or command with this flow's addres
 await test("on a phone: Claude works there, ChatGPT and the desktop apps say to open it on a computer", async () => {
   const b = new Browser(IPHONE);
   const picker = await signIn(b, "phil@example.com");
-  assert.deepEqual(choices(picker.html), ["claude", "grok"]);
+  assert.deepEqual(choices(picker.html), ["claude", "grok-bot"]);
   const claude = await b.followed(await b.post("/start/ai", { ai: "claude" }));
   assert.ok(claude.html.includes("claude.ai/customize/connectors") && claude.html.includes(en.connect.claudePhone) && !claude.html.includes("not the Claude app"));
   const gpt = await b.followed(await b.post("/start/ai", { ai: "chatgpt" }));
   assert.ok(gpt.html.includes("<code>openpolsia.com/start</code>") && !gpt.html.includes("chatgpt.com/plugins"));
   // Greyed out, and still answered when it is opened directly
   const more = (await b.go("/start/ai?more=1")).html;
-  assert.deepEqual(choices(more).sort(), ["gemini-app", "grok-bot", "claude-cowork", "raycast", "poke", "pally"].sort());
+  assert.deepEqual(choices(more).sort(), ["gemini-app", "grok", "claude-cowork", "raycast", "poke", "pally"].sort());
   const off = choices(more, true);
   assert.equal(off[0], "chatgpt");
   assert.deepEqual([off.length, more.split(en.ai.notOnPhone).length - 1], [CLIENTS.length - 9, CLIENTS.length - 9]);
@@ -1046,8 +1047,8 @@ await test("Gemini: second in the US only; inside another app's browser: this pa
     Object.defineProperty(request, "cf", { value: { country } });
     return (await worker.fetch(request as any, env, ctx)).text();
   };
-  assert.deepEqual(choices(await at("/start/ai", "US")), ["claude", "gemini-app", "grok"]);
-  assert.deepEqual(choices(await at("/start/ai", "NL")), ["claude", "grok"]);
+  assert.deepEqual(choices(await at("/start/ai", "US")), ["claude", "gemini-app", "grok-bot"]);
+  assert.deepEqual(choices(await at("/start/ai", "NL")), ["claude", "grok-bot"]);
   assert.ok(!(await at("/start/ai?more=1", "US")).includes('value="gemini-app"'));
   assert.ok((await at("/start/ai?more=1", "NL")).includes(`<small>${en.ai.us}</small>`));
   const inside = [
@@ -1237,8 +1238,8 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
   assert.ok(mail.text.includes("Log in als bakker@example.com:") && mail.text.includes(nl.mail.ignore) && !/\{\w+\}/.test(mail.text));
   shown((await b.go(new URL(link).pathname + new URL(link).search)).html, nl.signIn.confirmTitle, "Als bakker@example.com.");
   const ai = await openLink(b, link);
-  shown(ai.html, nl.ai.title, nl.ai.grok);
-  for (const ref of ["claude", "chatgpt", "claude-code", "cursor", "grok", "poke", "pally", "gemini-app", "zed"]) shown((await b.followed(await b.post("/start/ai", { ai: ref }))).html, nl.connect.waiting, ref === "zed" ? nl.connect.english : nl.connect.another);
+  shown(ai.html, nl.ai.title, nl.ai.grokBot);
+  for (const ref of ["claude", "chatgpt", "claude-code", "cursor", "grok", "grok-bot", "poke", "pally", "gemini-app", "zed"]) shown((await b.followed(await b.post("/start/ai", { ai: ref }))).html, nl.connect.waiting, ref === "zed" ? nl.connect.english : nl.connect.another);
   assert.equal(flowOf("bakker@example.com").lang, "nl");
   // Another device with an English browser: the language they had here
   const other = new Browser(IPHONE, ORIGIN, "en-US");

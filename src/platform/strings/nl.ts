@@ -95,7 +95,7 @@ export const nl: Strings = {
     other: "Andere",
     claude: "Elk abonnement, ook Free",
     gemini: "Privéaccount, in het Engels",
-    grok: "Op het web of in de app",
+    grokBot: "In de app, op je telefoon of computer",
     text: "Via iMessage of WhatsApp",
     us: "Alleen in de VS",
     notOnPhone: "Niet beschikbaar op mobiel",
