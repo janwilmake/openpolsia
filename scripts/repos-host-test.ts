@@ -1005,6 +1005,13 @@ await test("raw: an SVG is an image only at its image address (?as=image), sandb
   assert.equal(img.headers.get("x-frame-options"), "DENY");
   assert.equal(img.headers.get("cross-origin-resource-policy"), "cross-origin", "the site's pages show it");
   assert.equal(await img.text(), '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(6)"/>', "the bytes as they are (inert in an <img>)");
+  // Asked for as an image (Sec-Fetch-Dest), or by a browser that doesn't say: the picture; opened as a page or in a frame: text
+  assert.equal((await old(env, "/open/raw/apps/site/icon.svg?as=image", { headers: { "sec-fetch-dest": "image" } })).headers.get("content-type"), "image/svg+xml");
+  for (const dest of ["document", "iframe", "frame", "embed", "object", "empty", "script", "style"]) {
+    const res = await old(env, "/open/raw/apps/site/icon.svg?as=image", { headers: { "sec-fetch-dest": dest } });
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8", dest);
+    assert.equal(res.headers.get("content-security-policy"), "sandbox; default-src 'none'", dest);
+  }
   // Without the image address, or for anything but an SVG: as before
   for (const p of ["/open/raw/apps/site/icon.svg", "/open/raw/apps/site/icon.svg?as=img", "/open/raw/apps/site/index.html?as=image", "/open/raw/apps/site/app.js?as=image"]) {
     const res = await old(env, p);

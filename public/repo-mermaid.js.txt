@@ -6,21 +6,37 @@
  * text, never runs it.
  *
  * The source is untrusted (anyone who writes the company's documents), so:
- * - Mermaid runs with securityLevel "strict" (labels sanitized, no click
- *   callbacks or links), startOnLoad off, and a diagram can't change that
- *   or the sanitizer, the CSS or the limits with a %%{init}%% directive or
- *   front matter (the `secure` keys);
+ * - Mermaid runs with securityLevel "strict" (no click callbacks or links),
+ *   startOnLoad off, and labels sanitized with PURIFY on top of that: no
+ *   tag or attribute that loads anything (Mermaid draws in the live page
+ *   to measure the text, so an <img> or a style="background:url()" there
+ *   would make the visitor's browser ask for it, with their cookies). A
+ *   diagram can't change any of that, the CSS or the limits with a
+ *   %%{init}%% directive or front matter config (the `secure` keys);
+ * - a diagram whose source names something to load in its styles (url(),
+ *   image-set(), @import, a CSS, JSON or YAML escape) or an image shape stays
+ *   code (LOADS): classDef, style and linkStyle lines aren't sanitized;
  * - the drawing is shown as an <img> of the SVG (a blob: URL), never put in
  *   the page: in an image an SVG runs no script, loads nothing and can't
  *   style or cover the page;
  * - a block that doesn't parse stays as its code, with a note (textContent);
- * - at most MAX diagrams, each at most MAX_CHARS characters, one at a time;
+ * - at most MAX diagrams, each at most MAX_CHARS characters and TOTAL_CHARS
+ *   together, one at a time with a pause for the page in between;
  * - shown at most 480px high (the page's CSS); a click opens it full size
  *   over the page (the same image), closed by a click or Esc. */
 (function () {
   "use strict";
   var MAX = 20;
   var MAX_CHARS = 50000;
+  var TOTAL_CHARS = 100000;
+  /** Nothing in a label may load anything or be a link (DOMPurify, after
+   *  Mermaid's own "strict" pass) */
+  var PURIFY = {
+    FORBID_TAGS: ["style", "img", "image", "picture", "source", "video", "audio", "track", "iframe", "frame", "object", "embed", "a", "form", "input", "button", "link", "meta", "base", "use", "svg", "math", "template"],
+    FORBID_ATTR: ["style", "src", "srcset", "href", "xlink:href", "background", "poster", "action", "formaction", "data", "ping", "lowsrc", "dynsrc", "longdesc", "usemap"]
+  };
+  /** In a diagram's source: something a style would load, or an image shape */
+  var LOADS = /url\s*\(|image-set|@import|\\[0-9a-fux]|\bimg\s*:/i;
   var mermaid = window.mermaid;
   var blocks = Array.prototype.slice.call(document.querySelectorAll("pre[data-mermaid]"), 0, MAX);
   if (!blocks.length) return;
@@ -42,7 +58,8 @@
     maxTextSize: MAX_CHARS,
     maxEdges: 500,
     deterministicIds: true,
-    secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "dompurifyConfig", "themeCSS", "fontFamily", "altFontFamily", "deterministicIds", "deterministicIDSeed"]
+    dompurifyConfig: PURIFY,
+    secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "dompurifyConfig", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "htmlLabels", "deterministicIds", "deterministicIDSeed"]
   });
   /** The SVG as an image can show it: well-formed XML (Mermaid writes its
    *  labels' HTML as HTML, <br> and all), with its own size (Mermaid's says
@@ -97,8 +114,14 @@
     var code = pre.querySelector("code");
     var text = code ? code.textContent : "";
     var kind = (text.replace(/^\s*(---[\s\S]*?---\s*)?(%%[^\n]*\n\s*)*/, "").match(/^[A-Za-z][\w-]*/) || ["diagram"])[0];
-    var next = function () { draw(i + 1); };
-    if (text.length > MAX_CHARS) return next();
+    // A pause for the page between diagrams
+    var next = function () { setTimeout(function () { draw(i + 1); }, 0); };
+    if (text.length > MAX_CHARS || text.length > budget) return next();
+    budget -= text.length;
+    if (LOADS.test(text)) {
+      note(pre, "This diagram asks for an image or an outside style, which isn't drawn here. Here is its code.");
+      return next();
+    }
     Promise.resolve()
       .then(function () { return mermaid.parse(text); })
       .then(function () { return mermaid.render("mmd-" + i, text); })
@@ -134,5 +157,6 @@
       .catch(function (e) { failed(pre, e); })
       .then(next, next);
   }
+  var budget = TOTAL_CHARS;
   draw(0);
 })();

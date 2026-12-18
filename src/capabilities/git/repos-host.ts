@@ -653,8 +653,11 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
     const res = await companyDO(env, company)(`raw?name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}${range ? `&range=${encodeURIComponent(range)}` : ""}`, member);
     const size = Number(res.headers.get("x-raw-size"));
     const known = res.headers.has("x-raw-size") && Number.isSafeInteger(size) && size >= 0;
-    // An SVG for an <img> (?as=image): too large is no picture, not the text
-    const svgImage = url.searchParams.get("as") === "image" && isSvg(path);
+    // An SVG for an <img> (?as=image): too large is no picture, not the
+    // text. Only for an image (the browser says so; an old one says
+    // nothing): opened as a page or in a frame it stays text/plain
+    const dest = request.headers.get("sec-fetch-dest");
+    const svgImage = url.searchParams.get("as") === "image" && isSvg(path) && (!dest || dest === "image");
     if (res.ok && svgImage && (!known || size > SVG_IMAGE_MAX)) {
       await res.body?.cancel().catch(() => {});
       return rawError(413, "This picture is too large to show. Use the Raw link to get the file.");

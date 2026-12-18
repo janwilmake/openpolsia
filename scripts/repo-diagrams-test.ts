@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import vm from "node:vm";
-import { renderRepoMarkdown, hasMermaid, MERMAID_MARK, MERMAID_MAX_CHARS, MERMAID_MAX_DIAGRAMS } from "../src/capabilities/git/pages/repo-markdown";
+import { renderRepoMarkdown, hasMermaid, MERMAID_MARK, MERMAID_MAX_CHARS, MERMAID_MAX_DIAGRAMS, MERMAID_MAX_TOTAL, MD_RENDER_MAX } from "../src/capabilities/git/pages/repo-markdown";
 import { repoBlobPageHTML, repoTreePageHTML, mermaidRunAsset, MERMAID, MERMAID_ASSET, MERMAID_PATH, MERMAID_RUN_PATH, type ReposPageCtx } from "../src/capabilities/git/pages/repos-host";
 import { handleRepoSite, repoPageCsp } from "../src/capabilities/git/repos-host";
 
@@ -130,6 +130,14 @@ await test("caps: at most MERMAID_MAX_DIAGRAMS a file, MERMAID_MAX_CHARS each; a
   const big = "```mermaid\ngraph TD\n" + "A-->B\n".repeat(Math.ceil(MERMAID_MAX_CHARS / 6)) + "```";
   assert.ok(!hasMermaid(renderRepoMarkdown(big, L)) && renderRepoMarkdown(big, L).includes('<pre data-lang="mermaid"><code>'), "too large: code");
   assert.ok(!hasMermaid(renderRepoMarkdown("```mermaid\n\n```", L)));
+  // 100,000 characters of diagrams a file: the one that would pass it stays code, a smaller one after it fits
+  const part = "```mermaid\ngraph TD\n" + "A-->B\n".repeat(4200) + "```";
+  const file = [part, part, part, part, "```mermaid\ngraph TD\nA-->B\n```"].join("\n\n");
+  assert.ok(file.length < MD_RENDER_MAX, "the file itself is rendered whole");
+  const total = renderRepoMarkdown(file, L);
+  assert.equal(total.split(MERMAID_MARK).length - 1, 4, "three of 25,208 and the small one");
+  assert.equal(total.split('<pre data-lang="mermaid"><code>').length - 1, 1, "the fourth large one: code");
+  assert.equal(MERMAID_MAX_TOTAL, 100_000);
   assert.equal(MERMAID_MAX_CHARS, 50_000);
   assert.ok(MERMAID_MAX_DIAGRAMS <= 20);
 });
@@ -176,6 +184,12 @@ await test("Mermaid as vendored: the file matches the integrity the pages ask fo
   assert.equal("sha384-" + createHash("sha384").update(file).digest("base64"), MERMAID.integrity, "run node scripts/vendor-mermaid.mjs <version> and put its integrity in MERMAID");
   assert.ok(file.length > 1_000_000 && file.subarray(0, 4000).toString().includes("mermaid"));
   assert.ok(/^\d+\.\d+\.\d+$/.test(MERMAID.version), "an exact version");
+  // What the drawing script relies on, in this build (a new version must keep it; the browser check runs it)
+  const code = file.toString("utf8");
+  assert.match(code, /\.dompurifyConfig\?\w+=\w+\.sanitize\(\w+\(\w+,\w+\),\w+\.dompurifyConfig\)/, "labels: sanitized with our dompurifyConfig (sanitizeText)");
+  assert.ok(code.includes('secure:["secure","securityLevel","startOnLoad","maxTextSize","suppressErrorRendering","maxEdges"]'), "a diagram can't set the secure keys");
+  assert.match(code, /setClickFun\(\w+,\w+,\w+\)\{if\(\w+\(\)\.securityLevel!=="loose"/, "click callbacks only with securityLevel loose");
+  assert.ok(code.includes('securityLevel:"strict"'), "strict by default");
   const wr = JSON.parse(readFileSync("wrangler.json", "utf8"));
   assert.deepEqual(wr.assets, { directory: "./static", binding: "ASSETS", run_worker_first: true }, "every request reaches the Worker first: nothing in static/ is served by itself, on any host");
   for (const [name, env] of Object.entries(wr.env || {}) as [string, any][]) if (env.assets) assert.deepEqual(env.assets, wr.assets, name);
@@ -334,6 +348,7 @@ async function runDrawing(sources: string[], mermaid: any, svgOk = true) {
         return `<svg ${Object.entries(r.a).map(([k, v]) => `${k}="${v}"`).join(" ")}/>`;
       }
     },
+    setTimeout: (f: () => void) => setImmediate(f),
     Promise,
     Array,
     String,
@@ -343,7 +358,7 @@ async function runDrawing(sources: string[], mermaid: any, svgOk = true) {
   };
   win.window = win;
   vm.runInNewContext(mermaidRunAsset().body, win);
-  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 400; i++) await new Promise((r) => setImmediate(r));
   return { article, pres, blobs, revoked, images, body, keys };
 }
 
@@ -373,7 +388,12 @@ await test("the drawing script: Mermaid strict, not started by itself, and a dia
   assert.equal(c.startOnLoad, false);
   assert.equal(c.suppressErrorRendering, true);
   assert.equal(c.maxTextSize, MERMAID_MAX_CHARS);
-  for (const k of ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "suppressErrorRendering", "dompurifyConfig", "themeCSS", "fontFamily", "altFontFamily"]) assert.ok(c.secure.includes(k), k + " can't be set by a diagram");
+  for (const k of ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "suppressErrorRendering", "dompurifyConfig", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "htmlLabels"]) assert.ok(c.secure.includes(k), k + " can't be set by a diagram");
+  // Labels: nothing that loads or links, on top of Mermaid's strict pass
+  for (const t of ["style", "img", "image", "picture", "source", "video", "audio", "iframe", "object", "embed", "a", "form", "use", "svg"]) assert.ok(c.dompurifyConfig.FORBID_TAGS.includes(t), t);
+  for (const a of ["style", "src", "srcset", "href", "xlink:href", "background", "poster"]) assert.ok(c.dompurifyConfig.FORBID_ATTR.includes(a), a);
+  assert.equal(c.dompurifyConfig.ADD_TAGS, undefined);
+  assert.equal(c.dompurifyConfig.ADD_ATTR, undefined);
   assert.equal(m.calls.bind, 0, "no click callbacks bound");
 });
 
@@ -440,6 +460,35 @@ await test("the drawing script: a diagram that doesn't parse stays its code, wit
   const none = await runDrawing(["graph TD\nA-->B"], undefined);
   assert.equal(none.pres[0].hidden, false);
   assert.ok(none.article.kids[1].textContent.includes("can't be drawn right now"));
+});
+
+await test("the drawing script: a diagram whose styles would load something, or with an image shape, stays code with a note", async () => {
+  const bad = [
+    "flowchart LR\n  classDef x fill:url(/a)",
+    "flowchart LR\n  style A fill:URL ( /a )",
+    "flowchart LR\n  style A background:image-set('/a' 1x)",
+    "flowchart LR\n  style A background:-webkit-image-set('/a' 1x)",
+    "%%{init: {\"themeCSS\": \"@import '/a';\"}}%%\nflowchart LR\n  A",
+    "flowchart LR\n  classDef x fill:\\75 rl(/a)",
+    "---\nconfig:\n  themeVariables:\n    primaryColor: \"red;background:\\x75rl(/a)\"\n---\nflowchart LR\n  A",
+    '%%{init: {"themeVariables": {"primaryColor": "\\u0075rl(/a)"}}}%%\nflowchart LR\n  A',
+    'flowchart TD\n  A@{ img: "/a", label: "x" }',
+    'flowchart TD\n  A@{img:"/a"}'
+  ];
+  const m = fakeMermaid();
+  const r = await runDrawing([...bad, "flowchart LR\n  A[Upload an image (png)] --> B[C:/users/x]\n  style A fill:#f9f,stroke:#333"], m);
+  assert.equal(m.calls.render.length, 1, "only the last one");
+  assert.ok(r.pres.slice(0, bad.length).every((p) => !p.hidden));
+  assert.equal(r.article.kids.filter((k) => k.className === "mermaid-note").length, bad.length);
+  assert.ok(r.article.kids[1].textContent.includes("asks for an image or an outside style"));
+});
+
+await test("the drawing script: 100,000 characters of diagrams a page at most; a pause between diagrams", async () => {
+  const m = fakeMermaid();
+  const big = "graph TD\n" + "A-->B\n".repeat(Math.floor(40_000 / 6));
+  await runDrawing([big, big, big, "graph TD\nA-->B"], m);
+  assert.deepEqual(m.calls.render.map((r: string) => r.split(":")[0]), ["mmd-0", "mmd-1", "mmd-3"], "the third would pass 100,000 and stays code; the small one after it still fits");
+  assert.ok(/setTimeout\(function \(\) \{ draw\(i \+ 1\); \}, 0\)/.test(mermaidRunAsset().body), "a pause for the page between diagrams");
 });
 
 await test("the drawing script: at most 20 diagrams and 50,000 characters each; it builds nodes, never markup", async () => {

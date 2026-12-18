@@ -14,8 +14,8 @@
 //     page's CSP (img-src: the site and the raw host) enforces too;
 //   - a ```mermaid block is code like any other, marked (MERMAID_MARK) for
 //     the page to draw in the browser (public/repo-mermaid.js.txt); at most
-//     MERMAID_MAX_DIAGRAMS per file and MERMAID_MAX_CHARS each, the rest
-//     stays code;
+//     MERMAID_MAX_DIAGRAMS per file, MERMAID_MAX_CHARS each and
+//     MERMAID_MAX_TOTAL together, the rest stays code;
 //   - heading ids are prefixed ("md-"), so a README can't clobber the ids
 //     the page script uses.
 // It also runs on every page view of a public repo, so its cost is bounded
@@ -48,6 +48,8 @@ export const MERMAID_MARK = '<pre data-lang="mermaid" data-mermaid>';
 export const MERMAID_MAX_DIAGRAMS = 20;
 /** A diagram's source longer than this (characters) stays code */
 export const MERMAID_MAX_CHARS = 50_000;
+/** Characters of all a file's diagrams together; past it they stay code */
+export const MERMAID_MAX_TOTAL = 100_000;
 /** Whether rendered Markdown (or a page with it) has a diagram to draw */
 export const hasMermaid = (html: string) => html.includes(MERMAID_MARK);
 
@@ -617,8 +619,9 @@ interface Ctx {
   /** Characters of HTML made so far; rendering stops at MD_OUTPUT_MAX */
   size: number;
   cut: boolean;
-  /** ```mermaid blocks marked to draw so far */
+  /** ```mermaid blocks marked to draw so far, and their characters */
   diagrams: number;
+  diagramChars: number;
 }
 
 function headingId(text: string, ctx: Ctx): string {
@@ -664,8 +667,11 @@ function blocks(lines: string[], ctx: Ctx, tight = false): string {
       const lang = fence.info.trim().split(/\s+/)[0].replace(/[^\w+#.-]/g, "").slice(0, 40);
       const source = code.join("\n");
       // A diagram the page draws (MERMAID_MARK): its source as code, as always
-      const draw = lang.toLowerCase() === "mermaid" && source.trim() !== "" && source.length <= MERMAID_MAX_CHARS && ctx.diagrams < MERMAID_MAX_DIAGRAMS;
-      if (draw) ctx.diagrams++;
+      const draw = lang.toLowerCase() === "mermaid" && source.trim() !== "" && source.length <= MERMAID_MAX_CHARS && ctx.diagrams < MERMAID_MAX_DIAGRAMS && ctx.diagramChars + source.length <= MERMAID_MAX_TOTAL;
+      if (draw) {
+        ctx.diagrams++;
+        ctx.diagramChars += source.length;
+      }
       const open = draw ? MERMAID_MARK : `<pre${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>`;
       add(`${open}<code>${escapeHtml(source)}</code></pre>\n`);
       continue;
@@ -851,7 +857,7 @@ function dropComments(s: string): string {
 export function renderRepoMarkdown(src: string, links: MdLinks): string {
   const full = String(src || "");
   const text = dropComments(full.slice(0, MD_RENDER_MAX).replace(/\r\n?/g, "\n").replace(/\0/g, "�"));
-  const ctx: Ctx = { st: { links, scan: SCAN_BUDGET }, ids: new Map(), depth: 0, size: 0, cut: false, diagrams: 0 };
+  const ctx: Ctx = { st: { links, scan: SCAN_BUDGET }, ids: new Map(), depth: 0, size: 0, cut: false, diagrams: 0, diagramChars: 0 };
   let html = blocks(text.split("\n"), ctx);
   if (ctx.cut || full.length > MD_RENDER_MAX) html += `<p><em>The rest of this file isn&#39;t shown here.</em></p>\n`;
   return html;
