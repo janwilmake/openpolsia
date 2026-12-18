@@ -61,7 +61,9 @@ export const START_SKILL_PATH = "/start.md";
 /** A founder's own start.md: /start/<code>.md, the code of their plan
  *  address (plan-mail.ts planCodeFor: random, no personal data). Never
  *  404: an unknown code gets the generic text (an AI mid-interview) */
-const START_CODE = /^\/start\/([a-z0-9]{1,32})\.md$/;
+const START_CODE = /^\/start\/([a-z0-9]{1,32})(?:-[0-9a-f]{8})?\.md$/;
+/** The public start.md with a version in its name (/start-<v>.md), or without */
+const START_PUBLIC = /^\/start(?:-[0-9a-f]{8})?\.md$/;
 export const startCodePath = (code: string): string => `/start/${code}.md`;
 /** The interview page asks here whether the AI read it (signed in, JSON) */
 export const READ_PATH = "/start/interview/read";
@@ -157,12 +159,16 @@ export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, pla
   return `${fill(t.message, { url: startSkillUrl(brand, planCode) })} ${connect}${mail}`;
 };
 
-/** start.md's address with a version of its text (?v=): an AI that cached an
- *  older start.md (Claude's fetch did, 18 Dec: no widgets) reads the new one
- *  as soon as the text changes. The page itself ignores the ?v. code: the
- *  founder's own (/start/<code>.md) */
-export const startSkillUrl = (brand: Brand, code?: string | null): string =>
-  `https://${brand.siteDomain}${code ? startCodePath(code) : START_SKILL_PATH}?v=${textVersion(startSkill(brand, code))}`;
+/** start.md's address with a version of its text in the name
+ *  (/start-<v>.md, /start/<code>-<v>.md): an AI that cached an older start.md
+ *  (Claude's fetch did, 18 Dec: no widgets) reads the new one as soon as the
+ *  text changes. In the path, not a ?v=: Claude's web fetch drops the query.
+ *  The page ignores the version; the plain names still work. code: the
+ *  founder's own */
+export const startSkillUrl = (brand: Brand, code?: string | null): string => {
+  const v = textVersion(startSkill(brand, code));
+  return `https://${brand.siteDomain}${code ? `/start/${code}-${v}.md` : `/start-${v}.md`}`;
+};
 
 /** 8 hex characters of FNV-1a over the text: changes when the text does */
 function textVersion(text: string): string {
@@ -488,7 +494,8 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
   const go = p.match(GO);
   const addAi = p.match(ADD_AI);
   const own = p.match(START_CODE);
-  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && p !== READ_PATH && !go && !addAi && !own) return null;
+  const pub = START_PUBLIC.test(p);
+  if (!pub && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && p !== READ_PATH && !go && !addAi && !own) return null;
   const method = request.method;
   const brand = brandOfHost(url.hostname);
   if (own) return ownStartSkill(request, env, ctx, brand, own[1]);
@@ -519,7 +526,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     const video = (ai === "claude" && CONNECT_VIDEO[brand.id]) || null;
     return page(connectPageHTML(view, { ai, video, mcpUrl: `https://${brand.siteDomain}/mcp?ref=interview` }), view.nonce, 200, !!video);
   }
-  if (p === START_SKILL_PATH) {
+  if (pub) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
     return new Response(method === "HEAD" ? null : startSkill(brand), {
       headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "public, max-age=300", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" }

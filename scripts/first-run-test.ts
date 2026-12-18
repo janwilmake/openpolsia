@@ -219,9 +219,10 @@ await test("the message the buttons fill in: only start.md's address, in every l
   for (const lang of LANG_CODES) {
     for (const brand of [BRANDS.openpolsia, BRANDS.firmkit]) {
       const m = interviewMessage(brand, lang);
-      assert.ok(m.includes(`https://${brand.siteDomain}/start.md`) && !/\{\w+\}/.test(m), lang);
-      // A version of the text in the link, so an AI's cached older start.md isn't used (18 Dec)
-      assert.ok(m.includes(startSkillUrl(brand)) && /\/start\.md\?v=[0-9a-f]{8}\b/.test(m), `${lang}: versioned link`);
+      assert.ok(!/\{\w+\}/.test(m), lang);
+      // A version of the text in the link's path, so an AI's cached older start.md isn't used (18 Dec);
+      // in the path, not a ?v=: Claude's web fetch drops the query
+      assert.ok(m.includes(startSkillUrl(brand)) && new RegExp(`https://${brand.siteDomain.replace(/\./g, "\\.")}/start-[0-9a-f]{8}\\.md\\b`).test(m) && !m.includes("?v="), `${lang}: versioned link`);
       assert.ok(m.includes(`https://${brand.siteDomain}/add`) && !m.includes(`https://${brand.siteDomain}/add/`), `${lang}: the copied message connects through the choice of AI`);
       for (const ai of ["claude", "grok-bot"] as const) {
         const mine = interviewMessage(brand, lang, ai);
@@ -259,7 +260,7 @@ await test("/start/interview: signed out, sign in first and back; a new account'
   assert.ok(html.includes(`${s.person} <a href="/call">${s.call}</a> · <a href="/waitlist/call">${s.number}</a>`));
   // Both to copy, their own: start.md's address and its plan address with their code
   const [{ code }] = q(`SELECT code FROM plan_mail_code WHERE user_id = ?`, idOf("first@example.com"));
-  assert.ok(html.includes(interviewMessage(BRANDS.openpolsia, "en", undefined, code)) && html.includes(`https://openpolsia.com/start/${code}.md`) && html.includes(plain(startSkill(BRANDS.openpolsia, code)).split("\n")[0]) && html.includes(`plan+${code}@openpolsia.com, with Open in Mail`), "both to copy");
+  assert.ok(html.includes(interviewMessage(BRANDS.openpolsia, "en", undefined, code)) && html.includes(`https://openpolsia.com/start/${code}-`) && html.includes(plain(startSkill(BRANDS.openpolsia, code)).split("\n")[0]) && html.includes(`plan+${code}@openpolsia.com, with Open in Mail`), "both to copy");
   // After a click: the line that says the AI read it, and the help after a minute, per AI, hidden until then
   assert.ok(html.includes('<p class="wait read" id="read" role="status" hidden>') && html.includes('<div class="nohelp" data-for="claude" hidden>') && html.includes('<div class="nohelp" data-for="grok-bot" hidden>'));
   assert.ok(html.includes(s.notReadSend) && html.includes(fill(s.notReadSignIn, { ai: "Grok Bot" })) && html.includes('<a href="https://claude.ai/new" target="_blank" rel="noopener">claude.ai</a>') && html.includes(fill(s.notReadOther, { ai: "Claude" })));
@@ -385,9 +386,17 @@ await test("a founder's own start.md (/start/<code>.md): the same text with thei
   await b.get("/start/interview/go/claude");
   const [{ code }] = q(`SELECT code FROM plan_mail_code WHERE user_id = ?`, id);
   const msg = interviewMessage(BRANDS.openpolsia, "en", "claude", code);
-  assert.ok(msg.includes(`https://openpolsia.com/start/${code}.md?v=`) && msg.includes(startSkillUrl(BRANDS.openpolsia, code)) && !msg.includes("/start.md"), "their own address in the first message, with its text's version");
-  assert.notEqual(startSkillUrl(BRANDS.openpolsia, code).split("?v=")[1], startSkillUrl(BRANDS.openpolsia).split("?v=")[1], "the version of their own text");
-  assert.ok(interviewMessage(BRANDS.openpolsia, "en").includes("https://openpolsia.com/start.md"), "signed out (no code): the public one");
+  assert.ok(new RegExp(`https://openpolsia\\.com/start/${code}-[0-9a-f]{8}\\.md\\b`).test(msg) && msg.includes(startSkillUrl(BRANDS.openpolsia, code)) && !msg.includes("/start.md") && !msg.includes("/start-"), "their own address in the first message, with its text's version");
+  const vOf = (u: string) => u.match(/-([0-9a-f]{8})\.md$/)![1];
+  assert.notEqual(vOf(startSkillUrl(BRANDS.openpolsia, code)), vOf(startSkillUrl(BRANDS.openpolsia)), "the version of their own text");
+  assert.ok(interviewMessage(BRANDS.openpolsia, "en").includes("https://openpolsia.com/start-"), "signed out (no code): the public one");
+  // The versioned name serves (and counts) the same as the plain one
+  assert.equal(await (await fetchAs(new URL(startSkillUrl(BRANDS.openpolsia, code)).pathname, "Go-http-client/1.1")).text(), startSkill(BRANDS.openpolsia, code), "their own, versioned");
+  q(`DELETE FROM funnel_event WHERE user_id = ?`, id);
+  const pubRes = await fetchAs(new URL(startSkillUrl(BRANDS.openpolsia)).pathname, CLAUDE_UA);
+  assert.equal(pubRes.status, 200);
+  assert.equal(await pubRes.text(), startSkill(BRANDS.openpolsia), "the public one, versioned");
+  assert.equal((await fetchAs("/start-zz.md", CLAUDE_UA)).status === 200, false, "only a version of 8 hex characters");
   const res = await fetchAs(`/start/${code}.md`, CLAUDE_UA);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("content-type"), "text/markdown; charset=utf-8");
@@ -434,9 +443,9 @@ await test("a founder's own start.md (/start/<code>.md): the same text with thei
     return best.allow;
   };
   const own = new URL(startSkillUrl(BRANDS.openpolsia, code));
-  assert.ok(allowed(own.pathname + own.search) && allowed(own.pathname), "their own start.md, with and without ?v=");
+  assert.ok(allowed(own.pathname) && allowed(`/start/${code}.md`), "their own start.md, with and without its version");
   const pub = new URL(startSkillUrl(BRANDS.openpolsia));
-  assert.ok(allowed(pub.pathname + pub.search) && allowed("/start.md"), "the public one");
+  assert.ok(allowed(pub.pathname) && allowed("/start.md"), "the public one, with and without its version");
   assert.ok(!allowed("/start/interview") && !allowed("/start/plan") && !allowed("/dashboard"), "the signed-in pages stay out");
 });
 

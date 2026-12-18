@@ -515,5 +515,5 @@ export function llmsTxt(origin: string): string {
  *  9309; no "$": the link carries ?v=, and a rule is matched against the
  *  path with its query), and where the sitemap is (on SEO_HOME) */
 export function robotsTxt(): string {
-  return `User-agent: *\nAllow: /\nAllow: /start.md\nAllow: /start/*.md\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nAllow: /start.md\nAllow: /start-*.md\nAllow: /start/*.md\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
 }
