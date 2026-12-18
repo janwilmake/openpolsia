@@ -103,6 +103,9 @@ await test("a web host's include stays while the site is still there (its contac
   const wwwThere = movedZone().map((r) => (r.id === "r0" ? { ...r, type: "A", content: OLD_IP } : r));
   assert.deepEqual(ops(planMailDns(facts({ records: wwwThere }))).filter((o) => o.includes(" TXT " + D)), [`update TXT ${D} v=spf1 include:spf.mijndomeinhosting.nl -all`]);
   assert.deepEqual(ops(planMailDns(facts())).filter((o) => o.includes(" TXT " + D)), [`update TXT ${D} v=spf1 -all`]);
+  // Cloudflare's proxy addresses (public DNS of a proxied or flattened name) may hide the old host: kept
+  const proxied = movedZone().map((r) => (r.id === "r1" ? { ...r, type: "A", content: "104.21.74.82" } : r));
+  assert.deepEqual(ops(planMailDns(facts({ records: proxied }))).filter((o) => o.includes(" TXT " + D)), [`update TXT ${D} v=spf1 a include:spf.mijndomeinhosting.nl -all`]);
 });
 
 await test("SPF: Microsoft 365 with its own MX, a founder's own include, an SPF added since the move: all kept as they are", () => {

@@ -49,7 +49,7 @@
 // (emailSetupStatus, domainStatus steps) only read, from public DNS: no
 // Cloudflare call, no RDAP lookup.
 import type { Env } from "../../platform/types";
-import { CNAME_TARGET, isCloudflareIp } from "../domains/domain-guide";
+import { CNAME_TARGET } from "../domains/domain-guide";
 import { NEW_DOMAIN_QUIET_MS, doh, registeredAt } from "../domains/domain-dns";
 import { edgeAccount, zoneOwner } from "../domains/domain-catchall";
 import { getMailDomain, isReceivingRecord, storedRecords, txtContent, type MailDomainRow, type MailRecord } from "./mail-domain";
@@ -211,12 +211,15 @@ export function mergeSpf(values: string[]): string {
   return ["v=spf1", ...mechs, values.every((v) => /(^|\s)-all$/i.test(v)) ? "-all" : "~all"].join(" ");
 }
 
-/** Every address record at `name` is ours (our fallback, Cloudflare's
- *  addresses), or there is none: nothing of another host is served there */
+/** `name` points at us (our records are a CNAME to our fallback), or at
+ *  nothing: no other host serves a site there. An address record is never
+ *  taken as ours: Cloudflare's proxy addresses (what public DNS shows of a
+ *  flattened or proxied name) hide the origin, maybe the old host. So the
+ *  views (public DNS) drop no more than the writer (Cloudflare's API). */
 function atUs(records: ZoneRecord[], name: string): boolean {
   return records
     .filter((r) => host(r.name) === name && ["A", "AAAA", "CNAME"].includes(r.type.toUpperCase()))
-    .every((r) => (r.type.toUpperCase() === "CNAME" ? host(r.content) === CNAME_TARGET : isCloudflareIp(r.content)));
+    .every((r) => r.type.toUpperCase() === "CNAME" && host(r.content) === CNAME_TARGET);
 }
 
 /** What the domain's mail records should be, and what to change (only in a
