@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { BRANDS } from "../src/platform/brand";
-import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill, startSkillUrl } from "../src/platform/first-run";
+import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, fetchAiOf, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill, startSkillUrl } from "../src/platform/first-run";
 import { firstCompanyStep, firstPlanStep } from "../src/platform/onboarding";
 import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
@@ -254,13 +254,20 @@ await test("/start/interview: signed out, sign in first and back; a new account'
   const claude = html.indexOf('href="/start/interview/go/claude"'), grok = html.indexOf('href="/start/interview/go/grok-bot"'), person = html.indexOf('<p class="person">');
   assert.ok(claude > 0 && claude < grok && grok < person, "the two AIs first, a person right under them");
   assert.ok(html.includes(`${s.person} <a href="/call">${s.call}</a> · <a href="/waitlist/call">${s.number}</a>`));
-  assert.ok(html.includes(interviewMessage(BRANDS.openpolsia, "en")) && html.includes("# OpenPolsia: the 5-minute interview"), "both to copy");
+  // Both to copy, their own: start.md's address and its plan address with their code
+  const [{ code }] = q(`SELECT code FROM plan_mail_code WHERE user_id = ?`, idOf("first@example.com"));
+  assert.ok(html.includes(interviewMessage(BRANDS.openpolsia, "en", undefined, code)) && html.includes(`https://openpolsia.com/start/${code}.md`) && html.includes(plain(startSkill(BRANDS.openpolsia, code)).split("\n")[0]) && html.includes(`plan+${code}@openpolsia.com, with Open in Mail`), "both to copy");
+  // After a click: the line that says the AI read it, and the help after a minute, per AI, hidden until then
+  assert.ok(html.includes('<p class="wait read" id="read" role="status" hidden>') && html.includes('<div class="nohelp" data-for="claude" hidden>') && html.includes('<div class="nohelp" data-for="grok-bot" hidden>'));
+  assert.ok(html.includes(s.notReadSend) && html.includes(fill(s.notReadSignIn, { ai: "Grok Bot" })) && html.includes('<a href="https://claude.ai/new" target="_blank" rel="noopener">claude.ai</a>') && html.includes(fill(s.notReadOther, { ai: "Claude" })));
+  assert.ok(html.includes('fetch("/start/interview/read"') && html.includes("4000") && html.includes("document.hidden") && html.includes("300000"), "asks every 4 s, not while hidden, for 5 minutes");
+  assert.match(res.headers.get("content-security-policy")!, /connect-src 'self'/);
   assert.ok(!html.includes("/start/plan"), "no paste offer: the plan comes by email");
   // The admins' list and Jan's welcome, as the waiting list's page did
   assert.ok(q(`SELECT 1 FROM waitlist_contact WHERE user_id = ?`, idOf("first@example.com")).length === 1);
   // Dutch
   const nl = plain(await (await b.req("/start/interview", { headers: { "accept-language": "nl" } })).text());
-  assert.ok(nl.includes(LANGS.nl.interview.title) && nl.includes(interviewMessage(BRANDS.openpolsia, "nl")));
+  assert.ok(nl.includes(LANGS.nl.interview.title) && nl.includes(interviewMessage(BRANDS.openpolsia, "nl", undefined, code)) && nl.includes(LANGS.nl.interview.notReadSend));
 });
 
 await test("the two buttons: the AI's own link with the message filled in, counted per AI; nothing personal in it; a company or a team: the dashboard", async () => {
@@ -354,6 +361,119 @@ await test("the two buttons: the AI's own link with the message filled in, count
   delete env.WAITLIST;
 });
 
+// ---------- A founder's own start.md: "AI read it" ----------
+
+const CLAUDE_UA = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)";
+/** An AI's fetch: no browser headers */
+const fetchAs = (path: string, ua: string, o: { origin?: string; method?: string; headers?: Record<string, string> } = {}) =>
+  new Browser(o.origin).req(path, { method: o.method ?? "GET", headers: { "user-agent": ua, accept: "*/*", "sec-fetch-mode": "", ...o.headers } });
+
+await test("the AI from the fetch's user agent: Claude's fetcher and browsers, Grok's named fetchers or Cursor's, anything else other; nothing of the user agent kept", () => {
+  for (const ua of [CLAUDE_UA, "Claude-User/1.0", "ClaudeBot/1.0; +claudebot@anthropic.com", "Mozilla/5.0 (Macintosh) Chrome/143 Safari/537.36 Claude-Agent/1.0", "anthropic-ai"]) assert.equal(fetchAiOf(ua), "claude", ua);
+  for (const ua of ["GrokBot/1.0", "Mozilla/5.0 (compatible; xAI-Grok/1.0)", "Grok-DeepSearch/1.0", "Cursor/2.1 (grok-bot)"]) assert.equal(fetchAiOf(ua), "grok-bot", ua);
+  for (const ua of ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36", "Go-http-client/1.1", "ChatGPT-User/1.0", ""]) assert.equal(fetchAiOf(ua), "other", ua);
+});
+
+await test("a founder's own start.md (/start/<code>.md): the same text with their plan address, never cached, robots.txt lets AIs read it; their AI's GET recorded once (a HEAD, a link preview, a second fetch within seconds: not); an unknown code: the generic text, nothing recorded", async () => {
+  const { b } = await signIn("reader@example.com");
+  const id = idOf("reader@example.com");
+  await b.get("/start/interview/go/claude");
+  const [{ code }] = q(`SELECT code FROM plan_mail_code WHERE user_id = ?`, id);
+  const msg = interviewMessage(BRANDS.openpolsia, "en", "claude", code);
+  assert.ok(msg.includes(`https://openpolsia.com/start/${code}.md?v=`) && msg.includes(startSkillUrl(BRANDS.openpolsia, code)) && !msg.includes("/start.md"), "their own address in the first message, with its text's version");
+  assert.notEqual(startSkillUrl(BRANDS.openpolsia, code).split("?v=")[1], startSkillUrl(BRANDS.openpolsia).split("?v=")[1], "the version of their own text");
+  assert.ok(interviewMessage(BRANDS.openpolsia, "en").includes("https://openpolsia.com/start.md"), "signed out (no code): the public one");
+  const res = await fetchAs(`/start/${code}.md`, CLAUDE_UA);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.equal(res.headers.get("cache-control"), "private, no-store");
+  assert.equal(res.headers.get("x-robots-tag"), "noindex");
+  const text = await res.text();
+  assert.equal(text, startSkill(BRANDS.openpolsia, code));
+  assert.ok(text.includes(`else plan+${code}@openpolsia.com, with Open in Mail`) && !text.includes("reader"), "their plan address, nothing else of theirs");
+  const fetched = () => q(`SELECT feature, hits, company_id FROM funnel_event WHERE user_id = ? AND kind = 'start_fetched' ORDER BY feature`, id);
+  assert.deepEqual(fetched(), [{ feature: "claude", hits: 1, company_id: null }]);
+  await fetchAs(`/start/${code}.md`, CLAUDE_UA);
+  assert.equal(fetched()[0].hits, 1, "a second fetch within seconds: not written again");
+  await fetchAs(`/start/${code}.md`, CLAUDE_UA, { method: "HEAD" });
+  await fetchAs(`/start/${code}.md`, "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)");
+  await fetchAs(`/start/${code}.md`, "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0 Safari/537.36", { headers: { "sec-purpose": "prefetch" } });
+  assert.deepEqual(fetched(), [{ feature: "claude", hits: 1, company_id: null }], "a HEAD, a link preview, a prefetch: nothing");
+  assert.equal((await fetchAs(`/start/${code}.md`, CLAUDE_UA, { method: "POST" })).status, 405);
+  // Another AI (or the founder): other; nothing of the user agent or the address kept
+  await fetchAs(`/start/${code}.md`, "Go-http-client/1.1");
+  assert.deepEqual(fetched().map((r) => r.feature), ["claude", "other"]);
+  assert.ok(!JSON.stringify(q(`SELECT * FROM funnel_event WHERE user_id = ?`, id)).match(/Claude-User|Go-http|198\.51/), "no user agent, no IP");
+  // On Firmkit: Firmkit's words, its plan address
+  const fk = await (await fetchAs(`/start/${code}.md`, CLAUDE_UA, { origin: FIRMKIT })).text();
+  assert.ok(fk.includes(`plan+${code}@firmkit.ai`) && !/open ?polsia/i.test(fk));
+  // An unknown code: the generic text (never a 404 mid-interview), nothing recorded
+  const before = q(`SELECT COUNT(*) AS n FROM funnel_event WHERE kind = 'start_fetched'`)[0].n;
+  for (const path of ["/start/zzzzzzzz.md", "/start/unknown2.md"]) {
+    const u = await fetchAs(path, CLAUDE_UA);
+    assert.equal(u.status, 200, path);
+    assert.equal(await u.text(), startSkill(BRANDS.openpolsia), path);
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM funnel_event WHERE kind = 'start_fetched'`)[0].n, before);
+  const robots = await (await new Browser().get("/robots.txt")).text();
+  // Claude-User honours robots.txt: the longest matching rule wins (RFC 9309), matched against the path with its query (?v=)
+  const allowed = (pathAndQuery: string) => {
+    let best = { len: -1, allow: true };
+    for (const line of robots.split("\n")) {
+      const m = line.match(/^(Allow|Disallow):\s*(\S*)$/);
+      if (!m || !m[2]) continue;
+      const end = m[2].endsWith("$");
+      const re = new RegExp("^" + m[2].replace(/\$$/, "").replace(/[.+?^{}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + (end ? "$" : ""));
+      if (re.test(pathAndQuery) && m[2].length >= best.len) best = { len: m[2].length, allow: m[1] === "Allow" };
+    }
+    return best.allow;
+  };
+  const own = new URL(startSkillUrl(BRANDS.openpolsia, code));
+  assert.ok(allowed(own.pathname + own.search) && allowed(own.pathname), "their own start.md, with and without ?v=");
+  const pub = new URL(startSkillUrl(BRANDS.openpolsia));
+  assert.ok(allowed(pub.pathname + pub.search) && allowed("/start.md"), "the public one");
+  assert.ok(!allowed("/start/interview") && !allowed("/start/plan") && !allowed("/dashboard"), "the signed-in pages stay out");
+});
+
+await test("the interview page asks whether the AI read it: signed in only, only the caller's own state, read only when the fetch came after the last click", async () => {
+  assert.equal((await new Browser().get("/start/interview/read")).status, 401, "signed out");
+  const { b } = await signIn("poller@example.com");
+  const id = idOf("poller@example.com");
+  const read = async (br = b) => {
+    const r = await br.get("/start/interview/read");
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    return r.json();
+  };
+  assert.deepEqual(await read(), { read: false, ai: null }, "nothing yet");
+  await b.get("/start/interview/go/claude");
+  assert.deepEqual(await read(), { read: false, ai: null }, "clicked, not read");
+  const [{ code }] = q(`SELECT code FROM plan_mail_code WHERE user_id = ?`, id);
+  await fetchAs(`/start/${code}.md`, CLAUDE_UA);
+  assert.deepEqual(await read(), { read: true, ai: "claude" });
+  // Someone else, signed in, with a click of their own: their state, not this one
+  const { b: other } = await signIn("other-poller@example.com");
+  await other.get("/start/interview/go/grok-bot");
+  assert.deepEqual(await read(other), { read: false, ai: null }, "only the caller's own");
+  // A new click after the read: not read again until the next fetch
+  run(`UPDATE funnel_event SET last_at = '2030-01-01T00:00:00.000Z' WHERE user_id = ? AND kind = 'interview_ai'`, id);
+  assert.deepEqual(await read(), { read: false, ai: "claude" });
+  run(`UPDATE funnel_event SET last_at = '2030-01-01T00:00:01.000Z' WHERE user_id = ? AND kind = 'start_fetched'`, id);
+  assert.deepEqual(await read(), { read: true, ai: "claude" });
+  // A tap again within the quiet seconds after a fetch: the next fetch is still written
+  const now = new Date().toISOString();
+  run(`UPDATE funnel_event SET last_at = ? WHERE user_id = ? AND kind = 'start_fetched'`, now, id);
+  run(`UPDATE funnel_event SET last_at = ? WHERE user_id = ? AND kind = 'interview_ai'`, new Date(Date.parse(now) + 1).toISOString(), id);
+  assert.equal((await read()).read, false);
+  await new Promise((r) => setTimeout(r, 5));
+  await fetchAs(`/start/${code}.md`, CLAUDE_UA);
+  assert.deepEqual(await read(), { read: true, ai: "claude" }, "a click after the last fetch: written again at once");
+  // The page names the AI only when the fetch was that AI's
+  const page = await (await b.get("/start/interview")).text();
+  assert.ok(page.includes("d.ai === ai ? by[ai] : by.other") && page.includes(JSON.stringify(LANGS.en.interview.readByYours)));
+  assert.equal((await b.req("/start/interview/read", { method: "POST", headers: { "sec-fetch-site": "same-origin" } })).status, 405);
+});
+
 // ---------- /start/plan ----------
 
 await test("/start/plan: empty or too long is said, with what they pasted; saved for their account only, shown again; same-origin only; never in an address", async () => {
@@ -422,11 +542,13 @@ await test("the admins: the pasted plan on /admin/onboarding, escaped; the numbe
   // Who connected, whose AI saved the plan in a company
   run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-fr', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("buttons@example.com"), new Date().toISOString());
   run(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at, hits) VALUES (?, 'first_plan', 'company', ?, ?, 1)`, idOf("buttons@example.com"), new Date().toISOString(), new Date().toISOString());
-  const [today] = await firstRunCounts(DB, 30, Date.now(), ["other-plan@example.com", "invited-fr@example.com"]);
+  // (the accounts of the start.md tests above left out)
+  const notHere = ["other-plan@example.com", "invited-fr@example.com", "reader@example.com", "poller@example.com", "other-poller@example.com"];
+  const [today] = await firstRunCounts(DB, 30, Date.now(), notHere);
   assert.equal(today.day, new Date().toISOString().slice(0, 10));
   assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 4, opened: 1, pasted: 1, saved: 1, connectClicked: 1, connected: 1, connectedByInterview: 0 });
   run(`UPDATE mcp_grant SET ref = 'interview' WHERE id = 'g-fr'`);
-  assert.equal((await firstRunCounts(DB, 30, Date.now(), ["other-plan@example.com", "invited-fr@example.com"]))[0].connectedByInterview, 1);
+  assert.equal((await firstRunCounts(DB, 30, Date.now(), notHere))[0].connectedByInterview, 1);
   assert.deepEqual(await connectorClicks(DB), [{ day: new Date().toISOString().slice(0, 10), n: 2, seen: LANG_CODES.length, seenGrokBot: LANG_CODES.length, seenChoose: LANG_CODES.length + 1 }]);
   // The route is the admins' only
   const { b } = await signIn("nosy@example.com");

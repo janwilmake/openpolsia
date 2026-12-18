@@ -7,7 +7,9 @@
 // AI with the message filled in (through /start/interview/go/<ai>, which
 // counts the click); right under them a person instead (Jan's /call, or a
 // number Jan calls: /waitlist/call); then the message and the whole
-// interview to copy for another AI.
+// interview to copy for another AI. After a click the page asks every 4 s
+// (READ_PATH) whether the AI read its start.md: "Claude is reading it", or
+// after a minute without it, what usually stands in the way.
 // /start/plan: the summary and the plan their AI wrote, pasted and kept (old
 // links only: linked from nowhere since 18 Dec; the plan comes by email).
 // /add, /add/claude, /add/grok-bot: connect the founder's AI (which AI; its 4 steps).
@@ -33,6 +35,12 @@ const CSS = `
 .opts.big+.note{margin-top:10px}
 .person{margin-top:14px;font-size:16px}
 .person a{color:var(--forest);font-weight:600}
+.read{margin-top:14px}
+.read.on{color:var(--forest)}
+.nohelp{margin-top:10px;font-size:16px}
+.nohelp p{margin:0 0 4px;font-weight:600}
+.nohelp ul{margin:0;padding-left:20px}
+.nohelp li{margin:3px 0}
 .more{margin-top:30px;border-top:1px solid var(--rule);padding-top:18px}
 textarea.line{height:auto;min-height:120px;padding:12px 16px;font:16px/1.5 var(--sans);resize:vertical}
 textarea#p{min-height:260px}
@@ -60,14 +68,91 @@ export function interviewPageHTML(v: FirstRunView, o: { message: string; skill: 
 <p class="who">${esc(s.sub)}</p>
 <ul class="opts big">${ai("claude", s.claudeHint)}${ai("grok-bot", s.grokBotHint)}</ul>
 <p class="note">${esc(s.send)}</p>
+<p class="wait read" id="read" role="status" hidden><i></i><span></span></p>
+${notReadHelp(v.lang)}
 ${PERSON(v.lang)}
 <div class="more">
-<details><summary>${esc(s.other)}</summary>${copyBox(t, o.message, { say: true })}</details>
+<details id="other"><summary>${esc(s.other)}</summary>${copyBox(t, o.message, { say: true })}</details>
 <details><summary>${esc(s.whole)}</summary>${copyBox(t, o.skill)}</details>
 </div>`,
-    { script: copyScript(t), css: CSS }
+    { script: copyScript(t) + readScript(v.lang), css: CSS }
   );
 }
+
+const AI_NAMES = { claude: "Claude", "grok-bot": "Grok Bot" } as const;
+
+/** Not read a minute after the click: what usually stands in the way, per AI */
+function notReadHelp(lang: Lang): string {
+  const s = stringsOf(lang).interview;
+  const one = (ai: "claude" | "grok-bot") => {
+    const name = AI_NAMES[ai];
+    const other = AI_NAMES[ai === "claude" ? "grok-bot" : "claude"];
+    const app = ai === "claude" ? fill(esc(s.notReadWeb), { link: '<a href="https://claude.ai/new" target="_blank" rel="noopener">claude.ai</a>' }) : esc(fill(s.notReadOther, { ai: other }));
+    return `<div class="nohelp" data-for="${ai}" hidden><p>${esc(s.notRead)}</p><ul><li>${esc(s.notReadSend)}</li><li>${esc(fill(s.notReadSignIn, { ai: name }))}</li><li>${app}</li><li><a href="#other" data-open-other>${esc(s.notReadCopy)}</a></li></ul></div>`;
+  };
+  return one("claude") + one("grok-bot");
+}
+
+/** After a click on Claude or Grok Bot: asks every 4 s whether the AI read
+ *  the interview (READ_PATH), only while the page is shown, for 5 minutes.
+ *  Read: "<AI> is reading it" (named only when the fetch was that AI's, else "your AI"). None after a minute: the help for that AI */
+const readScript = (lang: Lang) => {
+  const s = stringsOf(lang).interview;
+  const by = JSON.stringify({ claude: fill(s.readBy, { ai: "Claude" }), "grok-bot": fill(s.readBy, { ai: "Grok Bot" }), other: s.readByYours }).replace(/</g, "\\u003c");
+  return `
+(function () {
+  var box = document.getElementById("read"), text = box.querySelector("span"), by = ${by};
+  var ai = "", began = 0, timer = 0, asking = false, done = false;
+  function help(on) {
+    document.querySelectorAll(".nohelp").forEach(function (h) { h.hidden = !on || h.dataset.for !== ai; });
+  }
+  function next() {
+    clearTimeout(timer);
+    if (done || Date.now() - began > 300000) return;
+    timer = setTimeout(ask, 4000);
+  }
+  function ask() {
+    clearTimeout(timer);
+    if (done || asking || document.hidden || !ai || Date.now() - began > 300000) return;
+    asking = true;
+    fetch(${JSON.stringify(READ_PATH_CLIENT)}, { cache: "no-store", credentials: "same-origin" }).then(function (r) {
+      asking = false;
+      if (!r.ok) return;
+      return r.json().then(function (d) {
+        if (d.read) {
+          done = true;
+          help(false);
+          box.hidden = false;
+          box.classList.add("on");
+          // (the AI named only when its fetcher said so: Grok's often doesn't)
+          text.textContent = "\u2713 " + (d.ai === ai ? by[ai] : by.other);
+          return;
+        }
+        if (Date.now() - began > 60000) help(true);
+        next();
+      });
+    }).catch(function () { asking = false; next(); });
+  }
+  document.querySelectorAll('a.opt[href^="/start/interview/go/"]').forEach(function (a) {
+    a.addEventListener("click", function () {
+      ai = a.getAttribute("href").split("/").pop();
+      began = Date.now();
+      done = false;
+      box.hidden = true;
+      box.classList.remove("on");
+      help(false);
+      next();
+    });
+  });
+  document.querySelectorAll("[data-open-other]").forEach(function (a) {
+    a.addEventListener("click", function () { document.getElementById("other").open = true; });
+  });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) ask(); });
+})();
+`;
+};
+/** first-run.ts READ_PATH (not imported: first-run.ts imports this file) */
+const READ_PATH_CLIENT = "/start/interview/read";
 
 /** /start/plan: what they pasted (shown again), its error, or saved */
 export function firstPlanPageHTML(v: FirstRunView, o: { summary: string; plan: string; error?: PlanError; saved?: boolean }): string {

@@ -509,8 +509,11 @@ export function llmsTxt(origin: string): string {
 }
 
 /** /robots.txt, the same on every brand host: everything but the signed-in
- *  and API paths (/start.md, the interview founders' AIs read, is public:
- *  first-run.ts), and where the sitemap is (on SEO_HOME) */
+ *  and API paths (/start.md, the interview founders' AIs read, is public,
+ *  and so is a founder's own /start/<code>.md: first-run.ts; Claude-User
+ *  honours robots.txt, and the longer Allow wins over Disallow: /start, RFC
+ *  9309; no "$": the link carries ?v=, and a rule is matched against the
+ *  path with its query), and where the sitemap is (on SEO_HOME) */
 export function robotsTxt(): string {
-  return `User-agent: *\nAllow: /\nAllow: /start.md\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nAllow: /start.md\nAllow: /start/*.md\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
 }

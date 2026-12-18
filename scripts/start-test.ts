@@ -28,7 +28,7 @@ import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
-import { brandSection, moneyByWeek, moneySection, onboardingSection, signupFunnelSection } from "../src/platform/pages/admin-metrics";
+import { SIGNUP_WORDS, TIP_CSS, brandSection, moneyByWeek, moneySection, onboardingSection, signupFunnelSection } from "../src/platform/pages/admin-metrics";
 import { SIGNUP_STEPS, signupFunnel } from "../src/platform/signup-funnel";
 import { WAYS, brandReport, cameIn, onboarding, onboardingRows, type Person } from "../src/platform/ways-in";
 import type { Milestones } from "../src/platform/founder-step";
@@ -1568,7 +1568,9 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
     INSERT INTO funnel_event VALUES ('ann', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('ann', 'interview_connect', 'claude', NULL, '${later}', '${later}', 1),
       ('bob', 'interview_ai', 'grok-bot', NULL, '${later}', '${later}', 1), ('dan', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('gil', 'interview_ai', 'grok-bot', NULL, '${later}', '${later}', 1),
       ('cat', 'start_ai', 'chatgpt', NULL, '${old}', '${old}', 1), ('cat', 'start_install', 'chatgpt', NULL, '${old}', '${old}', 1),
-      ('eve', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('own', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1);
+      ('eve', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('own', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1),
+      ('ann', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('bob', 'start_fetched', 'other', NULL, '${later}', '${later}', 2), ('dan', 'start_fetched', 'claude', NULL, '2026-12-19T01:00:00.000Z', '2026-12-19T01:00:00.000Z', 1),
+      ('eve', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('own', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1);
     INSERT INTO first_plan VALUES ('bob', 's', 'p', '${later}', '${later}', 'email'), ('dan', 's', 'p', '${later}', '${later}', NULL), ('eve', 's', 'p', '${later}', '${later}', 'email');
     INSERT INTO mcp_grant VALUES ('g1', 'ann', '${later}', 'interview'), ('g2', 'cat', '${old}', NULL), ('g3', 'gil', '${later}', 'interview'), ('g4', 'eve', '${today}', NULL);
     INSERT INTO mcp_call VALUES ('${later}', 'g1', 'whoami', 1), ('${later}', 'g4', 'whoami', 1);`);
@@ -1581,7 +1583,8 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
   const r = await signupFunnel(d1(db), m, 7, now, ["admin@example.com"]);
   const n = Object.fromEntries(r.steps.map((s) => [s.step, s.n]));
   assert.deepEqual(r.steps.map((s) => s.step), [...SIGNUP_STEPS]);
-  assert.deepEqual(n, { seen: 14, start: 7, signedUp: 5, interview: 5, connect: 3, plan: 2, connected: 3, firstCall: 2, ideasOn: 1, allow: 1 }, "website sign-ups only (not from an AI, not invited, not us); the old flow's AI chosen and Install count; Grok Bot's own connect; said isn't proven");
+  assert.deepEqual(n, { seen: 14, start: 7, signedUp: 5, interview: 5, read: 2, connect: 3, plan: 2, connected: 3, firstCall: 2, ideasOn: 1, allow: 1 }, "website sign-ups only (not from an AI, not invited, not us); the old flow's AI chosen and Install count; Grok Bot's own connect; said isn't proven; a read after the period isn't in it");
+  assert.deepEqual([r.readBy, r.signUpBy], [{ claude: 1, grokBot: 0, other: 1 }, { start: 5, aiSignIn: 1 }], "AI read it per AI; the AI sign-in counted apart (not invited, not us)");
   const by = (s: string) => r.steps.find((x) => x.step === s)!.byBrand;
   assert.deepEqual([by("seen"), by("start"), by("signedUp"), by("connect")], [{ openpolsia: 4, firmkit: 10 }, { openpolsia: 2, firmkit: 5 }, { openpolsia: 2, firmkit: 3 }, { openpolsia: 1, firmkit: 2 }], "page seen per brand; a NULL brand is OpenPolsia");
   assert.deepEqual([r.interviewBy, r.planBy, r.connectSignedOut, r.addSeen], [{ claude: 2, grokBot: 2, other: 1 }, { emailed: 1, pasted: 1 }, 3, 6]);
@@ -1590,12 +1593,22 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
   assert.ok(!JSON.stringify(r).includes("@"));
   const html = signupFunnelSection(r);
   assert.ok(html.includes("Sign-up funnel (last 7 days)") && !html.includes("@") && signupFunnelSection(null).includes("Not available"));
-  const order = ["Page seen", "Start", "Signed up", "Interview opened", "Connect clicked", "Plan emailed (or pasted, before 18 Dec)", "Connected", "First message", "Daily ideas on", "Always allow proven"].map((w) => html.indexOf(w, html.indexOf("</thead>")));
+  const order = ["Page seen", "Start", "Signed up", "Interview opened", "AI read it", "Connect clicked","Plan emailed (or pasted, before 18 Dec)", "Connected", "First message", "Daily ideas on", "Always allow proven"].map((w) => html.indexOf(w, html.indexOf("</thead>")));
   assert.ok(order.every((i, k) => i > 0 && (!k || i > order[k - 1])), "the steps in order");
-  assert.ok(html.includes("Page seen</td><td><strong>14</strong></td><td>10</td><td>4</td>"), "page seen: Firmkit, then OpenPolsia");
+  assert.ok(/Page seen<span class="tipbox"[^]*?<\/span><\/span><\/td><td><strong>14<\/strong><\/td><td>10<\/td><td>4<\/td>/.test(html), "page seen: Firmkit, then OpenPolsia");
   assert.ok(html.includes("Claude 2 · Grok Bot 2 · other (old) 1") && html.includes("emailed 1 · pasted 1") && html.includes("+3 signed out · /add seen 6"));
-  assert.ok(/↳ Connect clicked.*?<td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>60%<\/td>/.test(html) && /↳ Plan emailed.*?<td>40%<\/td>/.test(html), "the branches: of Interview opened");
-  assert.ok(/Connected<\/td><td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>100%<\/td>/.test(html), "connected: of Connect clicked");
+  assert.ok(html.includes("Claude 1 · Grok Bot 0 · other 1") && html.includes("via /start 5 · via the AI sign-in 1"), "AI read it per AI; sign-ups by way");
+  // Every step (and each split under one) says how it is measured, at once on hover or a tap: a CSS tooltip, no title attribute
+  for (const step of SIGNUP_STEPS) {
+    const [name, how] = SIGNUP_WORDS[step];
+    assert.ok(how.length > 40 && html.includes(`${name.replace(/&/g, "&amp;")}<span class="tipbox" role="tooltip">`), `${step}: its hover`);
+  }
+  assert.equal((html.match(/<span class="tip(?: end)?" tabindex="0">/g) ?? []).length, SIGNUP_STEPS.length + 5 + 1, "every step, the five splits and the % column");
+  assert.ok(!/<tr title=|<th title=|<small title=/.test(html), "no native title delay");
+  assert.ok(/\.tip:hover \.tipbox,\.tip:focus \.tipbox/.test(TIP_CSS) && !/transition/.test(TIP_CSS), "shown at once on hover and on focus (a tap)");
+  assert.ok(/↳ <span class="tip" tabindex="0">Connect clicked.*?<td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>60%<\/td>/.test(html) && /↳ <span class="tip" tabindex="0">Plan emailed.*?<td>40%<\/td>/.test(html), "the branches: of Interview opened");
+  assert.ok(/>AI read it<span.*?<td><strong>2<\/strong><\/td><td>1<\/td><td>1<\/td><td>40%<\/td>/.test(html), "AI read it: of Interview opened");
+  assert.ok(/>Connected<span class="tipbox"[^>]*>[^<]*<\/span><\/span><\/td><td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>100%<\/td>/.test(html), "connected: of Connect clicked");
 });
 
 await test("the onboarding table adds up: came in is the sum of its ways, each person in one; every step per brand is its number, never more than came in", () => {

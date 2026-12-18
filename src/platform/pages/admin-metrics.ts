@@ -275,48 +275,87 @@ export function onboardingSection(r: OnboardingRow[] | null, before: OnboardingR
 <div class="box"><table class="funnel" title="Who came in, each by one way, at the steps reached by the period's end; without us"><thead><tr><th></th><th class="wide"></th><th>All</th><th>Of the step before</th>${brandHeads}${before ? `<th>${days} days before</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
-const SIGNUP_WORDS: Record<SignupStep, [name: string, title: string, short?: string]> = {
-  seen: ["Page seen", "The landing page opened, not from our own pages, by the site's brand. Views, not people; bots left out"],
-  start: ["Start", "Start clicked signed out (/start). Clicks, not people"],
-  signedUp: ["Signed up", "New accounts made on the website (not on the sign-in page an AI opened, not by an invite), without us. People from here on, by the day of their account"],
-  interview: ["Interview opened", "Opened Claude or Grok Bot from /start/interview (interview_ai). Before 18 Dec: an AI chosen on /start/ai"],
-  connect: ["Connect clicked", "The /add button clicked signed in (interview_connect), or connected by the interview's link (ref=interview: Grok Bot adds it itself). Before 18 Dec: Install clicked. Share: of Interview opened"],
-  plan: ["Plan emailed (or pasted, before 18 Dec)", "A plan kept for their account (first_plan): emailed to the plan address, or pasted on /start/plan. Share: of Interview opened", "Plan emailed"],
-  connected: ["Connected", "An AI connected (Allow). Share: of Connect clicked"],
-  firstCall: ["First message", "Their AI's first tool call"],
-  ideasOn: ["Daily ideas on", "Daily ideas ran by themselves on a second day"],
-  allow: ["Always allow proven", "Always allow seen: 3 calls of one connection within 10 s, one a change (saying so alone doesn't count)"]
+/** Each step's name, how it is measured (from signup-funnel.ts's SQL: the
+ *  table or event, the condition, once per what, the window, what is left
+ *  out, the blind spots), and a short name for the per-day table. "People":
+ *  accounts made on the website in the period (Signed up), each once. */
+export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?: string]> = {
+  seen: [
+    "Page seen",
+    "start_count step 'seen': a person's page load (GET, navigate, not a bot or prefetch) of a landing page, not from one of our own pages, summed per UTC day of the 7 and the host's brand. Page loads, not people: a visitor who comes back the same day counts twice."
+  ],
+  start: ["Start", "start_count step 'start': Get started clicked signed out, summed per UTC day and brand. Clicks, not people."],
+  signedUp: [
+    "Signed up",
+    "\"user\" rows made in the 7 UTC days, each once, by the day of the account. Steps below: via /start, the website (no signup_source.mcp_client, so also with no source cookie); left out: the AI sign-in (counted apart), accounts that joined by an invite made before them, eval and agent-trial accounts, and the admins."
+  ],
+  interview: [
+    "Interview opened",
+    "Of those people: funnel_event interview_ai (Claude or Grok Bot tapped on /start/interview, a prefetch or link preview left out) or, before 18 Dec, start_ai (an AI chosen on /start/ai), first before the period's end. A tap proves the AI opened, not that the message was sent."
+  ],
+  read: [
+    "AI read it",
+    "Of those who opened the interview: funnel_event start_fetched, their own /start/<code>.md fetched (a GET, not a link preview), first before the period's end; the AI from the user agent (Claude's fetcher and crawlers → Claude; Grok often sends a browser's, so other; Cursor's → Grok Bot). A fetch proves the page was read, not that the interview happened; from 18 Dec only, and an AI that cached it or a pasted interview isn't seen."
+  ],
+  connect: [
+    "Connect clicked",
+    "Of those people: funnel_event interview_connect (the /add/claude button signed in) or start_install (before 18 Dec), or an mcp_grant with ref 'interview' (Grok Bot adds it itself), before the period's end. Clicks signed out are not people: next to it."
+  ],
+  plan: [
+    "Plan emailed (or pasted, before 18 Dec)",
+    "Of those people: a first_plan row made before the period's end, by email to the plan address (source email or email-unverified) or pasted on /start/plan. A plan their AI only saved in a company is not here.",
+    "Plan emailed"
+  ],
+  connected: ["Connected", "Of those people: an mcp_grant made before the period's end, or founder-step's connected milestone (an mcp_grant, agent trials left out). Revoked ones still count."],
+  firstCall: ["First message", "Of those people: an mcp_call by one of their grants before the period's end, or founder-step's used milestone. Any tool call counts, also one the AI made unasked."],
+  ideasOn: ["Daily ideas on", "Of those people: founder-step's ideasOn, an ideas_run not asked for (asked = 0) on a later day than their first one, before the period's end. Turned off since still counts."],
+  allow: ["Always allow proven", "Of those people: founder-step's allowSeen, 3 mcp_calls of one Claude connection within 10 s, one of them a change, before the period's end. Saying so in the chat doesn't count; other AIs never reach it."]
 };
 
+/** A label whose explanation shows at once on hover, on focus and on a tap
+ *  (tabindex), no script and no title delay; it stays inside the screen */
+const tip = (label: string, how: string, end = false) => `<span class="tip${end ? " end" : ""}" tabindex="0">${esc(label)}<span class="tipbox" role="tooltip">${esc(how)}</span></span>`;
+export const TIP_CSS = `.tips{overflow:visible}.tips td:first-child{white-space:normal}.tips td,.tips th{position:relative}
+.tip{cursor:help;border-bottom:1px dotted #888;outline:none}
+.tip:focus-visible{outline:2px solid #111;outline-offset:2px}
+.tipbox{display:none;position:absolute;left:0;top:100%;z-index:20;margin-top:6px;width:max-content;max-width:min(380px,calc(100vw - 60px));white-space:normal;background:#111;color:#fff;font-size:13px;font-weight:400;line-height:1.45;padding:8px 10px;border-radius:6px;text-align:left;box-shadow:0 2px 10px rgba(0,0,0,.2)}
+.tip.end .tipbox{left:auto;right:0}
+.tip:hover .tipbox,.tip:focus .tipbox,.tip:focus-within .tipbox{display:block}`;
+
 /** The sign-up funnel (signup-funnel.ts): the steps with their share and
- *  brands, the two branches after the interview, then per day. */
+ *  brands, the two branches after the interview, then per day. Each step's
+ *  name explains how it is measured (SIGNUP_WORDS). */
 export function signupFunnelSection(r: SignupFunnelReport | null, days = PERIOD): string {
   const head = `<h2>Sign-up funnel (last ${r ? r.days : days} days)</h2>`;
   if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
   const of = (s: SignupStep) => r.steps.find((x) => x.step === s)!.n;
   const pct = (n: number, d: number) => (d ? `${Math.round((100 * n) / d)}%` : "");
-  const sub: Partial<Record<SignupStep, string>> = {
-    interview: `Claude ${r.interviewBy.claude} · Grok Bot ${r.interviewBy.grokBot}${r.interviewBy.other ? ` · other (old) ${r.interviewBy.other}` : ""}`,
-    connect: `+${r.connectSignedOut} signed out · /add seen ${r.addSeen}`,
-    plan: `emailed ${r.planBy.emailed} · pasted ${r.planBy.pasted}`
+  const by = (b: { claude: number; grokBot: number; other: number }, other: string) => `Claude ${b.claude} · Grok Bot ${b.grokBot}${b.other ? ` · ${other} ${b.other}` : ""}`;
+  const sub: Partial<Record<SignupStep, [text: string, how: string]>> = {
+    signedUp: [`via /start ${r.signUpBy.start} · via the AI sign-in ${r.signUpBy.aiSignIn}`, "Via the AI sign-in: signup_source.mcp_client set, the account made on the sign-in page an AI's connect (OAuth) opened, same exclusions. Not in the steps below: they skip the interview. Missed when the sign-in link opened in another browser (no source cookie)."],
+    interview: [by(r.interviewBy, "other (old)"), "People per AI they tapped; someone who tapped both is in both. Other (old): an AI chosen on /start/ai before 18 Dec."],
+    read: [by(r.readBy, "other"), "People per AI from the fetch's user agent; one read by two is in both. Other: no AI named (Grok, another AI, or the founder opening the link)."],
+    connect: [`+${r.connectSignedOut} signed out · /add seen ${r.addSeen}`, "Clicks and views, not people: start_count 'connector' claude (the /add/claude button clicked signed out) and page (/add/claude opened by a person), summed per day."],
+    plan: [`emailed ${r.planBy.emailed} · pasted ${r.planBy.pasted}`, "first_plan source: email or email-unverified, else pasted (pasted before the column: pasted)."]
   };
   const rows = r.steps
     .map((s) => {
-      const [name, title] = SIGNUP_WORDS[s.step];
+      const [name, how] = SIGNUP_WORDS[s.step];
       const before = SIGNUP_BEFORE[s.step];
       const branch = SIGNUP_BRANCHES.includes(s.step);
-      const extra = sub[s.step] ? ` <small title="${s.step === "connect" ? "Clicks and views, not people: the button clicked signed out, and /add opened" : ""}">${sub[s.step]}</small>` : "";
-      return `<tr title="${esc(title)}"><td${branch ? ' style="padding-left:28px"' : ""}>${branch ? "↳ " : ""}${esc(name)}${extra}</td><td><strong>${s.n}</strong></td>${brandCells(s.byBrand)}<td>${before ? pct(s.n, of(before)) : ""}</td></tr>`;
+      const x = sub[s.step];
+      const extra = x ? ` <small>${tip(x[0], x[1])}</small>` : "";
+      return `<tr><td${branch ? ' style="padding-left:28px"' : ""}>${branch ? "↳ " : ""}${tip(name, how)}${extra}</td><td><strong>${s.n}</strong></td>${brandCells(s.byBrand)}<td>${before ? pct(s.n, of(before)) : ""}</td></tr>`;
     })
     .join("");
-  const ths = SIGNUP_STEPS.map((s) => `<th title="${esc(SIGNUP_WORDS[s][1])}">${esc(SIGNUP_WORDS[s][2] ?? SIGNUP_WORDS[s][0])}</th>`).join("");
+  const ths = SIGNUP_STEPS.map((s) => `<th>${esc(SIGNUP_WORDS[s][2] ?? SIGNUP_WORDS[s][0])}</th>`).join("");
   const perDay = r.perDay
-    .map((d) => `<tr><td>${esc(d.day)}</td>${SIGNUP_STEPS.map((s) => `<td>${d[s]}${s === "connect" && d.connectSignedOut ? ` <small title="Clicked signed out">+${d.connectSignedOut}</small>` : ""}</td>`).join("")}</tr>`)
+    .map((d) => `<tr><td>${esc(d.day)}</td>${SIGNUP_STEPS.map((s) => `<td>${d[s]}${s === "connect" && d.connectSignedOut ? ` <small>+${d.connectSignedOut}</small>` : ""}</td>`).join("")}</tr>`)
     .join("");
   return `${head}
-<div class="box"><table><thead><tr><th></th><th>All</th>${brandHeads}<th title="Of the step before; the two branches: of Interview opened">%</th></tr></thead><tbody>${rows}</tbody></table></div>
+<div class="box tips"><table><thead><tr><th></th><th>All</th>${brandHeads}<th>${tip("%", "Of the step before; the branches (↳): of Interview opened.", true)}</th></tr></thead><tbody>${rows}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody>${perDay}</tbody></table></div>
-<p class="note">JSON: /admin/api/signup-funnel</p>`;
+<p class="note">Per day: by the day of the account (Page seen, Start: of the visit; + clicked signed out). Hover or tap a step above for how it is measured. JSON: /admin/api/signup-funnel</p>`;
 }
 
 /** Which of the two names brings people in (ways-in.ts). */
@@ -631,6 +670,7 @@ td:not(:first-child),th:not(:first-child){text-align:right}
 .kpi small{display:block;color:#555;font-size:12px;margin-top:2px}
 .warn{border:1px solid #e0b4b4;background:#fff6f6;color:#8a1c1c;border-radius:8px;padding:4px 16px;margin:16px 0;font-size:14px}
 details{border-top:1px solid #e0e0e0;padding:12px 0}details:first-of-type{margin-top:40px}summary{cursor:pointer;font-weight:600}
+${TIP_CSS}
 </style></head><body><main>
 ${webhookWarningsHTML(webhooks ?? [])}
 ${feeReturnWarningsHTML(feeProblems ?? [])}
