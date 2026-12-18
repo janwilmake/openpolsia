@@ -284,7 +284,7 @@ export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?
     "Page seen",
     "start_count step 'seen': a person's page load (GET, navigate, not a bot or prefetch) of a landing page, not from one of our own pages, summed per UTC day of the 7 and the host's brand. Page loads, not people: a visitor who comes back the same day counts twice."
   ],
-  start: ["Start", "start_count step 'start': Start pressed signed out, summed per UTC day and brand. Clicks, not people. Until 18 Dec only /start opened signed out was counted, so the home page's button was missed; from 19 Dec its window counts too."],
+  start: ["Start", "start_count step 'start': Start pressed signed out, summed per UTC day and brand. Clicks, not people. The home page's button (its sign-in window, or the link where none opens: detail 'interview') counts since 'Who comes' above started (December 2026); before that only /start did."],
   signedUp: [
     "Signed up",
     "\"user\" rows made in the 7 UTC days, each once, by the day of the account. Steps below: via /start, the website (no signup_source.mcp_client, so also with no source cookie); left out: the AI sign-in (counted apart), accounts that joined by an invite made before them, eval and agent-trial accounts, and the admins."
@@ -437,7 +437,7 @@ export function whoComesSection(r: SignupFunnelReport | null, brands: BrandRepor
     ? `<div class="box"><table><thead><tr><th>Device</th>${cols.map(([, name]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${r.bySystem
         .map((s) => `<tr><td>${SYSTEM_WORDS[s.system]}</td>${cols.map(([k]) => `<td>${s[k]}</td>`).join("")}</tr>`)
         .join("")}</tbody></table></div>
-<p class="note">Page seen, Start and Sign-in chosen: visits and clicks, daily totals${r.systemsFrom ? `, counted per device since ${esc(r.systemsFrom)}` : ""}. From Signed up on: the people of the sign-up funnel, by the device of their first sign-in (most iPads say they are a Mac). Claude, Grok Bot, Other AI: who opened it from our page. Without us, except in visits and clicks.</p>`
+<p class="note">Page seen, Start and Sign-in chosen: visits and clicks, daily totals${r.systemsFrom ? `, counted per device since ${esc(r.systemsFrom)}` : ""}. From Signed up on: the people of the sign-up funnel, by the device of the first sign-in we still have (signing out removes it; most iPads say they are a Mac). Claude, Grok Bot, Other AI: who opened it from our page. The pie of sign-ups also has those made straight from an AI or by an invite; the table hasn't. Without us, except in visits and clicks.</p>`
     : "";
   return `${head}
 <div class="pies">${pies}</div>

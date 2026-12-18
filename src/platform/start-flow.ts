@@ -243,12 +243,18 @@ export async function countDevice(db: D1Database, step: DeviceStep, request: Req
     .catch((e) => console.error("start device not counted", String(e).slice(0, 120)));
 }
 
-/** One more of a step today (with request: also per kind of browser, up to
- *  the sign-in, and per system).
+/** The detail of a Start or a sign-in for the interview (/start/interview;
+ *  a sign-in: "interview-google"). Not in /start's own report (startFunnel,
+ *  its kinds of browser included): those people get no start_flow row, so
+ *  there they would all seem to stop at the sign-in */
+export const FOR_INTERVIEW = "interview";
+
+/** One more of a step today (with request: also per kind of browser, for a
+ *  page seen and /start, and per system).
  *  field: what was given in the home page's website field (waitlist.ts).
  *  Never throws. */
 export async function countStart(db: D1Database, step: "seen" | "start" | "signin" | "stuck" | "field", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
-  if (o.request && (step === "seen" || step === "start")) await countDevice(db, step, o.request, o.brand);
+  if (o.request && (step === "seen" || (step === "start" && o.detail !== FOR_INTERVIEW))) await countDevice(db, step, o.request, o.brand);
   if (o.request && (step === "seen" || step === "start" || step === "signin")) await countSystem(db, step, o.request, o.brand);
   await db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
@@ -290,7 +296,7 @@ export const START_PRESSED_PATH = "/api/start/pressed";
 const PRESSED_PER_DAY = 5000;
 async function countPressed(db: D1Database, request: Request, brand: Brand): Promise<void> {
   if (!humanAgent(request) || !(await reserveDailyLimit(db, "start_pressed", PRESSED_PER_DAY).catch(() => false))) return;
-  await countStart(db, "start", { brand, lang: visitorLang(request, null), request });
+  await countStart(db, "start", { detail: FOR_INTERVIEW, brand, lang: visitorLang(request, null), request });
 }
 /** A click on one of our own pages (not a link in an email or on another site) */
 export const fromOurPage = (request: Request): boolean => request.headers.get("sec-fetch-site") === "same-origin";
@@ -662,7 +668,7 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
   const details = new Map<string, number>();
   const browsers = { start: perBrand() };
   for (const c of counts) {
-    if (!START_STEPS.includes(c.step)) continue;
+    if (!START_STEPS.includes(c.step) || (c.step !== "seen" && c.detail.startsWith(FOR_INTERVIEW))) continue;
     add(c.day, c.step, Number(c.n));
     if (c.step === "start") browsers.start[brandOf(c.brand).id] += Number(c.n);
     // (where views come from: ways-in.ts, brandReport)

@@ -65,7 +65,7 @@ import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { isReviewAddress, reviewLogin, reviewPage, reviewSignIn } from "./review-login";
 import { recordCountry } from "./founder-country";
-import { START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath } from "./start-flow";
+import { FOR_INTERVIEW, START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { FROM_FIELD } from "./pages/sign-in-choices";
 import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
@@ -227,7 +227,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     via = "email";
   }
   // From Start (start-flow.ts): the step counted, no one named
-  if ((next === START_PATH || next === FIRST_RUN_PATH) && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang, request }));
+  if ((next === START_PATH || next === FIRST_RUN_PATH) && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: next === FIRST_RUN_PATH ? `${FOR_INTERVIEW}-${via}` : via, brand: brandOfHost(url.hostname), lang, request }));
   // Under the line about the terms: kept with the sign-in, stored when it completes
   if (form?.get(AGREED) === "1" && (via === "google" || via === "microsoft")) auth = signInPageAuth(env, url);
   if (via === "google") return (await googleSignInRedirect(auth, request, next, { selectAccount: form?.get("switch") === "1", newUserURL: firstStop(env, next) }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again);

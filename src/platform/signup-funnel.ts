@@ -122,7 +122,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
       .prepare(`SELECT s."userId" AS id, MIN(s."createdAt") AS at, s."userAgent" AS ua FROM "session" s JOIN "user" u ON u.id = s."userId" WHERE u."createdAt" >= ?1 AND u."createdAt" < ?2 GROUP BY s."userId"`)
       .bind(since, until)
       .all<{ id: string; ua: string | null }>()
-      .catch(() => ({ results: [] }))
+      .catch((e) => (console.error("systems of sign-ups not read", String(e).slice(0, 120)), { results: [] }))
   ]);
   const systems = new Map<System, SystemRow>(SYSTEMS.map((system) => [system, { system, seen: 0, start: 0, signin: 0, signedUp: 0, claude: 0, grokBot: 0, otherAi: 0, connected: 0, firstCall: 0 }]));
   let firstDay = "";

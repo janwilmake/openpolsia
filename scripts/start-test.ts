@@ -1636,19 +1636,20 @@ await test("who comes: Start on the home page counted (its window, or the link w
   await android.req("/start/interview", { headers: { "sec-fetch-site": "none" } });
   await android.req("/start/interview", { headers: { "sec-fetch-site": "cross-site" } });
   await android.post("/sign-in", { next: "/start/interview", via: "email", email: "droid@example.com" });
-  assert.deepEqual([count("seen", "Typed in or not sent"), count("start"), count("signin", "email")], [1, 2, 1]);
+  assert.deepEqual([count("seen", "Typed in or not sent"), count("start", "interview"), count("signin", "interview-email")], [1, 2, 1]);
   const rows = q("SELECT step, device, SUM(n) AS n FROM start_device GROUP BY step, device ORDER BY step, device").map((r) => ({ ...r }));
   assert.deepEqual(rows, [
     { step: "os:seen", device: "iphone", n: 1 },
     { step: "os:signin", device: "android", n: 1 },
     { step: "os:start", device: "android", n: 1 },
     { step: "os:start", device: "iphone", n: 1 },
-    { step: "seen", device: "phone", n: 1 },
-    { step: "start", device: "phone", n: 2 }
+    { step: "seen", device: "phone", n: 1 }
   ]);
   assert.ok(!/Mozilla|203\.0\.113/.test(JSON.stringify(q("SELECT * FROM start_device"))));
-  // The old report per kind of browser is as it was
-  assert.deepEqual((await startFunnel(DB, 7)).byDevice, [{ device: "phone", seen: 1, start: 2, in: 0, ai: 0 }]);
+  // /start's own report is as it was: the interview's Starts have no start_flow row
+  const old = await startFunnel(DB, 7);
+  assert.deepEqual(old.byDevice, [{ device: "phone", seen: 1, start: 0, in: 0, ai: 0 }]);
+  assert.deepEqual([old.total.seen, old.total.start, old.total.signin], [1, 0, 0]);
 });
 
 await test("who comes, the numbers and the pies: people by their first sign-in's device, the same people as the funnel; every source in one slice", async () => {
