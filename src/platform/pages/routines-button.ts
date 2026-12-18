@@ -107,13 +107,12 @@ function onLine(b: RoutinesButton, brand: Brand, ran: string, now: number): stri
 }
 
 /** A small menu that hands one message to an AI (the dashboard's delete):
- *  Open in Claude (filled in, not sent), Open in Grok (copied, then
- *  grok.com: no link of theirs is sure to fill it in), Copy prompt */
+ *  Open in Claude, Open in Grok Bot (both filled in, not sent), Copy prompt */
 export function promptMenu(o: { message: string; label: string; summary: string; cls: string }): string {
   const m = escapeHtml(o.message);
   return `<details class="rt ${o.cls}"><summary title="${escapeHtml(o.label)}" aria-label="${escapeHtml(o.label)}">${o.summary}</summary><div class="menu">` +
     `<a class="it" href="${escapeHtml(LINKS.claude!.href(o.message))}" target="_blank" rel="noopener">Open in Claude</a>` +
-    `<a class="it" href="https://grok.com/" target="_blank" rel="noopener" data-copy="${m}" data-ai="Grok">Open in Grok</a>` +
+    `<a class="it" href="${escapeHtml(BY_NAME["Grok Bot"](o.message))}" target="_blank" rel="noopener">Open in Grok Bot</a>` +
     `<button type="button" class="it" data-copy="${m}" data-ai="your AI">Copy prompt</button></div></details>`;
 }
 
