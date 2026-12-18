@@ -24,6 +24,9 @@ const RESOLVERS = ["https://cloudflare-dns.com/dns-query", "https://dns.google/r
 
 const hex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
 export const newCode = (now = Date.now()): DomainCode => ({ name: `_firmkit-${hex(3)}`, value: `firmkit-team=${hex(12)}`, at: now });
+/** A TXT value that is such a code (any domain's, old or new): who may come
+ *  in is the owner's, so an admin doesn't touch one (domain-sales.ts). */
+export const isTeamCode = (value: string): boolean => /firmkit-team=/i.test(value);
 export const codeRecord = (domain: string, c: DomainCode) => ({ type: "TXT", name: `${c.name}.${domain}`, value: c.value });
 
 /** yes: there now. no: both resolvers say clearly that it isn't. unknown: not
