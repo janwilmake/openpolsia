@@ -405,10 +405,12 @@ await test("their AI: told to skip the question when the interview's plan is the
   assert.ok(step.includes("firstPlan") && step.includes(FIRST_PLAN_FILE) && step.includes("FIRM.md") && step.includes("What's your website or LinkedIn"));
   const src = readFileSync(join(ROOT, "src/mcp/mcp-account.ts"), "utf8");
   assert.ok(src.includes("firstPlan: { summary: first.summary, plan: first.plan"), "whoami without a company gives it");
-  // With a plan, doNow goes on with it ("I connected ... Read my plan and build day 1": connect-welcome.ts)
+  // With a plan, doNow goes on with it ("I connected ... Read my plan and start on it": connect-welcome.ts)
   assert.ok(src.includes(`? { doNow: firstPlanStep(first.source === "email-unverified")`), "whoami's doNow with a plan");
   const plan = firstPlanStep();
-  assert.ok(plan.includes("firstPlan") && plan.includes(FIRST_PLAN_FILE) && plan.includes("day 1") && !plan.includes("What's your website"), "no first question");
+  assert.ok(plan.includes("firstPlan") && plan.includes(FIRST_PLAN_FILE) && plan.includes("first piece of work") && !plan.includes("What's your website"), "no first question");
+  // Nothing assumes the plan's shape (Jan, 18 Dec 2026): no days, no "day 1" (the file's name is the interview's own)
+  for (const s of [plan, firstPlanStep(true), step, src.match(/workingOn: "No company yet: make it now from firstPlan[^"]*"/)![0]]) assert.doesNotMatch(s.replaceAll(FIRST_PLAN_FILE, ""), /day 1|\d-day/i);
   assert.ok(!plan.includes("wasn't verified") && firstPlanStep(true).includes("wasn't verified"), "an unverified plan: asked first");
 });
 
