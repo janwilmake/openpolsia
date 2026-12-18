@@ -22,7 +22,8 @@ Until the env vars and the secret below are set, WhatsApp answers "Not available
    - `TWILIO_WA_PARTNER_SOLUTION_ID`: the Partner Solution ID (step 4)
    - And one secret: `META_WA_APP_SECRET`, the Meta app's secret (Settings → Basic), with `wrangler secret put META_WA_APP_SECRET --env prod` (from the clipboard, never typed into a chat). Required: our server exchanges the popup's code and asks Meta's `debug_token` whether the WhatsApp Business Account the page reports is really the one the founder granted. WhatsApp stays off without it.
 7. **Migration**: `wrangler d1 migrations apply` with `0143_whatsapp.sql` (SQL in the PR).
-8. Try it on Firmkit's own company: `phoneStatus whatsapp`, open the link, sign up with a Firmkit number, message it from a phone, answer through the inbox.
+8. **Before it goes on:** the sign-up takes any number with an app on it, also an app that takes calls only (`"phone": {"sms": null}`); Meta's code then reaches nobody. Let the page and `phoneStatus whatsapp` check that the app takes texts.
+9. Try it on Firmkit's own company: `phoneStatus whatsapp`, open the link, sign up with a Firmkit number, message it from a phone, answer through the inbox.
 
 ### App Review video 1: sending a message (`whatsapp_business_messaging`)
 
