@@ -69,7 +69,20 @@ export const openIn = (ai: InterviewAi, message: string): string => (ai === "cla
 /** The one message the buttons fill in, in the visitor's language: only the
  *  skill's address (claude.ai/new?q= and Grok Bot's link carry the text in
  *  the address, so the skill itself isn't: see the PR) */
-export const interviewMessage = (brand: Brand, lang: Lang): string => fill(stringsOf(lang).interview.message, { url: `https://${brand.siteDomain}${START_SKILL_PATH}` });
+/** The founder's first message: read start.md, plus how to connect at the
+ *  end for this AI (Grok Bot adds the MCP server itself; Claude and the
+ *  copied message give a link). The connect link sits in the founder's own
+ *  words: an AI holds back on adding a connector that only a fetched page
+ *  asks for (Claude did, 18 Dec). */
+export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi): string => {
+  const t = stringsOf(lang).interview;
+  const site = `https://${brand.siteDomain}`;
+  const connect =
+    ai === "grok-bot"
+      ? fill(t.connectSelf, { brand: brand.name, link: `${site}/mcp?ref=interview` })
+      : fill(t.connectLink, { brand: brand.name, link: ai === "claude" ? `${site}${ADD_CLAUDE_PATH}` : `${site}/start/ai` });
+  return `${fill(t.message, { url: `${site}${START_SKILL_PATH}` })} ${connect}`;
+};
 
 /** /start.md: the interview the founder's own AI runs. Written naming
  *  OpenPolsia, served in the host's brand. Short enough to paste whole
@@ -264,7 +277,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     const ai = go[1] as InterviewAi;
     // (a link preview or a prefetch counts nothing)
     if (method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "")) ctx.waitUntil(recordFunnel(env.DB, userId, "interview_ai", { feature: ai }));
-    return see(openIn(ai, interviewMessage(brand, lang)));
+    return see(openIn(ai, interviewMessage(brand, lang, ai)));
   }
 
   const nonce = newNonce();
