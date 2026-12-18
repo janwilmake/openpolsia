@@ -56,8 +56,9 @@ const DETAILS: readonly Detail[] = [
   // on the page from the day its notice (move-subprocessors-2027-01) gives, 30 days after it
   { id: "anthropic-claude", row: "anthropic-claude", uses: "Only when you ask us to build in your company, or for support: what Claude reads there for that work (Claude Team, under Anthropic's commercial terms and data processing addendum)", region: "US", listedFrom: "2027-01-16", off: null, stays: "only on your request; with the switch on, our connection too needs the AI confirmation" },
   // On the public page from 16 January 2027 (NOTICED)
-  // Unipile: DPA requested 15 Dec 2026; it connects through proxy providers, also outside the EU
-  { id: "unipile", row: "unipile", uses: "Only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts. Unipile connects through proxy providers, also outside the EU", region: "France; proxies also outside the EU", listedFrom: NOTICED, off: "LinkedIn and Instagram through Unipile: inbox, messages, comments, posts" },
+  // Unipile: off since 18 Dec 2026 (UNIPILE_CONNECT) and no account uses it, so not listed, though the notice named it.
+  // Before it is on again: the DPA signed, a day here, 30 days' notice. It connects through proxy providers, also outside the EU
+  { id: "unipile", row: "unipile", uses: "Only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts. Unipile connects through proxy providers, also outside the EU", region: "France; proxies also outside the EU", listedFrom: null, off: "LinkedIn and Instagram through Unipile: inbox, messages, comments, posts" },
   { id: "whatsapp", row: "whatsapp", uses: "WhatsApp messages, when a company turns WhatsApp on", region: "US", listedFrom: NOTICED, off: "WhatsApp" },
   // ----- Separate controllers (Jan, 15 Dec 2026): not our sub-processors; each decides on the data under its own
   // terms. Listed apart on the page. The switch still turns off those with an `off` (unchanged) -----
