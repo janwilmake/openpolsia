@@ -58,6 +58,8 @@ interface Listed {
   title: string;
   /** What it is for, first: the words a founder uses */
   intro: string;
+  /** What it is when a connection doesn't get that action (ChatGPT) */
+  without?: { act: string; title: string; intro: string };
   /** The argument that says which action (default "action") */
   by?: string;
   /** The action without one */
@@ -455,6 +457,7 @@ export const SURFACE: readonly Listed[] = [
     name: "adCampaign",
     title: "Advertise: Campaigns",
     intro: "Advertise the business: an ad campaign on Google, Facebook, Instagram or Snapchat for the founder's approval, and pause, resume or stop one.",
+    without: { act: "launch", title: "Pause or Stop Ads", intro: "Pause or stop one of the company's ad campaigns on Google, Facebook, Instagram or Snapchat." },
     acts: {
       ...Object.fromEntries(["draft", "propose", "launch", "discard"].map((action) => [action, { tool: "adCampaign", set: { action }, ...(action === "draft" ? {} : { only: ["campaign"], needs: ["campaign"] }) }])),
       ...Object.fromEntries(["pause", "resume", "stop"].map((action) => [action, { tool: "ads", set: { action }, only: ["campaign"], needs: ["campaign"] }]))
@@ -631,8 +634,9 @@ function listed(l: Listed, acts: [string, Act][], defs: Map<string, McpToolDef>)
     else lines.push(line);
   });
   const rules = l.rules && defs.has(l.rules[0]) ? partOf(defs.get(l.rules[0])!.description, l.rules[1]) : null;
+  const { title, intro } = l.without && !acts.some(([k]) => k === l.without!.act) ? l.without : l;
   const description = [
-    l.intro,
+    intro,
     ...lines.filter((x) => x.text).map((x) => (by ? `${x.keys.map((k) => `"${k}"`).join(", ")}${x.needs ? ` (${x.needs})` : ""}: ${x.text}` : x.text)),
     rules
   ]
@@ -650,7 +654,7 @@ function listed(l: Listed, acts: [string, Act][], defs: Map<string, McpToolDef>)
   const { _meta, outputSchema } = defs.get(acts[0][1].tool)!;
   return {
     name: l.name,
-    title: l.title,
+    title,
     description,
     inputSchema: { type: "object", properties, ...(required.length ? { required } : {}), additionalProperties: false },
     annotations,

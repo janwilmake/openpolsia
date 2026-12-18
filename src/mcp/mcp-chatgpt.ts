@@ -1,10 +1,12 @@
 // ChatGPT connections (Jan's decision, December 2026: for now, maybe back
 // later in another way): ChatGPT's plugin review takes no generic Stripe
 // pass-through, no money moved by the model and no plans, subscriptions,
-// upgrade or checkout links (Firmkit company files: research/submissions.md, section 3). So a
+// upgrade or checkout links, sells no digital goods and collects no keys or
+// passwords (its guidelines 5.1 and 4.2b; Jan, 18 Dec 2026) (Firmkit company files: research/submissions.md, section 3). So a
 // ChatGPT connection doesn't get stripeRead, stripeWrite, billing (or the old
 // stripeRequest), nor the usage wallet's tools (wallet, topUpLink,
-// setWalletCap, autoRecharge: wallet-tools.ts): tools/list leaves them out, a call gets CHATGPT_REFUSAL,
+// setWalletCap, autoRecharge: wallet-tools.ts), nor what chatGptHides names
+// (adding keys; buying domains, phone numbers and ads): tools/list leaves them out, a call gets chatGptRefusal,
 // and the instructions and the plan-limit answers point to the brand's
 // pricing page instead of a billing link. Every other client (Claude,
 // Cursor, ...) is unchanged, and both brands have the same tools.
@@ -26,7 +28,48 @@ export const CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
  *  Listed names (tool-surface.ts) whose every action is one of these:
  *  walletSettings; wallet is both. A listed tool with some of them only
  *  (team invites) is listed without those actions. */
-export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest", "wallet", "walletSettings", "topUpLink", "setWalletCap", "autoRecharge", "confirmAction", "listInvites"];
+export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest", "wallet", "walletSettings", "topUpLink", "setWalletCap", "autoRecharge", "confirmAction", "listInvites",
+  // A key or password the founder pastes, also on our own page (OpenAI's
+  // plugin guidelines 4.2b); setRoutineTrigger's link takes a token
+  "uploadSecretLink", "setRoutineTrigger",
+  // Digital goods and services sold, and credit for them (5.1): ads
+  "adCampaign"];
+
+/** The networks whose account is connected with a pasted password, token or
+ *  webhook address (social-connect.ts); the others sign in there. */
+const PASTED_KEY_NETWORKS = ["bluesky", "telegram", "discord"];
+
+const is = (v: unknown, ...of: string[]) => typeof v === "string" && of.includes(v.trim());
+
+/** May a ChatGPT connection not make this call? By the tool that does the
+ *  work and its arguments (tool-surface.ts): a tool it has none of
+ *  (CHATGPT_HIDDEN_TOOLS), or one action of a tool it keeps. Buying a domain,
+ *  a phone number or ads is selling digital goods (5.1); their listed tools
+ *  (buyDomain, buyPhoneNumber, adBalance) go whole, so none is left named
+ *  for buying. What stays: checking a name, results, and pausing or stopping
+ *  ads, which only spends less. */
+export function chatGptHides(tool: string, args: Record<string, unknown> = {}): boolean {
+  if (CHATGPT_HIDDEN_TOOLS.includes(tool)) return true;
+  const action = args.action;
+  switch (tool) {
+    case "checkDomain":
+      return args.buy !== undefined && args.buy !== null && args.buy !== false && args.buy !== "false" && args.buy !== "";
+    case "domains":
+      return is(action, "autoRenew", "transferOut");
+    case "phoneNumber":
+      return is(action, "buy", "release");
+    case "phone":
+      return is(action, "close", "whatsappOff");
+    case "ads":
+      return is(action, "resume");
+    case "adBalance":
+      return !is(action, "status");
+    case "connectSocial":
+      return is(args.network, ...PASTED_KEY_NETWORKS);
+    default:
+      return false;
+  }
+}
 
 /** What the request says about its client, besides the grant. */
 export interface ClientHints {
@@ -63,5 +106,13 @@ export const pricingUrl = (origin: string) => `${origin}/pricing`;
 export const BILLING_PATH = "/billing";
 export const billingUrl = (origin: string) => `${origin}${BILLING_PATH}`;
 
-/** A ChatGPT connection's answer for a hidden tool. */
-export const chatGptRefusal = (origin: string) => `Not available in ChatGPT: manage payments and billing at ${origin} (plans: ${pricingUrl(origin)}).`;
+const KEY_TOOLS = ["uploadSecretLink", "setRoutineTrigger", "connectSocial"];
+const BUY_TOOLS = ["checkDomain", "domains", "phoneNumber", "phone", "ads", "adCampaign", "adBalance"];
+
+/** A ChatGPT connection's answer for a call it may not make (chatGptHides). */
+export function chatGptRefusal(origin: string, tool = ""): string {
+  const elsewhere = `The founder can do it with another AI app connected to their account: ${origin}/agents.`;
+  if (KEY_TOOLS.includes(tool)) return `Not available in ChatGPT: adding an API key, token or password. Never ask for one in this chat. ${elsewhere}`;
+  if (BUY_TOOLS.includes(tool)) return `Not available in ChatGPT: buying, renewing or giving up a domain or a phone number, and starting or paying for ads. ${elsewhere}`;
+  return `Not available in ChatGPT: manage payments and billing at ${origin} (plans: ${pricingUrl(origin)}).`;
+}
