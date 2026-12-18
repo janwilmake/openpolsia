@@ -1907,9 +1907,21 @@ await test("routing: a drop rule keeps nothing; a forward waits for the destinat
     const text = await r.text();
     assert.equal(r.status, 200, "used already: fine");
     assert.match(text, /Already confirmed/);
-    assert.match(text, /addresses at acme\.com may be forwarded to me@gmail\.example/);
-    assert.doesNotMatch(text, /<form|Company c1/);
+    assert.doesNotMatch(text, /<form|Company c1|acme|gmail/, "no address or domain on a used link");
   }
+  // Two clicks at once: the second finds it confirmed between its read and its write
+  db.prepare(`UPDATE mail_forward_dest SET status = 'pending'`).run();
+  const racing = {
+    DB: {
+      prepare: (sql: string) => {
+        if (/^UPDATE mail_forward_dest SET status = 'verified'/.test(sql)) db.prepare(`UPDATE mail_forward_dest SET status = 'verified'`).run();
+        return env.DB.prepare(sql);
+      }
+    }
+  } as any;
+  const second = await handleForwardConfirm(new Request(link, { method: "POST" }), racing);
+  assert.equal(second.status, 200);
+  assert.match(await second.text(), /Already confirmed/);
   // A spam complaint sets it back: the old link never confirms it again
   const confirmed = db.prepare(`SELECT * FROM mail_forward_dest`).get() as any;
   await forwardBounced(env.DB, "c1", "me@gmail.example");

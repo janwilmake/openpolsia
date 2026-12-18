@@ -326,10 +326,10 @@ export async function handleForwardConfirm(request: Request, env: Pick<Env, "DB"
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return invalid();
   const hash = await sha256Hex(token);
   const find = () => env.DB.prepare(`SELECT * FROM mail_forward_dest WHERE token_hash = ?`).bind(hash).first<ForwardDestRow>();
-  const already = (d: ForwardDestRow) =>
-    confirmPage(200, "Already confirmed", `<p>This is done: email to ${d.domain ? `addresses at ${escapeHtml(d.domain)}` : "a domain"} may be forwarded to ${escapeHtml(d.address)}. You can close this page.</p>`);
+  // Names no address or domain: a used link has no end date, and the domain may have left since
+  const already = () => confirmPage(200, "Already confirmed", "<p>You confirmed this forward before, so there is nothing left to do. You can close this page.</p>");
   const dest = await find();
-  if (dest?.status === "verified") return already(dest);
+  if (dest?.status === "verified") return already();
   if (!dest || dest.status !== "pending" || !dest.sent_at || Date.now() - Date.parse(dest.sent_at) > FORWARD_CONFIRM_TTL_MS) return invalid();
   // Only the verified domain is named (never the company's name: founder text)
   const where = dest.domain ? `addresses at ${escapeHtml(dest.domain)}` : "a domain";
@@ -342,7 +342,7 @@ export async function handleForwardConfirm(request: Request, env: Pick<Env, "DB"
     if (!done) {
       // Two clicks at once: the other one confirmed it
       const now = await find();
-      return now?.status === "verified" ? already(now) : invalid();
+      return now?.status === "verified" ? already() : invalid();
     }
     return confirmPage(200, "Confirmed", `<p>Email to ${where} may now be forwarded to ${escapeHtml(dest.address)}.</p>`);
   }
