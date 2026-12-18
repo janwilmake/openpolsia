@@ -8,7 +8,7 @@
 // read by someone else's AI. So: short, one line, no web addresses but the
 // company's own, never in a link, always marked as the inviter's words.
 import { activeOwnDomains, websiteAddress } from "../capabilities/hosting/app-address";
-import { brandText, companyBrand, type Brand } from "./brand";
+import { ALL_BRANDS, brandText, companyBrand, type Brand } from "./brand";
 
 export const WHY_MAX = 200;
 export const TASK_MAX = 400;
@@ -55,6 +55,25 @@ export const mailName = (name: string | null, hosts: string[]): string | null =>
   const n = oneLine(name);
   return n && (/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+){1,2}$/u.test(n) || !foreignAddress(n, hosts)) ? n : null;
 };
+
+/** A person's name in a letter sent for them (subject, text, From:
+ *  PlatformEmail.sentFor) as words, read as a mail app reads it (NFKC,
+ *  look-alike dots as dots), or null when it could pass for an address or
+ *  a second sender ("@", "<", quotes, commas, a domain, an encoded word
+ *  "=?...?="), or for us (a brand's name: "Firmkit Security"). Then the
+ *  letter names them by their email address. */
+export function personName(name: string | null | undefined): string | null {
+  const n = String(name ?? "")
+    .normalize("NFKC")
+    .replace(/=\?[^?]*\?[bq]\?[^?]*\?=/gi, " ")
+    .replace(/[。｡．]/g, ".")
+    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}"<>@,;:\\()[\]=?]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const squeezed = n.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const ours = ALL_BRANDS.some((b) => squeezed.includes(b.name.toLowerCase()));
+  return n.length <= 60 && !ours && !/\.\p{L}{2,}|\/\//u.test(n) && /\p{L}/u.test(n) ? n : null;
+}
 
 /** This account's address is verified (a letter sent for them, sentFor:
  *  only then Reply-To it). Not known, or not readable: no. */
@@ -163,7 +182,7 @@ export async function invitedFor(db: D1Database | undefined, companyId: string, 
  *  is verified (then it is the Reply-To). It holds people's own words:
  *  sent as given (textIsData), with the brand already in it. */
 export function inviteMail(v: { to: string; url: string; company: string; by: { email: string; name: string | null; verified?: boolean }; why: string | null; card: CompanyCard; brand: Brand; days: number }) {
-  const name = mailName(v.by.name, v.card.hosts);
+  const name = personName(v.by.name);
   const company = mailName(v.company, v.card.hosts) ?? v.card.slug ?? "a company";
   const who = name ?? v.by.email;
   return {

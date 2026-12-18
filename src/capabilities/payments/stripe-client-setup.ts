@@ -32,6 +32,7 @@ import type { Env } from "../../platform/types";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { reserveDailyLimit } from "../../platform/caps";
 import { companyBrand } from "../../platform/brand";
+import { personName } from "../../platform/invite-why";
 import { inTeamOrInvited, inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { sendPlatformEmail } from "../email/mail";
 import { CONSENT_HEADERS, teamPageHTML } from "../../mcp/pages/mcp-consent";
@@ -240,8 +241,10 @@ export async function startClientSetup(
   ]);
   const c = await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(companyId).first<{ name: string }>();
   const company = c?.name || "the business";
-  const who = o.invitedBy.name ? `${o.invitedBy.name} (${o.invitedBy.email})` : o.invitedBy.email;
-  const short = o.invitedBy.name || o.invitedBy.email;
+  // (a name that could pass for an address or for us: their email instead)
+  const by = personName(o.invitedBy.name);
+  const who = by ? `${by} (${o.invitedBy.email})` : o.invitedBy.email;
+  const short = by || o.invitedBy.email;
   const brand = await companyBrand(env.DB, companyId);
   const base = o.origin.replace(/\/$/, "");
   const url = base + PAYMENTS_SETUP_PATH + token;
@@ -275,7 +278,7 @@ export async function startClientSetup(
       },
       brand,
       // A letter from the one who builds it (PlatformEmail.sentFor), as a team invite
-      sentFor: { name: o.invitedBy.name, email: o.invitedBy.email, verified: !!o.invitedBy.verified }
+      sentFor: { name: by, email: o.invitedBy.email, verified: !!o.invitedBy.verified }
     },
     `payments-setup:${companyId}:${now}`
   ).catch(() => false);

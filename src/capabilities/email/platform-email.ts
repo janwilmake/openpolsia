@@ -1,7 +1,8 @@
 // Sends an email of ours (mail.ts sendPlatformEmail, platformEmailOutcome).
 // Behind late(): what serves apps doesn't need it at its start.
 import { env as workerEnv } from "cloudflare:workers";
-import { ALL_BRANDS, brandMail, brandText, DEFAULT_BRAND } from "../../platform/brand";
+import { brandMail, brandText, DEFAULT_BRAND } from "../../platform/brand";
+import { personName } from "../../platform/invite-why";
 import { reserveDailyLimit } from "../../platform/caps";
 import { finishEmail } from "../../platform/email-layout";
 import { sendPlatformMail } from "../../platform/platform-mail";
@@ -10,39 +11,17 @@ import { fallbackKey, isUnverifiedDomainRefusal, undeliverable, type PlatformEma
 
 /** The From name of a mail one person sends another through us
  *  (PlatformEmail.sentFor): "Sam Baker via Firmkit", as Google Docs and
- *  calendars do. Their name only as words, read as a mail app reads it
- *  (NFKC, look-alike dots as dots): nothing that could pass for an address
- *  or a second sender ("@", "<", quotes, commas, a domain, an encoded word
- *  "=?...?="), nor for us (a brand's name: "Firmkit Security"). Else the
- *  brand's own name. */
+ *  calendars do. Their name as words (personName), in ASCII: accents off
+ *  ("José Ñúñez" is "Jose Nunez"), anything else left out, so the header
+ *  needs no encoding. No letters left, or no name: the brand's own name. */
 export function viaName(name: string | null | undefined, brandName: string): string {
-  const n = String(name ?? "")
-    .normalize("NFKC")
-    .replace(/=\?[^?]*\?[bq]\?[^?]*\?=/gi, " ")
-    .replace(/[。｡．]/g, ".")
-    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}"<>@,;:\\()[\]=?]/gu, " ")
+  const said = (personName(name) ?? "")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^\x20-\x7e]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const squeezed = n.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  const ours = ALL_BRANDS.some((b) => squeezed.includes(b.name.toLowerCase()));
-  const said = n.length <= 60 && !ours && !/\.\p{L}{2,}|\/\//u.test(n) && /\p{L}/u.test(n) ? n : "";
-  return said ? `${said} via ${brandName}` : brandName;
-}
-
-/** The From header's name part: ASCII quoted; else MIME encoded words
- *  (RFC 2047), as SES (behind Resend) needs a Unicode "friendly from" name
- *  (API SendEmail, Source); each word at most 75 characters. */
-export function displayName(name: string): string {
-  if (/^[\x20-\x7e]*$/.test(name)) return `"${name.replace(/["\\]/g, "")}"`;
-  const words: string[] = [];
-  let part = "";
-  const word = (s: string) => `=?UTF-8?B?${btoa(String.fromCharCode(...new TextEncoder().encode(s)))}?=`;
-  for (const ch of name) {
-    if (new TextEncoder().encode(part + ch).length > 45) (words.push(word(part)), (part = ""));
-    part += ch;
-  }
-  if (part) words.push(word(part));
-  return words.join(" ");
+  return /[A-Za-z]/.test(said) ? `${said} via ${brandName}` : brandName;
 }
 
 /** Letters sent for one person a day (PlatformEmail.sentFor, all kinds
@@ -61,6 +40,7 @@ export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmai
   const person = mail.sentFor;
   const personAt = person ? singleAddress(person.email) : "";
   if (person) {
+    // (the worker always has DB; the checks that run its code without one send uncounted)
     const db = (workerEnv as { DB?: D1Database }).DB;
     if (!personAt || (db && !(await reserveDailyLimit(db, `sent_for:${personAt}`, SENT_FOR_PER_DAY)))) {
       console.log("platform email: not sent for this person (their letters of the day are used up)");
@@ -91,7 +71,7 @@ export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmai
           ...(key ? { "Idempotency-Key": key.slice(0, 256) } : {})
         },
         body: JSON.stringify({
-          from: `${person ? displayName(fromName(address)) : fromName(address)} <${address}>`,
+          from: `${person ? `"${fromName(address)}"` : fromName(address)} <${address}>`,
           to: [to],
           subject: b(mail.subject),
           text,

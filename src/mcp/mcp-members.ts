@@ -81,7 +81,7 @@ import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { companyBrand, linkSite } from "../platform/brand";
-import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, emailVerified, inviteMail, mailName, oneLine, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
+import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, emailVerified, inviteMail, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
 import { startForMember } from "../platform/start-flow";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
@@ -304,7 +304,7 @@ async function teamNote(env: Env, companyId: string, text: string): Promise<void
  *  from the owner, sent by us for them (PlatformEmail.sentFor), as the
  *  invite (invite-why.ts inviteMail). */
 function handoverMailOf(v: { to: string; url: string; company: string; by: { email: string; name: string | null; verified?: boolean }; carries: HandoverCarries; origin: string; invite: boolean; days: number }) {
-  const name = mailName(v.by.name, []);
+  const name = personName(v.by.name);
   const from = name || v.by.email;
   return {
     to: v.to,

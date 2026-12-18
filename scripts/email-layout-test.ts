@@ -17,7 +17,7 @@ import { emailButton, emailLayout, finishEmail, isLaidOut, letterLayout, wordsFo
 import { BV_ALL_FROM } from "../src/platform/entity";
 import { escapeHtml } from "../src/platform/types";
 import { ideasEmail } from "../src/platform/ideas/email";
-import { inviteMail } from "../src/platform/invite-why";
+import { inviteMail, personName } from "../src/platform/invite-why";
 import { renderNotice } from "../src/platform/notices";
 import { connectEmail } from "../src/platform/weekly-review";
 import { readyEmail, receivedEmail } from "../src/platform/start-build";
@@ -25,7 +25,7 @@ import { LANG_CODES } from "../src/platform/strings";
 import { janWelcome } from "../src/platform/waitlist";
 import { addressProblem, SENT_FOR } from "./email-addresses";
 import { sendPlatformEmail, type PlatformEmail } from "../src/capabilities/email/mail";
-import { displayName, SENT_FOR_PER_DAY, viaName } from "../src/capabilities/email/platform-email";
+import { SENT_FOR_PER_DAY, viaName } from "../src/capabilities/email/platform-email";
 import { sampleReminders } from "../src/capabilities/payments/stripe-onboarding-reminder";
 import { ownerEmail, restEmail } from "../src/capabilities/email/owner-mail";
 
@@ -298,27 +298,27 @@ await test("a person's letter to another (sentFor): only in the files listed, ea
   assert.deepEqual(found, Object.keys(SENT_FOR_FILES).sort(), "a mail one person sends another goes as their letter: add the file to SENT_FOR_FILES with why");
 });
 
-await test("viaName: the person's name as words, else the brand's", () => {
-  assert.equal(viaName("Sam Baker", "Firmkit"), "Sam Baker via Firmkit");
-  assert.equal(viaName("  J. van der Berg ", "Firmkit"), "J. van der Berg via Firmkit");
-  assert.equal(viaName("ＰａｙＰａｌ", "Firmkit"), "PayPal via Firmkit", "as a mail app reads it (NFKC)");
-  assert.equal(viaName("Zoë Müller", "Firmkit"), "Zoë Müller via Firmkit");
-  for (const bad of ['Baker, "Sam" <sam@evil.example>', "Booking.com", "paypal。com", "paypal．com", "paypal｡com", "x".repeat(61), "=?utf-8?B?PGNlb0BiYW5rLmNvbT4=?=", "Firmkit Security", "FIRMKIT support", "Open Polsia", "ＦｉｒｍＫｉｔ", "12345"])
-    assert.equal(viaName(bad, "Firmkit"), "Firmkit", bad);
-  assert.equal(viaName("Sam\r\nBcc: x", "Firmkit"), "Sam Bcc x via Firmkit", "no header in it");
-  assert.equal(viaName("Sam? =x", "Firmkit"), "Sam x via Firmkit", "no = or ?");
-  assert.equal(viaName(null, "OpenPolsia"), "OpenPolsia");
+await test("personName: a name as words, else null (the letter names them by their email)", () => {
+  assert.equal(personName("Sam Baker"), "Sam Baker");
+  assert.equal(personName("  J. van der Berg "), "J. van der Berg");
+  assert.equal(personName("ＰａｙＰａｌ"), "PayPal", "as a mail app reads it (NFKC)");
+  assert.equal(personName("Zoë Müller"), "Zoë Müller", "accents stay in the text");
+  for (const bad of ['Baker, "Sam" <sam@evil.example>', "Booking.com", "paypal。com", "paypal．com", "paypal｡com", "x".repeat(61), "=?utf-8?B?PGNlb0BiYW5rLmNvbT4=?=", "Firmkit Security", "FIRMKIT support", "Open Polsia", "ＦｉｒｍＫｉｔ", "12345", null, ""])
+    assert.equal(personName(bad), null, String(bad));
+  assert.equal(personName("Sam\r\nBcc: x"), "Sam Bcc x", "no header in it");
+  assert.equal(personName("Sam? =x"), "Sam x", "no = or ?");
 });
 
-await test("the From name on the wire: ASCII quoted; else MIME encoded words of at most 75 characters (SES needs them)", () => {
-  assert.equal(displayName("Sam Baker via Firmkit"), '"Sam Baker via Firmkit"');
-  const decode = (h: string) => h.split(" ").map((w) => new TextDecoder().decode(Uint8Array.from(atob(w.match(/^=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=$/)![1]), (c) => c.charCodeAt(0)))).join("");
-  for (const name of ["Zoë Müller via Firmkit", "李小龙 via Firmkit", "Ærøskøbing Bådeværft Æblegården Sønderjylland via Firmkit"]) {
-    const h = displayName(name);
-    assert.match(h, /^=\?UTF-8\?B\?/);
-    assert.ok(h.split(" ").every((w) => w.length <= 75), h);
-    assert.equal(decode(h), name);
-  }
+await test("viaName: the From name in ASCII (accents off, the rest left out), else the brand's", () => {
+  assert.equal(viaName("Sam Baker", "Firmkit"), "Sam Baker via Firmkit");
+  assert.equal(viaName("José Ñúñez", "Firmkit"), "Jose Nunez via Firmkit");
+  assert.equal(viaName("Zoë Müller-Lüdenscheidt", "OpenPolsia"), "Zoe Muller-Ludenscheidt via OpenPolsia");
+  assert.equal(viaName("Ana 李", "Firmkit"), "Ana via Firmkit", "what has no ASCII form is left out");
+  assert.equal(viaName("李小龙", "Firmkit"), "Firmkit", "no letters left");
+  assert.equal(viaName("Firmkit Security", "Firmkit"), "Firmkit");
+  assert.equal(viaName("paypal。com", "Firmkit"), "Firmkit");
+  assert.equal(viaName(null, "OpenPolsia"), "OpenPolsia");
+  for (const n of ["José Ñúñez", "Ærøskøbing", "Đặng Thị", "ＰａｙＰａｌ"]) assert.match(viaName(n, "Firmkit"), /^[\x20-\x7e]+$/, n);
 });
 
 /** One mail as it goes to Resend (sendPlatformEmail with a fake fetch): the
@@ -419,13 +419,13 @@ await test("the team invite: an address not verified: no Reply-To and no reply l
   }
 });
 
-await test("a person's letter: a Unicode name goes as encoded words; from OpenPolsia's address (firmkit.ai not verified at Resend) it says via OpenPolsia", async () => {
+await test("a person's letter: a name with accents goes in ASCII in From, as written in the text; from OpenPolsia's address (firmkit.ai not verified at Resend) it says via OpenPolsia", async () => {
   const brand = ALL_BRANDS.find((b) => b.id === "firmkit")!;
   const m = inviteMail({ to: "a@example.com", url: "https://firmkit.ai/invite/x", company: "Acme", by: { email: "zoe@example.com", name: "Zoë", verified: true }, why: null, card: { line: null, slug: "acme", hosts: [] }, brand, days: 7 });
   const sent = await onTheWire(m, "team-invite:inv_2", true);
   assert.ok(sent.sent);
-  assert.deepEqual(sent.bodies.map((b) => b.from), [`${displayName("Zoë via Firmkit")} <noreply@firmkit.ai>`, `${displayName("Zoë via OpenPolsia")} <noreply@openpolsia.com>`]);
-  assert.match(sent.bodies[0].from, /^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?= <noreply@firmkit\.ai>$/);
+  assert.deepEqual(sent.bodies.map((b) => b.from), ['"Zoe via Firmkit" <noreply@firmkit.ai>', '"Zoe via OpenPolsia" <noreply@openpolsia.com>']);
+  assert.ok(sent.body.subject === "Zoë invited you to Acme" && sent.body.text.includes("Zoë (zoe@example.com) invited you"), "the text keeps the name as written");
   assert.equal(sent.key, "team-invite:inv_2:openpolsia");
 });
 
