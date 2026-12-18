@@ -57,7 +57,8 @@ import { walletRenewal,
   type RegRow,
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
-import { ASK_AGAIN_MS, CONFIRM_DAYS, CONFIRM_LIMITS, REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, pruneRegistrantLinks, registrantProof } from "../src/capabilities/domains/registrant-email";
+import { ASK_AGAIN_MS, CONFIRM_DAYS, CONFIRM_LIMITS, REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, pruneRegistrantLinks, registrantProof, askRegistrant, whoOf } from "../src/capabilities/domains/registrant-email";
+import { BRANDS } from "../src/platform/brand";
 import { addressHash } from "../src/capabilities/email/outreach";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
 import { boughtHere, checkDomainForAi, maybeEmailLive, setupDomain } from "../src/capabilities/domains/domain-setup";
@@ -426,9 +427,9 @@ function envOf(d1: D1Database, extra: Record<string, unknown> = {}) {
 
 const authAs = (userId: string | null, email = "ada@acme.example") => ({ api: { getSession: async () => (userId ? { user: { id: userId, email } } : null) } }) as any;
 const ORIGIN = "https://openpolsia.com";
-async function route(env: any, method: string, path: string, form?: Record<string, string>, user: string | null = "u1") {
+async function route(env: any, method: string, path: string, form?: Record<string, string>, user: string | null = "u1", ip = "203.0.113.7") {
   const url = new URL(ORIGIN + path);
-  const req = new Request(url, { method, ...(form ? { body: new URLSearchParams(form).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "203.0.113.7" } } : {}) });
+  const req = new Request(url, { method, ...(form ? { body: new URLSearchParams(form).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip } } : {}) });
   return handleDomainSalesRoutes(req, env, url, authAs(user));
 }
 /** The founder's confirm on /approvals of what this answer sent them to, with a passkey check */
@@ -2760,7 +2761,7 @@ await test("another address: no row, no Stripe, a link; opening it (GET) confirm
   assert.equal(emails.length, 1);
   const post = await openLink(env, link, "POST");
   assert.equal(post.status, 200);
-  assert.match(await post.text(), /href="\/dashboard\/c1\/domains\?buy=mybakery\.com&amp;years=2"/);
+  assert.match(await post.text(), /href="\/dashboard\/c1\/domains\?buy=mybakery\.com&amp;years=2&amp;confirmed=1"/);
   for (const m of ["GET", "POST"]) assert.equal((await openLink(env, link, m)).status, 410, "used: " + m);
   // The saved details: one button now; before it they said "not confirmed yet"
   assert.doesNotMatch(await (await route(env, "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.text(), /not confirmed yet/);
@@ -2876,6 +2877,123 @@ await test("the links' limits a day: per address, company, buyer and in all; a b
   }
   mailDown = 0;
   nothingBought(db);
+});
+
+const DAILY = new Date().toISOString().slice(0, 10);
+const capOf = (db: DatabaseSync, like: string) => q(db, `SELECT COALESCE(SUM(n), 0) AS n FROM daily_cap WHERE kind LIKE ?`, like)[0].n;
+const savedEmail = (db: DatabaseSync) => q(db, `SELECT email FROM company_identity WHERE company_id = 'c1'`)[0]?.email;
+
+await test("one mailbox, one limit: plus-addresses and Gmail dots count together, over companies and buyers", async () => {
+  const { db, env } = confirmCase();
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c9','u1','Nine','nine','manual','2026-01-01T00:00:00.000Z',1)`);
+  for (let i = 0; i < CONFIRM_LIMITS.address + 3; i++) {
+    const r = await route(env, "POST", `/api/company/${i % 2 ? "c1" : "c9"}/registrations/checkout`, { ...FORM, email: i % 3 ? `vic.tim+${i}@gmail.com` : `victim+${i}@googlemail.com` });
+    assert.equal(r!.status, i < CONFIRM_LIMITS.address ? 200 : 400, String(i));
+  }
+  assert.equal(emails.length, CONFIRM_LIMITS.address);
+});
+
+await test("a limit per IP for the page (an IPv6 /64 is one), not for the founder's AI", async () => {
+  const { db, d1, env } = confirmCase();
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'domain_confirm_ip:2001:db8:0:1::/64', ?), (?, 'domain_confirm_ip:agent', ?)`).run(DAILY, CONFIRM_LIMITS.ip, DAILY, CONFIRM_LIMITS.ip);
+  const r = await route(env, "POST", CHECKOUT, OTHER, "u1", "2001:db8:0:1::99");
+  assert.equal(r!.status, 400);
+  assert.match(await r!.text(), /No more emails to confirm an address today/);
+  assert.equal(emails.length, 0);
+  assert.equal((await route(env, "POST", CHECKOUT, OTHER, "u1", "2001:db8:0:2::99"))!.status, 200);
+  await route(env, "POST", "/api/company/c1/identity", { ...OTHER, email: "ai@bakery.example" });
+  const tool = companyInfoTools({ db: d1, env, companyId: "c1", companySlug: "acme", companyName: "Acme", userEmail: "ada@acme.example", sql: { exec: () => [] }, mcp: { origin: ORIGIN, userId: "u1", role: "owner", ownerId: "u1" } } as any).checkDomain as any;
+  assert.equal((await tool.execute({ name: "mybakery.com", buy: true })).waitsForEmail, "ai@bakery.example");
+  assert.equal(capOf(db, "domain_confirm_ip:%"), 2 * CONFIRM_LIMITS.ip + 1, "the AI's call counts for no IP");
+});
+
+await test("refused at one limit: no place of the others is used; the owner hears once that the global one is reached", async () => {
+  const { db, env } = confirmCase();
+  const { sha256Hex } = await import("../src/platform/encode");
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(DAILY, "domain_confirm_to:" + (await sha256Hex("info@bakery.example")).slice(0, 32), CONFIRM_LIMITS.address);
+  for (let i = 0; i < CONFIRM_LIMITS.company; i++) assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 400);
+  for (const k of ["domain_confirm:c1", "domain_confirm_user:u1", "domain_confirm_ip:%", "domain_confirm_email"]) assert.equal(capOf(db, k), 0, k);
+  assert.equal((await route(env, "POST", CHECKOUT, { ...FORM, email: "fresh@bakery.example" }))!.status, 200);
+  const told = () => emails.filter((m) => m.to === "owner@op.example" && /confirm a registrant: the daily cap is reached/.test(m.subject)).length;
+  assert.equal(told(), 0);
+  db.prepare(`UPDATE daily_cap SET n = ? WHERE kind = 'domain_confirm_email'`).run(CONFIRM_LIMITS.all);
+  for (let i = 0; i < 3; i++) assert.equal((await route(env, "POST", CHECKOUT, { ...FORM, email: "late@bakery.example" }))!.status, 400);
+  assert.equal(told(), 1);
+  assert.equal(capOf(db, "domain_confirm:c1"), 1, "only the one that was sent");
+});
+
+await test("the company's name in the email and on the page: a domain as a name is one; a phone number, an address, two alphabets, or a name like ours, a registrar's or a bank's isn't shown", async () => {
+  for (const name of ["Bakker.nl", "Bakkerij de Vries", "Café Zoë", "Studio 54", "Union Oslo", "African Nights", "Holding Amsterdam"]) assert.equal(whoOf(name), name);
+  for (const name of ["", "Your account is locked, call 0900 123456", "Bel +31 (0)6 12-34-56-78", "Cloudflare Security", "C l o u d f l a r e", "Cl0udf1are", "Cloudflàre", "Ｃloudflare", "\u0421loudflare", "cloudflare.com", "Domain Registrar", "ICANN", "TransIP", "Rabobank", "ING", "ABN AMRO", "Bank of Holland", "Firmkit Support", "Open Polsia", "firmkit.ai", "See evil.example now", "a@b.example", "https://evil.example", "x".repeat(61)]) assert.equal(whoOf(name), "Someone", name);
+  for (const [name, shown] of [["Bakker.nl", "Bakker.nl"], ["Cloudflare Security 0900 123456", "Someone"]]) {
+    const { db, env } = confirmCase();
+    db.prepare(`UPDATE "company" SET name = ? WHERE id = 'c1'`).run(name);
+    await route(env, "POST", CHECKOUT, OTHER);
+    assert.ok(emails[0].text.includes(`${shown} is buying the domain mybakery.com through OpenPolsia, with info@bakery.example as its owner's address.`), emails[0].text);
+    const page = await (await openLink(env, linkTo("info@bakery.example"))).text();
+    assert.ok(page.includes(`${shown} is buying the domain mybakery.com through OpenPolsia`));
+    // One click covers later domains too: both say so
+    for (const t of [emails[0].text, page]) assert.ok(t.includes("Your click also covers domains they buy later with this address."));
+    assert.match(emails[0].text, /without your click, this domain isn't bought with your address/);
+  }
+  // On Firmkit: its name and its link
+  const { env } = confirmCase();
+  await askRegistrant(env, { email: "kim@klant.example", userId: "u1", company: { id: "c1", name: "Bakkerij de Vries" }, domain: "x.com", years: 1, client: true, origin: "https://firmkit.ai", brand: BRANDS.firmkit, ip: null });
+  assert.match(emails[0].text, /^Bakkerij de Vries is buying the domain x\.com through Firmkit, with kim@klant\.example as its owner's address\./m);
+  assert.doesNotMatch(emails[0].text + emails[0].html, /Open ?Polsia/i);
+});
+
+await test("a refused address doesn't replace the saved details; one that gets a link does", async () => {
+  const { db, env } = confirmCase();
+  await route(env, "POST", "/api/company/c1/identity", FORM);
+  assert.equal((await route(env, "POST", CHECKOUT, { ...FORM, email: "info@mybakery.com", save: "1" }))!.status, 400);
+  assert.equal(savedEmail(db), "ada@acme.example");
+  mailDown = 422;
+  assert.equal((await route(env, "POST", CHECKOUT, { ...OTHER, save: "1" }))!.status, 400);
+  mailDown = 0;
+  assert.equal(savedEmail(db), "ada@acme.example");
+  assert.equal((await route(env, "POST", CHECKOUT, { ...OTHER, save: "1" }))!.status, 200);
+  assert.equal(savedEmail(db).toLowerCase(), "info@bakery.example");
+});
+
+await test("details not saved: after the click, Buy opens the form with the confirmed address, not the old saved details; saved ones: their one button", async () => {
+  for (const save of [false, true]) {
+    const { env } = confirmCase();
+    await route(env, "POST", "/api/company/c1/identity", FORM);
+    const waits = await (await route(env, "POST", CHECKOUT, { ...OTHER, name: "Other Person", ...(save ? { save: "1" } : {}) }))!.text();
+    assert.equal(/name="save" value="1" checked/.test(waits), save, "the tick as it was");
+    const done = await (await openLink(env, linkTo("info@bakery.example"), "POST")).text();
+    const href = done.match(/href="(\/dashboard[^"]+)"/)![1].replace(/&amp;/g, "&");
+    assert.ok(!href.includes("@"), "no address in the URL");
+    const page = await (await route(env, "GET", href))!.text();
+    const buy = page.split('/registrations/checkout">')[1].split("</form>")[0];
+    assert.equal(/name="use_saved"/.test(buy), save);
+    assert.ok(buy.includes("info@bakery.example"));
+    assert.ok(!buy.includes("ada@acme.example") && !buy.includes("Ada Lovelace"), "not the old ones");
+    // Another company's, or another buyer's: their own
+    if (!save) assert.ok((await (await route(env, "GET", "/dashboard/c1/domains?buy=second.com&confirmed=1"))!.text()).includes('name="use_saved"'));
+  }
+});
+
+await test("\"Yours\" changed to \"The client's\", soon after or later: none of the links shows the client the maker's dashboard", async () => {
+  for (const later of [false, true]) {
+    const { db, env } = confirmCase();
+    const kim = { ...FORM, name: "Kim Klant", email: "kim@klant.example" };
+    await route(env, "POST", CHECKOUT, kim);
+    const first = linkTo("kim@klant.example");
+    if (later) db.prepare(`UPDATE registrant_email_link SET sent_at = ?`).run(new Date(Date.now() - ASK_AGAIN_MS - 1000).toISOString());
+    await route(env, "POST", CHECKOUT, { ...kim, registrant: "client" });
+    assert.equal(emails.length, later ? 2 : 1);
+    const done = await openLink(env, first, "POST");
+    assert.equal(done.status, 200);
+    assert.doesNotMatch(await done.text(), /\/dashboard\//);
+  }
+});
+
+await test("the purchase keeps which terms it was bought on: those with the confirmed address", async () => {
+  const { db, env } = confirmCase();
+  await route(env, "POST", CHECKOUT, FORM);
+  assert.match(reg(db, "mybakery.com")!.agreed_version!, /purchase-terms-2026-12-18$/);
 });
 
 await test("before migration 0181: the buyer's own proven address buys as before; any other buys nothing (it can't be checked)", async () => {

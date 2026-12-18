@@ -185,7 +185,7 @@ export const DRA_URL = "https://www.cloudflare.com/domain-registration-agreement
 export const REGISTRANT_RIGHTS_URL = "https://www.icann.org/resources/pages/benefits-2013-09-16-en";
 /** What the founder agreed to, stored with the purchase: the DRA's address
  *  and our purchase page's terms (bump when that text changes) */
-export const AGREEMENT_VERSION = `${DRA_URL} + purchase-terms-2026-12-08`;
+export const AGREEMENT_VERSION = `${DRA_URL} + purchase-terms-2026-12-18`;
 const DAY = 86_400_000;
 
 // ---------- Names ----------
@@ -857,15 +857,29 @@ export async function startPurchase(
   const shown = Number(o.form.price);
   if (o.form.price !== undefined && shown !== q.priceCents) return { ok: false, error: `The price of ${c.domain} changed: now ${usd(q.priceCents)} for ${years} year${years > 1 ? "s" : ""}. Check it and buy again.` };
 
+  let waits: string | null = null;
+  if (!proof) {
+    const asked = await askRegistrant(env, {
+      email: contact.contact.email,
+      userId: o.userId,
+      company: el.company,
+      domain: c.domain,
+      years,
+      client: !!registrantEmail,
+      origin: o.origin,
+      brand: o.brand,
+      ip: o.agent ? null : o.ip || "unknown"
+    });
+    if ("error" in asked) return { ok: false, error: asked.error };
+    waits = asked.emailed;
+  }
   // "Save for next time" (on by default): the company identity, once the
-  // purchase is going ahead or waits for the registrant's click
+  // purchase is going ahead or waits for the registrant's click (a refused
+  // address never replaces the saved details)
   if (o.form.use_saved !== "1" && o.form.save === "1") {
     await saveIdentity(env.DB, o.companyId, identityOf(contact.contact), "purchase").catch((e) => console.log("company identity not saved", String(e).slice(0, 120)));
   }
-  if (!proof) {
-    const asked = await askRegistrant(env, { email: contact.contact.email, userId: o.userId, company: el.company, domain: c.domain, years, client: !!registrantEmail, origin: o.origin, brand: o.brand });
-    return "error" in asked ? { ok: false, error: asked.error } : { ok: false, error: asked.emailed, confirm: contact.contact.email };
-  }
+  if (waits) return { ok: false, error: waits, confirm: contact.contact.email };
 
   const id = formId || newPurchaseId();
   const now = nowIso();

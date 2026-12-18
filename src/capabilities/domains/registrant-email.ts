@@ -8,7 +8,8 @@
 //   or our emailed link: auth.ts, user.emailVerified; never the store
 //   reviewers' password login); or an address confirmed here before for a
 //   purchase of this buyer (registrant_email_link, migration 0181). Not for
-//   other buyers: each asks the address's owner themselves.
+//   other buyers: each asks the address's owner themselves. The email and
+//   the page say that one click covers this buyer's later domains too.
 // - Else nothing is bought: we email that address a link
 //   (askRegistrant). It opens /domain-confirm/<token>, signed out too; only
 //   its button (a POST) confirms, since mail scanners open links. A random
@@ -19,14 +20,16 @@
 // - The registrar (Cloudflare) also emails the registrant its own link after
 //   the registration, 15 days: that one stays, and our texts name both.
 import { b64url, sha256Hex } from "../../platform/encode";
-import { reserveDailyLimit } from "../../platform/caps";
-import { personName } from "../../platform/invite-why";
+import { releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
+import { mailName, personName } from "../../platform/invite-why";
+import { alertOwner } from "../../platform/owner-alert";
 import { isReviewAddress } from "../../platform/review-login";
-import type { Brand } from "../../platform/brand";
+import { ipPrefix } from "../../platform/sign-in";
+import { ALL_BRANDS, brandOfHost, type Brand } from "../../platform/brand";
 import type { Env } from "../../platform/types";
 import { CONSENT_HEADERS, teamPageHTML } from "../../mcp/pages/mcp-consent";
 import { addressHash } from "../email/outreach";
-import { platformEmailOutcome, undeliverable } from "../email/mail";
+import { addressKey, platformEmailOutcome, undeliverable } from "../email/mail";
 
 export const REGISTRANT_CONFIRM_PATH = "/domain-confirm/";
 const TOKEN = /^opdc_[A-Za-z0-9_-]{43}$/;
@@ -34,10 +37,13 @@ const TOKEN = /^opdc_[A-Za-z0-9_-]{43}$/;
 export const CONFIRM_DAYS = 5;
 /** Asked again this soon: no second email */
 export const ASK_AGAIN_MS = 5 * 60_000;
-/** Emails a UTC day: per company, per buyer (companies are free), per address, and in all */
-export const CONFIRM_LIMITS = { company: 10, user: 20, address: 5, all: 500 } as const;
+/** Emails a UTC day: per mailbox (addressKey), per IP (the page only: an AI's
+ *  IP isn't the person's), per company, per buyer (companies are free), and in all */
+export const CONFIRM_LIMITS = { address: 5, ip: 20, company: 10, user: 20, all: 500 } as const;
 /** A link nobody clicked is deleted this long after it ended */
 const KEEP_UNUSED_MS = 7 * 86400_000;
+
+const ALL_KEY = "domain_confirm_email";
 
 const hashOf = (token: string) => sha256Hex("domain-confirm:" + token);
 const lower = (s: string) => s.trim().toLowerCase();
@@ -81,6 +87,17 @@ export async function registrantState(env: Pick<Env, "DB" | "REVIEW_LOGIN">, o: 
   return { confirmed: !!proof && !("error" in proof), client: !!last?.client };
 }
 
+/** The address behind the confirmed page's "Buy" link (&confirmed=1): what
+ *  this buyer last had confirmed for this domain, and whose. Null: none, or
+ *  not readable. */
+export async function confirmedFor(env: Pick<Env, "DB">, o: { userId: string; companyId: string; domain: string }): Promise<{ email: string; client: boolean } | null> {
+  const row = await env.DB.prepare(`SELECT email, client FROM registrant_email_link WHERE user_id = ? AND company_id = ? AND domain = ? AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC LIMIT 1`)
+    .bind(o.userId, o.companyId, o.domain)
+    .first<{ email: string; client: number }>()
+    .catch(() => null);
+  return row && { email: row.email, client: !!row.client };
+}
+
 /** On the platform's list of addresses that bounced or complained (outreach.ts). Throws when it can't be read. */
 async function suppressed(env: Pick<Env, "DB" | "OUTREACH_HASH_KEY">, email: string, now: number): Promise<boolean> {
   const hash = await addressHash(env.OUTREACH_HASH_KEY, email);
@@ -97,7 +114,7 @@ const asked = (email: string) => `Confirm ${email} first: we emailed a link ther
  */
 export async function askRegistrant(
   env: Env,
-  o: { email: string; userId: string; company: { id: string; name: string }; domain: string; years: number; client: boolean; origin: string; brand: Brand },
+  o: { email: string; userId: string; company: { id: string; name: string }; domain: string; years: number; client: boolean; origin: string; brand: Brand; /** Of the page's request; null: the founder's AI asked */ ip: string | null },
   now = Date.now()
 ): Promise<{ emailed: string } | { error: string }> {
   const email = lower(o.email);
@@ -108,18 +125,28 @@ export async function askRegistrant(
     const at = email.slice(email.lastIndexOf("@") + 1);
     if (at === o.domain || at.endsWith("." + o.domain)) return no(`${email} gets no email before ${o.domain} is registered: use another address.`);
     if (undeliverable(email) || (await suppressed(env, email, now))) return cant;
+    // Whose address it is, as last said: also for the links already out (a client's page has no link to the maker's)
+    await env.DB.prepare(`UPDATE registrant_email_link SET client = ? WHERE email = ? AND user_id = ? AND confirmed_at IS NULL`).bind(o.client ? 1 : 0, email, o.userId).run();
     const last = await env.DB.prepare(`SELECT sent_at FROM registrant_email_link WHERE email = ? AND user_id = ? AND sent_at IS NOT NULL AND confirmed_at IS NULL AND expires_at > ? ORDER BY sent_at DESC LIMIT 1`)
       .bind(email, o.userId, now)
       .first<{ sent_at: string }>();
     if (last && now - Date.parse(last.sent_at) < ASK_AGAIN_MS) return { emailed: asked(email) };
     const limits: [string, number][] = [
+      [`domain_confirm_to:${(await sha256Hex(addressKey(email))).slice(0, 32)}`, CONFIRM_LIMITS.address],
+      ...(o.ip === null ? [] : [[`domain_confirm_ip:${ipPrefix(o.ip)}`, CONFIRM_LIMITS.ip] as [string, number]]),
       [`domain_confirm:${o.company.id}`, CONFIRM_LIMITS.company],
       [`domain_confirm_user:${o.userId}`, CONFIRM_LIMITS.user],
-      [`domain_confirm_to:${(await sha256Hex(email)).slice(0, 32)}`, CONFIRM_LIMITS.address],
-      ["domain_confirm_email", CONFIRM_LIMITS.all]
+      [ALL_KEY, CONFIRM_LIMITS.all]
     ];
-    for (const [key, n] of limits) {
-      if (!(await reserveDailyLimit(env.DB, key, n))) return no(last ? `Click the link we emailed ${email} before: no more emails today.` : `No more emails to confirm an address today: try again tomorrow (UTC).`);
+    const day = new Date().toISOString().slice(0, 10);
+    for (const [i, [key, n]] of limits.entries()) {
+      if (await reserveDailyLimit(env.DB, key, n)) continue;
+      // No email: the places taken for it are free again
+      for (const [taken] of limits.slice(0, i)) await releaseDailyAmount(env.DB, taken, 1, day);
+      if (key === ALL_KEY) {
+        await alertOwner(env, "domain_confirm_cap", "Emails to confirm a registrant: the daily cap is reached", `<p>All ${n} emails for today went out: until tomorrow (UTC) a domain can only be bought with an address confirmed before. Raise CONFIRM_LIMITS.all (src/capabilities/domains/registrant-email.ts) if this is real use.</p>`, 24 * 3600_000).catch(() => false);
+      }
+      return no(last ? `Click the link we emailed ${email} before: no more emails today.` : `No more emails to confirm an address today: try again tomorrow (UTC).`);
     }
     const token = "opdc_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
     const hash = await hashOf(token);
@@ -136,13 +163,15 @@ export async function askRegistrant(
         text: [
           "Hi,",
           "",
-          `${whoOf(o.company.name)} is buying the domain ${o.domain}, with ${email} as its owner's address. Is that yours?`,
+          `${whoOf(o.company.name)} is buying the domain ${o.domain} through OpenPolsia, with ${email} as its owner's address. Is that yours?`,
           "",
           `Confirm it here: ${url}`,
           "",
+          COVERS,
+          "",
           `The link works ${CONFIRM_DAYS} days. After the purchase, Cloudflare (the registrar) emails you a link of its own: click that one too.`,
           "",
-          "Not yours, or you don't know this? Ignore this email: the domain isn't bought with your address without your click.",
+          "Not yours, or you don't know this? Ignore this email: without your click, this domain isn't bought with your address.",
           "",
           "OpenPolsia"
         ].join("\n"),
@@ -166,8 +195,30 @@ export async function askRegistrant(
   }
 }
 
-/** The company as a stranger may read it: not a name that passes for an address or for us */
-const whoOf = (name: string) => personName(name) ?? "Someone";
+/** One click, and what else it allows (registrantProof): in the email and on the page */
+const COVERS = "Your click also covers domains they buy later with this address.";
+
+/** Six digits or more, however they are spaced: a phone number */
+const PHONE = /(?:\p{Nd}[\s().\-/+]*){6}/u;
+/** Names a stranger would trust: the registrar, others like it, banks and
+ *  payment firms. Part of a name, spaces and signs left out */
+const POSES = /cloudflare|registrar|registry|godaddy|namecheap|networksolutions|verisign|tucows|hostinger|squarespace|porkbun|hostnet|mijndomein|paypal|mastercard|revolut|bunq|klarna|abnamro|sparkasse|santander|barclays|hsbc/;
+/** The same, only as a word of its own ("Voedselbank" too: then "Someone") */
+const POSES_WORD = /(?<!\p{L})(?:\p{L}*banks?|banking|banque|banco|ing|knab|visa|stripe|icann|sidn|transip|ionos|gandi|ovh)(?!\p{L})/u;
+
+/** The company as a stranger may read it: its name is free text in an email
+ *  from us. "Someone" when it holds an address, a phone number or two
+ *  alphabets in one, or poses as us, a registrar or a bank. A name that is
+ *  only a domain ("Bakker.nl") is a name (mailName). */
+export function whoOf(name: string): string {
+  const n = mailName(String(name ?? "").normalize("NFKC"), []);
+  if (!n || n.length > 60 || PHONE.test(n) || (/\p{Script=Latin}/u.test(n) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(n))) return "Someone";
+  // (accents off, 0 and 1 as the letters they pass for)
+  const read = n.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/0/g, "o").replace(/1/g, "l");
+  const squeezed = read.replace(/[^\p{L}\p{N}]/gu, "");
+  if (POSES.test(squeezed) || POSES_WORD.test(read) || ALL_BRANDS.some((b) => squeezed.includes(b.name.toLowerCase()))) return "Someone";
+  return /^[^\s]+\.\p{L}/u.test(n) && !/\s/.test(n) ? n : (personName(n) ?? "Someone");
+}
 
 const pageOf = (title: string, line: string, status = 200, extra: Partial<Parameters<typeof teamPageHTML>[0]> = {}) => new Response(teamPageHTML({ title, line, ...extra }), { status, headers: CONSENT_HEADERS });
 
@@ -192,7 +243,7 @@ export async function handleRegistrantConfirm(request: Request, env: Pick<Env, "
   if (row.confirmed_at) return used();
   if (row.expires_at <= now) return pageOf("Link expired", `It worked ${CONFIRM_DAYS} days. Buying again sends a new one.`, 410);
   if (request.method === "GET") {
-    return pageOf("Is this your email address?", `${whoOf(row.name)} is buying the domain ${row.domain}, with this address as its owner's.`, 200, {
+    return pageOf("Is this your email address?", `${whoOf(row.name)} is buying the domain ${row.domain} through ${brandOfHost(url.hostname).name}, with this address as its owner's. ${COVERS}`, 200, {
       box: row.email,
       button: { label: "Yes, confirm", action: url.pathname }
     });
@@ -200,8 +251,8 @@ export async function handleRegistrantConfirm(request: Request, env: Pick<Env, "
   const done = await env.DB.prepare(`UPDATE registrant_email_link SET confirmed_at = ? WHERE token_hash = ? AND confirmed_at IS NULL AND expires_at > ? RETURNING token_hash`).bind(new Date(now).toISOString(), hash, now).first();
   if (!done) return used();
   return pageOf("Confirmed", `${row.domain} can now be bought with ${row.email}. Cloudflare, the registrar, emails you a link of its own after that: click it within 15 days.`, 200, {
-    // The client can't open the buyer's page
-    ...(row.client ? {} : { link: { label: `Buy ${row.domain}`, href: `/dashboard/${encodeURIComponent(row.company_id)}/domains?buy=${encodeURIComponent(row.domain)}&years=${row.years}` } })
+    // The client can't open the buyer's page. (confirmed=1: it offers this address, not other details saved before)
+    ...(row.client ? {} : { link: { label: `Buy ${row.domain}`, href: `/dashboard/${encodeURIComponent(row.company_id)}/domains?buy=${encodeURIComponent(row.domain)}&years=${row.years}&confirmed=1` } })
   });
 }
 

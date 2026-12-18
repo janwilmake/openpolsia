@@ -203,7 +203,7 @@ await test("/domain-confirm/<token> on both brands, signed out: a button, only i
     const post = (site: string) => worker.fetch(new Request(url, { method: "POST", headers: { "sec-fetch-site": site } }), env, ctx);
     const confirmed = () => main.prepare(`SELECT COUNT(*) AS n FROM registrant_email_link WHERE confirmed_at IS NOT NULL`).get()!.n;
     const html = await (await call(url)).text();
-    assert.ok(html.includes("kim@klant.example") && html.includes("klant.nl") && html.includes('method="post"') && html.includes("noindex"), host);
+    assert.ok(html.includes("kim@klant.example") && html.includes(`klant.nl through ${host === "firmkit.ai" ? "Firmkit" : "OpenPolsia"}`) && html.includes('method="post"') && html.includes("noindex"), host);
     if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
     assert.equal((await post("cross-site")).status, 403, host);
     assert.equal(confirmed(), i, `${host}: not yet`);

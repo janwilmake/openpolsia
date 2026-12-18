@@ -45,7 +45,7 @@ import {
   type Quote,
   type RegRow
 } from "./domain-sales";
-import { registrantState } from "./registrant-email";
+import { confirmedFor, registrantState } from "./registrant-email";
 import { registrarConfigured, sandboxOn } from "./registrar";
 import { setDomainAutoRenew } from "./domain-manage";
 import { askRenewOff, renewOffWaits } from "../../mcp/confirmed-act";
@@ -112,8 +112,8 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     const years = Number(form.years) || 1;
     // The registrant's address gets a link first (registrant-email.ts): the same page, to buy on after the click
     const waits = !!r.confirm;
-    // The one-button form (saved details): shown again as it was, with the new price; the full form: as typed
-    return render(env, url, company, user, { notice: { ok: waits, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? { registrant: form.registrant } : { form }) }, waits ? 200 : 400);
+    // The one-button form (saved details): shown again as it was, with the new price; the full form: as typed (an unticked "save" isn't sent)
+    return render(env, url, company, user, { notice: { ok: waits, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? { registrant: form.registrant } : { form: { save: "0", ...form } }) }, waits ? 200 : 400);
   }
   // The company's details (its identity: the registrant of new domains): save, or delete
   if (api![5] === "identity") {
@@ -242,6 +242,10 @@ async function render(
   let buy: BuyView | null = null;
   // The saved address: confirmed before, and the client's when they last bought with it
   const email = saved && buyName ? await registrantState(env, { userId: user.id, email: saved.email }) : null;
+  // From the confirmed page: the address just confirmed. Not the saved one: the form, with only that address in it
+  const name = url.searchParams.get("confirmed") === "1" && buyName ? cleanBuyName(buyName) : null;
+  const just = name && !("error" in name) ? await confirmedFor(env, { userId: user.id, companyId: company.id, domain: name.domain }) : null;
+  const other = just && just.email !== saved?.email.trim().toLowerCase() ? just : null;
   if (buyName) {
     const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
     const c = cleanBuyName(buyName);
@@ -261,11 +265,11 @@ async function render(
       refusal: el.ok ? null : el.error,
       sandbox: sandboxOn(env),
       tax: taxOn(env),
-      form: o.form || { ...formOf(savedRaw, user.email), registrant: o.registrant ?? (email?.client ? "client" : "self") },
+      form: o.form || { ...(other ? { email: other.email, save: "0" } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self") },
       saved,
       unconfirmed: !!email && !email.confirmed,
       // A failed submit, or the founder's "change": the full form
-      edit: !!o.form || url.searchParams.get("edit") === "1",
+      edit: !!o.form || !!other || url.searchParams.get("edit") === "1",
       purchaseId: newPurchaseId(),
       // One click: not in the sandbox, and not while Stripe Tax is on (the total would differ from the button)
       card: saved && !sandboxOn(env) && !taxOn(env) && q.ok && q.available ? ((await savedCard(env, user.id).catch(() => null))?.label ?? null) : null
