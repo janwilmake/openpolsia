@@ -53,13 +53,14 @@ import { IN_BROWSER, claudeAddUrl, urlFor } from "./pages/site-kit";
 import { connectChooserHTML, connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
 import { DEFAULT_LANG, browserLang, chosenLang, fill, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
-import { planAddress, planCodeFor } from "./plan-mail";
+import { planAddress } from "./plan-mail";
+import { planCodeFor } from "./plan-code";
 
 export const FIRST_RUN_PATH = "/start/interview";
 export const FIRST_PLAN_PATH = "/start/plan";
 export const START_SKILL_PATH = "/start.md";
 /** A founder's own start.md: /start/<code>.md, the code of their plan
- *  address (plan-mail.ts planCodeFor: random, no personal data). Never
+ *  address (plan-code.ts planCodeFor: random, no personal data). Never
  *  404: an unknown code gets the generic text (an AI mid-interview) */
 const START_CODE = /^\/start\/([a-z0-9]{1,32})(?:-[0-9a-f]{8})?\.md$/;
 /** The public start.md with a version in its name (/start-<v>.md), or without */
