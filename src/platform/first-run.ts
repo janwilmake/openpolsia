@@ -46,6 +46,7 @@ import { IN_BROWSER, claudeAddUrl, urlFor } from "./pages/site-kit";
 import { connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
 import { DEFAULT_LANG, browserLang, chosenLang, fill, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
+import { planAddress, planCodeFor } from "./plan-mail";
 
 export const FIRST_RUN_PATH = "/start/interview";
 export const FIRST_PLAN_PATH = "/start/plan";
@@ -78,14 +79,16 @@ export const openIn = (ai: InterviewAi, message: string): string => (ai === "cla
  *  copied message give a link). The connect link sits in the founder's own
  *  words: an AI holds back on adding a connector that only a fetched page
  *  asks for (Claude did, 18 Dec). */
-export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi): string => {
+export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, planCode?: string | null): string => {
   const t = stringsOf(lang).interview;
   const site = `https://${brand.siteDomain}`;
   const connect =
     ai === "grok-bot"
       ? fill(t.connectSelf, { brand: brand.name, link: `${site}/mcp?ref=interview` })
       : fill(t.connectLink, { brand: brand.name, link: ai === "claude" ? `${site}${CONNECT_PATH}` : `${site}/start/ai` });
-  return `${fill(t.message, { url: `${site}${START_SKILL_PATH}` })} ${connect}`;
+  // The account's own address for the plan by email (plan-mail.ts): only for a signed-in founder
+  const mail = planCode ? ` ${fill(t.emailPlan, { address: planAddress(brand, planCode) })}` : "";
+  return `${fill(t.message, { url: `${site}${START_SKILL_PATH}` })} ${connect}${mail}`;
 };
 
 /** /start.md: the interview the founder's own AI runs. Written naming
@@ -141,7 +144,7 @@ Ask: "Shall I save this plan and build day 1 with you? For that, add the OpenPol
 - You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. You show them a card: they tap Connect and sign in, within about 10 minutes.
 - Any other AI: ${site}/start/ai
 
-As a widget: a big button to that link, a smaller one to the paste page. Always give a second, smaller line under it: "Not now? Save the plan here: ${site}${FIRST_PLAN_PATH}" (they paste the summary and the plan; it's kept for their account, Jan sees it, their AI reads it once they connect). Never put the plan or anything personal in a link.
+As a widget: a big button to that link. Under it, smaller: "Not now? Email me my plan": an email card (subject "My plan", the one line, a blank line, then the plan) to the plan address in my first message, else {planAddress}, with Open in Mail. Their own mail connector (Gmail, Fastmail)? Offer to send it, after asking. Smallest, last: "Or paste it here: ${site}${FIRST_PLAN_PATH}". Kept for their account; their AI reads it once they connect. Never put the plan or anything personal in a web link (a mail to the plan address is fine).
 
 Once it's connected: make their company with the start-my-business skill (readSkill "start-my-business" if your app doesn't show it), from the summary. Then, with their OK, save the plan as ${FIRST_PLAN_FILE} (writeFile) and the summary in FIRM.md, and build day 1 together.
 
@@ -150,16 +153,22 @@ Once it's connected: make their company with the start-my-business skill (readSk
 Rather talk to a person? Book a call with Jan: ${site}/call, or leave a number and Jan calls: ${site}${WAITLIST_CALL_PATH}
 `,
     brand
-  );
+  ).replace("{planAddress}", planAddress(brand));
 }
 /** At most this many characters, so it can be pasted whole (scripts/first-run-test.ts) */
 export const START_SKILL_MAX = 4500;
 
 // ---------- The pasted plan ----------
 
+/** Where a first plan came from: pasted on /start/plan, emailed from their
+ *  own proven address, or emailed with only their code (plan-mail.ts) */
+export type FirstPlanSource = "paste" | "email" | "email-unverified";
+
 export interface FirstPlan {
   summary: string;
   plan: string;
+  /** null: pasted before the column (migration 0177) */
+  source: FirstPlanSource | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -167,11 +176,12 @@ export interface FirstPlan {
 /** Theirs, or null (none, or not read) */
 export async function firstPlanOf(db: D1Database, userId: string): Promise<FirstPlan | null> {
   const r = await db
-    .prepare(`SELECT summary, plan, created_at, updated_at FROM first_plan WHERE user_id = ?`)
+    .prepare(`SELECT summary, plan, source, created_at, updated_at FROM first_plan WHERE user_id = ?`)
     .bind(userId)
-    .first<{ summary: string; plan: string; created_at: string; updated_at: string }>()
+    .first<{ summary: string; plan: string; source: string | null; created_at: string; updated_at: string }>()
     .catch(() => null);
-  return r ? { summary: r.summary, plan: r.plan, createdAt: r.created_at, updatedAt: r.updated_at } : null;
+  const source = r?.source === "paste" || r?.source === "email" || r?.source === "email-unverified" ? r.source : null;
+  return r ? { summary: r.summary, plan: r.plan, source, createdAt: r.created_at, updatedAt: r.updated_at } : null;
 }
 
 /** Their text as typed, with control characters (but new lines and tabs) out */
@@ -191,20 +201,37 @@ export function checkPlan(summary: unknown, plan: unknown): { summary: string; p
 }
 
 /** Kept for the account; the last one wins. false: not saved */
-export async function saveFirstPlan(db: D1Database, userId: string, summary: string, plan: string): Promise<boolean> {
+export async function saveFirstPlan(db: D1Database, userId: string, summary: string, plan: string, source: "paste" | "email" = "paste"): Promise<boolean> {
   const now = new Date().toISOString();
   try {
     await db
       .prepare(
-        `INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)
-         ON CONFLICT(user_id) DO UPDATE SET summary = excluded.summary, plan = excluded.plan, updated_at = excluded.updated_at`
+        `INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at, source) VALUES (?1, ?2, ?3, ?4, ?4, ?5)
+         ON CONFLICT(user_id) DO UPDATE SET summary = excluded.summary, plan = excluded.plan, updated_at = excluded.updated_at, source = excluded.source`
       )
-      .bind(userId, summary, plan, now)
+      .bind(userId, summary, plan, now, source)
       .run();
     return true;
   } catch (e) {
     console.error("first plan not stored", String((e as Error)?.message || e).slice(0, 120));
     return false;
+  }
+}
+
+/** A plan by email (plan-mail.ts): from their own proven address it wins
+ *  like a paste; with only their code it is kept only when they have none yet */
+export async function addFirstPlan(db: D1Database, userId: string, summary: string, plan: string, source: "email" | "email-unverified"): Promise<"saved" | "kept" | "failed"> {
+  if (source === "email") return (await saveFirstPlan(db, userId, summary, plan, "email")) ? "saved" : "failed";
+  const now = new Date().toISOString();
+  try {
+    const row = await db
+      .prepare(`INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at, source) VALUES (?1, ?2, ?3, ?4, ?4, ?5) ON CONFLICT(user_id) DO NOTHING RETURNING user_id`)
+      .bind(userId, summary, plan, now, source)
+      .first<{ user_id: string }>();
+    return row ? "saved" : "kept";
+  } catch (e) {
+    console.error("first plan not stored", String((e as Error)?.message || e).slice(0, 120));
+    return "failed";
   }
 }
 
@@ -301,7 +328,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     const ai = go[1] as InterviewAi;
     // (a link preview or a prefetch counts nothing)
     if (method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "")) ctx.waitUntil(recordFunnel(env.DB, userId, "interview_ai", { feature: ai }));
-    return see(openIn(ai, interviewMessage(brand, lang, ai)));
+    return see(openIn(ai, interviewMessage(brand, lang, ai, await planCodeFor(env.DB, userId, lang))));
   }
 
   const nonce = newNonce();
@@ -310,7 +337,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     if (await elsewhere(env, userId)) return see("/dashboard");
     // In the admins' list, and Jan's welcome for a new account (waitlist.ts)
     ctx.waitUntil(seenWaiting(env, session.user, brand));
-    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang), skill: startSkill(brand), saved: !!(await firstPlanOf(env.DB, userId)) }), nonce);
+    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await planCodeFor(env.DB, userId, lang)), skill: startSkill(brand), saved: !!(await firstPlanOf(env.DB, userId)) }), nonce);
   }
 
   // /start/plan

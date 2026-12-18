@@ -281,6 +281,7 @@ await test("no file sends email by another door, unless it is listed here with t
 
 /** Letters from a person: no look (PlatformEmail.personal) */
 const LETTERS: Record<string, string> = {
+  "src/platform/plan-mail.ts": "Jan's two lines back when a founder emails the interview's plan, from jan@",
   "src/platform/waitlist.ts": "Jan's welcome to the waiting list, from jan@"
 };
 await test("only a letter from Jan goes without the look", () => {

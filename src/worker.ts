@@ -40,6 +40,7 @@ import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/idea
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
 import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
+import { handlePlanMail, planAddressOf } from "./platform/plan-mail";
 import { handleWeeklyReviewStop, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
@@ -1455,6 +1456,12 @@ const worker = {
     // mailtest.<id>@: a company's email test (mail-test.ts): what our MX saw, then dropped
     if (mailTestId(message.to)) {
       console.log("mail test", await recordMailTest(env, message));
+      return;
+    }
+    // plan@ / plan+<code>@ a brand's site: the interview's plan by email (plan-mail.ts)
+    if (planAddressOf(message.to)) {
+      // (a database error never makes the mail bounce back with our error)
+      console.log("plan mail", await handlePlanMail(message, env).catch((e) => `failed: ${String(e).slice(0, 120)}`));
       return;
     }
     // ideas@ a brand's site: answers to the daily ideas (ideas/replies.ts)

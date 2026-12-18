@@ -59,7 +59,7 @@ export interface OnboardingRow {
   companies: string | null;
   phone: boolean;
   /** The plan and summary they pasted after the interview (first-run.ts), their own text */
-  firstPlan?: { summary: string; plan: string; at: string } | null;
+  firstPlan?: { summary: string; plan: string; at: string; source?: string | null } | null;
   plan: string | null;
   signupLinks: string[];
   profile: Profile | null;
@@ -168,7 +168,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
               s.step, s.since, s.stuck, s.reason, fi.links AS signup_links, (w.phone IS NOT NULL) AS phone, b.subscription_status AS plan,
               (SELECT g.client_name FROM mcp_grant g WHERE g.user_id = u.id AND g.revoked_at IS NULL ORDER BY COALESCE(g.last_used_at, g.created_at) DESC LIMIT 1) AS ai,
               (SELECT GROUP_CONCAT(c.name, ' · ') FROM company c WHERE c.user_id = u.id) AS companies,
-              fp.summary AS first_summary, fp.plan AS first_plan, fp.updated_at AS first_plan_at,
+              fp.summary AS first_summary, fp.plan AS first_plan, fp.updated_at AS first_plan_at, fp.source AS first_plan_source,
               p.user_id AS has_profile, p.headline, p.business, p.niche, p.fit, p.finding, p.next, p.links, p.photo, p.photo_source, p.updated_at
          FROM "user" u
          LEFT JOIN founder_step s ON s.user_id = u.id
@@ -202,7 +202,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
       phone: !!r.phone,
       plan: r.plan ?? null,
       signupLinks: linksOf(r.signup_links).map((l) => httpsUrl(l)).filter((l): l is string => !!l),
-      firstPlan: r.first_plan ? { summary: String(r.first_summary ?? ""), plan: String(r.first_plan), at: String(r.first_plan_at ?? "") } : null,
+      firstPlan: r.first_plan ? { summary: String(r.first_summary ?? ""), plan: String(r.first_plan), at: String(r.first_plan_at ?? ""), source: r.first_plan_source == null ? null : String(r.first_plan_source) } : null,
       profile: r.has_profile ? profileOf(r) : null
     }));
 }
@@ -258,7 +258,7 @@ ${p?.headline ? `<p class="head">${esc(p.headline)}</p>` : ""}
 ${p?.business ? `<p>${esc(p.business)}</p>` : ""}
 ${p?.finding ? `<p><b>Found:</b> ${esc(p.finding)}</p>` : ""}
 ${p?.next ? `<p><b>Next:</b> ${esc(p.next)}</p>` : ""}
-${r.firstPlan ? `<details class="fp"><summary>Interview plan · ${esc(day(r.firstPlan.at))}</summary><p>${esc(r.firstPlan.summary)}</p><pre>${esc(r.firstPlan.plan)}</pre></details>` : ""}
+${r.firstPlan ? `<details class="fp"><summary>Interview plan${r.firstPlan.source === "email" ? " (by email)" : r.firstPlan.source === "email-unverified" ? " (by email, sender not verified)" : ""} · ${esc(day(r.firstPlan.at))}</summary><p>${esc(r.firstPlan.summary)}</p><pre>${esc(r.firstPlan.plan)}</pre></details>` : ""}
 <p class="st"><b>${esc(step)}</b>${r.stuck ? " · stuck" : ""}${r.reason ? ` <small>${esc(r.reason)}</small>` : ""}</p>
 <p class="facts">${[r.ai ? `AI: ${r.ai}` : "no AI", r.companies ? `Companies: ${r.companies}` : null, r.phone ? "left a number" : null, r.plan ? `plan: ${r.plan}` : null]
       .filter(Boolean)
