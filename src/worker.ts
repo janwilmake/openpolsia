@@ -125,6 +125,7 @@ import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./ca
 import { handleApprovals } from "./platform/approvals";
 import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
 import { PASSKEY_RP_ID, WEBAUTHN_WELL_KNOWN_PATH, passkeyLine, webauthnWellKnown } from "./platform/stepup";
+import { REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, pruneRegistrantLinks } from "./capabilities/domains/registrant-email";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
@@ -208,7 +209,9 @@ export type { Env } from "./platform/types";
  * button of an agent trial's claim link (/claim/, mcp-trial.ts); and the
  * Join and Take over buttons of an invite and a transfer (/invite/,
  * /transfer/, mcp-members.ts); and the Continue with Stripe button of a
- * client's payments link (/payments-setup/, stripe-client-setup.ts);
+ * client's payments link (/payments-setup/, stripe-client-setup.ts); and
+ * the button that confirms a registrant's email address (/domain-confirm/,
+ * registrant-email.ts);
  * and the Delete button of an account's deletion link (/account/,
  * account-routes.ts); and the menu's Sign out (/sign-out, account-nav.ts);
  * and the sign-in page's buttons and email form and its emailed link's
@@ -221,7 +224,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -367,6 +370,8 @@ const worker = {
       ctx.waitUntil(pruneSessions(env.DB).catch((e) => console.log("session prune failed", String(e).slice(0, 120))));
       // ... and emailed sign-in links and sign-in states a day past theirs
       ctx.waitUntil(pruneVerifications(env.DB).catch((e) => console.log("verification prune failed", String(e).slice(0, 120))));
+      // ... and links to confirm a registrant's email address nobody clicked (registrant-email.ts)
+      ctx.waitUntil(pruneRegistrantLinks(env.DB).catch((e) => console.log("registrant link prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
       // Apps' users' own domains (app-user-domains.ts): today's day charged
@@ -810,6 +815,8 @@ const worker = {
     // ... and a client's payments link (setupPayments for: no sign-in, a
     // fresh Stripe onboarding link per click; stripe-client-setup.ts)
     if (url.pathname.startsWith(PAYMENTS_SETUP_PATH)) return handlePaymentsSetupLink(request, env, url);
+    // ... and the link that confirms a domain registrant's email address (no sign-in; registrant-email.ts)
+    if (url.pathname.startsWith(REGISTRANT_CONFIRM_PATH)) return handleRegistrantConfirm(request, env, url);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth, ctx);
     // ... and the founder's approvals inbox, with its passkey check (approvals.ts, stepup.ts)

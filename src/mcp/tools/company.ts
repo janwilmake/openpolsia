@@ -158,7 +158,7 @@ export function companyInfoTools(ctx: ToolContext) {
         "A domain for an app: its state, or one to buy.\n" +
         "[check] Why the founder's own domain on an app isn't live, and what they change at their provider (you can't; with its DNS here, what is left).\n" +
         "[price] Whether a name is free here, its price a year (Cloudflare's + 10%) and buyUrl, where the founder pays.\n" +
-        "[buy] Only after the founder said yes to the name, years and price: paid with their saved card, within their limits. Above a limit, or the card refused: the answer has Stripe's page for them.",
+        "[buy] Only after the founder said yes to the name, years and price: paid with their saved card, within their limits. Above a limit, or the card refused: the answer has Stripe's page for them. A registrant's email address not confirmed yet: nothing is bought, they click the link we emailed there, then buy again.",
       inputSchema: z.object({
         app: z.string().optional().describe("App name; default the website"),
         env: z.enum(["production", "preview"]).optional().describe("production (default) or preview"),

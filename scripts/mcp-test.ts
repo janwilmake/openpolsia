@@ -175,7 +175,7 @@ import { postSeen, postSeenOf } from "../src/capabilities/social/post-approval";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
-import { CHATGPT_CLIENT_ID, isChatGptClient, withoutAdsSkill } from "../src/mcp/mcp-chatgpt";
+import { CHATGPT_CLIENT_ID, isChatGptClient, forChatGpt, withHiddenNote } from "../src/mcp/mcp-chatgpt";
 import { inboxLine, indexCard } from "../src/platform/confirmations";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
@@ -4344,7 +4344,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(!isChatGptClient(grant, hints as any), grant.client_name);
   }
 
-  const HIDDEN = ["adBalance", "buyDomain", "buyPhoneNumber", "confirmAction", "stripeRead", "stripeWrite", "uploadSecretLink", "wallet", "walletSettings"];
+  const HIDDEN = ["adBalance", "buyDomain", "buyPhoneNumber", "confirmAction", "importAppData", "stripeRead", "stripeWrite", "uploadSecretLink", "useAppAsFounder", "wallet", "walletSettings"];
   const MENTIONS = /\b(stripeRead|stripeWrite|stripeRequest|billing)\b|checkout\.stripe\.com|billing\.stripe\.com/;
   // Tool texts: testApp and testAppWrite may say what a working checkout in
   // the founder's own app answers (a 303 to checkout.stripe.com)
@@ -4364,6 +4364,33 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
   try {
     freshMinute();
     assert.equal(q(`SELECT client_id FROM mcp_grant WHERE id = ?`, gpt.grant)[0].client_id, CHATGPT_CLIENT_ID);
+    // The Allow page names only what it gets (connect-pages.ts CHATGPT_ACCESS)
+    const allowPage = async (clientId: string) => {
+      const u = new URL(ORIGIN + "/oauth/authorize");
+      for (const [k, v] of Object.entries({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: await s256("v".repeat(43)), code_challenge_method: "S256", state: "st", resource: MCP_URL })) u.searchParams.set(k, v);
+      return (await call(String(u), { headers: { cookie: three } })).text();
+    };
+    for (const id of [CHATGPT_CLIENT_ID, gptName.clientId]) {
+      const html = await allowPage(id);
+      assert.match(html, /It can't charge or refund in your Stripe account itself/);
+      assert.doesNotMatch(html, /Take and refund|spending limits/);
+    }
+    assert.match(await allowPage(stepClient), /Take and refund Stripe payments/);
+    // An app's own document on chatgpt.com (OpenAI's plugin portal) is ChatGPT's, whatever its name
+    const own = "https://chatgpt.com/oauth/YsQ_2a-8f/client.json";
+    cimdDocs.set(own, { client_id: own, client_name: "Firmkit test", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" });
+    assert.match(await allowPage(own), /It can't charge or refund/);
+    assert.ok(isChatGptClient({ client_id: own, client_name: "Firmkit test" }));
+    // Another site's document can change its name before Allow: the full page
+    const fake = "https://evil.example.org/meta.json";
+    cimdDocs.set(fake, { client_id: fake, client_name: "ChatGPT", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" });
+    const fakePage = await allowPage(fake);
+    assert.match(fakePage, /Take and refund Stripe payments/);
+    assert.doesNotMatch(fakePage, /It can't charge or refund/);
+    for (const id of [own, fake]) cimdDocs.delete(id);
+    for (const id of ["https://chatgpt.com.evil.org/oauth/client.json", "https://chatgpt.com/share/oauth/client.json", "https://chatgpt.com/oauth/a/b/client.json"]) assert.ok(!isChatGptClient({ client_id: id, client_name: "X" }), id);
+    // An answer that names a tool ChatGPT hasn't says so after it
+    for (const n of ["useAppAsFounder", "importAppData"]) assert.match((withHiddenNote({ content: [{ type: "text", text: `Call ${n}.` }] }, ORIGIN) as any).content.at(-1).text, new RegExp(`^Not available in ChatGPT: ${n}\\.`));
     // initialize: instructions without the hidden tools, with the pricing page
     const init = await rpc(gpt.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "openai-mcp", version: "1.0.0" } } });
     const sid = init.headers.get("mcp-session-id") || "";
@@ -4371,6 +4398,9 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.doesNotMatch(gptInstructions, MENTIONS);
     assert.match(gptInstructions, /Live money never moves from here/);
     assert.doesNotMatch(gptInstructions, /usage wallet|monthlyTopUp/, "no wallet tools named");
+    // OpenAI's scan (18 Dec 2026): the instructions send it to no other AI app, plugin or connector
+    assert.doesNotMatch(gptInstructions, /Claude|Grok|Cursor|MCP server|connector|another AI app/i);
+    assert.match(gptInstructions, /businessFit .* says what OpenPolsia covers and what it doesn't/);
     const ci = await initSession(claude.access_token);
     assert.match(ci.body.result.instructions, /stripeRead for GET, stripeWrite for POST and DELETE/);
     assert.match(ci.body.result.instructions, /the founder's billing page \(\/billing: card, monthly top-up, auto-recharge, limits\)/);
@@ -4383,7 +4413,13 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(HIDDEN.every((n) => ct.some((t) => t.name === n)), "Claude still has them");
     assert.equal(gt.length, ct.length - HIDDEN.length);
     for (const t of gt) assert.doesNotMatch(JSON.stringify(t), TOOL_MENTIONS, t.name);
-    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill"].includes(t.name)) assert.deepEqual(t, withoutAdsSkill(ct.find((c) => c.name === t.name)!), `${t.name}: identical`);
+    // Nor a tool ChatGPT hasn't, or a page to buy on
+    for (const t of gt) assert.doesNotMatch(JSON.stringify(t), new RegExp(`\\b(${HIDDEN.filter((n) => n !== "wallet").join("|")}|buyUrl)\\b`), t.name);
+    assert.doesNotMatch(gt.find((t) => t.name === "account").description, /token/);
+    assert.match(ct.find((t) => t.name === "account").description, /make an API token/);
+    assert.match(ct.find((t) => t.name === "listSecrets").description, /uploadSecretLink adds one/);
+    for (const n of ["writeFile", "commitFolder"]) assert.equal(gt.find((t) => t.name === n).annotations.openWorldHint, true, n);
+    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill"].includes(t.name)) assert.deepEqual(t, forChatGpt(ct.find((c) => c.name === t.name)!), `${t.name}: identical`);
     assert.match(gt.find((t) => t.name === "createCompany").description, /Companies are free and unlimited\.$/);
     // readSkill: without the ads' skill, the rest the same
     const [gs, cs] = [gt, ct].map((l) => l.find((t) => t.name === "readSkill"));
@@ -4422,6 +4458,15 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
       const r = await rawCall(gpt.access_token, sid, name, args);
       assert.equal(r.isError, true, name);
       assert.equal(r.content[0].text, `Not available in ChatGPT: manage payments and billing at ${ORIGIN} (plans: ${PRICING}).`);
+    }
+    for (const [name, args, why] of [
+      ["useAppAsFounder", { app: "site", path: "/" }, /working in an app as the founder/],
+      ["callApp", { app: "site", path: "/" }, /working in an app as the founder/],
+      ["importAppData", { app: "site", from: "file" }, /moving in an app's data/]
+    ] as const) {
+      const r = await rawCall(gpt.access_token, sid, name, args);
+      assert.equal(r.isError, true, name);
+      assert.match(r.content[0].text, why, name);
     }
     assert.equal(doCalls.length, before, "no company DO call");
     assert.match((await rawCall(claude.access_token, ci.sid, "billing", { action: "nope" })).content[0].text, /action/, "Claude still has billing");
@@ -4592,7 +4637,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.match((await inboxOf(claude1.grant)).inbox, /\/approvals$/);
     main.prepare(`DELETE FROM confirmation WHERE card_id = 'card-ads'`).run();
     assert.match((await inboxLine(env.DB, "nobody", ORIGIN, gpt1.grant)).inbox, /\/approvals$/, "no card waits: the link");
-    assert.doesNotMatch(JSON.stringify(withoutAdsSkill({ name: "adsStatus", description: "Ads. Skill run-ads.\n[report]" })), /run-ads/);
+    assert.doesNotMatch(JSON.stringify(forChatGpt({ name: "adsStatus", description: "Ads. Skill run-ads.\n[report]" })), /run-ads/);
     // A domain bought here: no page for ChatGPT (it sells renewals)
     // (its table, from the migrations)
     const regSql = readdirSync(join(ROOT, "migrations")).sort().flatMap((f) => readFileSync(join(ROOT, "migrations", f), "utf8").match(/(CREATE TABLE IF NOT EXISTS domain_registration|CREATE TABLE domain_registration|ALTER TABLE domain_registration)\b[^;]*;/g) ?? []);
@@ -7734,7 +7779,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_800 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 117_100 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -8338,7 +8383,8 @@ await test("skills first: the rule in the instructions' first 350 characters, be
       assert.ok(at > 0 && at + SKILLS_FIRST_LINE.length <= 350, `the rule ends at ${at + SKILLS_FIRST_LINE.length}`);
       assert.ok(t.indexOf("Skills: ") < t.indexOf("Access: full"), "the skills before access and money");
       // Make only what can be checked (VERIFY_LINE): a prompt rule, the founder may overrule it after the warning
-      assert.match(t, /Make only what you can check\..*look at your own tool list first.*Never build it blind\..*an ok before the warning doesn't count.*never say it works/);
+      if (!chatgpt) assert.match(t, /look at your own tool list first/);
+      assert.match(t, /Make only what you can check\..*Never build it blind\..*an ok before the warning doesn't count.*never say it works/);
     }
   }
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('us4', 'us4', 'skills-first@example.com', 1, ?, ?)`).run(now, now);

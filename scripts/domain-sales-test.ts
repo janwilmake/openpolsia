@@ -11,7 +11,8 @@
 // (60-day lock, owner alert, gone = transferred out), DNS records, the
 // sandbox (registrar-sandbox paths, no Stripe), and the client as registrant
 // and a domain handed over (never the maker's card; the new owner's card in
-// setup mode; the renewal-failure path without one).
+// setup mode; the renewal-failure path without one), and the registrant's
+// email address confirmed before anything is bought (registrant-email.ts).
 // Nothing live: Cloudflare's API, Stripe (domainStripe replaced; webhook
 // signatures made with the real stripe package), Resend and DNS are faked;
 // any other request fails the test. Node's SQLite stands in for D1, with
@@ -56,6 +57,9 @@ import { walletRenewal,
   type RegRow,
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
+import { ASK_AGAIN_MS, CONFIRM_DAYS, CONFIRM_LIMITS, REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, pruneRegistrantLinks, registrantProof, askRegistrant, whoOf } from "../src/capabilities/domains/registrant-email";
+import { BRANDS } from "../src/platform/brand";
+import { addressHash } from "../src/capabilities/email/outreach";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
 import { boughtHere, checkDomainForAi, maybeEmailLive, setupDomain } from "../src/capabilities/domains/domain-setup";
 import { connectDomain, releaseDomain, type CustomDomainRow } from "../src/capabilities/domains/domains";
@@ -182,6 +186,8 @@ const REG_ACCOUNT = "acc_reg";
 const SRC_TOKEN = "src_token_0123456789abcdef";
 const BAD_SRC_TOKEN = "src_bad_token_0123456789ab";
 resetCf();
+/** Resend refuses (422) or is down (500) */
+let mailDown = 0;
 const emails: { to: string; subject: string; text: string; html?: string }[] = [];
 const cfJson = (result: unknown, status = 200, errors: unknown[] = []) => new Response(JSON.stringify({ success: status < 300, errors, messages: [], result }), { status, headers: { "content-type": "application/json" } });
 
@@ -194,6 +200,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       cf.resendDeleted.push(url.pathname.split("/").pop()!);
       return new Response(JSON.stringify({ deleted: true }), { status: cf.resendFails ? 500 : 200 });
     }
+    if (mailDown) return new Response(JSON.stringify({ message: "no" }), { status: mailDown });
     emails.push({ to: Array.isArray(body.to) ? body.to[0] : body.to, subject: body.subject, text: body.text || "", html: body.html });
     return new Response(JSON.stringify({ id: "em_1" }), { status: 200 });
   }
@@ -420,9 +427,9 @@ function envOf(d1: D1Database, extra: Record<string, unknown> = {}) {
 
 const authAs = (userId: string | null, email = "ada@acme.example") => ({ api: { getSession: async () => (userId ? { user: { id: userId, email } } : null) } }) as any;
 const ORIGIN = "https://openpolsia.com";
-async function route(env: any, method: string, path: string, form?: Record<string, string>, user: string | null = "u1") {
+async function route(env: any, method: string, path: string, form?: Record<string, string>, user: string | null = "u1", ip = "203.0.113.7") {
   const url = new URL(ORIGIN + path);
-  const req = new Request(url, { method, ...(form ? { body: new URLSearchParams(form).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "203.0.113.7" } } : {}) });
+  const req = new Request(url, { method, ...(form ? { body: new URLSearchParams(form).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip } } : {}) });
   return handleDomainSalesRoutes(req, env, url, authAs(user));
 }
 /** The founder's confirm on /approvals of what this answer sent them to, with a passkey check */
@@ -469,6 +476,9 @@ async function pay(env: any, db: DatabaseSync, domain: string, opts: { cents?: n
   assert.equal(res.status, 200);
   return piId;
 }
+/** The link in the newest email to confirm this registrant's address, and opening it (signed out) */
+const linkTo = (to: string) => emails.filter((m) => m.to === to && /^Confirm your email address for /.test(m.subject)).at(-1)?.text.match(/https:\/\/\S+\/domain-confirm\/\S+/)?.[0] ?? "";
+const openLink = (env: any, link: string, method = "GET", now?: number) => handleRegistrantConfirm(new Request(link, { method }), env, new URL(link), now);
 const registerCalls = () => cf.calls.filter((c) => c.method === "POST" && /\/registrations$/.test(c.path));
 
 // ---------- Names and prices ----------
@@ -798,7 +808,7 @@ await test("caps: 3 purchases a day per company; one checkout per name at a time
   assert.equal(sixth!.status, 400);
   assert.match(await sixth!.text(), /Limit: 3 domain purchases a day/);
   // No plan needed (pricing v3): a founder without a subscription opens a page too
-  const free = await route(env, "POST", "/api/company/c2/registrations/checkout", { ...FORM, domain: "a6.com" }, "u2");
+  const free = await route(env, "POST", "/api/company/c2/registrations/checkout", { ...FORM, domain: "a6.com", email: "bob@free.example" }, "u2");
   assert.equal(free!.status, 303);
   // The platform's cap, at payment: 10 paid today for all
   const now = new Date().toISOString();
@@ -2627,11 +2637,14 @@ await test("registrant: the page asks whose name; 'the client' keeps their email
   assert.match(page, /Whose name is the domain in\?/);
   assert.match(page, /<input type="radio" name="registrant" value="self" checked>Yours/);
   assert.match(page, /value="client">The client&#39;s: the business&#39;s owner|value="client">The client's: the business's owner/);
-  assert.match(page, /the registrar emails them to confirm their address/);
+  assert.match(page, /they confirm their email address first/);
   const bad = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.nl", registrant: "agency" });
   assert.equal(bad!.status, 400);
   assert.match(await bad!.text(), /Choose whose name the domain is in/);
-  const r = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.nl", registrant: "client", name: "Kim Klant", email: "Kim@Klant.example" });
+  const kims = { ...FORM, domain: "klantbakkerij.nl", registrant: "client", name: "Kim Klant", email: "Kim@Klant.example" };
+  assert.equal((await route(env, "POST", "/api/company/c1/registrations/checkout", kims))!.status, 200, "the client confirms their address first");
+  assert.equal((await openLink(env, linkTo("kim@klant.example"), "POST")).status, 200);
+  const r = await route(env, "POST", "/api/company/c1/registrations/checkout", kims);
   assert.equal(r!.status, 303);
   const row = reg(db, "klantbakkerij.nl")!;
   assert.equal(row.registrant_email, "kim@klant.example");
@@ -2677,6 +2690,340 @@ await test("registrant: the page asks whose name; 'the client' keeps their email
   cf.prices.set("other.com", { registrable: true, reg: "10.00", ren: "10.00" });
   const offer = (await checkNameForAi(env, { companyId: "c1", name: "other.com", origin: ORIGIN })) as any;
   assert.match(offer.registrantChoice, /the founder's, or the client's .*comes along when the company is handed over to them/);
+});
+
+// ---------- The registrant's email address, confirmed first (registrant-email.ts) ----------
+
+const CHECKOUT = "/api/company/c1/registrations/checkout";
+/** A fresh company, one free name, nothing sent yet */
+function confirmCase(extra: Record<string, unknown> = {}) {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  mailDown = 0;
+  const { db, d1 } = freshDb();
+  for (const n of ["mybakery.com", "second.com"]) cf.prices.set(n, { registrable: true });
+  return { db, d1, env: envOf(d1, extra) };
+}
+const OTHER = { ...FORM, email: "Info@Bakery.example" };
+const nothingBought = (db: DatabaseSync) => {
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM domain_registration`)[0].n, 0, "no row");
+  assert.equal(stripeCalls.length, 0, "no Stripe call");
+  assert.equal(registerCalls().length, 0);
+};
+
+await test("own account address, proven by the sign-in: bought at once, the proof kept; a sign-in that doesn't prove it, or the store reviewers' password login: a link first", async () => {
+  const { db, env } = confirmCase();
+  assert.equal((await route(env, "POST", CHECKOUT, { ...FORM, email: "Ada@Acme.example" }))!.status, 303);
+  assert.equal(emails.length, 0);
+  const row = reg(db, "mybakery.com")!;
+  assert.deepEqual([row.registrant_confirmed_email, row.registrant_confirmed_by], ["ada@acme.example", "sign-in"]);
+  assert.ok(Math.abs(Date.parse(row.registrant_confirmed_at!) - Date.now()) < 60_000);
+  for (const how of ["unverified", "reviewer"]) {
+    const c = confirmCase(how === "reviewer" ? { REVIEW_LOGIN: `ada@acme.example ${"a".repeat(64)}` } : {});
+    if (how === "unverified") c.db.exec(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u1'`);
+    assert.equal((await route(c.env, "POST", CHECKOUT, FORM))!.status, 200, how);
+    nothingBought(c.db);
+    assert.ok(linkTo("ada@acme.example"), how);
+  }
+  // Someone else's account address isn't this buyer's
+  const b = confirmCase();
+  assert.equal((await route(b.env, "POST", CHECKOUT, { ...FORM, email: "bob@free.example" }))!.status, 200);
+  nothingBought(b.db);
+});
+
+await test("another address: no row, no Stripe, a link; opening it (GET) confirms nothing; the button does, once; then the same form buys, and later purchases ask no more", async () => {
+  const { db, env } = confirmCase();
+  db.exec(`UPDATE "company" SET name = 'Acme <b>Bakers</b>' WHERE id = 'c1'`);
+  const first = await route(env, "POST", CHECKOUT, { ...OTHER, years: "2", save: "1" });
+  assert.equal(first!.status, 200);
+  const page = await first!.text();
+  assert.match(page, /Confirm info@bakery\.example first: we emailed a link there/);
+  assert.match(page, /name="street"[^>]*value="Main St 1"/, "the form as typed");
+  nothingBought(db);
+  // The email: the domain, the company and the address, nothing else that was typed
+  assert.equal(emails.length, 1);
+  const mail = emails[0];
+  assert.equal(mail.to, "info@bakery.example");
+  assert.match(mail.text, /Cloudflare \(the registrar\) emails you a link of its own/);
+  const link = linkTo("info@bakery.example");
+  assert.match(link, /^https:\/\/openpolsia\.com\/domain-confirm\/opdc_[A-Za-z0-9_-]{43}$/);
+  const get = await openLink(env, link);
+  const html = await get.text();
+  assert.equal(get.status, 200);
+  assert.match(html, /<form method="post"/);
+  assert.ok(html.includes("mybakery.com") && html.includes("info@bakery.example") && !html.includes("<b>Bakers"));
+  for (const secret of ["Lovelace", "31612345678", "6 1234 5678", "Main St", "Amsterdam", "1011AA", "ada@acme"]) for (const s of [mail.text, mail.subject, mail.html || "", html]) assert.ok(!s.includes(secret), secret);
+  assert.ok(!q(db, `SELECT token_hash FROM registrant_email_link`)[0].token_hash.includes(link.split("/").pop()!), "stored hashed");
+  // Opened, not confirmed: still no purchase, and no second email so soon
+  assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 200);
+  nothingBought(db);
+  assert.equal(emails.length, 1);
+  const post = await openLink(env, link, "POST");
+  assert.equal(post.status, 200);
+  assert.match(await post.text(), /href="\/dashboard\/c1\/domains\?buy=mybakery\.com&amp;years=2&amp;confirmed=1"/);
+  for (const m of ["GET", "POST"]) assert.equal((await openLink(env, link, m)).status, 410, "used: " + m);
+  // The saved details: one button now; before it they said "not confirmed yet"
+  assert.doesNotMatch(await (await route(env, "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.text(), /not confirmed yet/);
+  assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 303);
+  assert.equal((await route(env, "POST", CHECKOUT, { ...OTHER, domain: "second.com" }))!.status, 303);
+  assert.equal(emails.length, 1);
+  const at = q(db, `SELECT confirmed_at FROM registrant_email_link`)[0].confirmed_at;
+  for (const d of ["mybakery.com", "second.com"]) {
+    const row = reg(db, d)!;
+    assert.deepEqual([row.registrant_confirmed_email, row.registrant_confirmed_at, row.registrant_confirmed_by], ["info@bakery.example", at, "link"]);
+  }
+  // Paid and registered as before
+  await pay(env, db, "mybakery.com");
+  assert.equal(reg(db, "mybakery.com")!.state, "registered");
+  // This buyer's: another founder with that address asks its owner too
+  assert.equal(await registrantProof(env, { userId: "u2", email: "info@bakery.example" }), null);
+});
+
+await test("a wrong, expired or never made link confirms nothing; links nobody clicked are pruned, the proof stays", async () => {
+  const { db, env } = confirmCase();
+  await route(env, "POST", CHECKOUT, OTHER);
+  const link = linkTo("info@bakery.example");
+  const base = ORIGIN + REGISTRANT_CONFIRM_PATH;
+  for (const bad of [base, base + "nope", base + "opdc_" + "x".repeat(43), link.slice(0, -1), link + "/x"]) for (const m of ["GET", "POST"]) assert.equal((await openLink(env, bad, m)).status, 404, bad);
+  assert.equal((await openLink(env, link, "PUT")).status, 405);
+  const late = Date.now() + CONFIRM_DAYS * DAY + 1000;
+  for (const m of ["GET", "POST"]) assert.equal((await openLink(env, link, m, late)).status, 410);
+  assert.equal(q(db, `SELECT confirmed_at FROM registrant_email_link`)[0].confirmed_at, null);
+  assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 200);
+  nothingBought(db);
+  await pruneRegistrantLinks(env.DB, late);
+  assert.equal(q(db, `SELECT * FROM registrant_email_link`).length, 1);
+  assert.equal((await openLink(env, link, "POST")).status, 200);
+  await pruneRegistrantLinks(env.DB, late + 30 * DAY);
+  assert.equal(q(db, `SELECT * FROM registrant_email_link`).length, 1, "confirmed: kept");
+  db.exec(`UPDATE registrant_email_link SET confirmed_at = NULL`);
+  await pruneRegistrantLinks(env.DB, late + 30 * DAY);
+  assert.equal(q(db, `SELECT * FROM registrant_email_link`).length, 0);
+});
+
+await test("the client as registrant confirms their own address; their page has no link to the maker's; with saved details the choice stays 'the client's'", async () => {
+  const { db, env } = confirmCase();
+  const kim = { ...FORM, registrant: "client", name: "Kim Klant", email: "kim@klant.example", save: "1" };
+  const waits = await route(env, "POST", CHECKOUT, kim);
+  assert.match(await waits!.text(), /value="client" checked>/);
+  assert.deepEqual(emails.map((m) => m.to), ["kim@klant.example"], "never the founder");
+  nothingBought(db);
+  const back = await (await route(env, "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.text();
+  assert.match(back, /value="client" checked>/);
+  assert.match(back, /Email not confirmed yet/);
+  const one = await route(env, "POST", CHECKOUT, { domain: "mybakery.com", years: "1", agree: "1", use_saved: "1", registrant: "client" });
+  assert.equal(one!.status, 200);
+  assert.match(await one!.text(), /value="client" checked>/);
+  const done = await (await openLink(env, linkTo("kim@klant.example"), "POST")).text();
+  assert.doesNotMatch(done, /dashboard/);
+  assert.equal((await route(env, "POST", CHECKOUT, { domain: "mybakery.com", years: "1", agree: "1", use_saved: "1", registrant: "client" }))!.status, 303);
+  const row = reg(db, "mybakery.com")!;
+  assert.deepEqual([row.registrant_email, row.registrant_confirmed_email, row.registrant_confirmed_by], ["kim@klant.example", "kim@klant.example", "link"]);
+});
+
+await test("the founder's AI: no charge until the registrant's address is confirmed; the answer says where the link went; then the same call buys; checkDomain says which it is", async () => {
+  const { db, d1, env } = confirmCase();
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 1, 'pm_wallet', 'visa 4242', ?, ?)`).run(at, at);
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", OTHER))!.status, 303);
+  const tool = companyInfoTools({ db: d1, env, companyId: "c1", companySlug: "acme", companyName: "Acme", userEmail: "ada@acme.example", sql: { exec: () => [] }, mcp: { origin: ORIGIN, userId: "u1", role: "owner", ownerId: "u1" } } as any).checkDomain as any;
+  assert.match((await tool.execute({ name: "mybakery.com" })).registrantEmail, /^not confirmed yet/);
+  const r = await tool.execute({ name: "mybakery.com", buy: true });
+  assert.equal(r.bought, false);
+  assert.equal(r.waitsForEmail, "info@bakery.example");
+  assert.match(r.note, /Nothing was bought or charged\..*we emailed a link there/);
+  nothingBought(db);
+  assert.equal((await openLink(env, linkTo("info@bakery.example"), "POST")).status, 200);
+  assert.equal((await tool.execute({ name: "mybakery.com" })).registrantEmail, "confirmed");
+  const paid = await tool.execute({ name: "mybakery.com", buy: true });
+  assert.equal(paid.charged, true, JSON.stringify(paid));
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 1);
+  assert.equal(reg(db, "mybakery.com")!.registrant_confirmed_by, "link");
+});
+
+await test("the links' limits a day: per address, company, buyer and in all; a bounced address, one at the name itself, Resend refusing or down: no purchase, and why", async () => {
+  const { db, env } = confirmCase({ OUTREACH_HASH_KEY: "k" });
+  const day = new Date().toISOString().slice(0, 10);
+  const again = () => db.exec(`UPDATE registrant_email_link SET sent_at = '${new Date(Date.now() - ASK_AGAIN_MS - 1000).toISOString()}'`);
+  for (let i = 0; i < CONFIRM_LIMITS.address; i++) {
+    assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 200, String(i));
+    again();
+  }
+  assert.equal(emails.length, CONFIRM_LIMITS.address);
+  const full = await route(env, "POST", CHECKOUT, OTHER);
+  assert.equal(full!.status, 400);
+  assert.match(await full!.text(), /Click the link we emailed info@bakery\.example before: no more emails today/);
+  assert.equal(emails.length, CONFIRM_LIMITS.address);
+  for (const [key, n] of [["domain_confirm:c1", CONFIRM_LIMITS.company], ["domain_confirm_user:u1", CONFIRM_LIMITS.user], ["domain_confirm_email", CONFIRM_LIMITS.all]] as const) {
+    db.exec(`DELETE FROM daily_cap`);
+    db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(day, key, n);
+    const r = await route(env, "POST", CHECKOUT, { ...FORM, email: "new@bakery.example" });
+    assert.equal(r!.status, 400, key);
+    assert.match(await r!.text(), /No more emails to confirm an address today/, key);
+  }
+  db.exec(`DELETE FROM daily_cap`);
+  const sent = emails.length;
+  db.prepare(`INSERT INTO mail_suppression (address_hash, reason, at, expires_at) VALUES (?, 'bounced', ?, NULL)`).run((await addressHash("k", "gone@bakery.example"))!, new Date().toISOString());
+  const gone = await route(env, "POST", CHECKOUT, { ...FORM, email: "gone@bakery.example" });
+  assert.match(await gone!.text(), /We can(&#39;|')t email gone@bakery\.example/);
+  assert.match(await (await route(env, "POST", CHECKOUT, { ...FORM, email: "info@mybakery.com" }))!.text(), /gets no email before mybakery\.com is registered/);
+  assert.equal(emails.length, sent);
+  for (const [status, why] of [[422, /We can(&#39;|')t email no@bakery\.example/], [500, /We couldn(&#39;|')t email no@bakery\.example just now/]] as const) {
+    mailDown = status;
+    const r = await route(env, "POST", CHECKOUT, { ...FORM, email: "no@bakery.example" });
+    assert.equal(r!.status, 400);
+    assert.match(await r!.text(), why);
+  }
+  mailDown = 0;
+  nothingBought(db);
+});
+
+const DAILY = new Date().toISOString().slice(0, 10);
+const capOf = (db: DatabaseSync, like: string) => q(db, `SELECT COALESCE(SUM(n), 0) AS n FROM daily_cap WHERE kind LIKE ?`, like)[0].n;
+const savedEmail = (db: DatabaseSync) => q(db, `SELECT email FROM company_identity WHERE company_id = 'c1'`)[0]?.email;
+
+await test("one mailbox, one limit: plus-addresses and Gmail dots count together, over companies and buyers", async () => {
+  const { db, env } = confirmCase();
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c9','u1','Nine','nine','manual','2026-01-01T00:00:00.000Z',1)`);
+  for (let i = 0; i < CONFIRM_LIMITS.address + 3; i++) {
+    const r = await route(env, "POST", `/api/company/${i % 2 ? "c1" : "c9"}/registrations/checkout`, { ...FORM, email: i % 3 ? `vic.tim+${i}@gmail.com` : `victim+${i}@googlemail.com` });
+    assert.equal(r!.status, i < CONFIRM_LIMITS.address ? 200 : 400, String(i));
+  }
+  assert.equal(emails.length, CONFIRM_LIMITS.address);
+});
+
+await test("a limit per IP for the page (an IPv6 /64 is one), not for the founder's AI", async () => {
+  const { db, d1, env } = confirmCase();
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'domain_confirm_ip:2001:db8:0:1::/64', ?), (?, 'domain_confirm_ip:agent', ?)`).run(DAILY, CONFIRM_LIMITS.ip, DAILY, CONFIRM_LIMITS.ip);
+  const r = await route(env, "POST", CHECKOUT, OTHER, "u1", "2001:db8:0:1::99");
+  assert.equal(r!.status, 400);
+  assert.match(await r!.text(), /No more emails to confirm an address today/);
+  assert.equal(emails.length, 0);
+  assert.equal((await route(env, "POST", CHECKOUT, OTHER, "u1", "2001:db8:0:2::99"))!.status, 200);
+  await route(env, "POST", "/api/company/c1/identity", { ...OTHER, email: "ai@bakery.example" });
+  const tool = companyInfoTools({ db: d1, env, companyId: "c1", companySlug: "acme", companyName: "Acme", userEmail: "ada@acme.example", sql: { exec: () => [] }, mcp: { origin: ORIGIN, userId: "u1", role: "owner", ownerId: "u1" } } as any).checkDomain as any;
+  assert.equal((await tool.execute({ name: "mybakery.com", buy: true })).waitsForEmail, "ai@bakery.example");
+  assert.equal(capOf(db, "domain_confirm_ip:%"), 2 * CONFIRM_LIMITS.ip + 1, "the AI's call counts for no IP");
+});
+
+await test("refused at one limit: no place of the others is used; the owner hears once that the global one is reached", async () => {
+  const { db, env } = confirmCase();
+  const { sha256Hex } = await import("../src/platform/encode");
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(DAILY, "domain_confirm_to:" + (await sha256Hex("info@bakery.example")).slice(0, 32), CONFIRM_LIMITS.address);
+  for (let i = 0; i < CONFIRM_LIMITS.company; i++) assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 400);
+  for (const k of ["domain_confirm:c1", "domain_confirm_user:u1", "domain_confirm_ip:%", "domain_confirm_email"]) assert.equal(capOf(db, k), 0, k);
+  assert.equal((await route(env, "POST", CHECKOUT, { ...FORM, email: "fresh@bakery.example" }))!.status, 200);
+  const told = () => emails.filter((m) => m.to === "owner@op.example" && /confirm a registrant: the daily cap is reached/.test(m.subject)).length;
+  assert.equal(told(), 0);
+  db.prepare(`UPDATE daily_cap SET n = ? WHERE kind = 'domain_confirm_email'`).run(CONFIRM_LIMITS.all);
+  for (let i = 0; i < 3; i++) assert.equal((await route(env, "POST", CHECKOUT, { ...FORM, email: "late@bakery.example" }))!.status, 400);
+  assert.equal(told(), 1);
+  assert.equal(capOf(db, "domain_confirm:c1"), 1, "only the one that was sent");
+});
+
+await test("the company's name in the email and on the page: a domain as a name is one; a phone number, an address, two alphabets, or a name like ours, a registrar's or a bank's isn't shown", async () => {
+  for (const name of ["Bakker.nl", "Bakkerij de Vries", "Café Zoë", "Studio 54", "Union Oslo", "African Nights", "Holding Amsterdam"]) assert.equal(whoOf(name), name);
+  for (const name of ["", "Your account is locked, call 0900 123456", "Bel +31 (0)6 12-34-56-78", "Cloudflare Security", "C l o u d f l a r e", "Cl0udf1are", "Cloudflàre", "Ｃloudflare", "\u0421loudflare", "cloudflare.com", "Domain Registrar", "ICANN", "TransIP", "Rabobank", "ING", "ABN AMRO", "Bank of Holland", "Firmkit Support", "Open Polsia", "firmkit.ai", "See evil.example now", "a@b.example", "https://evil.example", "x".repeat(61)]) assert.equal(whoOf(name), "Someone", name);
+  for (const [name, shown] of [["Bakker.nl", "Bakker.nl"], ["Cloudflare Security 0900 123456", "Someone"]]) {
+    const { db, env } = confirmCase();
+    db.prepare(`UPDATE "company" SET name = ? WHERE id = 'c1'`).run(name);
+    await route(env, "POST", CHECKOUT, OTHER);
+    assert.ok(emails[0].text.includes(`${shown} is buying the domain mybakery.com through OpenPolsia, with info@bakery.example as its owner's address.`), emails[0].text);
+    const page = await (await openLink(env, linkTo("info@bakery.example"))).text();
+    assert.ok(page.includes(`${shown} is buying the domain mybakery.com through OpenPolsia`));
+    // One click covers later domains too: both say so
+    for (const t of [emails[0].text, page]) assert.ok(t.includes("Your click also covers domains they buy later with this address."));
+    assert.match(emails[0].text, /without your click, this domain isn't bought with your address/);
+  }
+  // On Firmkit: its name and its link
+  const { env } = confirmCase();
+  await askRegistrant(env, { email: "kim@klant.example", userId: "u1", company: { id: "c1", name: "Bakkerij de Vries" }, domain: "x.com", years: 1, client: true, origin: "https://firmkit.ai", brand: BRANDS.firmkit, ip: null });
+  assert.match(emails[0].text, /^Bakkerij de Vries is buying the domain x\.com through Firmkit, with kim@klant\.example as its owner's address\./m);
+  assert.doesNotMatch(emails[0].text + emails[0].html, /Open ?Polsia/i);
+});
+
+await test("a refused address doesn't replace the saved details; one that gets a link does", async () => {
+  const { db, env } = confirmCase();
+  await route(env, "POST", "/api/company/c1/identity", FORM);
+  assert.equal((await route(env, "POST", CHECKOUT, { ...FORM, email: "info@mybakery.com", save: "1" }))!.status, 400);
+  assert.equal(savedEmail(db), "ada@acme.example");
+  mailDown = 422;
+  assert.equal((await route(env, "POST", CHECKOUT, { ...OTHER, save: "1" }))!.status, 400);
+  mailDown = 0;
+  assert.equal(savedEmail(db), "ada@acme.example");
+  assert.equal((await route(env, "POST", CHECKOUT, { ...OTHER, save: "1" }))!.status, 200);
+  assert.equal(savedEmail(db).toLowerCase(), "info@bakery.example");
+});
+
+await test("details not saved: after the click, Buy opens the form with the confirmed address, not the old saved details; saved ones: their one button", async () => {
+  for (const save of [false, true]) {
+    const { env } = confirmCase();
+    await route(env, "POST", "/api/company/c1/identity", FORM);
+    const waits = await (await route(env, "POST", CHECKOUT, { ...OTHER, name: "Other Person", ...(save ? { save: "1" } : {}) }))!.text();
+    assert.equal(/name="save" value="1" checked/.test(waits), save, "the tick as it was");
+    const done = await (await openLink(env, linkTo("info@bakery.example"), "POST")).text();
+    const href = done.match(/href="(\/dashboard[^"]+)"/)![1].replace(/&amp;/g, "&");
+    assert.ok(!href.includes("@"), "no address in the URL");
+    const page = await (await route(env, "GET", href))!.text();
+    const buy = page.split('/registrations/checkout">')[1].split("</form>")[0];
+    assert.equal(/name="use_saved"/.test(buy), save);
+    assert.ok(buy.includes("info@bakery.example"));
+    assert.ok(!buy.includes("ada@acme.example") && !buy.includes("Ada Lovelace"), "not the old ones");
+    // Another company's, or another buyer's: their own
+    if (!save) assert.ok((await (await route(env, "GET", "/dashboard/c1/domains?buy=second.com&confirmed=1"))!.text()).includes('name="use_saved"'));
+  }
+});
+
+await test("\"Yours\" changed to \"The client's\", soon after or later: none of the links shows the client the maker's dashboard", async () => {
+  for (const later of [false, true]) {
+    const { db, env } = confirmCase();
+    const kim = { ...FORM, name: "Kim Klant", email: "kim@klant.example" };
+    await route(env, "POST", CHECKOUT, kim);
+    const first = linkTo("kim@klant.example");
+    if (later) db.prepare(`UPDATE registrant_email_link SET sent_at = ?`).run(new Date(Date.now() - ASK_AGAIN_MS - 1000).toISOString());
+    await route(env, "POST", CHECKOUT, { ...kim, registrant: "client" });
+    assert.equal(emails.length, later ? 2 : 1);
+    const done = await openLink(env, first, "POST");
+    assert.equal(done.status, 200);
+    assert.doesNotMatch(await done.text(), /\/dashboard\//);
+  }
+});
+
+await test("the purchase keeps which terms it was bought on: those with the confirmed address", async () => {
+  const { db, env } = confirmCase();
+  await route(env, "POST", CHECKOUT, FORM);
+  assert.match(reg(db, "mybakery.com")!.agreed_version!, /purchase-terms-2026-12-18$/);
+});
+
+await test("before migration 0181: the buyer's own proven address buys as before; any other buys nothing (it can't be checked)", async () => {
+  const { db, env } = confirmCase();
+  db.exec(`DROP TABLE registrant_email_link; ALTER TABLE domain_registration DROP COLUMN registrant_confirmed_email; ALTER TABLE domain_registration DROP COLUMN registrant_confirmed_at; ALTER TABLE domain_registration DROP COLUMN registrant_confirmed_by;`);
+  const r = await route(env, "POST", CHECKOUT, OTHER);
+  assert.equal(r!.status, 400);
+  assert.match(await r!.text(), /We can(&#39;|')t check info@bakery\.example right now, so nothing was bought/);
+  nothingBought(db);
+  assert.equal(emails.length, 0);
+  assert.equal((await route(env, "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.status, 200);
+  assert.equal((await route(env, "POST", CHECKOUT, FORM))!.status, 303);
+  await pay(env, db, "mybakery.com");
+  assert.equal(reg(db, "mybakery.com")!.state, "registered");
+});
+
+await test("a checkout opened before this, with an address never confirmed: paid and registered as before; a new form for it that waits for a link leaves its page open; the sandbox asks too", async () => {
+  const { db, env } = confirmCase();
+  assert.equal((await route(env, "POST", CHECKOUT, FORM))!.status, 303);
+  db.exec(`UPDATE domain_registration SET contact = replace(contact, 'ada@acme.example', 'old@bakery.example'), registrant_confirmed_email = NULL, registrant_confirmed_at = NULL, registrant_confirmed_by = NULL`);
+  assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 200);
+  assert.equal(stripeCalls.filter((c) => c.op === "expire").length, 0);
+  await pay(env, db, "mybakery.com");
+  assert.equal(reg(db, "mybakery.com")!.state, "registered");
+  const box = confirmCase({ DOMAIN_SALES_SANDBOX: "1" });
+  assert.equal((await route(box.env, "POST", CHECKOUT, OTHER))!.status, 200);
+  nothingBought(box.db);
+  assert.equal((await openLink(box.env, linkTo("info@bakery.example"), "POST")).status, 200);
+  assert.equal((await route(box.env, "POST", CHECKOUT, OTHER))!.status, 303);
+  assert.equal(reg(box.db, "mybakery.com")!.registrant_confirmed_by, "link");
 });
 
 await test("handed over: the renewal never charges the maker's card; it comes from the new owner's wallet (no card per domain); short until 33 days before: the usual failure path (auto-renew off, the new owner emailed)", async () => {
@@ -4144,7 +4491,7 @@ await test("a domain above the limit for one purchase: with the founder's switch
   const { c, r } = await buy("one.com");
   assert.ok(c, JSON.stringify(r));
   const price = r.why.match(/^\$(\d+\.\d\d)/)![1];
-  for (const s of [`Buy one.com for Acme, 1 year: $${price}`, "In the name of Ada Lovelace", "Not refundable", "renews every year", "They confirm: I agree to Cloudflare's Domain Registration Agreement", DRA_URL, REGISTRANT_RIGHTS_URL]) assert.ok(c.what.includes(s), s + c.what);
+  for (const s of [`Buy one.com for Acme, 1 year: $${price}`, "In the name of Ada Lovelace", "Not refundable", "renews every year", "Cloudflare then emails ada@acme.example a link of its own", "They confirm: I agree to Cloudflare's Domain Registration Agreement", DRA_URL, REGISTRANT_RIGHTS_URL]) assert.ok(c.what.includes(s), s + c.what);
   assert.equal(charged().length, 0);
   const done = await confirm(c.code);
   assert.equal(done.isError, false, JSON.stringify(done.v));
