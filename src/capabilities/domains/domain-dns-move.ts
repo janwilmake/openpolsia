@@ -9,7 +9,8 @@
 //      pending zone. Once it is active, the nameservers were changed by
 //      whoever controls the domain: the zone becomes the company's
 //      (owned_zone, source 'dns-move'), so the catch-all
-//      (domain-catchall.ts) works on it. A move pending for 14 days, or of a
+//      (domain-catchall.ts) works on it, and the email records the old host
+//      left (its DMARC, its SPF) are put right (mail-dns.ts). A move pending for 14 days, or of a
 //      company deleted since, is dropped and its zone deleted, unless the
 //      domain's nameservers point at it already (never deleted then: the
 //      domain would stop resolving; a deleted company's is logged for an
@@ -40,6 +41,7 @@ import { cleanZone } from "./domain-catchall";
 import { CNAME_TARGET, isCloudflareIp } from "./domain-guide";
 import { addRecords, keyOf, type CopyRecord } from "./domain-admin";
 import { activationCheck, createZone, deleteZone, findRegistrarZone, getZone, listDns, registrarConfigured } from "./registrar";
+import { applyMailDns } from "../email/mail-dns";
 
 const DAY = 86_400_000;
 export const DNS_MOVES_PER_DAY = 3;
@@ -561,6 +563,10 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
         await env.DB.prepare(`UPDATE ${table} SET updated_at = ?1 WHERE (hostname = ?2 OR hostname LIKE '%.' || ?2) AND active_at IS NOT NULL AND updated_at > ?1 AND updated_at <= ?3`)
           .bind(due, row.zone, table === "custom_domain" ? settled : iso)
           .run();
+      // Email the company sends from this domain: the previous host's
+      // DMARC and SPF are put right now (mail-dns.ts), not at the daily run
+      const mail = await env.DB.prepare(`SELECT 1 AS x FROM mail_domain WHERE company_id = ? AND domain = ? AND status != 'failed' LIMIT 1`).bind(row.company_id, row.zone).first().catch(() => null);
+      if (mail) await applyMailDns(env, row.company_id, row.zone, { now });
       console.log("dns move active");
       continue;
     }

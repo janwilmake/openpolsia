@@ -70,7 +70,7 @@ import {
 } from "./domains";
 import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns, seenRecords, servesElsewhere, startMove, storedVerification, type MoveView } from "./domain-move";
 import { behindProxy, buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, reachesUs, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
-import { dnsReach, dnsSnapshot, findZone, hasTxt } from "./domain-dns";
+import { NEW_DOMAIN_QUIET_MS, dnsReach, dnsSnapshot, findZone, hasTxt } from "./domain-dns";
 import { cfActive, ownRecord, reachesUsNow, redirectsTo, throughProxy } from "./domain-reach";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertAdmins } from "../../platform/owner-alert";
@@ -99,13 +99,9 @@ const WARN_AFTER_MS = 7 * DAY;
 const RELEASE_GRACE_MS = 7 * DAY;
 /** "It's live" emails only for domains that went live this recently (not for old ones) */
 const LIVE_EMAIL_WINDOW_MS = 2 * DAY;
-/** A domain registered this recently is on Spamhaus's Zero Reputation
- *  Domain list (ZRD: first seen in the last 24 hours), and spam filters
- *  that use it (SpamAssassin's URIBL_ZRD, Fastmail: +6, spam alone) send an
- *  email that names it to Spam, as a link or as plain text. Platform
- *  emails name a domain bought here only after this long (maybeEmailLive,
- *  the weekly update). */
-export const NEW_DOMAIN_QUIET_MS = 26 * 3600_000;
+/** A new domain's first day (domain-dns.ts): platform emails name a domain
+ *  bought here only after it (maybeEmailLive, the weekly update). */
+export { NEW_DOMAIN_QUIET_MS };
 const ALIAS_REFRESH_MIN_MS = 30_000;
 const ALIAS_ACTIVE_REFRESH_MS = 10 * 60_000;
 /** A bare domain added with www that never went live this long after: released */

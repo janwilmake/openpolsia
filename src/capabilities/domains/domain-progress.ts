@@ -22,7 +22,9 @@
 // A domain with mail elsewhere (MX records) keeps it: the step is done, and
 // sending from it here too is the founder's choice (createMailDomain asks
 // Resend for receiving only on a domain without any MX, and
-// planMailRecords never writes over a record).
+// planMailRecords never writes over a record). Verified email shows each
+// of its records (checks: DKIM, SPF, DMARC, MX, leftovers, a new domain's
+// first day; mail-dns.ts); one to fix keeps the step open with one ask.
 //
 // Pure, but for mailStartOf (DNS, the gate, Resend's slots) and the
 // scripts' checks: scripts/domain-progress-test.ts.
@@ -66,6 +68,16 @@ export interface ProgressStep {
   /** What the founder can say to their AI for it (the view's button sends
    *  it as their message; the view itself never changes anything) */
   ask?: string;
+  /** Email: each mail record, done or to fix (mail-dns.ts) */
+  checks?: MailCheckView[];
+}
+
+/** One mail record's check (mail-dns.ts MailCheck, without the record) */
+export interface MailCheckView {
+  key: string;
+  name: string;
+  state: "done" | "fix" | "waiting";
+  todo: string;
 }
 
 export interface DomainProgress {
@@ -119,6 +131,12 @@ export interface MailFacts {
   connectWithCloudflare?: string;
   /** When it was set up (ISO) */
   since?: string | null;
+  /** Verified: DKIM, SPF, DMARC, MX, leftovers, age (mail-dns.ts) */
+  checks?: MailCheckView[];
+  /** Its DNS is ours: a fix is ours to make */
+  dnsHere?: boolean;
+  /** The one thing for the founder's AI when a check needs a fix */
+  ask?: string;
 }
 
 /** Whether email can start on a domain without one (mailStartOf) */
@@ -262,7 +280,15 @@ function mailStep(path: ProgressPath, f: ProgressFacts, now: number): ProgressSt
   const m = f.mail;
   const setUp = `Set up email on ${f.domain}.`;
   if (m) {
-    if (m.status === "verified") return step({ key: "mail", name, state: "done", who: "us", todo: m.receiving ? `${m.address}: sends and receives` : `${m.address}: sends (mail to it stays where it is now)`, address: m.address });
+    if (m.status === "verified") {
+      const works = m.receiving ? `${m.address}: sends and receives` : `${m.address}: sends (mail to it stays where it is now)`;
+      // Its records (mail-dns.ts): one to fix keeps the step open, with the one ask
+      const fix = m.checks?.find((c) => c.state === "fix");
+      const young = m.checks?.find((c) => c.key === "age" && c.state === "waiting");
+      const more = { address: m.address, checks: m.checks?.length ? m.checks : undefined, note: young?.todo };
+      if (fix) return step({ key: "mail", name, state: "waiting", who: m.dnsHere ? "us" : "founder", todo: `${works}. ${fix.name}: ${fix.todo}`, ask: m.ask, ...more });
+      return step({ key: "mail", name, state: "done", who: "us", todo: works, ...more });
+    }
     if (m.status === "paused") return step({ key: "mail", name, state: "problem", who: "founder", todo: `Paused: needs ${CARD_GATE} (billing page)` });
     if (m.status === "failed") return step({ key: "mail", name, state: "problem", who: "founder", todo: "Its records never came in (72 hours): set it up again", ask: setUp });
     const rows = m.records.filter((r) => !r.ok);
