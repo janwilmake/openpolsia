@@ -31,7 +31,8 @@
 // Someone who joined a company by an invite (startForMember) gets the same
 // steps, and the last page names that company and its first message.
 //
-// Counted (startFunnel, /admin/metrics): before sign-in, totals per day
+// Counted (startFunnel, GET /admin/api/start-funnel; /admin/metrics shows
+// the sign-up funnel of signup-funnel.ts): before sign-in, totals per day
 // only (start_count); after it, once per person (start_flow, funnel_event,
 // mcp_grant, mcp_call: the AI's first call is "asked", the first one that
 // makes or changes something, "built"). Bots are left out (humanPage). The
@@ -549,7 +550,7 @@ async function startApi(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   return Response.json({ connected }, { headers: noStore });
 }
 
-// ---------- The numbers (/admin/metrics, GET /admin/api/start-funnel) ----------
+// ---------- The numbers (GET /admin/api/start-funnel) ----------
 
 export const START_STEPS = ["seen", "start", "signin", "signedUp", "ai", "install", "connected", "firstCall", "built"] as const;
 export type StartStepName = (typeof START_STEPS)[number];

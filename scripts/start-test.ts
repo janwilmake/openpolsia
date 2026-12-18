@@ -28,7 +28,8 @@ import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
-import { brandSection, moneyByWeek, moneySection, onboardingSection, startFunnelSection } from "../src/platform/pages/admin-metrics";
+import { brandSection, moneyByWeek, moneySection, onboardingSection, signupFunnelSection } from "../src/platform/pages/admin-metrics";
+import { SIGNUP_STEPS, signupFunnel } from "../src/platform/signup-funnel";
 import { WAYS, brandReport, cameIn, onboarding, onboardingRows, type Person } from "../src/platform/ways-in";
 import type { Milestones } from "../src/platform/founder-step";
 import { firstTouchHeader, recordSignupSource, sourceName } from "../src/platform/signup-source";
@@ -1435,7 +1436,6 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   main.prepare(`UPDATE start_flow SET started_at = ? WHERE user_id = ?`).run(new Date(Date.now() - 8 * DAY).toISOString(), tea);
   assert.deepEqual((await week(Date.now() - 7 * DAY)).slice(1), [1, 0, 0, 0, 0, 0], "the rest came a week later");
   main.prepare(`UPDATE start_flow SET started_at = ? WHERE user_id = ?`).run(started, tea);
-  assert.ok(startFunnelSection(r).includes("<td>Claude</td><td>1</td>") && startFunnelSection(null).includes("0118"));
 });
 
 await test("the kind of browser, by its user agent: the apps' own browsers, phones and computers (for the counts only)", () => {
@@ -1540,6 +1540,60 @@ await test("onboarding: who came in, each by one way (the one that came first), 
   assert.ok(!html.includes("@") && onboardingSection(null).includes("Not available") && html.includes("7 days before"));
   assert.ok(html.indexOf("Came in") < html.indexOf("Website (Start or a door form) <strong>3</strong>") && html.indexOf("Invite / handover") < html.indexOf("<td>Signed in") && html.indexOf("Allowed") < html.indexOf("Social connected") && html.indexOf("Social connected") < html.indexOf("Ready for voice"));
   assert.ok(html.includes("<td><strong>6</strong></td><td>86%</td>"), "signed in: its share of all who came in");
+});
+
+await test("the sign-up funnel: page seen per brand, website sign-ups only, the interview by AI, its two branches (connect, plan), the old flow's steps, proven Always allow only; per day; the section", async () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, createdAt TEXT, brand TEXT);
+    CREATE TABLE company_invite (id TEXT, company_id TEXT, email TEXT, created_at TEXT, accepted_at INTEGER, accepted_by TEXT, revoked_at INTEGER);
+    CREATE TABLE signup_source (user_id TEXT PRIMARY KEY, referrer_host TEXT, utm_source TEXT, mcp_client TEXT);
+    CREATE TABLE start_count (day TEXT, step TEXT, detail TEXT, brand TEXT, lang TEXT, n INTEGER);
+    CREATE TABLE funnel_event (user_id TEXT, kind TEXT, feature TEXT, company_id TEXT, first_at TEXT, last_at TEXT, hits INTEGER);
+    CREATE TABLE first_plan (user_id TEXT PRIMARY KEY, summary TEXT, plan TEXT, created_at TEXT, updated_at TEXT, source TEXT);
+    CREATE TABLE mcp_grant (id TEXT, user_id TEXT, created_at TEXT, ref TEXT);
+    CREATE TABLE mcp_call (at TEXT, grant_id TEXT, tool TEXT, ok INTEGER);`);
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const today = "2026-12-18T09:00:00.000Z";
+  const old = "2026-12-15T09:00:00.000Z";
+  const later = "2026-12-18T10:00:00.000Z";
+  db.exec(`INSERT INTO "user" VALUES ('ann', 'ann@example.com', '${today}', 'firmkit'), ('bob', 'bob@example.com', '${today}', NULL), ('cat', 'cat@example.com', '${old}', 'openpolsia'),
+      ('dan', 'dan@example.com', '${today}', 'firmkit'), ('gil', 'gil@example.com', '${today}', 'firmkit'), ('eve', 'eve@example.com', '${today}', 'firmkit'),
+      ('fay', 'fay@example.com', '${today}', 'firmkit'), ('own', 'admin@example.com', '${today}', 'firmkit'), ('pre', 'pre@example.com', '2026-11-01T00:00:00.000Z', 'firmkit');
+    INSERT INTO signup_source VALUES ('eve', NULL, NULL, 'Claude'), ('ann', 'www.google.com', NULL, NULL);
+    INSERT INTO company_invite VALUES ('i1', 'co', 'fay@example.com', '2026-12-17T00:00:00.000Z', 1, 'fay', NULL);
+    INSERT INTO start_count VALUES ('2026-12-18', 'seen', 'Google', 'firmkit', 'en', 10), ('2026-12-18', 'seen', 'X', 'openpolsia', 'en', 4), ('2026-12-18', 'start', '', 'firmkit', 'en', 5), ('2026-12-18', 'start', '', 'openpolsia', 'nl', 2),
+      ('2026-12-18', 'connector', 'claude', 'firmkit', 'en', 3), ('2026-12-18', 'connector', 'page', 'firmkit', 'en', 6), ('2026-12-18', 'signin', 'email', 'firmkit', 'en', 9), ('2026-12-10', 'seen', '', 'firmkit', 'en', 50);
+    INSERT INTO funnel_event VALUES ('ann', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('ann', 'interview_connect', 'claude', NULL, '${later}', '${later}', 1),
+      ('bob', 'interview_ai', 'grok-bot', NULL, '${later}', '${later}', 1), ('dan', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('gil', 'interview_ai', 'grok-bot', NULL, '${later}', '${later}', 1),
+      ('cat', 'start_ai', 'chatgpt', NULL, '${old}', '${old}', 1), ('cat', 'start_install', 'chatgpt', NULL, '${old}', '${old}', 1),
+      ('eve', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('own', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1);
+    INSERT INTO first_plan VALUES ('bob', 's', 'p', '${later}', '${later}', 'email'), ('dan', 's', 'p', '${later}', '${later}', NULL), ('eve', 's', 'p', '${later}', '${later}', 'email');
+    INSERT INTO mcp_grant VALUES ('g1', 'ann', '${later}', 'interview'), ('g2', 'cat', '${old}', NULL), ('g3', 'gil', '${later}', 'interview'), ('g4', 'eve', '${today}', NULL);
+    INSERT INTO mcp_call VALUES ('${later}', 'g1', 'whoami', 1), ('${later}', 'g4', 'whoami', 1);`);
+  const m = new Map<string, Milestones>([
+    ["ann", { connected: later, used: later, ideasOn: later, allowSeen: later }],
+    ["cat", { connected: old, used: old, allowSaid: old }],
+    ["dan", { ideasOn: "2026-12-30T00:00:00.000Z" }],
+    ["eve", { ideasOn: later, allowSeen: later }]
+  ]);
+  const r = await signupFunnel(d1(db), m, 7, now, ["admin@example.com"]);
+  const n = Object.fromEntries(r.steps.map((s) => [s.step, s.n]));
+  assert.deepEqual(r.steps.map((s) => s.step), [...SIGNUP_STEPS]);
+  assert.deepEqual(n, { seen: 14, start: 7, signedUp: 5, interview: 5, connect: 3, plan: 2, connected: 3, firstCall: 2, ideasOn: 1, allow: 1 }, "website sign-ups only (not from an AI, not invited, not us); the old flow's AI chosen and Install count; Grok Bot's own connect; said isn't proven");
+  const by = (s: string) => r.steps.find((x) => x.step === s)!.byBrand;
+  assert.deepEqual([by("seen"), by("start"), by("signedUp"), by("connect")], [{ openpolsia: 4, firmkit: 10 }, { openpolsia: 2, firmkit: 5 }, { openpolsia: 2, firmkit: 3 }, { openpolsia: 1, firmkit: 2 }], "page seen per brand; a NULL brand is OpenPolsia");
+  assert.deepEqual([r.interviewBy, r.planBy, r.connectSignedOut, r.addSeen], [{ claude: 2, grokBot: 2, other: 1 }, { emailed: 1, pasted: 1 }, 3, 6]);
+  assert.deepEqual(r.perDay.map((d) => d.day), ["2026-12-18", "2026-12-17", "2026-12-16", "2026-12-15", "2026-12-14", "2026-12-13", "2026-12-12"], "every day, newest first");
+  assert.deepEqual([r.perDay[0].signedUp, r.perDay[0].seen, r.perDay[0].connect, r.perDay[0].connectSignedOut, r.perDay[3].signedUp, r.perDay[3].connect, r.perDay[3].firstCall], [4, 14, 2, 3, 1, 1, 1], "by the day of the account");
+  assert.ok(!JSON.stringify(r).includes("@"));
+  const html = signupFunnelSection(r);
+  assert.ok(html.includes("Sign-up funnel (last 7 days)") && !html.includes("@") && signupFunnelSection(null).includes("Not available"));
+  const order = ["Page seen", "Start", "Signed up", "Interview opened", "Connect clicked", "Plan emailed (or pasted, before 18 Dec)", "Connected", "First message", "Daily ideas on", "Always allow proven"].map((w) => html.indexOf(w, html.indexOf("</thead>")));
+  assert.ok(order.every((i, k) => i > 0 && (!k || i > order[k - 1])), "the steps in order");
+  assert.ok(html.includes("Page seen</td><td><strong>14</strong></td><td>10</td><td>4</td>"), "page seen: Firmkit, then OpenPolsia");
+  assert.ok(html.includes("Claude 2 · Grok Bot 2 · other (old) 1") && html.includes("emailed 1 · pasted 1") && html.includes("+3 signed out · /add seen 6"));
+  assert.ok(/↳ Connect clicked.*?<td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>60%<\/td>/.test(html) && /↳ Plan emailed.*?<td>40%<\/td>/.test(html), "the branches: of Interview opened");
+  assert.ok(/Connected<\/td><td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>100%<\/td>/.test(html), "connected: of Connect clicked");
 });
 
 await test("the onboarding table adds up: came in is the sum of its ways, each person in one; every step per brand is its number, never more than came in", () => {
