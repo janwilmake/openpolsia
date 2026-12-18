@@ -14,6 +14,7 @@
 // Which connection is ChatGPT's: isChatGptClient, the one rule. Hiding only
 // takes tools away, so a client that wrongly claims to be ChatGPT only loses
 // them (no security check depends on it).
+import { pricingUrl } from "../platform/billing-urls";
 import type { Grant } from "./mcp-oauth";
 
 /** ChatGPT's OAuth client: its client ID metadata document (CIMD). The
@@ -108,14 +109,6 @@ export function isChatGptClient(grant: Pick<Grant, "client_id" | "client_name">,
   return /^openai-mcp\//i.test(hints.userAgent || "");
 }
 
-/** The brand's pricing page (origin: the platform origin, the brand's host). */
-export const pricingUrl = (origin: string) => `${origin}/pricing`;
-
-/** The founder's billing page (pages/billing.ts): every client but
- *  ChatGPT's gets it (ChatGPT's get pricingUrl). */
-export const BILLING_PATH = "/billing";
-export const billingUrl = (origin: string) => `${origin}${BILLING_PATH}`;
-
 const KEY_TOOLS = ["uploadSecretLink", "setRoutineTrigger", "connectSocial", "socialLink", "inviteSocial", "connectionToken"];
 const BUY_TOOLS = ["checkDomain", "domains", "phoneNumber", "phone", "phoneCompliance", "ads", "adCampaign", "adBalance", "decideCard"];
 
@@ -139,4 +132,16 @@ export function withHiddenNote<T>(answer: T, origin: string): T {
   const named = [...new Set(content.flatMap((c) => (c.type === "text" ? (c.text ?? "").match(NAMES_HIDDEN) ?? [] : [])))];
   if (!named.length) return answer;
   return { ...answer, content: [...content, { type: "text", text: `Not available in ChatGPT: ${named.join(", ")}. The founder can do that with another AI app connected to their account: ${origin}/agents.` }] };
+}
+
+/** readSkill as ChatGPT sees it: without the ads' skill (mcp-skills.ts
+ *  serves it none). Every other tool as it is. */
+export function withoutAdsSkill<T extends { name: string; description?: string; inputSchema?: any }>(tool: T): T {
+  const skill = tool.name === "readSkill" ? tool.inputSchema?.properties?.skill : null;
+  if (!skill) return tool;
+  return {
+    ...tool,
+    description: tool.description?.replace(" run-ads,", ""),
+    inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, skill: { ...skill, enum: skill.enum?.filter((s: string) => s !== "run-ads") } } }
+  };
 }

@@ -90,7 +90,8 @@ import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { FIRST_PLAN_FILE } from "../platform/first-run";
 import { firstCompanyStep, onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
-import { CHATGPT_HIDDEN_TOOLS, chatGptHides, chatGptRefusal, isChatGptClient, pricingUrl, withHiddenNote } from "./mcp-chatgpt";
+import { CHATGPT_HIDDEN_TOOLS, chatGptHides, chatGptRefusal, isChatGptClient, withHiddenNote, withoutAdsSkill } from "./mcp-chatgpt";
+import { pricingUrl } from "../platform/billing-urls";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
 import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
@@ -687,9 +688,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // What the company still needs set up (founder-step.ts setupOf), in the
   // instructions of the founder's own AI: the session's company if it is
   // theirs, with several (choose) the one used last; not a trial's, a
-  // colleague's by their Claude organisation, an eval's or a build connection's
+  // colleague's by their Claude organisation, an eval's or a build connection's.
+  // Nor ChatGPT's: the setup page connects with pasted passwords too (mcp-chatgpt.ts)
   const setupFor = async (company: { id: string; role?: string } | null, choose: boolean, waitMs: number): Promise<Setup | null> =>
-    trial || auto || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
+    trial || auto || chatgpt || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
       ? null
       : setupOf(env, grant.user_id, { company: choose ? null : company!.id, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt, waitMs });
   const startLimited = () => reply(rpcError(id, -32000, `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`), 429);
@@ -724,12 +726,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     case "skills/list":
     case "skills/get":
       skillUse(msg.method === "skills/list" ? "list" : "read");
-      return skillsAnswer(skillsRequest(msg.method, msg.params, brand) as Promise<SkillsAnswer>);
+      return skillsAnswer(skillsRequest(msg.method, msg.params, brand, chatgpt) as Promise<SkillsAnswer>);
     // The MCP apps' views (ui://, mcp-apps.ts) and the skills' files
     // (skill://): static, the same for everyone
     case "resources/list":
       skillUse("list");
-      return skillsAnswer(skillResources(brand).then((resources) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)), ...resources], ...PRIVATE_CACHE } })));
+      return skillsAnswer(skillResources(brand, chatgpt).then((resources) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)), ...resources], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
@@ -738,7 +740,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // By scheme: skill:// is a skill's file, the rest an app's view
       if (uri.startsWith("skill://")) {
         skillUse("read");
-        return skillsAnswer(readSkillResource(uri, brand));
+        return skillsAnswer(readSkillResource(uri, brand, chatgpt));
       }
       // Claude's sandbox origin, from the URL the connector was added with
       // (this request's, without the query)
@@ -794,7 +796,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name) && !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
       const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args) => (!trial || trialArgsProblem(tool, args) === null) && !(chatgpt && chatGptHides(tool, args)))];
-      return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
+      return done(inBrand({ tools: tools.map(withToolMeta).map((t) => (chatgpt ? withoutAdsSkill(t) : t)) }), PRIVATE_CACHE);
     }
     case "tools/call": {
       const called = msg.params?.name;
@@ -1120,7 +1122,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       }
       // What the company still needs set up: the instructions' list
       // (setupLine), newest; nothing when all is done
-      if (ownAI && !run && !fromView && companyId && name === "whoami" && !(await inRun(env.DB, grant.id))) {
+      if (ownAI && !chatgpt && !run && !fromView && companyId && name === "whoami" && !(await inRun(env.DB, grant.id))) {
         const setup = await setupOf(env, grant.user_id, { company: companyId, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt });
         if (setup?.open.length) answer = withLine(answer, "setup", { open: setup.open.map((k) => SETUP_WORDS[k]), link: setup.link });
       }

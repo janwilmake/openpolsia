@@ -15,7 +15,7 @@
 // The text is the same on both brands (no brand name in it; links on the
 // connection's own host).
 import type { McpCallAnswer } from "../mcp/mcp-tools";
-import { pricingUrl } from "../mcp/mcp-chatgpt";
+import { pricingUrl } from "./billing-urls";
 import { CARD_HOW, CARD_WHY } from "./pricing";
 
 export const TRIAL_DAYS = 3;

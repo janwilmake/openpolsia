@@ -79,7 +79,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   if (a.action === "list") {
     const users = appUsersPart(await appUserDomainsOfOwner(env.DB, userId).catch((e) => (console.error("app user domains not listed", String(e).slice(0, 200)), [])));
     if (!registrarConfigured(env)) return answer({ domains: [], ...users, note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });
-    const list = await listOwnerDomains(env, userId, state.origin);
+    const list = await listOwnerDomains(env, userId, state.origin, !!state.chatgpt);
     const dnsHere = await ownerDnsZones(env.DB, userId);
     const asAdmin = await adminDnsZones(env.DB, userId);
     return answer({
