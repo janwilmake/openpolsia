@@ -354,6 +354,27 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     empty: "Paste both: the summary and the plan.",
     failed: "That wasn't saved, sorry. Try again in a bit.",
     back: "Back"
+  },
+  // Two emails about connecting (connect-welcome.ts, connect-reminder.ts), in the account's language (plan_mail_code.lang). {ai}: Claude, Grok Bot or yourAi; {said}: iConnected, as in interview.addBack
+  connectMail: {
+    welcomeSubject: "You're connected: here's your first message",
+    welcomeAdded: "You added {brand} to {ai}. Your plan is waiting.",
+    welcomeReady: "Your first message is ready: open {ai} and tap send.",
+    welcomeStart: "Start in {ai}",
+    welcomeSays: "It says:",
+    welcomePaste: "Paste this into a new chat to start:",
+    welcomeEnd: "Your AI reads your plan and builds day 1 with you. Stuck? Just reply to this email.",
+    planMessage: "I connected {brand}. Read my plan and build day 1.",
+    reminderPlanSubject: "Your plan is ready",
+    reminderPlan: "Your 7-day plan is saved.",
+    reminderSubject: "Build day 1 of your plan",
+    reminderDone: "Your interview is done; your plan is in your chat with {ai}.",
+    reminderStep: "Connect {brand} and build day 1 with {ai}.",
+    reminderButton: "Connect {brand}",
+    reminderThen: "Then say \"{said}\" in the same chat.",
+    iConnected: "I connected",
+    yourAi: "your AI",
+    stop: "Stop these reminders"
   }
 };
 

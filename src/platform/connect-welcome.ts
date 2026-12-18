@@ -7,12 +7,19 @@
 // trials or connection tokens, eval companies' founders, placeholder
 // addresses, or founders who stopped our reminders (weekly_review_stop).
 // Replies go to a person.
+//
+// A founder with a plan from the interview (first_plan: emailed or pasted,
+// first-run.ts) gets their plan's first message instead, in the language
+// they did the interview in (plan_mail_code.lang, else start_flow.lang): "I connected <brand>.
+// Read my plan and build day 1." Their AI finds the plan in whoami
+// (firstPlan, doNow: onboarding.ts firstPlanStep).
 import { brandOf } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { appOf, type AppRef } from "../mcp/mcp-clients";
 import type { Look } from "./email-layout";
 import { BY_NAME, LINKS } from "./pages/routines-button";
+import { DEFAULT_LANG, fill, isLang, langTag, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
 
 /** No call for this long after connecting: the email */
@@ -41,11 +48,10 @@ export const firstMessage = (brandName: string): string => `Use ${brandName} to 
  *  filled in, so the founder only taps send; any other AI (or one that lives
  *  on a computer, where the link does nothing on a phone) gets the message
  *  to paste. */
-export function welcomeEmail(brandName: string, client: string, app: AppRef | null = null): { subject: string; text: string; look: Look } {
+export function welcomeEmail(brandName: string, client: string, app: AppRef | null = null, plan: { lang: Lang } | null = null): { subject: string; text: string; look: Look } {
+  if (plan) return planWelcomeEmail(brandName, client, app, plan.lang);
   const message = firstMessage(brandName);
-  const link = app ? LINKS[app] : undefined;
-  // (a full stop at the end would be taken for the sentence's, not the link's)
-  const url = (link ? (link.computer ? "" : link.href(message)) : BY_NAME[client]?.(message) ?? "").replace(/\.$/, "%2E");
+  const url = promptUrl(app, client, message);
   return {
     subject: "You're connected: here's your first message",
     text: `You added ${brandName} to ${client}. ${url ? `Your first message is ready: open ${client} and tap send.
@@ -62,13 +68,51 @@ In a few minutes you'll have a name, a website and a sign-up form. Stuck? Just r
   };
 }
 
+/** In an email, the link that opens their AI with the message filled in;
+ *  "": none, the message is pasted */
+export function promptUrl(app: AppRef | null, client: string, message: string): string {
+  const link = app ? LINKS[app] : undefined;
+  // (a full stop at the end would be taken for the sentence's, not the link's)
+  return (link ? (link.computer ? "" : link.href(message)) : BY_NAME[client]?.(message) ?? "").replace(/\.$/, "%2E");
+}
+
+/** The first message of a founder with a saved plan, in their language */
+export const planMessage = (brandName: string, lang: Lang): string => fill(stringsOf(lang).connectMail.planMessage, { brand: brandName });
+
+/** The welcome for a founder with a saved plan: their plan waits, the first
+ *  message goes on with it. In their language; the AI's name as it is
+ *  ("your AI" in theirs) */
+function planWelcomeEmail(brandName: string, client: string, app: AppRef | null, lang: Lang): { subject: string; text: string; look: Look } {
+  const t = stringsOf(lang).connectMail;
+  const message = planMessage(brandName, lang);
+  const url = promptUrl(app, client, message);
+  const ai = client === "your AI" ? t.yourAi : client;
+  const v = { brand: brandName, ai };
+  return {
+    subject: t.welcomeSubject,
+    text: `${fill(t.welcomeAdded, v)} ${url ? `${fill(t.welcomeReady, v)}
+
+${fill(t.welcomeStart, v)}: ${url}
+
+${t.welcomeSays}` : t.welcomePaste}
+
+"${message}"
+
+${t.welcomeEnd}
+`,
+    look: { lang: langTag(lang), ...(url ? { button: { label: fill(t.welcomeStart, v), url } } : {}) }
+  };
+}
+
 export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY">, now = Date.now()): Promise<number> {
   if (!env.RESEND_API_KEY) return 0;
   const rows =
     (
       await env.DB.prepare(
-        `SELECT g.id, g.user_id, g.client_id, g.client_name, c.redirect_uris, u.email, u.brand
+        `SELECT g.id, g.user_id, g.client_id, g.client_name, c.redirect_uris, u.email, u.brand,
+                EXISTS (SELECT 1 FROM first_plan p WHERE p.user_id = g.user_id) AS has_plan, COALESCE(pc.lang, sf.lang) AS lang
            FROM mcp_grant g JOIN "user" u ON u.id = g.user_id LEFT JOIN mcp_client c ON c.client_id = g.client_id
+           LEFT JOIN plan_mail_code pc ON pc.user_id = g.user_id LEFT JOIN start_flow sf ON sf.user_id = g.user_id
           WHERE g.created_at <= ?1 AND g.created_at >= ?2
             AND g.client_id NOT IN ('agent-trial', 'connection-token')
             AND g.created_at = (SELECT MIN(created_at) FROM mcp_grant x WHERE x.user_id = g.user_id)
@@ -83,7 +127,7 @@ export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY"
           LIMIT ${PER_RUN}`
       )
         .bind(new Date(now - WELCOME_AFTER_MS).toISOString(), new Date(now - WELCOME_WINDOW_MS).toISOString())
-        .all<{ id: string; user_id: string; client_id: string | null; client_name: string | null; redirect_uris: string | null; email: string; brand: string | null }>()
+        .all<{ id: string; user_id: string; client_id: string | null; client_name: string | null; redirect_uris: string | null; email: string; brand: string | null; has_plan: number; lang: string | null }>()
     ).results ?? [];
   let sent = 0;
   for (const r of rows) {
@@ -95,7 +139,9 @@ export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY"
     if (!claimed) continue;
     const brand = brandOf(r.brand);
     const app = appOf(r);
-    const mail = welcomeEmail(brand.name, app?.name ?? clientLabel(r.client_name), app?.ref ?? null);
+    // A plan from the interview: its first message, in the language of the interview
+    const plan = r.has_plan ? { lang: isLang(r.lang) ? r.lang : DEFAULT_LANG } : null;
+    const mail = welcomeEmail(brand.name, app?.name ?? clientLabel(r.client_name), app?.ref ?? null, plan);
     if (await sendPlatformEmail(env.RESEND_API_KEY, { to: r.email, ...mail, brand, replyTo: WELCOME_REPLY_TO, textIsData: true }, `connect-welcome:${r.user_id}`)) sent++;
     // Not sent (Resend down): the next hourly run tries again; the
     // idempotency key keeps it to one email

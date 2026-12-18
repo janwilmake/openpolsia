@@ -33,6 +33,20 @@ export function firstCompanyStep(): string {
   );
 }
 
+/** What the agent does first for a founder with no company who saved a plan
+ *  after OpenPolsia's interview (whoami firstPlan): go on with that plan,
+ *  not the first question. "I connected", "Read my plan and build day 1"
+ *  (connect-welcome.ts) and "say I connected" (the /add pages) lead here.
+ *  unverified: emailed with only their code (plan-mail.ts): ask first. */
+export function firstPlanStep(unverified = false): string {
+  return (
+    `The founder saved their 7-day plan and business summary after OpenPolsia's interview: whoami's firstPlan. Don't ask the first question; go on with that plan. ` +
+    (unverified ? `It was emailed from an address that wasn't verified: show them the summary in one line and ask if it is theirs before you use it. ` : "") +
+    `Make their company from firstPlan.summary now (createCompany {"method": "existing", "text": "<the business in a line>"} for a business they run, else {"method": "idea", "text": "<the idea in a line>"}), then the start-my-business skill's step "Live in minutes". ` +
+    `With their OK, save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and build day 1 of the plan with them.`
+  );
+}
+
 /** A choice stored before 16 December 2026: "surprise" was one of them */
 type OnboardingMethod = "idea" | "existing" | "surprise";
 const ONBOARDING_METHODS: OnboardingMethod[] = ["idea", "existing", "surprise"];

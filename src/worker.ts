@@ -1,4 +1,5 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
+import { sendConnectReminders } from "./platform/connect-reminder";
 import { refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
 import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
@@ -563,6 +564,8 @@ const worker = {
       ctx.waitUntil(retrySignupFirsts(env).then((n) => n && console.log("signup firsts asked again", n)).catch((e) => console.log("signup first retry failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
+      // The interview done a day ago and no connection: one reminder (connect-reminder.ts)
+      ctx.waitUntil(sendConnectReminders(env).then((n) => n && console.log("connect reminders sent", n)).catch((e) => console.log("connect reminder failed", String(e).slice(0, 120))));
     }
   },
 

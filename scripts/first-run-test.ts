@@ -18,7 +18,7 @@ import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { BRANDS } from "../src/platform/brand";
 import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill } from "../src/platform/first-run";
-import { firstCompanyStep } from "../src/platform/onboarding";
+import { firstCompanyStep, firstPlanStep } from "../src/platform/onboarding";
 import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
 import { planAddress, planAddressOf, planCodeFor, planFromText, planMailAnswer } from "../src/platform/plan-mail";
@@ -398,6 +398,11 @@ await test("their AI: told to skip the question when the interview's plan is the
   assert.ok(step.includes("firstPlan") && step.includes(FIRST_PLAN_FILE) && step.includes("FIRM.md") && step.includes("What's your website or LinkedIn"));
   const src = readFileSync(join(ROOT, "src/mcp/mcp-account.ts"), "utf8");
   assert.ok(src.includes("firstPlan: { summary: first.summary, plan: first.plan"), "whoami without a company gives it");
+  // With a plan, doNow goes on with it ("I connected ... Read my plan and build day 1": connect-welcome.ts)
+  assert.ok(src.includes(`? { doNow: firstPlanStep(first.source === "email-unverified")`), "whoami's doNow with a plan");
+  const plan = firstPlanStep();
+  assert.ok(plan.includes("firstPlan") && plan.includes(FIRST_PLAN_FILE) && plan.includes("day 1") && !plan.includes("What's your website"), "no first question");
+  assert.ok(!plan.includes("wasn't verified") && firstPlanStep(true).includes("wasn't verified"), "an unverified plan: asked first");
 });
 
 await test("the admins: the pasted plan on /admin/onboarding, escaped; the numbers per day of sign-up", async () => {
@@ -508,10 +513,12 @@ await test("plan by email: by the code from any address, or from the account's o
   // From their own address, without a code, on the other brand; the last one wins
   const nl = await planCodeFor(DB, idOf("mailer@example.com"), "nl");
   assert.equal(nl, code);
+  // (their interview opened Grok Bot: the answer links its own connect page, connect-reminder.ts addLinkFor)
+  run(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at) VALUES (?, 'interview_ai', 'grok-bot', ?, ?)`, idOf("mailer@example.com"), new Date().toISOString(), new Date().toISOString());
   const own = await planMail({ from: "mailer@example.com", to: "plan@firmkit.ai", body: "Rose Bakery, Delft.\r\n\r\nDay 1: menu" });
   assert.deepEqual(planOf("mailer@example.com"), { summary: "Rose Bakery, Delft.", plan: "Day 1: menu", source: "email" });
   assert.deepEqual([own.answers[0].to, own.answers[0].subject], ["mailer@example.com", LANGS.nl.interview.mailSavedSubject], "in the language they last opened the interview in");
-  assert.ok(own.answers[0].text.includes("https://firmkit.ai/add") && !own.answers[0].text.includes("openpolsia"));
+  assert.ok(own.answers[0].text.includes("https://firmkit.ai/add/grok-bot") && !own.answers[0].text.includes("openpolsia"), "their AI known: its own connect page");
   // A pasted plan is still 'paste'
   assert.equal(planOf("plan@example.com").source, "paste");
 });

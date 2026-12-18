@@ -331,5 +331,25 @@ Jan est toujours membre de votre entreprise, pour vous aider. Pour y mettre fin,
     empty: "Collez les deux : le résumé et le plan.",
     failed: "Ce n'a pas été enregistré, désolé. Réessayez dans un moment.",
     back: "Retour"
+  },
+  connectMail: {
+    welcomeSubject: "Tu es connecté : voici ton premier message",
+    welcomeAdded: "Tu as connecté {brand} à {ai}. Ton plan t'attend.",
+    welcomeReady: "Ton premier message est prêt : ouvre {ai} et appuie sur envoyer.",
+    welcomeStart: "Commencer dans {ai}",
+    welcomeSays: "Il dit :",
+    welcomePaste: "Colle ceci dans une nouvelle conversation pour commencer :",
+    welcomeEnd: "Ton IA lit ton plan et construit le jour 1 avec toi. Bloqué ? Réponds simplement à cet e-mail.",
+    planMessage: "J'ai connecté {brand}. Lis mon plan et construis le jour 1.",
+    reminderPlanSubject: "Ton plan est prêt",
+    reminderPlan: "Ton plan sur 7 jours est enregistré.",
+    reminderSubject: "Construis le jour 1 de ton plan",
+    reminderDone: "Ton interview est terminée ; ton plan est dans ta conversation avec {ai}.",
+    reminderStep: "Connecte {brand} et construis le jour 1 avec {ai}.",
+    reminderButton: "Connecter {brand}",
+    reminderThen: "Ensuite, dis « {said} » dans la même conversation.",
+    iConnected: "C'est connecté",
+    yourAi: "ton IA",
+    stop: "Arrêter ces rappels"
   }
 };

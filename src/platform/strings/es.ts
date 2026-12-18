@@ -331,5 +331,25 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     empty: "Pega los dos: el resumen y el plan.",
     failed: "No se guardó, lo siento. Inténtalo de nuevo en un rato.",
     back: "Volver"
+  },
+  connectMail: {
+    welcomeSubject: "Ya estás conectado: aquí tienes tu primer mensaje",
+    welcomeAdded: "Conectaste {brand} a {ai}. Tu plan te espera.",
+    welcomeReady: "Tu primer mensaje está listo: abre {ai} y toca enviar.",
+    welcomeStart: "Empezar en {ai}",
+    welcomeSays: "Dice:",
+    welcomePaste: "Pega esto en un chat nuevo para empezar:",
+    welcomeEnd: "Tu IA lee tu plan y construye el día 1 contigo. ¿Te atascas? Solo responde a este correo.",
+    planMessage: "Conecté {brand}. Lee mi plan y construye el día 1.",
+    reminderPlanSubject: "Tu plan está listo",
+    reminderPlan: "Tu plan de 7 días está guardado.",
+    reminderSubject: "Construye el día 1 de tu plan",
+    reminderDone: "Tu entrevista terminó; tu plan está en tu chat con {ai}.",
+    reminderStep: "Conecta {brand} y construye el día 1 con {ai}.",
+    reminderButton: "Conectar {brand}",
+    reminderThen: "Luego di \"{said}\" en el mismo chat.",
+    iConnected: "Ya lo conecté",
+    yourAi: "tu IA",
+    stop: "Dejar de recibir estos recordatorios"
   }
 };

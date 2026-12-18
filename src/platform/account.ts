@@ -430,6 +430,9 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // The plan and summary they pasted after the interview (first-run.ts)
       firstPlan: cleanAll(await rows(db, `SELECT summary, plan, source, created_at, updated_at FROM first_plan WHERE user_id = ?`, userId)),
       planMailCode: cleanAll(await rows(db, `SELECT code, lang, created_at FROM plan_mail_code WHERE user_id = ?`, userId)),
+      // The emails about connecting: the welcome after the first connection, the one reminder (connect-welcome.ts, connect-reminder.ts)
+      connectWelcome: cleanAll(await rows(db, `SELECT sent_at FROM connect_welcome WHERE user_id = ?`, userId)),
+      connectReminder: cleanAll(await rows(db, `SELECT ai, sent_at FROM connect_reminder WHERE user_id = ?`, userId)),
       // The waiting list: the number they left for a call, Jan's welcome (waitlist.ts)
       waitlist: cleanAll(await rows(db, `SELECT phone, phone_at, consented_at, consent_text, welcome_at, notified_at, links_at, links_noted_at FROM waitlist_contact WHERE user_id = ?`, userId)),
       // The daily ideas (ideas/): the days it ran, the emails, the ideas, their answers to them
@@ -788,6 +791,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM plan_mail_code WHERE user_id = ?`,
     `DELETE FROM mail_steps WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
+    `DELETE FROM connect_reminder WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     ...["ideas_run", "ideas_email", "idea", "ideas_fact", "ideas_reply", "ideas_state", "ideas_taste"].map((t) => `DELETE FROM ${t} WHERE user_id = ?`),
     `DELETE FROM outreach_block WHERE user_id = ?`,
