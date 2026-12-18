@@ -262,10 +262,11 @@ await test("prices: RealtimeKit's list prices, rounded up, + 10% (MEET_MARKUP_BP
   const note = meetDeployNote({} as any).cost;
   for (const t of ["$0.0022 per minute per person", "$0.011 per recorded minute", "its transcript $0.0011 per recorded minute per person", "live captions $0.011", "+ 10%"]) assert.ok(note.includes(t), t);
   assert.match(meetDeployNote({} as any, true).cost, /its transcript \$0\.0057 per recorded minute \(\$0\.0006 in a language other than English, .* or Dutch, recorded as MP3, the default\), live captions/);
-  // The skill, the pricing page (until the date and from it) and the notice say the same
+  // The skill, the docs (until the date and from it) and the notice say the same
   const file = (f: string) => readFileSync(join(ROOT, f), "utf8");
   assert.match(file("skills/add-meetings/SKILL.md"), /transcription \$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: however many people, \$0\.0057 per recorded minute in English, .* or Dutch, \$0\.0006 in any other language; .*an AAC recording is always \$0\.0057\)/);
-  const page = file("public/pricing.html");
+  // The call prices are in the docs' usage prices (/docs#usage-prices, linked from /pricing)
+  const page = file("public/docs.html");
   assert.match(v3Blocks(page, false), /\$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: up to \$0\.0057 per recorded minute, however many people\)\.</);
   assert.match(v3Blocks(page, true), /the written text up to \$0\.0057 per recorded minute, however many people\.</);
   assert.match(file("research/notice-mailer.md"), /\n- Writing out a recorded call costs up to \$0\.0057 per recorded minute, however many people are in it\. Now it is \$0\.0011 per person\.\n/);

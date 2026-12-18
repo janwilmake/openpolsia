@@ -765,13 +765,25 @@ await test("Checkout's params: no trial shorter than Stripe's 48 hours; VAT on t
 
 // ---------- /pricing ----------
 
-await test("/pricing: three options, the $50 monthly top-up recommended with a working link, pay as you go small; both brands", async () => {
+await test("/pricing: Free and Usage; in Usage the $50 monthly top-up recommended with a working link, auto-recharge beside it; the offers as JSON-LD; both brands", async () => {
   const html = readFileSync(join(ROOT, "public/pricing.html"), "utf8");
   const page = await renderPricePage("/pricing", html, {} as any);
   assert.ok(!/\{\{[A-Z_]+\}\}|<!--\/?if:/.test(page), "every marker and block filled in");
-  assert.match(page, /class="plan featured rec">\s*<span class="badge">Recommended<\/span>/);
+  assert.equal((page.match(/<div class="plan[ "]/g) || []).length, 2, "two cards");
+  assert.match(page, /<h4>Usage<\/h4>[\s\S]*?class="choice rec">\s*<span class="badge">Recommended<\/span>\s*<b>Monthly top-up<\/b>/);
   assert.match(page, /href="\/billing\?monthly=50">Start with \$50 a month/);
-  assert.match(page, /<h4>Pay as you go<\/h4>[\s\S]*?href="\/billing">Add a card/);
+  assert.match(page, /<b>Auto-recharge<\/b>[\s\S]*?href="\/billing">Add a card/);
+  assert.match(page, /<b>When you sell:<\/b> 20% of the first €100 a month/, "the fee on sales on its own row");
+  // The offers for search engines and AIs: JSON that parses, the page's own prices, in each brand
+  for (const host of ["openpolsia.com", "firmkit.cc"]) {
+    const branded = brandText(page, brandOfHost(host));
+    const blocks = [...branded.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((x) => JSON.parse(x[1]));
+    const product = blocks.find((b) => b["@type"] === "Product");
+    assert.ok(product, `${host}: a Product`);
+    assert.equal(product.name, host === "openpolsia.com" ? "Open Polsia" : "Firmkit");
+    assert.deepEqual(product.offers.map((o: any) => [o.name, o.price, o.priceCurrency]), [["Free", "0", "USD"], ["Usage: monthly top-up", "50", "USD"], ["Usage: auto-recharge", "0", "USD"]]);
+    assert.match(product.offers[0].description, /\$2 of usage a month/);
+  }
   assert.match(page, /Credit stays valid 12 months/);
   assert.match(page, /added before 1 February 2027: until 1 February 2028/);
   assert.match(page, /Cloudflare's price \+ 10%/);

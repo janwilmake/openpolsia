@@ -7,6 +7,14 @@
   <meta name="description" content="Open Polsia pricing: companies are free; a monthly top-up of usage credit ($50 recommended, or any amount), or pay as you go at cost + 10%.<!--if:flat--> 10% of sales (at least €0.30 a payment), Stripe's fees included.<!--/if:flat-->" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script type="application/ld+json">
+  {"@context": "https://schema.org", "@type": "Product", "name": "Open Polsia", "description": "Free to start. You pay only for what your business uses.", "url": "https://openpolsia.com/pricing", "brand": {"@type": "Brand", "name": "Open Polsia"},
+   "offers": [
+    {"@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "USD", "description": "Every company free: website and sign-up form, one static app, your own domain on the website, 20 emails a day, {{FREE_ALLOWANCE_USD}} of usage a month. No card needed.", "url": "https://openpolsia.com/pricing"},
+    {"@type": "Offer", "name": "Usage: monthly top-up", "price": "50", "priceCurrency": "USD", "description": "$50 of credit a month, or any amount; hosting, apps with code, AI, email, phone and domains at cost + 10%.", "url": "https://openpolsia.com/billing?monthly=50", "priceSpecification": {"@type": "UnitPriceSpecification", "price": "50", "priceCurrency": "USD", "referenceQuantity": {"@type": "QuantitativeValue", "value": "1", "unitCode": "MON"}}},
+    {"@type": "Offer", "name": "Usage: auto-recharge", "price": "0", "priceCurrency": "USD", "description": "Pay only for what you use, at cost + 10%: $20 from your card when your wallet is below $5.", "url": "https://openpolsia.com/billing"}
+   ]}
+  </script>
   <style>
     :root {
       --paper: #f7f5ef;
@@ -67,7 +75,7 @@
     .gh-stars { min-width: 5ch; padding-left: 8px; border-left: 1px solid var(--rule); font-variant-numeric: tabular-nums; visibility: hidden; }
 
     main.wrap { flex: 1; max-width: 860px; padding-top: clamp(56px, 9vh, 96px); padding-bottom: 56px; }
-    h1, h3, h4, .price, .faq dt { font-family: var(--serif); font-weight: 700; }
+    h1, h3, h4, .price, .faq summary { font-family: var(--serif); font-weight: 700; }
     h1 { font-size: clamp(36px, 4.6vw, 54px); line-height: 1.1; letter-spacing: -1.2px; }
     .sub {
       font-family: var(--serif);
@@ -116,31 +124,46 @@
     }
     .cta:hover { transform: translateY(-1px); }
     .featured .cta { color: var(--paper); background: var(--ink); }
-    .plans.three { grid-template-columns: repeat(3, 1fr); align-items: stretch; }
-    @media (min-width: 1000px) { .plans.three { margin-left: -70px; margin-right: -70px; } }
-    .plans.three .plan { position: relative; }
-    .plans.three .plan ul { flex: 0 0 auto; }
-    .plans.three .cta { margin-top: auto; }
-    .plans.three .plan > :nth-last-child(2) { margin-bottom: 18px; }
-    .plan.featured.rec { border-color: var(--forest); box-shadow: 0 0 0 1px var(--forest), 0 10px 30px rgba(47, 93, 70, 0.14); }
-    .featured.rec .cta { background: var(--forest); border-color: var(--forest); color: var(--paper); }
-    .badge { position: absolute; top: -12px; left: 22px; background: var(--forest); color: var(--paper); font-size: 12px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; border-radius: 999px; padding: 4px 10px; }
+    .plans.two { grid-template-columns: 1fr 1.6fr; }
+    @media (min-width: 1000px) { .plans.two { margin-left: -50px; margin-right: -50px; } }
+    .plan.featured ul { flex: none; }
+    .badge { position: absolute; top: -11px; left: 14px; background: var(--forest); color: var(--paper); font-size: 11px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; border-radius: 999px; padding: 3px 9px; }
+    .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
+    .choice { position: relative; display: flex; flex-direction: column; border: 1px solid var(--rule); border-radius: 12px; padding: 18px 14px 14px; background: var(--paper); }
+    .choice.rec { border-color: var(--forest); box-shadow: 0 0 0 1px var(--forest); }
+    .choice b { font-size: 16px; }
+    .choice .amt { font-size: 14px; margin-top: 4px; }
+    .choice .note { margin: 2px 0 0; }
+    .featured .choice .cta { margin-top: auto; background: transparent; color: var(--ink); }
+    .choice .cta { margin-top: auto; }
+    .choice > span:nth-last-of-type(1) { margin-bottom: 14px; }
+    .featured .choice.rec .cta { background: var(--forest); border-color: var(--forest); color: var(--paper); }
+    .trust { font-size: 13px; line-height: 1.5; color: var(--muted); margin-top: 12px; }
     .covers { font-size: 14px; line-height: 1.5; border-top: 1px solid var(--leaf-line); margin-top: 14px; padding-top: 12px; }
     .covers b { display: block; margin-bottom: 4px; }
     .covers div { display: flex; justify-content: space-between; gap: 12px; }
     .covers div span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
     .covers .left { font-weight: 700; color: var(--forest); }
-    .also { font-size: 14px; color: var(--muted); margin-top: 22px; max-width: none; }
-    .facts { font-size: 15px; }
+    .fee { margin-top: 20px; padding: 14px 18px; border: 1px solid var(--rule); border-radius: 12px; max-width: none; }
+    .also { font-size: 14px; color: var(--muted); margin-top: 12px; max-width: none; }
+    .also a { color: inherit; }
 
-    .faq dt { font-size: 18px; margin-top: 26px; margin-bottom: 6px; }
-    .faq dd { font-size: 16px; line-height: 1.65; max-width: 40em; }
-    p a, .faq dd a { color: var(--forest); }
+    .faq { border-top: 1px solid var(--rule); }
+    .faq details { border-bottom: 1px solid var(--rule); }
+    .faq summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 52px; padding: 12px 0; font-size: 18px; line-height: 1.35; cursor: pointer; list-style: none; }
+    .faq summary::-webkit-details-marker { display: none; }
+    .faq summary::after { content: ""; flex: none; width: 9px; height: 9px; margin: 0 6px 4px 0; border-right: 2px solid var(--forest); border-bottom: 2px solid var(--forest); transform: rotate(45deg); transition: transform 0.15s ease; }
+    .faq details[open] > summary::after { transform: translateY(4px) rotate(-135deg); }
+    .faq summary:hover { color: var(--forest); }
+    .faq summary:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; border-radius: 4px; }
+    .faq details p { font-size: 16px; line-height: 1.6; padding: 0 32px 18px 0; }
+    @media (prefers-reduced-motion: reduce) { .faq summary::after { transition: none; } }
+    p a { color: var(--forest); }
 
     @media (max-width: 640px) {
       .links { gap: 18px; }
       .gh-word { display: none; }
-      .plans, .plans.three { grid-template-columns: 1fr; }
+      .plans, .plans.two, .choices { grid-template-columns: 1fr; }
     }
     @media (max-width: 420px) {
       .brand { font-size: 19px; gap: 8px; white-space: nowrap; }
@@ -166,8 +189,9 @@
 
   <main class="wrap">
     <h1>Pricing</h1>
+    <p class="sub">Free to start. You pay only for what your business uses.</p>
 
-    <div class="plans three">
+    <div class="plans two">
       <div class="plan">
         <h4>Free</h4>
         <div class="price">$0</div>
@@ -180,19 +204,32 @@
         </ul>
         <a class="cta" href="/">Add to Claude</a>
       </div>
-      <div class="plan featured rec">
-        <span class="badge">Recommended</span>
-        <h4>Monthly top-up</h4>
-        <div class="price">$50 <small>a month{{VAT_EXCL}}</small></div>
-        <div class="note">or any amount &middot; change, pause or stop any time</div>
+      <div class="plan featured">
+        <h4>Usage</h4>
+        <div class="price">Cost + 10%</div>
+        <div class="note">Pay only for what you use</div>
         <ul>
-          <li>$50 of credit in your wallet every month</li>
-          <li>Hosting, apps with code, AI, email, phone and domains at cost + 10%</li>
+          <li>Hosting, apps with code, AI, email, phone and domains</li>
           <li>Storage per MB per day, no fixed limit</li>
           <li>$5 bonus when you add your card</li>
           <li>Credit stays valid {{CREDIT_MONTHS}} months</li>
           <li>Ads run from their own ad balance</li>
         </ul>
+        <div class="choices">
+          <div class="choice rec">
+            <span class="badge">Recommended</span>
+            <b>Monthly top-up</b>
+            <span class="amt">$50 of credit a month{{VAT_EXCL}}</span>
+            <span class="note">or any amount &middot; change, pause or stop any time</span>
+            <a class="cta" href="/billing?monthly=50">Start with $50 a month</a>
+          </div>
+          <div class="choice">
+            <b>Auto-recharge</b>
+            <span class="amt">$20 from your card when your wallet is below $5</span>
+            <a class="cta" href="/billing">Add a card</a>
+          </div>
+        </div>
+        <p class="trust">Stop any time &middot; unused bought credit refunded when you close your account &middot; your site and sign-ups keep running if a card is declined</p>
         <div class="covers">
           <b>What $50 covers, for example</b>
           <div><span>A site and 3 apps, 300,000 visits</span><span>under $2</span></div>
@@ -201,63 +238,28 @@
           <div><span>A .com domain</span><span>about $1</span></div>
           <div class="left"><span>Left for AI and more</span><span>about $27</span></div>
         </div>
-        <a class="cta" href="/billing?monthly=50">Start with $50 a month</a>
-      </div>
-      <div class="plan">
-        <h4>Pay as you go</h4>
-        <div class="price">$0 <small>a month</small></div>
-        <div class="note">Pay only for what you use</div>
-        <ul>
-          <li>Auto-recharge adds $20 from your card when your wallet is below $5</li>
-          <li>Hosting, apps with code, AI, email, phone and domains at cost + 10%</li>
-          <li>Storage per MB per day, no fixed limit</li>
-          <li>$5 bonus when you add your card</li>
-          <li>Ads run from their own ad balance</li>
-        </ul>
-        <a class="cta" href="/billing">Add a card</a>
       </div>
     </div>
 
-    <p class="also">Also: a fee on sales ({{FEE_SALES}}) &middot; domains at Cloudflare's price + 10% &middot; Claude itself is a separate plan from Anthropic.</p>
-
-    <h3>How it works</h3>
-    <ul class="facts">
-      <li>One wallet for all your companies. Usage is counted at our providers' prices + 10%; {{FREE_ALLOWANCE_USD}} a month is free.</li>
-      <li>Small apps with code run free. Apps that send email, take payments, call other sites, use Claude, GPT or Gemini or run scheduled jobs, a phone number, ads and more email need a saved card, once: with a monthly top-up or auto-recharge.</li>
-      <li>Your AI proposes the amount from your budget; you start or raise it with your own click. Auto-recharge can back it up for busy months.</li>
-      <li>Your AI can buy a domain or a phone number for you: up to $50 a purchase and $100 a month unless you change it, with a receipt each time.</li>
-      <li>The oldest credit is used first; credit stays valid {{CREDIT_MONTHS}} months (added before 1 February 2027: until 1 February 2028). Unused bought credit is refunded when you close your account; bonus credit isn't paid out.</li>
-      <li>A declined card: 7 days of grace, then AI, outgoing calls and bulk email pause. Your website, sign-ups and customers' payments keep running.</li>
-      <li>Calls in your apps: $0.0022 per person per minute, recording $0.011 a minute, the written text <!--if:plan-->$0.0011 per person per recorded minute (recordings from 1 February 2027 on: up to $0.0057 per recorded minute, however many people)<!--/if:plan--><!--if:v3-->up to $0.0057 per recorded minute, however many people<!--/if:v3-->.</li>
-      <li>Built a company for someone? You get 50% of what we earn from it for 12 months after the handover.</li>
-    </ul>
+    <p class="fee"><b>When you sell:</b> {{FEE_SALES}}.</p>
+    <p class="also">Domains at Cloudflare's price + 10% &middot; <a href="/docs#usage-prices">all usage prices</a></p>
 
     <h3>Questions</h3>
-    <dl class="faq">
-      <dt>Do I need a card?</dt>
-      <dd>Not for the website, its sign-up form and small apps with code (one database each, {{FREE_APP_CPU_MS}} ms of CPU a request, {{FREE_APP_REQUESTS}} requests a day for all your companies together, AI with Cloudflare's own models). For apps that send email, take payments, call other sites, use Claude, GPT or Gemini or run scheduled jobs, a phone number, ads and more email: yes, once.</dd>
-
-      <dt>Is the $50 a fee?</dt>
-      <dd>No. It is credit in your wallet for your own usage. Pick any amount, or none and pay as you go.</dd>
-
-      <dt>I have more than one company.</dt>
-      <dd>They are all free. Their usage shares one wallet and the free {{FREE_ALLOWANCE_USD}}; the dashboard shows the cost per company.</dd>
-
-      <dt>I had the Company plan.</dt>
-      <dd>Your subscription ends at the end of the period you paid for; nothing more is charged. We add 2 months of your fee to your wallet.</dd>
-
-      <dt>Where are my card and invoices?</dt>
-      <dd>Ask Claude for billing, or open <a href="/billing">billing</a>: your card, auto-recharge, limits and invoices.</dd>
-
-      <dt>What does Open Polsia take of my sales?</dt>
-      <dd><!--if:brackets-->A fee by your company's revenue in a calendar month: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000 and 5% above. €150 in a month costs €25. Stripe takes 20% of each payment; the difference comes back early the next month. Stripe's own fees are included. See the <a href="/terms">terms</a>.<!--/if:brackets--><!--if:flat-->10% of each payment, at least €0.30 (never more than the payment), Stripe's own fees included: nothing else comes off. Stripe takes it when the customer pays. When you refund a payment, or lose a dispute, the fee on that part comes back to you. See the <a href="/terms">terms</a>.<!--/if:flat--></dd>
-
-      <!--if:flat--><dt>Selling more than $10,000 a month?</dt>
-      <dd>Talk to us for a lower rate: <a href="mailto:support@firmkit.ai">support@firmkit.ai</a>.</dd><!--/if:flat-->
-
-      <dt>Which currency?{{VAT_Q}}</dt>
-      <dd>{{VAT_FAQ}}</dd>
-    </dl>
+    <div class="faq">
+      <details><summary>Do I need a card?</summary><p>Not for your website, sign-up form and small apps: one database each, {{FREE_APP_CPU_MS}} ms of CPU a request, {{FREE_APP_REQUESTS}} requests a day in all, Cloudflare's AI models. For email from apps, payments, calls to other sites, Claude, GPT or Gemini, scheduled jobs, a phone number, ads and more email: yes, once, with a top-up or auto-recharge.</p></details>
+      <details><summary>Do I need Claude?</summary><p>You need an AI: Claude, Grok Bot or <a href="/agents">another that works</a>. Claude itself is a separate plan from Anthropic.</p></details>
+      <details><summary>Is the $50 a fee?</summary><p>No, it's credit for your own usage. Any amount, or none and pay as you go. Your AI suggests one; only your click starts or raises it.</p></details>
+      <details><summary>What does Open Polsia take of my sales?</summary><p><!--if:brackets-->By your company's revenue in a calendar month: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above (€150 in a month: €25). Stripe takes 20% of each payment, the difference comes back early next month; Stripe's own fees included. See the <a href="/terms">terms</a>.<!--/if:brackets--><!--if:flat-->10% of each payment, at least €0.30 (never more than the payment), taken at payment. Stripe's fees included; nothing else comes off. Refunds and lost disputes get their fee back. See the <a href="/terms">terms</a>.<!--/if:flat--></p></details>
+      <!--if:flat--><details><summary>Selling more than $10,000 a month?</summary><p>Ask us for a lower rate: <a href="mailto:support@firmkit.ai">support@firmkit.ai</a>.</p></details><!--/if:flat-->
+      <details><summary>I have more than one company.</summary><p>All free. They share one wallet and the free {{FREE_ALLOWANCE_USD}} a month; the dashboard shows the cost per company.</p></details>
+      <details><summary>Does credit expire?</summary><p>Valid {{CREDIT_MONTHS}} months, oldest used first (added before 1 February 2027: until 1 February 2028). Close your account and unused bought credit is refunded; bonus credit isn't paid out.</p></details>
+      <details><summary>What if my card is declined?</summary><p>7 days of grace, then AI, outgoing calls and bulk email pause. Your website, sign-ups and customers' payments keep running.</p></details>
+      <details><summary>Can my AI buy things for me?</summary><p>A domain or a phone number: up to $50 a purchase and $100 a month unless you change it, with a receipt each time.</p></details>
+      <details><summary>Built a company for someone?</summary><p>You get 50% of what we earn from it for 12 months after the handover.</p></details>
+      <details><summary>I had the Company plan.</summary><p>It ends with the period you paid for; nothing more is charged. We add 2 months of your fee to your wallet.</p></details>
+      <details><summary>Where are my card and invoices?</summary><p>On <a href="/billing">billing</a>, or ask your AI.</p></details>
+      <details><summary>Which currency?{{VAT_Q}}</summary><p>{{VAT_FAQ}}</p></details>
+    </div>
   </main>
 
   <!--site:footer-->
