@@ -18,7 +18,7 @@
 // refunded and not disputed (a disputed one counts again once the dispute is
 // won). A company is paid when its owner is, or who pays for it now
 // (payer-of.ts). Kept a minute per isolate.
-import { billingUrl } from "../mcp/mcp-chatgpt";
+import { billingUrl } from "./billing-urls";
 import { ARRANGEMENT_SQL } from "../capabilities/payments/payer-of";
 
 /** A lifted limit (an integer D1 binds; never reached) */

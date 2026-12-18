@@ -136,8 +136,9 @@ async function appsOn(db: D1Database, companyId: string, domain: string): Promis
 }
 
 /** Every live domain of the companies the user owns (bought or imported
- *  here), and of one they deleted (company null). */
-export async function listOwnerDomains(env: Env, userId: string, origin: string) {
+ *  here), and of one they deleted (company null). chatgpt: without the
+ *  domains page, which sells renewals (mcp-chatgpt.ts). */
+export async function listOwnerDomains(env: Env, userId: string, origin: string, chatgpt = false) {
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.slug AS co_slug, c.name AS co_name FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
      WHERE ${MINE} AND r.state IN ('paid', 'registering', 'registered') ORDER BY COALESCE(r.expires_at, '9999'), r.domain LIMIT 500`
@@ -161,7 +162,7 @@ export async function listOwnerDomains(env: Env, userId: string, origin: string)
       ...(r.imported_at ? { imported: day(r.imported_at) } : {}),
       apps: apps.length ? apps.map((a) => `${a.hostname} -> ${a.app}${a.env === "preview" ? " (preview)" : ""}`) : [],
       ...(v.transferOut ? { transferOut: v.transferOut } : {}),
-      ...(r.co_slug ? { page: domainsPageUrl(origin, r.company_id) } : {})
+      ...(r.co_slug && !chatgpt ? { page: domainsPageUrl(origin, r.company_id) } : {})
     });
   }
   return out;

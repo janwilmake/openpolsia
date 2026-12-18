@@ -23,6 +23,7 @@
 import { reserveDailyLimit } from "./caps";
 import type { DomainCode } from "./domain-proof";
 import { b64url, sha256Hex } from "./encode";
+import { isChatGptClient } from "../mcp/mcp-chatgpt";
 
 /** How long a confirmation waits for the founder */
 export const CONFIRM_TTL_MS = 7 * 86400_000;
@@ -170,9 +171,15 @@ export async function pendingCount(db: D1Database, userId: string, now = Date.no
 
 /** For MCP answers: how many wait, and where (never a token or an approve
  *  link). grantId: who asks; a connection by auto-connect (auto-connect.ts)
- *  hears only of its own company's */
+ *  hears only of its own company's. ChatGPT's gets no link while a card
+ *  waits there: that page also confirms ad campaigns and live payments
+ *  (mcp-chatgpt.ts) */
 export async function inboxLine(db: D1Database, userId: string, origin: string, grantId: string | null): Promise<{ pending: number; inbox: string }> {
-  return { pending: await pendingCount(db, userId, Date.now(), grantId), inbox: inboxUrl(origin) };
+  const [pending, g] = await Promise.all([
+    pendingCount(db, userId, Date.now(), grantId),
+    grantId ? db.prepare(`SELECT client_id, client_name, EXISTS (SELECT 1 FROM confirmation WHERE user_id = ?2 AND kind = 'card' AND status = 'pending' AND expires_at > ?3) AS card FROM mcp_grant WHERE id = ?1`).bind(grantId, userId, Date.now()).first<{ client_id: string; client_name: string; card: number }>().catch(() => null) : null
+  ]);
+  return { pending, inbox: g?.card && isChatGptClient(g) ? "the Approvals page of their dashboard" : inboxUrl(origin) };
 }
 
 /** The inbox's rows: pending (and expired in the last CONFIRM_TTL_MS),

@@ -121,7 +121,7 @@ import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-a
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
 import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
-import { BILLING_PATH } from "./mcp/mcp-chatgpt";
+import { BILLING_PATH } from "./platform/billing-urls";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
 import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";

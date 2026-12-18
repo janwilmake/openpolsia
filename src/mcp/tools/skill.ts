@@ -26,7 +26,7 @@ export function readSkillTool(ctx: ToolContext) {
         host = ctx.mcp?.origin ? new URL(ctx.mcp.origin).hostname : "";
       } catch {}
       if (ctx.mcp?.grantId) await noteSkillUse(ctx.db, { id: ctx.mcp.grantId }, "tool");
-      return skillText(brandOfHost(host), skill, file);
+      return skillText(brandOfHost(host), skill, file, !!ctx.mcp?.chatgpt);
     }
   });
 }
