@@ -33,12 +33,13 @@
 // plans/first-7-days.md in a company (funnel_event first_plan, mcp.ts) and
 // who connected an AI (mcp_grant).
 import type { Auth } from "./auth";
+import { cappedText } from "./capped-body";
 import { brandOfHost, brandText, type Brand } from "./brand";
 import { recordFunnel } from "./paywall";
 import { signInRedirect } from "./sign-in";
 import { inNoCompany } from "./onboarding";
 import { notEvalUser } from "./evals";
-import { seenWaiting, standing, WAITLIST_CALL_PATH } from "./waitlist";
+import { readStanding, seenWaiting, WAITLIST_CALL_PATH } from "./waitlist";
 import { BY_NAME, LINKS } from "./pages/routines-button";
 import { claudeAddUrl } from "./pages/site-kit";
 import { firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
@@ -56,6 +57,8 @@ export type InterviewAi = (typeof INTERVIEW_AIS)[number];
 const GO = /^\/start\/interview\/go\/(claude|grok-bot)$/;
 export const SUMMARY_MAX = 2000;
 export const PLAN_MAX = 8000;
+/** /start/plan's body at most, in bytes: both boxes full, form-encoded (a 4-byte character is 12) */
+const BODY_MAX = 12 * (SUMMARY_MAX + PLAN_MAX) + 10_000;
 
 /** The page's address in the founder's AI, filled in */
 export const openIn = (ai: InterviewAi, message: string): string => (ai === "claude" ? LINKS.claude!.href(message) : BY_NAME["Grok Bot"](message));
@@ -201,7 +204,10 @@ const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") ==
 /** Someone with a company of their own or in a team, or with an open
  *  invite: not here (the dashboard, as before). */
 async function elsewhere(env: Env, userId: string): Promise<boolean> {
-  return !(await inNoCompany(env.DB, userId)) || (await standing(env, userId)) === "invited";
+  if (!(await inNoCompany(env.DB, userId))) return true;
+  // An open invite, whether the waiting list is on or not; a failed read: the dashboard, as before
+  const s = await readStanding(env.DB, userId);
+  return s === null || s === "invited";
 }
 
 /** /start.md, /start/interview (and its two buttons), /start/plan; null for any other path */
@@ -243,8 +249,11 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
 
   // /start/plan
   if (method === "POST") {
-    const body = await request.text().catch(() => "");
-    const form = new URLSearchParams(body.length <= 3 * (SUMMARY_MAX + PLAN_MAX) ? body : "");
+    // Read up to a cap that fits both boxes full of any script, form-encoded
+    // (up to 12 characters each); past it: too long, never "empty"
+    const body = await cappedText(request, BODY_MAX).catch(() => null);
+    if (body === null) return page(firstPlanPageHTML(view, { summary: "", plan: "", error: "planLong" }), nonce, 413);
+    const form = new URLSearchParams(body);
     const got = checkPlan(form.get("summary"), form.get("plan"));
     if (got.error) return page(firstPlanPageHTML(view, { summary: got.summary, plan: got.plan, error: got.error }), nonce, 400);
     if (!(await saveFirstPlan(env.DB, userId, got.summary, got.plan))) return page(firstPlanPageHTML(view, { summary: got.summary, plan: got.plan, error: "failed" }), nonce, 503);

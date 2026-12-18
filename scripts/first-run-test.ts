@@ -245,6 +245,14 @@ await test("the two buttons: the AI's own link with the message filled in, count
   const m = (await signIn("member-fr@example.com")).b;
   run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c-fr', ?, 'member', ?)`, idOf("member-fr@example.com"), new Date().toISOString());
   assert.equal(at(await m.get("/start/interview")), "/dashboard");
+  // An open invite: the dashboard (where it shows), also with the waiting list off
+  const inv = (await signIn("invited-fr@example.com")).b;
+  run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv-fr', 'h-fr', 'c-fr', 'invited-fr@example.com', 'member', ?, ?, ?)`, idOf("buttons@example.com"), new Date().toISOString(), Date.now() + 86400_000);
+  for (const w of [undefined, "off"]) {
+    env.WAITLIST = w;
+    assert.equal(at(await inv.get("/start/interview")), "/dashboard", String(w));
+  }
+  delete env.WAITLIST;
 });
 
 // ---------- /start/plan ----------
@@ -262,6 +270,15 @@ await test("/start/plan: empty or too long is said, with what they pasted; saved
   assert.equal(long.status, 400);
   assert.ok(plain(await long.text()).includes("Too long: at most 8,000 characters."));
   assert.equal(checkPlan("y".repeat(SUMMARY_MAX + 1), "p").error, "summaryLong");
+  // Any script, both boxes full: saved (9 encoded characters each); past the body's cap: too long, never "empty"
+  const cjk = await b.post("/start/plan", { summary: "面包店".repeat(600), plan: "第一天：网页。".repeat(1100) });
+  assert.equal(at(cjk), "/start/plan?saved=1");
+  assert.equal((await firstPlanOf(DB, idOf("plan@example.com")))?.plan.length, 7700);
+  const huge = await b.post("/start/plan", { summary: "x", plan: "😀".repeat(20_000) });
+  assert.equal(huge.status, 413);
+  assert.ok(plain(await huge.text()).includes("Too long: at most 8,000 characters."));
+  // No maxlength: the browser never cuts a paste short (the server says it)
+  assert.ok(!form.includes("maxlength"));
   const plan = "Day 1: a page that takes pre-orders\nDay 2: <b>post</b> the menu";
   const ok = await b.post("/start/plan", { summary: "Rose Bakery: sourdough for the neighbourhood, first customers.", plan });
   assert.equal(at(ok), "/start/plan?saved=1", "a flag, never the text");
@@ -301,7 +318,7 @@ await test("the admins: the pasted plan on /admin/onboarding, escaped; the numbe
   // Who connected, whose AI saved the plan in a company
   run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-fr', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("buttons@example.com"), new Date().toISOString());
   run(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at, hits) VALUES (?, 'first_plan', 'company', ?, ?, 1)`, idOf("buttons@example.com"), new Date().toISOString(), new Date().toISOString());
-  const [today] = await firstRunCounts(DB, 30, Date.now(), ["other-plan@example.com"]);
+  const [today] = await firstRunCounts(DB, 30, Date.now(), ["other-plan@example.com", "invited-fr@example.com"]);
   assert.equal(today.day, new Date().toISOString().slice(0, 10));
   assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 4, opened: 1, pasted: 1, saved: 1, connected: 1 });
   // The route is the admins' only

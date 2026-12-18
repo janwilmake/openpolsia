@@ -18,6 +18,7 @@
 // list, backfills) are in admin_audit only. Access to the Cloudflare
 // account itself (its dashboard, wrangler) is not seen here.
 
+import { cappedText } from "./capped-body";
 import { v3Subscribers } from "../capabilities/payments/v3-subscribers";
 import { forgetAudit, recordAudit } from "./audit";
 import { fileTotalsBackfill, fileTotalsCheck } from "../capabilities/files/file-index-cold";
@@ -76,7 +77,7 @@ import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { fieldCounts, waitlistForAdmin } from "./waitlist";
 import { firstRunCounts } from "./first-run";
-import { adminOnboardingResponse, onboardingRows, profileChange, saveProfile } from "./pages/admin-onboarding";
+import { adminOnboardingResponse, onboardingRows, profileChange, saveProfile, type OnboardingRow } from "./pages/admin-onboarding";
 import { oldFormsDryRun } from "./old-forms-gate";
 import type { SaveOldForms } from "../capabilities/hosting/static-signups";
 import { late } from "../late";
@@ -259,30 +260,6 @@ async function takeChallenge(env: Env, id: string, userId: string, kind: string)
 
 /** The context pass's body, at most */
 const PASS_BODY_MAX = 64_000;
-/** A request's body as text, or null past max bytes: by its length when
- *  it says one, else read only up to max */
-async function cappedText(request: Request, max: number): Promise<string | null> {
-  const said = Number(request.headers.get("content-length"));
-  if (Number.isFinite(said) && said > max) return null;
-  if (!request.body) return "";
-  const reader = request.body.getReader();
-  const parts: Uint8Array[] = [];
-  let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    n += value.byteLength;
-    if (n > max) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    parts.push(value);
-  }
-  const all = new Uint8Array(n);
-  let at = 0;
-  for (const p of parts) all.set(p, at), (at += p.byteLength);
-  return new TextDecoder().decode(all);
-}
 
 async function emailOfUser(env: Env, userId: string): Promise<string | null> {
   return (await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<string>("email").catch(() => null)) || null;
@@ -576,7 +553,9 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/onboarding" && method === "GET") {
     await audit(env, actor, request);
     const rows = await onboardingRows(env.DB, adminEmails(env)).catch(() => null);
-    return rows ? json({ people: rows.map((r) => (r.profile ? { ...r, profile: { ...r.profile, photo: r.profile.photo ? `${r.profile.photo.length} characters (on the page)` : null } } : r)) }) : json({ error: "Not available (migration 0172 not applied, or the query failed)." }, 503);
+    // The interview's pasted plan: on the page only; here whether there is one, its size and date
+    const lean = (r: OnboardingRow) => ({ ...r, firstPlan: r.firstPlan ? { summaryLength: r.firstPlan.summary.length, planLength: r.firstPlan.plan.length, at: r.firstPlan.at, text: "on the page" } : null });
+    return rows ? json({ people: rows.map((r) => lean(r.profile ? { ...r, profile: { ...r.profile, photo: r.profile.photo ? `${r.profile.photo.length} characters (on the page)` : null } } : r)) }) : json({ error: "Not available (migration 0172 not applied, or the query failed)." }, 503);
   }
   const profileMatch = path.match(/^\/admin\/api\/onboarding\/([A-Za-z0-9_-]{1,64})$/);
   if (profileMatch && method === "POST") {

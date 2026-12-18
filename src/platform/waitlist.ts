@@ -532,7 +532,8 @@ export async function keepFromLink(db: D1Database, token: string, userId: string
 /** Where someone signed in stands: with a company, a team or an AI ("in"),
  *  invited, or on the waiting list; null: it can't be read now */
 type Standing = "in" | "invited" | "waiting";
-async function readStanding(db: D1Database, userId: string): Promise<Standing | null> {
+/** in, invited or waiting, whatever the waiting list's switch; null when the read failed */
+export async function readStanding(db: D1Database, userId: string): Promise<Standing | null> {
   return db
     .prepare(`SELECT ${IN_SQL("?1")} AS here, EXISTS (SELECT 1 FROM ${INVITES_SQL("?1")}) AS invited`)
     .bind(userId)

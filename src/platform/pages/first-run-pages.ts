@@ -81,9 +81,9 @@ export function firstPlanPageHTML(v: FirstRunView, o: { summary: string; plan: s
 <p class="who">${esc(s.planSub)}</p>
 ${done}<form method="post" action="/start/plan">
 <label for="s">${esc(s.summaryLabel)}</label>
-<textarea class="line" id="s" name="summary" rows="4" maxlength="2000" required${o.error === "summaryLong" || (o.error === "empty" && !o.summary) ? ' aria-invalid="true"' : ""}>${esc(o.summary)}</textarea>
+<textarea class="line" id="s" name="summary" rows="4" required${o.error === "summaryLong" || (o.error === "empty" && !o.summary) ? ' aria-invalid="true"' : ""}>${esc(o.summary)}</textarea>
 <label for="p">${esc(s.planLabel)}</label>
-<textarea class="line" id="p" name="plan" rows="12" maxlength="8000" required${o.error === "planLong" || (o.error === "empty" && !o.plan) ? ' aria-invalid="true"' : ""}>${esc(o.plan)}</textarea>
+<textarea class="line" id="p" name="plan" rows="12" required${o.error === "planLong" || (o.error === "empty" && !o.plan) ? ' aria-invalid="true"' : ""}>${esc(o.plan)}</textarea>
 ${err ? `<p class="err" role="alert">${esc(err)}</p>` : ""}
 <button class="btn full${o.saved ? " plain" : ""}" type="submit">${esc(s.save)}</button>
 </form>

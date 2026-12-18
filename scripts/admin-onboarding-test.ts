@@ -167,6 +167,14 @@ async function main() {
     assert.ok(!JSON.stringify(dave).includes("+31600000000"), "the phone number itself isn't shown");
     assert.deepEqual(dave.signupLinks, ["https://dave.example/"]);
     assert.equal(dave.profile, null);
+    // The interview's pasted plan (first-run.ts): here only that there is one, its size and date; the text on the page
+    db.exec(`INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at) VALUES ('u2', 'Dave sells secret sauce', 'Day 1: the secret recipe page', '2026-12-18T00:00:00.000Z', '2026-12-18T00:00:00.000Z')`);
+    const withPlan = await call("GET", "/admin/api/onboarding");
+    const fp = withPlan.data.people.find((p: any) => p.id === "u2").firstPlan;
+    assert.deepEqual(fp, { summaryLength: 23, planLength: 29, at: "2026-12-18T00:00:00.000Z", text: "on the page" });
+    assert.ok(!withPlan.text.includes("secret sauce") && !withPlan.text.includes("secret recipe"), "no plan text in the JSON");
+    assert.ok((await call("GET", "/admin/onboarding")).text.includes("Day 1: the secret recipe page"), "the page shows it");
+    db.exec(`DELETE FROM first_plan WHERE user_id = 'u2'`);
   });
 
   await test("the page: escaped, with photos, filters and a strict CSP", async () => {
