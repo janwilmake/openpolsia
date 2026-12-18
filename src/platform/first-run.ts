@@ -14,7 +14,9 @@
 //      plan and build day 1": the connector (Claude's own form filled in by
 //      a link; the other AIs' steps on our site), the company by the
 //      start-my-business skill, the plan as plans/first-7-days.md and the
-//      summary in FIRM.md;
+//      summary in FIRM.md; day 1 done, the last question offers daily
+//      ideas (Jan, 18 Dec: of 8 founders who connected that week none
+//      turned them on), set up at once on a yes (setup-routines skill);
 //   4. not connecting: the plan by email (plan-mail.ts). /start/plan (signed
 //      in), where they pasted the plan and the summary, is linked from
 //      nowhere since 18 Dec: it stays for links already sent. Kept for their account (first_plan, migration 0176), shown
@@ -39,7 +41,7 @@ import { brandOfHost, brandText, type Brand } from "./brand";
 import { recordFunnel } from "./paywall";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { signInRedirect } from "./sign-in";
-import { inNoCompany } from "./onboarding";
+import { DAILY_IDEAS_LAST, inNoCompany } from "./onboarding";
 import { notEvalUser } from "./evals";
 import { readStanding, seenWaiting, WAITLIST_CALL_PATH } from "./waitlist";
 import { BY_NAME, LINKS } from "./pages/routines-button";
@@ -172,6 +174,10 @@ As a widget: a big button to that link. Under it, smaller: "Not now? Email me my
 
 Once it's connected: make their company with the start-my-business skill (readSkill "start-my-business" if your app doesn't show it), from the summary. Then, with their OK, save the plan as ${FIRST_PLAN_FILE} (writeFile) and the summary in FIRM.md, and build day 1 together.
 
+## 6. Every morning
+
+${DAILY_IDEAS_LAST}
+
 ## Stuck?
 
 Rather talk to a person? Book a call with Jan: ${site}/call, or leave a number and Jan calls: ${site}${WAITLIST_CALL_PATH}
@@ -180,7 +186,7 @@ Rather talk to a person? Book a call with Jan: ${site}/call, or leave a number a
   ).replace("{planAddress}", planAddress(brand));
 }
 /** At most this many characters, so it can be pasted whole (scripts/first-run-test.ts) */
-export const START_SKILL_MAX = 4500;
+export const START_SKILL_MAX = 4700;
 
 // ---------- The pasted plan ----------
 

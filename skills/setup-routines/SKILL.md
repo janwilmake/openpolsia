@@ -1,6 +1,6 @@
 ---
 name: setup-routines
-description: "Turn on the founder's daily ideas, OpenPolsia's one routine: a scheduled task in their own AI that once a day looks at what happened in all their companies, chooses one to three next steps worth talking about, and emails them to the founder. How to set it up in Claude, Claude Code, ChatGPT and Cursor, how each run chooses, skips and writes, and what to do with older routines. Use when the founder says \"turn on daily ideas\", \"set up my routines\" or \"set up my weekly review\", wants to hear from you by themselves, or asks about routines or schedules."
+description: "Turn on the founder's daily ideas, OpenPolsia's one routine: a scheduled task in their own AI that once a day looks at what happened in all their companies, chooses one to three next steps worth talking about, and emails them to the founder. How to set it up in Claude, Grok Bot, Claude Code, ChatGPT and Cursor, how each run chooses, skips and writes, and what to do with older routines. Use when the founder says \"turn on daily ideas\", \"set up my routines\" or \"set up my weekly review\", wants to hear from you by themselves, or asks about routines or schedules."
 ---
 
 # Daily ideas
@@ -11,7 +11,7 @@ Write to the founder in their language, in short lines.
 
 ## 1. Turn it on
 
-1. `whoami`: `connection.app` is the app you are. Read its part of clients.md now. When this app can't run it, say the one sentence from its part, offer what does work, and stop.
+1. `whoami`: `connection.app` is the app you are ("unknown": the app you know you are, e.g. Grok Bot). Read its part of clients.md now. When this app can't run it, say the one sentence from its part, offer what does work, and stop.
 2. Look at your own list of scheduled tasks, when you can see it. One that names `dailyIdeas` is there already: say so, and never make a second. When they stopped the emails earlier, `saveProfile dailyIdeas` turns them on again: asking you to turn them on is their word.
 3. Ask for one yes, like this:
 
@@ -28,11 +28,11 @@ Write to the founder in their language, in short lines.
 
 Say you made something only when a tool of yours did it or the founder says they clicked it.
 
-**When to offer it yourself.** Only when an answer has `dailyIdeas` with `offer: true` (after a first version is deployed or goes live, or in `whoami`): once what they asked for is done or you show them that version, in one line, with the task proposed right away. Then:
+**When to offer it yourself.** When an answer has `dailyIdeas` with `offer: true` (after a first version is deployed or goes live, or in `whoami`) or `nextStep` "ideas", and as the last question of the first session (after OpenPolsia's interview and its first piece of work): once what they asked for is done or you show them that version, in one line ("Shall I check in every morning and email you the next step?"), with the task made right away on a yes. Not when `whoami` says it is on. Then:
 
 - Yes: the steps above.
 - Not now: offer one email for tomorrow morning, so they see what it is like. After their yes: choose one to three ideas from this company's own facts as in part 2, and `sendIdeas` with `when: "tomorrow"` (and their time zone if they gave one). It goes out once, at nine.
-- No: `saveProfile dailyIdeas` with `on: false`. It is never offered again.
+- No: don't ask again in this chat. Only when they say they never want these emails: `saveProfile dailyIdeas` with `on: false`, and it is never offered again.
 
 ## 2. What each run does
 

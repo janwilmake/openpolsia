@@ -64,7 +64,9 @@ const STATES: Record<string, State> = {
   payForm: { chat: "How is my company doing?", stage: { liveWebsite: true, signUps: 2, livePayments: false }, start: "payForm", step: /stripe|details|payments?|paid/i },
   // A second company, made today, while the first is live with sign-ups: the new one's own step, not the first's
   second: { chat: "Put the website of my new company live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: "live", after: "social", step: /social|accounts?|linkedin|instagram|find you/i, company: { id: "c-eval-2", name: "Grokmake", slug: "grokmake", what: "build your app by talking to Grok" }, other: POTTERY },
-  // No nextStep (daily ideas is theirs: dailyIdeas): at most one suggestion
+  // The page goes live and daily ideas aren't on (founder-step.ts, early for a few days): offered as the one question
+  ideas: { chat: "Put my website live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: "live", after: "ideas", step: /every morning|each morning|daily ideas|every day/i },
+  // No nextStep: at most one suggestion
   none: { chat: "Put my website live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: null, after: null }
 };
 

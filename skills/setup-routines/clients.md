@@ -1,15 +1,25 @@
 # What each app can do
 
-Read the part of the app you are (`whoami`, `connection.app`). From each maker's own documentation, 12 and 13 December 2026. Plans and limits change: when the founder sees something else, believe what they see.
+Read the part of the app you are (`whoami`, `connection.app`). From each maker's own documentation, 12 and 13 December 2026 (Claude and Grok Bot: 18 December). Plans and limits change: when the founder sees something else, believe what they see.
 
 ## Claude (web, desktop, phone)
 
 - Can: scheduled tasks that run in the cloud, also with the computer off, and use the founder's connectors. Hourly, daily, on weekdays or weekly.
 - Plans: Pro, Max, Ultra, Team and Enterprise. On Free, say: "Scheduled tasks need a paid Claude plan; until then, ask me for your ideas whenever you want them." On Team and Enterprise an Owner can have turned them off.
-- Who creates it: you propose the task in this chat (name, schedule, prompt) and the founder clicks **Schedule**. When the message box shows "Chat" and "Cowork", this chat can't: the founder opens claude.ai/scheduled-task, **New task**, **Set up manually**, and pastes the name and prompt you give them.
-- Their list: claude.ai/scheduled-task. Changing or removing a task is done there too, when you have no tool for it.
-- A run stops at a connector tool that is set to "Always ask": `dailyIdeas`, `sendIdeas` and the reading tools need "Always allow" under claude.ai/customize/connectors.
+- Who creates it: you propose the task in this chat (name, schedule, prompt) and the founder clicks **Schedule**. When the message box shows "Chat" and "Cowork", this chat can't: the founder opens claude.ai/scheduled-task (**Scheduled** in the sidebar, also on the phone), **New task**, **Set up manually**, and pastes the name and prompt you give them. A task includes all their connectors: they may remove the others.
+- Their list: claude.ai/scheduled-task. Changing or removing a task is done there too, when you have no tool for it; a task there also runs on demand.
+- A connector tool set to "Always ask" makes a run wait for their answer or go on without it, so no email comes: `dailyIdeas`, `sendIdeas` and the reading tools need "Always allow" under claude.ai/customize/connectors. New to Claude, they are still on "Always ask": say this in the same message as the task.
 - Each run counts toward the plan's usage (claude.ai/settings/usage).
+
+## Grok Bot
+
+You are Grok Bot when that is your own name (`connection.app` then says "unknown").
+
+- Can: routines, owned by the Bot, that run on a schedule also while the founder is away, with the connectors added to the Bot. In Premium, Super and Ultra of The X Subscription (and SuperGrok or X Premium+).
+- Who creates it: you do, from this chat: the routine as part 1 says, every day at 08:07. It runs in the time zone under **Settings**, **Bot**, **Timezone**: check that it is theirs.
+- Approval: a card a routine raises while they are away expires after 30 minutes, and then nothing is done. So the first time `dailyIdeas` or `sendIdeas` shows a card, they tap **Always allow**; or they add a rule under Custom Rules: OpenPolsia's dailyIdeas and sendIdeas, **Allow automatically**.
+- Run now: on a computer, open the routine and **Test**. No Test (on the phone): do the run here in the chat (part 1, step 5).
+- Their list: the Bot's name at the top of the chat, **Details** (on the phone: the Bot's profile, **Routines**). The switch pauses one; the bin deletes it. After a long time away the Bot may ask whether to keep routines running: yes keeps them.
 
 ## Claude Code
 

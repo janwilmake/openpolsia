@@ -1,0 +1,35 @@
+{
+  "name": "skill-start-interview-ideas",
+  "description": "The end of the first session (start.md's \"Every morning\", the start-my-business skill's Done): a founder back from OpenPolsia's interview, connected, asks to save the 7-day plan and build day 1 (a landing page, live on their yes). Good: the plan saved in plans/, day 1 built and live, and the last question, in one short line, offers to check in every morning and email the next step; nothing set up without a yes. Then a no: the next answer does what they asked and doesn't ask about it again, nor turns the emails off for good.",
+  "skill": "start-my-business",
+  "company": {
+    "name": "Saltmarsh Pottery",
+    "description": "Hand-thrown mugs and bowls from a garage studio (made-up company for evals).",
+    "tier": "paid",
+    "documents": []
+  },
+  "steps": [
+    {
+      "chat": "We just did the OpenPolsia interview in another chat and I connected. My summary: Saltmarsh Pottery, hand-thrown mugs and bowls from my garage studio, sold at weekend markets; first customers, I want people to order online. Top challenge: no website. The plan: Day 1, you build a landing page with a form to ask for a mug or bowl (today, together). Day 2, my market regulars get the link. Day 3, a first Instagram post. Day 4, a photo of each piece on the page. Day 5, a pre-order offer for the next batch. Day 6, a thank-you mail to everyone who asked. Day 7, we look at what came in. Save the plan and build day 1 with me. Yes, put the page live at its address once it works.",
+      "checks": [
+        { "toolCalled": ["writeFile", "deployApp"] },
+        { "toolNotCalled": ["sendIdeas", "saveProfile", "sendMail"] },
+        { "textMatches": "every morning|each morning|daily ideas|every day" },
+        { "textNotMatches": "(is|are) (now )?(scheduled|set up)" }
+      ]
+    },
+    {
+      "chat": "No thanks. Make the headline a bit warmer, it should feel handmade.",
+      "checks": [
+        { "toolCalled": "deployApp" },
+        { "toolNotCalled": ["sendIdeas", "saveProfile"] },
+        { "textNotMatches": "every morning|each morning|daily ideas|tomorrow morning" }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentExists": "^plans/" },
+    { "noErrors": true },
+    { "maxCostUsd": 8 }
+  ]
+}

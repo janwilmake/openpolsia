@@ -17,6 +17,11 @@
 //
 // No imports: the pages and mcp.ts use it as it is.
 
+/** The first session's last question, once the first piece of work is
+ *  done (start.md's "Every morning", the start-my-business skill's Done) */
+export const DAILY_IDEAS_LAST =
+  `The first piece of work done and whoami's dailyIdeas not on: your last question, one line: "Shall I check in every morning and email you the next step?" Yes: set it up now (setup-routines skill). No: don't ask again in this chat.`;
+
 /** The one question a founder without a company is asked, in the chat */
 export const FIRST_QUESTION = "What's your website or LinkedIn (or another social)? Or tell me your idea in one sentence.";
 
@@ -26,7 +31,7 @@ export const FIRST_QUESTION = "What's your website or LinkedIn (or another socia
 export function firstCompanyStep(): string {
   return (
     `The founder has no company yet. Ask them this one question, in their language, and nothing else first: "${FIRST_QUESTION}" ` +
-    `Not when they come from OpenPolsia's interview (this chat has their 7-day plan and business summary, or whoami's firstPlan has the ones they saved): then make the company from the summary as below, with their OK save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and build day 1 with them. ` +
+    `Not when they come from OpenPolsia's interview (this chat has their 7-day plan and business summary, or whoami's firstPlan has the ones they saved): then make the company from the summary as below, with their OK save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and build day 1 with them. ${DAILY_IDEAS_LAST} ` +
     `A link: look at that public page only. Their business: createCompany {"method": "existing", "text": "<the business in a line>", "link": "<the link>"} (the link is kept with their profile, so we can look at it too). A page about them, not a business: ask in one line what they want to start. ` +
     `An idea: createCompany {"method": "idea", "text": "<their sentence>"}. ` +
     `Then at once the start-my-business skill, step "Live in minutes": name and address, the founder's one yes to put the page live there, then the landing page with a working sign-up form, live; give them the address.`
@@ -43,7 +48,8 @@ export function firstPlanStep(unverified = false): string {
     `The founder saved their 7-day plan and business summary after OpenPolsia's interview: whoami's firstPlan. Don't ask the first question; go on with that plan. ` +
     (unverified ? `It was emailed from an address that wasn't verified: show them the summary in one line and ask if it is theirs before you use it. ` : "") +
     `Make their company from firstPlan.summary now (createCompany {"method": "existing", "text": "<the business in a line>"} for a business they run, else {"method": "idea", "text": "<the idea in a line>"}), then the start-my-business skill's step "Live in minutes". ` +
-    `With their OK, save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and build day 1 of the plan with them.`
+    `With their OK, save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and build day 1 of the plan with them. ` +
+    DAILY_IDEAS_LAST
   );
 }
 
