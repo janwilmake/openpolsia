@@ -1,0 +1,162 @@
+/* Draws the ```mermaid blocks of a repo page's Markdown (served at
+ * /repo/-/diagrams.js: src/capabilities/git/repos-host.ts; added by
+ * pages/repos-host.ts, with the page's nonce, only to a page with a block
+ * marked by repo-markdown.ts MERMAID_MARK, after Mermaid itself from
+ * /repo/-/mermaid-<version>.min.js). A .txt so the Worker imports it as
+ * text, never runs it.
+ *
+ * The source is untrusted (anyone who writes the company's documents), so:
+ * - Mermaid runs with securityLevel "strict" (no click callbacks or links),
+ *   startOnLoad off, and labels sanitized with PURIFY on top of that: no
+ *   tag or attribute that loads anything (Mermaid draws in the live page
+ *   to measure the text, so an <img> or a style="background:url()" there
+ *   would make the visitor's browser ask for it, with their cookies). A
+ *   diagram can't change any of that, the CSS or the limits with a
+ *   %%{init}%% directive or front matter config (the `secure` keys);
+ * - a diagram whose source names something to load in its styles (url(),
+ *   image-set(), @import, a CSS, JSON or YAML escape) or an image shape stays
+ *   code (LOADS): classDef, style and linkStyle lines aren't sanitized;
+ * - the drawing is shown as an <img> of the SVG (a blob: URL), never put in
+ *   the page: in an image an SVG runs no script, loads nothing and can't
+ *   style or cover the page;
+ * - a block that doesn't parse stays as its code, with a note (textContent);
+ * - at most MAX diagrams, each at most MAX_CHARS characters and TOTAL_CHARS
+ *   together, one at a time with a pause for the page in between;
+ * - shown at most 480px high (the page's CSS); a click opens it full size
+ *   over the page (the same image), closed by a click or Esc. */
+(function () {
+  "use strict";
+  var MAX = 20;
+  var MAX_CHARS = 50000;
+  var TOTAL_CHARS = 100000;
+  /** Nothing in a label may load anything or be a link (DOMPurify, after
+   *  Mermaid's own "strict" pass) */
+  var PURIFY = {
+    FORBID_TAGS: ["style", "img", "image", "picture", "source", "video", "audio", "track", "iframe", "frame", "object", "embed", "a", "form", "input", "button", "link", "meta", "base", "use", "svg", "math", "template"],
+    FORBID_ATTR: ["style", "src", "srcset", "href", "xlink:href", "background", "poster", "action", "formaction", "data", "ping", "lowsrc", "dynsrc", "longdesc", "usemap"]
+  };
+  /** In a diagram's source: something a style would load, or an image shape */
+  var LOADS = /url\s*\(|image-set|@import|\\[0-9a-fux]|\bimg\s*:/i;
+  var mermaid = window.mermaid;
+  var blocks = Array.prototype.slice.call(document.querySelectorAll("pre[data-mermaid]"), 0, MAX);
+  if (!blocks.length) return;
+  function note(pre, text) {
+    var p = document.createElement("p");
+    p.className = "mermaid-note";
+    p.textContent = text;
+    pre.parentNode.insertBefore(p, pre.nextSibling);
+  }
+  if (!mermaid || typeof mermaid.render !== "function") {
+    blocks.forEach(function (pre) { note(pre, "This diagram can't be drawn right now; here is its code."); });
+    return;
+  }
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: "default",
+    suppressErrorRendering: true,
+    maxTextSize: MAX_CHARS,
+    maxEdges: 500,
+    deterministicIds: true,
+    dompurifyConfig: PURIFY,
+    secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "dompurifyConfig", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "htmlLabels", "deterministicIds", "deterministicIDSeed"]
+  });
+  /** The SVG as an image can show it: well-formed XML (Mermaid writes its
+   *  labels' HTML as HTML, <br> and all), with its own size (Mermaid's says
+   *  width="100%", which an image has nothing to measure against). Parsed
+   *  by DOMParser, whose document is inert: nothing in it runs or loads. */
+  function sized(svg) {
+    var doc = new DOMParser().parseFromString(svg, "text/html");
+    var root = doc.body && doc.body.firstElementChild;
+    if (!root || root.nodeName.toLowerCase() !== "svg") return null;
+    var box = (root.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+    var w = box[2], h = box[3];
+    if (!(w > 0 && h > 0)) return null;
+    root.setAttribute("width", String(Math.ceil(w)));
+    root.setAttribute("height", String(Math.ceil(h)));
+    root.removeAttribute("style");
+    return { text: new XMLSerializer().serializeToString(root), width: Math.ceil(w), height: Math.ceil(h) };
+  }
+  /** The diagram full size over the page, until a click or Esc */
+  var open = null;
+  function close() {
+    if (!open) return;
+    open.parentNode.removeChild(open);
+    open = null;
+    document.removeEventListener("keydown", onKey);
+  }
+  function onKey(e) {
+    if (e.key === "Escape") close();
+  }
+  function enlarge(url, alt, width, height) {
+    close();
+    var big = new Image();
+    big.alt = alt;
+    big.width = width;
+    big.height = height;
+    big.src = url;
+    open = document.createElement("div");
+    open.className = "mermaid-overlay";
+    open.setAttribute("role", "dialog");
+    open.setAttribute("aria-label", alt);
+    open.appendChild(big);
+    open.addEventListener("click", close);
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(open);
+  }
+  function failed(pre, e) {
+    var msg = String((e && (e.message || e.str)) || e || "").split("\n")[0].slice(0, 200);
+    note(pre, "This diagram couldn't be drawn" + (msg ? ": " + msg : "") + ". Here is its code.");
+  }
+  function draw(i) {
+    if (i >= blocks.length) return;
+    var pre = blocks[i];
+    var code = pre.querySelector("code");
+    var text = code ? code.textContent : "";
+    var kind = (text.replace(/^\s*(---[\s\S]*?---\s*)?(%%[^\n]*\n\s*)*/, "").match(/^[A-Za-z][\w-]*/) || ["diagram"])[0];
+    // A pause for the page between diagrams
+    var next = function () { setTimeout(function () { draw(i + 1); }, 0); };
+    if (text.length > MAX_CHARS || text.length > budget) return next();
+    budget -= text.length;
+    if (LOADS.test(text)) {
+      note(pre, "This diagram asks for an image or an outside style, which isn't drawn here. Here is its code.");
+      return next();
+    }
+    Promise.resolve()
+      .then(function () { return mermaid.parse(text); })
+      .then(function () { return mermaid.render("mmd-" + i, text); })
+      .then(function (out) {
+        var svg = out && typeof out.svg === "string" ? sized(out.svg) : null;
+        if (!svg) throw new Error("");
+        var url = URL.createObjectURL(new Blob([svg.text], { type: "image/svg+xml" }));
+        var img = new Image();
+        img.alt = "Diagram (" + kind + ")";
+        img.width = svg.width;
+        img.height = svg.height;
+        img.decoding = "async";
+        var fig = document.createElement("figure");
+        fig.className = "mermaid-figure";
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "mermaid-open";
+        button.title = "Open full size";
+        button.addEventListener("click", function () { enlarge(url, img.alt, svg.width, svg.height); });
+        // (the blob: URL stays: the full-size view shows the same image)
+        img.onerror = function () {
+          URL.revokeObjectURL(url);
+          if (fig.parentNode) fig.parentNode.removeChild(fig);
+          pre.hidden = false;
+          failed(pre, "");
+        };
+        img.src = url;
+        button.appendChild(img);
+        fig.appendChild(button);
+        pre.parentNode.insertBefore(fig, pre);
+        pre.hidden = true;
+      })
+      .catch(function (e) { failed(pre, e); })
+      .then(next, next);
+  }
+  var budget = TOTAL_CHARS;
+  draw(0);
+})();

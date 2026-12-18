@@ -8,8 +8,14 @@
 //     segment percent-encoded); anything else (javascript:, data:, mailto:,
 //     "//host", paths above the repo) becomes plain text;
 //   - images only come from this repo's raw endpoint on the raw host
-//     (raster images; an SVG or an outside image becomes a link), which the
+//     (raster images, and SVGs with ?as=image: the raw host serves only
+//     those as image/svg+xml, under a sandbox CSP, and an <img> runs no
+//     script and loads nothing; an outside image becomes a link), which the
 //     page's CSP (img-src: the site and the raw host) enforces too;
+//   - a ```mermaid block is code like any other, marked (MERMAID_MARK) for
+//     the page to draw in the browser (public/repo-mermaid.js.txt); at most
+//     MERMAID_MAX_DIAGRAMS per file, MERMAID_MAX_CHARS each and
+//     MERMAID_MAX_TOTAL together, the rest stays code;
 //   - heading ids are prefixed ("md-"), so a README can't clobber the ids
 //     the page script uses.
 // It also runs on every page view of a public repo, so its cost is bounded
@@ -26,6 +32,26 @@ import { escapeHtml } from "../../../platform/types";
 
 const RASTER = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;
 export const isRasterImage = (path: string) => RASTER.test(path);
+export const isSvg = (path: string) => /\.svg$/i.test(path);
+/** An SVG shown as a picture: only in an <img>, from the raw host, with
+ *  this query (repos-host.ts rawFileResponse serves it as image/svg+xml
+ *  then, and as text/plain otherwise); at most SVG_IMAGE_MAX bytes */
+export const SVG_IMAGE_PARAM = "as=image";
+export const SVG_IMAGE_MAX = 2 * 1024 * 1024;
+/** A raw address (query "" or "?t=...") with SVG_IMAGE_PARAM added */
+export const svgImageQuery = (query: string) => (query ? `${query}&${SVG_IMAGE_PARAM}` : `?${SVG_IMAGE_PARAM}`);
+
+/** A ```mermaid block the page draws starts with this (the renderer escapes
+ *  every "<" of the file, so only it can write this) */
+export const MERMAID_MARK = '<pre data-lang="mermaid" data-mermaid>';
+/** Diagrams drawn per file; the rest stay code */
+export const MERMAID_MAX_DIAGRAMS = 20;
+/** A diagram's source longer than this (characters) stays code */
+export const MERMAID_MAX_CHARS = 50_000;
+/** Characters of all a file's diagrams together; past it they stay code */
+export const MERMAID_MAX_TOTAL = 100_000;
+/** Whether rendered Markdown (or a page with it) has a diagram to draw */
+export const hasMermaid = (html: string) => html.includes(MERMAID_MARK);
 
 /** Files a file page shows from the raw host as they are: a PDF in a frame,
  *  audio and video in the browser's player (repos-host.ts rawFileResponse
@@ -127,13 +153,15 @@ export function mdHref(href: string, links: MdLinks): string | null {
   return (r.path ? `${base}/blob/${encodePath(r.path)}` : base) + (r.hash ? anchor(r.hash) : "");
 }
 
-/** An image's src: a raster image of this repo, through its raw endpoint; else null. */
+/** An image's src: a raster image or an SVG of this repo, through its raw
+ *  endpoint (an SVG as an image: SVG_IMAGE_PARAM); else null. */
 export function mdImageSrc(src: string, links: MdLinks): string | null {
   const s = src.replace(/[\t\n\r]/g, "").trim();
   if (!s || /^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith("//") || s.startsWith("\\") || s.startsWith("#")) return null;
   const r = resolveInRepo(s, links.dir);
-  if (!r || !r.path || !isRasterImage(r.path)) return null;
-  return `${links.raw || ""}/${encodeURIComponent(links.repo)}/raw/${encodePath(r.path)}${links.rawQuery || ""}`;
+  if (!r || !r.path || !(isRasterImage(r.path) || isSvg(r.path))) return null;
+  const q = links.rawQuery || "";
+  return `${links.raw || ""}/${encodeURIComponent(links.repo)}/raw/${encodePath(r.path)}${isSvg(r.path) ? svgImageQuery(q) : q}`;
 }
 
 function slug(text: string): string {
@@ -346,9 +374,14 @@ function inline(s: string, st: St, inLink = false, depth = 0): string {
       if (l) {
         const alt = plain(l.label);
         const src = mdImageSrc(l.dest, links);
-        if (src) o.push(`<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" loading="lazy">`);
-        else {
-          // An outside image (blocked by the CSP anyway) or an SVG: a link to it
+        if (src) {
+          // Opens full size on its file page (a link of this repo, as any
+          // other); inside a link the image is that link's
+          const img = `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" loading="lazy">`;
+          const page = inLink ? null : mdHref(l.dest, links);
+          o.push(page ? `<a href="${escapeHtml(page)}" class="md-img">${img}</a>` : img);
+        } else {
+          // An outside image (blocked by the CSP anyway): a link to it
           const href = inLink ? null : mdHref(l.dest, links);
           const text = escapeHtml(alt || l.dest);
           o.push(href ? linkTag(href, text) : text);
@@ -586,6 +619,9 @@ interface Ctx {
   /** Characters of HTML made so far; rendering stops at MD_OUTPUT_MAX */
   size: number;
   cut: boolean;
+  /** ```mermaid blocks marked to draw so far, and their characters */
+  diagrams: number;
+  diagramChars: number;
 }
 
 function headingId(text: string, ctx: Ctx): string {
@@ -629,7 +665,15 @@ function blocks(lines: string[], ctx: Ctx, tight = false): string {
         code.push(line.slice(Math.min(fence.ind, indentOf(line))));
       }
       const lang = fence.info.trim().split(/\s+/)[0].replace(/[^\w+#.-]/g, "").slice(0, 40);
-      add(`<pre${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}><code>${escapeHtml(code.join("\n"))}</code></pre>\n`);
+      const source = code.join("\n");
+      // A diagram the page draws (MERMAID_MARK): its source as code, as always
+      const draw = lang.toLowerCase() === "mermaid" && source.trim() !== "" && source.length <= MERMAID_MAX_CHARS && ctx.diagrams < MERMAID_MAX_DIAGRAMS && ctx.diagramChars + source.length <= MERMAID_MAX_TOTAL;
+      if (draw) {
+        ctx.diagrams++;
+        ctx.diagramChars += source.length;
+      }
+      const open = draw ? MERMAID_MARK : `<pre${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>`;
+      add(`${open}<code>${escapeHtml(source)}</code></pre>\n`);
       continue;
     }
     // Indented code
@@ -813,7 +857,7 @@ function dropComments(s: string): string {
 export function renderRepoMarkdown(src: string, links: MdLinks): string {
   const full = String(src || "");
   const text = dropComments(full.slice(0, MD_RENDER_MAX).replace(/\r\n?/g, "\n").replace(/\0/g, "�"));
-  const ctx: Ctx = { st: { links, scan: SCAN_BUDGET }, ids: new Map(), depth: 0, size: 0, cut: false };
+  const ctx: Ctx = { st: { links, scan: SCAN_BUDGET }, ids: new Map(), depth: 0, size: 0, cut: false, diagrams: 0, diagramChars: 0 };
   let html = blocks(text.split("\n"), ctx);
   if (ctx.cut || full.length > MD_RENDER_MAX) html += `<p><em>The rest of this file isn&#39;t shown here.</em></p>\n`;
   return html;
