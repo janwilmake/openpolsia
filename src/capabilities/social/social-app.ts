@@ -114,7 +114,7 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   ].join("\n");
   return {
     content: [{ type: "text", text }],
-    structuredContent: { company: { name: x.company.name, slug: x.company.slug }, networks: rows, open, ...(signup ? { signup } : {}), ...(unipile ? { unipile } : {}) },
+    structuredContent: { company: { name: x.company.name, slug: x.company.slug }, networks: rows, open, ...(signup ? { signup } : {}), ...(unipile ? { own: { label: "Own login (Unipile)", ask: `Connect my own ${unipile.networks.join(" or ")} login through Unipile: tell me the risk first.` } } : {}) },
     isError: false
   };
 }

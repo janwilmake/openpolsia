@@ -197,11 +197,11 @@ export function appResources(origin: string, unipile: boolean) {
 
 /** resources/read: the view's HTML, or null for an unknown URI. origin: the
  *  platform host (issuerOf); domain: the sandbox origin the host wants
- *  (claudeAppDomain), if any. */
-export function readAppResource(uri: unknown, origin: string, domain?: string) {
+ *  (claudeAppDomain), if any; unipile: as appResources. */
+export function readAppResource(uri: unknown, origin: string, domain?: string, unipile = false) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
   const r = RESOURCES.find((x) => x.uri === current);
-  if (!r) return null;
+  if (!r || (r.uri === UNIPILE_URI && !unipile)) return null;
   return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r, origin, domain) }] };
 }
 

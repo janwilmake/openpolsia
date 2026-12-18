@@ -24,7 +24,7 @@ import { readCapped } from "../../mcp/mcp-secret";
 import { timingSafeEqual } from "../../platform/encode";
 import { companyInboxOn, inboxReads, inboxState, ingestSocialMessages, type InboxMessage } from "./inbox";
 import { inboxRowOf, messageOfWebhook } from "./inbox-unipile";
-import { UNIPILE_HOOK_PATH, UNIPILE_LABEL, UNIPILE_NOTIFY_PATH, activateUnipile, notifySignature, unipileConfigured, type UnipileRow } from "./unipile";
+import { UNIPILE_HOOK_PATH, UNIPILE_LABEL, UNIPILE_NOTIFY_PATH, activateUnipile, notifySignature, unipileAgain, unipileConfigured, unipileConnectOn, type UnipileRow } from "./unipile";
 
 /** Unipile's POSTs: the notify URL of a sign-in, and its webhooks. null:
  *  not one. ingest: the social inbox's (tests pass their own). */
@@ -123,7 +123,7 @@ async function accountStatus(env: Env, s: any): Promise<void> {
     const r = await env.DB.prepare(`UPDATE unipile_account SET status = 'reconnect', reconnect_since = ?, last_error = ?, updated_at = ? WHERE account_key = ? AND status = 'connected' RETURNING account_key`)
       .bind(now, message.toLowerCase(), now, row.account_key)
       .first();
-    if (r) await note(env, row.company_id, `the ${UNIPILE_LABEL[row.network]} login through Unipile stopped (${row.network}:${row.account_key}): the founder connects it again (connectUnipile) within 7 days, or it is disconnected`);
+    if (r) await note(env, row.company_id, `the ${UNIPILE_LABEL[row.network]} login through Unipile stopped (${row.network}:${row.account_key}): ${unipileAgain(env)}${unipileConnectOn(env) ? " within 7 days, or it is disconnected" : ". It is disconnected within 7 days"}`);
   } else if (["OK", "RECONNECTED", "SYNC_SUCCESS"].includes(message)) {
     await env.DB.prepare(`UPDATE unipile_account SET status = 'connected', reconnect_since = NULL, last_error = NULL, updated_at = ? WHERE account_key = ? AND status = 'reconnect'`).bind(now, row.account_key).run();
   } else if (message === "DELETED") {

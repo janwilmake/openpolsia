@@ -966,5 +966,33 @@ await test("never a secret in a panel's answer, a note, the activity or the call
   leakFree("everything", r.text, JSON.stringify(r.data), JSON.stringify(r.meta), JSON.stringify(seen.map((s) => [s.url.toString(), s.json, s.form])));
 });
 
+await test("UNIPILE_CONNECT off: a connected account keeps its month and its sends; one whose login stopped is never charged another month, only disconnected, and nobody is sent to connectUnipile", async () => {
+  const key = await connect("telegram", "acc-off");
+  env.UNIPILE_CONNECT = undefined;
+  try {
+    const charged = () => q("SELECT * FROM wallet_ledger WHERE kind = 'social'").length;
+    const before = charged();
+    await unipileTick(env, Date.parse(acct(key).paid_until) + 1000);
+    assert.equal(charged(), before + 1, "connected: its month goes on");
+    assert.equal(acct(key).status, "connected");
+    const told = notes.length;
+    await hook({ AccountStatus: { account_id: "acc-off", message: "CREDENTIALS" } });
+    assert.equal(acct(key).status, "reconnect");
+    const mine = (await tool("listSocialAccounts")).json.accounts.find((a: any) => a.account === `telegram:${key}`);
+    assert.match(mine.status, /its login stopped/);
+    assert.doesNotMatch(mine.status + notes.slice(told).join(" "), /connectUnipile/);
+    // The month is up a day after the login stopped (within the grace)
+    main.prepare("UPDATE unipile_account SET paid_until = ? WHERE account_key = ?").run(new Date(Date.now() + 86400_000).toISOString(), key);
+    const keep = balance();
+    await unipileTick(env, Date.now() + 86400_000 + 1000);
+    assert.equal(charged(), before + 1, "no month charged for a login that can't be made again");
+    assert.equal(balance(), keep);
+    assert.equal(acct(key).status, "disconnected");
+    assert.equal(accounts.has("acc-off"), false, "deleted at Unipile");
+  } finally {
+    env.UNIPILE_CONNECT = "on";
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

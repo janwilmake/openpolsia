@@ -125,6 +125,10 @@ export const unipileConfigured = (env: Partial<Env> | undefined): boolean => !!(
  *  link; what is connected keeps working. */
 export const unipileConnectOn = (env: Partial<Env> | undefined): boolean => env?.UNIPILE_CONNECT === "on" && unipileConfigured(env);
 export const UNIPILE_OFF = "Not available: accounts can't be connected with their own login. connectSocial connects the networks officially.";
+/** A login that stopped, in words for the AI: it can only be made again while
+ *  the switch is on (off: the account goes after the grace, uncharged) */
+export const unipileAgain = (env: Partial<Env> | undefined, then = ""): string =>
+  unipileConnectOn(env) ? `the founder connects it again (connectUnipile)${then}` : "it can't be connected again here; connectSocial connects the network officially";
 export const unipileAvailable = (env: Partial<Env> | undefined, n: UnipileNetwork): boolean => unipileConfigured(env) && UNIPILE_OFFERED.includes(n);
 export function unipileNotAvailable(env: Partial<Env> | undefined, n: UnipileNetwork): string {
   return unipileConfigured(env) ? `Not available yet: Unipile doesn't offer ${UNIPILE_LABEL[n]} now.` : `Not available yet: connecting ${UNIPILE_LABEL[n]} through Unipile isn't set up.`;
@@ -618,6 +622,15 @@ export async function unipileTick(env: Env, now = Date.now()): Promise<{ charged
     }
   }
   for (const row of due) {
+    // Its login stopped and can't be made again (the switch is off): never
+    // another month charged, gone now instead
+    if (row.status === "reconnect" && env.UNIPILE_CONNECT !== "on") {
+      if (await disconnectUnipile(env, row, now)) {
+        await companyNote(env, row.company_id, `disconnected the ${UNIPILE_LABEL[row.network]} account through Unipile (${unipileChannel(row)}): its login stopped and its month was over; nothing more was charged`);
+        out.disconnected++;
+      }
+      continue;
+    }
     const from = Date.parse(String(row.paid_until));
     const r = await chargeMonth(env, row, from, now);
     if (r === "gone") {
@@ -737,7 +750,7 @@ export async function usableUnipile(env: Env, companyId: string, key: string): P
   const row = await unipileAccount(env.DB, companyId, key);
   if (!row || !row.unipile_id) return { error: "No such account through Unipile here (socialMedia accounts)." };
   const label = UNIPILE_LABEL[row.network];
-  if (row.status === "reconnect") return { error: `The ${label} login through Unipile stopped: the founder connects it again (connectUnipile), then approves again.` };
+  if (row.status === "reconnect") return { error: `The ${label} login through Unipile stopped: ${unipileAgain(env, ", then approves again")}.` };
   if (row.status === "unpaid") return { error: `This month of the ${label} account through Unipile isn't paid (the usage wallet was short): add credit (walletSettings topUp); it is charged again within a day.` };
   return row;
 }
@@ -761,7 +774,7 @@ async function refused(env: Env, row: UnipileRow, r: UAnswer, what: string): Pro
   if (r.status === 0) return { error: "Unipile didn't answer. Try again in a few minutes." };
   if (/disconnected|credentials|no_client_session/.test(type) || r.status === 401) {
     await env.DB.prepare(`UPDATE unipile_account SET status = 'reconnect', reconnect_since = ?, updated_at = ? WHERE account_key = ? AND status = 'connected'`).bind(iso(Date.now()), iso(Date.now()), row.account_key).run();
-    return { error: `The ${label} login through Unipile stopped: the founder connects it again (connectUnipile), then approves again.` };
+    return { error: `The ${label} login through Unipile stopped: ${unipileAgain(env, ", then approves again")}.` };
   }
   if (r.status === 429) return { error: `${label} is limiting this account right now: wait a day before sending more.` };
   if (r.status === 422 || r.status === 403) return { error: `${label} didn't take the ${what} (on LinkedIn, a message reaches only the account's connections).` };
@@ -851,7 +864,9 @@ export async function unipileAccountsView(env: Env | undefined, db: D1Database, 
         r.status === "connected"
           ? "connected"
           : r.status === "reconnect"
-            ? `connect again (connectUnipile) within ${UNIPILE.graceDays} days, or it is disconnected`
+            ? unipileConnectOn(env)
+              ? `connect again (connectUnipile) within ${UNIPILE.graceDays} days, or it is disconnected`
+              : `its login stopped: ${unipileAgain(env)}. Disconnected within ${UNIPILE.graceDays} days`
             : `unpaid: the usage wallet couldn't pay this month (walletSettings topUp); disconnected after ${UNIPILE.graceDays} days`,
       handle: r.handle,
       connectedAt: r.connected_at,
