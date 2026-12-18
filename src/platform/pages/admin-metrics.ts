@@ -437,7 +437,7 @@ export function whoComesSection(r: SignupFunnelReport | null, brands: BrandRepor
     ? `<div class="box"><table><thead><tr><th>Device</th>${cols.map(([, name]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${r.bySystem
         .map((s) => `<tr><td>${SYSTEM_WORDS[s.system]}</td>${cols.map(([k]) => `<td>${s[k]}</td>`).join("")}</tr>`)
         .join("")}</tbody></table></div>
-<p class="note">Page seen: by a person, who moved, touched, scrolled or typed. It, Start and Sign-in chosen are visits and clicks, daily totals${r.systemsFrom ? `, counted per device since ${esc(r.systemsFrom)}` : ""}. From Signed up on: the people of the sign-up funnel, by the device of the first sign-in we still have (signing out removes it; most iPads say they are a Mac). Claude, Grok Bot, Other AI: who opened it from our page. The pie of sign-ups also has those made straight from an AI or by an invite; the table hasn't. Without us, except in visits and clicks.</p>`
+<p class="note">Page seen: by a person, who moved, touched, scrolled or typed${r.peopleFrom ? ` (since ${r.peopleFrom})` : ""}. It, Start and Sign-in chosen are visits and clicks, daily totals${r.systemsFrom ? `, counted per device since ${esc(r.systemsFrom)}` : ""}. From Signed up on: the people of the sign-up funnel, by the device of the first sign-in we still have (signing out removes it; most iPads say they are a Mac). Claude, Grok Bot, Other AI: who opened it from our page. The pie of sign-ups also has those made straight from an AI or by an invite; the table hasn't. Without us, except in visits and clicks.</p>`
     : "";
   return `${head}
 <div class="pies">${pies}</div>

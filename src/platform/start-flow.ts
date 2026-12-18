@@ -301,7 +301,8 @@ const PEOPLE_PER_DAY = 20_000;
 async function countPerson(request: Request, env: Env, url: URL): Promise<void> {
   if (!humanAgent(request)) return;
   const body = await cappedText(request, 2000).catch(() => null);
-  if (body === null || !(await reserveDailyLimit(env.DB, "person_seen", PEOPLE_PER_DAY).catch(() => false))) return;
+  if (body === null) return;
+  if (!(await reserveDailyLimit(env.DB, "person_seen", PEOPLE_PER_DAY).catch(() => false))) return console.error("person not counted: the day's limit, or no database");
   const f = new URLSearchParams(body);
   const lang = (f.get("lang") ?? "").toLowerCase();
   await countStart(env.DB, "person", {
