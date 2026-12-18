@@ -4364,6 +4364,18 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
   try {
     freshMinute();
     assert.equal(q(`SELECT client_id FROM mcp_grant WHERE id = ?`, gpt.grant)[0].client_id, CHATGPT_CLIENT_ID);
+    // The Allow page names only what it gets (connect-pages.ts CHATGPT_ACCESS)
+    const allowPage = async (clientId: string) => {
+      const u = new URL(ORIGIN + "/oauth/authorize");
+      for (const [k, v] of Object.entries({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: await s256("v".repeat(43)), code_challenge_method: "S256", state: "st", resource: MCP_URL })) u.searchParams.set(k, v);
+      return (await call(String(u), { headers: { cookie: three } })).text();
+    };
+    for (const id of [CHATGPT_CLIENT_ID, gptName.clientId]) {
+      const html = await allowPage(id);
+      assert.match(html, /It can't charge or refund in your Stripe account itself/);
+      assert.doesNotMatch(html, /Take and refund|spending limits/);
+    }
+    assert.match(await allowPage(stepClient), /Take and refund Stripe payments/);
     // initialize: instructions without the hidden tools, with the pricing page
     const init = await rpc(gpt.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "openai-mcp", version: "1.0.0" } } });
     const sid = init.headers.get("mcp-session-id") || "";

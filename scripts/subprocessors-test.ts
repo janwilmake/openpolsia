@@ -524,6 +524,16 @@ await test("the Allow page: one box per company of theirs that holds customer da
   assert.ok(!none.includes('name="attest"'));
 });
 
+await test("the Allow page for ChatGPT: no refunds, adding of keys or buying named as something it can do; every other app's page as it was", () => {
+  const page = (chatgpt?: boolean) => consentPageHTML({ clientName: "ChatGPT", redirectHost: "chatgpt.com", hidden: {}, chatgpt }, DEFAULT_BRAND);
+  const items = (html: string) => [...html.matchAll(/<li>([^<]+)<\/li>/g)].map((m) => m[1]).join("\n");
+  assert.doesNotMatch(items(page(true)), /refund|take payments|store keys|files and keys/i);
+  assert.match(page(true), /can't charge or refund in your Stripe account itself, add keys, or buy domains, phone numbers or ads/);
+  assert.doesNotMatch(page(true), /spending limits/);
+  assert.match(items(page()), /Take and refund Stripe payments/);
+  assert.match(page(), /spending limits/);
+});
+
 // ---------- The review's holes (#654) ----------
 
 const late = connect("u1", "Cursor");
