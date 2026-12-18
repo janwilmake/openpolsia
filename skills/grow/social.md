@@ -15,17 +15,6 @@ The details behind "Posting" in SKILL.md. Nothing is ever posted without an appr
 - Connecting again replaces the founder's account on that network; `add` connects another one next to it (it gets its own account id).
 - `connectSocial disconnect`: account (its id) or network (the founder's own account there). Its tokens are deleted and revoked at the network where it allows that; the other accounts stay. Post cards for it then give the founder links again.
 
-## Through Unipile (unofficial)
-
-Where the official connection is missing or still in review, the founder can connect their own LinkedIn, Instagram, WhatsApp or Telegram account through Unipile: `connectUnipile`. It signs in with their own login, which the networks don't allow officially: LinkedIn and Meta may limit or block the account. Prefer the official connection wherever it works; offer this only when the founder asks for what it does, and say the risk first.
-
-- A panel shows the founder the risk and the price; they tick it there and sign in on Unipile's own page (their password never passes through us). Never accept for them. Without a panel, show the warning word for word and wait for their own yes in the chat.
-- The account's 1:1 chats (not group chats) come into the social inbox, visible to the team and agents; so do comments on its own LinkedIn and Instagram posts. You answer them there; each answer waits for the founder's approval.
-- A LinkedIn account also posts, but only when a post card names its account id (e.g. linkedin:3fa9c2d1e0), text only; the bare linkedin stays the official account.
-- It costs a monthly fee per account from the usage wallet (`socialMedia accounts` shows it) until `connectSocial disconnect` with its account id, which also removes it at Unipile. A login that stops and isn't connected again within 7 days is disconnected.
-- Small daily limits per account. Never cold outreach, bulk messages or connection invites: only answers to people who wrote or commented first.
-- Messenger and X: not available through Unipile now.
-
 ## What a post takes per network
 
 - X 280 characters (a link counts 23), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each), no video.
@@ -55,7 +44,7 @@ For a local business on Google Search and Maps.
 ## Approving
 
 - Ask the founder before a post goes out: show the text and where it goes. `decideApproval approve` on a post then only gives them the post's confirm link (they check it and click Post; with "Confirm in the chat" on, their yes in the chat does it). With none connected it means the founder posted it themselves.
-- The posting rule: only when the founder asks you to post without asking each time, `decideApproval postingRule` (the networks and a daily maximum, as they say) gives the owner a confirm link; only their click there with their passkey turns it on, never a yes in the chat. Then `decideApproval approve` posts your own post cards on those networks at once: tell them what went out. It counts only for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own yes. `listApprovals` shows the rule; `decideApproval stopPostingRule` stops it at once.
+- The posting rule: only when the founder asks you to post without asking each time, `decideApproval postingRule` (the networks and a daily maximum, as they say) gives the owner a confirm link; only their click there with their passkey turns it on, never a yes in the chat. Then `decideApproval approve` posts your own post cards on those networks at once: tell them what went out. It counts only for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's) always wait for their own yes. `listApprovals` shows the rule; `decideApproval stopPostingRule` stops it at once.
 - With scheduledAt (ISO with its offset, e.g. "2026-12-08T09:00:00+01:00", at most 90 days ahead) approving schedules it instead; "" clears it. Only a time the founder chose. timeZone (e.g. Europe/Amsterdam) makes times read in the founder's zone and is remembered for the company.
 - Missing TikTok, YouTube or Reddit choices can be given with `decideApproval` approve or edit (only what changes). TikTok's options: who can see it (one of the account's options, no default), comments, duets and stitches (off unless the founder turns them on), brand_organic (promotes their own business: labeled Promotional content), brand_content (a paid partnership for a third party: labeled Paid partnership, never private), is_aigc (labeled AI-generated).
 - Cards that do something by themselves can't be edited; `decideApproval edit` saves a post's text without deciding.

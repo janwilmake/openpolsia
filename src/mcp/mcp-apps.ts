@@ -187,11 +187,12 @@ const viewMeta = (r: ViewReach, origin: string, domain?: string) => {
   };
 };
 
-/** origin: the platform host (issuerOf) */
-export function appResources(origin: string) {
+/** origin: the platform host (issuerOf); unipile: whether connectUnipile is
+ *  offered (unipile.ts unipileConnectOn), else its view isn't listed */
+export function appResources(origin: string, unipile: boolean) {
   // _meta.ui on the list entry too: claude.ai looks the view up in its stored
   // resources list and reads the view's settings from there
-  return RESOURCES.map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin) }));
+  return RESOURCES.filter((r) => unipile || r.uri !== UNIPILE_URI).map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin) }));
 }
 
 /** resources/read: the view's HTML, or null for an unknown URI. origin: the
@@ -446,7 +447,7 @@ const TOOLS: McpToolDef[] = [
     title: "Posting rule",
     description:
       "Whether you may approve your own post cards without asking the founder each time (listApprovals shows the rule).\n" +
-      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own approval.\n" +
+      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's) always wait for their own approval.\n" +
       "[stopPostingRule] Stops it at once: every post waits for the founder again.",
     inputSchema: {
       type: "object",

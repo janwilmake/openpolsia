@@ -120,6 +120,11 @@ export function unipileBase(env: Partial<Env> | undefined): { api: string; apiUr
   return { api: `https://${raw}/api/v1`, apiUrl: `https://${raw}` };
 }
 export const unipileConfigured = (env: Partial<Env> | undefined): boolean => !!(env?.BETTER_AUTH_SECRET && env.UNIPILE_API_KEY && env.UNIPILE_WEBHOOK_SECRET && unipileBase(env));
+/** Whether founders can connect a new account through Unipile (types.ts
+ *  UNIPILE_CONNECT). Off: no tool, no panel, no offer, no code, no sign-in
+ *  link; what is connected keeps working. */
+export const unipileConnectOn = (env: Partial<Env> | undefined): boolean => env?.UNIPILE_CONNECT === "on" && unipileConfigured(env);
+export const UNIPILE_OFF = "Not available: accounts can't be connected with their own login. connectSocial connects the networks officially.";
 export const unipileAvailable = (env: Partial<Env> | undefined, n: UnipileNetwork): boolean => unipileConfigured(env) && UNIPILE_OFFERED.includes(n);
 export function unipileNotAvailable(env: Partial<Env> | undefined, n: UnipileNetwork): string {
   return unipileConfigured(env) ? `Not available yet: Unipile doesn't offer ${UNIPILE_LABEL[n]} now.` : `Not available yet: connecting ${UNIPILE_LABEL[n]} through Unipile isn't set up.`;
@@ -269,6 +274,7 @@ export async function unipileOfferCode(
   env: Env,
   o: { grantId: string; companyId: string; network: UnipileNetwork }
 ): Promise<{ code: string; expiresAt: string; reconnects: boolean } | { error: string }> {
+  if (env.UNIPILE_CONNECT !== "on") return { error: UNIPILE_OFF };
   if (!unipileAvailable(env, o.network)) return { error: unipileNotAvailable(env, o.network) };
   const db = env.DB;
   const company = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(o.companyId).first<{ user_id: string }>();
@@ -313,6 +319,7 @@ export async function acceptUnipile(
   env: Env,
   o: { code: string; grantId: string; companyId: string; network: UnipileNetwork; userId: string; origin: string; via: "panel" | "chat" }
 ): Promise<{ url: string; key: string } | { error: string }> {
+  if (env.UNIPILE_CONNECT !== "on") return { error: UNIPILE_OFF };
   if (!unipileAvailable(env, o.network)) return { error: unipileNotAvailable(env, o.network) };
   // A company that holds customer data: only processors with a DPA (subprocessors.ts)
   const noDpa = await requireDpa(env.DB, o.companyId, "unipile");
@@ -863,7 +870,7 @@ export async function unipileAccountsView(env: Env | undefined, db: D1Database, 
 
 /** listSocialAccounts' line on the route itself (when it is set up) */
 export function unipileOffer(env: Partial<Env> | undefined): Record<string, unknown> | null {
-  if (!unipileConfigured(env)) return null;
+  if (!unipileConnectOn(env)) return null;
   return {
     networks: [...UNIPILE_OFFERED],
     price: `${unipileMonthly()} a month per account, from the usage wallet`,

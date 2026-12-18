@@ -698,7 +698,7 @@ const APP_TOOLS = ["connectUnipile", "decideCard", "overview", "pendingApprovals
 const ALL_TOOLS = [
   "account", "adBalance", "adCampaign", "adsStatus", "appLogs", "appUsage", "bash", "bashWrite",
   "businessFit", "buyDomain", "buyPhoneNumber", "changeAppData", "changePost", "commitFolder", "companyLog", "companyOverview", "confirmAction",
-  "connectSocial", "connectUnipile", "copyFile", "createCompany", "createRepo", "dailyIdeas", "decideApproval", "deleteApp", "deleteCompany",
+  "connectSocial", "copyFile", "createCompany", "createRepo", "dailyIdeas", "decideApproval", "deleteApp", "deleteCompany",
   "deleteFile", "deployApp", "domainStatus", "domainSteps", "draftReply", "editFile", "emailSetupStatus", "getAnalytics", "importAppData",
   "listApprovals", "listApps", "listCompanies", "listConnections", "listFiles", "listMail", "listRepos", "listSecrets",
   "listSubscribers", "manageRepo", "manageSecret", "manageTeam", "markNoReply", "moveToCompany", "phoneStatus", "promoteApp",
@@ -6050,7 +6050,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [UNIPILE_URI, MCP_APP_MIME], [SOCIAL_URI, MCP_APP_MIME], [DOMAIN_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [SOCIAL_URI, MCP_APP_MIME], [DOMAIN_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
     // The approvals view shows a post card's video and images from the platform host
     const resourceDomains = r.uri === APPROVALS_URI ? [ORIGIN] : [];

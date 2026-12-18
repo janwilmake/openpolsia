@@ -4,6 +4,7 @@
 // unipile (also part of social and mcp). The real worker with every
 // migration on Node's SQLite, the company tools on a fake company
 // (app-fakes.ts), Unipile mocked at fetch.
+// - UNIPILE_CONNECT not "on" (the default): nothing offered, no code, no link.
 // - Off ("Not available yet") until UNIPILE_DSN, UNIPILE_API_KEY and
 //   UNIPILE_WEBHOOK_SECRET are set; Messenger and X aren't offered; the card gate.
 // - connectUnipile's panel: the warning word for word (with who sees the
@@ -126,12 +127,14 @@ const notes: string[] = [];
 const forgot: string[] = [];
 const pruned: string[] = [];
 const UNIPILE_ENV = { UNIPILE_DSN: DSN, UNIPILE_API_KEY: API_KEY, UNIPILE_WEBHOOK_SECRET: HOOK_SECRET };
+// The switch (types.ts UNIPILE_CONNECT): on for these checks, off in its own
 const env: any = {
   DB,
   BETTER_AUTH_URL: ORIGIN,
   BETTER_AUTH_SECRET: SECRET,
   GOOGLE_CLIENT_ID: "google-client",
   GOOGLE_CLIENT_SECRET: "google-secret",
+  UNIPILE_CONNECT: "on",
   COMPANY_DO: {
     idFromName: (n: string) => n,
     get: (id: string) => ({ mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`), socialInboxForget: async (key: string) => (forgot.push(`${id}:${key}`), 0), socialInboxPrune: async () => (pruned.push(id), 0) })
@@ -288,6 +291,22 @@ const leakFree = (what: string, ...extra: string[]) => {
 };
 
 // ---------- Off until set up ----------
+
+await test("UNIPILE_CONNECT not \"on\" (the default), though Unipile is set up: no offer, no code, no sign-in link, nothing sent to Unipile", async () => {
+  setUnipile(true);
+  // A code made while it was on is worth nothing once it is off
+  const made = await uni({ network: "linkedin" });
+  assert.equal(made.isError, false, made.text);
+  for (const off of [undefined, "", "off", "1"]) {
+    env.UNIPILE_CONNECT = off;
+    assert.match((await uni({ network: "linkedin" })).json.error, /^Not available: accounts can't be connected with their own login/);
+    assert.match((await uni({ network: "linkedin", code: made.meta.code, accept: true }, { fromView: true })).json.error, /^Not available: /);
+    assert.equal((await tool("listSocialAccounts")).json.unipile, undefined, "no offer");
+  }
+  assert.equal(seen.length, 0, "nothing sent to Unipile");
+  env.UNIPILE_CONNECT = "on";
+  main.prepare("DELETE FROM social_connect_link").run();
+});
 
 await test("off until UNIPILE_DSN, UNIPILE_API_KEY and UNIPILE_WEBHOOK_SECRET are set: Not available yet; the webhooks refuse", async () => {
   setUnipile(false);
