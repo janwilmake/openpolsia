@@ -459,7 +459,7 @@ await test("a new account: the admins' note at once, the welcome by the cron aft
     assert.equal(to("admin@example.com", m).length, 1, "one note");
     assert.equal(
       to(email, m)[0].text,
-      "Hey Kim,\n\nJan here, the guy behind Firmkit. Saw you signed up, cool!\n\nCurious what you're working on. Got a website or socials? Drop them here: https://firmkit.ai/waitlist/call\n\nEasiest is a quick call: grab a time here https://firmkit.ai/call, or leave your number on that same page and I'll ring you.\n\nRather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://firmkit.ai/start/interview\n\nCheers,\nJan\n"
+      "Hey Kim,\n\nJan here, the guy behind Firmkit. Saw you signed up, cool!\n\nCurious what you're working on. Got a website or socials? Drop them here: https://firmkit.ai/waitlist/call\n\nEasiest is a quick call: grab a time here https://firmkit.ai/call, or leave your number here https://firmkit.ai/waitlist/call and I'll ring you.\n\nRather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://firmkit.ai/start/interview\n\nCheers,\nJan\n"
     );
     const row = (await waitlistForAdmin(DB)).find((r) => r.email === email)!;
     assert.deepEqual(row.links, []);

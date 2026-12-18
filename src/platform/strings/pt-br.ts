@@ -287,9 +287,9 @@ Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique
     heyNoName: "Oi,",
     signedUp: "Aqui é o Jan, criador do {brand}. Vi que você se cadastrou, que legal!",
     signedUpLink: "Aqui é o Jan, criador do {brand}. Vi que você se cadastrou e deixou {link}, obrigado!",
-    callWithLink: "Queria saber no que você está trabalhando. O mais fácil é uma ligação rápida, em inglês: [escolha um horário aqui] {call}, ou [deixe seu número aqui] {number} e eu te ligo.",
-    noLink: "Queria saber no que você está trabalhando. Tem um site ou redes sociais? [Coloque aqui]: {number}",
-    call: "O mais fácil é uma ligação rápida, em inglês: [escolha um horário aqui] {call}, ou deixe seu número nessa mesma página e eu te ligo.",
+    curious: "Queria saber no que você está trabalhando.",
+    askLink: "Tem um site ou redes sociais? [Coloque aqui]: {number}",
+    call: "O mais fácil é uma ligação rápida, em inglês: [escolha um horário aqui] {call}, ou [deixe seu número aqui] {number} e eu te ligo.",
     interview: "Prefere começar agora? Em 5 minutos, [deixe sua própria IA entrevistar você] e montar um plano de 7 dias para o seu negócio: {interview}",
     bye: "Abraço,"
   },

@@ -287,9 +287,9 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     heyNoName: "Hola:",
     signedUp: "Soy Jan, el creador de {brand}. Vi que te registraste, ¡qué bien!",
     signedUpLink: "Soy Jan, el creador de {brand}. Vi que te registraste y dejaste {link}, ¡gracias!",
-    callWithLink: "Tengo curiosidad por saber en qué trabajas. Lo más fácil es una llamada corta, en inglés: [elige una hora aquí] {call}, o [deja tu número aquí] {number} y te llamo.",
-    noLink: "Tengo curiosidad por saber en qué trabajas. ¿Tienes una web o redes sociales? [Déjalas aquí]: {number}",
-    call: "Lo más fácil es una llamada corta, en inglés: [elige una hora aquí] {call}, o deja tu número en esa misma página y te llamo.",
+    curious: "Tengo curiosidad por saber en qué trabajas.",
+    askLink: "¿Tienes una web o redes sociales? [Déjalas aquí]: {number}",
+    call: "Lo más fácil es una llamada corta, en inglés: [elige una hora aquí] {call}, o [deja tu número aquí] {number} y te llamo.",
     interview: "¿Prefieres empezar ya? En 5 minutos, [deja que tu propia IA te entreviste] y haga un plan de 7 días para tu negocio: {interview}",
     bye: "Un saludo,"
   },

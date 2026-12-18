@@ -309,9 +309,9 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     heyNoName: "Hey,",
     signedUp: "Jan here, the guy behind {brand}. Saw you signed up, cool!",
     signedUpLink: "Jan here, the guy behind {brand}. Saw you signed up and left {link}, thanks!",
-    callWithLink: "Curious what you're working on. Easiest is a quick call: [grab a time here] {call}, or [leave your number here] {number} and I'll ring you.",
-    noLink: "Curious what you're working on. Got a website or socials? [Drop them here]: {number}",
-    call: "Easiest is a quick call: [grab a time here] {call}, or leave your number on that same page and I'll ring you.",
+    curious: "Curious what you're working on.",
+    askLink: "Got a website or socials? [Drop them here]: {number}",
+    call: "Easiest is a quick call: [grab a time here] {call}, or [leave your number here] {number} and I'll ring you.",
     interview: "Rather start right away? In 5 minutes, [let your own AI interview you] and make a 7-day plan for your business: {interview}",
     bye: "Cheers,"
   },

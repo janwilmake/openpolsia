@@ -248,7 +248,7 @@ export function janWelcome(brand: Brand, name: string | null | undefined, link: 
     text: [
       /^\p{L}[\p{L}'-]{0,29}$/u.test(first) ? fill(t.hey, { name: first }) : t.heyNoName,
       fill(link ? t.signedUpLink : t.signedUp, { brand: brand.name, link: (link ?? "").replace(/^https:\/\//, "").replace(/\/$/, "") }),
-      ...(link ? [line(t.callWithLink)] : [line(t.noLink), line(t.call)]),
+      ...(link ? [`${t.curious} ${line(t.call)}`] : [`${t.curious} ${line(t.askLink)}`, line(t.call)]),
       line(t.interview),
       `${t.bye}\nJan\n`
     ].join("\n\n"),
