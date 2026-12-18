@@ -60,6 +60,7 @@ import {
   setDefaultMailDomain
 } from "../src/capabilities/email/mail-domain";
 import { FORWARD_CONFIRMS_PER_DAY, FORWARDS_PER_DAY, MAIL_ROUTES_PER_DOMAIN, handleForwardConfirm, removeMailRoute, routeFor, setMailRoute } from "../src/capabilities/email/mail-routes";
+import { forwardBounced } from "../src/capabilities/email/mail-forward";
 import { CARD_TABLE_SQL, createCard, decideCard, draftReply, emailForAI, emailMeta } from "../src/platform/cards";
 import { copyOf, copyRecipients, headerAddresses, repliedCopy, threadSubject } from "../src/capabilities/email/copied-mail";
 import { handleMailDomainRoutes } from "../src/capabilities/email/mail-domain-routes";
@@ -1900,7 +1901,22 @@ await test("routing: a drop rule keeps nothing; a forward waits for the destinat
   assert.equal((db.prepare(`SELECT status FROM mail_forward_dest`).get() as any).status, "pending");
   assert.equal((await handleForwardConfirm(new Request(link, { method: "POST" }), env2)).status, 200);
   assert.equal((db.prepare(`SELECT status FROM mail_forward_dest`).get() as any).status, "verified");
-  assert.equal((await handleForwardConfirm(new Request(link, { method: "POST" }), env2)).status, 400, "once");
+  // The same link again, opened or clicked: done already, not an error
+  for (const again of [new Request(link), new Request(link, { method: "POST" })]) {
+    const r = await handleForwardConfirm(again, env2);
+    const text = await r.text();
+    assert.equal(r.status, 200, "used already: fine");
+    assert.match(text, /Already confirmed/);
+    assert.match(text, /addresses at acme\.com may be forwarded to me@gmail\.example/);
+    assert.doesNotMatch(text, /<form|Company c1/);
+  }
+  // A spam complaint sets it back: the old link never confirms it again
+  const confirmed = db.prepare(`SELECT * FROM mail_forward_dest`).get() as any;
+  await forwardBounced(env.DB, "c1", "me@gmail.example");
+  assert.equal((await handleForwardConfirm(new Request(link), env2)).status, 400);
+  assert.equal((await handleForwardConfirm(new Request(link, { method: "POST" }), env2)).status, 400);
+  assert.equal((db.prepare(`SELECT status FROM mail_forward_dest`).get() as any).status, "pending");
+  db.prepare(`UPDATE mail_forward_dest SET status = 'verified', token_hash = ?, verified_at = ?`).run(confirmed.token_hash, confirmed.verified_at);
   assert.equal((await handleForwardConfirm(new Request("https://openpolsia.com/mail-forward/confirm?t=" + "x".repeat(43)), env2)).status, 400);
 
   // Now forwarded: from the address it was sent to, plain text, Reply-To the sender; not in the inbox
