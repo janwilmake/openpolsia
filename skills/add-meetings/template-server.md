@@ -9,7 +9,8 @@ Part of the meet app template (SKILL.md of this skill): apps/meet/index.js, copi
 // company room at "/" (one meeting, made on first use and kept here), any
 // meeting of the company at /r/<meeting id> (the booking app makes one per
 // booking). Hosts sign in (config.js hosts) and let guests in from the
-// waiting room. Recording is off until a host starts it; while it records,
+// waiting room. Recording is off until a host starts it, and runs only while
+// at least two people are in the call (page.js, company()); while it records,
 // everyone sees it and anyone in the call can stop it. The platform writes
 // out the recording itself, so the transcript and the summary hold only what
 // was said while it recorded, nothing from before.
@@ -205,10 +206,11 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
   }
 
   // Who is in the call now (custom ids; the platform knows from
-  // RealtimeKit's events), or null when it doesn't know anyone yet
-  async inCall(meetingId) {
+  // RealtimeKit's events, a few seconds late: seen is who the host's page
+  // sees there already), or null when it doesn't know anyone yet
+  async inCall(meetingId, seen) {
     const r = await this.env.MEET.inCall(meetingId);
-    const ids = new Set((r?.people || []).map((x) => x.customParticipantId).filter(Boolean));
+    const ids = new Set([...(r?.people || []).map((x) => x.customParticipantId), ...(Array.isArray(seen) ? seen.slice(0, 50).map(String) : [])].filter(Boolean));
     return ids.size ? ids : null;
   }
 
@@ -223,7 +225,10 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     }
   }
 
-  // POST /api/record { meetingId, action: "start" | "stop", ticket }
+  // POST /api/record { meetingId, action: "start" | "stop" | "status", ticket, people, alone, sync }
+  // people: who the host's page sees in the call (custom ids); alone: the
+  // page stops it because nobody else is in the call; sync: only go along
+  // with a recording that runs already, never start one
   async record(request) {
     let f = {};
     try {
@@ -235,14 +240,17 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     try {
       if (f.action === "start") {
         if (!host) return json({ error: TEXT.hostOnly }, 403);
-        if (!(await this.activeRecording(meetingId))) await this.env.MEET.startRecording(meetingId);
+        if (!(await this.activeRecording(meetingId))) {
+          if (f.sync === true) return json({ recording: false });
+          await this.env.MEET.startRecording(meetingId);
+        }
         // The follow-up, in the company room only (a booking's room keeps
         // the booker's address): the latest guest with an address who is
         // in the call now (not someone who only reached the waiting room),
         // else nobody (the room is shared by every call)
         let followUp;
         if (meetingId === this.roomId()) {
-          const here = await this.inCall(meetingId);
+          const here = await this.inCall(meetingId, f.people);
           const rows = this.sql.exec("SELECT custom_id, name, email FROM joined WHERE meeting_id = ? AND host = 0 AND email IS NOT NULL AND created_ms > ? ORDER BY created_ms DESC LIMIT 50", meetingId, Date.now() - RECENT).toArray();
           const g = here ? rows.find((r) => here.has(r.custom_id)) : null;
           followUp = g ? { email: g.email, name: g.name } : null;
@@ -250,6 +258,10 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
         await this.env.MEET.updateMeeting(meetingId, { transcribe_on_end: true, summarize_on_end: true, ...(followUp !== undefined ? { followUp } : {}) });
         console.log(`recording ${meetingId}: started by ${host.email}`);
         return json({ recording: true });
+      }
+      if (f.action === "status") {
+        if (!host && !(await this.ticketOk(meetingId, f.ticket))) return json({ error: TEXT.inCallOnly }, 403);
+        return json({ recording: !!(await this.activeRecording(meetingId)) });
       }
       if (f.action === "stop") {
         // Anyone in this call (their ticket, and in the call now: not someone
@@ -262,14 +274,16 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
           // (the platform knows nobody yet: the ticket is enough)
           if (!here) console.log(`recording ${meetingId}: nobody known in the call, stopped on a ticket alone`);
           if (here && !(who && here.has(who.custom_id))) return json({ error: TEXT.inCallOnly }, 403);
+          // A guest's page that lost sight of the others doesn't stop it for them
+          if (f.alone === true && here && here.size > 1) return json({ recording: true });
         }
         // What was recorded until now is written out; a next recording only
         // when a host starts it
         await this.env.MEET.updateMeeting(meetingId, { transcribe_on_end: false, summarize_on_end: false });
         const active = await this.activeRecording(meetingId);
         if (active) await this.env.MEET.stopRecording(active.id);
-        console.log(`recording ${meetingId}: stopped by ${host ? host.email : "a participant"}`);
-        return json({ recording: false });
+        console.log(`recording ${meetingId}: stopped ${f.alone === true ? "(one person left in the call)" : `by ${host ? host.email : "a participant"}`}`);
+        return json({ recording: false, was: !!active });
       }
       return json({ error: TEXT.error }, 400);
     } catch (e) {

@@ -448,7 +448,7 @@ await test("recording: only a host starts it; anyone in the call stops it (their
     // The guest's own ticket, no session: stopped, and a next recording isn't written out by itself
     const mark = rtk.calls.length;
     const off = await t.record({ meetingId: id, action: "stop", ticket: guest.j.ticket });
-    assert.deepEqual(off, { status: 200, j: { recording: false } });
+    assert.deepEqual(off, { status: 200, j: { recording: false, was: true } });
     const after = rtk.calls.slice(mark).filter((x) => x.method !== "GET");
     assert.deepEqual(after.map((x) => `${x.method} ${x.path.replace(/[0-9a-f-]{36}/g, "<id>")}`), ["PATCH /meetings/<id>", "PUT /recordings/<id>"]);
     assert.deepEqual(after[0].body, { transcribe_on_end: false, summarize_on_end: false });
@@ -464,6 +464,265 @@ await test("recording: only a host starts it; anyone in the call stops it (their
     assert.ok(logs.includes(`log recording ${id}: stopped by a participant`));
   } finally {
     clock = START;
+    t.c.cleanup();
+  }
+});
+
+/** The room page's own script, run against the app with a pretend call: who is
+ *  in it and what RealtimeKit says about the recording are set by the test.
+ *  Its waits (setTimeout) run when the test says: tick(). */
+async function pageOf(t: T, cookie?: string) {
+  const html = await (await t.req("/", { cookie })).text();
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)![1].replace("import(D.ui)", "ui()");
+  const on: Record<string, ((x?: any) => void)[]> = {};
+  const emitter = (kind: string, more: object = {}) => ({ on: (e: string, f: any) => void (on[`${kind}.${e}`] ??= []).push(f), ...more });
+  const emit = (e: string, x?: any) => (on[e] || []).forEach((f) => f(x));
+  const els: Record<string, any> = {};
+  const $ = (id: string) => (els[id] ??= { id, hidden: false, textContent: "", style: {}, offsetHeight: 40, querySelector: () => ({}), querySelectorAll: () => [] });
+  $("data").textContent = html.match(/id="data">([\s\S]*?)<\/script>/)![1];
+  let here: string[] = [];
+  const call = { self: emitter("self"), participants: { joined: emitter("joined", { toArray: () => here.map((customParticipantId) => ({ customParticipantId })) }) }, recording: emitter("recording", { recordingState: "IDLE" }) };
+  const timers = new Map<number, () => void>();
+  let n = 0;
+  const posted: { body: any; status: number; j: any }[] = [];
+  let place: any = null;
+  const fetchHere = async (path: string, init: any) => {
+    const r = await t.req(path, { method: "POST", json: JSON.parse(init.body), cookie });
+    const j = (await r.json()) as any;
+    if (path === "/api/join") place = j;
+    else posted.push({ body: JSON.parse(init.body), status: r.status, j });
+    return Response.json(j, { status: r.status });
+  };
+  const AsyncFunction = (async () => {}).constructor as any;
+  await new AsyncFunction("document", "window", "fetch", "FormData", "confirm", "location", "addEventListener", "setTimeout", "clearTimeout", "ui", script)(
+    { getElementById: $ },
+    { RealtimeKitClient: { init: async () => call } },
+    fetchHere,
+    class { *[Symbol.iterator]() { if (!cookie) yield* [["name", "Ann"], ["email", "ann@client.example"]]; } },
+    () => true,
+    {},
+    () => {},
+    (f: () => void) => (timers.set(++n, f), n),
+    (id: number) => timers.delete(id),
+    async () => ({ defineCustomElements() {} })
+  );
+  const settle = async () => {
+    for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 4));
+  };
+  await $("join").onsubmit({ preventDefault() {} });
+  return {
+    place: place as any,
+    posted,
+    bar: () => ({ text: $("bartext").textContent as string, button: $("barbtn").hidden ? null : ($("barbtn").textContent as string), red: $("bar").className === "on" }),
+    press: async () => ($("barbtn").onclick(), await settle()),
+    joined: async () => (emit("self.roomJoined"), await settle()),
+    waiting: async () => (emit("self.waitlisted"), await settle()),
+    /** Who else is in the call now */
+    others: async (ids: string[]) => {
+      const more = ids.length > here.length;
+      here = ids;
+      emit(more ? "joined.participantJoined" : "joined.participantLeft");
+      await settle();
+    },
+    says: async (state: string) => (((call.recording as any).recordingState = state), emit("recording.recordingUpdate", state), await settle()),
+    /** The page's waits are over */
+    tick: async () => {
+      const now = [...timers.values()];
+      timers.clear();
+      now.forEach((f) => f());
+      await settle();
+      return now.length;
+    }
+  };
+}
+
+const active = () => [...rtk.recordings.values()].filter((r) => r.status === "RECORDING").length;
+
+await test("Record pressed alone waits: it starts when someone is in the call, with them as the follow-up; stops when one person is left, and goes on when someone is back", async () => {
+  const t = await setup();
+  try {
+    const cookie = (await login(t, FOUNDER))!;
+    const host = await pageOf(t, cookie);
+    await host.joined();
+    assert.deepEqual(host.bar(), { text: "", button: "\u25CF Record", red: false });
+    // 18 December 2026: the host pressed Record minutes before the guest came
+    await host.press();
+    assert.deepEqual(host.bar(), { text: "Recording starts when someone else is in the call.", button: "Cancel", red: false });
+    await host.tick();
+    assert.equal(rtk.recordings.size, 0, "nothing is recorded");
+    // Cancel, and again
+    await host.press();
+    assert.equal(host.bar().button, "\u25CF Record");
+    await host.press();
+    const guest = await t.join({ room: "", as: "guest", name: "Ann", email: "ann@client.example" });
+    const id = guest.j.meetingId;
+    const ann = participantsOf(id).find((p) => p.name === "Ann")!.custom_participant_id;
+    await host.others([ann]);
+    assert.equal(active(), 1, "the guest is in: it records");
+    // (the platform hasn't heard of the guest yet: the host's page has)
+    assert.deepEqual(JSON.parse(t.meetingRow(id).follow_up), { email: "ann@client.example", name: "Ann" });
+    assert.equal(t.meetingRow(id).transcribe, 1);
+    await host.says("RECORDING");
+    assert.deepEqual(host.bar(), { text: "\u25CF This call is being recorded and transcribed.", button: "Stop recording", red: true });
+    // A short drop: nothing changes
+    await host.others([]);
+    assert.equal(active(), 1);
+    await host.others([ann]);
+    assert.equal(await host.tick(), 0);
+    assert.equal(active(), 1);
+    // Gone: it stops, transcription too
+    await host.others([]);
+    await host.tick();
+    assert.equal(active(), 0);
+    assert.equal(t.meetingRow(id).transcribe, 0);
+    assert.equal(host.bar().red, false);
+    // Back before RealtimeKit said it stopped: the next one starts after that
+    await host.others([ann]);
+    assert.equal(active(), 0);
+    await host.says("STOPPING");
+    await host.says("IDLE");
+    assert.equal(active(), 1);
+    assert.equal(rtk.recordings.size, 2);
+    await host.says("RECORDING");
+    // The guest stops it: it stays off, also when people leave and come back
+    t.enter(guest);
+    assert.equal((await t.record({ meetingId: id, action: "stop", ticket: guest.j.ticket })).status, 200);
+    await host.says("IDLE");
+    await host.others([]);
+    await host.tick();
+    await host.others([ann]);
+    await host.tick();
+    assert.equal(active(), 0);
+    assert.equal(rtk.recordings.size, 2);
+    assert.equal(host.bar().button, "\u25CF Record");
+    assert.ok((await t.logs()).includes(`log recording ${id}: stopped (one person left in the call)`));
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("RealtimeKit still reports an earlier recording to who comes in: the bar goes, nothing starts by itself", async () => {
+  const t = await setup();
+  try {
+    const cookie = (await login(t, FOUNDER))!;
+    // A guest, in the waiting room and in the call: red until the server said twice there is none
+    const guest = await pageOf(t);
+    await guest.says("RECORDING");
+    await guest.waiting();
+    assert.equal(guest.bar().red, true);
+    await guest.tick();
+    assert.deepEqual([guest.bar().red, guest.bar().text], [false, "Waiting for the host to let you in\u2026"]);
+    await guest.joined();
+    await guest.tick();
+    assert.equal(guest.bar().red, false);
+    // The host, with the guest in the call, and alone
+    const host = await pageOf(t, cookie);
+    await host.says("RECORDING");
+    await host.others(["guest-x"]);
+    await host.joined();
+    assert.deepEqual(host.bar(), { text: "", button: "\u25CF Record", red: false });
+    const again = await pageOf(t, cookie);
+    await again.says("RECORDING");
+    await again.joined();
+    await again.tick();
+    assert.deepEqual(again.bar(), { text: "", button: "\u25CF Record", red: false });
+    await again.others(["guest-x"]);
+    assert.equal(rtk.recordings.size, 0, "nobody asked for a recording");
+    // It can still be asked for
+    await again.press();
+    assert.equal(active(), 1);
+    // Who comes in while one really runs stays red
+    const late = await pageOf(t);
+    await late.says("RECORDING");
+    await late.others(["host-x"]);
+    await late.joined();
+    await late.tick();
+    assert.equal(late.bar().red, true);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a recording started alone from the call's own controls stops, and its sound isn't transcribed", async () => {
+  const t = await setup();
+  try {
+    const host = await pageOf(t, (await login(t, FOUNDER))!);
+    await host.joined();
+    const id = host.place.meetingId;
+    const r1 = { id: randomUUID(), meeting_id: id, status: "RECORDING" };
+    rtk.recordings.set(r1.id, r1);
+    await host.says("RECORDING");
+    assert.equal(host.bar().red, true);
+    assert.equal(t.meetingRow(id).transcribe, 0);
+    await host.tick();
+    assert.equal(r1.status, "UPLOADING", "stopped");
+    assert.equal(t.meetingRow(id).transcribe, 0);
+    await host.says("IDLE");
+    assert.equal(host.bar().text, "Recording starts when someone else is in the call.");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a guest who just came in can stop the recording, before the platform heard of them; from the waiting room there is no button", async () => {
+  const t = await setup();
+  try {
+    const cookie = (await login(t, FOUNDER))!;
+    t.enter(await t.join({ room: "", as: "host" }, cookie));
+    const guest = await pageOf(t);
+    const id = guest.place.meetingId;
+    const me = participantsOf(id).find((p) => p.name === "Ann")!.custom_participant_id;
+    const boss = participantsOf(id).find((p) => p.name !== "Ann")!.custom_participant_id;
+    assert.equal((await t.record({ meetingId: id, action: "start", people: [me] }, cookie)).status, 200);
+    await guest.waiting();
+    await guest.says("RECORDING");
+    assert.deepEqual(guest.bar(), { text: "Waiting for the host to let you in\u2026 This call is being recorded and transcribed.", button: null, red: true });
+    await guest.others([boss]);
+    await guest.joined();
+    assert.equal(guest.bar().button, "Stop recording");
+    await guest.press();
+    assert.deepEqual(guest.posted.filter((x) => x.body.action === "stop").map((x) => x.status), [403]);
+    assert.deepEqual(guest.bar(), { text: "Stopping the recording\u2026", button: null, red: true });
+    t.enter({ j: guest.place });
+    await guest.tick();
+    assert.deepEqual(guest.posted.filter((x) => x.body.action === "stop").map((x) => x.status), [403, 200]);
+    assert.equal(active(), 0);
+    assert.deepEqual(guest.bar(), { text: "Recording stopped.", button: null, red: false });
+    // Never heard of: the guest reads why, next to the button
+    await guest.says("IDLE");
+    assert.equal((await t.record({ meetingId: id, action: "start", people: [me] }, cookie)).status, 200);
+    t.db.prepare("DELETE FROM meet_presence WHERE custom_id = ?").run(me);
+    await guest.says("RECORDING");
+    await guest.press();
+    for (let i = 0; i < 10; i++) await guest.tick();
+    assert.deepEqual(guest.bar(), { text: "\u25CF This call is being recorded and transcribed. Only people in this call can stop the recording.", button: "Stop recording", red: true });
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a guest left alone isn't recorded either; a guest's page that lost sight of the others doesn't stop it for them", async () => {
+  const t = await setup();
+  try {
+    const cookie = (await login(t, FOUNDER))!;
+    const boss = await t.join({ room: "", as: "host" }, cookie);
+    t.enter(boss);
+    const guest = await pageOf(t);
+    const id = guest.place.meetingId;
+    t.enter({ j: guest.place });
+    const bossId = participantsOf(id).find((p) => p.name !== "Ann")!.custom_participant_id;
+    await guest.others([bossId]);
+    await guest.joined();
+    assert.equal((await t.record({ meetingId: id, action: "start" }, cookie)).status, 200);
+    await guest.says("RECORDING");
+    await guest.others([]);
+    await guest.tick();
+    assert.equal(active(), 1, "the host is still in the call, as the platform knows");
+    assert.equal(guest.bar().red, true);
+    t.db.prepare("UPDATE meet_presence SET left_at = ? WHERE custom_id = ?").run(clock, bossId);
+    await guest.tick();
+    assert.equal(active(), 0);
+  } finally {
     t.c.cleanup();
   }
 });

@@ -25,7 +25,7 @@ An app asks for `"meet": true` in its openpolsia.json and gets `env.MEET`. That 
 
 - `/meet` on the company's domain (a redirect page in the website) opens the company room; a booking gets its own room (add-booking, `meet` in config.js).
 - The host signs in (the founder's email, a link from the company address); guests type their name and wait in the waiting room until the host lets them in.
-- Recording is off until the host turns it on. While it records, everyone sees "This call is being recorded" and anyone can stop it.
+- Recording is off until the host turns it on, and runs only while someone else is in the call (since 19 December 2026): pressed alone it waits, with one person left it stops. While it records, everyone sees "This call is being recorded" and anyone can stop it.
 - After the call: the notes document, the timeline line, the follow-up draft.
 
 ## Not now
