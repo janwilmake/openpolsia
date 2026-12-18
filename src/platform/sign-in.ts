@@ -358,15 +358,19 @@ async function emailLinkPage(
   const at: At = { lang, url, next };
   const token = String((form ? form.get("token") : url.searchParams.get("token")) || "");
   const expired = () => say(at, "expiredTitle", "expired", 410, minutes, again);
-  if (!EMAIL_LINK_TOKEN.test(token)) return expired();
+  const now = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  // Opened again by someone signed in (the email as their way in: 17 Dec
+  // 2026, four times in a quarter of an hour): on to the page, as /sign-in
+  // itself does. The link signs no one in
+  const dead = () => (now && request.method !== "POST" ? see(url.origin + next) : expired());
+  if (!EMAIL_LINK_TOKEN.test(token)) return dead();
   const email = await emailLinkAddress(env.DB, token);
-  if (!email) return expired();
+  if (!email) return dead();
   // Never into an account that signs in with Google or Microsoft (checked before it is used up)
   if (await signsInWithGoogle(env.DB, email)) {
     const words = (await providerWords(env.DB, email, stringsOf(lang).signIn.or)) || "Google";
     return say(at, "useTitle", "use", 403, { email, provider: words }, again);
   }
-  const now = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   const current = now ? String(now.user.email || "").toLowerCase() : "";
   if (request.method !== "POST") {
     // Signed in as that address already: on, the link left unused
