@@ -293,10 +293,11 @@ export const TIKTOK = {
  *  former site (brand.ts): it stays, as TikTok knows it. */
 export const TIKTOK_SITE = "https://firmkit.cc";
 /** The sites whose https://<site>/connect/<network>/callback are registered
- *  with the other networks' apps (LinkedIn, X, Meta, Google, Reddit,
- *  Pinterest): firmkit.ai's since 19 December 2026; a new network's app needs
- *  all three (docs/social-apps/README.md). A brand's site not in it makes its
- *  connect links on the brand's former site that is (socialLinkOrigin). */
+ *  with the other networks' apps (LinkedIn, X, Meta, YouTube, Pinterest;
+ *  firmkit.ai's since 19 December 2026). An app made later (Reddit, Google
+ *  Business, LinkedIn pages) needs all three before its keys go on prod
+ *  (docs/social-apps/README.md). A brand's site not in it makes its connect
+ *  links on the brand's former site that is (socialLinkOrigin). */
 export const SOCIAL_SITES: readonly string[] = ["openpolsia.com", "firmkit.ai", "firmkit.cc"];
 /** Where a connect link goes for a connection on this origin: TikTok's on
  *  TIKTOK_SITE for any brand's site; the others' on that site when it is in
