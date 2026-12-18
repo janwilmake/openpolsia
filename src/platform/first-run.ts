@@ -95,8 +95,23 @@ export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, pla
       : fill(t.connectLink, { brand: brand.name, link: `${site}${ai ? addPath(ai) : CONNECT_PATH}` });
   // The account's own address for the plan by email (plan-mail.ts): only for a signed-in founder
   const mail = planCode ? ` ${fill(t.emailPlan, { address: planAddress(brand, planCode) })}` : "";
-  return `${fill(t.message, { url: `${site}${START_SKILL_PATH}` })} ${connect}${mail}`;
+  return `${fill(t.message, { url: startSkillUrl(brand) })} ${connect}${mail}`;
 };
+
+/** start.md's address with a version of its text (?v=): an AI that cached an
+ *  older start.md (Claude's fetch did, 18 Dec: no widgets) reads the new one
+ *  as soon as the text changes. The page itself ignores the ?v. */
+export const startSkillUrl = (brand: Brand): string => `https://${brand.siteDomain}${START_SKILL_PATH}?v=${textVersion(startSkill(brand))}`;
+
+/** 8 hex characters of FNV-1a over the text: changes when the text does */
+function textVersion(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
 
 /** /start.md: the interview the founder's own AI runs. Written naming
  *  OpenPolsia, served in the host's brand. Short enough to paste whole

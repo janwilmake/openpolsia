@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { BRANDS } from "../src/platform/brand";
-import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill } from "../src/platform/first-run";
+import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill, startSkillUrl } from "../src/platform/first-run";
 import { firstCompanyStep, firstPlanStep } from "../src/platform/onboarding";
 import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
@@ -214,6 +214,8 @@ await test("the message the buttons fill in: only start.md's address, in every l
     for (const brand of [BRANDS.openpolsia, BRANDS.firmkit]) {
       const m = interviewMessage(brand, lang);
       assert.ok(m.includes(`https://${brand.siteDomain}/start.md`) && !/\{\w+\}/.test(m), lang);
+      // A version of the text in the link, so an AI's cached older start.md isn't used (18 Dec)
+      assert.ok(m.includes(startSkillUrl(brand)) && /\/start\.md\?v=[0-9a-f]{8}\b/.test(m), `${lang}: versioned link`);
       assert.ok(m.includes(`https://${brand.siteDomain}/add`) && !m.includes(`https://${brand.siteDomain}/add/`), `${lang}: the copied message connects through the choice of AI`);
       for (const ai of ["claude", "grok-bot"] as const) {
         const mine = interviewMessage(brand, lang, ai);
