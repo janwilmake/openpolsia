@@ -193,8 +193,10 @@ await test("Mermaid as vendored: the file matches the integrity the pages ask fo
   const wr = JSON.parse(readFileSync("wrangler.json", "utf8"));
   assert.deepEqual(wr.assets, { directory: "./static", binding: "ASSETS", run_worker_first: true }, "every request reaches the Worker first: nothing in static/ is served by itself, on any host");
   for (const [name, env] of Object.entries(wr.env || {}) as [string, any][]) if (env.assets) assert.deepEqual(env.assets, wr.assets, name);
-  // Only Mermaid and its licence in static/ (each file there is uploaded)
-  assert.deepEqual(readdirSync("static", { recursive: true }).map(String).sort(), ["mermaid", "mermaid/LICENSE", "mermaid" + MERMAID_ASSET.slice("/mermaid".length)].sort());
+  // Only Mermaid and its licence, and the connect video's files (first-run.ts
+  // CONNECT_VIDEO; first-run-test checks them), in static/ (each file there is uploaded)
+  const video = ["video", "video/connect-claude.mp4", "video/connect-claude.jpg", "video/connect-claude.en.vtt"];
+  assert.deepEqual(readdirSync("static", { recursive: true }).map(String).sort(), ["mermaid", "mermaid/LICENSE", "mermaid" + MERMAID_ASSET.slice("/mermaid".length), ...video].sort());
   // Never imported by the Worker's code
   const src = (readdirSync("src", { recursive: true }) as string[]).filter((f) => /\.(ts|js)$/.test(f));
   for (const f of src) assert.ok(!/(from\s+|import\(\s*|require\(\s*)["'](mermaid(\/[^"']*)?|[^"']*static\/mermaid[^"']*|[^"']*\/mermaid[^"'/]*\.m?js)["']/.test(readFileSync("src/" + f, "utf8")), "src/" + f + " imports Mermaid");

@@ -171,7 +171,7 @@ import { landingServer } from "./platform/pages/landing";
 import { WAITLIST_PATH, handleWaitlist, invitesOf, seenWaiting, standing, waitingView, waitlistTick } from "./platform/waitlist";
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { handleHelpStuck } from "./platform/help-count";
-import { handleFirstRun } from "./platform/first-run";
+import { connectVideoAsset, handleFirstRun } from "./platform/first-run";
 import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook, withSiteFooter } from "./platform/pages/info-pages";
@@ -710,6 +710,9 @@ const worker = {
     // The logo as PNG (stores, home screens; logo.ts)
     const logo = logoResponse(url.pathname);
     if (logo) return logo;
+    // Jan's video on /add/claude, its poster and captions (static/video/; first-run.ts)
+    const connectVideo = await connectVideoAsset(request, env, url);
+    if (connectVideo) return connectVideo;
 
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
     // browser (mcpPageWanted) signed in gets its connected agents, signed
