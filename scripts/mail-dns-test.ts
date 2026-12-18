@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { MAIL_DNS_DAILY, applyMailDns, cleanSpf, knownRegisteredAt, mailDnsTick, mergeSpf, planMailDns, wasCopied, type MailDnsFacts, type ZoneRecord } from "../src/capabilities/email/mail-dns";
+import { MAIL_DNS_BATCH, applyMailDns, cleanSpf, mailDnsHint, knownRegisteredAt, mailDnsTick, mergeSpf, planMailDns, wasCopied, type MailDnsFacts, type ZoneRecord } from "../src/capabilities/email/mail-dns";
 import { domainProgress } from "../src/capabilities/domains/domain-progress";
 import type { MailRecord } from "../src/capabilities/email/mail-domain";
 
@@ -78,6 +78,8 @@ await test("moved zone with mijndomein leftovers, the site here: our DMARC at th
   assert.equal(check(p, "mx").todo, `Mail to ${D} comes here`);
   // The previous policy was none: ours is none too (never stricter)
   assert.ok(planMailDns(facts({ dmarcSeen: "v=DMARC1; p=none; rua=mailto:dmarc@reportdmarc.nl" })).fixes.some((f) => f.content === "v=DMARC1; p=none"));
+  // Applied to part of the mail (pct): ours too
+  assert.ok(planMailDns(facts({ dmarcSeen: "v=DMARC1; p=reject; pct=25" })).fixes.some((f) => f.content === "v=DMARC1; p=reject; pct=25"));
   // DNS didn't answer for the old policy: nothing replaced yet (never weaker by accident)
   const unknown = planMailDns(facts({ dmarcSeen: null }));
   assert.ok(!unknown.fixes.some((f) => f.group === "dmarc"));
@@ -123,6 +125,9 @@ await test("SPF: Microsoft 365 with its own MX, a founder's own include, an SPF 
   const kept = planMailDns(facts({ records: own }));
   assert.ok(!kept.fixes.some((f) => f.group === "spf"));
   assert.equal(check(kept, "spf").state, "done");
+  // Cleaned once: the old record the founder puts back stays (only their ask, force, cleans it again)
+  assert.ok(!planMailDns(facts({ spfSetBefore: true })).fixes.some((f) => f.group === "spf"));
+  assert.ok(planMailDns(facts({ spfSetBefore: true, force: true })).fixes.some((f) => f.group === "spf"));
   // In a zone bought here (nothing copied): the founder's SPF is never judged or changed
   assert.ok(!planMailDns(facts({ copied: [] })).fixes.some((f) => f.group === "spf"));
   // Exact copies only: a copied SPF changed since isn't the old host's
@@ -204,6 +209,13 @@ await test("domain steps: verified email with a record to fix stays open with on
   const done = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: [{ key: "dmarc", name: "DMARC", state: "done", todo: "p=none" }], dnsHere: true } });
   assert.equal(done.steps.find((s) => s.key === "mail")!.state, "done");
   assert.equal(done.done, true);
+  // DMARC missing at the founder's own provider, or they removed ours: advice, the step stays done
+  const outside = planMailDns(facts({ ours: false, copied: [], records: without("r5"), dmarcSeen: "" }));
+  const hinted = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: outside.checks, dnsHere: false, hint: mailDnsHint(outside.checks) } });
+  const step = hinted.steps.find((s) => s.key === "mail")!;
+  assert.equal(step.state, "done");
+  assert.equal(step.ask, undefined);
+  assert.match(step.note!, /^DMARC: No DMARC policy at _dmarc\.letter\.example \(add TXT _dmarc\.letter\.example: v=DMARC1; p=none\)$/);
 });
 
 // ---------- End to end: D1, Cloudflare, DNS and RDAP faked ----------
@@ -295,7 +307,8 @@ function publicAnswers(name: string, type: string) {
   const here = all.filter((r) => r.name === name);
   const cname = here.find((r) => r.type === "CNAME");
   const data = (r: ZoneRecord) => (r.type === "TXT" ? `"${r.content.replace(/^"|"$/g, "")}"` : r.type === "MX" ? `${r.priority ?? 10} ${r.content}.` : r.content);
-  if (cname && type !== "CNAME") {
+  // Followed at _dmarc only (an apex CNAME is flattened: its MX and TXT show as they are)
+  if (cname && type !== "CNAME" && name.startsWith("_dmarc.")) {
     const target = cname.content;
     return [{ name, type: T.CNAME, data: target + "." }, ...(target === "dmarc-reject.mijndomein.nl" && type === "TXT" ? [{ name: target, type: T.TXT, data: `"${SEEN}"` }] : [])];
   }
@@ -346,7 +359,8 @@ await test("the founder removes our DMARC: the daily run leaves it (advice and a
   assert.equal(writes(), before, "not written again by ourselves");
   const view = (await applyMailDns(env(d1), "c1", D, { now: NOW, write: false }))!;
   assert.equal(view.checks.find((c) => c.key === "dmarc")!.state, "fix");
-  assert.equal(view.ask, `Fix the email records of ${D}.`);
+  assert.equal(view.ask, undefined, "their choice: nothing for us to do");
+  assert.match(view.hint!, /add TXT _dmarc\.letter\.example: v=DMARC1; p=none/);
   const asked = (await applyMailDns(env(d1), "c1", D, { now: NOW, force: true }))!;
   assert.deepEqual(asked.fixed, [`create TXT _dmarc.${D} v=DMARC1; p=none (no DMARC policy)`]);
 });
@@ -415,17 +429,67 @@ await test("Cloudflare refusing: a 429 stops every write (all tried again next r
   assert.deepEqual(at("z1", D).filter((x) => x.includes("spf1")), ["TXT v=spf1 include:servers.mcsv.net ~all"]);
 });
 
-await test("RDAP: looked up once per domain, also when it times out (not known then, never asked again)", async () => {
+await test("RDAP: looked up once per domain; when it said nothing, again at most hourly during the first day, then never", async () => {
   resetNet();
   const { d1 } = freshDb();
   net.rdapTimeout = true;
   assert.equal(await knownRegisteredAt(d1, D, true, NOW), null);
-  assert.equal(await knownRegisteredAt(d1, D, true, NOW), null);
-  assert.equal(net.rdap, 1);
+  assert.equal(await knownRegisteredAt(d1, D, true, NOW + 30 * 60_000), null);
+  assert.equal(net.rdap, 1, "not again within the hour");
+  assert.equal(await knownRegisteredAt(d1, D, true, NOW + 2 * 3600_000), null);
+  assert.equal(net.rdap, 2, "again after an hour");
   net.rdapTimeout = false;
-  assert.equal(await knownRegisteredAt(d1, "fresh.example", true, NOW), new Date(NOW - 13 * 3600_000).toISOString());
-  assert.equal(await knownRegisteredAt(d1, "fresh.example", true, NOW), new Date(NOW - 13 * 3600_000).toISOString());
-  assert.equal(net.rdap, 2);
+  assert.equal(await knownRegisteredAt(d1, D, true, NOW + 4 * 3600_000), new Date(NOW - 13 * 3600_000).toISOString());
+  assert.equal(net.rdap, 3);
+  assert.equal(await knownRegisteredAt(d1, D, true, NOW + 6 * 3600_000), new Date(NOW - 13 * 3600_000).toISOString());
+  assert.equal(net.rdap, 3, "known: never again");
+  net.rdapTimeout = true;
+  await knownRegisteredAt(d1, "late.example", true, NOW);
+  net.rdapTimeout = false;
+  assert.equal(await knownRegisteredAt(d1, "late.example", true, NOW + 30 * 3600_000), null, "past the first day: the age doesn't matter any more");
+  assert.equal(net.rdap, 4);
+});
+
+await test("the old host's DMARC deleted, ours refused: the next run writes ours as strict (p=quarantine), not p=none", async () => {
+  resetNet();
+  const { db, d1 } = freshDb();
+  net.fail.push({ when: (m) => m === "POST", status: 400 });
+  const first = (await applyMailDns(env(d1), "c1", D, { now: NOW }))!;
+  assert.equal(first.failed.length, 1);
+  assert.deepEqual(at("z1", `_dmarc.${D}`), []);
+  assert.equal((db.prepare(`SELECT dmarc_pending FROM mail_domain WHERE domain = ?`).get(D) as any).dmarc_pending, "v=DMARC1; p=quarantine");
+  // Public DNS now shows no DMARC at all; the CNAME is gone from the zone
+  const view = (await applyMailDns(env(d1), "c1", D, { now: NOW, write: false }))!;
+  assert.equal(view.ask, `Fix the email records of ${D}.`);
+  const second = (await applyMailDns(env(d1), "c1", D, { now: NOW }))!;
+  assert.deepEqual(second.fixed, [`create TXT _dmarc.${D} v=DMARC1; p=quarantine (the previous host's DMARC)`]);
+  assert.deepEqual(at("z1", `_dmarc.${D}`), ["TXT v=DMARC1; p=quarantine"]);
+  const row = db.prepare(`SELECT dmarc_pending, dmarc_set_at FROM mail_domain WHERE domain = ?`).get(D) as any;
+  assert.equal(row.dmarc_pending, null);
+  assert.ok(row.dmarc_set_at);
+});
+
+await test("the founder puts the old SPF back after we cleaned it: it stays", async () => {
+  resetNet();
+  const { d1 } = freshDb();
+  await applyMailDns(env(d1), "c1", D, { now: NOW });
+  const spf = zones.z1.records.find((r) => r.name === D && r.type === "TXT" && r.content.startsWith("v=spf1"))!;
+  spf.content = SPF_OLD;
+  const before = writes();
+  const again = (await applyMailDns(env(d1), "c1", D, { now: NOW }))!;
+  assert.equal(writes(), before);
+  assert.equal(again.checks.find((c) => c.key === "spf")!.state, "done");
+});
+
+await test("the cron: a domain Cloudflare always refuses moves the cursor too, so the rest aren't held up", async () => {
+  resetNet();
+  const { db, d1 } = freshDb();
+  net.fail.push({ when: (m, p) => m === "GET" && p.includes("/zones/z1/"), status: 403 });
+  await mailDnsTick(env(d1), { now: NOW, all: true });
+  assert.ok((db.prepare(`SELECT mail_dns_checked_at FROM mail_domain WHERE domain = ?`).get(D) as any).mail_dns_checked_at, "checked, though it failed");
+  net.cf = [];
+  await mailDnsTick(env(d1), { now: NOW + 3600_000, all: true });
+  assert.ok(!net.cf.some((c) => c.includes("/zones/z1/")), "not first in the queue again the next hour");
 });
 
 await test("the cron: just verified in our zones every 15 minutes; daily the longest unchecked first, a few a run, each once a day", async () => {
@@ -442,7 +506,7 @@ await test("the cron: just verified in our zones every 15 minutes; daily the lon
   assert.ok(net.cf.some((c) => c.includes("/zones/z2/")), "the granted zone, not checked yet");
   assert.ok(!net.cf.some((c) => c.includes("/zones/z1/")), "checked within the day: not again");
   assert.ok(!net.cf.some((c) => c.includes("/zones/z3/")), "another company's zone is never asked");
-  assert.ok(MAIL_DNS_DAILY >= 10 && MAIL_DNS_DAILY <= 100);
+  assert.ok(MAIL_DNS_BATCH >= 5 && MAIL_DNS_BATCH <= 20);
 });
 
 globalThis.fetch = realFetch;

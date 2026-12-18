@@ -30,7 +30,10 @@
 // - DMARC the previous host's: copied in the DNS move (dns_move.copied),
 //   a CNAME to a known web host (WEB_HOSTS: mijndomein's
 //   dmarc-reject.mijndomein.nl, its policy and its reports). Replaced by
-//   ours at the strength it had, never stronger. A CNAME to anything else
+//   ours at the strength it had (p and pct), never stronger. Cloudflare
+//   allows no TXT next to a CNAME, so the CNAME goes first: the value
+//   meant is kept (mail_domain.dmarc_pending) and a retry writes that, not
+//   p=none. A CNAME to anything else
 //   (Valimail, EasyDMARC, dmarcian, OnDMARC, the founder's other domain)
 //   is the founder's and stays.
 // - The domain's SPF, only the record(s) copied in the move, only when all
@@ -40,12 +43,13 @@
 //   (WEB_HOSTS: it relays its sites' contact forms), "mx" (ours receives,
 //   never sends), "a" when the domain points at us, "ptr". Other senders
 //   (a newsletter tool's include, ip4) stay; two copied records become one.
+//   Once (mail_domain.spf_set_at): an old record the founder puts back stays.
 // Never changed: an SPF or DMARC added since the move or in a zone bought
 // here (the founder's: a deliberate p=reject stays), and nothing at all in
 // a zone that isn't ours (advice only: the record to set at the provider).
 // Runs when email is set up (setupEmail domain, also asked again), when a
 // DNS move turns active (dnsMoveTick), within 30 minutes of a domain's
-// verification and daily, a few at a time (mailDnsTick). The views
+// verification and each domain once a day, a few an hour (mailDnsTick). The views
 // (emailSetupStatus, domainStatus steps) only read, from public DNS: no
 // Cloudflare call, no RDAP lookup.
 import type { Env } from "../../platform/types";
@@ -99,6 +103,10 @@ export interface MailDnsFacts {
   dmarcSeen: string | null;
   /** We wrote its DMARC before (mail_domain.dmarc_set_at): not again by ourselves */
   dmarcSetBefore?: boolean;
+  /** The old host's DMARC went, ours (this value) didn't come yet (mail_domain.dmarc_pending) */
+  dmarcPending?: string | null;
+  /** We cleaned its SPF before (mail_domain.spf_set_at): not again by ourselves */
+  spfSetBefore?: boolean;
   /** The founder asked (setupEmail domain again): DMARC may be written again */
   force?: boolean;
   registeredAt?: string | null;
@@ -150,7 +158,14 @@ const policyOf = (v: string | null): string => {
   const p = (v && isDmarc(v) ? dmarcTags(v).p || "" : "").toLowerCase();
   return STRENGTH.includes(p) ? p : "none";
 };
-export const ourDmarc = (p = "none") => `v=DMARC1; p=${STRENGTH.includes(p) ? p : "none"}`;
+/** Our DMARC value: p, and pct when the one it replaces applied it to part of the mail */
+export const ourDmarc = (p = "none", pct?: number) =>
+  `v=DMARC1; p=${STRENGTH.includes(p) ? p : "none"}${p !== "none" && pct !== undefined && pct >= 0 && pct < 100 ? `; pct=${Math.floor(pct)}` : ""}`;
+/** Ours as strict as `v`, never stricter: its p and pct */
+const asStrict = (v: string | null) => {
+  const pct = v && isDmarc(v) && /^\d+$/.test(dmarcTags(v).pct || "") ? Number(dmarcTags(v).pct) : undefined;
+  return ourDmarc(policyOf(v), pct);
+};
 
 /** The report addresses' domains outside `domain` (a third party gets them) */
 function foreignReports(v: string, domain: string): string[] {
@@ -266,7 +281,7 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
     : { key: "spf", name: "SPF", state: "fix", todo: `send.${d}'s SPF record isn't verified yet`, ...(sendSpf[0] ? { record: { type: sendSpf[0].type, name: sendSpf[0].fqdn, value: sendSpf[0].value } } : {}) };
   // Only the previous host's (every SPF record copied in the move), only
   // when all the domain's mail comes here; the founder's stays as it is
-  if (sendOk && f.ours && allOurs && spf.length && spf.every((r) => wasCopied(r, f.copied))) {
+  if (sendOk && f.ours && (!f.spfSetBefore || f.force) && allOurs && spf.length && spf.every((r) => wasCopied(r, f.copied))) {
     const o = { mxOurs: true, apexAtUs: atUs(f.records, d), siteAtUs: atUs(f.records, d) && atUs(f.records, `www.${d}`) };
     const cleaned = spf.map((r) => cleanSpf(valueOf(r), o));
     const merged = mergeSpf(cleaned.map((c) => c.value));
@@ -294,15 +309,15 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
     const target = host(cname.content);
     if (wasCopied(cname, f.copied) && WEB_HOSTS.some((h) => under(target, h))) {
       // The previous host's policy and reports: ours instead, as strict, never stricter
-      const p = policyOf(seen);
+      const value = asStrict(seen);
       leftovers.push(`DMARC → ${target}`);
       if (f.ours && f.dmarcSeen === null) checks.push({ key: "dmarc", name: "DMARC", state: "waiting", todo: `${dmarcName} points at ${target}, the previous host's: DNS didn't answer for it, checked again later` });
       else {
         const away = seen ? foreignReports(seen, d) : [];
-        checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `${dmarcName} points at ${target}, the previous host's policy${away.length ? `, its reports go to ${away.join(", ")}` : ""}: ours instead (p=${p})`, record: { type: "TXT", name: dmarcName, value: ourDmarc(p) } });
+        checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `${dmarcName} points at ${target}, the previous host's policy${away.length ? `, its reports go to ${away.join(", ")}` : ""}: ours instead (${value.slice(10)})`, record: { type: "TXT", name: dmarcName, value } });
         if (mayWrite) {
           fixes.push({ op: "delete", group: "dmarc", id: cname.id, type: "CNAME", name: dmarcName, content: target, why: "the previous host's DMARC" });
-          fixes.push({ op: "create", group: "dmarc", type: "TXT", name: dmarcName, content: ourDmarc(p), why: "the previous host's DMARC" });
+          fixes.push({ op: "create", group: "dmarc", type: "TXT", name: dmarcName, content: value, why: "the previous host's DMARC" });
         }
       }
     } else {
@@ -314,6 +329,10 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
     const v = valueOf(txts[0]);
     const away = foreignReports(v, d);
     checks.push({ key: "dmarc", name: "DMARC", state: "done", todo: `p=${policyOf(v)}${away.length ? `; its reports go to ${away.join(", ")}` : ""}` });
+  } else if (f.ours && f.dmarcPending && isDmarc(f.dmarcPending)) {
+    // The old host's went, ours didn't come: the value meant, as strict as the old one
+    checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `No DMARC policy at ${dmarcName}: we add ours (${f.dmarcPending.slice(10)}), as strict as the previous host's`, record: { type: "TXT", name: dmarcName, value: f.dmarcPending } });
+    fixes.push({ op: "create", group: "dmarc", type: "TXT", name: dmarcName, content: f.dmarcPending, why: "the previous host's DMARC" });
   } else {
     checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `No DMARC policy at ${dmarcName}${mayWrite ? ": we add one (p=none)" : ""}`, record: { type: "TXT", name: dmarcName, value: ourDmarc() } });
     if (mayWrite) fixes.push({ op: "create", group: "dmarc", type: "TXT", name: dmarcName, content: ourDmarc(), why: "no DMARC policy" });
@@ -337,17 +356,27 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
   return { checks, fixes };
 }
 
-/** The one thing for the founder's AI: none when all is done, or when the
- *  founder changes it at their own provider. */
-export function mailDnsAsk(domain: string, checks: MailCheck[], ours: boolean): string | undefined {
-  return ours && checks.some((c) => c.state === "fix") ? `Fix the email records of ${domain}.` : undefined;
+/** The one thing for the founder's AI: only when there is something we
+ *  write (a zone ours). Else none: what's left is the founder's to do at
+ *  their provider, or their own choice (they removed our DMARC). */
+export function mailDnsAsk(domain: string, fixes: MailFix[], ours: boolean): string | undefined {
+  return ours && fixes.length ? `Fix the email records of ${domain}.` : undefined;
+}
+
+/** Advice for a record to fix that we don't write: the first, with the record to add */
+export function mailDnsHint(checks: MailCheck[]): string | undefined {
+  const c = checks.find((x) => x.state === "fix");
+  if (!c) return undefined;
+  return `${c.name}: ${c.todo}${c.record ? ` (add ${c.record.type} ${c.record.name}: ${c.record.value})` : ""}`;
 }
 
 // ---------- When a domain was registered: looked up once ----------
 
 /** When the domain was registered: bought here (domain_registration), else
- *  what RDAP said once (domain_registered). lookUp: ask RDAP when it was
- *  never asked (set-ups, moves, the cron; never the views, which poll). */
+ *  what RDAP said (domain_registered). lookUp: ask RDAP when it was never
+ *  asked, or said nothing, again at most hourly within the first
+ *  NEW_DOMAIN_QUIET_MS of the first ask (only then does the age matter):
+ *  set-ups, moves, the cron; never the views, which poll. */
 export async function knownRegisteredAt(db: D1Database, domain: string, lookUp = false, now = Date.now()): Promise<string | null> {
   const d = host(domain);
   const reg = await db
@@ -356,12 +385,19 @@ export async function knownRegisteredAt(db: D1Database, domain: string, lookUp =
     .first<{ registered_at: string | null }>()
     .catch(() => null);
   if (reg?.registered_at) return reg.registered_at;
-  const seen = await db.prepare(`SELECT registered_at FROM domain_registered WHERE domain = ?`).bind(d).first<{ registered_at: string | null }>().catch(() => null);
-  if (seen || !lookUp) return seen?.registered_at ?? null;
+  const seen = await db
+    .prepare(`SELECT registered_at, looked_at, retried_at FROM domain_registered WHERE domain = ?`)
+    .bind(d)
+    .first<{ registered_at: string | null; looked_at: string; retried_at: string | null }>()
+    .catch(() => null);
+  if (seen?.registered_at || !lookUp) return seen?.registered_at ?? null;
+  if (seen && (now - Date.parse(seen.looked_at) > NEW_DOMAIN_QUIET_MS || now - Date.parse(seen.retried_at || seen.looked_at) < 3600_000)) return null;
   const at = await registeredAt(d);
-  await db
-    .prepare(`INSERT INTO domain_registered (domain, registered_at, looked_at) VALUES (?, ?, ?) ON CONFLICT(domain) DO NOTHING`)
-    .bind(d, at, new Date(now).toISOString())
+  const t = new Date(now).toISOString();
+  await (seen
+    ? db.prepare(`UPDATE domain_registered SET registered_at = ?, retried_at = ? WHERE domain = ?`).bind(at, t, d)
+    : db.prepare(`INSERT INTO domain_registered (domain, registered_at, looked_at) VALUES (?, ?, ?) ON CONFLICT(domain) DO NOTHING`).bind(d, at, t)
+  )
     .run()
     .catch(() => null);
   return at;
@@ -372,7 +408,13 @@ export async function knownRegisteredAt(db: D1Database, domain: string, lookUp =
 const CF = "https://api.cloudflare.com/client/v4";
 type CfOut<T> = { ok: true; result: T } | { ok: false; status: number; error: string };
 
-async function cf<T>(token: string, method: string, path: string, body?: unknown): Promise<CfOut<T>> {
+/** Subrequests used (a cron run stops at its budget) */
+export interface Spent {
+  n: number;
+}
+
+async function cf<T>(token: string, method: string, path: string, body: unknown, spent: Spent): Promise<CfOut<T>> {
+  spent.n++;
   try {
     const res = await fetch(CF + path, {
       method,
@@ -391,10 +433,10 @@ async function cf<T>(token: string, method: string, path: string, body?: unknown
 const NAMES = (d: string) => [d, `www.${d}`, `_dmarc.${d}`];
 
 /** The zone's records at the domain, www and _dmarc, from Cloudflare (ours, before writing) */
-async function zoneRecords(token: string, zoneId: string, d: string): Promise<ZoneRecord[] | null> {
+async function zoneRecords(token: string, zoneId: string, d: string, spent: Spent): Promise<ZoneRecord[] | null> {
   const out: ZoneRecord[] = [];
   for (const name of NAMES(d)) {
-    const r = await cf<{ id: string; type: string; name: string; content: string; priority?: number }[]>(token, "GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(name)}&per_page=100`);
+    const r = await cf<{ id: string; type: string; name: string; content: string; priority?: number }[]>(token, "GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(name)}&per_page=100`, undefined, spent);
     if (!r.ok) return null;
     for (const x of r.result) out.push({ id: x.id, type: String(x.type), name: String(x.name), content: String(x.content), ...(typeof x.priority === "number" ? { priority: x.priority } : {}) });
   }
@@ -402,10 +444,11 @@ async function zoneRecords(token: string, zoneId: string, d: string): Promise<Zo
 }
 
 /** The same names as public DNS shows them (a zone not ours, and the views) */
-async function publicRecords(d: string): Promise<ZoneRecord[]> {
+async function publicRecords(d: string, spent: Spent): Promise<ZoneRecord[]> {
   const out: ZoneRecord[] = [];
   const types = { A: 1, CNAME: 5, MX: 15, TXT: 16, AAAA: 28 } as const;
   const ask = async (name: string, type: keyof typeof types) => {
+    spent.n++;
     for (const a of (await doh(name, type))?.answers || []) {
       if (a.name !== name || a.type !== types[type]) continue;
       if (type === "MX") {
@@ -438,6 +481,8 @@ export interface MailDnsResult {
   /** Changes Cloudflare refused (tried again on the next run) */
   failed: string[];
   ask?: string;
+  /** A record to fix that we don't write (the founder's provider, or their choice): what to add */
+  hint?: string;
 }
 
 /** Check the email domain's records and, where its zone is ours and
@@ -449,24 +494,28 @@ export async function applyMailDns(
   env: Env,
   companyId: string,
   domain: string,
-  opts: { write?: boolean; force?: boolean; now?: number; row?: MailDomainRow } = {}
+  opts: { write?: boolean; force?: boolean; now?: number; row?: MailDomainRow; spent?: Spent } = {}
 ): Promise<MailDnsResult | null> {
+  const spent = opts.spent ?? { n: 0 };
   try {
     const d = host(domain);
     const write = opts.write !== false;
     const row = opts.row ?? (await getMailDomain(env.DB, companyId, d));
     if (!row || row.status === "failed" || !row.resend_domain_id) return null;
     const now = opts.now ?? Date.now();
+    const set = (sql: string, ...v: unknown[]) => env.DB.prepare(`UPDATE mail_domain SET ${sql} WHERE company_id = ? AND domain = ?`).bind(...v, companyId, d).run();
+    // The cron's cursor moves first: a domain that always fails doesn't hold up the rest
+    if (write) await set(`mail_dns_checked_at = ?`, new Date(now).toISOString()).catch(() => null);
     const owner = await zoneOwner(env.DB, d).catch(() => null);
     const acct = owner && owner.companyId === companyId ? edgeAccount(env, owner.account) : null;
     let zoneId = acct ? owner!.zoneId : null;
     if (acct && !zoneId && write) {
-      const z = await cf<{ id: string; name: string }[]>(acct.token, "GET", `/zones?name=${encodeURIComponent(d)}&per_page=5`);
+      const z = await cf<{ id: string; name: string }[]>(acct.token, "GET", `/zones?name=${encodeURIComponent(d)}&per_page=5`, undefined, spent);
       zoneId = z.ok ? z.result.find((x) => host(x.name) === d)?.id ?? null : null;
     }
     const ours = !!acct && (!!zoneId || !write);
     const fromCf = ours && write;
-    const records = fromCf ? await zoneRecords(acct!.token, zoneId!, d) : await publicRecords(d);
+    const records = fromCf ? await zoneRecords(acct!.token, zoneId!, d, spent) : await publicRecords(d, spent);
     if (!records) return { domain: d, ours, checks: [], fixed: [], failed: ["Cloudflare didn't answer: tried again later"] };
     const move = await env.DB.prepare(`SELECT copied FROM dns_move WHERE zone = ? AND company_id = ? AND state = 'active'`)
       .bind(d, companyId)
@@ -489,10 +538,13 @@ export async function applyMailDns(
       records,
       dmarcSeen: await dmarcSeen(d),
       dmarcSetBefore: !!row.dmarc_set_at,
+      dmarcPending: row.dmarc_pending ?? null,
+      spfSetBefore: !!row.spf_set_at,
       force: !!opts.force,
       registeredAt: await knownRegisteredAt(env.DB, d, write, now),
       now
     };
+    spent.n += write ? 2 : 1; // the DMARC lookup, RDAP
     let plan = planMailDns(facts);
     const fixed: string[] = [];
     const failed: string[] = [];
@@ -501,22 +553,28 @@ export async function applyMailDns(
       const stopped = new Set<string>();
       for (const x of plan.fixes) {
         if (stopped.has(x.group) || stopped.has("all")) continue;
+        // Cloudflare takes no TXT next to a CNAME: before the old host's goes, the value meant is kept for a retry
+        if (x.group === "dmarc" && x.op === "delete") {
+          const meant = plan.fixes.find((f) => f.group === "dmarc" && f.op === "create")?.content;
+          if (meant) await set(`dmarc_pending = ?`, meant);
+        }
         const body = { type: x.type, name: x.name, content: x.content, ttl: 1, comment: x.group === "dmarc" ? DMARC_COMMENT : `${OUR_COMMENT} mail` };
         const r: CfOut<unknown> =
           x.op === "create"
-            ? await cf(acct!.token, "POST", `/zones/${zid}/dns_records`, body)
+            ? await cf(acct!.token, "POST", `/zones/${zid}/dns_records`, body, spent)
             : x.id && x.op === "update"
-              ? await cf(acct!.token, "PATCH", `/zones/${zid}/dns_records/${encodeURIComponent(x.id)}`, body)
+              ? await cf(acct!.token, "PATCH", `/zones/${zid}/dns_records/${encodeURIComponent(x.id)}`, body, spent)
               : x.id
-                ? await cf(acct!.token, "DELETE", `/zones/${zid}/dns_records/${encodeURIComponent(x.id)}`)
+                ? await cf(acct!.token, "DELETE", `/zones/${zid}/dns_records/${encodeURIComponent(x.id)}`, undefined, spent)
                 : { ok: false, status: 0, error: "no record id" };
         const line = `${x.op} ${x.type} ${x.name}${x.op === "delete" ? "" : ` ${x.content}`} (${x.why})`;
         if (r.ok) {
           fixed.push(line);
-          if (x.group === "dmarc" && x.op === "create")
-            await env.DB.prepare(`UPDATE mail_domain SET dmarc_set_at = ? WHERE company_id = ? AND domain = ?`).bind(new Date(now).toISOString(), companyId, d).run();
+          if (x.group === "dmarc" && x.op === "create") await set(`dmarc_set_at = ?, dmarc_pending = NULL`, new Date(now).toISOString());
+          if (x.group === "spf" && x.op === "update") await set(`spf_set_at = ?`, new Date(now).toISOString());
         } else {
           failed.push(`${line}: ${r.error}`);
+          if (x.group === "dmarc" && x.op === "delete") await set(`dmarc_pending = NULL`).catch(() => null);
           // The rest of its name waits for the next run (a delete that failed leaves the old one);
           // Cloudflare's rate limit or an outage: nothing more now
           stopped.add(r.status === 429 || r.status >= 500 || r.status === 0 ? "all" : x.group);
@@ -524,28 +582,32 @@ export async function applyMailDns(
       }
       if (fixed.length) console.log("mail dns fixed", fixed.length);
       // As it is now (our DMARC TXT is what public DNS will show); only after a change
-      const after = fixed.length ? await zoneRecords(acct!.token, zoneId!, d) : null;
+      const after = fixed.length ? await zoneRecords(acct!.token, zoneId!, d, spent) : null;
       if (after) {
         const ourTxt = after.find((r) => host(r.name) === `_dmarc.${d}` && r.type.toUpperCase() === "TXT");
-        plan = planMailDns({ ...facts, records: after, dmarcSeen: ourTxt ? valueOf(ourTxt) : facts.dmarcSeen, dmarcSetBefore: facts.dmarcSetBefore || fixed.some((l) => l.startsWith("create TXT _dmarc.")) });
+        const fresh = (await getMailDomain(env.DB, companyId, d)) ?? row;
+        plan = planMailDns({ ...facts, records: after, dmarcSeen: ourTxt ? valueOf(ourTxt) : facts.dmarcSeen, dmarcSetBefore: !!fresh.dmarc_set_at, dmarcPending: fresh.dmarc_pending ?? null, spfSetBefore: !!fresh.spf_set_at });
       }
     }
-    if (write) await env.DB.prepare(`UPDATE mail_domain SET mail_dns_checked_at = ? WHERE company_id = ? AND domain = ?`).bind(new Date(now).toISOString(), companyId, d).run().catch(() => null);
-    const ask = mailDnsAsk(d, plan.checks, ours);
-    return { domain: d, ours, checks: plan.checks, fixed, failed, ...(ask ? { ask } : {}) };
+    const ask = mailDnsAsk(d, plan.fixes, ours);
+    const hint = ask ? undefined : mailDnsHint(plan.checks);
+    return { domain: d, ours, checks: plan.checks, fixed, failed, ...(ask ? { ask } : {}), ...(hint ? { hint } : {}) };
   } catch (e) {
     console.log("mail dns check failed", String(e).slice(0, 120));
     return null;
   }
 }
 
-/** Verified domains checked by the daily run, a run */
-export const MAIL_DNS_DAILY = 40;
+/** Domains a run checks at most, and the subrequests (Cloudflare, DNS,
+ *  RDAP) it may use: a run shares its invocation with other jobs */
+export const MAIL_DNS_BATCH = 10;
+export const MAIL_DNS_SUBREQUESTS = 100;
 
 /** The cron: email domains in zones that are ours, put right. Every 15
- *  minutes those verified in the last 30 minutes; daily the ones checked
- *  longest ago (mail_dns_checked_at, the cursor), MAIL_DNS_DAILY a run, so
- *  the shared Cloudflare token is never asked much at once. */
+ *  minutes those verified in the last 30 minutes; hourly (all) each other
+ *  one once a day, those checked longest ago first (mail_dns_checked_at,
+ *  the cursor): MAIL_DNS_BATCH and MAIL_DNS_SUBREQUESTS a run, so the
+ *  shared Cloudflare token is never asked much at once. */
 export async function mailDnsTick(env: Env, opts: { all?: boolean; now?: number } = {}): Promise<number> {
   const now = opts.now ?? Date.now();
   const ours = `(EXISTS (SELECT 1 FROM domain_registration r WHERE r.domain = m.domain AND r.company_id = m.company_id AND r.state = 'registered' AND r.sandbox = 0)
@@ -554,19 +616,22 @@ export async function mailDnsTick(env: Env, opts: { all?: boolean; now?: number 
     ? env.DB.prepare(
         `SELECT m.* FROM mail_domain m WHERE m.status = 'verified' AND m.resend_domain_id IS NOT NULL AND ${ours}
            AND COALESCE(m.mail_dns_checked_at, '') < ?1
-         ORDER BY COALESCE(m.mail_dns_checked_at, '') ASC LIMIT ${MAIL_DNS_DAILY}`
+         ORDER BY COALESCE(m.mail_dns_checked_at, '') ASC LIMIT ${MAIL_DNS_BATCH}`
       ).bind(new Date(now - 20 * 3600_000).toISOString())
     : env.DB.prepare(
         `SELECT m.* FROM mail_domain m WHERE m.status = 'verified' AND m.resend_domain_id IS NOT NULL AND ${ours}
            AND m.verified_at > ?1 AND COALESCE(m.mail_dns_checked_at, '') < m.verified_at
-         ORDER BY m.verified_at DESC LIMIT 20`
+         ORDER BY m.verified_at DESC LIMIT ${MAIL_DNS_BATCH}`
       ).bind(new Date(now - 30 * 60_000).toISOString())
   )
     .all<MailDomainRow>()
     .catch(() => ({ results: [] as MailDomainRow[] }));
   let n = 0;
+  const spent: Spent = { n: 0 };
   for (const row of results || []) {
-    const r = await applyMailDns(env, row.company_id, row.domain, { now, row });
+    // One domain uses up to ~14 (3 reads, 4 writes, 3 reads after, DNS, RDAP)
+    if (spent.n + 14 > MAIL_DNS_SUBREQUESTS) break;
+    const r = await applyMailDns(env, row.company_id, row.domain, { now, row, spent });
     n += r?.fixed.length || 0;
   }
   return n;

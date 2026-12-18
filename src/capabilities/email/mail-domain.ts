@@ -136,6 +136,10 @@ export interface MailDomainRow {
   catch_all_forward: string | null;
   /** When we wrote its DMARC policy, once (mail-dns.ts) */
   dmarc_set_at?: string | null;
+  /** The DMARC value meant while the old host's is gone and ours not in yet (mail-dns.ts) */
+  dmarc_pending?: string | null;
+  /** When we cleaned its SPF, once (mail-dns.ts) */
+  spf_set_at?: string | null;
   /** The daily mail record check's cursor (mail-dns.ts) */
   mail_dns_checked_at?: string | null;
 }

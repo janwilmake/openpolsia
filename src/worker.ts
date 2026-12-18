@@ -369,8 +369,6 @@ const worker = {
       ctx.waitUntil(appUserDomainsDaily(env).then((r) => r.charged && console.log("app user domains", JSON.stringify(r))).catch((e) => console.log("app user domains daily failed", String(e).slice(0, 120))));
       // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
-      // ... and their DMARC and SPF where the DNS is ours (mail-dns.ts: a later fix, the step to quarantine)
-      ctx.waitUntil(mailDnsTick(env, { all: true }).catch((e) => console.log("mail dns daily failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
       // Expired bounces off the platform's suppression list (outreach.ts)
       ctx.waitUntil(pruneOutreach(env.DB).catch((e) => console.log("outreach prune failed", String(e).slice(0, 120))));
@@ -538,6 +536,8 @@ const worker = {
       ctx.waitUntil(pollUnipileInboxes(env).then((n) => n && console.log("unipile inbox", n, "new")).catch((e) => console.log("unipile inbox poll failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
+      // Email domains' DMARC and SPF where the DNS is ours, each once a day, a few an hour within a subrequest budget (mail-dns.ts)
+      ctx.waitUntil(mailDnsTick(env, { all: true }).catch((e) => console.log("mail dns daily failed", String(e).slice(0, 120))));
       // Events that waited out their 15 minutes start the founder's routines
       ctx.waitUntil(flushRoutineTriggers(env).catch((e) => console.log("routine trigger flush failed", String(e).slice(0, 120))));
       // Agent trials not claimed in time: deleted, hourly, in batches within

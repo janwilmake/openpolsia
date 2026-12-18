@@ -5,10 +5,10 @@ What `setupDomain`, `domainStatus`, `buyDomain`, `setupEmail` and `emailSetupSta
 ## Propose the complete setup, in one go
 
 For any domain, propose all of it, ask once, then do it:
-- DNS here: bought here, or its nameservers moved here (firmkitDns), rather than records at another provider: we make every record. Their one step: the 2 nameservers at their registrar.
-- The website on www (bought here: on the bare domain), the other redirecting, and "*" (apps on subdomains, no extra step).
+- DNS here: bought here, or its nameservers moved here (firmkitDns), not records at another provider: we make every record. Their one step: the 2 nameservers at their registrar.
+- The website on www (bought here: on the bare domain), the other redirecting, and "*" (apps on subdomains).
 - Email on the whole domain: any address reaches the company inbox and it sends from any, unless they'd rather not (mail elsewhere, an MX, stays there). DKIM, SPF and our DMARC go in by themselves; what the old host left is put right.
-- Registered in the last day: its mail lands in spam until the next day. Send what matters from the shared address until then.
+- Registered in the last day: its mail lands in spam for a day; send what matters from the shared address meanwhile.
 
 ## The founder's own domain on an app (`setupDomain connect`)
 
@@ -20,7 +20,7 @@ For any domain, propose all of it, ask once, then do it:
 - To use www for a domain bought here, on the founder's word: domain www.example.com with primary: true (when www already redirects, `setupDomain remove` www.example.com first).
 - A domain that only sends visitors to another site: an app whose openpolsia.json is `{"redirect": "https://example.com"}`, with the domain connected to it.
 - The answer has the steps (as `domainStatus steps`): the records the founder adds at their provider (you can't change DNS there). With the DNS here nobody goes to a provider: we make a missing preview or bare domain record; others go in with `setupDomain addRecord`.
-- firmkitDns, alone: moves a domain's DNS here. We copy the records public DNS shows (MX, SPF, DKIM, DMARC, www, the usual names) into its zone and answer with 2 nameservers for the registrar; nothing else changes. Active in minutes to a day; ask again for the status.
+- firmkitDns, alone: moves a domain's DNS here. We copy the records public DNS shows (MX, SPF, DKIM, DMARC, www, the usual names) into its zone and answer with 2 nameservers for the registrar; once active we clean the old host's SPF and DMARC. Active in minutes to a day; ask again for the status.
 
 ## Apps on subdomains and the catch-all (`setupDomain address`)
 

@@ -327,7 +327,7 @@ function recordRows(s: DomainStatus): ProgressRecord[] {
 function mailFactsOf(row: MailDomainRow, v: Awaited<ReturnType<typeof mailView>>, cfOrigin: string | false, dns: MailDnsResult | null = null): MailFacts {
   const status = v.status.startsWith("paused") ? "paused" : row.status;
   return {
-    ...(dns?.checks.length ? { checks: dns.checks.map(({ key, name, state, todo }) => ({ key, name, state, todo })), dnsHere: dns.ours, ...(dns.ask ? { ask: dns.ask } : {}) } : {}),
+    ...(dns?.checks.length ? { checks: dns.checks.map(({ key, name, state, todo }) => ({ key, name, state, todo })), dnsHere: dns.ours, ...(dns.ask ? { ask: dns.ask } : {}), ...(dns.hint ? { hint: dns.hint } : {}) } : {}),
     domain: v.domain,
     address: v.address,
     status,
@@ -749,7 +749,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
           out.push({
             ...view,
             apps: senders(view.domain),
-            ...(dns?.checks.length ? { mailRecords: dns.checks.map(({ name, state, todo, record }) => ({ name, state, todo, ...(record && state === "fix" && !dns.ours ? { record } : {}) })), ...(dns.ask ? { ask: dns.ask } : {}) } : {}),
+            ...(dns?.checks.length ? { mailRecords: dns.checks.map(({ name, state, todo, record }) => ({ name, state, todo, ...(record && state === "fix" ? { record } : {}) })), ...(dns.ask ? { ask: dns.ask } : {}), ...(dns.hint ? { hint: dns.hint } : {}) } : {}),
             ...(cf ? { connectWithCloudflare: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: ctx.companyId, domain: row.domain })}` } : {})
           });
         }
