@@ -21,14 +21,14 @@ const GET: [ic: string, title: string, text: string][] = [
 ];
 
 const FAQ: [string, string][] = [
-  ["Which AIs?", 'Claude, Grok, Gemini, ChatGPT and any other AI that adds an MCP server. <a href="/agents">All AIs</a>'],
+  ["Which AIs?", 'Claude, Grok Bot, Gemini, ChatGPT and any other AI that adds an MCP server. <a href="/agents">All AIs</a>'],
   ["What if we switch AI?", "Connect the new one. It reads the same files and apps, so nothing is lost."],
   ["Who owns it?", "Your company: the files, the apps and their data. Not us, and not your AI vendor."],
   ["What happens after I sign up?", "You're on the waiting list. We take on teams one by one and email you when it's your turn."]
 ];
 
 export function forTeamsPage(footer: FooterLinks): string {
-  const lead = "Your team's files, apps and know-how in one place that Claude, Grok, Gemini, ChatGPT or any AI with MCP can use. Switch AI and keep everything.";
+  const lead = "Your team's files, apps and know-how in one place that Claude, Grok Bot, Gemini, ChatGPT or any AI with MCP can use. Switch AI and keep everything.";
   const body = `
 ${hero({
   colors: ["#f6d58e", "#9a6512", "#2a1a04"],

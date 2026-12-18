@@ -27,6 +27,7 @@ import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, unacceptedTerms, versionPage } from "./platform/terms-versions";
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
+import { mailTestId, pruneMailTests, recordMailTest } from "./capabilities/email/mail-test";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
 import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/social-retention";
@@ -371,6 +372,7 @@ const worker = {
       // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneMailTests(env.DB).catch((e) => console.log("mail test prune failed", String(e).slice(0, 120))));
       // Expired bounces off the platform's suppression list (outreach.ts)
       ctx.waitUntil(pruneOutreach(env.DB).catch((e) => console.log("outreach prune failed", String(e).slice(0, 120))));
       // How companies' email arrived, after 90 days (mail-record.ts)
@@ -1450,6 +1452,11 @@ const worker = {
   // mail to <slug>@openpolsia.com, if that zone still routes it here, is
   // refused.
   async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
+    // mailtest.<id>@: a company's email test (mail-test.ts): what our MX saw, then dropped
+    if (mailTestId(message.to)) {
+      console.log("mail test", await recordMailTest(env, message));
+      return;
+    }
     // ideas@ a brand's site: answers to the daily ideas (ideas/replies.ts)
     if (isIdeasAddress(message.to)) {
       console.log("ideas mail", await handleIdeasMail(message, env));

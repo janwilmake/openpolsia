@@ -689,7 +689,7 @@ async function rpc(token: string, body: unknown, headers: Record<string, string>
 
 const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
-const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "setReplyCopy", "listFiles", "fileLink", "copyFile", "deleteFile"];
+const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "domainProbe", "setupDomain", "removeDomain", "setupMailDomain", "testMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "setReplyCopy", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains", "move", "dailyIdeas", "sendIdeas", "startIdea", "setDailyIdeas", "founderIntro", "saveFounderIntro", "confirmAction", "listInvites"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
@@ -699,7 +699,7 @@ const ALL_TOOLS = [
   "account", "adBalance", "adCampaign", "adsStatus", "appLogs", "appUsage", "bash", "bashWrite",
   "businessFit", "buyDomain", "buyPhoneNumber", "changeAppData", "changePost", "commitFolder", "companyLog", "companyOverview", "confirmAction",
   "connectSocial", "connectUnipile", "copyFile", "createCompany", "createRepo", "dailyIdeas", "decideApproval", "deleteApp", "deleteCompany",
-  "deleteFile", "deployApp", "domainStatus", "draftReply", "editFile", "emailSetupStatus", "getAnalytics", "importAppData",
+  "deleteFile", "deployApp", "domainStatus", "domainSteps", "draftReply", "editFile", "emailSetupStatus", "getAnalytics", "importAppData",
   "listApprovals", "listApps", "listCompanies", "listConnections", "listFiles", "listMail", "listRepos", "listSecrets",
   "listSubscribers", "manageRepo", "manageSecret", "manageTeam", "markNoReply", "moveToCompany", "phoneStatus", "promoteApp",
   "queryAppDb", "readFile", "readSkill", "replySocial", "repoPushLink", "requestApproval", "restoreFromTrash", "runAppCron", "saveProfile",
@@ -6001,7 +6001,7 @@ function runView(html: string) {
   return { sent, byId, fromHost: (m: unknown) => listeners.forEach((f) => f({ source: parent, data: m })) };
 }
 
-await test("the domain steps view only reads: a replayed old answer, a fresh one and a check answer make no write and no call by themselves; its steps' buttons are the founder's own messages", async () => {
+await test("the domain steps view only reads: a replayed old answer, a fresh one and an answer without steps make no write and no call by themselves; one line of steps, at most one button (the blocking step's, the founder's own message); never an empty box", async () => {
   const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: DOMAIN_URI } })).json()) as any).result.contents[0].text as string;
   assert.doesNotMatch(text, /setupEmail|setupDomain/, "the view names no tool that changes anything");
   const start = async () => {
@@ -6030,23 +6030,19 @@ await test("the domain steps view only reads: a replayed old answer, a fresh one
   old.fromHost(result({ zone: "example.com", progress: progress(new Date(Date.now() - 3600_000).toISOString()) }));
   await tick();
   assert.deepEqual(calls(old), []);
-  // A fresh one: nothing at once (a read of domainStatus steps later, only while the open step waits on us)
+  // A fresh one: nothing at once (a read of domainSteps later, only while a step resolves by itself)
   const fresh = await start();
   fresh.fromHost(result({ zone: "example.com", progress: progress(new Date().toISOString()) }));
   await tick();
   assert.deepEqual(calls(fresh), []);
-  // A check answer: a button for its steps, no call
-  const c = await start();
-  c.fromHost(result({ hostname: "www.example.com", connected: true, live: false }));
-  await tick();
-  assert.deepEqual(calls(c), []);
-  // A price or list answer: nothing to show, nothing asked
+  // An answer without steps (an error, which domain): one line, never empty, nothing asked
   const n = await start();
-  n.fromHost(result({ name: "example.com", available: true }));
+  n.fromHost(result({ error: "Pass domain: one of a.com, b.com." }));
   await tick();
   assert.deepEqual(calls(n), []);
-  // The polls ask domainStatus steps, a read
-  assert.match(text, /name: "domainStatus", arguments: args\(\{ action: "steps"/);
+  assert.match(text, /line = typeof d\.error === "string"/);
+  // The polls ask domainSteps, a read
+  assert.match(text, /name: "domainSteps", arguments: args\(\{ domain: domain \}\)/);
 });
 
 await test("MCP apps: initialize offers resources; resources/list and read give self-contained views (pendingApprovals, overview, uploadFiles, deleteCompany) that do the handshake in the spec's order; the tools name them", async () => {
@@ -6128,10 +6124,9 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.equal(byName.listApprovals._meta["ui/resourceUri"], APPROVALS_URI, "the older key too");
   assert.equal(byName.companyOverview._meta.ui.resourceUri, OVERVIEW_URI);
   assert.equal(byName.connectSocial._meta.ui.resourceUri, SOCIAL_URI);
-  // The domain steps view: on setupDomain and domainStatus (their first actions' tools), not on buyDomain
-  assert.equal(byName.setupDomain._meta.ui.resourceUri, DOMAIN_URI);
-  assert.equal(byName.domainStatus._meta.ui.resourceUri, DOMAIN_URI);
-  assert.equal(byName.buyDomain._meta, undefined);
+  // The domain steps view: on domainSteps alone (every answer of it has steps), not on setupDomain, domainStatus or buyDomain
+  assert.equal(byName.domainSteps._meta.ui.resourceUri, DOMAIN_URI);
+  for (const n of ["setupDomain", "domainStatus", "buyDomain"]) assert.equal(byName[n]._meta, undefined, n);
   // No diagnostic view (viewTest left the list): unknown now
   assert.equal(byName.viewTest, undefined);
   assert.equal((await rpc(T, { jsonrpc: "2.0", id: 6, method: "resources/read", params: { uri: "ui://openpolsia/test" } }).then((r) => r.json()) as any).error.code, -32002);

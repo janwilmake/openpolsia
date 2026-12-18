@@ -15,6 +15,9 @@ export const DAILY_CAPS = {
   repo_clone: 100_000,
   /** Emails to founders about their own domain (live, stuck, released; see domain-setup.ts). */
   domain_email: 300,
+  /** The mail in of companies' email tests (setupEmail test, mail-test.ts;
+   *  also MAIL_TESTS_PER_DAY per company) */
+  mail_test_email: 1000,
   /** DNS checks from the public share page (/domain-steps/..., see domain-setup.ts). */
   domain_share_check: 5000,
   /** Domains bought (a Checkout page made) for all companies (domain-sales.ts;

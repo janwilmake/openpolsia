@@ -2302,7 +2302,8 @@ await test("the dashboard's bin: only in the rows of companies they own, a menu 
   const message = 'Delete my company Bin & "Co" (c60).';
   const claude = /href="(https:\/\/claude\.ai\/new\?q=[^"]*)"/.exec(bin)?.[1].replaceAll("&amp;", "&");
   assert.equal(new URL(claude!).searchParams.get("q"), message);
-  assert.match(bin, /href="https:\/\/grok\.com\/" target="_blank" rel="noopener" data-copy="Delete my company Bin &amp; &quot;Co&quot; \(c60\)\." data-ai="Grok">Open in Grok<\/a>/);
+  const grokBot = /href="(https:\/\/cursor\.com\/grok-bot\/link\/v1\/prompt\?text=[^"]*)" target="_blank" rel="noopener">Open in Grok Bot<\/a>/.exec(bin)?.[1].replaceAll("&amp;", "&");
+  assert.equal(new URL(grokBot!).searchParams.get("text"), message);
   assert.match(bin, /<button type="button" class="it" data-copy="Delete my company Bin &amp; &quot;Co&quot; \(c60\)\." data-ai="your AI">Copy prompt<\/button>/);
   assert.ok(mine.includes('id="copied"'), "where Copied is said");
   for (const c of [admin, member]) {

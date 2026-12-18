@@ -79,18 +79,18 @@ export const PROMPTS: Prompt[] = [
   p("duplicate this image to the live site", "copyFile"),
 
   // Domain
-  p("why is my domain not working", ["domainStatus check", "domainStatus steps"]),
+  p("why is my domain not working", ["domainStatus check", "domainSteps"]),
   p("connect my own domain", "setupDomain connect"),
   p("buy a domain name", "buyDomain buy"),
   p("is mybakery.com still available", "domainStatus price"),
-  p("what DNS records do I need to add", ["domainStatus steps", "domainStatus check", "setupDomain"]),
+  p("what DNS records do I need to add", ["domainSteps", "domainStatus check", "setupDomain"]),
   p("connect domain to website", "setupDomain connect", "conectar mi dominio a la web"),
   p("put the shop on shop.mybusiness.com", "setupDomain address"),
   p("when does my domain expire", "domainStatus list"),
   p("turn off auto-renew for my domain", "buyDomain autoRenew"),
   p("transfer my domain to another registrar", "buyDomain transferOut"),
   p("disconnect the domain from the site", "setupDomain remove"),
-  p("domain not working after DNS change", ["domainStatus check", "domainStatus steps"], "mon nom de domaine ne marche pas"),
+  p("domain not working after DNS change", ["domainStatus check", "domainSteps"], "mon nom de domaine ne marche pas"),
 
   // Email
   p("who emailed me", "listMail"),

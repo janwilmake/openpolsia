@@ -6,8 +6,8 @@
 // Connect with Cloudflare comes back), each with the menu (account-nav.ts).
 // The worker's routes are in scripts/move-test.ts.
 // - The signed-in pages: Add to ▾ (Claude with the landing page's own
-//   link, Grok's guide, all AIs), the bin's menu (Open in Claude, Open in
-//   Grok, Copy prompt) with the company's name and slug,
+//   link, Grok Bot's guide, all AIs), the bin's menu (Open in Claude, Open in
+//   Grok Bot, Copy prompt) with the company's name and slug,
 //   the Code tab hint, connected agents with Revoke (escaped) and the
 //   landing's "Also works in" row, the menu (the brand to /, Billing,
 //   Agents, Account, Log out); a notice only from the fixed list; no
@@ -151,9 +151,9 @@ const check = (name, ok, detail) => {
     );
   }
   check(
-    "dashboard: Add to ▾, a menu: Claude (new tab), Grok's guide, every AI; with no company Get started",
+    "dashboard: Add to ▾, a menu: Claude (new tab), Grok Bot's guide, every AI; with no company Get started",
     html.includes(`<details class="rt"><summary class="cta">Add to<svg`) &&
-      html.includes(`<div class="menu"><a class="it" href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">Claude</a><a class="it" href="/grok">Grok</a><a class="it" href="/agents">Other</a></div></details>`) &&
+      html.includes(`<div class="menu"><a class="it" href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">Claude</a><a class="it" href="/grok-bot">Grok Bot</a><a class="it" href="/agents">Other</a></div></details>`) &&
       !html.includes("Add to Claude") &&
       m.dashboardHTML({ email, companies: [] }).includes('href="/start">Get started</a>')
   );
@@ -200,8 +200,8 @@ const check = (name, ok, detail) => {
     );
   }
   check(
-    "dashboard: the owner's row ends with the bin's menu (Open in Claude, Open in Grok, Copy prompt) asking to delete it by name and slug, escaped; none for an admin or a member; no delete page",
-    /<\/span><details class="rt bin"><summary title="Delete Acme &lt;b&gt;[^"<]*" aria-label="Delete Acme &lt;b&gt;[^"<]*"><svg[^>]*>.*?<\/svg><\/summary><div class="menu"><a class="it" href="https:\/\/claude\.ai\/new\?q=Delete%20my%20company%20Acme%20%3Cb%3E[^"]*%20\(acme\)\."[^>]*>Open in Claude<\/a><a class="it" href="https:\/\/grok\.com\/"[^>]* data-copy="Delete my company Acme &lt;b&gt;[^"<]* \(acme\)\." data-ai="Grok">Open in Grok<\/a><button type="button" class="it" data-copy="Delete my company Acme &lt;b&gt;[^"<]* \(acme\)\." data-ai="your AI">Copy prompt<\/button><\/div><\/details><\/li>/.test(html) &&
+    "dashboard: the owner's row ends with the bin's menu (Open in Claude, Open in Grok Bot, Copy prompt) asking to delete it by name and slug, escaped; none for an admin or a member; no delete page",
+    /<\/span><details class="rt bin"><summary title="Delete Acme &lt;b&gt;[^"<]*" aria-label="Delete Acme &lt;b&gt;[^"<]*"><svg[^>]*>.*?<\/svg><\/summary><div class="menu"><a class="it" href="https:\/\/claude\.ai\/new\?q=Delete%20my%20company%20Acme%20%3Cb%3E[^"]*%20\(acme\)\."[^>]*>Open in Claude<\/a><a class="it" href="https:\/\/cursor\.com\/grok-bot\/link\/v1\/prompt\?text=Delete%20my%20company%20Acme%20%3Cb%3E[^"]*%20\(acme\)\."[^>]*>Open in Grok Bot<\/a><button type="button" class="it" data-copy="Delete my company Acme &lt;b&gt;[^"<]* \(acme\)\." data-ai="your AI">Copy prompt<\/button><\/div><\/details><\/li>/.test(html) &&
       !html.includes("/delete") &&
       ["admin", "member"].every((role) => !m.dashboardHTML({ email, companies: [{ ...company, role }] }).includes('class="rt bin"'))
   );

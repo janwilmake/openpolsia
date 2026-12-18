@@ -44,9 +44,10 @@ import { companyWildcards, removeWildcard, wildcardStatus } from "../capabilitie
 import { catchallView, companyCatchalls, removeCatchall } from "../capabilities/domains/domain-catchall";
 import { dnsMoveView, getDnsMove, startDnsMove } from "../capabilities/domains/domain-dns-move";
 import { getDomain } from "tldts";
+import { mxHosts } from "../capabilities/domains/domain-dns";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
 import { applyMailDns, knownRegisteredAt, type MailDnsResult } from "../capabilities/email/mail-dns";
-import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, mailRemoveOn, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
+import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, mailRemoveOn, removeMailDomain, setDefaultMailDomain, setLocalPart, receivingPlanned, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
 import { mailDomainOfHost, ownDomainAddress, replyCopyList, setReplyCopy, verifiedMailDomains } from "../capabilities/email/mail";
 import { companyAddress } from "../platform/hosts";
@@ -55,7 +56,9 @@ import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
 import { companyReg, mailRecordsForBought, regView } from "../capabilities/domains/domain-sales";
 import { applyMailRecords, mailZone } from "../capabilities/domains/domain-cloudflare";
 import { edgeAccount, zoneOwner } from "../capabilities/domains/domain-catchall";
-import { domainProgress, mailStartOf, platformProgress, type AddressFacts, type MailFacts, type ProgressRecord } from "../capabilities/domains/domain-progress";
+import { domainProgress, hostState, mailStartOf, platformProgress, type AddressFacts, type AddressState, type MailFacts, type ProgressRecord } from "../capabilities/domains/domain-progress";
+import { observedState, probeDomain, type ProbeRow } from "../capabilities/domains/domain-probe";
+import { mailTestStatus, startMailTest } from "../capabilities/email/mail-test";
 import { listRepos, refreshRepos, repoPageUrl } from "../capabilities/git/repos";
 import { mcpFileTools } from "./mcp-files";
 import { noteValue } from "./mcp-tools";
@@ -68,9 +71,11 @@ export const MCP_DASHBOARD_TOOLS = [
   "setAppEnabled",
   "listRepos",
   "domainSteps",
+  "domainProbe",
   "setupDomain",
   "removeDomain",
   "setupMailDomain",
+  "testMailDomain",
   "mailDomainStatus",
   "removeMailDomain",
   "listMailRoutes",
@@ -184,14 +189,24 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   const addresses = [];
   // The same, for the steps view (domain-progress.ts)
   const facts: AddressFacts[] = [];
+  // Each address observed now (domain-probe.ts): only the company's own rows
+  const probeRows: ProbeRow[] = [];
   for (const row of results || []) {
     const s = await domainStatus(env, row, { refresh: eligible });
     if (!s) continue;
     const main = mainOf(row);
     const role = main ? { main: main === row.hostname } : {};
     const bought = await boughtHere(ctx.db, ctx.companyId, row);
-    const fact: AddressFacts = { hostname: s.hostname, app: s.app, env: s.env, live: s.live };
+    const fact: AddressFacts = { hostname: s.hostname, app: s.app, env: s.env, live: s.live, since: row.created_at, liveSince: row.active_at };
     facts.push(fact);
+    // Each of its addresses as Cloudflare has it now: itself and the bare domain (or www) it redirects from
+    const fresh = (await ctx.db.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(row.hostname).first<DomainRow>()) || row;
+    const alias = s.bare.added ? await getAlias(ctx.db, row.hostname).catch(() => null) : null;
+    fact.hosts = [
+      s.live ? { hostname: s.hostname, state: "done", kind: "live", todo: "live", ...(fresh.active_at ? { since: fresh.active_at } : {}) } : hostState({ ...fresh, hostname: s.hostname }),
+      ...(alias ? [hostState(alias)] : [])
+    ];
+    probeRows.push(fresh, ...(alias ? [alias] : []));
     if (bought) {
       fact.boughtHere = true;
       if (!s.live) fact.settling = row.active_at ? "stopped" : Date.now() > Date.parse(bought.at) + BOUGHT_SETTLE_MS ? "late" : "wait";
@@ -237,6 +252,9 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       provider: s.provider.name,
       moving: !!s.move,
       records: recordRows(s),
+      ...(s.live && s.bare.added && !s.bare.live && s.guide.apex?.records.length
+        ? { bareRecords: s.guide.apex.records.map((r) => ({ type: r.type, name: r.name, value: r.value, ok: null })), bareHowTo: s.guide.apex.text }
+        : {}),
       recordOk: !!s.diagnosis?.recordOk && s.verified,
       connectWithCloudflare: cf && !s.live && s.provider.key === "cloudflare" ? `${origin}/api/domains/cloudflare/start?${q}` : undefined
     });
@@ -288,18 +306,31 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       companyDomains: (own || []).map((r) => r.hostname)
     };
   }
-  const progress = await progressOf(ctx, { host, zone: getDomain(host) || host, facts, mailRow: m ?? null, mailFacts: mail ? mailFactsOf(m!, mail, cf && origin, mailDns) : null, dnsMove: moveRow && moveRow.company_id === ctx.companyId ? moveRow : null });
+  // What the internet shows now overrules what we stored: done only when seen working
+  const zoneName = getDomain(host) || host;
+  const probes = probeRows.length && eligible ? await probeDomain(env, ctx.companyId, zoneName, probeRows, { wildcard: wildcards.length || catchAll ? { created_at: null } : null }).catch(() => []) : [];
+  for (const f of facts) f.hosts = f.hosts?.map((h) => observedState(h, probes.find((p) => p.hostname === h.hostname)));
+  // Sends but doesn't receive here: where its mail goes now
+  const mx = m && m.status === "verified" && !mail?.receiving && !receivingPlanned(m) ? await mxHosts(m.domain).catch(() => null) : null;
+  // Its latest round trip (mail-test.ts): what both test mails did
+  const test = m && m.status === "verified" ? await mailTestStatus(ctx.db, ctx.sql, ctx.companyId, m.domain, Date.now(), mail?.receiving ? null : mx, m.verified_at).catch(() => null) : null;
+  const mailFacts = mail ? { ...mailFactsOf(m!, mail, cf && origin, mailDns), ...(mx?.length ? { mx } : {}), ...(test ? { test: { state: test.state, ...(test.at ? { at: test.at } : {}), ...(test.state === "failed" ? { why: [test.out?.why, test.in?.why].filter(Boolean).join("; ") } : {}) } } : {}) } : null;
+  const progress = await progressOf(ctx, { host, zone: zoneName, facts, mailRow: m ?? null, mailFacts, dnsMove: moveRow && moveRow.company_id === ctx.companyId ? moveRow : null });
+  // Its DNS is ours (bought or moved here): we make the records, nobody goes to a provider
+  const ours = progress.path === "bought" || progress.path === "moved";
   return {
     domain: host,
     progress,
+    ...(probes.length ? { observed: probes } : {}),
     addresses,
     ...(wildcards.length ? { wildcard: wildcards } : {}),
     ...(catchAll ? { catchAll } : {}),
     ...(dnsMove ? { firmkitDns: dnsMove } : {}),
     ...(mail ? { email: mail } : {}),
     ...(googleSearch ? { googleSearch } : {}),
-    note:
-      (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
+    note: ours
+      ? "Its DNS is here: its records go in here (we make most; one the steps ask for, you add with setupDomain addRecord); progress says what is left and why. Never send the founder to a provider for it."
+      : (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
       (addresses.some((a) => "dnsHere" in a) ? "An address with dnsHere: the domain's DNS is here, its steps say what is left; nobody goes to a provider. Others: " : "") +
       (here || (addresses.length && addresses.every((a) => "dnsHere" in a || "boughtHere" in a))
         ? "Changes usually show within minutes."
@@ -320,7 +351,8 @@ function recordRows(s: DomainStatus): ProgressRecord[] {
     type: r.type,
     name: r.name,
     value: r.value,
-    ok: s.live ? true : r.type === "TXT" ? s.verified || null : r.fqdn === s.hostname ? (s.diagnosis ? s.diagnosis.recordOk : null) : r.fqdn === s.bare.hostname ? s.bare.ok : null
+    // The bare domain's (or www's) record by its own state: never ok only because the address is live
+    ok: r.fqdn === s.bare.hostname ? s.bare.ok || (s.live ? null : false) : s.live ? true : r.type === "TXT" ? s.verified || null : r.fqdn === s.hostname ? (s.diagnosis ? s.diagnosis.recordOk : null) : null
   }));
 }
 
@@ -334,6 +366,8 @@ function mailFactsOf(row: MailDomainRow, v: Awaited<ReturnType<typeof mailView>>
     receiving: v.receiving,
     records: (v.records || []).map((r) => ({ type: r.type, name: r.name, value: r.value, ...(r.priority !== undefined ? { priority: r.priority } : {}), ok: r.ok })),
     since: row.created_at,
+    verifiedAt: row.verified_at,
+    receivingPlanned: receivingPlanned(row),
     ...(cfOrigin && status === "pending" && row.resend_domain_id ? { connectWithCloudflare: `${cfOrigin}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: row.company_id, domain: row.domain })}` } : {})
   };
 }
@@ -342,7 +376,7 @@ function mailFactsOf(row: MailDomainRow, v: Awaited<ReturnType<typeof mailView>>
  *  (bought here, moved here, at a provider) and whether email can start. */
 async function progressOf(
   ctx: ToolContext,
-  o: { host: string; zone: string; facts: AddressFacts[]; mailRow: MailDomainRow | null; mailFacts: MailFacts | null; dnsMove: { state: string; name_servers: string } | null }
+  o: { host: string; zone: string; facts: AddressFacts[]; mailRow: MailDomainRow | null; mailFacts: MailFacts | null; dnsMove: { state: string; name_servers: string; created_at?: string; activated_at?: string | null } | null }
 ) {
   const env = ctx.env!;
   const reg = await companyReg(ctx.db, ctx.companyId, o.zone).catch(() => null);
@@ -361,7 +395,7 @@ async function progressOf(
     registration: registration
       ? { state: registration.state, registeredAt: registration.registered_at, expiresAt: registration.expires_at, autoRenew: registration.auto_renew === null ? null : registration.auto_renew === 1, renewal: regView(registration).renewal, error: registration.error }
       : null,
-    dnsMove: o.dnsMove ? { state: o.dnsMove.state, nameServers: ns } : null,
+    dnsMove: o.dnsMove ? { state: o.dnsMove.state, nameServers: ns, since: o.dnsMove.created_at, activeSince: o.dnsMove.activated_at } : null,
     zoneOurs: !!owner && owner.companyId === ctx.companyId,
     mail: o.mailFacts
   };
@@ -559,9 +593,32 @@ export function mcpDashboardTools(ctx: ToolContext) {
       }
     }),
 
+    domainProbe: tool({
+      description:
+        "Each address of the domain (bare, www, \"*\") as the internet shows it now: public DNS next to the zone's own record when its DNS is here (a change still in caches isn't a wrong record), the certificate, HTTPS with each redirect. Each done (seen working), waiting or a problem, with the reason and retryAfter (seconds).",
+      inputSchema: z.object({ domain: z.string().describe("e.g. example.com") }),
+      execute: async ({ domain }) => {
+        if (!ctx.env) return noEnv;
+        const r = (await stepsOf(ctx, domain, false)) as Record<string, any>;
+        if (r.error || r.connected === false) return r;
+        return { domain: r.domain, waitingOn: r.progress?.waitingOn, observed: r.observed ?? [], ...(r.observed ? {} : { note: "Nothing could be observed just now (no address of this company on it, or DNS didn't answer): try again in a minute." }) };
+      }
+    }),
+
+    testMailDomain: tool({
+      description:
+        "Test email on the company's own domain both ways, for real: one email from its default address to a test inbox of ours (SPF, DKIM and DMARC as a receiving server sees them, and whether they align with the domain), and one from us to that address (it must land in the company's inbox). Both take about a minute: call it again for the result (the latest test is shown, not sent again; again: true runs a new one once it has a result). At most 5 a day; uses one of the company's daily emails.",
+      inputSchema: z.object({ domain: z.string().describe("e.g. example.com"), again: z.boolean().optional().describe("A new test, after the last one passed or failed") }),
+      execute: async ({ domain, again }) => {
+        if (!ctx.env) return noEnv;
+        if (!(await companyFound(ctx))) return NOT_FOUND;
+        return startMailTest(ctx.env, { ...ctx, resendApiKey: ctx.resendApiKey || "" }, domain, again === true);
+      }
+    }),
+
     domainSteps: tool({
       description:
-        "A domain's steps in order (nameservers or records, website, email), each done, waiting on whom with the one thing to do, or a problem; the records to add; what DNS shows. Clients with MCP apps show them live. Without a domain: the company's addresses here. Use it after setupDomain.",
+        "A domain's steps in order (nameservers or records, website, email), each done, waiting on whom with the one thing to do, or a problem; the records to add; what DNS shows. With MCP apps the founder sees them as one live line. Without a domain: the company's addresses here. Use it after setupDomain.",
       inputSchema: z.object({
         domain: z.string().optional().describe("e.g. example.com; leave out when the company has one domain"),
         share: z.boolean().default(false).describe("Also a link with only the steps, for whoever manages the domain")
@@ -582,7 +639,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupDomain: tool({
       description:
-        'www, the bare domain, "*", email and a preview: a switch each. Answers with the domain\'s steps and the records the founder adds at their provider. On the website\'s domain, email starts by itself (mailStarted) when its DNS is here, no mail runs elsewhere and the domain is over a day old; email false: never. More: readSkill start-my-business, file domains-and-email.md.',
+        'www, the bare domain, "*", email and a preview: a switch each. Answers with the domain\'s steps and the records the founder adds at their provider; domainSteps shows them to the founder, live. On the website\'s domain, email starts by itself (mailStarted) when its DNS is here, no mail runs elsewhere and the domain is over a day old; email false: never. More: readSkill start-my-business, file domains-and-email.md.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name ("site" is the website)'),
         domain: z.string().describe("e.g. example.com, or shop.example.com for an app"),
@@ -685,7 +742,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
           if (!r.ok) return { error: "Couldn't remove the domain: " + r.error };
           return done({ removed: h, what: h.startsWith("www.") ? "www address" : "bare domain", stillUsed: alias.primary_hostname });
         }
-        return { error: `${h} isn't one of this company's domains (domainStatus steps shows them).` };
+        return { error: `${h} isn't one of this company's domains (domainSteps shows them).` };
       }
     }),
 

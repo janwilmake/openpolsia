@@ -45,7 +45,7 @@ import { en } from "../src/platform/strings/en";
 import { BRANDS, brandOfHost } from "../src/platform/brand";
 import { linkNext } from "../src/platform/sign-in";
 import { appOf, connectedClients, connectionApp, nameClient } from "../src/mcp/mcp-clients";
-import { routinesButton, turnOnMessage, turnOnUrl } from "../src/platform/pages/routines-button";
+import { routinesButton, stepClient, turnOnMessage, turnOnUrl } from "../src/platform/pages/routines-button";
 
 setClock(false);
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -857,7 +857,8 @@ await test("/dashboard: Turn on daily ideas for the signed-in founder, in their 
   const en = await page();
   assert.ok(en.includes('<details class="rt">') && en.includes("<span>Claude</span>") && en.includes("https://cursor.com/link/prompt?text="), en.slice(en.indexOf('class="head"'), en.indexOf('class="head"') + 900));
   assert.ok((await page({ "accept-language": "nl" })).includes(encodeURIComponent("Zet mijn dagelijkse ideeën van OpenPolsia aan.")));
-  assert.ok(!(await page({ "user-agent": IPHONE })).includes("cursor.com"));
+  // (cursor.com/grok-bot/… is Grok Bot's own link, in the delete menu)
+  assert.ok(!(await page({ "user-agent": IPHONE })).includes("cursor.com/link/prompt"));
   main.prepare(`UPDATE mcp_grant SET revoked_at = 'x' WHERE user_id = ?`).run(userId("rita@example.com"));
   assert.ok((await page()).includes('href="/start/ai">Turn on daily ideas</a>'));
   main.prepare(`DELETE FROM company WHERE id = 'c9'`).run();
@@ -886,6 +887,12 @@ await test("Turn on daily ideas: one app opens with the message in it, several a
   assert.equal(param(gpt, "prompt"), many);
   assert.ok(!gpt.includes("q=") && gpt.includes(`data-copy="${many}"`));
   assert.ok(html([CODE]).includes('href="claude-cli://open?q=') && html([CODE]).includes("data-copy"));
+  // The next step opens a chat app before a coding tool used later; only coding tools: the last one
+  const pickRef = (list: (typeof CLAUDE)[]) => stepClient(list.map(nameClient))?.ref;
+  assert.equal(pickRef([CODE, CLAUDE]), "claude");
+  assert.equal(pickRef([CURSOR, CODE, GPT]), "chatgpt");
+  assert.equal(pickRef([CODE, CURSOR]), "claude-code");
+  assert.equal(pickRef([]), undefined);
   // On a phone there is no terminal and no Cursor: copied, nothing opened
   for (const c of [CODE, CURSOR]) assert.ok(html([c], { phone: true }).startsWith("<button") && !html([c], { phone: true }).includes("href"));
   // An unproven client: its name as text, no link of any kind

@@ -13,7 +13,7 @@
 //   and the handle, to the profile); a company with others under it has an
 //   arrow that closes it to one line of totals (totalsHtml, TREE_SCRIPT);
 //   for its owner a bin, a menu that asks their AI to delete it
-//   (deleteCompany: Open in Claude, Open in Grok, Copy prompt); Turn on
+//   (deleteCompany: Open in Claude, Open in Grok Bot, Copy prompt); Turn on
 //   daily ideas (routines-button.ts) and Add to ▾. With none: the interview (first-run.ts) for who has nothing yet
 //   (waitlist.ts standing), their open invites, else the signed-in address and Get started; and Use
 //   another account (Log out, then the sign-in page).
@@ -732,10 +732,10 @@ export function siteFooter(brand: Brand): string {
 const addToClaude = (brand: Brand, big = false) =>
   `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
-/** The dashboard's Add to ▾: Claude (the connector link), Grok (its guide)
+/** The dashboard's Add to ▾: Claude (the connector link), Grok Bot (its guide; Grok is under Other)
  *  and every other AI (/agents); a menu like Turn on daily ideas' */
 const addTo = (brand: Brand) =>
-  `<details class="rt"><summary class="cta">Add to${CHEVRON}</summary><div class="menu"><a class="it" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">Claude</a><a class="it" href="/grok">Grok</a><a class="it" href="/agents">Other</a></div></details>`;
+  `<details class="rt"><summary class="cta">Add to${CHEVRON}</summary><div class="menu"><a class="it" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">Claude</a><a class="it" href="/grok-bot">Grok Bot</a><a class="it" href="/agents">Other</a></div></details>`;
 
 /** An empty dashboard's way out for a founder who signed in with another
  *  address than the one their companies are on: Log out, then the sign-in

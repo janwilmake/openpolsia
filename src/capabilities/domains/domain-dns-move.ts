@@ -450,7 +450,7 @@ async function remindFounder(env: Env, row: TickRow, now: number): Promise<void>
     `If they aren't changed by ${ends}, the move is cancelled. Nothing changes for the domain then: it keeps the DNS it has now.`,
     "If you changed them already, there is nothing to do: it can take up to 48 hours to show, and the move waits for it.",
     "",
-    `Your AI can check it for you (domainStatus steps ${row.zone}).`
+    `Your AI can check it for you (domainSteps ${row.zone}).`
   ];
   await sendPlatformEmail(
     env.RESEND_API_KEY,

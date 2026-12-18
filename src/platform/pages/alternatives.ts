@@ -65,7 +65,7 @@ const OUR_COST_FAQ: [string, string] = ["What does OpenPolsia cost?", "{{COST_LI
 
 /** Our side of every table */
 const OURS = {
-  build: "In your own AI: Claude, Grok or another app that takes a connector (MCP), on your phone too. You ask, it builds and runs",
+  build: "In your own AI: Claude, Grok Bot or another app that takes a connector (MCP), on your phone too. You ask, it builds and runs",
   hosting: "Website and apps at name.openpolsia.app or your domain: preview, rollback, a database per app",
   domain: "Buy one (Cloudflare's price + 10%) or bring yours; site, email and SSL set up",
   email: "A company inbox your AI reads and answers, email from your apps, a newsletter to sign-ups",
@@ -98,7 +98,7 @@ export const ALTERNATIVES: Alternative[] = [
     slug: "polsia",
     name: "Polsia",
     title: "Polsia alternative: OpenPolsia, open source, in your own AI",
-    description: "Polsia vs OpenPolsia: features and pricing side by side. OpenPolsia runs your company in your own AI (Claude, Grok), is open source, and companies are free.",
+    description: "Polsia vs OpenPolsia: features and pricing side by side. OpenPolsia runs your company in your own AI (Claude, Grok Bot), is open source, and companies are free.",
     answer: "Both run a company with AI. With OpenPolsia, your own AI does the work, the code is open, and companies are free.",
     note: "OpenPolsia started as an open-source take on the same idea.",
     rows: [
@@ -119,7 +119,7 @@ export const ALTERNATIVES: Alternative[] = [
     choose: [
       "You want the AI to work on its own, every day, without asking you first.",
       "You want Meta ads running now, from its ad account, without one of your own.",
-      "You don't use Claude, Grok or another AI app, and don't want to."
+      "You don't use Claude, Grok Bot or another AI app, and don't want to."
     ],
     faq: [
       ["How much does Polsia cost?", `Polsia is free to start, without a card. Its terms name a 3% fee on customer payments (plus Stripe's fees) and a 20% fee on ad spend. Its public pages list no plan prices. Checked ${ALTERNATIVES_CHECKED}.`],
@@ -164,7 +164,7 @@ export const ALTERNATIVES: Alternative[] = [
     slug: "base44",
     name: "Base44",
     title: "Base44 alternative: OpenPolsia runs the whole company in your own AI",
-    description: "Base44 vs OpenPolsia, side by side: building, hosting, domain, email, payments, ads and pricing. OpenPolsia works in Claude, Grok and other AI apps.",
+    description: "Base44 vs OpenPolsia, side by side: building, hosting, domain, email, payments, ads and pricing. OpenPolsia works in Claude, Grok Bot and other AI apps.",
     answer: "Base44 builds apps in its own editor. OpenPolsia lets your own AI start and run the company: site, inbox, domain, Stripe, phone.",
     rows: [
       ["What it is", "A no-code AI app builder: describe it, it builds frontend, backend, database, sign-in and payments", "A connector that lets your own AI start and run a company with you"],

@@ -360,7 +360,7 @@ export async function mcpToolList(ctx: ToolContext): Promise<McpToolDef[]> {
     Object.entries(tools).map(async ([name, t]) => {
       const schema = { ...((await asSchema(t.inputSchema).jsonSchema) as Record<string, unknown>) };
       delete schema.$schema;
-      // The domain steps view (domain-app.ts) on setupDomain's and domainSteps' answers
+      // The domain steps view (domain-app.ts) on domainSteps' answers
       return { name, description: String(t.description || ""), inputSchema: { type: "object", ...schema }, ...(DOMAIN_VIEW_TOOLS.includes(name) ? { _meta: domainViewMeta() } : {}) };
     })
   );

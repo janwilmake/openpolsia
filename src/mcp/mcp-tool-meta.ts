@@ -146,10 +146,12 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // DNS lookups on the internet
   checkDomain: read("Check Domain", true),
   domainSteps: read("Domain Setup Steps", true),
+  domainProbe: read("Check Domain Now", true),
   setupDomain: write("Connect Domain", true, true),
   removeDomain: destructive("Remove Domain", true, true),
   assignDomain: write("Put App on Subdomain", true, true),
   setupMailDomain: write("Set Up Email Domain", true, true),
+  testMailDomain: write("Test Email Domain", false, true),
   mailDomainStatus: read("Email Domain Status", true),
   removeMailDomain: destructive("Remove Email Domain", true, true),
   listMailRoutes: read("List Email Routing Rules"),
