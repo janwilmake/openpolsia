@@ -10,12 +10,11 @@
 //   compared in constant time; hub.challenge echoed). POST carries
 //   X-Hub-Signature-256 (its form checked before the body is read): HMAC-
 //   SHA256 of the raw body with the secret of the app the event is for
-//   (Facebook Pages: META_APP_SECRET; Instagram Login: INSTAGRAM_APP_SECRET;
-//   Threads: THREADS_APP_SECRET), in constant time, before it is parsed.
+//   (Facebook Pages and Instagram: META_APP_SECRET; Threads:
+//   THREADS_APP_SECRET), in constant time, before it is parsed.
 //   The answer is a fast 200: the messages are filed after it (waitUntil).
 // - Each entry goes to the companies that connected that account (a Page by
-//   its id, Instagram by the professional account's or the app-scoped id,
-//   Threads by the user id) and whose inbox reads it (READ_SQL: never a
+//   its id, Instagram by the professional account's, Threads by the user id) and whose inbox reads it (READ_SQL: never a
 //   colleague's personal account), into ingestSocialMessages. The core is
 //   idempotent on (network, external id), and a delivery's own duplicates
 //   are dropped here: Meta retries and may send an event twice.
@@ -33,7 +32,7 @@
 //   before the inbox permissions were asked get a hint to connect again.
 import { MAX_INGEST, READ_SQL, ingestSocialMessages, type InboxMessage } from "./inbox";
 import { extId, metaId } from "./inbox-meta";
-import { ID, META_PATH, USERNAME, appKeys, cleanName, fbGraph, idOf, igGraph, metaAccessToken, metaInboxOn, post, proof, type MetaNetwork } from "./social-meta";
+import { ID, META_PATH, USERNAME, cleanName, fbGraph, idOf, metaAccessToken, metaAuth, metaInboxOn, post, type MetaNetwork } from "./social-meta";
 import { readCapped } from "../../platform/net-guard";
 import { timingSafeEqual } from "../../platform/encode";
 import type { Env } from "../../platform/types";
@@ -72,7 +71,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 // ---------- The webhook ----------
 
-type Secret = "meta" | "instagram" | "threads";
+type Secret = "meta" | "threads";
 
 async function hmacHex(secret: string, raw: Uint8Array<ArrayBuffer>): Promise<string> {
   const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -90,7 +89,6 @@ export async function metaSignedBy(env: Partial<Env>, raw: Uint8Array<ArrayBuffe
   const given = m[1].toLowerCase();
   const secrets: [Secret, string | undefined][] = [
     ["meta", env.META_APP_SECRET],
-    ["instagram", env.INSTAGRAM_APP_SECRET],
     ["threads", env.THREADS_APP_SECRET]
   ];
   for (const [name, secret] of secrets) if (secret && timingSafeEqual(await hmacHex(secret, raw), given)) out.add(name);
@@ -98,10 +96,10 @@ export async function metaSignedBy(env: Partial<Env>, raw: Uint8Array<ArrayBuffe
 }
 
 /** The networks a delivery signed by these secrets may speak for: each
- *  app's own only (Pages: the Meta app; Instagram Login and Threads have
- *  their own app secrets, which sign their webhooks). */
+ *  app's own only (the Meta app: Pages and Instagram; Threads has an app
+ *  secret of its own, which signs its webhooks). */
 export const allowedBy = (s: Set<Secret>): Set<MetaNetwork> =>
-  new Set<MetaNetwork>([...(s.has("meta") ? (["facebook"] as const) : []), ...(s.has("instagram") ? (["instagram"] as const) : []), ...(s.has("threads") ? (["threads"] as const) : [])]);
+  new Set<MetaNetwork>([...(s.has("meta") ? (["facebook", "instagram"] as const) : []), ...(s.has("threads") ? (["threads"] as const) : [])]);
 
 const plain = (status: number, body: string) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" } });
 
@@ -243,7 +241,7 @@ export function metaEvents(payload: any, allowed: Set<MetaNetwork>, now: number)
         }
       });
     }
-    // Changes; Instagram Login may put one change on the entry itself
+    // Changes; Meta also documents one change on the entry itself (Instagram)
     const changes = Array.isArray(entry.changes) ? entry.changes : entry.field && entry.value ? [{ field: entry.field, value: entry.value }] : [];
     for (const c of changes) {
       const v = c?.value;
@@ -353,20 +351,18 @@ type Owner = { company_id: string; account_key: string; account_id: string; owne
 /** The companies' accounts an event came to, among those the inbox reads
  *  (inbox.ts READ_SQL: never a colleague's personal account, not one turned
  *  off, not while the company's switch is off): a Page by its id only
- *  (never its user's); Instagram by either id; Threads by the user id.
+ *  (never its user's); Instagram by its account id; Threads by the user id.
  *  Before migration 0141: the founder's own accounts. */
 async function accountsFor(db: D1Database, n: MetaNetwork, to: string): Promise<Owner[]> {
-  const match = n === "instagram" ? `(a.account_id = ? OR a.owner_id = ?)` : `a.account_id = ?`;
-  const args = n === "instagram" ? [n, to, to] : [n, to];
   const cols = `SELECT a.company_id, a.account_key, a.account_id, a.owner_id, a.handle FROM social_account a`;
   try {
     const { results } = await db
-      .prepare(`${cols} LEFT JOIN social_inbox i ON i.company_id = a.company_id AND i.account_key = a.account_key WHERE a.network = ? AND ${match} AND ${READ_SQL} LIMIT 20`)
-      .bind(...args)
+      .prepare(`${cols} LEFT JOIN social_inbox i ON i.company_id = a.company_id AND i.account_key = a.account_key WHERE a.network = ? AND a.account_id = ? AND ${READ_SQL} LIMIT 20`)
+      .bind(n, to)
       .all<Owner>();
     return results || [];
   } catch {
-    const { results } = await db.prepare(`${cols} WHERE a.network = ? AND ${match} AND a.owner_kind != 'colleague' LIMIT 20`).bind(...args).all<Owner>();
+    const { results } = await db.prepare(`${cols} WHERE a.network = ? AND a.account_id = ? AND a.owner_kind != 'colleague' LIMIT 20`).bind(n, to).all<Owner>();
     return results || [];
   }
 }
@@ -382,8 +378,11 @@ export async function fileMetaWebhook(env: Env, payload: unknown, allowed: Set<M
     const k = `${e.network}:${e.to}`;
     if (!lookups.has(k)) lookups.set(k, accountsFor(env.DB, e.network, e.to).catch(() => []));
     for (const o of await lookups.get(k)!) {
-      // The account's own comment, reply or DM: not inbox
-      if (e.fromId && (e.fromId === o.account_id || e.fromId === o.owner_id || (e.network === "threads" && o.handle && e.fromId.toLowerCase() === o.handle.toLowerCase()))) continue;
+      // The account's own comment, reply or DM: not inbox (Threads and
+      // Instagram also by its username: Instagram may name a commenter by
+      // another id than the account's)
+      const own = e.network !== "facebook" && !!o.handle && e.msg.authorHandle?.toLowerCase() === o.handle.toLowerCase();
+      if (own || (e.fromId && (e.fromId === o.account_id || e.fromId === o.owner_id))) continue;
       const msgs = byCompany.get(o.company_id) || new Map<string, InboxMessage>();
       byCompany.set(o.company_id, msgs);
       const m: InboxMessage = { network: e.network, accountKey: o.account_key, ...e.msg };
@@ -410,14 +409,7 @@ export async function metaSubscribe(env: Env, row: AccountRow): Promise<boolean>
   if (!metaInboxOn(env) || (n !== "instagram" && n !== "facebook") || !ID.test(row.account_id)) return false;
   const token = await metaAccessToken(env, row);
   if (typeof token !== "string") return false;
-  const r =
-    n === "instagram"
-      ? await post(`${igGraph(env)}/${row.account_id}/subscribed_apps`, { subscribed_fields: META_WEBHOOK_FIELDS.instagram, access_token: token })
-      : await post(`${fbGraph(env)}/${row.account_id}/subscribed_apps`, {
-          subscribed_fields: META_WEBHOOK_FIELDS.facebook,
-          access_token: token,
-          appsecret_proof: await proof(appKeys(env, "facebook")!.secret, token)
-        });
+  const r = await post(`${fbGraph(env)}/${row.account_id}/subscribed_apps`, { subscribed_fields: META_WEBHOOK_FIELDS[n], ...(await metaAuth(env, n, token)) });
   const ok = r.status === 200 && r.json?.success === true;
   if (!ok) console.log("meta subscribe failed", n, r.status);
   return ok;

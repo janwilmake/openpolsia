@@ -14,8 +14,10 @@ The scopes come from the code: `META_SCOPES` always, and with `META_INBOX=1` als
 
 Use the Meta app that holds the Threads use case (its Threads app ID is `THREADS_APP_ID` on prod). In App settings → Basic, link it to the portfolio "Wilmake B.V.". Add the use cases it misses:
 
-- **Manage messaging & content on Instagram** (Instagram API with Instagram Login). Its Instagram app ID and secret become `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`.
-- **Manage everything on your Page** (Facebook Login for Business). The app's ID and secret become `META_APP_ID`, `META_APP_SECRET`.
+- **Manage messaging & content on Instagram** (Instagram API with **Unified Login**: new apps can't use the older Instagram Login). It signs in with the Meta app's own ID and secret and a configuration, whose ID becomes `INSTAGRAM_LOGIN_CONFIG_ID`.
+- **Manage everything on your Page** (Facebook Login for Business). The app's ID and secret become `META_APP_ID`, `META_APP_SECRET` (Pages and Instagram).
+
+**The Instagram configuration** (Use cases → Manage messaging & content on Instagram → Customize → API setup with Unified login → Configure your app → Create new configuration; the tab only shows when a business portfolio owns the app, so move the app to the portfolio "Wilmake B.V." first). Edit permissions: exactly `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `instagram_manage_messages`, `instagram_manage_insights`; take out `ads_management`, `ads_read` and the ad account. Token: System-user access token that never expires (we don't renew it). Use this configuration, then Redirect URL `https://firmkit.ai/connect/instagram/callback`.
 
 If the dashboard won't add these to the Threads app, make one Business app "Firmkit" in the BV's portfolio with the Instagram and Page use cases, and submit the Threads permissions from the Threads app the same day, with the same texts and video.
 
@@ -35,28 +37,29 @@ If the dashboard won't add these to the Threads app, make one Business app "Firm
 
 | Where | Redirect URIs | Deauthorize / uninstall | Data deletion / delete |
 |---|---|---|---|
-| Facebook Login for Business → Settings | `https://<host>/connect/facebook/callback` | `https://firmkit.ai/connect/meta/deauthorize` | `https://firmkit.ai/connect/meta/data-deletion` |
-| Instagram → API setup with Instagram business login → Business login settings | `https://<host>/connect/instagram/callback` | same | same |
+| Facebook Login for Business → Settings (Pages and Instagram) | `https://<host>/connect/facebook/callback` and `https://<host>/connect/instagram/callback` | `https://firmkit.ai/connect/meta/deauthorize` | `https://firmkit.ai/connect/meta/data-deletion` |
 | Threads → Settings | `https://<host>/connect/threads/callback` | same (Uninstall callback URL) | same (Delete callback URL) |
 
 Each callback checks Meta's `signed_request` with that app's secret, deletes every stored account of that user on that network (tokens, ids, names, a Page choice in progress; its inbox messages and numbers within 24 hours), and answers with a status page `https://firmkit.ai/connect/meta/deletion/<code>`.
+
+**To check with the first real connection:** Instagram's token belongs to the founder's business portfolio, not to a person, and Meta doesn't document which user id its callbacks then name. We match the token's own id (`/me`, kept as `owner_id`) and the Instagram account's id. Connect the test account, remove the app in Business settings → Integrations → Connected apps, and see that the account goes here; if not, fix it before submitting.
 
 **Webhooks** (App Dashboard → Webhooks). Callback URL `https://firmkit.ai/connect/meta/webhook`, Verify token = `META_WEBHOOK_VERIFY_TOKEN` (Claude makes it and copies it to the clipboard).
 
 | Product | Object | Fields |
 |---|---|---|
 | Facebook Page | Page | `feed`, `mention`, `messages` |
-| Instagram (Instagram Login) | Instagram | `comments`, `mentions`, `messages` |
+| Instagram (Unified Login) | Instagram | `comments`, `mentions`, `messages` |
 | Threads | Threads | `replies`, `mentions` |
 
-Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Threads needs nothing per account. Each event is checked against its own app's secret (`X-Hub-Signature-256`) before it is read.
+Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Threads needs nothing per account. Each event is checked against its own app's secret (`X-Hub-Signature-256`; Pages and Instagram: the Meta app's, Threads: its own) before it is read.
 
-**Claude, before the recording:** `META_APP_ID`, `META_APP_SECRET`, `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN` and `META_INBOX=1` on prod; migrations `0141_social_inbox.sql` and `0142_meta_inbox.sql` applied. From then on Instagram and Facebook show as connectable for everyone; until approval Meta refuses anyone without a role on the app. Accepted for the review's weeks.
+**Claude, before the recording:** `META_APP_ID`, `META_APP_SECRET`, `INSTAGRAM_LOGIN_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN` and `META_INBOX=1` on prod; migrations `0141_social_inbox.sql` and `0142_meta_inbox.sql` applied. From then on Instagram and Facebook show as connectable for everyone; until approval Meta refuses anyone without a role on the app. Accepted for the review's weeks.
 
 ## 2. Test accounts (20 min)
 
 - A **test Facebook Page** "Firmkit Review Cafe", owned by Jan.
-- A **test Instagram professional account** linked to that Page, and its **Threads profile**.
+- A **test Instagram professional account** in a business portfolio Jan manages, with **Allow access to messages** on (Instagram app: Settings → Messages and story replies → Message controls → Connected tools), and its **Threads profile**. While the app is in development it needs the **Instagram Tester** role (App roles; accept it in Instagram on the web: Settings → Website permissions → Apps and websites → Tester invites). Meta's test users don't work for this login.
 - A **second, personal account** (Instagram + Facebook) to comment, mention and DM from in the video.
 - A **reviewer login**: a new Google account, signed up on firmkit.ai with a company "Firmkit Review", and a claude.ai account (Continue with Google) with Firmkit added as a connector. Jan connects the test Page, Instagram and Threads to that company once and uploads one photo as `photos/review.jpg`, so reviewers can try everything without Meta passwords of ours. 2-step verification off.
 
@@ -69,11 +72,11 @@ Context, the same first line for each: *"Firmkit lets a small business run its o
 Request Advanced Access for each. "Scene" is the screencast scene that shows it (upload the same video to each).
 
 **Instagram**
-- `instagram_business_basic` (scenes 1, 4): Read the professional account's id and username, to show the owner which account is connected and to publish to it.
-- `instagram_business_content_publish` (4): Publish the photo, video or carousel posts the owner approved in Firmkit to their own account.
-- `instagram_business_manage_comments` (6, 7, 8): Show comments and mentions on the business's own posts in the owner's inbox, reply to them as the business after the owner approves each reply, and send one private reply to a commenter.
-- `instagram_business_manage_messages` (6, 8): Show DMs sent to the business, and answer them within 24 hours of the customer's last message, each answer approved by the owner. Private replies to comments.
-- `instagram_business_manage_insights` (5): Show the owner the views and shares of their own posts, next to likes and comments, so they see what worked.
+- `instagram_basic` (scenes 1, 4): Read the professional account's id and username, to show the owner which account is connected and to publish to it.
+- `instagram_content_publish` (4): Publish the photo, video or carousel posts the owner approved in Firmkit to their own account.
+- `instagram_manage_comments` (6, 7, 8): Show comments and mentions on the business's own posts in the owner's inbox, reply to them as the business after the owner approves each reply, and send one private reply to a commenter.
+- `instagram_manage_messages` (6, 8): Show DMs sent to the business, and answer them within 24 hours of the customer's last message, each answer approved by the owner. Private replies to comments.
+- `instagram_manage_insights` (5): Show the owner the views and shares of their own posts, next to likes and comments, so they see what worked.
 
 **Facebook Page**
 - `pages_show_list` (2): List the Pages the owner manages so they pick the one Firmkit posts to.
@@ -101,7 +104,7 @@ English UI everywhere. No audio needed: each scene gets an on-screen caption (th
 | # | Do | Say (caption) |
 |---|---|---|
 | 0 | Firmkit's home page, then claude.ai with Firmkit connected | "Firmkit: a small business runs its social accounts from its AI assistant. Nothing is posted or sent without the owner's approval." |
-| 1 | Type "Connect our Instagram". Open the link Claude gives. Instagram's login and permission screen: hold 2 s on the list. Allow. Firmkit's "Connected" page | "The owner connects their own Instagram professional account and sees each permission." |
+| 1 | Type "Connect our Instagram". Open the link Claude gives. Meta's dialog: log in with Instagram, pick the business portfolio and the test account, hold 2 s on the permissions. Allow. Firmkit's "Connected" page | "The owner connects their own Instagram professional account and sees each permission." |
 | 2 | "Connect our Facebook Page". Facebook's dialog: pick "Firmkit Review Cafe", allow. Firmkit's page picker if it shows | "pages_show_list lists the owner's Pages; Firmkit subscribes the chosen Page to new comments and messages." |
 | 3 | "Connect our Threads" → Threads' dialog → Allow | "The same for Threads." |
 | 4 | "Post this photo on Instagram, Facebook and Threads: Fresh bread from 7 tomorrow!" with a photo from the company's files. The approval card shows the text, photo and networks. Click Approve. Open each link: the post is live | "The assistant drafts; only the owner's Approve publishes." |
@@ -110,7 +113,7 @@ English UI everywhere. No audio needed: each scene gets an on-screen caption (th
 | 7 | "Reply to the Instagram comment: Yes, gluten-free too!" → card → Approve. Show the reply under the post. Same on the Facebook comment and the Threads reply | "Each public reply is approved by the owner first." |
 | 8 | "Send a private reply to the Facebook comment: I sent you our price list." → Approve. Show it arriving in Messenger on the personal account. Answer it there; in Claude reply to that DM and approve. Same on Instagram | "One private reply per comment, within 7 days. DMs only within 24 hours of the customer's last message." |
 | 9 | "Delete the Threads post" → confirm → the post is gone. Same for the Facebook post | "The owner can delete their own posts from Firmkit." |
-| 10 | "Disconnect Instagram" → done. Optional: remove the app in Instagram's settings; Firmkit notes the deletion | "Disconnecting deletes the tokens and messages. Meta's deletion callback: firmkit.ai/connect/meta/data-deletion." |
+| 10 | "Disconnect Instagram" → done. Optional: remove the app in Business settings → Integrations → Connected apps; Firmkit notes the deletion | "Disconnecting deletes the tokens and messages. Meta's deletion callback: firmkit.ai/connect/meta/data-deletion." |
 
 ## 5. Reviewer instructions (paste)
 

@@ -3,14 +3,14 @@
 // node scripts/check.mjs social (also part of mcp). The real worker with D1
 // on Node's SQLite, the company tools on a fake company (app-fakes.ts), a
 // fake R2 for company files; Threads, Instagram and Facebook mocked at fetch.
-// - Off until each app's id and secret are set (separate pairs per use case).
+// - Off until each network's keys are set.
 // - The link goes straight to the network (a GET, no page between; signed
 //   out: Google's sign-in for a browser, a page for anything else, no state).
 // - Threads: to threads.com with the scopes and the exact redirect URI (no
 //   PKCE), the code for a short-lived token, that for a 60-day one, who
-//   signed in; sealed, owner_id kept. Instagram: Instagram Login with
-//   force_reauth, the data[] answer, publishing allowed or refused, the
-//   professional account's id (posts) and the app-scoped id (callbacks).
+//   signed in; sealed, owner_id kept. Instagram: Unified Login (Facebook's
+//   dialog with the configuration), publishing allowed or refused, the one
+//   account shared or a picker, appsecret_proof on every Graph call.
 // - Facebook: the code, the long-lived user token, appsecret_proof on every
 //   Graph call, the Pages with CREATE_CONTENT; one Page is stored at once;
 //   several: a picker (no token in the page), a single-use choice bound to
@@ -150,8 +150,7 @@ const notes: string[] = [];
 const KEYS = {
   THREADS_APP_ID: "th-app",
   THREADS_APP_SECRET: "th-secret",
-  INSTAGRAM_APP_ID: "ig-app",
-  INSTAGRAM_APP_SECRET: "ig-secret",
+  INSTAGRAM_LOGIN_CONFIG_ID: "ig-cfg",
   META_APP_ID: "fb-app",
   META_APP_SECRET: "fb-secret"
 };
@@ -330,37 +329,94 @@ await test("Threads callback: the code for a short-lived token, that for a 60-da
 // ---------- Instagram ----------
 
 const IG_USER = "17841400000000099";
-const IG_SCOPED = "26000000000000001";
-await test("Instagram: Instagram Login (force_reauth), the data[] answer, publishing must be allowed, the professional account's id and the app-scoped id", async () => {
-  let perms = "instagram_business_basic";
-  routes["https://api.instagram.com/oauth/access_token"] = () => Response.json({ data: [{ access_token: "ig-short", user_id: IG_USER, permissions: perms }] });
-  routes["https://graph.instagram.com/access_token"] = () => Response.json({ access_token: "ig-long-1", token_type: "bearer", expires_in: 5183944 });
-  routes["https://graph.instagram.com/v27.0/me"] = () => Response.json({ id: IG_SCOPED, user_id: IG_USER, username: "acme_shop", name: "Acme Shop" });
+const IG_USER2 = "17841400000000098";
+/** Who the token is: the founder's business portfolio's integration, never the account */
+const IG_SYSTEM = "26000000000000001";
+let igToken = "ig-bisu-1";
+let igPerms = ["instagram_basic"];
+let igExpires = 0;
+let igAccounts: { id: string; username?: string }[] = [{ id: IG_USER, username: "acme_shop" }];
+/** Instagram's sign-in on graph.facebook.com (null: not one of its calls) */
+const igSignIn = (s: Seen): Response | null => {
+  const p = pathOf(s);
+  const a = params(s);
+  if (p === "/v27.0/oauth/access_token" && a.redirect_uri?.endsWith("/connect/instagram/callback")) return Response.json({ access_token: igToken, token_type: "bearer" });
+  if (p === "/v27.0/debug_token") return Response.json({ data: { app_id: "fb-app", is_valid: true, scopes: igPerms, expires_at: igExpires } });
+  if (p === "/v27.0/me" && a.access_token === igToken) return Response.json({ id: IG_SYSTEM });
+  if (p === "/v27.0/me/assigned_instagram_accounts") return Response.json({ data: igAccounts });
+  return null;
+};
+routes["https://graph.facebook.com/"] = (s) => igSignIn(s) || new Response("no", { status: 404 });
+await test("Instagram: Unified Login (the configuration, no scope), publishing must be allowed, the one account shared is stored with the portfolio's token", async () => {
   const first = await go("instagram");
-  assert.equal(first.to.origin + first.to.pathname, "https://www.instagram.com/oauth/authorize");
-  assert.equal(first.to.searchParams.get("scope"), "instagram_business_basic,instagram_business_content_publish");
-  assert.equal(first.to.searchParams.get("force_reauth"), "true");
+  assert.equal(first.to.origin + first.to.pathname, "https://www.facebook.com/v27.0/dialog/oauth");
+  assert.equal(first.to.searchParams.get("client_id"), "fb-app");
+  assert.equal(first.to.searchParams.get("config_id"), "ig-cfg");
+  assert.equal(first.to.searchParams.get("scope"), null, "the configuration says what is asked");
+  assert.equal(first.to.searchParams.get("response_type"), "code");
+  assert.equal(first.to.searchParams.get("prompt"), "login");
   assert.equal(first.to.searchParams.get("redirect_uri"), "https://openpolsia.com/connect/instagram/callback");
   const refused = await callback("instagram", first.to.searchParams.get("state")!);
   assert.equal(refused.status, 502);
   assert.match(await refused.text(), /Instagram didn(&#39;|')t allow posting/);
   assert.equal(acct("instagram"), undefined);
-  perms = "instagram_business_basic,instagram_business_content_publish";
+  igPerms = ["instagram_basic", "instagram_content_publish"];
+  igAccounts = [];
+  const none = await callback("instagram", (await go("instagram")).to.searchParams.get("state")!);
+  assert.equal(none.status, 502);
+  assert.match(await none.text(), /No Instagram account was shared/);
+  igAccounts = [{ id: IG_USER, username: "acme_shop" }];
   const { to } = await go("instagram");
   const r = await callback("instagram", to.searchParams.get("state")!);
   assert.equal(r.status, 200, await r.clone().text());
-  assert.deepEqual(params(sent("https://api.instagram.com/oauth/access_token").at(-1)!), {
-    client_id: "ig-app",
-    client_secret: "ig-secret",
-    grant_type: "authorization_code",
+  assert.deepEqual(params(sent("https://graph.facebook.com/v27.0/oauth/access_token").at(-1)!), {
+    client_id: "fb-app",
+    client_secret: "fb-secret",
     redirect_uri: "https://openpolsia.com/connect/instagram/callback",
     code: "the-code"
   });
-  assert.deepEqual(params(sent("https://graph.instagram.com/access_token").at(-1)!), { grant_type: "ig_exchange_token", client_secret: "ig-secret", access_token: "ig-short" });
+  assert.deepEqual(params(sent("https://graph.facebook.com/v27.0/debug_token").at(-1)!), { input_token: "ig-bisu-1", access_token: "fb-app|fb-secret" });
+  const asked = params(sent("https://graph.facebook.com/v27.0/me/assigned_instagram_accounts").at(-1)!);
+  assert.equal(asked.appsecret_proof, hmacHex("fb-secret", "ig-bisu-1"));
   const a = acct("instagram");
   assert.equal(a.account_id, IG_USER, "posts go to the professional account's id");
-  assert.equal(a.owner_id, IG_SCOPED, "Meta's callbacks name the app-scoped id");
+  assert.equal(a.owner_id, IG_SYSTEM, "who the token is");
   assert.equal(a.handle, "acme_shop");
+  assert.equal(a.scopes, "instagram_basic,instagram_content_publish", "what was granted, not what was asked");
+  assert.equal(a.expires_at, null, "the token doesn't expire");
+  assert.equal(await open(SECRET, "c1", "social:instagram:token", a.token_enc), "ig-bisu-1");
+});
+
+await test("Instagram: several accounts shared: the founder picks one (no token in the page), once; a configuration whose tokens end keeps the end", async () => {
+  igAccounts = [{ id: IG_USER, username: "acme_shop" }, { id: IG_USER2 }, { id: "not an id", username: "x" }];
+  igExpires = Math.floor(Date.now() / 1000) + 50 * 86400;
+  const { to } = await go("instagram");
+  const r = await callback("instagram", to.searchParams.get("state")!);
+  const html = await r.text();
+  assert.equal(r.status, 200);
+  assert.match(html, /Pick the account for/);
+  assert.match(html, /<form method="post" action="\/connect\/instagram\/pick">/);
+  assert.match(html, /@acme_shop/);
+  assert.match(html, new RegExp(`Instagram ${IG_USER2}`));
+  assert.ok(!html.includes("not an id") && !html.includes("ig-bisu"));
+  const picked = html.match(/name="choice" value="([A-Za-z0-9_-]{43})"/)![1];
+  assert.ok(!q("SELECT pages_enc FROM social_page_choice")[0].pages_enc.includes("ig-bisu"), "sealed");
+  const pick = (page: string) =>
+    call(`${ORIGIN}/connect/instagram/pick`, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: `choice=${picked}&page=${page}` });
+  assert.equal((await pick("17841400000000001")).status, 400, "one that wasn't offered");
+  const ok = await pick(IG_USER);
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.match(await ok.text(), /@acme_shop/);
+  assert.equal((await pick(IG_USER)).status, 400, "used once");
+  const a = acct("instagram");
+  assert.equal(a.account_id, IG_USER);
+  assert.equal(a.handle, "acme_shop");
+  assert.equal(a.owner_id, IG_SYSTEM);
+  assert.equal(a.expires_at, igExpires * 1000);
+  const list = (await tool("listSocialAccounts")).json.accounts.find((x: any) => x.network === "instagram");
+  assert.equal(list.renews, false);
+  igAccounts = [{ id: IG_USER, username: "acme_shop" }];
+  igExpires = 0;
 });
 
 // ---------- Facebook: the Pages ----------
@@ -383,7 +439,8 @@ const fbGraph = (s: Seen): Response => {
   return fbPosting(s);
 };
 let fbPosting = (_s: Seen): Response => new Response("no", { status: 404 });
-routes["https://graph.facebook.com/"] = (s) => fbGraph(s);
+let igPosting = (_s: Seen): Response | null => null;
+routes["https://graph.facebook.com/"] = (s) => igSignIn(s) || igPosting(s) || fbGraph(s);
 
 let choice = "";
 await test("Facebook: the code, a long-lived user token, appsecret_proof on every Graph call; several Pages: a picker with no token in it", async () => {
@@ -522,7 +579,7 @@ await test("the approvals view: a post card for Threads, Instagram and a Faceboo
   }
   // Not connected (Threads off): its link opens Threads with the text filled in; Instagram has none
   setKeys(false);
-  Object.assign(env, { INSTAGRAM_APP_ID: "ig-app", INSTAGRAM_APP_SECRET: "ig-secret", META_APP_ID: "fb-app", META_APP_SECRET: "fb-secret" });
+  Object.assign(env, { INSTAGRAM_LOGIN_CONFIG_ID: "ig-cfg", META_APP_ID: "fb-app", META_APP_SECRET: "fb-secret" });
   const off = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
   assert.deepEqual(off.postsTo, ["facebook", "instagram"]);
   assert.deepEqual(off.links.map((l: any) => l.label), ["Threads"]);
@@ -607,11 +664,12 @@ await test("Instagram needs media: a card for instagram without it is refused wh
 let igCreated: Record<string, string>[] = [];
 let igStatus: string[] = [];
 let igQuota = 0;
-let igToken = "ig-long-1";
-routes["https://graph.instagram.com/v27.0/"] = (s) => {
+igPosting = (s) => {
   const p = pathOf(s);
   const a = params(s);
-  if (p === "/v27.0/me") return Response.json({ id: IG_SCOPED, user_id: IG_USER, username: "acme_shop", name: "Acme Shop" });
+  if (!p.startsWith(`/v27.0/${IG_USER}/`) && !/^\/v27\.0\/(9900|91\d\d)$/.test(p)) return null;
+  // Every call proves it comes from us
+  if (a.appsecret_proof !== hmacHex("fb-secret", a.access_token)) return Response.json({ error: { code: 100, message: "Invalid appsecret_proof" } }, { status: 400 });
   if (a.access_token !== igToken) return Response.json({ error: { code: 190 } }, { status: 400 });
   if (p === `/v27.0/${IG_USER}/content_publishing_limit`) return Response.json({ data: [{ quota_usage: igQuota, config: { quota_total: 100, quota_duration: 86400 } }] });
   if (p === `/v27.0/${IG_USER}/media`) {
@@ -621,7 +679,7 @@ routes["https://graph.instagram.com/v27.0/"] = (s) => {
   if (p === `/v27.0/${IG_USER}/media_publish`) return Response.json({ id: "9900" });
   if (p === "/v27.0/9900") return Response.json({ permalink: "https://www.instagram.com/p/XYZ/", id: "9900" });
   if (/^\/v27\.0\/91\d\d$/.test(p)) return Response.json({ status_code: igStatus.shift() || "FINISHED", id: p.split("/").pop() });
-  return new Response("no", { status: 404 });
+  return null;
 };
 
 await test("Instagram: a JPEG company file goes through a signed link Meta fetches (only that file, an image, in time); status polled; published; the permalink", async () => {
@@ -633,7 +691,7 @@ await test("Instagram: a JPEG company file goes through a signed link Meta fetch
   assert.equal(c.caption, "New bread #bakery");
   assert.equal(c.media_type, undefined, "a single image has no media_type");
   assert.match(c.image_url, /^https:\/\/openpolsia\.com\/connect\/meta\/media\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
-  assert.equal(params(sent(`https://graph.instagram.com/v27.0/${IG_USER}/media_publish`).at(-1)!).creation_id, "9101");
+  assert.equal(params(sent(`https://graph.facebook.com/v27.0/${IG_USER}/media_publish`).at(-1)!).creation_id, "9101");
   assert.equal(card(id).result, "Posted on Instagram: https://www.instagram.com/p/XYZ/");
   // What Meta fetches
   const got = await call(c.image_url);
@@ -809,24 +867,20 @@ await test("Threads token near its end: renewed (th_refresh_token) before the po
   routes["https://graph.threads.com/refresh_access_token"] = () => Response.json({ access_token: threadsToken, expires_in: 5183944 });
 });
 
-await test("the daily cron renews Instagram (ig_refresh_token); a refused renewal (190) asks to connect again; a token past its end isn't sent", async () => {
+await test("Instagram's token isn't renewed (the cron leaves it); past its end it isn't sent and asks to connect again", async () => {
   main.prepare("UPDATE social_account SET expires_at = ? WHERE network = 'instagram'").run(Date.now() + 5 * 86400_000);
-  routes["https://graph.instagram.com/refresh_access_token"] = () => Response.json({ access_token: "ig-long-2", expires_in: 5183944 });
+  const calls = seen.length;
   await metaCron(env);
-  assert.deepEqual(params(sent("https://graph.instagram.com/refresh_access_token").at(-1)!), { grant_type: "ig_refresh_token", access_token: "ig-long-1" });
-  assert.equal(await open(SECRET, "c1", "social:instagram:token", acct("instagram").token_enc), "ig-long-2");
-  igToken = "ig-long-2";
-  main.prepare("UPDATE social_account SET expires_at = ? WHERE network = 'instagram'").run(Date.now() + 5 * 86400_000);
-  routes["https://graph.instagram.com/refresh_access_token"] = () => Response.json({ error: { code: 190, message: "expired" } }, { status: 400 });
-  await metaCron(env);
-  assert.equal(acct("instagram").last_error, "reconnect");
+  assert.equal(seen.length, calls, "no call");
+  assert.equal(acct("instagram").last_error, null);
+  main.prepare("UPDATE social_account SET expires_at = ? WHERE network = 'instagram'").run(Date.now() - 1000);
   assert.equal((await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "instagram").status, "connect again (connectSocial)");
-  main.prepare("UPDATE social_account SET last_error = NULL, expires_at = ? WHERE network = 'instagram'").run(Date.now() - 1000);
   const id = (await tool("proposeCard", { kind: "post", title: "Old", payload: { text: "x", media: ["images/launch.jpg"], channels: ["instagram"] } })).json.card.id;
   const n = igCreated.length;
   const r = await app("decideCard", { id, decision: "approve" });
-  assert.match(r.text, /The Instagram connection ran out \(60 days without a renewal\)/);
+  assert.match(r.text, /The Instagram connection ran out: the founder connects it again/);
   assert.equal(igCreated.length, n);
+  assert.equal(acct("instagram").last_error, "reconnect");
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
 
@@ -886,7 +940,7 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   const status = await call(body.url);
   assert.equal(status.status, 200);
   const said = await status.text();
-  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them \\(within 24 hours at the latest\\)\\.`));
+  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Instagram and Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them \\(within 24 hours at the latest\\)\\.`));
   assert.match(said, /Posts already published, and the companies' records of them, aren't part of this\./, "no promise beyond what is deleted");
   assert.ok(!/everything/i.test(said));
   assert.equal((await call(body.url.slice(0, -1) + (body.url.endsWith("0") ? "1" : "0"))).status, 404, "a changed code isn't ours");
@@ -903,9 +957,11 @@ await test("deauthorize: Threads' own secret; the account goes by its id", async
   assert.equal((await call(`${ORIGIN}/connect/meta/deauthorize`)).status, 405);
 });
 
-await test("Instagram's callbacks name the app-scoped id: that deletes the account too", async () => {
+await test("Instagram's callbacks are signed by the Meta app: who the token is deletes the account; Threads' secret doesn't", async () => {
   assert.ok(acct("instagram"));
-  const r = await metaPost("data-deletion", signed("ig-secret", { algorithm: "HMAC-SHA256", user_id: IG_SCOPED }));
+  await metaPost("data-deletion", signed("th-secret", { algorithm: "HMAC-SHA256", user_id: IG_SYSTEM }));
+  assert.ok(acct("instagram"));
+  const r = await metaPost("data-deletion", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: IG_SYSTEM }));
   assert.equal(r.status, 200);
   assert.equal(acct("instagram"), undefined);
 });

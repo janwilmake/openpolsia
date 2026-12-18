@@ -54,8 +54,9 @@
 //
 // Meta (social-meta.ts) and LinkedIn company pages add, at the end of
 // this file:
-//   POST /connect/facebook/pick       a Facebook or LinkedIn sign-in with
-//   POST /connect/linkedin_page/pick  several Pages: the founder picks one
+//   POST /connect/facebook/pick       a Facebook, Instagram or LinkedIn
+//   POST /connect/instagram/pick      sign-in with several Pages or
+//   POST /connect/linkedin_page/pick  accounts: the founder picks one
 //                                     (a single-use choice bound to them
 //                                     and the link, the tokens sealed
 //                                     meanwhile)
@@ -213,7 +214,7 @@ const AUTHORIZE_URL: Record<OAuthNetwork, string> = { linkedin: LINKEDIN.authori
 /** The networks whose link page is a form of ours (posted back to it) */
 const FORM_NETWORKS: SocialNetwork[] = ["bluesky", "mastodon", "telegram", "discord"];
 /** The networks whose sign-in may end in a Page choice */
-const PICK_NETWORKS: SocialNetwork[] = ["facebook", "linkedin_page", "pinterest", "gbp"];
+const PICK_NETWORKS: SocialNetwork[] = ["facebook", "instagram", "linkedin_page", "pinterest", "gbp"];
 
 /** A page of ours (Bluesky's form, a Page picker, a sign-in, one line of
  *  state): no form goes elsewhere */
@@ -536,10 +537,10 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     const r = await metaSignIn(env, network, code, row.redirect_uri);
     if ("error" in r) return failed(`${r.error} ${retry}`, 502);
     if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens);
-    // Facebook: one Page is the one; several: the founder picks
+    // Facebook's Pages, Instagram's accounts: one is the one; several: the founder picks
     if (r.pages.length === 1) {
       const p = r.pages[0];
-      return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token, scopes: p.scopes });
+      return store(env, ctx, link, owner, network, { id: p.id, handle: p.handle, name: p.name, ownerId: r.ownerId }, { access: p.token, scopes: p.scopes, expiresAt: p.expiresAt });
     }
     return pagePicker(env, network, link, owner, row.user_id, r.pages, JSON.stringify(r.pages), r.ownerId);
   }
@@ -811,7 +812,7 @@ async function invitePage(request: Request, env: Env, url: URL, token: string): 
 
 // ---------- A Page choice (Facebook, LinkedIn); Meta's callbacks, media ----------
 
-/** What a choice keeps, sealed: Facebook's Pages with their tokens; a
+/** What a choice keeps, sealed: Facebook's Pages (Instagram's accounts) with their tokens; a
  *  LinkedIn sign-in's Pages and its tokens (social.ts LinkedInChoice) */
 const PAGES_NAME = (network: SocialNetwork) =>
   network === "linkedin_page"
@@ -820,7 +821,9 @@ const PAGES_NAME = (network: SocialNetwork) =>
       ? "social:pinterest:boards"
       : network === "gbp"
         ? "social:gbp:locations"
-        : "social:facebook:pages";
+        : network === "instagram"
+          ? "social:instagram:accounts"
+          : "social:facebook:pages";
 /** A Google Business Profile sign-in with several locations: them, and its tokens */
 type LocationChoice = { locations: GbpLocation[]; tokens: Tokens };
 /** A Pinterest sign-in with several boards: the boards, who signed in, its tokens */
@@ -851,7 +854,7 @@ async function pagePicker(env: Env, network: SocialNetwork, link: LinkRow, owner
   return html(
     pagePickerHTML({
       label: network === "linkedin_page" ? "LinkedIn" : NETWORK_LABEL[network],
-      ...(network === "pinterest" ? { what: "board" as const } : network === "gbp" ? { what: "location" as const } : {}),
+      ...(network === "pinterest" ? { what: "board" as const } : network === "gbp" ? { what: "location" as const } : network === "instagram" ? { what: "account" as const } : {}),
       action: `${SOCIAL_CONNECT_PATH}${network}/pick`,
       companyName: owner.companyName,
       pages: pages.map((p) => ({ id: p.id, name: p.name })),
@@ -861,7 +864,7 @@ async function pagePicker(env: Env, network: SocialNetwork, link: LinkRow, owner
   );
 }
 
-/** POST /connect/<facebook|linkedin_page>/pick: the founder's Page, stored as the account. */
+/** POST /connect/<facebook|instagram|linkedin_page>/pick: the founder's Page or account, stored as the account. */
 async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth, network: SocialNetwork): Promise<Response> {
   const drop = () => request.body?.cancel().catch(() => {});
   const state = (title: string, line: string, status: number) => {
@@ -918,7 +921,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
           : [];
   const chosen = pages.find((p) => p?.id === pageId);
   const shared = li || pin || loc;
-  const tokens: Tokens | null = shared ? (shared.tokens?.access ? shared.tokens : null) : chosen && "token" in chosen ? { access: chosen.token, scopes: chosen.scopes } : null;
+  const tokens: Tokens | null = shared ? (shared.tokens?.access ? shared.tokens : null) : chosen && "token" in chosen ? { access: chosen.token, scopes: chosen.scopes, expiresAt: chosen.expiresAt } : null;
   if (!chosen || !tokens) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
   // Single use: the choice goes, with its sealed tokens
   const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, row.user_id).first();
@@ -939,7 +942,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     const l = chosen as GbpLocation;
     return store(env, ctx, link, owner, network, gbpProfile(l), tokens, l.maps);
   }
-  const profile: Profile = pin ? boardProfile(pin.user, chosen as PinterestBoard) : { id: chosen.id, name: chosen.name, ownerId: row.owner_id || undefined };
+  const profile: Profile = pin ? boardProfile(pin.user, chosen as PinterestBoard) : { id: chosen.id, name: chosen.name, ownerId: row.owner_id || undefined, ...("token" in chosen && chosen.handle ? { handle: chosen.handle } : {}) };
   return store(env, ctx, link, owner, network, profile, tokens);
 }
 

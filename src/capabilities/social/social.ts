@@ -462,7 +462,7 @@ export interface Profile {
   /** The network's display name (outside text) */
   name?: string;
   /** Meta: who signed in, as Meta's deauthorize and deletion callbacks name
-   *  them (the Facebook user behind a Page; Instagram's app-scoped id) */
+   *  them (the Facebook user behind a Page; Instagram: who its token is) */
   ownerId?: string;
 }
 export const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
@@ -2026,7 +2026,7 @@ export function socialTools(ctx: ToolContext) {
               profileUrl,
               connectedAt: row.connected_at,
               ...(row.expires_at && network !== "bluesky" && network !== "mastodon"
-                ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc || network === "threads" || network === "instagram" }
+                ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc || network === "threads" }
                 : {}),
               approvedBy: colleague
                 ? row.owner_email && row.email_verified_at
