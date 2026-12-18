@@ -330,5 +330,27 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     empty: "Füge beides ein: die Zusammenfassung und den Plan.",
     failed: "Das wurde nicht gespeichert, sorry. Versuch es gleich noch mal.",
     back: "Zurück"
+  },
+  connectMail: {
+    welcomeSubject: "Du bist verbunden: hier ist deine erste Nachricht",
+    welcomeAdded: "Du hast {brand} mit {ai} verbunden. Dein Plan wartet.",
+    welcomeReady: "Deine erste Nachricht ist fertig: öffne {ai} und tippe auf Senden.",
+    welcomeStart: "In {ai} starten",
+    welcomeSays: "Sie lautet:",
+    welcomePaste: "Füge das in einen neuen Chat ein, um zu starten:",
+    welcomeEnd: "Deine KI liest deinen Plan und baut Tag 1 mit dir. Kommst du nicht weiter? Antworte einfach auf diese E-Mail.",
+    planMessage: "Ich habe {brand} verbunden. Lies meinen Plan und baue Tag 1.",
+    reminderPlanSubject: "Dein Plan ist fertig",
+    reminderPlan: "Dein 7-Tage-Plan ist gespeichert.",
+    reminderSubject: "Bau Tag 1 deines Plans",
+    reminderInChat: "Dein Plan steht in deinem Chat mit {ai}.",
+    reminderStartedSubject: "Dein Plan ist nur einen Schritt entfernt",
+    reminderStarted: "Beende dein Interview mit {ai}, verbinde dann {brand} und baue Tag 1.",
+    reminderStep: "Verbinde {brand} und baue Tag 1 mit {ai}.",
+    reminderButton: "{brand} verbinden",
+    reminderThen: "Sag danach \"{said}\" im selben Chat.",
+    iConnected: "Ich habe es verbunden",
+    yourAi: "deiner KI",
+    stop: "Diese Erinnerungen abbestellen"
   }
 };

@@ -79,7 +79,7 @@ import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payment
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
-import { clearOnboarding, createCompanyArgs, firstCompanyStep, onboardingStep, onboardingForAgent } from "../platform/onboarding";
+import { clearOnboarding, createCompanyArgs, firstCompanyStep, firstPlanStep, onboardingStep, onboardingForAgent } from "../platform/onboarding";
 import { introLink } from "../platform/founder-intro";
 import { addLinks } from "../platform/waitlist";
 import { firstPlanOf, type FirstPlanSource } from "../platform/first-run";
@@ -497,7 +497,9 @@ async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallA
           doNow: onboardingStep(chosen),
           workingOn: "No company yet: make it now from onboarding (doNow)."
         }
-      : { doNow: firstCompanyStep(), workingOn: "No company yet: ask the one question in doNow, then createCompany. listCompanies shows companies made elsewhere." }),
+      : first
+        ? { doNow: firstPlanStep(first.source === "email-unverified"), workingOn: "No company yet: make it now from firstPlan (doNow), then build day 1 of the plan." }
+        : { doNow: firstCompanyStep(), workingOn: "No company yet: ask the one question in doNow, then createCompany. listCompanies shows companies made elsewhere." }),
     nextSkill: nextSkill(null)
   });
 }

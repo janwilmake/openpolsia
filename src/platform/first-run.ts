@@ -285,13 +285,15 @@ const countConnector = (db: D1Database, brand: Brand, detail: ConnectorDetail): 
       (e) => console.error("connector not counted", String(e).slice(0, 120))
     );
 
-/** The AI a signed-in founder opened the interview in last (interview_ai),
- *  else the one they picked in the start flow (start_flow.ai), if it has a
+/** The AI a signed-in founder opened the interview in last (interview_ai;
+ *  Claude's Add button, interview_connect, is Claude's), else the one they
+ *  picked in the start flow (start_flow.ai), if it has a
  *  connect page of its own; null: ask (no new column: what's already kept) */
 export async function connectAiOf(db: D1Database, userId: string): Promise<InterviewAi | null> {
   const row = await db
     .prepare(
       `SELECT ai FROM (SELECT feature AS ai, last_at AS at FROM funnel_event WHERE user_id = ?1 AND kind = 'interview_ai'
+                       UNION ALL SELECT 'claude' AS ai, last_at AS at FROM funnel_event WHERE user_id = ?1 AND kind = 'interview_connect'
                        UNION ALL SELECT ai, ai_at AS at FROM start_flow WHERE user_id = ?1)
         WHERE ai IN ('claude', 'grok-bot') ORDER BY at DESC LIMIT 1`
     )

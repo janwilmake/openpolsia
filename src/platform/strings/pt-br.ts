@@ -330,5 +330,27 @@ Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique
     empty: "Cole os dois: o resumo e o plano.",
     failed: "Não foi salvo, desculpe. Tente de novo daqui a pouco.",
     back: "Voltar"
+  },
+  connectMail: {
+    welcomeSubject: "Você está conectado: aqui está sua primeira mensagem",
+    welcomeAdded: "O {brand} está conectado com {ai}. Seu plano está esperando.",
+    welcomeReady: "Sua primeira mensagem está pronta: abra {ai} e toque em enviar.",
+    welcomeStart: "Começar em {ai}",
+    welcomeSays: "Ela diz:",
+    welcomePaste: "Cole isto em uma conversa nova para começar:",
+    welcomeEnd: "Sua IA lê seu plano e constrói o dia 1 com você. Travou? É só responder a este e-mail.",
+    planMessage: "Conectei o {brand}. Leia meu plano e construa o dia 1.",
+    reminderPlanSubject: "Seu plano está pronto",
+    reminderPlan: "Seu plano de 7 dias está salvo.",
+    reminderSubject: "Construa o dia 1 do seu plano",
+    reminderInChat: "Seu plano está na sua conversa com {ai}.",
+    reminderStartedSubject: "Seu plano está a um passo",
+    reminderStarted: "Termine sua entrevista com {ai}, depois conecte o {brand} e construa o dia 1.",
+    reminderStep: "Conecte o {brand} e construa o dia 1 com {ai}.",
+    reminderButton: "Conectar o {brand}",
+    reminderThen: "Depois diga \"{said}\" na mesma conversa.",
+    iConnected: "Já conectei",
+    yourAi: "sua IA",
+    stop: "Parar estes lembretes"
   }
 };

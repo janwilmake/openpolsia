@@ -330,5 +330,27 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     empty: "Plak ze allebei: de samenvatting en het plan.",
     failed: "Dat is niet bewaard, sorry. Probeer het zo nog eens.",
     back: "Terug"
+  },
+  connectMail: {
+    welcomeSubject: "Je bent gekoppeld: dit is je eerste bericht",
+    welcomeAdded: "Je hebt {brand} aan {ai} gekoppeld. Je plan ligt klaar.",
+    welcomeReady: "Je eerste bericht staat klaar: open {ai} en tik op verzenden.",
+    welcomeStart: "Begin in {ai}",
+    welcomeSays: "Er staat:",
+    welcomePaste: "Plak dit in een nieuwe chat om te beginnen:",
+    welcomeEnd: "Je AI leest je plan en bouwt dag 1 met je. Kom je er niet uit? Beantwoord gewoon deze e-mail.",
+    planMessage: "Ik heb {brand} gekoppeld. Lees mijn plan en bouw dag 1.",
+    reminderPlanSubject: "Je plan staat klaar",
+    reminderPlan: "Je 7-dagenplan is bewaard.",
+    reminderSubject: "Bouw dag 1 van je plan",
+    reminderInChat: "Je plan staat in je chat met {ai}.",
+    reminderStartedSubject: "Je plan is één stap verwijderd",
+    reminderStarted: "Maak je interview met {ai} af, koppel dan {brand} en bouw dag 1.",
+    reminderStep: "Koppel {brand} en bouw dag 1 met {ai}.",
+    reminderButton: "Koppel {brand}",
+    reminderThen: "Zeg daarna \"{said}\" in dezelfde chat.",
+    iConnected: "Ik heb gekoppeld",
+    yourAi: "je AI",
+    stop: "Stop deze herinneringen"
   }
 };

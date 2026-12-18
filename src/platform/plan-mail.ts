@@ -23,6 +23,7 @@ import { reserveDailyLimit } from "./caps";
 import { isAutomatedEmail } from "./cards";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { addFirstPlan, checkPlan, CONNECT_PATH, PLAN_MAX, SUMMARY_MAX } from "./first-run";
+import { addLinkFor } from "./connect-reminder";
 import { SIGN_IN_PATH } from "./sign-in";
 import { mailBody } from "./ideas/mime";
 import { recordFunnel } from "./paywall";
@@ -212,23 +213,23 @@ export async function handlePlanMail(message: ForwardableEmailMessage, env: Env)
   const key = `${userId}:${day}:${await hashOf(`${mail.subject}\n${read ?? ""}`)}`;
   const saved = got.error ? "failed" : await addFirstPlan(env.DB, userId, got.summary, got.plan, fromThem ? "email" : "email-unverified");
   if (saved === "failed") {
-    await answer(env, brand, lang, u.email, "notSaved", `plan-mail-unread:${key}`);
+    await answer(env, brand, lang, u.email, "notSaved", `plan-mail-unread:${key}`, await addLinkFor(env, userId, brand));
     return "unread";
   }
   if (saved === "kept") {
-    await answer(env, brand, lang, u.email, "kept", `plan-mail-kept:${key}`);
+    await answer(env, brand, lang, u.email, "kept", `plan-mail-kept:${key}`, await addLinkFor(env, userId, brand));
     return "kept";
   }
   await recordFunnel(env.DB, userId, "first_plan", { feature: "email" });
-  await answer(env, brand, lang, u.email, "saved", `plan-mail-saved:${key}`);
+  await answer(env, brand, lang, u.email, "saved", `plan-mail-saved:${key}`, await addLinkFor(env, userId, brand));
   return "saved";
 }
 
 type Answer = "saved" | "kept" | "notSaved" | "signIn";
 
 /** The one short email back, marked as automatic (no auto-reply comes back); never throws */
-async function answer(env: Env, brand: Brand, lang: Lang, to: string, kind: Answer, idempotencyKey: string): Promise<void> {
-  const mail = planMailAnswer(brand, lang, kind);
+async function answer(env: Env, brand: Brand, lang: Lang, to: string, kind: Answer, idempotencyKey: string, addLink?: string): Promise<void> {
+  const mail = planMailAnswer(brand, lang, kind, addLink);
   await sendPlatformEmail(
     env.RESEND_API_KEY,
     { to, ...mail, brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, headers: { "Auto-Submitted": "auto-replied" }, textIsData: true },
@@ -241,16 +242,18 @@ async function answer(env: Env, brand: Brand, lang: Lang, to: string, kind: Answ
 
 /** The answer, in their language: a short plain letter from Jan, like his
  *  welcome (waitlist.ts janWelcome), with one link */
-export function planMailAnswer(brand: Brand, lang: Lang, kind: Answer): { subject: string; text: string; personal: true; look: Look } {
+export function planMailAnswer(brand: Brand, lang: Lang, kind: Answer, addLink?: string): { subject: string; text: string; personal: true; look: Look } {
   const t = stringsOf(lang).interview;
   const site = `https://${brand.siteDomain}`;
+  // Their own AI's connect page (connect-reminder.ts addLinkFor), else the choice
+  const add = addLink ?? `${site}${CONNECT_PATH}`;
   const [subject, body, url] =
     kind === "saved"
-      ? [t.mailSavedSubject, t.mailSaved, `${site}${CONNECT_PATH}`]
+      ? [t.mailSavedSubject, t.mailSaved, add]
       : kind === "kept"
-        ? [t.mailKeptSubject, t.mailKept, `${site}${CONNECT_PATH}`]
+        ? [t.mailKeptSubject, t.mailKept, add]
         : kind === "notSaved"
-          ? [t.mailNotSavedSubject, t.mailNotSaved, `${site}${CONNECT_PATH}`]
+          ? [t.mailNotSavedSubject, t.mailNotSaved, add]
           : [t.mailSignInSubject, t.mailSignIn, `${site}${SIGN_IN_PATH}`];
   return {
     subject,
