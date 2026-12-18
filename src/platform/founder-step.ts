@@ -109,6 +109,8 @@ export interface Step {
   button?: { label: string; say: string } | { label: string; href: string };
   /** A quiet answer beside it, kept as theirs (STEP_SAID_PATH): what, and its words */
   said?: { what: string; label: string };
+  /** Only for the founder's AI, where the dashboard has a button of its own (daily ideas): its line and their yes */
+  ai?: { next: string; yes: string };
   /** On it longer than this: stuck */
   after: number;
 }
@@ -138,8 +140,10 @@ export const STEPS = {
   voice: { name: "Ready for voice", track: "voice", next: "Want to do this by voice, from your phone? Two settings, one minute.", button: { label: "Show me", href: "/help#voice" }, said: { what: "allow", label: "Always allow is on" }, after: 7 * DAY },
   // Always allow said or seen, the switch still off: the other half
   voiceConfirm: { name: "Voice: turn on Confirm in the chat", track: "voice", next: "Always allow is on. Now turn on Confirm in the chat.", button: { label: "Turn it on", href: "/account" }, after: 7 * DAY },
-  // (the dashboard has its own button for it: routines-button.ts)
-  ideas: { name: "Daily ideas on", track: "online", after: 7 * DAY },
+  // (the dashboard has its own button for it: routines-button.ts; their AI
+  // gets it as nextStep, Jan 18 Dec 2026: of 8 founders who connected that
+  // week none turned it on)
+  ideas: { name: "Daily ideas on", track: "online", ai: { next: "Every morning, your next step by email.", yes: "turn on my daily ideas." }, after: 7 * DAY },
   pay: { name: "Take payments", track: "paid", next: "Ready to get paid?", button: { label: "Get paid", href: GET_PAID_PATH }, after: 7 * DAY }
 } satisfies Record<string, Step>;
 export type StepId = keyof typeof STEPS;
@@ -193,12 +197,16 @@ export interface Place {
 const VOICE_AIS = /^(Claude|Grok Bot)$/;
 /** How long after the form the voice step is offered; then the next one comes */
 const VOICE_OFFER_DAYS = 7;
+/** Daily ideas come first for this long once the page is live (or its first
+ *  offer, if that came earlier); then at their old place, after the form */
+export const IDEAS_FIRST_DAYS = 3;
 
 const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing: "nothing happens", asks: "it asks every time", admin: "the admin has to allow it", live: "the page isn't live", form: "the form saves nothing", pay: "can't pay or buy", voice: "wants to use it by voice" };
 
-/** The one step: online first, then get seen (the accounts, the first
- *  posts), the form, then get paid when they began it; then daily ideas,
- *  then payments. Pure: the checks and the callers share it. */
+/** The one step: online first (daily ideas for a few days once the page is
+ *  live), then get seen (the accounts, the first posts), the form, then get
+ *  paid when they began it; then daily ideas, then payments. Pure: the
+ *  checks and the callers share it. */
 /** How long the first posts are the step once an account is connected; then the next one */
 export const POST_DAYS = 7;
 
@@ -220,6 +228,14 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     if (n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY) return ["card", n.paywall];
     // Halfway through Stripe's form: that first
     if (paying && !m.payDone && !m.payReady) return ["payForm", m.payForm, m.payAsked];
+    // Daily ideas, early (Jan, 18 Dec 2026): connected, active, a page live
+    // and nothing half done, for IDEAS_FIRST_DAYS from its first offer or
+    // the first sign of the page (live, a form, visitors: as below), while
+    // their AI calls (in the last IDEAS_FIRST_DAYS); never once a run was
+    // recorded (tried or on) or they said no
+    const ideasFrom = [m.ideasOffered, m.live, m.form, m.visitor].filter((d): d is string => !!d).sort()[0];
+    const fresh = (d?: string) => !!d && now - Date.parse(d) < IDEAS_FIRST_DAYS * DAY;
+    if (!m.ideasOn && !m.ideasTried && !n.ideasStopped && fresh(ideasFrom) && fresh(n.called)) return ["ideas", ideasFrom];
     // Get seen first (Jan, 16 Dec 2026): connect or make the accounts, then
     // the first posts (POST_DAYS at most: the rest never waits for one);
     // then the form and payments
@@ -555,12 +571,13 @@ export interface AiStep {
 }
 
 /** A step as the AI gets it (pure: the eval uses it too); none for a step
- *  with nothing in it for the AI to offer (a wait, an invite, daily ideas:
- *  dailyIdeas offers those), or, on ChatGPT, one that needs a card or our
- *  Stripe tools */
+ *  with nothing in it for the AI to offer (a wait, an invite), or, on
+ *  ChatGPT, one that needs a card or our Stripe tools. Daily ideas: its own
+ *  line for the AI (Step.ai) */
 export function aiStepOf(id: StepId, o: { origin: string; chatgpt?: boolean }): AiStep | null {
   if (o.chatgpt && (id === "card" || PAID_STEPS.includes(id))) return null;
   const s: Step = STEPS[id];
+  if (s.ai) return { id, ...s.ai };
   if (!s.next || !s.button) return null;
   return { id, next: s.next, ...("say" in s.button ? { yes: s.button.say.replace(ASK_PREFIX, "") } : { link: new URL(s.button.href, o.origin).href }) };
 }

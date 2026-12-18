@@ -194,7 +194,10 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     "FIRM.md",
     "Never put the plan or anything personal in a web link (a mail to the plan address is fine).",
     "https://openpolsia.com/call",
-    "https://openpolsia.com/waitlist/call"
+    "https://openpolsia.com/waitlist/call",
+    // Day 1 built: the last question offers daily ideas, set up at once on a yes, asked once
+    "## 6. Every morning",
+    "\"Shall I check in every morning and email you the next step?\" Yes: set it up now (setup-routines skill). No: don't ask again in this chat."
   ])
     assert.ok(text.includes(must), must);
   // No paste page any more (18 Dec): the plan comes by email; /start/plan only for old links

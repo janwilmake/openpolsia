@@ -112,6 +112,30 @@ await test("the one step: online first, then get seen (the accounts, the first p
   assert.equal(go({}, { invited: at(1) }), "social");
 });
 
+await test("daily ideas early (Jan, 18 Dec 2026): for 3 days once the page is live (or first offered), before the accounts; never once tried, on or said no; nothing half done waits for it", () => {
+  // A page live a day ago (its form tested since), their AI at work today
+  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, live: at(1), form: at(0.5), ...m }, { ...none, called: at(0.1), ...n }, { now: NOW, waitlist: true }).step;
+  assert.equal(go({}), "ideas");
+  assert.equal(go({ form: undefined }), "ideas");
+  assert.equal(go({ live: at(4), form: undefined }), "social", "past the 3 days: the old order");
+  assert.equal(go({ live: at(4) }), "social", "from the first sign of the page");
+  assert.equal(go({}, { called: at(4) }), "social", "their AI not at work: not now");
+  assert.equal(go({}, { called: undefined }), "social");
+  assert.equal(go({ live: at(0), form: at(5) }), "social", "a page live from before it was recorded: its form says when");
+  assert.equal(go({ ideasOffered: at(5) }), "social", "offered before, days ago");
+  assert.equal(go({ live: at(1), ideasTried: at(0.5) }), "social");
+  assert.equal(go({ live: at(1), ideasOn: at(0.5) }), "social");
+  assert.equal(go({ live: at(1) }, { ideasStopped: true }), "social");
+  // Not before what is more urgent
+  assert.equal(go({ live: at(1) }, { live: false }), "live");
+  assert.equal(go({ live: at(1) }, { company: false, live: false }), "company");
+  assert.equal(go({ live: at(1), used: undefined }), "ask");
+  assert.equal(go({ live: at(1) }, { paywall: at(0.5) }), "card");
+  assert.equal(go({ live: at(1), payForm: at(0.5) }), "payForm");
+  // Its own line for the founder's AI; the dashboard keeps its own button (no Next line)
+  assert.deepEqual(aiStepOf("ideas", { origin: "https://openpolsia.com" }), { id: "ideas", next: "Every morning, your next step by email.", yes: "turn on my daily ideas." });
+});
+
 await test("voice: after a tested form, for a week, in Claude or Grok Bot; at once when they said it asks every time; done with both halves", () => {
   const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, social: at(19), posted: at(18), ...m }, { ...none, ai: "Claude", ...n }, { now: NOW, waitlist: true }).step;
   assert.equal(go({ form: at(2) }), "voice");
@@ -415,12 +439,13 @@ await test("the dashboard says the one next step, with a button; none when there
   for (const [id, s] of Object.entries(STEPS)) assert.ok(!("next" in s) || s.next.length <= 70, id);
 });
 
-await test("the founder's own AI gets the same step: the line, the yes in their words or the page; none for a wait, daily ideas or (ChatGPT) money", async () => {
+await test("the founder's own AI gets the same step: the line, the yes in their words or the page; none for a wait or (ChatGPT) money; daily ideas its own line", async () => {
   const o = { origin: "https://openpolsia.com" };
   assert.deepEqual(aiStepOf("form", o), { id: "form", next: STEPS.form.next, yes: "test the form on my website, fix it if it doesn't save, and show me my sign-ups. No form yet? Add one." });
   assert.deepEqual(aiStepOf("payForm", o), { id: "payForm", next: STEPS.payForm.next, link: "https://openpolsia.com/get-paid" });
   assert.equal(aiStepOf("voice", o)?.link, "https://openpolsia.com/help#voice");
-  for (const id of ["wait", "invite", "ideas"] as const) assert.equal(aiStepOf(id, o), null, id);
+  for (const id of ["wait", "invite"] as const) assert.equal(aiStepOf(id, o), null, id);
+  assert.equal(aiStepOf("ideas", o)?.yes, "turn on my daily ideas.");
   for (const id of ["card", "pay", "payForm", "offer"] as const) assert.equal(aiStepOf(id, { ...o, chatgpt: true }), null, id);
   assert.equal(aiStepOf("form", { ...o, chatgpt: true })?.id, "form");
   // How to offer it: the server instructions, not in an agent trial's or a colleague's by their Claude organisation
