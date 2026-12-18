@@ -8,6 +8,10 @@
 //      "Read https://<site>/start.md and follow it ..." (interviewMessage).
 //      Under them: a person instead (Jan's /call, or a number to call:
 //      /waitlist/call, waitlist.ts), and the paste page;
+//      Signed in, the link is their own: /start/<code>.md (the code of their
+//      plan address, plan-mail.ts), the same text with their own plan
+//      address. Its fetch is counted (start_fetched, the AI from the user
+//      agent) and the interview page, still open, says "Claude is reading it";
 //   3. /start.md, public, both brands (brandText): the interview their AI
 //      runs (startSkill): their accounts or idea, a little research, a few
 //      questions, a 7-day plan and a one-paragraph summary; then "save this
@@ -30,7 +34,7 @@
 //
 // Counted (firstRunCounts, GET /admin/api/first-run): per day, new
 // accounts; of those, who opened an AI from the page (funnel_event
-// interview_ai), who pasted a plan (first_plan), whose AI saved
+// interview_ai), whose AI fetched its start.md (funnel_event start_fetched), who pasted a plan (first_plan), whose AI saved
 // plans/first-7-days.md in a company (funnel_event first_plan, mcp.ts) and
 // who connected an AI (mcp_grant).
 import type { Auth } from "./auth";
@@ -52,6 +56,13 @@ import { planAddress, planCodeFor } from "./plan-mail";
 export const FIRST_RUN_PATH = "/start/interview";
 export const FIRST_PLAN_PATH = "/start/plan";
 export const START_SKILL_PATH = "/start.md";
+/** A founder's own start.md: /start/<code>.md, the code of their plan
+ *  address (plan-mail.ts planCodeFor: random, no personal data). Never
+ *  404: an unknown code gets the generic text (an AI mid-interview) */
+const START_CODE = /^\/start\/([a-z0-9]{1,32})\.md$/;
+export const startCodePath = (code: string): string => `/start/${code}.md`;
+/** The interview page asks here whether the AI read it (signed in, JSON) */
+export const READ_PATH = "/start/interview/read";
 /** Where the founder's AI saves the plan in their company */
 export const FIRST_PLAN_FILE = "plans/first-7-days.md";
 /** The two AIs on the page: how each opens with the message filled in, never sent (routines-button.ts) */
@@ -95,13 +106,16 @@ export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, pla
       : fill(t.connectLink, { brand: brand.name, link: `${site}${ai ? addPath(ai) : CONNECT_PATH}` });
   // The account's own address for the plan by email (plan-mail.ts): only for a signed-in founder
   const mail = planCode ? ` ${fill(t.emailPlan, { address: planAddress(brand, planCode) })}` : "";
-  return `${fill(t.message, { url: startSkillUrl(brand) })} ${connect}${mail}`;
+  // Signed in: their own start.md (its fetch is counted); else the public one
+  return `${fill(t.message, { url: startSkillUrl(brand, planCode) })} ${connect}${mail}`;
 };
 
 /** start.md's address with a version of its text (?v=): an AI that cached an
  *  older start.md (Claude's fetch did, 18 Dec: no widgets) reads the new one
- *  as soon as the text changes. The page itself ignores the ?v. */
-export const startSkillUrl = (brand: Brand): string => `https://${brand.siteDomain}${START_SKILL_PATH}?v=${textVersion(startSkill(brand))}`;
+ *  as soon as the text changes. The page itself ignores the ?v. code: the
+ *  founder's own (/start/<code>.md) */
+export const startSkillUrl = (brand: Brand, code?: string | null): string =>
+  `https://${brand.siteDomain}${code ? startCodePath(code) : START_SKILL_PATH}?v=${textVersion(startSkill(brand, code))}`;
 
 /** 8 hex characters of FNV-1a over the text: changes when the text does */
 function textVersion(text: string): string {
@@ -115,8 +129,9 @@ function textVersion(text: string): string {
 
 /** /start.md: the interview the founder's own AI runs. Written naming
  *  OpenPolsia, served in the host's brand. Short enough to paste whole
- *  (START_SKILL_MAX), voice-friendly (a table only in text). */
-export function startSkill(brand: Brand): string {
+ *  (START_SKILL_MAX), voice-friendly (a table only in text). code: a
+ *  founder's own (/start/<code>.md): their plan address in it */
+export function startSkill(brand: Brand, code?: string | null): string {
   const site = "https://openpolsia.com";
   return brandText(
     `# OpenPolsia: the 5-minute interview
@@ -177,7 +192,7 @@ Once it's connected: make their company with the start-my-business skill (readSk
 Rather talk to a person? Book a call with Jan: ${site}/call, or leave a number and Jan calls: ${site}${WAITLIST_CALL_PATH}
 `,
     brand
-  ).replace("{planAddress}", planAddress(brand));
+  ).replace("{planAddress}", planAddress(brand, code));
 }
 /** At most this many characters, so it can be pasted whole (scripts/first-run-test.ts) */
 export const START_SKILL_MAX = 4500;
@@ -265,7 +280,7 @@ const newNonce = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Ui
 const see = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
 /** frame: the one origin a page may embed (the connect page's video) */
 function page(html: string, nonce: string, status = 200, frame = ""): Response {
-  const csp = ["default-src 'none'", "style-src 'unsafe-inline'", `script-src 'nonce-${nonce}'`, "img-src 'self' data:", ...(frame ? [`frame-src ${frame}`] : []), "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"].join("; ");
+  const csp = ["default-src 'none'", "style-src 'unsafe-inline'", `script-src 'nonce-${nonce}'`, "img-src 'self' data:", "connect-src 'self'", ...(frame ? [`frame-src ${frame}`] : []), "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"].join("; ");
   return new Response(html, {
     status,
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": csp, "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex" }
@@ -286,6 +301,67 @@ async function elsewhere(env: Env, userId: string): Promise<boolean> {
 /** A person's own GET (no link preview, prefetch or crawler) */
 const counts = (request: Request): boolean =>
   request.method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "") && classifyAgent(request.headers.get("user-agent") || "").agent === "human";
+// ---------- "AI read it": a founder's own start.md fetched ----------
+
+/** The AI that fetched a founder's start.md, from its user agent (the user
+ *  agent itself is never kept, nor the IP). What the fetchers send (read
+ *  18 Dec 2026):
+ *  - Claude: "Claude-User" when it fetches a page a person asked about
+ *    (support.claude.com/en/articles/8896518: ClaudeBot, Claude-User and
+ *    Claude-SearchBot, each its own token; it honours robots.txt, hence the
+ *    Allow in guides.ts robotsTxt). Anthropic-hosted browsers add
+ *    "Claude-Agent" to a browser's own string. Older: "anthropic-ai".
+ *  - Grok: xAI publishes no fetcher user agent. Observed: plain browser
+ *    strings (Chrome on macOS, Safari on iPhone) or Go-http-client; named
+ *    ones (GrokBot, xAI-Grok, Grok-DeepSearch) when they appear. Grok Bot
+ *    is Cursor's app (routines-button.ts). So a Grok fetch is often "other".
+ *  Anything else: "other" (another AI, or the founder opening the link). */
+export type FetchAi = "claude" | "grok-bot" | "other";
+export function fetchAiOf(ua: string): FetchAi {
+  if (/claude|anthropic/i.test(ua)) return "claude";
+  if (/grok|xai\b|x\.ai|cursor/i.test(ua)) return "grok-bot";
+  return "other";
+}
+/** Link previews (chat apps, social sites) and prefetches: not an AI reading it */
+const PREVIEW_UA = /slackbot|whatsapp|facebookexternalhit|facebot|twitterbot|discordbot|telegrambot|linkedinbot|skypeuripreview|iframely|embedly|preview|googlebot|bingbot|applebot/i;
+const isPreview = (request: Request): boolean =>
+  /prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "") || PREVIEW_UA.test(request.headers.get("user-agent") || "");
+/** A second fetch within this is not written again (each write moves last_at, for the interview page) */
+const FETCH_QUIET_MS = 10_000;
+
+/** funnel_event start_fetched (feature: the AI), first and last time; never throws */
+export async function recordStartFetch(db: D1Database, userId: string, ai: FetchAi, now = Date.now()): Promise<void> {
+  const at = new Date(now).toISOString();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO funnel_event (user_id, kind, feature, company_id, first_at, last_at, hits) VALUES (?1, 'start_fetched', ?2, NULL, ?3, ?3, 1)
+         ON CONFLICT(user_id, kind, feature) DO UPDATE SET last_at = excluded.last_at, hits = hits + 1 WHERE funnel_event.last_at < ?4`
+      )
+      .bind(userId, ai, at, new Date(now - FETCH_QUIET_MS).toISOString())
+      .run();
+  } catch (e) {
+    console.error("start fetch not recorded", String(e).slice(0, 120));
+  }
+}
+
+/** For the interview page: did an AI fetch their start.md since their last
+ *  click on an AI's button (interview_ai)? Only the caller's own rows */
+export async function readSinceClick(db: D1Database, userId: string): Promise<{ read: boolean; ai: FetchAi | null }> {
+  const r = await db
+    .prepare(
+      `SELECT (SELECT MAX(last_at) FROM funnel_event WHERE user_id = ?1 AND kind = 'interview_ai') AS clicked,
+              f.feature AS ai, f.last_at AS fetched
+         FROM (SELECT 1) LEFT JOIN funnel_event f ON f.user_id = ?1 AND f.kind = 'start_fetched'
+        ORDER BY f.last_at DESC LIMIT 1`
+    )
+    .bind(userId)
+    .first<{ clicked: string | null; ai: string | null; fetched: string | null }>()
+    .catch(() => null);
+  const ai = r?.ai === "claude" || r?.ai === "grok-bot" || r?.ai === "other" ? r.ai : null;
+  return { read: !!r?.fetched && (!r.clicked || r.fetched >= r.clicked), ai };
+}
+
 /** One more per day: Claude's connect page seen ("page"), Grok Bot's
  *  ("page-grok-bot"), the choice of AI ("page-choose"), or Claude's button
  *  clicked signed out ("claude") */
@@ -339,14 +415,36 @@ async function addClaude(request: Request, env: Env, ctx: Pick<ExecutionContext,
   return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 }
 
-/** /start.md, /start/interview (and its two buttons), /start/plan; null for any other path */
+/** A founder's own start.md (/start/<code>.md): the text with their plan
+ *  address, never cached (each fetch is the signal). Their AI's GET is
+ *  recorded (start_fetched); a HEAD, a link preview or an unknown code
+ *  records nothing, and an unknown code gets the generic text */
+async function ownStartSkill(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, brand: Brand, code: string): Promise<Response> {
+  const method = request.method;
+  if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
+  const row = await env.DB.prepare(`SELECT user_id FROM plan_mail_code WHERE code = ?`).bind(code).first<{ user_id: string }>().catch(() => null);
+  if (row && method === "GET" && !isPreview(request)) ctx.waitUntil(recordStartFetch(env.DB, row.user_id, fetchAiOf(request.headers.get("user-agent") || "")));
+  return new Response(method === "HEAD" ? null : startSkill(brand, row ? code : null), {
+    headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer" }
+  });
+}
+
+/** /start.md and a founder's own, /start/interview (and its two buttons and what it asks), /start/plan; null for any other path */
 export async function handleFirstRun(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
   const p = url.pathname;
   const go = p.match(GO);
   const addAi = p.match(ADD_AI);
-  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && !go && !addAi) return null;
+  const own = p.match(START_CODE);
+  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && p !== READ_PATH && !go && !addAi && !own) return null;
   const method = request.method;
   const brand = brandOfHost(url.hostname);
+  if (own) return ownStartSkill(request, env, ctx, brand, own[1]);
+  if (p === READ_PATH) {
+    if (method !== "GET") return new Response("Method not allowed", { status: 405 });
+    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    if (!session) return Response.json({ error: "sign in" }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    return Response.json(await readSinceClick(env.DB, session.user.id), { headers: { "Cache-Control": "no-store" } });
+  }
   if (p === ADD_CLAUDE_PATH) return addClaude(request, env, ctx, auth, brand);
   if (p === CONNECT_PATH || addAi) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
@@ -395,7 +493,8 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     if (await elsewhere(env, userId)) return see("/dashboard");
     // In the admins' list, and Jan's welcome for a new account (waitlist.ts)
     ctx.waitUntil(seenWaiting(env, session.user, brand));
-    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await planCodeFor(env.DB, userId, lang)), skill: startSkill(brand) }), nonce);
+    const code = await planCodeFor(env.DB, userId, lang);
+    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, code), skill: startSkill(brand, code) }), nonce);
   }
 
   // /start/plan

@@ -302,7 +302,7 @@ To change it or put it live:
 
 Jan is still a member of your company, to help. To end that, click "Remove Jan": {site}/dashboard`
   },
-  // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number; {ai}: Claude or Grok Bot
+  // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number; {ai}: Claude or Grok Bot; readBy..notReadCopy: the interview page after a click (did the AI read start.md?), {link}: the AI's website
   interview: {
     title: "Let your AI interview you",
     sub: "5 minutes. It looks at your business or idea, asks a few questions and makes a 7-day plan. Your AI does the work; you say yes.",
@@ -334,6 +334,13 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     addBack: "Go back to the same chat with {ai} and say: I connected",
     addButton: "Add to Claude",
     send: "It opens with the first message filled in. Press send.",
+    readBy: "{ai} is reading it",
+    notRead: "Not read yet?",
+    notReadSend: "Filled in, not sent? Tap send.",
+    notReadSignIn: "Not signed in to {ai}? Sign in, then tap {ai} here again.",
+    notReadWeb: "No app? Use the web: {link}",
+    notReadOther: "No app? Try {ai}.",
+    notReadCopy: "Or copy the message below.",
     other: "Another AI? Copy this message",
     whole: "Can't it open links? Copy the whole interview",
     person: "Rather talk to a person?",
