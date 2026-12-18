@@ -982,7 +982,7 @@ await test("store reviewers (REVIEW_LOGIN): off without the secret; with it one 
       env.REVIEW_LOGIN = off;
       freshLimits();
       mails.length = 0;
-      const res = await ask("review-off@example.com");
+      const res = await ask();
       assert.doesNotMatch(await res.text(), /type="password"/, String(off));
       assert.equal(mails.length, 1, "the emailed link as always");
       const n = sessions();
@@ -1002,9 +1002,11 @@ await test("store reviewers (REVIEW_LOGIN): off without the secret; with it one 
     assert.match(page.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
     assert.equal(mails.length, 0, "no email");
     assert.doesNotMatch(await (await ask("someone@example.com")).text(), /type="password"/, "only that address");
-    // Wrong password, another account's address with the right one: refused, no session, no account made
+    // Wrong password, or the right one with another address (an account with emailed links only, one that
+    // signs in with Google or Microsoft, none at all): refused, no session, no account made
+    main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u_links', 'links', 'links-only@example.com', 1, ?, ?)`).run(nowIso, nowIso);
     const before = sessions();
-    for (const [pw, email] of [["nope", address], ["", address], [hash, address], [password, "lena@example.com"], [password, "olive@example.com"]] as const) {
+    for (const [pw, email] of [["nope", address], ["", address], [hash, address], [password, "links-only@example.com"], [password, "nobody@example.com"], [password, "lena@example.com"], [password, "olive@example.com"]] as const) {
       freshLimits();
       const res = await enter(pw, email);
       assert.equal(res.status, 403, `${pw} ${email}`);
@@ -1012,7 +1014,15 @@ await test("store reviewers (REVIEW_LOGIN): off without the secret; with it one 
       assert.ok(!(await res.text()).includes(password), "the password never comes back");
     }
     assert.equal(sessions(), before);
-    assert.equal(usersOf(address).length, 0);
+    assert.equal(usersOf(address).length + usersOf("nobody@example.com").length, 0);
+    // A secret made from nothing or from a short password: no way in
+    for (const weak of ["", "1234", "a".repeat(31)]) {
+      env.REVIEW_LOGIN = `${address} ${createHash("sha256").update(weak).digest("hex")}`;
+      freshLimits();
+      assert.equal((await enter(weak)).status, 403, JSON.stringify(weak));
+    }
+    env.REVIEW_LOGIN = `${address} ${hash}`;
+    assert.equal(sessions(), before);
     // Another site's form: refused
     assert.equal((await call(ORIGIN + "/sign-in", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "cross-site" }, body: `via=review&email=${address}&password=${password}` })).status, 403);
     // Right: that account, the old session ended, on to the AI's consent; the token used up
@@ -1029,6 +1039,7 @@ await test("store reviewers (REVIEW_LOGIN): off without the secret; with it one 
     assert.equal(q(`SELECT userId FROM session WHERE token = ?`, token)[0].userId, user[0].id);
     assert.equal(q(`SELECT 1 FROM session WHERE token = ?`, lena.token).length, 0, "the session the browser had ended");
     assert.equal(links(), made, "no link left");
+    assert.ok(termsRows(address).some((t) => t.status === "accepted" && t.how === "sign-in"), "the terms accepted, as with any sign-in");
     // Again: the same account. Never off this site
     assert.equal(locOf(await enter(password, address, undefined, "//evil.example")), ORIGIN + "/dashboard");
     assert.equal(usersOf(address).length, 1);
@@ -1067,6 +1078,8 @@ await test("store reviewers: the tries of one IP, a minute and a day; no limiter
     freshLimits();
     delete env.SIGNIN_RATE;
     assert.equal((await enter(password, "198.51.100.7")).status, 429);
+    env.SIGNIN_RATE = { limit: async () => Promise.reject(new Error("binding down")) };
+    assert.equal((await enter(password, "198.51.100.7")).status, 429, "a limiter that fails");
   } finally {
     env.SIGNIN_RATE = limiter;
     delete env.REVIEW_LOGIN;

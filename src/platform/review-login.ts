@@ -4,10 +4,13 @@
 // signs in as before (sign-in.ts).
 //
 // - Off unless the secret REVIEW_LOGIN is set: "<address> <SHA-256 of the
-//   password, hex>". Only that one address; taking the secret away ends it
-//   (its sessions last until they end or are signed out).
-// - The password is made at random (32 characters or more), never chosen:
-//   that is why a plain SHA-256 is enough, and why a limit per IP is.
+//   password, hex>". Only that one address. Taking the secret away, or a new
+//   password, stops new sign-ins only: to end all access, also delete that
+//   user's sessions, AI connections (90 days otherwise) and passkeys.
+// - The password is made at random, never chosen: that is why a plain
+//   SHA-256 is enough, and why a limit per IP is. One under
+//   REVIEW_PASSWORD_MIN characters never signs in, also when the secret holds
+//   its hash (a hash of nothing, from an empty shell variable).
 // - No link or button anywhere: the reviewer types the address under Other
 //   on the sign-in page, and gets a password field instead of an email.
 //   Anyone who types that address sees it; it tells only that a store
@@ -26,8 +29,11 @@ import { agreeEnglish } from "./strings";
 import { recordAccepted } from "./terms-versions";
 import type { Env } from "./types";
 
-/** Tries one IP (IPv6: its /64) has a day; a burst: SIGNIN_RATE */
-export const REVIEW_TRIES_PER_IP_DAY = 30;
+/** Tries one IP (IPv6: its /64) has a day, right ones too (a store's
+ *  reviewers share an office's); a burst: SIGNIN_RATE */
+export const REVIEW_TRIES_PER_IP_DAY = 100;
+
+export const REVIEW_PASSWORD_MIN = 32;
 
 /** The reviewers' address and its password's hash; null: off (also when the
  *  secret isn't of that form) */
@@ -51,9 +57,9 @@ export async function reviewSignIn(request: Request, env: Env, url: URL, auth: A
   const no = (error: string, status: number) => reviewPage(action, next, email.slice(0, 254), error, status);
   // (a failed read or no binding: refused)
   const burst = await Promise.resolve(env.SIGNIN_RATE?.limit({ key: "review:" + ipKey })).then((r) => r?.success === true, () => false);
-  if (!burst || !(await reserveDailyLimit(env.DB, `signin_review_ip:${ipKey}`, REVIEW_TRIES_PER_IP_DAY))) return no("Too many tries. Wait a minute and try again.", 429);
-  const given = await sha256Hex(String(form.get("password") || "").trim());
-  const right = timingSafeEqual(given, want?.hash ?? "0".repeat(64));
+  if (!burst || !(await reserveDailyLimit(env.DB, `signin_review_ip:${ipKey}`, REVIEW_TRIES_PER_IP_DAY))) return no("Too many tries. Wait a minute and try again; if it stays, try tomorrow.", 429);
+  const password = String(form.get("password") || "").trim();
+  const right = timingSafeEqual(await sha256Hex(password), want?.hash ?? "0".repeat(64)) && password.length >= REVIEW_PASSWORD_MIN;
   if (!want || email !== want.email || !right) return no("That password isn't right.", 403);
   if (await signsInWithGoogle(env.DB, email)) return no("This account signs in with Google or Microsoft.", 403);
   let token = "";
