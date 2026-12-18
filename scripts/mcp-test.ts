@@ -4369,6 +4369,8 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     for (const id of [CHATGPT_CLIENT_ID, gptName.clientId]) {
       const html = await allowPage(id);
       assert.match(html, /It can't charge or refund in your Stripe account itself/);
+      assert.match(html, /and refund them where you allowed that app to/);
+      assert.match(html, /can use your credit, and your saved card if auto-recharge is on, within your limits/);
       assert.doesNotMatch(html, /Take and refund|spending limits/);
     }
     assert.match(await allowPage(stepClient), /Take and refund Stripe payments/);
@@ -4414,7 +4416,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.doesNotMatch(gt.find((t) => t.name === "account").description, /token/);
     assert.match(ct.find((t) => t.name === "account").description, /make an API token/);
     assert.match(ct.find((t) => t.name === "listSecrets").description, /uploadSecretLink adds one/);
-    for (const n of ["writeFile", "commitFolder"]) assert.equal(gt.find((t) => t.name === n).annotations.openWorldHint, true, n);
+    for (const n of ["writeFile", "commitFolder", "restoreFromTrash"]) assert.equal(gt.find((t) => t.name === n).annotations.openWorldHint, true, n);
     for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill"].includes(t.name)) assert.deepEqual(t, forChatGpt(ct.find((c) => c.name === t.name)!), `${t.name}: identical`);
     assert.match(gt.find((t) => t.name === "createCompany").description, /Companies are free and unlimited\.$/);
     // readSkill: without the ads' skill, the rest the same
