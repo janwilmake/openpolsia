@@ -1702,7 +1702,7 @@ await test("takeover page: the line about the terms under the button and the box
   const cookie = await sessionCookie("u131");
   const html = await (await call(ORIGIN + path, { headers: { cookie } })).text();
   assert.match(html, /<input type="hidden" name="agreed" value="1"><label class="tick"><input type="checkbox" name="stays" value="1"><span>maker@example\.com may stay as an admin to help\. You can remove them any time\.<\/span><\/label><p class="muted">If not, they leave the team\.<\/p>/);
-  assert.match(html, /<p class="agree">By taking it over you accept the <a href="\/terms" target="_blank" rel="noopener">Terms<\/a>, <a href="\/privacy"[^>]*>Privacy policy<\/a> and <a href="\/dpa"[^>]*>DPA<\/a>, and confirm you're 18\+\.<\/p>/);
+  assert.match(html, /<p class="agree">By taking it over you accept our <a href="\/terms" target="_blank" rel="noopener">Terms<\/a> and confirm you're 18\+\. · <a href="\/privacy"[^>]*>Privacy policy<\/a><\/p>/);
   assert.doesNotMatch(html, /checked/);
   assert.doesNotMatch(html, /stays as an admin/);
   for (const body of ["", "stays=1", "intent=google", "agreed=0"]) {
@@ -2322,7 +2322,7 @@ await test("the dashboard's bin: only in the rows of companies they own, a menu 
 await test("the dashboard's line for an account that never accepted the terms: OK stores it and it goes; same-origin, signed in, only that version", async () => {
   const cookie = await sessionCookie("u130");
   const page = async () => (await call(ORIGIN + "/dashboard", { headers: { cookie } })).text();
-  assert.match(await page(), /id="terms"><span>With OK you accept the <a href="\/terms"[^]*?data-version="2026-12-01"/);
+  assert.match(await page(), /id="terms"><span>With OK you accept our <a href="\/terms"[^]*?data-version="2026-12-01"/);
   const ok = (version: string, headers: Record<string, string>) => call(ORIGIN + "/api/terms/accept", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ version }) });
   assert.equal((await ok("2026-12-01", { cookie, "sec-fetch-site": "cross-site" })).status, 403);
   assert.equal((await ok("2026-12-01", { "sec-fetch-site": "same-origin" })).status, 401);

@@ -171,11 +171,8 @@ export const en = {
     emailLabel: "Email",
     send: "Email me a link",
     trust: "No password. We never see one.",
-    // Under every way in (sign-in.ts): signing in accepts them; the links' words are build's (agreeHTML)
-    agree: "By signing in you accept the {terms}, {privacy} and {dpa}, and confirm you're 18+.",
-    // Next to it (sign-in-choices.ts mailLine): the emails after sign-up; the box is the no (mail-steps.ts). {brand} follows the brand
-    mailLine: "We email your next step and {brand} news, max once a week.",
-    mailNo: "No thanks",
+    // Under every way in (sign-in.ts): signing in accepts the terms (the DPA is part of them); agreeHTML adds the privacy policy's link; the links' words are build's
+    agree: "By signing in you accept our {terms} and confirm you're 18+.",
     back: "Back",
     signedInAs: "You're signed in as {email}.",
     sameBrowser: "Open it in this browser to go on where you are.",
@@ -274,7 +271,7 @@ export const en = {
     no: "I'll build it with my own AI",
     full: "Jan's places for today are taken.",
     own: "Your own AI can build it now.",
-    agree: "By continuing you agree to the {terms}, the {privacy} and the {dpa}.",
+    agree: "By continuing you accept our {terms}.",
     terms: "Terms",
     privacy: "Privacy policy",
     dpa: "DPA",

@@ -11,7 +11,7 @@ import { DELETE_PATH, EXPORT_PATH, deleteAccount, deletionPlan, handleExportDown
 import { setConfirmInChat } from "./confirm-switch";
 import { FOR_CHAT, STEPUP_CLEAR, useStepup, verifyHref } from "./stepup";
 import { deleteIntro, introInput, saveIntro } from "./founder-intro";
-import { mailStepsAccountText, setMailSteps } from "./mail-steps";
+import { MAIL_STEPS_ACCOUNT_TEXT, setMailSteps } from "./mail-steps";
 import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 
 export const ACCOUNT_EXPORT_API = "/api/account/export";
@@ -97,7 +97,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
     const on = (await request.json<{ on?: unknown }>().catch(() => null))?.on;
     if (typeof on !== "boolean") return Response.json({ ok: false, error: "Try again." }, { status: 400 });
-    await setMailSteps(env.DB, session.user.id, on, mailStepsAccountText(brandOfHost(url.hostname).name));
+    await setMailSteps(env.DB, session.user.id, on, MAIL_STEPS_ACCOUNT_TEXT);
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   }
 

@@ -791,7 +791,7 @@ await test("the dashboard's line for who never accepted any: the version in forc
   assert.equal(await recordAccepted(DB, "n4", "sign-in", undefined, Date.parse("2027-01-17")), "2026-12-01");
   assert.equal(await recordAccepted(DB, "n4", "sign-in", undefined, Date.parse("2027-02-02")), "2027-02-01");
   const line = termsLine({ id: "2026-12-01", agree: true });
-  assert.match(line, /^<p class="terms" id="terms"><span>With OK you accept the <a href="\/terms"[^>]*>Terms<\/a>, <a href="\/privacy"[^>]*>Privacy policy<\/a> and <a href="\/dpa"[^>]*>DPA<\/a>, and confirm you're 18\+\.<\/span> <button[^>]*data-version="2026-12-01"[^>]*>OK<\/button><\/p>$/);
+  assert.match(line, /^<p class="terms" id="terms"><span>With OK you accept our <a href="\/terms"[^>]*>Terms<\/a> and confirm you're 18\+\. · <a href="\/privacy"[^>]*>Privacy policy<\/a><\/span> <button[^>]*data-version="2026-12-01"[^>]*>OK<\/button><\/p>$/);
 });
 
 await test("the dashboard's line: date, Read and OK; the version and link escaped; only a path or https link", () => {

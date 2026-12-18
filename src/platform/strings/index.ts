@@ -94,18 +94,22 @@ export const rich = (s: string, vars: Record<string, string> = {}, tag = "strong
     .replace(/\*([^*]+)\*/g, `<${tag}>$1</${tag}>`)
     .replace(/\{(\w+)\}/g, (all, k) => (vars[k] === undefined ? all : esc(vars[k])));
 
-/** "... you accept the Terms, Privacy policy and DPA ...": a
- *  sentence with {terms}, {privacy} and {dpa} as HTML, each a link (a new
- *  tab: nothing typed on the page is lost). The one source of these links:
- *  sign-in, the start flow, the consent page, a takeover, the dashboard. */
+/** "... you accept our Terms and confirm you're 18+. · Privacy policy": a
+ *  sentence with {terms} as HTML, a link (a new tab: nothing typed on the
+ *  page is lost), then the privacy policy as a link of its own (something
+ *  to read, not to accept; the DPA is part of the terms). {privacy} and
+ *  {dpa} still work in a sentence that names them. The one source of these
+ *  links: sign-in, the start flow, the consent page, a takeover, the
+ *  dashboard. */
 export function agreeHTML(lang: Lang, sentence: string): string {
   const words = stringsOf(lang).build;
   const link = (path: string, word: string) => `<a href="/${path}" target="_blank" rel="noopener">${esc(word)}</a>`;
-  return rich(sentence).replace("{terms}", link("terms", words.terms)).replace("{privacy}", link("privacy", words.privacy)).replace("{dpa}", link("dpa", words.dpa));
+  const privacy = sentence.includes("{privacy}") ? "" : ` · ${link("privacy", words.privacy)}`;
+  return rich(sentence).replace("{terms}", link("terms", words.terms)).replace("{privacy}", link("privacy", words.privacy)).replace("{dpa}", link("dpa", words.dpa)) + privacy;
 }
 
 /** The same in English for a page that isn't translated: "By allowing,", ... */
-export const agreeEnglish = (by: string): string => agreeHTML("en", `${by} you accept the {terms}, {privacy} and {dpa}, and confirm you're 18+.`);
+export const agreeEnglish = (by: string): string => agreeHTML("en", `${by} you accept our {terms} and confirm you're 18+.`);
 
 /** The small language menu: no script, every link a page of its own.
  *  `href` says where a language's link goes. */
