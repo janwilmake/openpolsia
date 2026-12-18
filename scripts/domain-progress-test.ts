@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { domainProgress, hostState, mailStartOf, pathOf, platformProgress, type AddressFacts, type ProgressFacts } from "../src/capabilities/domains/domain-progress";
 import { DOMAIN_URI, DOMAIN_VIEW_TOOLS } from "../src/mcp/domain-app";
 import { judgeAddress } from "../src/capabilities/domains/domain-probe";
-import { judgeTest, mailTestId, readAuth } from "../src/capabilities/email/mail-test";
+import { judgeTest, mailTestId, readAuth, showLatest } from "../src/capabilities/email/mail-test";
 import { listedTools, resolveCall } from "../src/mcp/tool-surface";
 import { readAppResource } from "../src/mcp/mcp-apps";
 
@@ -276,6 +276,25 @@ await test("the website is done only when every address is live: the bare domain
   assert.equal(both.waitingOn, "All set");
 });
 
+await test("the founder's own DNS: www live, the bare domain waiting for its record there waits on the founder, with the record to add (not on us, never ok because www is live)", () => {
+  const live = hostState({ hostname: "www.example.com", status: "active", ssl_status: "active", cf_id: "cf1", created_at: ago(2), active_at: ago(1) });
+  const bare = hostState({ hostname: "example.com", status: "pending", ssl_status: "initializing", cf_id: "cf2", created_at: "2026-12-17T00:09:00Z" });
+  const apex = [{ type: "CNAME", name: "@", value: "fallback.openpolsia.com", ok: null }];
+  const p = domainProgress(facts({ addresses: [www({ live: true, provider: "TransIP", hosts: [live, bare], bareRecords: apex, bareHowTo: "At TransIP: a CNAME at @ (CNAME flattening)" })] }));
+  assert.equal(p.path, "dns");
+  const records = p.steps.find((x) => x.key === "records")!;
+  assert.deepEqual([records.state, records.who, records.todo, records.note], ["waiting", "founder", "example.com: add this record at the domain's provider", "At TransIP: a CNAME at @ (CNAME flattening)"]);
+  assert.deepEqual(records.records, apex);
+  const site = p.steps.find((x) => x.key === "site")!;
+  assert.deepEqual([site.state, site.who], ["waiting", "founder"]);
+  assert.equal(p.waitingOn, "Waiting on you: dns records");
+  // Its record seen, the certificate being made: ours again
+  const cert = hostState({ hostname: "example.com", status: "active", ssl_status: "pending_validation", cf_id: "cf2", created_at: ago(1) });
+  const next = domainProgress(facts({ addresses: [www({ live: true, hosts: [live, cert], bareRecords: apex })] }));
+  assert.equal(next.steps.find((x) => x.key === "records")!.state, "done");
+  assert.equal(next.steps.find((x) => x.key === "site")!.who, "us");
+});
+
 await test("email is done only when it sends and receives here: receiving asked for and coming is ours (minutes); mail going elsewhere is open, with where it goes", () => {
   const base = { addresses: [www({ live: true })], zoneOurs: true, dnsMove: { state: "active", nameServers: [] } };
   const mail = { domain: "example.com", address: "hello@example.com", status: "verified" as const, records: [] };
@@ -326,6 +345,14 @@ await test("the probe: done only when seen working; a certificate being made is 
   // A failed certificate, with Cloudflare's error
   const failed = judgeAddress({ ...base, cf: { status: "active", ssl: "validation_timed_out", errors: ["CAA record blocks issuance"] }, https: null });
   assert.deepEqual([failed.state, failed.todo], ["problem", "certificate failed (validation timed out): CAA record blocks issuance"]);
+  // Cloudflare's API didn't answer and our own hostname answers 522 here: not seen either way (the stored state stands)
+  const blind = judgeAddress({ ...base, cf: null, https: { ok: false, hops: [{ url: "https://example.com/", status: 522 }], ourNetwork: true } });
+  assert.deepEqual([blind.state, blind.todo, blind.certificate.state], ["waiting", "Cloudflare's status couldn't be read just now", "unknown"]);
+  // "*" through a random name: pointed here (or a proxied catch-all) and answered by our network: live
+  const star = judgeAddress({ ...base, hostname: "check-1a2b3c4d.example.com", zone: null, cf: null, anyName: true, https: { ok: false, hops: [{ url: "https://check-1a2b3c4d.example.com/", status: 522 }], ourNetwork: true } });
+  assert.deepEqual([star.state, star.todo], ["done", "live (any name answers on our network)"]);
+  const proxied = { cname: null, a: ["104.21.5.5"], aaaa: [], ttl: 300, servfail: false };
+  assert.equal(judgeAddress({ ...base, hostname: "check-1a2b3c4d.example.com", cloudflare: proxied, google: proxied, zone: null, cf: null, anyName: true, https: { ok: false, hops: [{ url: "x", status: 522 }], ourNetwork: true } }).state, "done");
   // Live at Cloudflare, but HTTPS answers an error from elsewhere
   assert.deepEqual([judgeAddress({ ...base, cf: live, https: { ok: false, hops: [{ url: "https://example.com/", status: 503 }] } }).state], ["problem"]);
 });
@@ -350,6 +377,13 @@ await test("the email round trip: the test inbox's address, our MX's SPF, DKIM a
   assert.equal(lost.state, "failed");
   assert.equal(lost.out!.why, "never arrived at our test inbox (10 minutes)");
   assert.equal(lost.in!.why, "mail to hello@example.com didn't reach the company's inbox: its MX points to aspmx.l.google.com");
+  // Asking for the result at minute 4 shows the running test, sends nothing; a result is shown until asked again
+  assert.equal(judgeTest(row, false, at(4), "example.com").state, "pending");
+  assert.equal(showLatest("pending", 4 * 60_000, false), true);
+  assert.equal(showLatest("pending", 4 * 60_000, true), true, "never a second test while one runs");
+  assert.equal(showLatest("passed", 60 * 60_000, false), true);
+  assert.equal(showLatest("failed", 60 * 60_000, true), false, "again: true after a result runs a new one");
+  assert.equal(showLatest("failed", 60_000, true), true, "but never twice within 3 minutes");
   const dmarc = judgeTest({ ...row, out_result: JSON.stringify(bad) }, true, at(2), "example.com");
   assert.deepEqual([dmarc.state, dmarc.out!.why], ["failed", "arrived, but DMARC fail"]);
 });

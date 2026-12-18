@@ -138,6 +138,10 @@ export interface AddressFacts {
   hereDone?: boolean;
   /** At the founder's provider: the records to add, each with its state */
   records?: ProgressRecord[];
+  /** At the founder's provider: the bare domain's (or www's) own record(s),
+   *  and how to add it there; the step waits on them until it is live */
+  bareRecords?: ProgressRecord[];
+  bareHowTo?: string;
   /** The records are right; the certificate is being made */
   recordOk?: boolean;
   /** A move without downtime: its own steps (text) */
@@ -313,7 +317,13 @@ function timed(s: ProgressStep, f: ProgressFacts, main: AddressFacts | null): Pr
 function recordsStep(main: AddressFacts | null, zoneOurs: boolean, domain: string): ProgressStep {
   const name = "DNS records";
   if (!main) return step({ key: "records", name, state: "waiting", who: "founder", todo: "Nothing connected yet: ask your AI to connect it", ask: `Connect ${domain} to my website.` });
-  if (main.live) return step({ key: "records", name, state: "done", who: main.dnsHere || zoneOurs ? "us" : "founder", todo: "In place" });
+  if (main.live) {
+    // The founder's DNS: the bare domain (or www) waits for its own record there
+    const other = !(main.dnsHere || zoneOurs) ? main.hosts?.find((h) => h.hostname !== main.hostname && h.state !== "done" && h.kind === "dns") : undefined;
+    if (other && main.bareRecords?.length)
+      return step({ key: "records", name, state: "waiting", who: "founder", todo: `${other.hostname}: add ${main.bareRecords.length > 1 ? "these records" : "this record"} at the domain's provider`, records: main.bareRecords, ...(main.bareHowTo ? { note: main.bareHowTo } : {}) });
+    return step({ key: "records", name, state: "done", who: main.dnsHere || zoneOurs ? "us" : "founder", todo: "In place" });
+  }
   if (main.dnsHere || zoneOurs) {
     return main.hereDone
       ? step({ key: "records", name, state: "done", who: "us", todo: "In place" })
@@ -340,7 +350,9 @@ function siteStep(path: ProgressPath, main: AddressFacts | null, f: ProgressFact
   const addresses = main.hosts?.length ? main.hosts : undefined;
   const open = addresses?.find((h) => h.state !== "done");
   if (main.live && !open) return step({ key: "site", name, state: "done", who: "us", todo: "Live", address: `https://${main.hostname}`, addresses });
-  if (main.live && open) return step({ key: "site", name, state: open.state, who: "us", todo: open.hostname === main.hostname ? `${open.hostname}: ${open.todo}` : `https://${main.hostname} is live; ${open.hostname}: ${open.todo}`, address: `https://${main.hostname}`, addresses });
+  // An address waiting for DNS at the founder's provider waits on them; the rest is ours
+  const theirs = open?.kind === "dns" && path === "dns" && !main.dnsHere && !f.zoneOurs;
+  if (main.live && open) return step({ key: "site", name, state: open.state, who: theirs ? "founder" : "us", todo: open.hostname === main.hostname ? `${open.hostname}: ${open.todo}` : `https://${main.hostname} is live; ${open.hostname}: ${open.todo}`, address: `https://${main.hostname}`, addresses });
   return { ...siteWaiting(path, main, f, name), ...(addresses ? { addresses } : {}) };
 }
 

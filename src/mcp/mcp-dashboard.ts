@@ -252,6 +252,9 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       provider: s.provider.name,
       moving: !!s.move,
       records: recordRows(s),
+      ...(s.live && s.bare.added && !s.bare.live && s.guide.apex?.records.length
+        ? { bareRecords: s.guide.apex.records.map((r) => ({ type: r.type, name: r.name, value: r.value, ok: null })), bareHowTo: s.guide.apex.text }
+        : {}),
       recordOk: !!s.diagnosis?.recordOk && s.verified,
       connectWithCloudflare: cf && !s.live && s.provider.key === "cloudflare" ? `${origin}/api/domains/cloudflare/start?${q}` : undefined
     });
@@ -305,12 +308,12 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   }
   // What the internet shows now overrules what we stored: done only when seen working
   const zoneName = getDomain(host) || host;
-  const probes = probeRows.length && eligible ? await probeDomain(env, ctx.companyId, zoneName, probeRows, { wildcard: wildcards.length ? { created_at: null } : null }).catch(() => []) : [];
+  const probes = probeRows.length && eligible ? await probeDomain(env, ctx.companyId, zoneName, probeRows, { wildcard: wildcards.length || catchAll ? { created_at: null } : null }).catch(() => []) : [];
   for (const f of facts) f.hosts = f.hosts?.map((h) => observed(h, probes.find((p) => p.hostname === h.hostname)));
   // Sends but doesn't receive here: where its mail goes now
   const mx = m && m.status === "verified" && !mail?.receiving && !receivingPlanned(m) ? await mxHosts(m.domain).catch(() => null) : null;
   // Its latest round trip (mail-test.ts): what both test mails did
-  const test = m && m.status === "verified" ? await mailTestStatus(ctx.db, ctx.sql, ctx.companyId, m.domain, Date.now(), mail?.receiving ? null : mx).catch(() => null) : null;
+  const test = m && m.status === "verified" ? await mailTestStatus(ctx.db, ctx.sql, ctx.companyId, m.domain, Date.now(), mail?.receiving ? null : mx, m.verified_at).catch(() => null) : null;
   const mailFacts = mail ? { ...mailFactsOf(m!, mail, cf && origin, mailDns), ...(mx?.length ? { mx } : {}), ...(test ? { test: { state: test.state, ...(test.at ? { at: test.at } : {}), ...(test.state === "failed" ? { why: [test.out?.why, test.in?.why].filter(Boolean).join("; ") } : {}) } } : {}) } : null;
   const progress = await progressOf(ctx, { host, zone: zoneName, facts, mailRow: m ?? null, mailFacts, dnsMove: moveRow && moveRow.company_id === ctx.companyId ? moveRow : null });
   // Its DNS is ours (bought or moved here): we make the records, nobody goes to a provider
@@ -326,7 +329,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     ...(mail ? { email: mail } : {}),
     ...(googleSearch ? { googleSearch } : {}),
     note: ours
-      ? "Its DNS is here: we make its records; progress says what is left and why. Never send the founder to a provider for it."
+      ? "Its DNS is here: its records go in here (we make most; one the steps ask for, you add with setupDomain addRecord); progress says what is left and why. Never send the founder to a provider for it."
       : (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
       (addresses.some((a) => "dnsHere" in a) ? "An address with dnsHere: the domain's DNS is here, its steps say what is left; nobody goes to a provider. Others: " : "") +
       (here || (addresses.length && addresses.every((a) => "dnsHere" in a || "boughtHere" in a))
@@ -343,6 +346,8 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
  *  nothing (DNS unreadable, no certificate to read) leaves the stored state. */
 function observed(h: AddressState, p: AddressProbe | undefined): AddressState {
   if (!p || (p.dns.verdict === "unknown" && p.certificate.state === "unknown")) return h;
+  // Our own hostnames answer 522 from this worker: without Cloudflare's status (its API failed just now) the stored state stands
+  if (p.certificate.state === "unknown" && p.https?.ourNetwork) return h;
   const kind: AddressState["kind"] =
     p.state === "done" ? "live" : p.state === "problem" ? "failed" : p.certificate.state === "pending" && (p.dns.verdict === "here" || p.dns.verdict === "proxied") ? "certificate" : "dns";
   return { hostname: h.hostname, state: p.state, kind, todo: p.todo, ...(h.since ? { since: h.since } : {}), checkedAt: p.checkedAt, ...(p.retryAfter ? { retryAfter: p.retryAfter } : {}) };
@@ -357,7 +362,8 @@ function recordRows(s: DomainStatus): ProgressRecord[] {
     type: r.type,
     name: r.name,
     value: r.value,
-    ok: s.live ? true : r.type === "TXT" ? s.verified || null : r.fqdn === s.hostname ? (s.diagnosis ? s.diagnosis.recordOk : null) : r.fqdn === s.bare.hostname ? s.bare.ok : null
+    // The bare domain's (or www's) record by its own state: never ok only because the address is live
+    ok: r.fqdn === s.bare.hostname ? s.bare.ok || (s.live ? null : false) : s.live ? true : r.type === "TXT" ? s.verified || null : r.fqdn === s.hostname ? (s.diagnosis ? s.diagnosis.recordOk : null) : null
   }));
 }
 
@@ -612,12 +618,12 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     testMailDomain: tool({
       description:
-        "Test email on the company's own domain both ways, for real: one email from its default address to a test inbox of ours (SPF, DKIM and DMARC as a receiving server sees them, and whether they align with the domain), and one from us to that address (it must land in the company's inbox). Both take about a minute: call it again for the result (a test of the last 3 minutes is shown, not sent again). At most 5 a day; uses one of the company's daily emails.",
-      inputSchema: z.object({ domain: z.string().describe("e.g. example.com") }),
-      execute: async ({ domain }) => {
+        "Test email on the company's own domain both ways, for real: one email from its default address to a test inbox of ours (SPF, DKIM and DMARC as a receiving server sees them, and whether they align with the domain), and one from us to that address (it must land in the company's inbox). Both take about a minute: call it again for the result (the latest test is shown, not sent again; again: true runs a new one once it has a result). At most 5 a day; uses one of the company's daily emails.",
+      inputSchema: z.object({ domain: z.string().describe("e.g. example.com"), again: z.boolean().optional().describe("A new test, after the last one passed or failed") }),
+      execute: async ({ domain, again }) => {
         if (!ctx.env) return noEnv;
         if (!(await companyFound(ctx))) return NOT_FOUND;
-        return startMailTest(ctx.env, { ...ctx, resendApiKey: ctx.resendApiKey || "" }, domain);
+        return startMailTest(ctx.env, { ...ctx, resendApiKey: ctx.resendApiKey || "" }, domain, again === true);
       }
     }),
 

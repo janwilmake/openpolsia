@@ -16,10 +16,11 @@
 //
 // Idempotent (a test in its first 3 minutes is shown, not sent again), at
 // most 5 a day per company, one place of the company's daily email budget
-// (the mail out) and one of the platform's domain emails (the mail in).
+// (the mail out) and one of the platform's test emails (the mail in).
 import type { Env } from "../../platform/types";
 import { brandMail, companyBrand } from "../../platform/brand";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { isPaidCompany, paidCeiling } from "../../platform/paid-limits";
 import { requireDpa } from "../../platform/subprocessors";
 import { COMPANY_MAIL_DOMAINS } from "../../platform/hosts";
 import { CLOUDFLARE_AUTHSERV_ID, parseAuthResults, rawHeaders, strictFromAddress } from "./inbound-mail";
@@ -100,20 +101,24 @@ type Row = { id: string; domain: string; address: string; created_at: string; ou
 
 const subjectOf = (id: string) => `Mail test ${id}`;
 
-/** The latest test of a domain, with what the company's inbox shows. */
-export async function mailTestStatus(db: D1Database, sql: any, companyId: string, domain: string, now = Date.now(), mx?: string[] | null): Promise<MailTestStatus> {
-  const row = await db
-    .prepare(`SELECT * FROM mail_test WHERE company_id = ? AND domain = ? ORDER BY created_at DESC LIMIT 1`)
-    .bind(companyId, domain)
-    .first<Row>()
-    .catch(() => null);
+/** The latest test of a domain since it was (last) verified, with what the
+ *  company's inbox shows: a test from before a new setup doesn't count. */
+export async function mailTestStatus(db: D1Database, sql: any, companyId: string, domain: string, now = Date.now(), mx?: string[] | null, verifiedAt?: string | null): Promise<MailTestStatus> {
+  const row = await latestTest(db, companyId, domain, verifiedAt).catch(() => null);
   if (!row) return { state: "none" };
-  return judgeTest(row, inboxHas(sql, row.id), now, domain, mx);
+  return judgeTest(row, inboxHas(sql, row), now, domain, mx);
 }
 
-function inboxHas(sql: any, id: string): boolean {
+const latestTest = (db: D1Database, companyId: string, domain: string, verifiedAt?: string | null) =>
+  db
+    .prepare(`SELECT * FROM mail_test WHERE company_id = ? AND domain = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1`)
+    .bind(companyId, domain, verifiedAt || "")
+    .first<Row>();
+
+/** The test's mail in the company's inbox: only mail since the test began */
+function inboxHas(sql: any, row: Pick<Row, "id" | "created_at">): boolean {
   try {
-    return [...sql.exec(`SELECT 1 FROM email WHERE subject = ? AND (origin IS NULL OR origin != 'sent') LIMIT 1`, subjectOf(id))].length > 0;
+    return [...sql.exec(`SELECT 1 FROM email WHERE created_at >= ? AND subject = ? AND (origin IS NULL OR origin != 'sent') LIMIT 1`, row.created_at, subjectOf(row.id))].length > 0;
   } catch {
     return false;
   }
@@ -143,18 +148,30 @@ export function judgeTest(row: Row, arrived: boolean, now: number, domain: strin
   return { state, at: row.created_at, out, in: inn };
 }
 
-/** setupEmail test: start a round trip (or show the one running). */
-export async function startMailTest(env: Env, from: MailSender & { db: D1Database; companyId: string }, domainInput: string): Promise<Record<string, unknown>> {
+/** The latest test is shown instead of a new one: while it runs (until it
+ *  is judged lost), in its first minutes, and once it has a result unless
+ *  asked again. */
+export const showLatest = (state: MailTestStatus["state"], ageMs: number, again: boolean): boolean => state === "pending" || ageMs < FRESH_MS || !again;
+
+/** setupEmail test: the latest test's result, or a new round trip. A test
+ *  is shown, not sent again, while it runs (until it is judged lost) and
+ *  once it passed or failed; again: true starts a new one after that. */
+export async function startMailTest(env: Env, from: MailSender & { db: D1Database; companyId: string }, domainInput: string, again = false): Promise<Record<string, unknown>> {
   const domain = domainInput.trim().toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
   const md = await getMailDomain(from.db, from.companyId, domain);
   if (!md || md.status !== "verified") return { error: `Email on ${domain} isn't verified yet: emailSetupStatus shows what is left.` };
-  const last = await from.db.prepare(`SELECT * FROM mail_test WHERE company_id = ? AND domain = ? ORDER BY created_at DESC LIMIT 1`).bind(from.companyId, domain).first<Row>();
-  if (last && Date.now() - Date.parse(last.created_at) < FRESH_MS) return { domain, test: judgeTest(last, inboxHas(from.sql, last.id), Date.now(), domain), note: "A test is running: ask again in a minute." };
+  const last = await latestTest(from.db, from.companyId, domain, md.verified_at);
+  if (last) {
+    const test = judgeTest(last, inboxHas(from.sql, last), Date.now(), domain);
+    if (showLatest(test.state, Date.now() - Date.parse(last.created_at), again))
+      return { domain, test, note: test.state === "pending" ? "The test is running: ask again in a minute." : "The latest test. again: true runs a new one (at most 5 a day)." };
+  }
   // Eval companies (evals.ts): nothing leaves
   if (from.mailDryRun) return { domain, dryRun: true, note: "An eval company: no test mails are sent." };
-  if (!(await reserveDailyLimit(from.db, `mail_test:${from.companyId}`, MAIL_TESTS_PER_DAY))) return { error: `At most ${MAIL_TESTS_PER_DAY} email tests a day per company: try again tomorrow.` };
   const noDpa = await requireDpa(from.db, from.companyId, "resend");
   if (noDpa) return { error: `Not tested: ${noDpa}` };
+  if (!(await reserveDailyLimit(from.db, `mail_test:${from.companyId}`, MAIL_TESTS_PER_DAY))) return { error: `At most ${MAIL_TESTS_PER_DAY} email tests a day per company: try again tomorrow.` };
+  const paid = await isPaidCompany(from.db, from.companyId);
 
   const id = Array.from(crypto.getRandomValues(new Uint8Array(20)), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
   const address = `${md.local_part || "hello"}@${domain}`;
@@ -163,7 +180,7 @@ export async function startMailTest(env: Env, from: MailSender & { db: D1Databas
 
   // Out: from the company's own address, one place of its daily budget
   let outError: string | null = null;
-  if (!reserveDailyCount(from.sql, "mail", DAILY_EMAIL_LIMIT)) outError = "the company's daily email limit is reached";
+  if (!reserveDailyCount(from.sql, "mail", paidCeiling(DAILY_EMAIL_LIMIT, paid))) outError = "the company's daily email limit is reached";
   else {
     const r = await resendSend(
       from.resendApiKey,
@@ -184,7 +201,7 @@ export async function startMailTest(env: Env, from: MailSender & { db: D1Databas
   }
   // In: from us to the company's address
   let inError: string | null = null;
-  if (!(await reserveDailyCap(from.db, "domain_email"))) inError = "our daily limit for these emails is reached";
+  if (!(await reserveDailyCap(from.db, "mail_test_email"))) inError = "our daily limit for these emails is reached";
   else if (!(await sendPlatformEmail(env.RESEND_API_KEY, { to: address, subject: subjectOf(id), text: `An email test of ${domain}: it arrived. Nothing to do.`, brand, headers: { "Auto-Submitted": "auto-generated" }, textIsData: true }, `mail-test-in:${id}`).catch(() => false)))
     inError = "our mail provider didn't take it";
   if (outError || inError) await from.db.prepare(`UPDATE mail_test SET out_error = ?, in_error = ? WHERE id = ?`).bind(outError, inError, id).run();

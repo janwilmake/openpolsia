@@ -271,7 +271,12 @@ await test("no file sends email by another door, unless it is listed here with t
   const doors = files.filter((f) => /\b(?:resendSend|sendPlatformMail)\(|api\.resend\.com\/emails(?:\/batch)?["`]/.test(f.code)).map((f) => f.path);
   const unlisted = doors.filter((p) => !OTHER_DOORS[p]);
   assert.deepEqual(unlisted, [], "send a platform email with sendPlatformEmail and emailLayout, or add the file to OTHER_DOORS with the reason");
-  assert.deepEqual(Object.keys(OTHER_DOORS).filter((p) => !doors.includes(p)), [], "listed, but sends nothing any more");
+  assert.deepEqual(Object.keys(OTHER_DOORS).filter((p) => !doors.includes(p)), [], "listed, but sends nothing any more");  // The email test's door is one send, only to our test inbox
+  const test = files.find((f) => f.path === "src/capabilities/email/mail-test.ts")!.code;
+  assert.equal(test.match(/\bresendSend\(/g)?.length, 1, "mail-test.ts: exactly one resendSend");
+  assert.equal(test.match(/\bsendPlatformMail\(|api\.resend\.com/g), null, "mail-test.ts: no other door");
+  const send = test.slice(test.indexOf("resendSend("), test.indexOf("resendSend(") + 600);
+  assert.match(send, /\bto: \[`mailtest\.\$\{id\}@\$\{brandMail\(brand\)\.companyMailDomain\}`\]/, "mail-test.ts: its one send goes to our mailtest. inbox only");
 });
 
 /** Letters from a person: no look (PlatformEmail.personal) */

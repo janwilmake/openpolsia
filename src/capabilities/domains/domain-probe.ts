@@ -84,6 +84,8 @@ export function judgeAddress(o: {
   https: AddressProbe["https"];
   startedAt?: string | null;
   now: number;
+  /** "*" through a random name: no certificate of its own to read */
+  anyName?: boolean;
 }): AddressProbe {
   const checkedAt = new Date(o.now).toISOString();
   const pub = [o.cloudflare, o.google];
@@ -126,6 +128,10 @@ export function judgeAddress(o: {
   }
   // Without a certificate of ours to read ("*" through a random name): what HTTPS showed
   if (certificate.state === "unknown" && verdict === "here" && o.https?.ok) return { ...base, state: "done", todo: `live: HTTPS ${last?.status}` };
+  // "*": a random name that points here and that Cloudflare answers for as ours (522 from this worker) is routed here
+  if (o.anyName && certificate.state === "unknown" && (verdict === "here" || verdict === "proxied") && o.https?.ourNetwork) return { ...base, state: "done", todo: "live (any name answers on our network)" };
+  // Our own network's 522 without Cloudflare's status (its API didn't answer): not seen either way
+  if (certificate.state === "unknown" && o.https?.ourNetwork) return { ...base, state: "waiting", todo: "Cloudflare's status couldn't be read just now", retryAfter: 60 };
   return { ...base, state: "waiting", todo: verdict === "unknown" ? "DNS couldn't be read just now" : "not confirmed yet", retryAfter: 60 };
 }
 
@@ -229,10 +235,11 @@ const cache = new Map<string, { at: number; probes: AddressProbe[] }>();
  *  rows: the company's own rows on the zone (custom_domain and
  *  domain_alias); wildcard: "*" is set up on it. */
 export async function probeDomain(env: Env, companyId: string, zone: string, rows: ProbeRow[], o: { wildcard?: Omit<ProbeRow, "hostname"> | null; now?: number } = {}): Promise<AddressProbe[]> {
+  const anyName = `check-${crypto.randomUUID().slice(0, 8)}.${zone}`;
   const key = `${companyId}:${zone}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.probes;
-  const list = [...rows.filter((r) => !hostBlockReason(r.hostname)).slice(0, 8), ...(o.wildcard ? [{ ...o.wildcard, hostname: `check-${crypto.randomUUID().slice(0, 8)}.${zone}` }] : [])];
+  const list = [...rows.filter((r) => !hostBlockReason(r.hostname)).slice(0, 8), ...(o.wildcard ? [{ ...o.wildcard, hostname: anyName }] : [])];
   const work = (async () => {
     const [ours, inZone] = await Promise.all([ourAddresses(), zoneRecords(env, companyId, zone, list.map((r) => r.hostname)).catch(() => null)]);
     return Promise.all(
@@ -253,7 +260,8 @@ export async function probeDomain(env: Env, companyId: string, zone: string, row
           cf: h ? { status: h.status, ssl: h.ssl?.status, errors: [...(h.verification_errors || []), ...(h.ssl?.validation_errors || []).map((e) => e.message || "")] } : null,
           https,
           startedAt: r.created_at,
-          now: o.now ?? Date.now()
+          now: o.now ?? Date.now(),
+          ...(r.hostname === anyName ? { anyName: true } : {})
         });
       })
     );

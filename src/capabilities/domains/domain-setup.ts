@@ -1254,7 +1254,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     note: here
       ? "Explain in plain words. The domain's DNS is here: the records go in with setupDomain addRecord, never at a provider; domainSteps gives the same steps."
       : ours
-      ? "Explain in plain words. The domain's DNS is here: we make its records, never at a provider; domainSteps says what is left and why."
+      ? "Explain in plain words. The domain's DNS is here: its records go in here (we make most; one the steps ask for, you add with setupDomain addRecord), never at a provider; domainSteps says what is left and why."
       : "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
   };
 }
