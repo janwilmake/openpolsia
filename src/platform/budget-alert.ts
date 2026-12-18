@@ -41,10 +41,6 @@ export function payerAlertText(kind: "warn" | "reached", s: UsageStatus, o: { co
   };
 }
 
-/** The apps stopped for something all the account's companies share: its
- *  free allowance (no wallet to go on with) or its empty wallet */
-export const budgetShared = (s: UsageStatus) => !!s.allowance && (s.stop === "empty" || s.stop === "included" || !s.stop);
-
 export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { title: string; line: string; next: string } {
   const resets = day(s.resetsAt);
   const w = s.wallet;
@@ -72,7 +68,7 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
   // none of them (company-do.ts budgetAlert)
   if (kind === "warn" && s.allowance) {
     const after = !w
-      ? `Apps that need more pause until next month: ${PAUSED_PAGE}.`
+      ? `Companies your wallet doesn't pay for pause until next month once they need more: ${PAUSED_PAGE}.`
       : w.allowed
         ? `From here your prepaid wallet pays, up to each company's monthly limit; without credit apps that need more pause: ${PAUSED_PAGE}.`
         : `Apps that need more pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare's): ${PAUSED_PAGE}.`;
@@ -99,7 +95,7 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
   }[s.stop || "included"];
   return {
     title: s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : s.stop === "unchecked" ? "Your apps are paused: a fault on our side" : "Your apps are paused: this month's budget is used",
-    line: `Your apps cost ${usd(s.cost)} this month.${notCharged(s)} Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.${budgetShared(s) ? " The same goes for your other companies' apps, once they need more." : ""}`,
+    line: `Your apps cost ${usd(s.cost)} this month.${notCharged(s)} Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.`,
     next
   };
 }

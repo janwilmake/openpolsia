@@ -763,8 +763,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM company_delete_code WHERE user_id = ?`,
     `DELETE FROM mcp_token_link WHERE user_id = ?`,
     `DELETE FROM wallet_confirm_link WHERE user_id = ?`,
-    // (which usage emails the account had: company-do.ts budgetAlert)
-    `DELETE FROM alert_log WHERE kind = 'apps_paused:' || ?1 OR kind LIKE 'free_used:' || ?1 || ':%'`,
+    // (that they had the free allowance's email: company-do.ts budgetAlert)
+    `DELETE FROM alert_log WHERE kind LIKE 'free_used:' || ? || ':%'`,
     `DELETE FROM stripe_approval_link WHERE user_id = ?`,
     `DELETE FROM confirm_chat_code WHERE user_id = ?`,
     `DELETE FROM confirm_in_chat WHERE user_id = ?`,

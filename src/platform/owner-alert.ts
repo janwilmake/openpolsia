@@ -47,23 +47,21 @@ export async function alertOwner(
   return true;
 }
 
-/** Claim an email to a founder that all their companies would send (the
- *  kind names the account): true for the first, again after `everyMs`
- *  (null: never). D1 fails: true, one email too many beats none. */
-export async function claimAccountAlert(db: D1Database, kind: string, everyMs: number | null, now = Date.now()): Promise<boolean> {
+/** Claim an email to a founder that all their companies would send (`kind`
+ *  names the account and the month): true for the first only. D1 fails:
+ *  true, one email too many beats none. */
+export async function claimAccountAlert(db: D1Database, kind: string): Promise<boolean> {
   try {
-    return !!(await db
-      .prepare(
-        `INSERT INTO alert_log (kind, last_sent) VALUES (?1, ?2)
-         ON CONFLICT(kind) DO UPDATE SET last_sent = excluded.last_sent WHERE alert_log.last_sent < ?3
-         RETURNING kind`
-      )
-      .bind(kind, new Date(now).toISOString(), everyMs === null ? "" : new Date(now - everyMs).toISOString())
-      .first());
+    return !!(await db.prepare(`INSERT INTO alert_log (kind, last_sent) VALUES (?, ?) ON CONFLICT(kind) DO NOTHING RETURNING kind`).bind(kind, new Date().toISOString()).first());
   } catch (e) {
     console.error("account alert not claimed", String(e).slice(0, 200));
     return true;
   }
+}
+/** Not sent after all: another company may claim it. */
+export async function releaseAccountAlert(db: D1Database, kind: string): Promise<void> {
+  const drop = () => db.prepare(`DELETE FROM alert_log WHERE kind = ?`).bind(kind).run();
+  await drop().catch(drop).catch((e) => console.error("account alert not released", String(e).slice(0, 200)));
 }
 
 /** An email to the admins (ADMIN_EMAILS) when the platform needs a person;
