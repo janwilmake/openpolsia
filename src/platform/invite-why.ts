@@ -8,9 +8,7 @@
 // read by someone else's AI. So: short, one line, no web addresses but the
 // company's own, never in a link, always marked as the inviter's words.
 import { activeOwnDomains, websiteAddress } from "../capabilities/hosting/app-address";
-import { brandText, companyBrand, type Brand } from "./brand";
-import { ACCENT, emailButton, emailLayout, MUTED_STYLE } from "./email-layout";
-import { escapeHtml } from "./types";
+import { companyBrand, onBrandSite, type Brand } from "./brand";
 
 export const WHY_MAX = 200;
 export const TASK_MAX = 400;
@@ -53,16 +51,16 @@ export function foreignAddress(text: string, hosts: string[]): string | null {
 /** A name in the email's own sentences (company, inviter): as it is, or null
  *  when it holds an address. A name that is only a domain ("Booking.com")
  *  is a name. */
-const mailName = (name: string | null, hosts: string[]): string | null => {
+export const mailName = (name: string | null, hosts: string[]): string | null => {
   const n = oneLine(name);
   return n && (/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+){1,2}$/u.test(n) || !foreignAddress(n, hosts)) ? n : null;
 };
 
 /** What the invite says about the company, from its own records: the first
- *  sentence of its description and its website, when that is live. */
+ *  sentence of its description, when it holds no address (the invite has
+ *  one link: ours). */
 export interface CompanyCard {
   line: string | null;
-  site: string | null;
   slug: string | null;
   /** Its own addresses (foreignAddress) */
   hosts: string[];
@@ -70,14 +68,13 @@ export interface CompanyCard {
 const LINE_MAX = 140;
 export async function companyCard(db: D1Database, companyId: string): Promise<CompanyCard> {
   const c = await db.prepare(`SELECT slug, description FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string | null; description: string | null }>().catch(() => null);
-  if (!c) return { line: null, site: null, slug: null, hosts: [] };
+  if (!c) return { line: null, slug: null, hosts: [] };
   const own = await activeOwnDomains(db, companyId);
   const apps = (await companyBrand(db, companyId)).appsDomain;
   const address = c.slug ? new URL(websiteAddress(c.slug, own, apps)).host : null;
   const hosts = [...new Set([...Object.values(own).flatMap((d) => (d?.production ? [d.production.toLowerCase()] : [])), ...(address ? [address] : [])])];
-  const live = !!(await db.prepare(`SELECT 1 AS x FROM company_app WHERE company_id = ? AND name = 'site' AND live = 1`).bind(companyId).first().catch(() => null));
   const said = (oneLine(c.description) ?? "").split(/(?<=[.!?])\s/)[0];
-  return { line: said && said.length <= LINE_MAX && !foreignAddress(said, hosts) ? said : null, site: live ? address : null, slug: c.slug, hosts };
+  return { line: said && said.length <= LINE_MAX && !foreignAddress(said, []) ? said : null, slug: c.slug, hosts };
 }
 
 // ---------- Stored with the invite ----------
@@ -151,41 +148,33 @@ export async function invitedFor(db: D1Database | undefined, companyId: string, 
 
 // ---------- The email ----------
 
-/** The invite's email: who, why, what the company is, one button. Text and
- *  HTML say the same. It holds people's own words: sent as given
- *  (textIsData), with the brand already in it. */
+/** The invite's email: a letter from the inviter, sent by us for them
+ *  (PlatformEmail.sentFor: "Sam via Firmkit", answers go to Sam, plain, no
+ *  logo or button). Who, why, what the company is, one link on the brand's
+ *  site and nothing else: no link to the company's own site (another,
+ *  younger domain than the sender's), no images. It holds people's own
+ *  words: sent as given (textIsData), with the brand already in it. */
 export function inviteMail(v: { to: string; url: string; company: string; by: { email: string; name: string | null }; why: string | null; card: CompanyCard; brand: Brand; days: number }) {
   const name = mailName(v.by.name, v.card.hosts);
   const company = mailName(v.company, v.card.hosts) ?? v.card.slug ?? "a company";
   const who = name ?? v.by.email;
-  const whoFull = name ? `${name} (${v.by.email})` : v.by.email;
-  const url = brandText(v.url, v.brand);
-  const about = v.card.line || v.card.site ? `${company}${v.card.line ? `: ${v.card.line}` : ""}` : "";
-  const small = `Sign in as ${v.to}. The link works ${v.days} day${v.days === 1 ? "" : "s"}. Don't know ${who}? Ignore this email.`;
-  const e = escapeHtml;
   return {
     to: v.to,
     subject: `${who} invited you to ${company}`,
     text: [
-      `${whoFull} invited you to ${company}${v.why ? ":" : "."}`,
+      "Hi,",
+      "",
+      `${name ? `${name} (${v.by.email})` : v.by.email} invited you to join ${company} on ${v.brand.name}${v.why ? ":" : "."}`,
       ...(v.why ? ["", `“${v.why}”`] : []),
-      ...(about ? ["", [about, ...(v.card.site ? [`https://${v.card.site}`] : [])].join("\n")] : []),
+      ...(v.card.line ? ["", `${company}: ${v.card.line}`] : []),
       "",
-      `Join ${company}: ${url}`,
+      `Join ${company}: ${onBrandSite(v.url, v.brand)}`,
       "",
-      small,
+      `The link is for ${v.to} and works ${v.days} day${v.days === 1 ? "" : "s"}. Reply to this email to reach ${who}. Don't know ${who}? Ignore this email.`,
       "",
-      v.brand.name
+      `Sent by ${v.brand.name} for ${who}`
     ].join("\n"),
-    html: emailLayout({
-      brand: v.brand,
-      bodyHtml:
-        `<p>${e(whoFull)} invited you to <strong>${e(company)}</strong>${v.why ? ":" : "."}</p>` +
-        (v.why ? `<p style="margin:0 0 16px;padding:2px 0 2px 16px;border-left:3px solid ${ACCENT[v.brand.id].light};font-size:18px;line-height:1.4">${e(v.why)}</p>` : "") +
-        (about ? `<p class="el-muted" style="color:#6b6a62">${e(about)}${v.card.site ? `<br><a href="https://${e(v.card.site)}">${e(v.card.site)}</a>` : ""}</p>` : "") +
-        emailButton(v.brand, `Join ${company}`, url) +
-        `<p class="el-muted" style="${MUTED_STYLE}">${e(small)}</p>`
-    }),
+    sentFor: { name, email: v.by.email },
     brand: v.brand,
     textIsData: true
   };

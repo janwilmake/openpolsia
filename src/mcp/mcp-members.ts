@@ -80,8 +80,8 @@ import { recordAccepted, unacceptedTerms } from "../platform/terms-versions";
 import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
-import { companyBrand, linkSite } from "../platform/brand";
-import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, oneLine, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
+import { companyBrand, linkSite, onBrandSite } from "../platform/brand";
+import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, mailName, oneLine, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
 import { startForMember } from "../platform/start-flow";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
@@ -300,16 +300,19 @@ async function teamNote(env: Env, companyId: string, text: string): Promise<void
     .catch((e) => console.log("team note failed", String(e).slice(0, 120)));
 }
 
-/** The handover email: what moves, the link, who may use it. */
+/** The handover email: what moves, the link, who may use it. A letter
+ *  from the owner, sent by us for them (PlatformEmail.sentFor), as the
+ *  invite (invite-why.ts inviteMail). */
 function handoverMailOf(v: { to: string; url: string; company: string; by: { email: string; name: string | null }; carries: HandoverCarries; origin: string; invite: boolean; days: number }) {
-  const from = v.by.name || v.by.email;
+  const name = mailName(v.by.name, []);
+  const from = name || v.by.email;
   return {
     to: v.to,
-    subject: `Take over ${v.company}?`,
+    subject: `${from} wants to hand ${v.company} over to you`,
     text: [
       "Hi,",
       "",
-      `${v.by.name ? `${v.by.name} (${v.by.email})` : v.by.email} wants to hand ${v.company} over to you on OpenPolsia: you would own it.`,
+      `${name ? `${name} (${v.by.email})` : v.by.email} wants to hand ${v.company} over to you on OpenPolsia: you would own it.`,
       "",
       "What moves to you:",
       ...movesForNew(v.carries, from, v.origin).map((l) => `- ${l}`),
@@ -317,18 +320,14 @@ function handoverMailOf(v: { to: string; url: string; company: string; by: { ema
       "",
       `Review and accept: ${v.url}`,
       "",
-      `${v.invite ? `Sign in as ${v.to} with Google, or get a sign-in link by email on the page.` : `Sign in with Google as ${v.to}.`} The link works ${v.days} day${v.days === 1 ? "" : "s"}. Nothing changes until you accept.`,
+      `${v.invite ? `Sign in as ${v.to} with Google, or get a sign-in link by email on the page.` : `Sign in with Google as ${v.to}.`} The link works ${v.days} day${v.days === 1 ? "" : "s"}. Nothing changes until you accept. Reply to this email to reach ${from}.`,
       "",
       "Don't know them? Ignore this email.",
       "",
-      "OpenPolsia"
+      `Sent by OpenPolsia for ${from}`
     ].join("\n"),
-    look: {
-      links: [
-        { url: v.url, button: "Review and accept", full: true },
-        { url: billingUrl(v.origin), words: "your card with auto-recharge" }
-      ]
-    }
+    look: { links: [{ url: billingUrl(v.origin), words: "your card with auto-recharge" }] },
+    sentFor: { name, email: v.by.email }
   };
 }
 
@@ -512,7 +511,12 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const by = `${me.email}`;
   const days = INVITE_TTL_MS / 86400_000;
 
-  const handoverMail = (to: string, url: string, carries: HandoverCarries, invite = false) => handoverMailOf({ to, url, company: c.name, by: me, carries, origin: state.origin, invite, days: TRANSFER_TTL_MS / 86400_000 });
+  // Its links on the brand's site (onBrandSite: not on firmkit.cc, the connection's)
+  const handoverMail = async (to: string, url: string, carries: HandoverCarries, invite = false) => {
+    const brand = await companyBrand(db, c.id);
+    const origin = onBrandSite(`${state.origin}/`, brand).replace(/\/$/, "");
+    return { ...handoverMailOf({ to, url: onBrandSite(url, brand), company: c.name, by: me, carries, origin, invite, days: TRANSFER_TTL_MS / 86400_000 }), brand };
+  };
 
   /** A handover, an admin invite, a member made admin: only the founder's
    *  own confirm in their browser, with a passkey (confirmations.ts). Nothing
@@ -588,7 +592,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || "Another handover opened just now: list shows it.");
     }
     const url = state.origin + TRANSFER_PATH + token;
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(p.email, url, carries), brand: await companyBrand(db, c.id) }, `team-transfer:${c.id}:${now}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, await handoverMail(p.email, url, carries), `team-transfer:${c.id}:${now}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} proposed ${p.email} as the new owner.`));
     return answer({
       proposed: p.email,
@@ -620,7 +624,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || full());
     }
     const url = state.origin + INVITE_PATH + token;
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, carries, true), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, await handoverMail(email, url, carries, true), `team-invite:${id}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} invited ${email} as the owner (handover).`));
     return answer({
       invited: email,

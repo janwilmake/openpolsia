@@ -371,7 +371,12 @@ await test("inviteSocial: a link for the colleague (MCP only, a name or an email
   assert.equal(r.json.emailed, true);
   const im = mails.at(-1);
   assert.deepEqual(im.to, ["anna@example.com"]);
-  assert.equal(im.subject, "Acme invites you to connect your social accounts");
+  // A letter from the founder whose AI asked (their name is "u1" here), answers to them
+  assert.equal(im.subject, "u1 (Acme) invites you to connect your social accounts");
+  assert.equal(im.from, '"u1 via OpenPolsia" <noreply@openpolsia.com>');
+  assert.equal(im.reply_to, "founder@example.com");
+  assert.match(im.text, /^Hi Anna b,\n\nu1 \(founder@example\.com\), for Acme, invites you to connect your own social accounts/);
+  assert.doesNotMatch(im.html, /<img|<table/, "a plain letter");
   assert.ok(im.text.includes(`Open it: ${inviteUrl}?v=`));
   assert.ok(!/connect\/approve\//.test(im.text), "no post in it");
   const row = q("SELECT * FROM social_invite")[0];

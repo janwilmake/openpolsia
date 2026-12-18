@@ -6,19 +6,39 @@ import { sendPlatformMail } from "../../platform/platform-mail";
 import { singleAddress } from "./address";
 import { fallbackKey, isUnverifiedDomainRefusal, undeliverable, type PlatformEmail } from "./mail";
 
+/** The From name of a mail one person sends another through us
+ *  (PlatformEmail.sentFor): "Sam Baker via Firmkit", as Google Docs and
+ *  calendars do. Their name only as words: nothing a mail app could read as
+ *  an address or a second sender ("@", "<", quotes, commas, a domain);
+ *  without one, the brand's own name. */
+export function viaName(name: string | null | undefined, brandName: string): string {
+  const n = String(name ?? "")
+    .normalize("NFKC")
+    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}"<>@,;:\\()[\]]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const said = n.length <= 60 && !/\.\p{L}{2,}|\/\//u.test(n) && /\p{L}/u.test(n) ? n : "";
+  return said ? `${said} via ${brandName}` : brandName;
+}
+
 /** What platformEmailOutcome (mail.ts) says it does */
 export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<"sent" | "refused" | "unknown"> {
   const to = singleAddress(mail.to);
   if (!to || !resendApiKey || undeliverable(to)) return "refused";
   const brand = mail.brand || DEFAULT_BRAND;
   const b = (s: string) => (mail.textIsData ? s : brandText(s, brand));
+  // A person's mail to another: their name in From, answers to them
+  const person = mail.sentFor;
+  const personAt = person && singleAddress(person.email);
+  const replyTo = mail.replyTo || (personAt && !undeliverable(personAt) ? personAt : undefined);
+  const fromName = mail.fromName || (person ? viaName(person.name, brand.name) : brand.name);
   let status = 0;
   // (409: the same key is still being handled)
   const failed = () => (status >= 400 && status < 500 && ![408, 409, 429].includes(status) ? "refused" : "unknown");
   try {
     const text = b(mail.text);
     const given = mail.html && b(mail.html);
-    const html = await finishEmail({ brand, to, text, html: given, look: mail.look, personal: mail.personal }).catch((e) => {
+    const html = await finishEmail({ brand, to, text, html: given, look: mail.look, personal: mail.personal || !!person }).catch((e) => {
       // (better plain than not sent)
       console.error("platform email: no HTML made", String(e).slice(0, 160));
       return given;
@@ -32,14 +52,14 @@ export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmai
           ...(key ? { "Idempotency-Key": key.slice(0, 256) } : {})
         },
         body: JSON.stringify({
-          from: `${mail.fromName || brand.name} <${address}>`,
+          from: `${person ? `"${fromName}"` : fromName} <${address}>`,
           to: [to],
           subject: b(mail.subject),
           text,
           ...(html ? { html } : {}),
           ...(mail.headers ? { headers: mail.headers } : {}),
           ...(mail.tags ? { tags: mail.tags } : {}),
-          ...(mail.replyTo ? { reply_to: mail.replyTo } : {})
+          ...(replyTo ? { reply_to: replyTo } : {})
         })
       });
     const postRetried = async (address: string, key: string | undefined) => {
@@ -63,10 +83,12 @@ export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmai
       if (!res.ok) console.log("platform email failed", res.status);
       return res.ok;
     };
-    // Mail one can unsubscribe from (headers) stays with Resend: Cloudflare takes transactional mail only
-    if (mail.headers) return (await resend()) ? "sent" : failed();
-    const content = { subject: b(mail.subject), text, ...(html ? { html } : {}), ...(mail.replyTo ? { replyTo: mail.replyTo } : {}) };
-    return (await sendPlatformMail({ from: { email: own, name: mail.fromName || brand.name }, to, ...content }, idempotencyKey, resend)) ? "sent" : failed();
+    // Mail one can unsubscribe from (headers) stays with Resend: Cloudflare takes transactional mail only.
+    // So does a person's mail to another (sentFor): an invite to someone who
+    // never heard of us goes from the sender with a history at the inbox
+    if (mail.headers || person) return (await resend()) ? "sent" : failed();
+    const content = { subject: b(mail.subject), text, ...(html ? { html } : {}), ...(replyTo ? { replyTo } : {}) };
+    return (await sendPlatformMail({ from: { email: own, name: fromName }, to, ...content }, idempotencyKey, resend)) ? "sent" : failed();
   } catch (e) {
     console.log("platform email failed", String(e).slice(0, 120));
     return "unknown";

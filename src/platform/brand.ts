@@ -197,6 +197,16 @@ export function brandText(text: string, brand: Brand): string {
     .replace(/(?<![\w@-])openpolsia\.app(?![\w-])/g, brand.appsDomain);
 }
 
+/** A link of ours in an email, on the brand's site: a page on any brand's
+ *  site (firmkit.cc, the connection's; openpolsia.com) moves to siteDomain,
+ *  so the link is on the sender's own domain (brandMail) and opens without
+ *  a redirect. Only for pages every brand's site serves and a former site
+ *  sends on (not what worker.ts FORMER_SITE_KEPT keeps: /connect/, /mcp). */
+export function onBrandSite(url: string, brand: Brand): string {
+  const m = /^https:\/\/([^/?#]+)(?=[/?#]|$)/.exec(url);
+  return m && siteBrandOf(m[1]) ? `https://${brand.siteDomain}${url.slice(m[0].length)}` : url;
+}
+
 /** One-click links of some clients (Cursor, LM Studio) carry the server's
  *  entry as ?config=<base64 of its JSON>: `change` on the JSON inside each. */
 export const inConfig = (text: string, change: (json: string) => string): string =>

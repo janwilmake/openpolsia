@@ -6,6 +6,10 @@ import { writtenOut } from "../src/platform/email-layout";
 
 /** Not a page of ours: those our code links */
 const THEIRS = /^https?:\/\/(?!(?:www\.)?(?:firmkit\.(?:ai|cc)|openpolsia\.com)(?:\/|$))/;
+/** A page of ours */
+const OURS = /^https:\/\/(?:firmkit\.(?:ai|cc)|openpolsia\.com)\//;
+/** The letters one person sends another through us (PlatformEmail.sentFor) */
+export const SENT_FOR = / invited you to | wants to hand .* over to you$| invites you to connect your social accounts$|^Set up payments for /;
 
 /** Addresses that stay written out. mail: the subject; address: which */
 export const WRITTEN_OUT: { mail: RegExp; address: RegExp; why: string }[] = [
@@ -14,6 +18,7 @@ export const WRITTEN_OUT: { mail: RegExp; address: RegExp; why: string }[] = [
   { mail: /^(Your scheduled post|\d+ scheduled posts) didn't go out/, address: THEIRS, why: "where the networks say the rest was posted, between their own error texts" },
   { mail: /^Your ad campaign ".*": approved$/, address: THEIRS, why: "the landing page: what they approved, to the letter" },
   { mail: / invited you to /, address: THEIRS, why: "in the inviter's own words: nobody else's words hide an address" },
+  { mail: SENT_FOR, address: OURS, why: "a letter one person sends another (PlatformEmail.sentFor): its one link of ours written out, as anyone's mail app does, so they see it is our site" },
   { mail: /^A report about your ads/, address: THEIRS, why: "the pages someone reported, as they wrote them" },
   { mail: /^Confirmed in the chat/, address: THEIRS, why: "an address in what they said yes to (an ad's page, a repo), to the letter" },
   { mail: /: it has its own Stripe account now$/, address: /^https:\/\/buy\.stripe\.com\//, why: "the payment links to find and replace on their site: to copy" }
@@ -25,8 +30,6 @@ export const FULL_LINK: { mail: RegExp; why: string }[] = [
   { mail: /^Confirm forwarding of email for /, why: "to someone who may not know us: they see where it goes" },
   { mail: /^We received your report/, why: "to someone who may not know us: they see where it goes" },
   { mail: / invites you to connect your social accounts$/, why: "confirms their address, to someone who may not know us" },
-  { mail: /^Take over .*\?$/, why: "to someone who may not know us: they see where it goes before they own a company" },
-  { mail: /^Set up payments for /, why: "to a client who may not know us, about their bank and identity: they see where it goes" },
   { mail: /^Hand .* over to .*\?$/, why: "gives a company away: they see it is our site" }
 ];
 

@@ -13,7 +13,8 @@
 //
 // Not through here: mail of companies and their apps (Cloudflare's Email
 // Sending is for transactional mail, and their bounces are theirs), notices
-// to every founder (notices.ts), mail with an unsubscribe link.
+// to every founder (notices.ts), mail with an unsubscribe link, a person's
+// mail to another (PlatformEmail.sentFor: an invite, a handover).
 
 import { env as workerEnv } from "cloudflare:workers";
 import { sha256Hex } from "./encode";

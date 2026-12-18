@@ -31,7 +31,7 @@
 import type { Env } from "../../platform/types";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { reserveDailyLimit } from "../../platform/caps";
-import { companyBrand } from "../../platform/brand";
+import { companyBrand, onBrandSite } from "../../platform/brand";
 import { inTeamOrInvited, inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { sendPlatformEmail } from "../email/mail";
 import { CONSENT_HEADERS, teamPageHTML } from "../../mcp/pages/mcp-consent";
@@ -242,7 +242,9 @@ export async function startClientSetup(
   const company = c?.name || "the business";
   const who = o.invitedBy.name ? `${o.invitedBy.name} (${o.invitedBy.email})` : o.invitedBy.email;
   const short = o.invitedBy.name || o.invitedBy.email;
-  const base = o.origin.replace(/\/$/, "");
+  const brand = await companyBrand(env.DB, companyId);
+  // On the brand's site, the sender's own domain (not firmkit.cc, the connection's)
+  const base = onBrandSite(`${o.origin.replace(/\/$/, "")}/`, brand).replace(/\/$/, "");
   const url = base + PAYMENTS_SETUP_PATH + token;
   const first = (o.name || "").split(/\s+/)[0];
   const fee = feeTextNow(env);
@@ -262,9 +264,9 @@ export async function startClientSetup(
         "",
         `Start here: ${url}`,
         "",
-        `The link works ${SETUP_LINK_DAYS} days. How we handle your details: ${base}/privacy. Questions: ask ${short}. Don't know them? Ignore this email.`,
+        `The link works ${SETUP_LINK_DAYS} days. How we handle your details: ${base}/privacy. Questions: reply to this email to reach ${short}. Don't know them? Ignore this email.`,
         "",
-        "OpenPolsia"
+        `Sent by OpenPolsia for ${short}`
       ].join("\n"),
       look: {
         links: [
@@ -272,7 +274,9 @@ export async function startClientSetup(
           { url: `${base}/privacy`, words: "How we handle your details" }
         ]
       },
-      brand: await companyBrand(env.DB, companyId)
+      brand,
+      // A letter from the one who builds it (PlatformEmail.sentFor), as a team invite
+      sentFor: o.invitedBy
     },
     `payments-setup:${companyId}:${now}`
   ).catch(() => false);
