@@ -47,6 +47,23 @@ export async function alertOwner(
   return true;
 }
 
+/** Claim an email to a founder that all their companies would send (`kind`
+ *  names the account and the month): true for the first only. D1 fails:
+ *  true, one email too many beats none. */
+export async function claimAccountAlert(db: D1Database, kind: string): Promise<boolean> {
+  try {
+    return !!(await db.prepare(`INSERT INTO alert_log (kind, last_sent) VALUES (?, ?) ON CONFLICT(kind) DO NOTHING RETURNING kind`).bind(kind, new Date().toISOString()).first());
+  } catch (e) {
+    console.error("account alert not claimed", String(e).slice(0, 200));
+    return true;
+  }
+}
+/** Not sent after all: another company may claim it. */
+export async function releaseAccountAlert(db: D1Database, kind: string): Promise<void> {
+  const drop = () => db.prepare(`DELETE FROM alert_log WHERE kind = ?`).bind(kind).run();
+  await drop().catch(drop).catch((e) => console.error("account alert not released", String(e).slice(0, 200)));
+}
+
 /** An email to the admins (ADMIN_EMAILS) when the platform needs a person;
  *  nothing when no admin or no Resend key is set, never throws */
 export async function alertAdmins(env: { ADMIN_EMAILS?: string; RESEND_API_KEY?: string }, subject: string, html: string): Promise<void> {

@@ -64,19 +64,27 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
         ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: walletSettings limits; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
         : `It starts again on ${resets}, or as soon as you add credit (in Claude: walletSettings topUp, or walletSettings autoRecharge). Ask Open Polsia what costs most (appUsage).`;
 
+  // The allowance is the account's: one email for all its companies, about
+  // none of them (company-do.ts budgetAlert)
+  if (kind === "warn" && s.allowance) {
+    const after = !w
+      ? `Companies your wallet doesn't pay for pause until next month once they need more: ${PAUSED_PAGE}.`
+      : w.allowed
+        ? `From here your prepaid wallet pays, up to each company's monthly limit; without credit apps that need more pause: ${PAUSED_PAGE}.`
+        : `Apps that need more pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare's): ${PAUSED_PAGE}.`;
+    return { title: "This month's free usage is used up", line: `Your account's ${usd(FREE_ALLOWANCE_USD)} of free usage a month (all your companies together) is used up. ${after}`, next };
+  }
   if (kind === "warn") {
     const after = !w
       ? `When it is used up they pause until next month: ${PAUSED_PAGE}.`
       : w.allowed
         ? `Above it, your prepaid wallet pays, up to ${usd(w.cap)} a month for this company; without credit they pause: ${PAUSED_PAGE}.`
         : `Above it they pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare's): ${PAUSED_PAGE}.`;
-    return s.allowance
-      ? { title: "This month's free usage is used up", line: `Your apps cost ${usd(s.cost)} so far this month, and ${free} is used up.${cloud}${top} ${after}`, next }
-      : {
-          title: `Your apps used ${Math.round((s.cost / Math.max(s.included, 0.01)) * 100)}% of this month's included amount`,
-          line: `Your apps cost ${usd(s.cost)} so far this month, of the ${usd(s.included)} included.${cloud}${top} ${after}`,
-          next
-        };
+    return {
+      title: `Your apps used ${Math.round((s.cost / Math.max(s.included, 0.01)) * 100)}% of this month's included amount`,
+      line: `Your apps cost ${usd(s.cost)} so far this month, of the ${usd(s.included)} included.${cloud}${top} ${after}`,
+      next
+    };
   }
   const why = {
     included,

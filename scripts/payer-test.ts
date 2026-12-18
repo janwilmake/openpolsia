@@ -1324,6 +1324,45 @@ await test("what stays the owner's, and the recharge that fails for the owner, l
   near(w.spent("pete"), 2, "Pete's");
 });
 
+await test("the account's free $2 used up: one email and card, not one per company; not sent: the next company tells them; apps paused: each company's own", async () => {
+  const w = await fresh();
+  await w.card("olive", 1, "visa OWNERCARD");
+  // (paid without auto-recharge: companies from before pricing v3)
+  w.db.prepare(`UPDATE wallet SET auto_on = 0 WHERE user_id = 'olive'`).run();
+  const at = w.at;
+  w.db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c4', 'olive', 'Fourth', 'fourth', 'manual', ?, 1)`).run(at);
+  w.db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c5', 'olive', 'Fifth', 'fifth', 'manual', ?, 1)`).run(at);
+  for (const id of ["c1", "c2", "c4", "c5"]) w.db.prepare(`INSERT INTO v3_grandfather (company_id, at) VALUES (?, ?)`).run(id, at);
+  for (const id of ["c4", "c5"]) await w.company(id).ensureInit?.();
+  const free = /free usage is used up/;
+  const paused = /^Your apps are paused: your wallet is empty/;
+  const got = (re: RegExp, to = "olive@owner.example") => mails.filter((m) => m.to === to && re.test(m.subject)).length;
+  const cards = (id: string, re: RegExp) => [...w.company(id).ctx.storage.sql.exec("SELECT title FROM card")].filter((c: any) => re.test(c.title)).length;
+  // Not sent (the mail provider; then D1 at the day's count)
+  mailDown = true;
+  await w.use("c1", 2.25);
+  mailDown = false;
+  w.fail.when = /daily_cap/;
+  await w.use("c2", 0.25);
+  w.fail.when = null;
+  assert.equal(got(free), 0);
+  await w.use("c4", 0.25);
+  await w.use("c5", 0.25);
+  assert.equal(got(free), 1);
+  assert.deepEqual([cards("c4", free), cards("c5", free)], [1, 0]);
+  const text = mails.find((m) => free.test(m.subject))!.text;
+  assert.match(text, /From here your prepaid wallet pays/);
+  assert.doesNotMatch(text, /Your apps cost/);
+  // Their apps stopped: every company says so
+  assert.equal((await w.use("c1", 3)).stop, "empty");
+  assert.equal((await w.use("c2", 3)).stop, "empty");
+  assert.ok(got(paused) >= 2, "each");
+  // Another account has its own
+  await w.card("pete", 5, "visa PAYERCARD");
+  await w.use("c3", 2.25);
+  assert.equal(got(free, "pete@payer.example"), 1);
+});
+
 await test("nothing unfaked: no request of these checks reached the network (api.stripe.com)", () => assert.deepEqual(reached, []));
 
 console.log(`\n${passed} passed, ${failed} failed`);
