@@ -102,7 +102,7 @@ export const en = {
     other: "Other",
     claude: "Every plan, also Free",
     gemini: "Personal account, in English",
-    grok: "On the web or in the app",
+    grokBot: "In its app, on your phone or computer",
     text: "By iMessage or WhatsApp",
     us: "US only",
     notOnPhone: "Not available on mobile",

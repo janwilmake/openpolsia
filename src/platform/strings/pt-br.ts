@@ -95,7 +95,7 @@ export const ptBr: Strings = {
     other: "Outra",
     claude: "Qualquer plano, até o Free",
     gemini: "Conta pessoal, em inglês",
-    grok: "Na web ou no app",
+    grokBot: "No app, no celular ou no computador",
     text: "Por iMessage ou WhatsApp",
     us: "Só nos EUA",
     notOnPhone: "Não disponível no celular",
