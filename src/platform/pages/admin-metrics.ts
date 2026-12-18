@@ -281,7 +281,7 @@ export function onboardingSection(r: OnboardingRow[] | null, before: OnboardingR
 export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?: string]> = {
   seen: [
     "Page seen",
-    "start_count step 'seen': a person's page load (GET, navigate, not a bot or prefetch) of a landing page, not from one of our own pages, summed per UTC day of the 7 and the host's brand. Page loads, not people: a visitor who comes back the same day counts twice."
+    "start_count step 'person': the landing page (any language) open in a browser in which someone moved the mouse, touched, scrolled or typed; told once per page load by the page's script, summed per UTC day and the host's brand. Not from one of our own pages. From 19 Dec 2026. Page loads, not people: who comes back counts again. Missed: who left without touching anything, or blocks scripts. Next to it: every page load with a browser's headers (step 'seen'), most of them scripts."
   ],
   start: ["Start", "start_count step 'start': Start pressed signed out, summed per UTC day and brand. Clicks, not people. The home page's button (its sign-in window, or the link where none opens: detail 'interview') counts since 'Who comes' above started (December 2026); before that only /start did."],
   signedUp: [
@@ -331,6 +331,7 @@ export function signupFunnelSection(r: SignupFunnelReport | null, days = PERIOD)
   const pct = (n: number, d: number) => (d ? `${Math.round((100 * n) / d)}%` : "");
   const by = (b: { claude: number; grokBot: number; other: number }, other: string) => `Claude ${b.claude} · Grok Bot ${b.grokBot}${b.other ? ` · ${other} ${b.other}` : ""}`;
   const sub: Partial<Record<SignupStep, [text: string, how: string]>> = {
+    seen: [`by a person${r.peopleFrom ? `, since ${r.peopleFrom}` : ""} · all page loads ${r.loads}`, "All page loads: start_count step 'seen', everything that opens the page with a browser's headers. Most are scripts: it loads, and nobody touches it."],
     signedUp: [`via /start ${r.signUpBy.start} · via the AI sign-in ${r.signUpBy.aiSignIn}`, "Via the AI sign-in: signup_source.mcp_client set, the account made on the sign-in page an AI's connect (OAuth) opened, same exclusions. Not in the steps below: they skip the interview. Missed when the sign-in link opened in another browser (no source cookie)."],
     interview: [by(r.interviewBy, "other (old)"), "People per AI they tapped; someone who tapped both is in both. Other (old): an AI chosen on /start/ai before 18 Dec."],
     read: [by(r.readBy, "other"), "People per AI from the fetch's user agent; one read by two is in both. Other: no AI named (Grok, another AI, or the founder opening the link)."],
@@ -344,17 +345,17 @@ export function signupFunnelSection(r: SignupFunnelReport | null, days = PERIOD)
       const branch = SIGNUP_BRANCHES.includes(s.step);
       const x = sub[s.step];
       const extra = x ? ` <small>${tip(x[0], x[1])}</small>` : "";
-      return `<tr><td${branch ? ' style="padding-left:28px"' : ""}>${branch ? "↳ " : ""}${tip(name, how)}${extra}</td><td><strong>${s.n}</strong></td>${brandCells(s.byBrand)}<td>${before ? pct(s.n, of(before)) : ""}</td></tr>`;
+      return `<tr><td${branch ? ' style="padding-left:28px"' : ""}>${branch ? "↳ " : ""}${tip(name, how)}${extra}</td><td><strong>${s.n}</strong></td>${brandCells(s.byBrand)}<td>${before && !(before === "seen" && r.peopleFrom) ? pct(s.n, of(before)) : ""}</td></tr>`;
     })
     .join("");
   const ths = SIGNUP_STEPS.map((s) => `<th>${esc(SIGNUP_WORDS[s][2] ?? SIGNUP_WORDS[s][0])}</th>`).join("");
   const perDay = r.perDay
-    .map((d) => `<tr><td>${esc(d.day)}</td>${SIGNUP_STEPS.map((s) => `<td>${d[s]}${s === "connect" && d.connectSignedOut ? ` <small>+${d.connectSignedOut}</small>` : ""}</td>`).join("")}</tr>`)
+    .map((d) => `<tr><td>${esc(d.day)}</td>${SIGNUP_STEPS.map((s) => `<td>${s === "seen" ? (r.peopleFrom && d.day < r.peopleFrom ? `<small>of ${d.loads}</small>` : `${d.seen} <small>of ${d.loads}</small>`) : d[s]}${s === "connect" && d.connectSignedOut ? ` <small>+${d.connectSignedOut}</small>` : ""}</td>`).join("")}</tr>`)
     .join("");
   return `${head}
 <div class="box tips"><table><thead><tr><th></th><th>All</th>${brandHeads}<th>${tip("%", "Of the step before; the branches (↳): of Interview opened.", true)}</th></tr></thead><tbody>${rows}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody>${perDay}</tbody></table></div>
-<p class="note">Per day: by the day of the account (Page seen, Start: of the visit; + clicked signed out). Hover or tap a step above for how it is measured. JSON: /admin/api/signup-funnel</p>`;
+<p class="note">Per day: by the day of the account (Page seen, Start: of the visit; of: all page loads, scripts too; + clicked signed out). Hover or tap a step above for how it is measured. JSON: /admin/api/signup-funnel</p>`;
 }
 
 const SYSTEM_WORDS: Record<SystemRow["system"], string> = { iphone: "iPhone, iPad", android: "Android", windows: "Windows", mac: "Mac", other: "Other or not known" };
@@ -427,7 +428,7 @@ export function sourceSlices(sources: BrandReport["sources"]): Slice[] {
 export function whoComesSection(r: SignupFunnelReport | null, brands: BrandReport | null, days = PERIOD): string {
   const head = `<h2>Who comes, last ${days} days</h2>`;
   const pies = [
-    r ? pieHTML("Landing page views by device", r.bySystem.map((s, i) => ({ name: SYSTEM_WORDS[s.system], n: s.seen, colour: s.system === "other" ? PIE_REST : PIE_COLOURS[i] }))) : "",
+    r ? pieHTML("People on the landing page by device", r.bySystem.map((s, i) => ({ name: SYSTEM_WORDS[s.system], n: s.seen, colour: s.system === "other" ? PIE_REST : PIE_COLOURS[i] }))) : "",
     brands ? pieHTML("Sign-ups by source", sourceSlices(brands.sources)) : ""
   ].join("");
   if (!pies) return head + '<p class="note">Not available (the queries failed: see the logs).</p>';
@@ -436,7 +437,7 @@ export function whoComesSection(r: SignupFunnelReport | null, brands: BrandRepor
     ? `<div class="box"><table><thead><tr><th>Device</th>${cols.map(([, name]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${r.bySystem
         .map((s) => `<tr><td>${SYSTEM_WORDS[s.system]}</td>${cols.map(([k]) => `<td>${s[k]}</td>`).join("")}</tr>`)
         .join("")}</tbody></table></div>
-<p class="note">Page seen, Start and Sign-in chosen: visits and clicks, daily totals${r.systemsFrom ? `, counted per device since ${esc(r.systemsFrom)}` : ""}. From Signed up on: the people of the sign-up funnel, by the device of the first sign-in we still have (signing out removes it; most iPads say they are a Mac). Claude, Grok Bot, Other AI: who opened it from our page. The pie of sign-ups also has those made straight from an AI or by an invite; the table hasn't. Without us, except in visits and clicks.</p>`
+<p class="note">Page seen: by a person, who moved, touched, scrolled or typed${r.peopleFrom ? ` (since ${r.peopleFrom})` : ""}. It, Start and Sign-in chosen are visits and clicks, daily totals${r.systemsFrom ? `, counted per device since ${esc(r.systemsFrom)}` : ""}. From Signed up on: the people of the sign-up funnel, by the device of the first sign-in we still have (signing out removes it; most iPads say they are a Mac). Claude, Grok Bot, Other AI: who opened it from our page. The pie of sign-ups also has those made straight from an AI or by an invite; the table hasn't. Without us, except in visits and clicks.</p>`
     : "";
   return `${head}
 <div class="pies">${pies}</div>
@@ -450,7 +451,7 @@ export function brandSection(r: BrandReport | null, days = PERIOD): string {
   const group = (name: string, title: string) => `<th colspan="2" title="${esc(title)}">${name}</th>`;
   const weeks = r.weeks.map((w, i) => `<tr><td>${esc(w.week)}${i ? "" : " <small>(so far)</small>"}</td>${brandCells(w.views)}${brandCells(w.signups)}${brandCells(w.connected)}</tr>`).join("");
   const sources = r.sources.map((s) => `<tr><td>${esc(s.source)}</td>${brandCells(s.views)}${brandCells(s.signups)}</tr>`).join("");
-  const views = group("Page views", "The landing page opened, bots left out; counted since 11 December 2026");
+  const views = group("Page views", "The landing page seen by a person, since 19 December 2026; from 11 to 18 December every page load with a browser's headers, scripts too");
   const signups = group("Sign-ups", "New accounts, every way in, by the site they were made on");
   return `${head}
 <p class="note">Every way in, without us. Before December 2026 there was only OpenPolsia.</p>

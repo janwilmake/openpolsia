@@ -119,6 +119,23 @@ export const SIGN_IN_WINDOW_CSS = `
 ${SIGN_IN_CHOICES_CSS}
 `;
 
+/** The landing page's: a person is there (start-flow.ts countPerson), told
+ *  once, at their first mouse move, touch, scroll or key. A page that only
+ *  loads (a crawler, a preview) tells nothing; nor does one opened from our
+ *  own pages, or on /mcp (the same page for a browser there: its loads aren't
+ *  counted either). Only the site they came from goes along, not its page. */
+export const PERSON_SCRIPT = `(function () {
+  var from = "", on = ["pointermove", "pointerdown", "touchstart", "wheel", "keydown"];
+  try { from = document.referrer ? new URL(document.referrer).origin : ""; } catch (e) {}
+  if (navigator.webdriver || !window.fetch || !window.URLSearchParams || from === location.origin || /^\\/mcp/.test(location.pathname)) return;
+  function person(e) {
+    if (!e.isTrusted) return;
+    on.forEach(function (t) { removeEventListener(t, person, true); });
+    fetch("/api/start/person", { method: "POST", credentials: "same-origin", keepalive: true, body: new URLSearchParams({ from: from, utm_source: (new URLSearchParams(location.search).get("utm_source") || "").slice(0, 100), lang: document.documentElement.lang }) }).catch(function () {});
+  }
+  on.forEach(function (t) { addEventListener(t, person, { capture: true, passive: true }); });
+})();`;
+
 /** One script for both. No handlers in the markup; nothing from a server. */
 export const JOIN_SCRIPT = `(function () {
   var d = document.getElementById("si"), f = document.querySelector("form.join"), u = document.getElementById("w-url");

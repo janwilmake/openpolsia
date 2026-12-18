@@ -14,7 +14,7 @@ import { sitePage } from "../site-seo";
 import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { JOIN_FORM_CSS, JOIN_SCRIPT, SIGN_IN_WINDOW_CSS, joinForm, signInWindow, startButton, stickyStart } from "./join";
+import { JOIN_FORM_CSS, JOIN_SCRIPT, PERSON_SCRIPT, SIGN_IN_WINDOW_CSS, joinForm, signInWindow, startButton, stickyStart } from "./join";
 import { withMicrosoft } from "./sign-in-choices";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
@@ -145,7 +145,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   parts.stickyStart = form ? "" : stickyStart(lang);
   parts.joinCss = JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS;
   parts.signInWindow = signInWindow(lang);
-  parts.joinScript = JOIN_SCRIPT;
+  parts.joinScript = JOIN_SCRIPT + "\n" + PERSON_SCRIPT;
   // Every other text as it is
   for (const k of Object.keys(s) as (keyof typeof s)[]) if (!(k in parts)) parts[k] = text(k);
   return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
