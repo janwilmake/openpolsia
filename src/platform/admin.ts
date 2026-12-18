@@ -728,16 +728,18 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);
     }
   }
-  // POST /admin/api/billing/v3-subscribers {apply?: true}: pricing v3's
-  // end of the Company plan (v3-subscribers.ts): each subscription
-  // cancelled at the end of its paid period, plus 2 months of its fee as
-  // wallet credit. A dry run by default; refused before PRICING_V3_BILLING_FROM is set.
+  // POST /admin/api/billing/v3-subscribers: the old Company plans and what
+  // each becomes (v3-subscribers.ts); {subscription, cents} makes that one a
+  // monthly top-up. A change to what a customer pays is a person's click on
+  // /admin, so never with a bearer token.
   if (path === "/admin/api/billing/v3-subscribers" && method === "POST") {
     await audit(env, actor, request);
     const b = jsonObject(await request.text());
     if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return json({ error: "Stripe isn't set up here" }, 400);
     try {
-      const out = await v3Subscribers(env, { apply: b?.apply === true });
+      const subscription = typeof b?.subscription === "string" ? b.subscription : undefined;
+      if (subscription && !actor.label.startsWith("web:")) return json({ error: "Only from the table on /admin, signed in" }, 403);
+      const out = await v3Subscribers(env, { subscription, cents: typeof b?.cents === "number" ? b.cents : undefined });
       return json(out, out.error ? 409 : 200);
     } catch (e) {
       return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);

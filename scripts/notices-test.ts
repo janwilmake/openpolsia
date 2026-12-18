@@ -31,12 +31,12 @@ import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
 import { addressHash } from "../src/capabilities/email/outreach";
 import { BRANDS, brandText } from "../src/platform/brand";
 import { sha256Hex } from "../src/platform/encode";
-import { BV, BV_ALL_FROM, bvSignsUp, day, entityTexts, partyOf, W } from "../src/platform/entity";
+import { BV, BV_ALL_FROM, LEAVE_BEFORE, bvSignsUp, day, entityTexts, partyOf, W } from "../src/platform/entity";
 import { entityBlocks, fillMarkers, renderPricePage } from "../src/platform/pages/price-pages";
-import { EARLY_BUILDER_MONTHS, FREE_ALLOWANCE_USD } from "../src/platform/pricing";
+import { FREE_ALLOWANCE_USD } from "../src/platform/pricing";
 import { feeFlatFrom, feeFlatFromProblem } from "../src/capabilities/payments/fee";
 import { bracketMonths, monthName, switchName } from "../src/capabilities/payments/fee-tiers";
-import { renewalPriceCents } from "../src/capabilities/domains/domain-sales";
+import { DOMAIN_SALES, renewalPriceCents } from "../src/capabilities/domains/domain-sales";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_BALANCE } from "../src/capabilities/ads/ads-const";
 import { WALLET } from "../src/capabilities/payments/wallet";
 import { dashboardHTML, termsLine } from "../src/platform/pages/account-pages";
@@ -199,7 +199,7 @@ await test("template errors: an unknown placeholder or flag, a block that doesn'
 
 // The approved notice (research/notice-mailer.md), as stored for terms-2027-02
 const approvedDoc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
-const approvedSection = approvedDoc.slice(approvedDoc.indexOf("## The notice: terms-2027-02 (approved by Jan 8 Dec 2026)"));
+const approvedSection = approvedDoc.slice(approvedDoc.indexOf("## The notice: terms-2027-02 (approved by Jan 8 Dec 2026"));
 const APPROVED = { subject: approvedSection.match(/Subject: `([^`]+)`/)![1], body: approvedSection.match(/```\n([\s\S]*?)\n```/)![1] };
 
 await test("the approved notice: Jan's text word for word per variant; the credit only for a paid period, the plan line also for an unpaid one; the brand's terms link; nothing unfilled", () => {
@@ -216,16 +216,16 @@ Your companies on Firmkit are now free, as many as you like.
 
 Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included. Until the end of January no month costs more than the old fee.
 
-From 16 January 2027, Wilmake B.V. runs Firmkit, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
+From 21 December 2026, Wilmake B.V. runs Firmkit, instead of W (my sole proprietorship). My last email said 16 January 2027: it is sooner. Your account, companies and credit stay as they are.
 
-From 1 February 2027:
+From 21 December 2026:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
-- Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. Now it is $0.0011 per person.
+- Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. It was $0.0011 per person.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
 
-Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that, and we add $100 to your wallet as thanks.
+Your Company plan ($50 a month) becomes a monthly top-up of the same amount. From your next charge, what you pay is added to your wallet as credit, and your card is saved there: your AI can then also buy domains and phone numbers, within your limits. Change or stop it any time on your billing page (https://firmkit.ai/billing). Don't want it? Reply and I stop it.
 
-The new terms: https://firmkit.ai/terms/2027-02-01. Don't agree? Cancel before the change and we refund your unused credit; using Firmkit after it means you accept it.
+The new terms: https://firmkit.ai/terms/2027-02-01. Don't agree? Close your account before 16 January 2027 and we refund the credit you paid for and didn't use. Using Firmkit after that means you accept them.
 
 The privacy page adds where you are in getting started (https://firmkit.ai/privacy/2027-02-01): the first time you reached each step and the step you are on, to show you the next one.
 
@@ -238,33 +238,33 @@ This email is about your contract, so it also goes to you if you turned off our 
 `
   );
   assert.deepEqual(paid.unfilled, []);
-  assert.match(paid.html, /<p>From 1 February 2027:<\/p><ul><li>What your companies use/, "the lead-in, then a real list");
+  assert.match(paid.html, /<p>From 21 December 2026:<\/p><ul><li>What your companies use/, "the lead-in, then a real list");
   assert.match(paid.html, /<p><a href="https:\/\/firmkit\.ai\/terms\/2027-02-01">The new terms<\/a>\. Don/, "the words are the link");
   const many = renderNotice(APPROVED, rec({ plan: "paid_many", planCompanies: 3, planUnitCents: 2000, brand: BRANDS.openpolsia }));
   assert.ok(!("error" in many) && many.variant === "openpolsia/paid_many");
   if (!("error" in many)) {
-    assert.match(many.text, /and we add \$120 to your wallet as thanks\./, "2 months of 3 × $20");
+    assert.match(many.text, /Your Company plan \(\$60 a month\) becomes a monthly top-up of the same amount\./, "3 × $20");
     assert.match(many.text, /The new terms: https:\/\/openpolsia\.com\/terms\/2027-02-01\./);
     assert.match(many.subject, /^OpenPolsia: /);
   }
   const unpaid = renderNotice(APPROVED, rec({ plan: "unpaid", planCompanies: 1 }));
   assert.ok(!("error" in unpaid) && unpaid.variant === "firmkit/unpaid");
   if (!("error" in unpaid)) {
-    assert.match(unpaid.text, /for your OK\.\n\nYour Company plan stops at the end of the period that runs on 1 February 2027\. Nothing more is charged after that\.\n\nThe new terms/);
-    assert.doesNotMatch(unpaid.text, /thanks|to your wallet as/);
+    assert.match(unpaid.text, /for your OK\.\n\nYour Company plan ends\. Nothing more is charged for it\.\n\nThe new terms/);
+    assert.doesNotMatch(unpaid.text, /top-up|added to your wallet/);
   }
   const free = renderNotice(APPROVED, rec({ plan: "free", planCompanies: 0 }));
   assert.ok(!("error" in free) && free.variant === "firmkit/free");
   if (!("error" in free)) {
     assert.match(free.text, /for your OK\.\n\nThe new terms/);
-    assert.doesNotMatch(free.text, /Company plan|thanks/);
+    assert.doesNotMatch(free.text, /Company plan|top-up/);
   }
   // An account made under the BV: the prices, not the move
   const bv = renderNotice(APPROVED, rec({ plan: "free", planCompanies: 0, moves: false }));
   assert.ok(!("error" in bv) && bv.variant === "firmkit/free/bv");
   if (!("error" in bv)) {
-    assert.match(bv.text, /as many as you like\.\n\nOur fee on your sales is now 10% of each payment, at least €0\.30, Stripe's fees included\. Until the end of January no month costs more than the old fee\.\n\nFrom 1 February 2027:\n/);
-    assert.doesNotMatch(bv.text, /Wilmake|16 January|sole proprietorship/);
+    assert.match(bv.text, /as many as you like\.\n\nOur fee on your sales is now 10% of each payment, at least €0\.30, Stripe's fees included\. Until the end of January no month costs more than the old fee\.\n\nFrom 21 December 2026:\n/);
+    assert.doesNotMatch(bv.text, /Wilmake|My last email|sole proprietorship/);
   }
   for (const out of [paid, many, unpaid, free, bv]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
 });
@@ -275,8 +275,8 @@ const MOVE = { subject: moveSection.match(/Subject: `([^`]+)`/)![1], body: moveS
 
 await test("the move and sub-processors notice: the code's date, the move only for accounts that move, the new sub-processors and controllers and the right to object for all, nothing unfilled", () => {
   assert.ok(moveSection.length > 100, "the section is in the doc");
-  assert.equal(moveProblem(MOVE, NOW), null);
-  const date = day(Date.parse(BV_ALL_FROM));
+  // (sent before Jan moved the date forward, 18 Dec 2026: it keeps its own, the day the refund right ends)
+  const date = day(Date.parse(LEAVE_BEFORE));
   const moves = renderNotice(MOVE, rec({ plan: "paid_one", planCompanies: 1, planUnitCents: 5000 }));
   const bv = renderNotice(MOVE, rec({ plan: "free", planCompanies: 0, moves: false, brand: BRANDS.openpolsia }));
   assert.ok(!("error" in moves) && !("error" in bv));
@@ -298,9 +298,12 @@ await test("the move and sub-processors notice: the code's date, the move only f
   assert.match(moves.html, /<ul><li><strong>Microsoft<\/strong>/, "a real list");
 });
 
-await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /privacy/2027-02-01, served as /terms and /privacy from 1 Feb 2027; the text agrees with the notice and the code", async () => {
-  const at = Date.parse("2027-02-01T00:00:00Z");
-  assert.deepEqual(SCHEDULED_VERSIONS.map((v) => [v.id, v.effectiveAt]), [["2027-02-01", "2027-02-01T00:00:00Z"]]);
+await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /privacy/2027-02-01, served as /terms and /privacy from 21 Dec 2026; the text agrees with the notice and the code", async () => {
+  const at = Date.parse("2026-12-21T00:00:00Z");
+  assert.deepEqual(SCHEDULED_VERSIONS.map((v) => [v.id, v.effectiveAt]), [["2027-02-01", "2026-12-21T00:00:00Z"]]);
+  // One start for the prices, the terms, old domains' renewals and the move: they can't drift apart
+  const started = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars.PRICING_V3_BILLING_FROM;
+  assert.deepEqual([started, BV_ALL_FROM, DOMAIN_SALES.legacyUntil].map((t) => Date.parse(t)), [at, at, at]);
   const t = versionPage("/terms/2027-02-01");
   const p = versionPage("/privacy/2027-02-01");
   assert.ok(t && t.page === "terms" && p && p.page === "privacy");
@@ -323,7 +326,7 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
     assert.doesNotMatch(page, /\{\{|<!--\/?if:/, "every marker filled, no blocks left");
     assert.doesNotMatch(page, /made and run by W\b|W is the controller/);
     assert.match(page, new RegExp(`Wilmake B\\.V\\., a private limited company in the Netherlands\\s+\\(${ADS_SELLER.address.split(",")[0]}, 1015 BJ Amsterdam; KvK ${ADS_SELLER.kvk}\\)`));
-    assert.match(page, /in force from 1 February 2027/);
+    assert.match(page, /in force from 21 December 2026/);
     // Both brands, each in its own name: the intro keeps both names
     const firm = brandText(page, BRANDS.firmkit);
     assert.match(firm, /&#79;penPolsia and Firmkit are made and run by Wilmake B\.V\./);
@@ -357,13 +360,13 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.match(flat, new RegExp(`New money pays for ads after ${ADS.holdDays} days`));
   assert.match(flat, /"paid for by" Wilmake B\.V\./);
   assert.equal(ADS_PAYOR, "Wilmake B.V.");
-  assert.match(flat, new RegExp(`A Company plan subscription that runs on 1 February 2027 ends at the end of that period; nothing more is charged after it\\. If you paid for that period, we add ${EARLY_BUILDER_MONTHS} months of what you paid a month to your wallet as credit\\.`));
-  assert.match(flat, /with W, a sole proprietorship in Groningen \(KvK 64843769\), until 15 January 2027\. Since 16 January 2027 they are with Wilmake B\.V\./);
+  assert.match(flat, /A Company plan subscription becomes a monthly top-up of the same amount, after we email you about it: from its next charge, what you pay is added to your wallet as credit\. You can lower, pause or stop it at any time/);
+  assert.match(flat, /with W, a sole proprietorship in Groningen \(KvK 64843769\), until 20 December 2026\. Since 21 December 2026 they are with Wilmake B\.V\..*If you don't agree, close your account before 16 January 2027 and we refund the credit you paid for and didn't use\./);
   assert.match(APPROVED.body, new RegExp(`From ${day(Date.parse(BV_ALL_FROM))}, Wilmake B\\.V\\. runs`), "the notice names the code's date");
   assert.match(flat, /When you close your account, we refund unused credit you paid for/, "the notice: cancel and we refund your unused credit");
   // The notice: "Credit you add stays valid for 12 months" (wallet.ts expireCredits)
   assert.equal(WALLET.validMonths, 12);
-  assert.equal(Date.parse(WALLET.validFrom), at);
+  assert.equal(WALLET.validFrom, "2027-02-01T00:00:00.000Z", "older credit keeps the later start: nobody loses credit sooner");
   assert.match(flat, new RegExp(`Credit stays valid for ${WALLET.validMonths} months after it was added, and the oldest credit is used first; credit already in your wallet before 1 February 2027 counts as added on 1 February 2027`));
   assert.match(flat, /Credit we give you \(the free allowance, bonuses, the credit for an earlier subscription\) is never paid out/);
   assert.match(flat, /You can also choose a monthly top-up: a fixed amount added to your wallet from your card each month, which you can change or pause at any time/);
@@ -398,11 +401,11 @@ await test("Jan builds it for me (#486): the terms, privacy page and sub-process
 });
 
 const SIGNUPS = "2026-12-16T00:00:00Z";
-await test("who an account is with: W before BV_FROM, the BV for accounts made from it, every account from 16 January 2027, to the second; without BV_FROM always W", () => {
+await test("who an account is with: W before BV_FROM, the BV for accounts made from it, every account from 21 December 2026, to the second; without BV_FROM always W", () => {
   const E = { BV_FROM: SIGNUPS };
   const from = Date.parse(SIGNUPS);
   const all = Date.parse(BV_ALL_FROM);
-  assert.equal(BV_ALL_FROM, "2027-01-16T00:00:00Z");
+  assert.equal(BV_ALL_FROM, "2026-12-21T00:00:00Z");
   const before = iso(from - 1);
   const after = iso(from);
   assert.deepEqual([from - 1, from, all - 1, all].map((t) => partyOf(E, before, t).name), [W.name, W.name, W.name, BV.name], "an account made before");
@@ -411,7 +414,7 @@ await test("who an account is with: W before BV_FROM, the BV for accounts made f
   for (const BV_FROM of [undefined, "", "soon"]) assert.equal(partyOf({ BV_FROM }, after, all + 1), W, "nothing signed, nothing moves");
 });
 
-await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from then one text that is right for both groups on either side of 16 January, with the same two dates and parties; the 1 February version agrees", async () => {
+await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from then one text that is right for both groups on either side of 21 December, with the same two dates and parties; the next version agrees", async () => {
   const E = { ...env, BV_FROM: SIGNUPS };
   const from = Date.parse(SIGNUPS);
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
@@ -427,22 +430,22 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
     if (f === "security") {
       // (the W and BV rows are in the one sub-processor table: price-pages.ts)
       const served = words(await renderPricePage("/security", raw(f), E, from));
-      assert.match(served, /W \(KvK 64843769\) Only for accounts made on or after 16 December 2026, up to and including 15 January 2027: runs the systems for Wilmake B\.V\./);
+      assert.match(served, /W \(KvK 64843769\) Only for accounts made on or after 16 December 2026, up to and including 20 December 2026: runs the systems for Wilmake B\.V\./);
       continue;
     }
     assert.match(now, /Account made on or after 16 December 2026: Wilmake B\.V\./, f);
-    assert.match(now, new RegExp(`Account made before 16 December 2026: W, a sole proprietorship in Groningen, the Netherlands \\(KvK ${W.kvk}, VAT ${W.vat}\\), up to and including 15 January 2027`), f);
-    assert.match(now, /16 January 2027/, f);
+    assert.match(now, new RegExp(`Account made before 16 December 2026: W, a sole proprietorship in Groningen, the Netherlands \\(KvK ${W.kvk}, VAT ${W.vat}\\), up to and including 20 December 2026`), f);
+    assert.match(now, /21 December 2026/, f);
+    if (f === "terms") assert.match(now, /close your account before 16 January 2027 and we refund/, "the notice's right to leave stays");
     for (const p of [W, BV]) assert.ok(now.includes(`${p.address}. KvK ${p.kvk}, VAT ${p.vat}.`), `${f}: ${p.name}'s contact`);
   }
   // As the site serves them, through the version code
   const at = async (page: "terms" | "privacy", t: number) => renderLegalPage(page, legalPageAt(page, t), E, t);
   assert.match(await at("terms", from - 1), /"We" means W;/);
-  for (const t of [from, Date.parse(BV_ALL_FROM) - 1, Date.parse(BV_ALL_FROM), Date.parse("2027-02-01T00:00:00Z") - 1]) assert.match(await at("terms", t), /Your contract is with:/, iso(t));
-  assert.equal(await at("terms", from), await at("terms", Date.parse(BV_ALL_FROM)), "nothing to switch on 16 January");
-  assert.match(await at("terms", Date.parse("2027-02-01T00:00:00Z")), /Version 2027-02-01, in force/);
-  // Prices: the new sign-ups' terms charge today's until 1 February
-  assert.match(words(await at("terms", from)), /On 1 February 2027 our prices and terms change to version 2027-02-01 \. If your account was made on or after 16 December 2026, you agree to that version now, from that date\./);
+  for (const t of [from, Date.parse(BV_ALL_FROM) - 1]) assert.match(await at("terms", t), /Your contract is with:/, iso(t));
+  assert.match(await at("terms", Date.parse(BV_ALL_FROM)), /Version 2027-02-01, in force/);
+  // Prices: the new sign-ups' terms charge today's until 21 December
+  assert.match(words(await at("terms", from)), /On 21 December 2026 our prices and terms change to version 2027-02-01 \. If your account was made on or after 16 December 2026, you agree to that version now, from that date\./);
   assert.match(words(await at("terms", from)), /10\. Subscription/, "pricing v3's billing part isn't on");
 });
 
@@ -806,10 +809,11 @@ await test("the dashboard's line: date, Read and OK; the version and link escape
   assert.doesNotMatch(dashboardHTML({ email: "ann@example.com", companies: [] }), /id="terms"/);
 });
 
-await test("the move's line: not sent while BV_FROM is unset, nor to an account that moves with less than 30 days to go; accounts made under the BV get the notice without it", async () => {
+await test("the move's line: not sent while BV_FROM is unset, nor with less than 30 days to go to an account that moves and was never told; accounts made under the BV get the notice without it", async () => {
   main.prepare(`DELETE FROM app_mail_breaker`).run();
   const E = { ...env, BV_FROM: SIGNUPS };
-  await saveNotice(env, { id: "move-test", subject: APPROVED.subject, body: APPROVED.body }, "test", NOW);
+  const saved = await saveNotice(env, { id: "move-test", subject: APPROVED.subject, body: APPROVED.body }, "test", NOW);
+  assert.ok(!("error" in saved), JSON.stringify(saved));
   const hash = String((await sendNotice(E, "move-test", { confirm: "?" }, () => NOW)).body.hash);
   const unset = await sendNotice(env, "move-test", { confirm: (await sendNotice(env, "move-test", { confirm: "?" }, () => NOW)).body.hash }, () => NOW);
   assert.equal(unset.status, 409);
@@ -819,21 +823,25 @@ await test("the move's line: not sent while BV_FROM is unset, nor to an account 
   assert.match(String(early.body.error), /Wait until BV_FROM/);
   const late = await sendNotice(E, "move-test", { confirm: hash }, () => Date.parse("2026-12-17T00:00:01Z"));
   assert.equal(late.status, 409);
-  assert.match(String(late.body.error), /Only 29 days/);
+  assert.match(String(late.body.error), /Only 3 days/);
+  // The notice of 16 December told them all: a second one with the sooner day goes out
+  main.prepare(`INSERT INTO notice (id, subject, body, status, created_at, updated_at) VALUES ('move-subprocessors-2027-01', 'x', 'x', 'sending', ?, ?)`).run(iso(NOW), iso(NOW));
+  assert.equal((await sendNotice(E, "move-test", { confirm: hash }, () => Date.parse("2026-12-17T00:00:01Z"))).status, 409, "not all of them yet");
+  main.prepare(`UPDATE notice SET status = 'done' WHERE id = 'move-subprocessors-2027-01'`).run();
   resend = [];
   const ok = await sendNotice(E, "move-test", { confirm: hash, limit: 50 }, () => Date.parse("2026-12-16T23:00:00Z"));
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   const byTo = Object.fromEntries(resend.map((s) => [String(s.body.to), s.body.text as string]));
-  assert.match(byTo["ann@example.com"], /From 16 January 2027, Wilmake B\.V\. runs/);
+  assert.match(byTo["ann@example.com"], /From 21 December 2026, Wilmake B\.V\. runs/);
   assert.ok(byTo["late@example.com"], "made on 20 December, after BV_FROM");
-  assert.doesNotMatch(byTo["late@example.com"], /16 January/);
+  assert.doesNotMatch(byTo["late@example.com"], /Wilmake/);
   // Later accounts still get it: only the ones that move needed the 30 days
   user("u9new", "new@example.com", "New", null, NOW + 3600_000);
   resend = [];
   const after = await sendNotice(E, "move-test", { confirm: hash }, () => NOW + 7200_000);
   assert.equal(after.status, 200, JSON.stringify(after.body));
   assert.equal(resend.length, 1);
-  assert.doesNotMatch(resend[0].body.text, /16 January/);
+  assert.doesNotMatch(resend[0].body.text, /Wilmake/);
   const report = await termsReport(E, NOW);
   const n = report.accounts as { w: number; bv: number };
   const made = count(`SELECT COUNT(*) AS n FROM "user" WHERE "createdAt" >= ?`, iso(Date.parse(SIGNUPS)));
@@ -858,19 +866,19 @@ await test("the move's dates are in the confirmed hash: BV_FROM changed after th
 });
 
 await test("a text that names the BV without the moves block or the code's date is refused: at saving, in the dry run and at the send", async () => {
-  const plain = APPROVED.body.replace("{{#if moves}}\n", "").replace("{{/if}}\nFrom 1 February", "From 1 February");
+  const plain = APPROVED.body.replace("{{#if moves}}\n", "").replace("{{/if}}\nFrom 21 December", "From 21 December");
   assert.ok(plain !== APPROVED.body && plain.includes("Wilmake B.V. runs") && !plain.includes("{{#if moves}}"));
-  const otherDate = APPROVED.body.replace("16 January 2027", "1 March 2027");
+  const otherDate = APPROVED.body.replace("From 21 December 2026, Wilmake", "From 1 March 2027, Wilmake");
   assert.equal(moveProblem(APPROVED, NOW), null);
-  for (const [id, body, why] of [["plain", plain, /only inside \{\{#if moves\}\}/], ["other-date", otherDate, /must name the date accounts move: 16 January 2027/]] as const) {
+  for (const [id, body, why] of [["plain", plain, /only inside \{\{#if moves\}\}/], ["other-date", otherDate, /must name the date accounts move: 21 December 2026/]] as const) {
     const s = await saveNotice(env, { id, subject: "x", body }, "test", NOW);
     assert.ok("error" in s && why.test(s.error), id);
-    // Stored by an older version of this code: refused there too, also on 10 January with BV_FROM empty
+    // Stored by an older version of this code: refused there too, also with BV_FROM empty
     main.prepare(`INSERT INTO notice (id, subject, body, created_at, updated_at) VALUES (?, 'x', ?, ?, ?)`).run(id, body, iso(NOW), iso(NOW));
     const row = (await DB.prepare(`SELECT * FROM notice WHERE id = ?`).bind(id).first<any>())!;
     const d: any = await dryRun(env, row);
     resend = [];
-    const r = await sendNotice(env, id, { confirm: d.hash }, () => Date.parse("2027-01-10T09:00:00Z"));
+    const r = await sendNotice(env, id, { confirm: d.hash }, () => NOW);
     assert.equal(r.status, 400, id);
     assert.match(String(r.body.error), why);
     assert.equal(resend.length, 0);
@@ -883,7 +891,7 @@ await test("three promises of the move: what you buy is sold by the BV, cancelli
   const E = { BV_FROM: SIGNUPS };
   const page = (f: string) => fillMarkers(entityBlocks(readFileSync(join(ROOT, `public/${f}.html`), "utf8"), true), entityTexts(E)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   assert.match(page("terms"), /What you buy from us from 16 December 2026 \(wallet credit, domains, ads\) is sold by Wilmake B\.V\. in both cases/);
-  assert.match(page("terms"), /if you don't agree, [^.]*cancel[^.]*refund/i);
+  assert.match(page("terms"), /if you don't agree, close your account before 16 January 2027 and we refund/i);
   assert.match(page("privacy"), /Your payments to us from 16 December 2026, and our ads service: Wilmake B\.V\./);
   // Consumers: 14 days for wallet credit, in both versions
   for (const f of ["terms", "terms-2027-02-01"]) assert.match(page(f), /withdraw from adding credit within 14 days of paying it/, f);

@@ -113,7 +113,7 @@ let reads = 0;
   DB: { prepare: () => ({ bind: (to: string) => ({ first: async () => (reads++, accounts[to] ? { at: accounts[to] } : null) }) }) }
 });
 
-await test("the footer names Wilmake B.V. on mail to an account made since 16 December 2026, and to everyone from 16 January 2027", async () => {
+await test("the footer names Wilmake B.V. on mail to an account made since 16 December 2026, and to everyone from 21 December 2026", async () => {
   const brand = ALL_BRANDS[0];
   const from = Date.parse(BV_ALL_FROM);
   const at = (now: number) => emailLayout({ brand, bodyHtml: "<p>Hi</p>", now });

@@ -406,7 +406,7 @@ export async function handleMonthlyEvent(env: MonthlyEnv, event: { type: string;
 // ---------- Changes ----------
 
 /** The subscription's item at `cents` (price_data on our product). */
-const itemPrice = (env: Pick<Env, "STRIPE_TAX">, product: string, cents: number) => ({
+export const itemPrice = (env: Pick<Env, "STRIPE_TAX">, product: string, cents: number) => ({
   currency: "usd",
   product,
   unit_amount: cents,

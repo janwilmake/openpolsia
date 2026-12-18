@@ -2,7 +2,7 @@
 
 8 Dec 2026. /terms §16 and the privacy page promise an email at least 30 days before a change that matters. This is how it goes out, and how we record which terms version each user accepted. Code: `src/platform/notices.ts`, `src/platform/terms-versions.ts`, migration `0087_notices.sql`, checks `node scripts/check.mjs notices`.
 
-**Sent: `move-subprocessors-2027-01`**, on 16 December 2026 (below: the move, the new sub-processors and separate controllers). **Not sent: `terms-2027-02`** (below, the prices); it must go out by 2 January 2027 (30 days before 1 February), and its own line on the move repeats the notice that is sent: drop it first. The send waits for Jan's go. The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 16 January 2027 01:00 Dutch time (`BV_ALL_FROM` 2027-01-16T00:00:00Z). A notice of the move is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days).
+**Sent: `move-subprocessors-2027-01`**, on 16 December 2026 (below: the move, the new sub-processors and separate controllers). **Not sent: `terms-2027-02`** (below: the prices, the old plans, and the move on an earlier day). The send waits for Jan's go. The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 21 December 2026 01:00 Dutch time (`BV_ALL_FROM` 2026-12-21T00:00:00Z; the sent notice said 16 January 2027, and its refund right runs until then: `LEAVE_BEFORE`). A notice of the move is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days).
 
 ## Terms versions
 
@@ -14,7 +14,7 @@
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01.html --rawfile privacy public/privacy-2027-02-01.html \
-  '{id:"2027-02-01",effectiveAt:"2027-02-01T00:00:00Z",url:"/terms/2027-02-01",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+  '{id:"2027-02-01",effectiveAt:"2026-12-21T00:00:00Z",url:"/terms/2027-02-01",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
 scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01.html public/privacy-2027-02-01.html
 ```
@@ -44,7 +44,6 @@ shasum -a 256 public/terms-2027-02-01.html public/privacy-2027-02-01.html
 | `{{companies}}` | companies they own |
 | `{{plan_companies}}`, `{{plan_monthly_old}}` | companies on their subscription, and its price now |
 | `{{plan_companies_new}}`, `{{plan_monthly_new}}` | the $20 plan move (#221), superseded by pricing v3: not used by the notice below |
-| `{{credit_usd}}` | pricing v3's credit when the plan ends: 2 months of their current monthly fee (`EARLY_BUILDER_MONTHS` × `{{plan_monthly_old}}`, e.g. $100); only in `{{#if paid}}` text |
 
 Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `free`, `paid` (an active subscription: `paid_one` or `paid_many`), `paid_one`, `paid_many`, `unpaid` (a live subscription whose period isn't paid: past due, unpaid, incomplete, paused), `firmkit`, `openpolsia`, `moves` (the account was made under W, before `BV_FROM`: `entity.ts`). A text with `{{#if moves}}` is refused while `BV_FROM` is unset, and for accounts that move once fewer than 30 days are left. A variant is brand × plan (`firmkit/paid_one`, `openpolsia/unpaid`, …), with `/bv` behind it for accounts made under the BV. A trial counts as active in our records (`user_billing`), but v3 credits nothing for it; trials ended by 11 Dec (none start under v3). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[fee date]") blocks the send. The block must name the date in `BV_ALL_FROM`. Until that date a text that names the BV outside the block is refused, at saving and at the send.
 
@@ -64,17 +63,18 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 - **The stop:** Resend's webhook marks each row delivered, bounced, complained, suppressed or dropped. At 5 hard bounces (and 2% of the sends) or 2 complaints (and 0.1%) since the last resume, the notice pauses and the owner gets an alert. `post /admin/api/notices/<id>/resume '{}'` starts the count again; `/pause` stops it by hand.
 - The send log keeps the address, brand, variant, Resend id and outcome: the proof that the notice went out. It and `user_terms` stay with the account and go when the account is deleted (account deletion: TODO.md). The privacy page should say so: proposed line in Firmkit company files: research/promises-check.md.
 
-## The notice: terms-2027-02 (approved by Jan 8 Dec 2026)
+## The notice: terms-2027-02 (approved by Jan 8 Dec 2026, changed 18 Dec 2026)
 
-Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are now free" (it goes out days later), `[new terms link]` filled with the brand's link, and one sentence added to the first bullet by Jan's decision of 8 Dec ("Credit you add stays valid for 12 months.": wallet credit 12 months, credit from before 1 Feb 2027 counted from then; `wallet.ts` WALLET.validMonths, validFrom), and the line on transcription (11 Dec 2026, Jan's price of cost + 10%; `usage.ts` MEET_LIST_PRICES). The new terms and privacy page are version `2027-02-01` (`public/terms-2027-02-01.html`, `public/privacy-2027-02-01.html`; readable at `/terms/2027-02-01` and `/privacy/2027-02-01` on both brands now, and served as `/terms` and `/privacy` from 1 Feb 2027, 00:00 UTC: `terms-versions.ts` SCHEDULED_VERSIONS). Effective date: 1 February 2027.
+Jan's text of 8 December 2026 with, on 18 December (waits for Jan's OK before it is sent):
 
-Changed on 12 December 2026 (the move has its own, earlier date: research/move-to-bv.md (Firmkit company files)): the BV's bullet became its own line with 15 January 2027, only for accounts that move; "Cancel before 1 February 2027 … after that date means you accept them" became "Cancel before the change … after it means you accept it", true for both dates. The line also says who sells what is bought before that date, and who holds the Stripe and phone accounts (the review of #471), so "Nothing else changes for you" became "The service stays the same". Also on 12 December 2026 (Jan: the flat fee starts that day): the line on the sales fee moved from the 1 February list to the top, with "now". The rest is as approved.
+- The prices and the move to Wilmake B.V. start on 21 December 2026, not on 1 February and 16 January 2027 (Jan: "just change it now", "lets do the bv, now"). The notice of 16 December promised a refund to who closes their account before 16 January 2027: that right stays, now for the prices too.
+- The Company plan doesn't end with 2 months of credit. It becomes a monthly top-up of the same amount (`v3-subscribers.ts`), after this email and after Jan's click per customer on /admin.
 
-Added on 16 December 2026 (the reviews of #680 and #686: no separate notice needed), for Jan's OK: the line on "Where you are in getting started" (the privacy page of 2027-02-01). The draft stored as `terms-2027-02` must be saved again with it before the dry run.
+The new terms and privacy page are version `2027-02-01` (the id is the date first planned; `terms-versions.ts` SCHEDULED_VERSIONS): readable at `/terms/2027-02-01` and `/privacy/2027-02-01`, and served as `/terms` and `/privacy` from 21 December 2026, 00:00 UTC.
 
-**On the day** (signed 15 December 2026; admin token): deploy with `BV_FROM` = `2026-12-16T00:00:00Z`; publish the new sign-ups' version before that midnight (`post /admin/api/terms '{"id":"2026-12-16","effectiveAt":"2026-12-16T00:00:00Z","url":"/terms"}'`: it hashes the pages as they read from then) and `2027-02-01` again from the files; store the notice; after midnight the dry run; Jan says "send".
+**On the day** (admin token): deploy; publish `2027-02-01` again with the new date and texts; store this notice; the dry run; Jan says "send". Then Jan changes the plans on /admin.
 
-The plan sentence: `{{#if paid}}` is an active subscription (it paid for its period: pricing v3 credits it, `v3-subscribers.ts`) and carries the credit; a live subscription that isn't paid (past due, unpaid, incomplete, paused) gets the same sentence without the credit (`{{#if unpaid}}`): v3 cancels it at the period's end but credits nothing.
+`{{#if paid}}` is an active subscription; `{{#if unpaid}}` a live one that isn't paid (trial, past due, unpaid): that one ends.
 
 Subject: `{{brand}}: your companies are now free`
 
@@ -85,18 +85,18 @@ Your companies on {{brand}} are now free, as many as you like.
 
 Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included. Until the end of January no month costs more than the old fee.
 {{#if moves}}
-From 16 January 2027, Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
+From 21 December 2026, Wilmake B.V. runs {{brand}}, instead of W (my sole proprietorship). My last email said 16 January 2027: it is sooner. Your account, companies and credit stay as they are.
 {{/if}}
-From 1 February 2027:
+From 21 December 2026:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
-- Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. Now it is $0.0011 per person.
+- Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. It was $0.0011 per person.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
 {{#if paid}}
-Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that, and we add {{credit_usd}} to your wallet as thanks.
+Your Company plan ({{plan_monthly_old}} a month) becomes a monthly top-up of the same amount. From your next charge, what you pay is added to your wallet as credit, and your card is saved there: your AI can then also buy domains and phone numbers, within your limits. Change or stop it any time on [your billing page](https://{{site}}/billing). Don't want it? Reply and I stop it.
 {{/if}}{{#if unpaid}}
-Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that.
+Your Company plan ends. Nothing more is charged for it.
 {{/if}}
-The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Cancel before the change and we refund your unused credit; using {{brand}} after it means you accept it.
+The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Close your account before 16 January 2027 and we refund the credit you paid for and didn't use. Using {{brand}} after that means you accept them.
 
 The privacy page adds [where you are in getting started](https://{{site}}/privacy/2027-02-01): the first time you reached each step and the step you are on, to show you the next one.
 

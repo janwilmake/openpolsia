@@ -62,8 +62,9 @@ export type LegalPage = "terms" | "privacy";
  *  render the same before and after it. Publish one with its texts as /terms/<id>
  *  and /privacy/<id> render them for OpenPolsia (POST /admin/api/terms). */
 export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; terms: string; privacy: string }[] = [
+  // In force earlier than its id says (planned for 1 February 2027; Jan, 18 Dec 2026).
   // Pricing v3's billing part, the flat fee, ads, Wilmake B.V. instead of W (the notice terms-2027-02)
-  { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML }
+  { id: "2027-02-01", effectiveAt: "2026-12-21T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled

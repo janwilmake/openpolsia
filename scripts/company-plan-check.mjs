@@ -17,7 +17,7 @@ const ALLOWED = {
   "src/mcp/mcp.ts": /A tool description that still names the Company plan or the trial is older text/,
   "src/capabilities/payments/finances.ts": /"Company plan \(old\)"|\? "Company plan" : "Credits"/,
   "src/capabilities/payments/stripe.ts": /A second Company plan subscription was cancelled/,
-  "src/capabilities/payments/v3-subscribers.ts": /`Company plan ends:/
+  "src/capabilities/payments/v3-subscribers.ts": /op_was: "company plan"/
 };
 
 const files = (d) => readdirSync(join(root, d)).flatMap((f) => (statSync(join(root, d, f)).isDirectory() ? files(`${d}/${f}`) : [`${d}/${f}`]));

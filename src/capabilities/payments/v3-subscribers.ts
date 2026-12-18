@@ -1,53 +1,128 @@
-// Pricing v3's end of the Company plan for existing subscribers (Jan,
-// approved 8 Dec 2026; Firmkit company files: research/pricing-v3.md): each subscription is
-// cancelled at the end of the period already paid (no new charge, no
-// refund), and the founder gets usage-wallet credit of EARLY_BUILDER_MONTHS
-// (2) months of what they pay a month now. Their companies stay active (no
-// slots any more).
+// The old Company plan's subscriptions become monthly top-ups (Jan, 18 Dec
+// 2026; before that, 8 Dec, the plan would end with 2 months of credit).
+// Companies are free now, so the same amount a month goes into the
+// founder's wallet (monthly-topup.ts): the same Stripe subscription, card
+// and billing day, another item ("Monthly usage credit"), nothing prorated,
+// and a paused one charges again from its next billing day.
 //
-// POST /admin/api/billing/v3-subscribers (admin.ts): a dry run by default
-// (per subscription: the customer's user, status, monthly fee, the credit,
-// the period's end); {apply: true} does it. Refused unless PRICING_V3_BILLING_FROM
-// is set. Idempotent: the cancel has an idempotency key per subscription,
-// the credit a ledger ref per subscription (plan_credit:<sub>), so a rerun
-// changes nothing twice.
+// Only Jan does it: the table on /admin (planTopupSection) shows each
+// customer, amount and next charge, with one button per row. POST
+// /admin/api/billing/v3-subscribers (admin.ts) is the same: a dry run
+// without `subscription`; {subscription, cents} changes that one, when the
+// amount is still what Jan saw. Refused unless PRICING_V3_BILLING_FROM has
+// passed, and for an account the notice NOTICE_ID didn't go to: nobody's
+// plan changes before we told them.
+//
+// - top-up: an active one with an amount in the monthly top-up's bounds.
+// - end: a trial, an unpaid one, or an account that already has a monthly
+//   top-up: cancelled at the end of its period, nothing more is charged.
+// - skip: cancelled by the founder already, an unknown customer, a price
+//   that isn't monthly in USD, not told yet.
+//
+// A row is read from Stripe every time, and one that was changed is no
+// longer on the plan's product, so a second click changes nothing. Our own
+// records (user_billing) follow at once, and are put right on the next run
+// when that failed (settleMoved).
 import type Stripe from "stripe";
 import type { Env } from "../../platform/types";
 import { getStripe } from "./stripe";
-import { monthlyOf, planMoveStripe, type PlanSubscription } from "./plan-move";
-import { EARLY_BUILDER_MONTHS, pricingV3BillingStart } from "../../platform/pricing";
-import { usdPerUnit } from "../ads/ads-fx";
+import { monthlyOf as perMonth, planMoveStripe, type PlanPrice } from "./plan-move";
+import { LIVE_SQL, MONTHLY, MONTHLY_KIND, itemPrice, monthlyStripe, subOf, syncMonthly, type MonthlySub } from "./monthly-topup";
+import { stripeTaxOn } from "./stripe-tax";
+import { pricingV3BillingOn } from "../../platform/pricing";
+
+/** The email that tells them (notices.ts) */
+export const NOTICE_ID = "terms-2027-02";
 
 const STATUSES = ["active", "trialing", "past_due", "unpaid"];
 
-export interface SubscriberEnd {
+/** A plan subscription as this needs it. */
+export interface OldPlan {
+  id: string;
+  customer: string;
+  status: string;
+  paused: boolean;
+  /** The founder (or we) cancelled it already: it ends by itself */
+  ending: boolean;
+  /** A discount on it: each charge, and so the credit, is lower */
+  discount: boolean;
+  /** The next charge (unix seconds) */
+  next: number | null;
+  /** The card it charges (its own, else the customer's) */
+  card: string | null;
+  item: { id: string; quantity: number; price: PlanPrice };
+}
+
+export interface PlanRow {
   subscription: string;
   customer: string;
   userId: string | null;
+  email: string | null;
   status: string;
-  monthlyCents: number | null;
-  currency: string;
-  /** The credit (USD cents): 2 months of the fee; none for a trial, an unpaid one or an unknown price */
-  creditCents: number;
-  action: "cancel and credit" | "cancel" | "skip";
+  paused: boolean;
+  discount: boolean;
+  /** A month, before tax and discount (USD cents) */
+  cents: number;
+  /** What its last paid invoice came to, without tax (cents) */
+  lastPaidCents: number | null;
+  nextChargeOn: string | null;
+  action: "top-up" | "end" | "skip";
   why?: string;
-  done?: { cancelled: boolean; credited: boolean };
-  error?: string;
 }
 
-/** Stripe for this route (replaced in the checks). */
+/** Stripe for this (replaced in the checks). */
 export const v3SubscribersStripe = {
-  subscriptions: (env: Env, product: string) => planMoveStripe.subscriptions(env, product, STATUSES),
   product: async (env: Env) => (await planMoveStripe.price(env, env.STRIPE_PRICE_COMPANY!)).product,
-  /** What the subscription's last paid invoice came to, without tax (the
-   *  currency's smallest unit; null: none paid). Coupons and discounts are
-   *  in it, so a comped plan gets no credit for a price it never paid. */
+  async subscriptions(env: Env, product: string): Promise<OldPlan[]> {
+    const out: OldPlan[] = [];
+    for (const status of STATUSES) {
+      const subs = await getStripe(env)
+        .subscriptions.list({ status: status as Stripe.SubscriptionListParams.Status, limit: 100, expand: ["data.customer"] })
+        .autoPagingToArray({ limit: 5000 });
+      for (const s of subs as any[]) {
+        const item = s.items.data.find((i: any) => (typeof i.price.product === "string" ? i.price.product : i.price.product.id) === product);
+        if (!item) continue;
+        const idOf = (v: any): string | null => (typeof v === "string" ? v : (v?.id ?? null));
+        const p = item.price;
+        out.push({
+          id: s.id,
+          customer: idOf(s.customer)!,
+          status: s.status,
+          paused: !!s.pause_collection,
+          ending: !!(s.cancel_at_period_end || s.cancel_at),
+          discount: !!(s.discount || s.discounts?.length || s.customer?.discount),
+          next: s.status === "trialing" && s.trial_end ? Number(s.trial_end) : Number(item.current_period_end ?? s.current_period_end) || null,
+          card: idOf(s.default_payment_method) ?? idOf(s.customer?.invoice_settings?.default_payment_method),
+          item: {
+            id: item.id,
+            quantity: item.quantity ?? 1,
+            price: { id: p.id, product, unitAmount: p.unit_amount ?? null, currency: p.currency, interval: p.recurring?.interval ?? null, intervalCount: p.recurring?.interval_count ?? 1 }
+          }
+        });
+      }
+    }
+    return out;
+  },
+  /** Its last paid invoice, without tax (null: none) */
   async lastPaidCents(env: Env, subscription: string): Promise<number | null> {
-    const list = await getStripe(env).invoices.list({ subscription, status: "paid", limit: 1 });
-    const inv = list.data[0];
+    const inv = (await getStripe(env).invoices.list({ subscription, status: "paid", limit: 1 })).data[0];
     if (!inv) return null;
     const excl = (inv as { total_excluding_tax?: number | null }).total_excluding_tax;
     return Math.max(0, Math.min(inv.amount_paid, typeof excl === "number" ? excl : inv.amount_paid));
+  },
+  async toTopup(env: Env, s: OldPlan, userId: string, cents: number): Promise<MonthlySub> {
+    const product = await monthlyStripe.product(env);
+    const params = {
+      items: [{ id: s.item.id, quantity: 1, price_data: itemPrice(env, product, cents) }],
+      proration_behavior: "none",
+      pause_collection: "",
+      description: "Monthly usage credit",
+      metadata: { op_kind: MONTHLY_KIND, user_id: userId, op_was: "company plan" },
+      ...(s.card ? { default_payment_method: s.card } : {}),
+      ...(stripeTaxOn(env) ? { automatic_tax: { enabled: true } } : {}),
+      expand: ["default_payment_method"]
+    };
+    return subOf(await getStripe(env).subscriptions.update(s.id, params as unknown as Stripe.SubscriptionUpdateParams, { idempotencyKey: `openpolsia-plan-topup-${s.id}-${cents}` }));
   },
   async cancelAtPeriodEnd(env: Env, subscription: string): Promise<void> {
     await getStripe(env).subscriptions.update(subscription, { cancel_at_period_end: true, metadata: { op_v3: "plan ends: pricing v3" } } as Stripe.SubscriptionUpdateParams, {
@@ -56,65 +131,90 @@ export const v3SubscribersStripe = {
   }
 };
 
-/** One subscription's end (pure but for the FX rate). `paidCents`: its
- *  last paid invoice without tax (null: none); the credit's month is the
- *  lower of that and the list price a month. */
-export async function subscriberEndOf(s: PlanSubscription, userId: string | null, paidCents: number | null = null): Promise<SubscriberEnd> {
-  const list = monthlyOf(s.item.price, s.item.quantity || 1);
-  const monthly = list === null ? null : Math.min(list, paidCents ?? 0);
-  const base = { subscription: s.id, customer: s.customer, userId, status: s.status, monthlyCents: monthly, currency: s.item.price.currency };
-  if (!userId) return { ...base, creditCents: 0, action: "skip", why: "no OpenPolsia account has this Stripe customer" };
-  // A trial hasn't paid anything; past_due/unpaid: the period isn't paid
-  if (s.status !== "active") return { ...base, creditCents: 0, action: "cancel", why: `${s.status}: cancelled at period end, no credit (nothing paid for it)` };
-  if (monthly === null) return { ...base, creditCents: 0, action: "cancel", why: "price not monthly or unknown: no credit, Jan decides by hand (admin adjustment)" };
-  if (!monthly) return { ...base, creditCents: 0, action: "cancel", why: "no paid invoice (or paid nothing: a coupon): no credit" };
-  const rate = await usdPerUnit(s.item.price.currency).catch(() => 0);
-  if (!rate) return { ...base, creditCents: 0, action: "cancel", why: `no ${s.item.price.currency} rate: credit by hand` };
-  return { ...base, creditCents: Math.round(monthly * EARLY_BUILDER_MONTHS * rate), action: "cancel and credit" };
+/** What happens with one (pure). */
+export function planRowOf(s: OldPlan, o: { userId: string | null; email: string | null; told: boolean; hasTopup: boolean; lastPaidCents: number | null }): PlanRow {
+  const p = s.item.price;
+  const cents = p.currency === "usd" && p.interval === "month" && p.intervalCount === 1 ? (perMonth(p, s.item.quantity) ?? 0) : 0;
+  const row = {
+    subscription: s.id,
+    customer: s.customer,
+    userId: o.userId,
+    email: o.email,
+    status: s.status,
+    paused: s.paused,
+    discount: s.discount,
+    cents,
+    lastPaidCents: o.lastPaidCents,
+    nextChargeOn: s.next ? new Date(s.next * 1000).toISOString().slice(0, 10) : null
+  };
+  const skip = (why: string): PlanRow => ({ ...row, action: "skip", why });
+  const end = (why: string): PlanRow => ({ ...row, action: "end", why });
+  if (!o.userId) return skip("no account has this Stripe customer");
+  if (s.ending) return skip("cancelled already: it ends by itself");
+  if (!o.told) return skip("the email about it didn't go to them yet");
+  if (s.status !== "active") return end(`${s.status}: nothing more is charged`);
+  if (o.hasTopup) return end("has a monthly top-up already");
+  if (!cents) return skip("not a monthly price in USD");
+  if (cents < MONTHLY.min * 100 || cents > MONTHLY.max * 100) return skip(`a monthly top-up is $${MONTHLY.min} to $${MONTHLY.max}`);
+  return { ...row, action: "top-up" };
 }
 
-export async function v3Subscribers(env: Env, opts: { apply?: boolean; now?: number } = {}): Promise<{ apply: boolean; ends: SubscriberEnd[]; totals: { subscriptions: number; creditUsd: number }; error?: string }> {
-  if (!Number.isFinite(pricingV3BillingStart(env))) return { apply: !!opts.apply, ends: [], totals: { subscriptions: 0, creditUsd: 0 }, error: "PRICING_V3_BILLING_FROM isn't set: nothing runs before the notice's date" };
-  const now = opts.now ?? Date.now();
-  const product = await v3SubscribersStripe.product(env);
-  const subs = await v3SubscribersStripe.subscriptions(env, product);
-  const ends: SubscriberEnd[] = [];
-  for (const s of subs) {
-    const u = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_customer_id = ?`).bind(s.customer).first<{ user_id: string }>().catch(() => null);
-    const paid = u && s.status === "active" ? await v3SubscribersStripe.lastPaidCents(env, s.id).catch(() => null) : null;
-    ends.push(await subscriberEndOf(s, u?.user_id ?? null, paid));
+/** Our records of the ones that are a monthly top-up now: no plan any more. */
+const settleMoved = (db: D1Database) =>
+  db
+    .prepare(
+      `UPDATE user_billing SET subscription_status = 'cancelled', stripe_subscription_id = NULL
+        WHERE stripe_subscription_id IN (SELECT subscription_id FROM monthly_topup WHERE subscription_id IS NOT NULL)`
+    )
+    .run();
+
+async function rows(env: Env): Promise<{ plans: OldPlan[]; rows: PlanRow[] }> {
+  const plans = await v3SubscribersStripe.subscriptions(env, await v3SubscribersStripe.product(env));
+  const out: PlanRow[] = [];
+  for (const s of plans) {
+    const u = await env.DB.prepare(
+      `SELECT b.user_id, u.email,
+              EXISTS (SELECT 1 FROM notice_send n WHERE n.notice_id = ?2 AND n.user_id = b.user_id AND n.status IN ('sent', 'delivered')) AS told,
+              EXISTS (SELECT 1 FROM monthly_topup m WHERE m.user_id = b.user_id AND m.subscription_id IS NOT ?3 AND m.status IN ${LIVE_SQL}) AS has
+         FROM user_billing b LEFT JOIN "user" u ON u.id = b.user_id WHERE b.stripe_customer_id = ?1`
+    )
+      .bind(s.customer, NOTICE_ID, s.id)
+      .first<{ user_id: string; email: string | null; told: number; has: number }>();
+    const paid = u ? await v3SubscribersStripe.lastPaidCents(env, s.id).catch(() => null) : null;
+    out.push(planRowOf(s, { userId: u?.user_id ?? null, email: u?.email ?? null, told: !!u?.told, hasTopup: !!u?.has, lastPaidCents: paid }));
   }
-  const totals = { subscriptions: ends.length, creditUsd: ends.reduce((n, e) => n + e.creditCents, 0) / 100 };
-  if (!opts.apply) return { apply: false, ends, totals };
-  for (const e of ends) {
-    if (e.action === "skip") continue;
-    const done = { cancelled: false, credited: false };
-    try {
-      await v3SubscribersStripe.cancelAtPeriodEnd(env, e.subscription);
-      done.cancelled = true;
-      const at = new Date(now).toISOString();
-      const stmts = [
-        // Their companies: all active (no slots under v3)
-        env.DB.prepare(`UPDATE "company" SET active = 1, activated_at = COALESCE(activated_at, ?) WHERE user_id = ? AND active != 1`).bind(at, e.userId)
-      ];
-      if (e.creditCents > 0) {
-        stmts.push(env.DB.prepare(`INSERT OR IGNORE INTO wallet (user_id, created_at, updated_at) VALUES (?1, ?2, ?2)`).bind(e.userId, at));
-        stmts.push(
-          env.DB.prepare(`INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, note, actor, created_at) VALUES (?, 'plan_credit', ?, ?, ?, 'pricing-v3', ?)`).bind(
-            e.userId,
-            e.creditCents * 10_000,
-            `plan_credit:${e.subscription}`,
-            `Company plan ends: ${EARLY_BUILDER_MONTHS} months of your fee as credit`,
-            at
-          )
-        );
-      }
-      const out = await env.DB.batch(stmts);
-      done.credited = e.creditCents > 0 && Number(out[out.length - 1]?.meta?.changes) > 0;
-    } catch (err) {
-      e.error = String((err as Error)?.message || err).slice(0, 300);
-    }
-    e.done = done;
+  return { plans, rows: out.sort((a, b) => String(a.nextChargeOn).localeCompare(String(b.nextChargeOn))) };
+}
+
+export interface PlanTopups {
+  rows: PlanRow[];
+  error?: string;
+  done?: { subscription: string; action: "top-up" | "end"; nextChargeOn: string | null };
+}
+
+/** The table, or with `subscription` that one changed. `cents`: the amount
+ *  a month Jan saw; another one now is refused. */
+export async function v3Subscribers(env: Env, o: { subscription?: string; cents?: number; now?: number } = {}): Promise<PlanTopups> {
+  const now = o.now ?? Date.now();
+  const all = await rows(env);
+  if (!o.subscription) return { rows: all.rows };
+  const fail = (error: string): PlanTopups => ({ rows: all.rows, error });
+  if (!pricingV3BillingOn(env, now)) return fail("The new prices haven't started yet (PRICING_V3_BILLING_FROM)");
+  await settleMoved(env.DB);
+  const row = all.rows.find((r) => r.subscription === o.subscription);
+  const plan = all.plans.find((p) => p.id === o.subscription);
+  if (!row || !plan) return fail("Not on the old plan (any more): reload");
+  if (row.action === "skip" || !row.userId) return fail(`Nothing done: ${row.why}`);
+  if (row.cents !== o.cents) return fail("The amount changed since you saw it: reload");
+  if (row.action === "end") {
+    await v3SubscribersStripe.cancelAtPeriodEnd(env, row.subscription);
+    return { rows: all.rows, done: { subscription: row.subscription, action: "end", nextChargeOn: null } };
   }
-  return { apply: true, ends, totals };
+  const sub = await v3SubscribersStripe.toTopup(env, plan, row.userId, row.cents);
+  // Changed at Stripe: from here its events come to monthly-topup.ts too
+  await syncMonthly(env, sub.id, now, sub);
+  await settleMoved(env.DB);
+  // Their companies: all active (no slots any more)
+  await env.DB.prepare(`UPDATE "company" SET active = 1, activated_at = COALESCE(activated_at, ?) WHERE user_id = ? AND active != 1`).bind(new Date(now).toISOString(), row.userId).run();
+  return { rows: all.rows, done: { subscription: row.subscription, action: "top-up", nextChargeOn: sub.next ? new Date(sub.next * 1000).toISOString().slice(0, 10) : row.nextChargeOn } };
 }

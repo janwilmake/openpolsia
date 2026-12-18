@@ -4,14 +4,19 @@
 //   made from then on are with the BV. Set it once the sale is signed, to the
 //   first midnight UTC after the deploy: it must not have passed yet, or the
 //   accounts made in between accepted W's text.
-// - BV_ALL_FROM: every older account moves, at least 30 days after the
-//   notice (terms §16). A later send needs a later date here, in the notice
-//   and in the pages of 2027-02-01.
+// - BV_ALL_FROM: every older account moves. The notice of 16 December 2026
+//   (move-subprocessors-2027-01) said 16 January 2027; Jan moved it forward
+//   on 18 December. What that notice promised stays: who doesn't want the
+//   move closes their account before LEAVE_BEFORE and gets the unused paid
+//   credit back. Another date: here, in the notice and in the pages of
+//   2027-02-01.
 // The pages (price-pages.ts, the bv and w blocks) name both dates in one
 // text, so they read the same for both groups and don't change on BV_ALL_FROM.
 import type { Env } from "./types";
 
-export const BV_ALL_FROM = "2027-01-16T00:00:00Z";
+export const BV_ALL_FROM = "2026-12-21T00:00:00Z";
+/** Closing the account because of the move, with a refund: before this day */
+export const LEAVE_BEFORE = "2027-01-16T00:00:00Z";
 
 export const W = { name: "W", kvk: "64843769", vat: "NL002291615B66", address: "Groningen, the Netherlands" } as const;
 
@@ -42,5 +47,6 @@ export const day = (ms: number): string => new Date(ms).toLocaleDateString("en-G
 export const entityTexts = (env: Pick<Env, "BV_FROM">): Record<string, string> => ({
   "{{BV_FROM}}": day(bvFrom(env) ?? Date.parse(BV_ALL_FROM)),
   "{{BV_ALL_FROM}}": day(Date.parse(BV_ALL_FROM)),
+  "{{LEAVE_BEFORE}}": day(Date.parse(LEAVE_BEFORE)),
   "{{W_UNTIL}}": day(Date.parse(BV_ALL_FROM) - 86400_000)
 });

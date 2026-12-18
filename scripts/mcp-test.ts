@@ -8621,14 +8621,14 @@ await test("the terms of 2027-02-01: /terms/2027-02-01 and /privacy/2027-02-01 o
       const res = await call(`${site}/${page}/2027-02-01`);
       assert.equal(res.status, 200, `${site} ${page}`);
       const html = await res.text();
-      assert.match(html, /Version 2027-02-01, in force from 1 February 2027/);
+      assert.match(html, /Version 2027-02-01, in force from 21 December 2026/);
       assert.match(html, /&#79;penPolsia and Firmkit are made and run by Wilmake B\.V\./);
       // In the site's look (info-pages.ts): the brand in the menu
       assert.ok(html.includes(`</svg>${name}</a>`), `${site}: the brand's name`);
       assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
     }
     const termsNow = await (await call(`${site}/terms`)).text();
-    if (Date.now() < Date.parse("2027-02-01T00:00:00Z")) assert.match(termsNow, /made and run by W, a sole proprietorship/, "BV_FROM unset (entity.ts)");
+    if (Date.now() < Date.parse("2026-12-21T00:00:00Z")) assert.match(termsNow, /made and run by W, a sole proprietorship/, "BV_FROM unset (entity.ts)");
     else assert.match(termsNow, /Version 2027-02-01, in force/);
     assert.equal((await call(`${site}/terms/2026-12-08`)).status, 404);
   }
