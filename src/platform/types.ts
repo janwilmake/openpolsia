@@ -360,6 +360,10 @@ export interface Env {
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
   OPENAI_APPS_CHALLENGE?: string;
+  /** Secret: the one account app stores' reviewers sign in to with a
+   *  password, "<address> <SHA-256 of the password, hex>" (review-login.ts);
+   *  unset: no such login */
+  REVIEW_LOGIN?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
   LOCAL_DEV?: string;
