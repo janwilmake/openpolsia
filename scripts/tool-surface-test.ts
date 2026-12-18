@@ -242,6 +242,23 @@ await test("ChatGPT: what it doesn't get is in no list, and a call for it is ref
   }
 });
 
+await test("the ChatGPT package (store/chatgpt): firmkit.ai everywhere, the OAuth addresses OpenAI asks for, test cases that name tools ChatGPT gets", () => {
+  const read = (f: string) => readFileSync(join(ROOT, "store/chatgpt", f), "utf8");
+  const mcp = JSON.parse(read("mcp.json")).mcpServers.firmkit;
+  const auth = mcp.extensions["com.openai"].auth;
+  const site = "https://firmkit.ai";
+  assert.deepEqual([mcp.url, auth.type, auth.authorizationUrl, auth.tokenUrl, auth.client.mode], [`${site}/mcp`, "oauth", `${site}/oauth/authorize`, `${site}/oauth/token`, "cimd"]);
+  assert.doesNotMatch(read("plugin.json") + read("mcp.json"), /firmkit\.cc/, "the former address");
+  const { interface: shown, review } = JSON.parse(read("plugin.json")).extensions["com.openai"];
+  for (const k of ["websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"]) assert.ok(shown[k].startsWith(site), k);
+  assert.ok(shown.displayName.length <= 30 && shown.shortDescription.length <= 30 && shown.longDescription.length <= 4000);
+  assert.ok(shown.defaultPrompt.length <= 3 && shown.defaultPrompt.every((p: string) => p.length <= 128));
+  const names = listedTools([...accountTools(true), ...companyTools].filter((t) => !CHATGPT_HIDDEN_TOOLS.includes(t.name))).map((t) => t.name);
+  assert.equal(review.test_cases.positive.length, 5);
+  assert.equal(review.test_cases.negative.length, 3);
+  for (const c of review.test_cases.positive) for (const n of c.tools_triggered.split(", ")) assert.ok(names.includes(n), `${n}: in "${c.prompt}"`);
+});
+
 await test("answers and the activity say the name an AI sees", () => {
   const e = { content: [{ type: "text" as const, text: 'Invalid arguments for removeMailRoute: "address" is missing. removeMailRoute takes: address.' }], isError: true };
   const shown = shownAnswer(e, "removeMailRoute", "setupEmail removeAddress");
