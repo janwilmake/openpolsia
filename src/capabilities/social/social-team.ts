@@ -45,6 +45,7 @@ import { channelNetwork, decidePostForAccounts, isAccountChannel, networksOf, po
 import { companyBrand } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { sendPlatformEmail, singleAddress } from "../email/mail";
+import { emailVerified, personName } from "../../platform/invite-why";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
 import { readCapped } from "../../mcp/mcp-secret";
@@ -187,24 +188,30 @@ async function reserveTeamEmail(db: D1Database, companyId: string): Promise<bool
 }
 
 /** inviteSocial with an email: the invite goes there from us (our words
- *  only), with the code that proves the email when they use it. */
-async function emailInvite(env: Env, db: D1Database, companyId: string, companyName: string, to: string, name: string, url: string): Promise<{ sent: boolean; hash: string | null }> {
+ *  only), with the code that proves the email when they use it. A letter
+ *  sent for the founder whose AI asked (PlatformEmail.sentFor), as a team
+ *  invite (invite-why.ts). The link stays on SOCIAL_SITES (firmkit.cc):
+ *  the networks know that site. */
+async function emailInvite(env: Env, db: D1Database, companyId: string, companyName: string, to: string, name: string, url: string, userId: string | undefined): Promise<{ sent: boolean; hash: string | null }> {
   if (!env.RESEND_API_KEY || !(await reserveTeamEmail(db, companyId))) return { sent: false, hash: null };
   const code = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const brand = await companyBrand(db, companyId);
+  const u = userId ? await db.prepare(`SELECT email, name FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; name: string | null }>().catch(() => null) : null;
+  const by = u?.email && userId ? { email: u.email, name: personName(u.name), verified: await emailVerified(db, userId) } : null;
+  const who = by ? by.name || by.email : null;
   const text = [
     `Hi ${name},`,
     "",
-    `${companyName} invites you to connect your own social accounts, so the company can draft posts for them. Nothing goes out without your OK or the company owner's.`,
+    `${by ? `${by.name ? `${by.name} (${by.email})` : by.email}, for ${companyName},` : companyName} invites you to connect your own social accounts, so the company can draft posts for them. Nothing goes out without your OK or the company owner's.`,
     "",
     `Open it: ${url}?v=${code}`,
     `(works ${INVITE_TTL_MS / 86400_000} days; it also confirms this email, where you then get each post to approve)`,
     "",
-    "Not expecting this? Ignore it.",
+    `Not expecting this? Ignore it.${by?.verified ? ` Reply to this email to reach ${who}.` : ""}`,
     "",
-    brand.name
+    who ? `Sent by ${brand.name} for ${who}` : brand.name
   ].join("\n");
-  const sent = await sendPlatformEmail(env.RESEND_API_KEY, { to, subject: `${companyName} invites you to connect your social accounts`.slice(0, 150), text, look: { links: [{ url: `${url}?v=${code}`, button: "Open it", full: true }] }, brand, textIsData: true }).catch(() => false);
+  const sent = await sendPlatformEmail(env.RESEND_API_KEY, { to, subject: `${who ? `${who} (${companyName})` : companyName} invites you to connect your social accounts`.slice(0, 150), text, look: { links: [{ url: `${url}?v=${code}`, button: "Open it", full: true }] }, brand, textIsData: true, ...(by ? { sentFor: by } : {}) }).catch(() => false);
   return { sent, hash: sent ? await verifyHash(code) : null };
 }
 
@@ -681,7 +688,7 @@ export function teamTools(ctx: ToolContext) {
         // The email proved first: the invite goes there from us, with its code
         let emailed = false;
         if (to && ctx.env && !ctx.mailDryRun) {
-          const e = await emailInvite(ctx.env, ctx.db, ctx.companyId, ctx.companyName, to, who, url);
+          const e = await emailInvite(ctx.env, ctx.db, ctx.companyId, ctx.companyName, to, who, url, ctx.mcp?.userId);
           if (e.hash) await ctx.db.prepare(`UPDATE social_invite SET verify_hash = ? WHERE id = ?`).bind(e.hash, id).run();
           emailed = e.sent;
         }

@@ -691,10 +691,16 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  its links: the words are the link, never an address); personal: a letter from Jan, plain. headers: e.g.
  *  List-Unsubscribe. textIsData: the subject and body are sent as given
  *  (text the model wrote: never rewritten into the brand). from: another
- *  address of ours (brandMail); then no other one is tried. */
+ *  address of ours (brandMail); then no other one is tried. sentFor: a
+ *  mail one person sends another through us (an invite, a handover): from
+ *  "<their name> via <brand>" at the brand's noreply, Reply-To them (a
+ *  verified address only), at most 30 a day for one sender, a plain
+ *  letter (no logo, button or footer) and always through Resend: a first
+ *  mail to someone who never heard of us reads as a person's and goes from
+ *  the sender with a history at the inbox. */
 export const sendPlatformEmail = async (resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<boolean> => (await platformEmailOutcome(resendApiKey, mail, idempotencyKey)) === "sent";
 
-export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; /** Without html: the links of the HTML made from the text (EmailLink) */ look?: Look; /** A letter from a person (jan@...): no logo, button or footer. The check email-layout lists them */ personal?: true; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string; /** For Resend's webhook (owner-mail.ts); only with headers: Cloudflare takes none */ tags?: { name: string; value: string }[] };
+export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; /** Without html: the links of the HTML made from the text (EmailLink) */ look?: Look; /** A letter from a person (jan@...): no logo, button or footer. The check email-layout lists them */ personal?: true; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string; /** For Resend's webhook (owner-mail.ts); only with headers: Cloudflare takes none */ tags?: { name: string; value: string }[]; /** The person it is sent for (sendPlatformEmail); verified: their account's address is verified, only then Reply-To it */ sentFor?: { name: string | null; email: string; verified?: boolean } };
 
 /** sendPlatformEmail, and what is known when it isn't sent: "refused", or
  *  "unknown" (no answer, or the mail provider's own trouble: it may have

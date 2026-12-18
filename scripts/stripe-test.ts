@@ -1687,6 +1687,12 @@ await test("setupPayments for a client: the owner's card emails the client our l
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].to, ["klant@example.com"]);
   assert.equal(sent[0].subject, "Set up payments for Client Bakery");
+  // A letter from the one who builds it (PlatformEmail.sentFor): their name in From; their
+  // address isn't verified here, so no Reply-To and no "reply" line
+  assert.equal(sent[0].from, '"Ada Founder via OpenPolsia" <noreply@openpolsia.com>');
+  assert.equal(sent[0].reply_to, undefined);
+  assert.match(sent[0].text, /Questions: ask Ada Founder\. Don't know them\? Ignore this email\.\n\nSent by OpenPolsia for Ada Founder$/);
+  assert.doesNotMatch(sent[0].html, /<img|<table/, "a plain letter");
   assert.match(sent[0].text, /^Hi Kim,/);
   assert.match(sent[0].text, /Ada Founder \(founder@acme\.example\) is building Client Bakery for you/);
   assert.match(sent[0].text, /You become the holder of its Stripe account, and payouts go to your bank account\./);

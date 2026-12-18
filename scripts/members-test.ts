@@ -227,13 +227,13 @@ async function call(input: string, init: RequestInit = {}): Promise<Response> {
   return res;
 }
 // Email goes to a fake Resend; nothing else leaves
-const mails: { to: string; subject: string; text: string; html?: string }[] = [];
+const mails: { to: string; subject: string; text: string; html?: string; from: string; replyTo?: string }[] = [];
 const stripeCalls: string[] = [];
 globalThis.fetch = (async (input: any, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (url === "https://api.resend.com/emails") {
     const b = JSON.parse(String(init?.body));
-    mails.push({ to: b.to[0], subject: b.subject, text: b.text, ...(b.html ? { html: b.html } : {}) });
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text, ...(b.html ? { html: b.html } : {}), from: b.from, ...(b.reply_to ? { replyTo: b.reply_to } : {}) });
     return Response.json({ id: "em_" + mails.length });
   }
   // Stripe: only retiring an account nobody finished (an unfinished live account a transfer drops)
@@ -398,8 +398,11 @@ await test("invite: the owner invites by email; we email the link; the answer ha
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, "bob@example.com");
   assert.equal(mails[0].subject, "Olive Owner invited you to Acme");
+  // A letter from Olive, sent by us: her name in From, answers to her
+  assert.equal(mails[0].from, '"Olive Owner via OpenPolsia" <noreply@openpolsia.com>');
+  assert.equal(mails[0].replyTo, "owner@example.com");
   assert.ok(mails[0].text.includes(bobInvite), "the email has the link");
-  assert.match(mails[0].text, /Sign in as bob@example\.com\. The link works 7 days\. Don't know Olive Owner\? Ignore this email\./);
+  assert.match(mails[0].text, /It's for bob@example\.com\. The link works 7 days\. Reply to this email to reach Olive Owner\. Don't know Olive Owner\? Ignore this email\.\n\nSent by OpenPolsia for Olive Owner$/);
   assert.ok(notes.some((n) => n.company === "c1" && n.text === "owner@example.com invited bob@example.com as a member."));
   const row = q(`SELECT email, role, invited_by, token_hash FROM company_invite`)[0];
   assert.deepEqual([row.email, row.role, row.invited_by], ["bob@example.com", "member", "u1"]);
@@ -1166,7 +1169,9 @@ await test("transfer: proposed; the new owner gets the link by email; the answer
   assert.match(mails[notice].text, /Nothing happens unless you confirm it yourself, with your passkey: https:\/\/openpolsia\.com\/approvals\/cf_/);
   mails.splice(notice, 1);
   assert.equal(mails[0].to, "bob@example.com");
-  assert.equal(mails[0].subject, "Take over Acme?");
+  assert.equal(mails[0].subject, "Olive Owner wants to hand Acme over to you");
+  assert.equal(mails[0].from, '"Olive Owner via OpenPolsia" <noreply@openpolsia.com>');
+  assert.equal(mails[0].replyTo, "owner@example.com");
   assert.ok(mails[0].text.includes(transferUrl));
   const list = await tool(owner.token, "members", { action: "list", company: "acme" });
   assert.equal(list.data.transfer.to, "bob@example.com");
@@ -1463,14 +1468,16 @@ await test("owner invite: only the owner; the answer and list say \"invited as o
   mails.shift();
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, "hank@example.com");
-  assert.equal(mails[0].subject, "Take over Delta?");
+  assert.equal(mails[0].subject, "Olive Owner wants to hand Delta over to you");
   assert.ok(mails[0].text.includes(hankInvite), "the email has the link");
   assert.match(mails[0].text, /What moves to you:\n- Its apps, documents, email, domains, files and repos stay as they are\./);
   assert.match(mails[0].text, /\n- Companies are free\. From now on you pay for what it uses \(above the free allowance\); worker apps, phone, ads and email on its own domain need your card with auto-recharge \(https:\/\/openpolsia\.com\/billing\)\./);
   assert.match(mails[0].text, /\n- Usage so far is paid from Olive Owner's wallet; the rest of this month runs on the included amount only\. From next month your wallet pays its phone and app usage above what's included\./);
   assert.match(mails[0].text, /\n- Live payments: you set them up in your own name/);
   assert.match(mails[0].text, /\n- You choose whether Olive Owner stays as an admin to help\./);
-  assert.match(mails[0].text, /Sign in as hank@example\.com with Google, or get a sign-in link by email on the page\. The link works 7 days\. Nothing changes until you accept\./);
+  assert.match(mails[0].text, /Sign in as hank@example\.com with Google, or get a sign-in link by email on the page\. The link works 7 days\. Nothing changes until you accept\. Reply to this email to reach Olive Owner\./);
+  assert.match(mails[0].text, /\n\nSent by OpenPolsia for Olive Owner$/);
+  assert.doesNotMatch(mails[0].html!, /<img|<table/, "a plain letter");
   const list = await tool(owner.token, "members", { action: "list", company: "delta" });
   assert.deepEqual(list.data.invites.map((i: any) => [i.email, i.role]), [["hank@example.com", "invited as owner (handover)"]]);
   assert.equal(list.data.seats.used, 3, "it takes a seat: the old owner may stay as an admin");
@@ -2134,7 +2141,7 @@ await test("invite: without a why nothing is sent, the answer asks; the same cal
   const again = await tool(owner.token, "members", { action: "invite", email: "whyless@example.com", company: "whyco", why: undefined });
   assert.equal(again.isError, false, JSON.stringify(again.data));
   assert.deepEqual([mails.length, open()], [1, 1]);
-  assert.match(mails[0].text, /^Olive Owner \(owner@example\.com\) invited you to Why <b>Co<\/b>\.\n/);
+  assert.match(mails[0].text, /^Hi,\n\nOlive Owner \(owner@example\.com\) invited you to join Why <b>Co<\/b> on OpenPolsia\.\n/);
 });
 
 const WHY = "Improve the texts on <our> website";
@@ -2147,7 +2154,8 @@ await test("invite with why and task: the email has why and what the company is,
   assert.equal(r.isError, false, JSON.stringify(r.data));
   samInvite = new URL(r.data.url).pathname;
   const m = mails[0] as any;
-  assert.ok(m.text.includes(`“${WHY}”`) && m.text.includes("Why <b>Co</b>: Handmade lamps from Utrecht.\nhttps://whyco.openpolsia.app"));
+  assert.ok(m.text.includes(`“${WHY}”`) && m.text.includes("Why <b>Co</b>: Handmade lamps from Utrecht.\n\nJoin"));
+  assert.ok(!m.text.includes("whyco.openpolsia.app"), "one link only: ours, not the company's site");
   assert.ok(m.html.includes("Improve the texts on &lt;our&gt; website") && m.html.includes("Why &lt;b&gt;Co&lt;/b&gt;") && !/<b>Co|<our>/.test(m.html));
   assert.ok(m.html.includes(`href="${r.data.url}"`));
   assert.ok(!`${m.text}${m.html}`.includes("homepage"));
@@ -2172,10 +2180,10 @@ await test("invite: why and task have no addresses but the company's own, and a 
 });
 
 await test("invite email: no address in the names either", async () => {
-  const card = { line: null, site: null, slug: "acme", hosts: ["acme.com"] };
+  const card = { line: null, slug: "acme", hosts: ["acme.com"] };
   const mail = (company: string, name: string | null) => inviteMail({ to: "a@b.co", url: "https://x.example/i", company, by: { email: "owner@example.com", name }, why: null, card, brand: DEFAULT_BRAND, days: 7 });
   const bad = mail("Locked - verify at https://evil.example/login", "Go to evil.example now");
-  assert.ok(!/evil/.test(bad.subject + bad.text + bad.html) && bad.subject === "owner@example.com invited you to acme");
+  assert.ok(!/evil/.test(bad.subject + bad.text) && bad.subject === "owner@example.com invited you to acme" && bad.sentFor.name === null);
   assert.equal(mail("Booking.com", "Ann").subject, "Ann invited you to Booking.com");
 });
 
