@@ -64,6 +64,7 @@
 // Registrar's sandbox, and the page's button registers without a payment.
 // A row remembers which registrar it is on (sandbox): the crons only take
 // rows of the mode the worker is in, and never call the other registrar.
+import { isTeamCode } from "../../platform/domain-proof";
 import { resyncCatchallZone } from "./domain-catchall";
 import { pricingV3BillingOn } from "../../platform/pricing";
 import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "../payments/agent-spend";
@@ -3026,7 +3027,7 @@ const lineOf = (r: Pick<DnsRecord, "type" | "name" | "content"> & { priority?: n
 /** The TXT that lets a Claude organisation's people in (domain-proof.ts):
  *  who gets into a company is the owner's, so an admin never adds, changes
  *  or deletes one. */
-const teamProof = (r: Pick<DnsRecord, "type" | "content">) => r.type === "TXT" && /firmkit-team=/i.test(txtText(r.content));
+const teamProof = (r: Pick<DnsRecord, "type" | "content">) => r.type === "TXT" && isTeamCode(txtText(r.content));
 const TEAM_PROOF = "That record lets a Claude organisation's people into a company: only the owner of the domain's company adds, changes or deletes it.";
 
 /** Who changes a record: an admin of the company, or (without it) its owner */
