@@ -22,7 +22,8 @@ import { CONNECT_VIDEO, FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX,
 import { firstCompanyStep, firstPlanStep } from "../src/platform/onboarding";
 import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
-import { planAddress, planAddressOf, planCodeFor, planFromText, planMailAnswer } from "../src/platform/plan-mail";
+import { planAddress, planAddressOf, planFromText, planMailAnswer } from "../src/platform/plan-mail";
+import { planCodeFor } from "../src/platform/plan-code";
 import { firstPlanNote } from "../src/mcp/mcp-account";
 
 setClock(true);

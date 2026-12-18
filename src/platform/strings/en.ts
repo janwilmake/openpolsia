@@ -302,6 +302,19 @@ To change it or put it live:
 
 Jan is still a member of your company, to help. To end that, click "Remove Jan": {site}/dashboard`
   },
+  // Jan's welcome to the waiting list (waitlist.ts janWelcome), in the account's language (plan_mail_code.lang): his words. [words] are the link to the next {address}. {link}: what they typed at sign-up, whatever it is, so never "your site"
+  welcome: {
+    subject: "hey from jan",
+    hey: "Hey {name},",
+    heyNoName: "Hey,",
+    signedUp: "Jan here, the guy behind {brand}. Saw you signed up, cool!",
+    signedUpLink: "Jan here, the guy behind {brand}. Saw you signed up and left {link}, thanks!",
+    callWithLink: "Curious what you're working on. Easiest is a quick call: [grab a time here] {call}, or [leave your number here] {number} and I'll ring you.",
+    noLink: "Curious what you're working on. Got a website or socials? [Drop them here]: {number}",
+    call: "Easiest is a quick call: [grab a time here] {call}, or leave your number on that same page and I'll ring you.",
+    interview: "Rather start right away? In 5 minutes, [let your own AI interview you] and make a 7-day plan for your business: {interview}",
+    bye: "Cheers,"
+  },
   // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number; {ai}: Claude or Grok Bot; readBy..notReadCopy: the interview page after a click (did the AI read start.md?), {link}: the AI's website
   interview: {
     title: "Let your AI interview you",

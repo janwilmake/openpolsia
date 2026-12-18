@@ -208,6 +208,14 @@ await test("a letter from Jan: the words are links, no logo, button, footer or c
     const ask = janWelcome(brand, null, null), h = await finishEmail({ brand, to: "new@example.com", text: ask.text, look: ask.look, personal: ask.personal });
     assert.ok(h.includes(`Got a website or socials? ${a(`https://${brand.siteDomain}/waitlist/call`, "Drop them here")}.</p>`) && h.includes(`${a(`https://${brand.siteDomain}/call`, "grab a time here")}, or leave your number on that same page`), h);
     assert.deepEqual(writtenOut(h), []);
+    // In every language: each address has its words, nothing left to fill in, and their link is never called theirs
+    for (const lang of LANG_CODES)
+      for (const link of ["https://name.com", null]) {
+        const w = janWelcome(brand, "Ann", link, lang), out = await finishEmail({ brand, to: "new@example.com", text: w.text, look: w.look, personal: w.personal });
+        assert.deepEqual(writtenOut(out), [], lang);
+        assert.equal(times(out, "<a "), 3, `${lang}: the call, the list's page, the interview`);
+        assert.ok(!/[{}[\]]/.test(w.subject + w.text) && w.text.includes("Ann") && w.text.includes(brand.name) && w.text.includes("name.com") === !!link, w.text);
+      }
   }
 });
 

@@ -1311,7 +1311,7 @@ const worker = {
       const invites = stands === "invited" ? await invitesOf(env.DB, session.user.id) : [];
       const passing = stands === "waiting" && url.searchParams.has("own");
       const waits = stands === "waiting" && !passing;
-      if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand));
+      if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand, Date.now(), langOf(request)));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
       return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }

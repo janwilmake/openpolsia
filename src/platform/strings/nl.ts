@@ -281,6 +281,18 @@ Iets wijzigen, of live zetten:
 
 Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "Remove Jan": {site}/dashboard`
   },
+  welcome: {
+    subject: "hoi van jan",
+    hey: "Hoi {name},",
+    heyNoName: "Hoi,",
+    signedUp: "Jan hier, de maker van {brand}. Ik zag dat je je hebt aangemeld, leuk!",
+    signedUpLink: "Jan hier, de maker van {brand}. Ik zag dat je je hebt aangemeld en {link} hebt achtergelaten, dank je!",
+    callWithLink: "Ik ben benieuwd waar je aan werkt. Even bellen is het makkelijkst: [kies hier een tijd] {call}, of [laat hier je nummer achter] {number}, dan bel ik jou.",
+    noLink: "Ik ben benieuwd waar je aan werkt. Heb je een website of socials? [Zet ze hier neer]: {number}",
+    call: "Even bellen is het makkelijkst: [kies hier een tijd] {call}, of laat je nummer achter op diezelfde pagina, dan bel ik jou.",
+    interview: "Liever meteen beginnen? [Laat je eigen AI je interviewen], 5 minuten, en een 7-dagenplan voor je bedrijf maken: {interview}",
+    bye: "Groet,"
+  },
   interview: {
     title: "Laat je AI je interviewen",
     sub: "5 minuten. Hij bekijkt je bedrijf of idee, stelt een paar vragen en maakt een 7-dagenplan. Je AI doet het werk; jij zegt ja.",

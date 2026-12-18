@@ -480,7 +480,7 @@ await test("links added within those ten minutes: the welcome names the first, a
   const notes = to("admin@example.com", m);
   assert.deepEqual(notes.map((x) => x.subject), ["Waiting list: adds@example.com", "Waiting list: adds@example.com added links"]);
   for (const l of ["https://www.adds.example/", "https://instagram.com/adds", "https://shop.adds.example/"]) assert.ok(notes[1].html!.includes(`<a href="${l}" rel="noopener nofollow ugc">${l}</a>`), l);
-  assert.match(to("adds@example.com", m)[0].text, /Saw you signed up with www\.adds\.example, cool!/);
+  assert.match(to("adds@example.com", m)[0].text, /Saw you signed up and left www\.adds\.example, thanks!/);
   assert.deepEqual((await waitlistForAdmin(DB)).find((r) => r.email === "adds@example.com")!.links.length, 4);
 });
 
@@ -494,7 +494,7 @@ await test("a link with the first note, or with a phone number's note: no extra 
   assert.equal(to("form@example.com", m).length, 0, "with a link too: not at once");
   assert.equal((await waitlistTick(env, later(SETTLE_MS - 60_000))).welcomes, 0);
   assert.equal((await waitlistTick(env, later(SETTLE_MS + 1000))).welcomes, 1);
-  assert.match(to("form@example.com", m)[0].text, /Saw you signed up with form\.example, cool!/);
+  assert.match(to("form@example.com", m)[0].text, /Saw you signed up and left form\.example, thanks!/);
   await b.post("/waitlist/links", { remove: "https://form.example/" });
   await b.post("/waitlist/links", { links: "other.example" });
   const p = (await signIn("phone@example.com", "google")).b;
@@ -584,6 +584,7 @@ await test("a welcome that failed once goes out the next time, as it was; one wh
   await waitlistTick(env, later(SETTLE_MS + 1000));
   resendDown = false;
   await b.post("/waitlist/links", { remove: "https://retry.example/" });
+  run(`UPDATE plan_mail_code SET lang = 'nl' WHERE user_id = ?`, idOf("retry@example.com"));
   // Cut off between the claim and the mail
   await add("cut@example.com", "cut.example");
   run(`UPDATE waitlist_contact SET welcome_claim_at = ?, welcome_tries = 1, welcome_link = 'https://cut.example/' WHERE user_id = ?`, new Date(later(SETTLE_MS)).toISOString(), idOf("cut@example.com"));
@@ -594,8 +595,8 @@ await test("a welcome that failed once goes out the next time, as it was; one wh
   const m = mails.length, n = welcomesToday();
   assert.equal((await waitlistTick(env, later(SETTLE_MS + 5 * MIN))).welcomes, 0);
   assert.equal((await waitlistTick(env, later(SETTLE_MS + 32 * MIN))).welcomes, 2);
-  assert.match(to("retry@example.com", m)[0].text, /with retry\.example, cool!/, "the same mail as the first try: its key counts for one");
-  assert.match(to("cut@example.com", m)[0].text, /with cut\.example, cool!/);
+  assert.match(to("retry@example.com", m)[0].text, /left retry\.example, thanks!/, "the same mail as the first try: its key counts for one");
+  assert.match(to("cut@example.com", m)[0].text, /left cut\.example, thanks!/);
   assert.equal(welcomesToday(), n + 2);
   assert.equal(to("soon@example.com", m).length + to("asked@example.com", m).length, 0);
   assert.equal((await waitlistTick(env, later(SETTLE_MS + 900 * MIN))).welcomes, 0, "once");

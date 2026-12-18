@@ -281,6 +281,18 @@ Anders überlegt? Klick auf "Remove Jan": {site}/dashboard`,
 
 Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchtest, klick auf "Remove Jan": {site}/dashboard`
   },
+  welcome: {
+    subject: "hallo von jan",
+    hey: "Hallo {name},",
+    heyNoName: "Hallo,",
+    signedUp: "hier ist Jan, der Macher von {brand}. Ich habe gesehen, dass du dich angemeldet hast, schön!",
+    signedUpLink: "hier ist Jan, der Macher von {brand}. Ich habe gesehen, dass du dich angemeldet und {link} angegeben hast, danke!",
+    callWithLink: "Ich bin neugierig, woran du arbeitest. Am einfachsten ist ein kurzes Gespräch auf Englisch: [such dir hier eine Zeit aus] {call}, oder [lass hier deine Nummer da] {number}, dann rufe ich dich an.",
+    noLink: "Ich bin neugierig, woran du arbeitest. Hast du eine Website oder Social-Media-Profile? [Trag sie hier ein]: {number}",
+    call: "Am einfachsten ist ein kurzes Gespräch auf Englisch: [such dir hier eine Zeit aus] {call}, oder lass auf derselben Seite deine Nummer da, dann rufe ich dich an.",
+    interview: "Lieber gleich loslegen? [Lass dich von deiner eigenen KI interviewen], 5 Minuten, und einen 7-Tage-Plan für dein Unternehmen machen: {interview}",
+    bye: "Viele Grüße"
+  },
   interview: {
     title: "Lass dich von deiner KI interviewen",
     sub: "5 Minuten. Sie schaut sich dein Unternehmen oder deine Idee an, stellt ein paar Fragen und macht einen 7-Tage-Plan. Deine KI macht die Arbeit; du sagst ja.",

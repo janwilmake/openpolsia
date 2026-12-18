@@ -281,6 +281,18 @@ Pour la modifier ou la mettre en ligne :
 
 Jan est toujours membre de votre entreprise, pour vous aider. Pour y mettre fin, cliquez sur "Remove Jan" : {site}/dashboard`
   },
+  welcome: {
+    subject: "bonjour de jan",
+    hey: "Bonjour {name},",
+    heyNoName: "Bonjour,",
+    signedUp: "Ici Jan, le créateur de {brand}. J'ai vu votre inscription, super !",
+    signedUpLink: "Ici Jan, le créateur de {brand}. J'ai vu votre inscription et le lien que vous avez laissé, {link}, merci !",
+    callWithLink: "Je suis curieux de savoir sur quoi vous travaillez. Le plus simple est un petit appel, en anglais : [choisissez un créneau ici] {call}, ou [laissez votre numéro ici] {number} et je vous appelle.",
+    noLink: "Je suis curieux de savoir sur quoi vous travaillez. Vous avez un site ou des réseaux sociaux ? [Ajoutez-les ici] : {number}",
+    call: "Le plus simple est un petit appel, en anglais : [choisissez un créneau ici] {call}, ou laissez votre numéro sur cette même page et je vous appelle.",
+    interview: "Vous préférez commencer tout de suite ? En 5 minutes, [laissez votre propre IA vous interviewer] et faire un plan de 7 jours pour votre entreprise : {interview}",
+    bye: "À bientôt,"
+  },
   interview: {
     title: "Laissez votre IA vous interviewer",
     sub: "5 minutes. Elle regarde votre entreprise ou votre idée, pose quelques questions et fait un plan de 7 jours. Votre IA fait le travail ; vous dites oui.",

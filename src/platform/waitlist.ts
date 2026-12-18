@@ -104,7 +104,8 @@ import { brandOf, brandOfHost } from "./brand";
 import type { Auth } from "./auth";
 import { waitlistThanksHTML, type LandingForm, type WaitlistView } from "./pages/landing";
 import { SIGN_IN_PATH } from "./sign-in";
-import { isLang, langOf, langTag, stringsOf, type Lang } from "./strings";
+import { DEFAULT_LANG, fill, isLang, langOf, langTag, stringsOf, type Lang } from "./strings";
+import { planCodeFor } from "./plan-code";
 import { waitlistOn, type Env } from "./types";
 
 export const WAITLIST_PATH = "/waitlist";
@@ -223,41 +224,35 @@ export function waitlistPhone(raw: unknown): string | null {
 const INTERVIEW_PATH = "/start/interview";
 
 /** Jan's welcome email: plain text, in his words (approved 15 Dec 2026; the
- *  interview's line added 18 Dec 2026, for Jan to read in the PR).
- *  name: the account's; only a plain first name is used. Without a link it
+ *  interview's line added 18 Dec 2026), in their language (strings welcome).
+ *  name: the account's; only a plain first name is used. link: what they
+ *  typed, named but never called theirs (it can be anything). Without one it
  *  asks for one, on the page that has the field and the number */
-export function janWelcome(brand: Brand, name: string | null | undefined, link: string | null): { subject: string; text: string; personal: true; look: Look } {
+export function janWelcome(brand: Brand, name: string | null | undefined, link: string | null, lang: Lang = DEFAULT_LANG): { subject: string; text: string; personal: true; look: Look } {
+  const t = stringsOf(lang).welcome;
   const first = String(name || "").trim().split(/\s+/)[0] || "";
-  const hey = /^\p{L}[\p{L}'-]{0,29}$/u.test(first) ? `Hey ${first},` : "Hey,";
-  const site = link ? link.replace(/^https:\/\//, "").replace(/\/$/, "") : "";
+  const at: Record<string, string> = {
+    call: `https://${brand.siteDomain}/call`,
+    number: `https://${brand.siteDomain}${WAITLIST_CALL_PATH}`,
+    interview: `https://${brand.siteDomain}${INTERVIEW_PATH}`
+  };
+  const links: NonNullable<Look["links"]> = [];
+  // [words] ... {address}: the words are the link to it
+  const line = (s: string) => {
+    for (const [, words, key] of s.matchAll(/\[([^\]]+)\][^{]*\{(\w+)\}/g)) links.push({ url: at[key], words });
+    return fill(s.replace(/\[([^\]]+)\]/g, "$1"), at);
+  };
   return {
-    subject: "hey from jan",
+    subject: t.subject,
     personal: true,
-    look: {
-      links: [
-        { url: `https://${brand.siteDomain}/call`, words: "grab a time here" },
-        { url: `https://${brand.siteDomain}${WAITLIST_CALL_PATH}`, words: "leave your number here" },
-        { url: `https://${brand.siteDomain}${WAITLIST_CALL_PATH}`, words: "Drop them here" },
-        { url: `https://${brand.siteDomain}${INTERVIEW_PATH}`, words: "let your own AI interview you" }
-      ]
-    },
-    text: `${hey}
-
-Jan here, the guy behind ${brand.name}. Saw you signed up${site ? ` with ${site}` : ""}, cool!
-
-Curious what you're working on. ${
-      link
-        ? `Easiest is a quick call: grab a time here https://${brand.siteDomain}/call, or leave your number here https://${brand.siteDomain}${WAITLIST_CALL_PATH} and I'll ring you.`
-        : `Got a website or socials? Drop them here: https://${brand.siteDomain}${WAITLIST_CALL_PATH}
-
-Easiest is a quick call: grab a time here https://${brand.siteDomain}/call, or leave your number on that same page and I'll ring you.`
-    }
-
-Rather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://${brand.siteDomain}${INTERVIEW_PATH}
-
-Cheers,
-Jan
-`
+    text: [
+      /^\p{L}[\p{L}'-]{0,29}$/u.test(first) ? fill(t.hey, { name: first }) : t.heyNoName,
+      fill(link ? t.signedUpLink : t.signedUp, { brand: brand.name, link: (link ?? "").replace(/^https:\/\//, "").replace(/\/$/, "") }),
+      ...(link ? [line(t.callWithLink)] : [line(t.noLink), line(t.call)]),
+      line(t.interview),
+      `${t.bye}\nJan\n`
+    ].join("\n\n"),
+    look: { lang: langTag(lang), links }
   };
 }
 
@@ -361,9 +356,11 @@ type WaitlistUser = { id: string; email: string; name?: string | null; createdAt
 
 /** Someone waiting sees the block (the thank-you page or the dashboard):
  *  in the admins' list from now on, also without a link; for a new account
- *  the note, and from it the welcome (noteNewSignup). Never throws. */
-export async function seenWaiting(env: WaitlistEnv, user: WaitlistUser, brand: Brand, now = Date.now()): Promise<void> {
+ *  the note, and from it the welcome (noteNewSignup). lang: the page's, kept
+ *  as the account's for our emails (plan_mail_code). Never throws. */
+export async function seenWaiting(env: WaitlistEnv, user: WaitlistUser, brand: Brand, now = Date.now(), lang?: Lang): Promise<void> {
   await env.DB.prepare(`INSERT INTO waitlist_contact (user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING`).bind(user.id).run().catch(() => {});
+  if (lang) await planCodeFor(env.DB, user.id, lang);
   await noteNewSignup(env, user, brand, now);
 }
 
@@ -381,7 +378,7 @@ export async function noteNewSignup(env: WaitlistEnv, user: WaitlistUser, brand:
   }
 }
 
-type Due = { id: string; email: string; name: string | null; brand: string | null; phone: string | null; claimed: string | null; tries: number };
+type Due = { id: string; email: string; name: string | null; brand: string | null; phone: string | null; claimed: string | null; tries: number; lang: string | null };
 
 /** One try at Jan's welcome: "full" (the day's cap), "sent", or "not". The
  *  row is claimed first (only as it was read, so two at once try once). A
@@ -392,14 +389,14 @@ async function tryWelcome(env: WaitlistEnv, u: Due, at: string): Promise<"full" 
   let sent = false;
   try {
     const row = await env.DB.prepare(
-      `UPDATE waitlist_contact SET welcome_claim_at = ?2, welcome_tries = welcome_tries + 1, welcome_link = COALESCE(welcome_link, ?3)
-        WHERE user_id = ?1 AND welcome_at IS NULL AND welcome_claim_at IS ?4 RETURNING welcome_link AS link`
+      `UPDATE waitlist_contact SET welcome_claim_at = ?2, welcome_tries = welcome_tries + 1, welcome_link = COALESCE(welcome_link, ?3), welcome_lang = COALESCE(welcome_lang, ?5)
+        WHERE user_id = ?1 AND welcome_at IS NULL AND welcome_claim_at IS ?4 RETURNING welcome_link AS link, welcome_lang AS lang`
     )
-      .bind(u.id, at, (await linksOf(env.DB, u.id))[0] ?? "", u.claimed)
-      .first<{ link: string }>();
+      .bind(u.id, at, (await linksOf(env.DB, u.id))[0] ?? "", u.claimed, isLang(u.lang) ? u.lang : DEFAULT_LANG)
+      .first<{ link: string; lang: string | null }>();
     if (!row) return "not";
     const brand = brandOf(u.brand);
-    const mail = { to: u.email, ...janWelcome(brand, u.name, row.link || null), brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, textIsData: true };
+    const mail = { to: u.email, ...janWelcome(brand, u.name, row.link || null, isLang(row.lang) ? row.lang : DEFAULT_LANG), brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, textIsData: true };
     sent = (await platformEmailOutcome(env.RESEND_API_KEY || "", mail, `waitlist-welcome:${u.id}`)) === "sent";
     if (sent) await env.DB.prepare(`UPDATE waitlist_contact SET welcome_at = ? WHERE user_id = ?`).bind(at, u.id).run();
     return sent ? "sent" : "not";
@@ -426,7 +423,7 @@ export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<
   const ago = (ms: number) => new Date(now - ms).toISOString();
   const settled = ago(SETTLE_MS);
   const list = async (where: string, ...args: (string | number)[]) =>
-    (await env.DB.prepare(`SELECT u.id, u.email, u.name, u.brand, w.phone, w.welcome_claim_at AS claimed, w.welcome_tries AS tries FROM waitlist_contact w JOIN "user" u ON u.id = w.user_id WHERE ${where} LIMIT 50`).bind(...args).all<Due>()).results ?? [];
+    (await env.DB.prepare(`SELECT u.id, u.email, u.name, u.brand, w.phone, w.welcome_claim_at AS claimed, w.welcome_tries AS tries, COALESCE(pc.lang, sf.lang) AS lang FROM waitlist_contact w JOIN "user" u ON u.id = w.user_id LEFT JOIN plan_mail_code pc ON pc.user_id = u.id LEFT JOIN start_flow sf ON sf.user_id = u.id WHERE ${where} LIMIT 50`).bind(...args).all<Due>()).results ?? [];
   let welcomes = 0;
   if (env.RESEND_API_KEY) {
     const unsent = `w.welcome_at IS NULL AND w.notified_at <= ?1 AND u."createdAt" > ?2 AND julianday(u."createdAt") >= julianday('${WELCOME_FROM}') AND ${WAITING_SQL("u.id")}`;
@@ -665,7 +662,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     if (!session) return toSignIn(url, [], WAITLIST_CALL_PATH);
     if (await elsewhere(env.DB, session.user.id)) return see("/dashboard");
-    await later(seenWaiting(env, session.user, brandOfHost(url.hostname)));
+    await later(seenWaiting(env, session.user, brandOfHost(url.hostname), Date.now(), langOf(request)));
     return thanksPage(url, langOf(request), await waitingView(env.DB, session.user.id));
   }
   if (p === WAITLIST_THANKS_PATH) {
@@ -677,7 +674,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
     // list's; the dashboard, nothing written
     if (await elsewhere(env.DB, session.user.id)) return see("/dashboard", link ? [cookie(url, "", 0)] : []);
     if (link) await addLinks(env.DB, session.user.id, [link.link], link.carried);
-    await later(seenWaiting(env, session.user, brandOfHost(url.hostname)));
+    await later(seenWaiting(env, session.user, brandOfHost(url.hostname), Date.now(), langOf(request)));
     return thanksPage(url, langOf(request), await waitingView(env.DB, session.user.id), link ? [cookie(url, "", 0)] : []);
   }
   if (p !== WAITLIST_PATH) return null;

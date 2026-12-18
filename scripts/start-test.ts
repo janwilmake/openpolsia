@@ -318,7 +318,7 @@ await test("landing: one promise, the AIs, Start (then the interview), Sign in; 
 
 const intro = (id: string) => q(`SELECT intro, links FROM founder_intro WHERE user_id = ?`, id)[0];
 main.exec(readFileSync(join(ROOT, "migrations/0127_founder_intro.sql"), "utf8"));
-for (const m of ["0151_waitlist_contact", "0163_waitlist_links_note"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0151_waitlist_contact", "0163_waitlist_links_note", "0177_plan_mail", "0179_welcome_lang"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const contact = (id: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, id)[0];
 const mailsTo = (to: string, from = 0) => mails.slice(from).filter((m) => m.to === to);
 /** The 15-minute cron, once everyone had their ten minutes (waiting-test.ts has its tests) */
@@ -360,7 +360,7 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.doesNotMatch(welcome.html, /<img|<table|el-/, "a plain letter");
   assert.equal(
     welcome.text,
-    "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up with rose-bakery.example.com, cool!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nRather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://openpolsia.com/start/interview\n\nCheers,\nJan\n"
+    "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up and left rose-bakery.example.com, thanks!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nRather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://openpolsia.com/start/interview\n\nCheers,\nJan\n"
   );
   const note = mailsTo("admin@example.com", before).at(-1)!;
   assert.equal(note.subject, "Waiting list: wl-wendy@example.com");
@@ -427,10 +427,10 @@ await test("waiting list: Firmkit and Dutch; signed in already, straight to the 
   assert.ok(!/open ?polsia/i.test(t.html), t.html);
   assert.deepEqual(JSON.parse(intro(userId("wl-nina@example.com")).links), ["https://www.instagram.com/rosebakery"]);
   await welcomes();
-  // Jan's welcome in Firmkit's name, from Firmkit's mail domain, the call on firmkit.ai
-  const nw = mailsTo("wl-nina@example.com").find((m) => m.subject === "hey from jan")!;
+  // Jan's welcome in the page's language (Dutch), in Firmkit's name, from Firmkit's mail domain, the call on firmkit.ai
+  const nw = mailsTo("wl-nina@example.com").find((m) => m.subject === "hoi van jan")!;
   assert.equal(nw.from, "Jan <jan@firmkit.ai>");
-  assert.ok(nw.text.includes("the guy behind Firmkit. Saw you signed up with www.instagram.com/rosebakery, cool!") && nw.text.includes("https://firmkit.ai/call, or leave your number here https://firmkit.ai/waitlist/call") && !/open ?polsia/i.test(nw.text));
+  assert.ok(nw.text.includes("de maker van Firmkit. Ik zag dat je je hebt aangemeld en www.instagram.com/rosebakery hebt achtergelaten, dank je!") && nw.text.includes("https://firmkit.ai/call, of laat hier je nummer achter https://firmkit.ai/waitlist/call") && !/open ?polsia/i.test(nw.text));
   assert.ok(t.html.includes(LANGS.nl.landing.callAsk) && t.html.includes('href="/call"'));
   // Google: back to the thank-you page
   const g = new Browser();

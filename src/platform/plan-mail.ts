@@ -37,9 +37,6 @@ export const PLAN_LOCAL = "plan";
 const PER_ACCOUNT = 10;
 const ALL_A_DAY = 500;
 const UNKNOWN_A_DAY = 100;
-/** a-z and 2-9 without the look-alikes (i l o 0 1) */
-const ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
-const CODE_LENGTH = 8;
 
 /** plan@<site>, or plan+<code>@<site> */
 export const planAddress = (brand: Brand, code?: string | null): string => `${PLAN_LOCAL}${code ? `+${code}` : ""}@${brand.siteDomain}`;
@@ -52,33 +49,6 @@ export function planAddressOf(to: string): { brand: Brand; code: string | null }
     .match(/^plan(?:\+([a-z0-9]{1,32}))?@([a-z0-9.-]+)$/);
   const brand = m ? ALL_BRANDS.find((b) => b.siteDomain === m[2]) : undefined;
   return m && brand ? { brand, code: m[1] ?? null } : null;
-}
-
-const newCode = (): string => {
-  const bytes = crypto.getRandomValues(new Uint8Array(CODE_LENGTH));
-  return Array.from(bytes, (b) => ALPHABET[b % ALPHABET.length]).join("");
-};
-
-/** The account's code (made the first time), with the language it last
- *  opened the interview in. null: not to be had now (the message goes
- *  without it; plan@ still works from their own address) */
-export async function planCodeFor(db: D1Database, userId: string, lang: Lang): Promise<string | null> {
-  for (let i = 0; i < 2; i++) {
-    try {
-      const row = await db
-        .prepare(`INSERT INTO plan_mail_code (user_id, code, lang, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(user_id) DO UPDATE SET lang = excluded.lang RETURNING code`)
-        .bind(userId, newCode(), lang, new Date().toISOString())
-        .first<{ code: string }>();
-      if (row?.code) return row.code;
-    } catch (e) {
-      // (a code someone has already: once more with another)
-      if (!/UNIQUE/i.test(String(e))) {
-        console.error("plan code not made", String(e).slice(0, 120));
-        return null;
-      }
-    }
-  }
-  return null;
 }
 
 // ---------- Reading the plan ----------
