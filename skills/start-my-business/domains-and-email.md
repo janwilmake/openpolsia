@@ -19,7 +19,7 @@ For any domain, propose all of it, ask once, then do it:
 - www and the bare domain on one app: a page load on the one that isn't main goes to the main one (301); the rest is served there. Never make a separate www app.
 - To use www for a domain bought here, on the founder's word: domain www.example.com with primary: true (when www already redirects, `setupDomain remove` www.example.com first).
 - A domain that only sends visitors to another site: an app whose openpolsia.json is `{"redirect": "https://example.com"}`, with the domain connected to it.
-- The answer has the steps (as `domainStatus steps`): the records the founder adds at their provider (you can't change DNS there). With the DNS here nobody goes to a provider: we make a missing preview or bare domain record; others go in with `setupDomain addRecord`.
+- The answer has the steps (as `domainSteps`): the records the founder adds at their provider (you can't change DNS there). With the DNS here nobody goes to a provider: we make a missing preview or bare domain record; others go in with `setupDomain addRecord`.
 - firmkitDns, alone: moves a domain's DNS here. We copy the records public DNS shows (MX, SPF, DKIM, DMARC, www, the usual names) into its zone and answer with 2 nameservers for the registrar; once active we clean the old host's SPF and DMARC. Active in minutes to a day; ask again for the status.
 
 ## Apps on subdomains and the catch-all (`setupDomain address`)

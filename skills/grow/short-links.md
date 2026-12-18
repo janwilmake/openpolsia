@@ -13,7 +13,7 @@ Rules:
 
 1. Ask the founder which links (where it is printed or said, and which page it opens). Write the three files to apps/go/ and fill in config.js.
 2. `deployApp` "go". `testApp` "/<code>" for each link: a 302 to the website with its ?ref=. `testApp` "/qr/<code>.svg": an SVG. `testApp` "/no-such-code": a 302 to the website's home page.
-3. With the founder's yes: `promoteApp` "go". On the company's own domain (`domainStatus steps` shows whether "*" is set up): `setupDomain address` app "go", hostname go.<domain>, then set `address` in config.js to it, `deployApp` and `promoteApp` again.
+3. With the founder's yes: `promoteApp` "go". On the company's own domain (`domainSteps` shows whether "*" is set up): `setupDomain address` app "go", hostname go.<domain>, then set `address` in config.js to it, `deployApp` and `promoteApp` again.
 4. Set `address` to the live address before anyone prints a code: the QR code holds `address` + /<code> (empty: the address it was opened on, so a preview's codes point at the preview). Give the founder <live address>/qr/<code>.svg for each code: they open it in the browser and save it, or send it to the printer; an SVG stays sharp at any size. Scan it with a phone before printing.
 
 Clicks: `queryAppDb` app "go", `SELECT code, SUM(n) AS clicks FROM click GROUP BY code ORDER BY clicks DESC`; per day: `SELECT day, code, n FROM click ORDER BY day DESC LIMIT 60`. Visits, sign-ups and sales per source: `getAnalytics` for the website (its sources are the ?ref= tags). A new link: add it to config.js, `deployApp`, test, `promoteApp`. Never change where a printed code goes without the founder's yes.

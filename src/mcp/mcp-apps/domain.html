@@ -6,48 +6,60 @@
 <title>Domain</title>
 <style>
   :root {
-    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
-    --forest: #2f5d46; --on-forest: #f7f5ef; --rust: #9a3b1d; --amber: #9a6b00;
+    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.16);
+    --forest: #2f5d46; --on-forest: #f7f5ef; --rust: #b0401d; --amber: #9a6b00;
     --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     color-scheme: light dark;
   }
   :root[data-theme="light"] { color-scheme: light; }
-  :root[data-theme="dark"] { color-scheme: dark; --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --rust: #e39a7c; --amber: #e0b85c; }
+  :root[data-theme="dark"] { color-scheme: dark; --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.18); --forest: #8fc3a5; --on-forest: #10120f; --rust: #e8866a; --amber: #e0b85c; }
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --rust: #e39a7c; --amber: #e0b85c; }
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.18); --forest: #8fc3a5; --on-forest: #10120f; --rust: #e8866a; --amber: #e0b85c; }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--paper); color: var(--ink); font: 13px/1.4 var(--sans); }
-  body { padding: 12px; overflow-x: hidden; }
-  body.none { padding: 0; }
-  .head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-  .dom { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
-  .m { color: var(--muted); font-size: 12px; }
-  .wait { margin: 2px 0 8px; font-size: 12px; color: var(--muted); }
-  .step { display: grid; grid-template-columns: 18px 1fr; gap: 0 8px; padding: 8px 0; border-top: 1px solid var(--line); }
-  .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 3px; border: 2px solid var(--muted); }
-  .dot.done { background: var(--forest); border-color: var(--forest); }
-  .dot.waiting { border-color: var(--amber); }
-  .dot.problem { background: var(--rust); border-color: var(--rust); }
-  .n { font-weight: 600; }
-  .who { color: var(--muted); font-size: 11px; margin-left: 4px; }
-  .t { overflow-wrap: anywhere; }
-  .t.problem { color: var(--rust); }
-  .note { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-  .rows { margin-top: 4px; display: grid; gap: 3px; }
+  body { padding: 8px 10px; overflow-x: hidden; }
+  /* One line, left to right: the domain, then each step joined by a line */
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 0; min-width: 0; }
+  .dom { font-weight: 600; margin-right: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .seg { display: flex; align-items: center; flex: none; min-width: 0; }
+  .join { flex: none; width: 26px; height: 2px; margin: 0 5px; border-radius: 1px; background: var(--line); }
+  .join.on { background: var(--forest); }
+  .st { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; border-radius: 4px; padding: 1px 2px; font: inherit; color: inherit; background: none; border: 0; }
+  .st:focus-visible { outline: 2px solid var(--forest); outline-offset: 1px; }
+  .st .l { font-size: 12.5px; }
+  .st.problem .l, .st.wrong .l { color: var(--rust); }
+  .st.todo .l { color: var(--muted); }
+  .st.block .l { color: var(--ink); font-weight: 600; }
+  /* The icons, in CSS alone: a check, an X, a spinner, an empty circle */
+  .ic { position: relative; width: 16px; height: 16px; flex: none; display: block; border-radius: 50%; }
+  .ic.done { background: var(--forest); }
+  .ic.done::after { content: ""; position: absolute; left: 5.5px; top: 3px; width: 4px; height: 7.5px; border: solid var(--on-forest); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .ic.wrong { background: var(--rust); }
+  .ic.wrong::before, .ic.wrong::after { content: ""; position: absolute; left: 7px; top: 3.5px; width: 2px; height: 9px; border-radius: 1px; background: var(--paper); transform: rotate(45deg); }
+  .ic.wrong::after { transform: rotate(-45deg); }
+  .ic.resolving { border: 2px solid var(--line); border-top-color: var(--amber); animation: spin .9s linear infinite; }
+  .ic.todo { border: 1.6px solid var(--muted); }
+  .ic.block { border: 2px solid var(--amber); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .ic.resolving { animation: none; border-right-color: var(--amber); } }
+  /* A step's detail (a tap, for touch screens without hover) */
+  .detail { margin-top: 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .detail.problem { color: var(--rust); }
+  /* At most one action, for the step that blocks */
+  .act { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .rows { margin-top: 6px; display: grid; gap: 3px; }
   .r { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .r code { font: 11.5px var(--mono); background: rgba(127, 127, 127, 0.1); border-radius: 4px; padding: 2px 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .r code.v { flex: 1; }
-  .ok { color: var(--forest); font-size: 11px; width: 12px; flex: none; }
-  .no { color: var(--amber); font-size: 11px; width: 12px; flex: none; }
-  button { font: 500 11.5px var(--sans); border-radius: 6px; padding: 0 9px; height: 24px; cursor: pointer; border: 1px solid var(--forest); background: var(--forest); color: var(--on-forest); margin-top: 5px; }
-  button.c { background: none; color: var(--forest); height: 20px; padding: 0 6px; margin: 0; flex: none; }
-  button.a { background: none; border: 0; padding: 0; height: auto; color: var(--forest); text-decoration: underline; text-underline-offset: 2px; font: inherit; margin: 0; }
-  button:disabled { opacity: .5; cursor: default; }
+  .m { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  button.b { font: 500 11.5px var(--sans); border-radius: 6px; padding: 0 9px; height: 24px; cursor: pointer; border: 1px solid var(--forest); background: var(--forest); color: var(--on-forest); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.b.o { background: none; color: var(--forest); }
+  button.c { font: 500 11px var(--sans); border-radius: 6px; cursor: pointer; border: 1px solid var(--forest); background: none; color: var(--forest); height: 20px; padding: 0 6px; flex: none; }
 </style>
 </head>
 <body>
-<div id="main"><div class="m">Loading…</div></div>
+<div id="main"><div class="m">…</div></div>
 <script>
 (function () {
   "use strict";
@@ -102,38 +114,53 @@
   }
 
   // ---------- State ----------
-  // The view only reads: it never changes anything. A step's button sends
-  // the founder's own message to their AI (ui/message), which acts.
-  // p: the progress (domainStatus steps); domain: what a check asks for
-  var p = null, domain = null, company = null, none = false, stopped = false, timer = null, started = Date.now(), seen = true;
+  // The view only reads: it never changes anything. The blocking step's
+  // button sends the founder's own message to their AI (ui/message), which acts.
+  // p: the progress (domainSteps); domain: what a check asks for; line: an
+  // answer without steps, said in one line
+  var p = null, domain = null, company = null, line = null, open = -1, rows = false, stopped = false, timer = null, started = Date.now(), seen = true;
   // Checked again only from a fresh answer (not one replayed when an old
-  // chat opens), only while it is on screen, only while the open step
-  // waits on us, and for 10 minutes at most
+  // chat opens), only while it is on screen, only while a step resolves by
+  // itself, and for 10 minutes at most
   var POLL_MS = 30000, POLL_FOR_MS = 10 * 60000, FRESH_MS = 3 * 60000;
 
   function gotResult(r) {
     var co = r && r._meta && r._meta["com.openpolsia/company"];
     if (typeof co === "string" && co) company = co;
-    var d = r && !r.isError ? parse(r) : {};
-    if (d.progress) { show(d.progress, true); return; }
-    // domainStatus check: a button for that address's steps
-    if (d.connected && typeof d.hostname === "string") { domain = d.hostname; render(); return; }
-    if (!p) { none = true; render(); }
+    var d = parse(r || {});
+    if (r && !r.isError && d.progress) { show(d.progress, true); return; }
+    if (p) return;
+    // No steps in it (an error, which domain): one line, never an empty box
+    line = typeof d.error === "string" ? d.error : typeof d.note === "string" ? d.note : r && r.isError && r.content && r.content[0] && r.content[0].text ? String(r.content[0].text) : "No domain steps here";
+    render();
   }
-  function openStep() { var l = (p && p.steps) || []; for (var i = 0; i < l.length; i++) if (l[i].state !== "done") return l[i]; return null; }
   function show(progress, first) {
-    p = progress; none = false;
+    p = progress; line = null;
     if (p.domain && p.path !== "platform") domain = p.domain;
     var at = Date.parse(p.checkedAt || "");
     if (first && !(at && Date.now() - at < FRESH_MS)) started = 0;
     schedule();
     render();
   }
-  function stop() { if (timer) clearTimeout(timer); timer = null; }
-  function polling() {
-    var o = openStep();
-    return !stopped && !!domain && !!o && o.who === "us" && o.state === "waiting" && Date.now() - started < POLL_FOR_MS;
+
+  // What each step is now: done, wrong (an X: a problem, or DNS shows it
+  // wrong), resolving (a spinner: it gets done by itself) or todo (an empty
+  // circle: someone has to act, or it waits for an earlier step)
+  function kinds(steps) {
+    var blocked = false;
+    return steps.map(function (s) {
+      var k;
+      if (s.state === "done") k = "done";
+      else if (s.state === "problem" || (s.who === "founder" && (s.records || []).some(function (x) { return x.ok === false; }))) k = "wrong";
+      else if (s.who === "us" && !s.ask && !blocked) k = "resolving";
+      else k = "todo";
+      if (k === "wrong" || k === "todo") blocked = true;
+      return k;
+    });
   }
+  function resolving() { return !!p && kinds(p.steps || []).indexOf("resolving") >= 0; }
+  function stop() { if (timer) clearTimeout(timer); timer = null; }
+  function polling() { return !stopped && !!domain && resolving() && Date.now() - started < POLL_FOR_MS; }
   function schedule() {
     stop();
     if (!polling()) return;
@@ -142,7 +169,7 @@
   function args(more) { var a = more || {}; if (company) a.company = company; return a; }
   function poll() {
     if (!domain || stopped) return;
-    request("tools/call", { name: "domainStatus", arguments: args({ action: "steps", domain: domain }), _meta: VIEW }).then(function (r) {
+    request("tools/call", { name: "domainSteps", arguments: args({ domain: domain }), _meta: VIEW }).then(function (r) {
       var d = r && !r.isError ? parse(r) : {};
       if (d.progress) show(d.progress, false); else schedule();
     }, schedule);
@@ -165,65 +192,84 @@
 
   // ---------- View ----------
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
-  function btn(label, cls, fn) { var b = el("button", cls, label); b.type = "button"; b.addEventListener("click", function () { fn(b); }); return b; }
+  function btn(label, cls, fn) { var b = el("button", cls, label); b.type = "button"; b.title = label; b.addEventListener("click", function () { fn(b); }); return b; }
   var PATH = { bought: "Bought here", moved: "Nameservers here", dns: "DNS at your provider", subdomain: "Subdomain", preview: "Preview address", platform: "Your address here" };
-  function copyRow(parts, value, ok) {
+  function when(iso) {
+    var t = Date.parse(iso || "");
+    if (!t) return "";
+    var d = new Date(t), hm = d.toTimeString().slice(0, 5);
+    return new Date().toDateString() === d.toDateString() ? hm : d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + " " + hm;
+  }
+  // A step's detail: what it is, what is left, when (the hover and a tap)
+  function detail(s) {
+    // (without a tool name meant for the AI, in brackets)
+    var out = [s.name + ": " + String(s.todo || "").replace(/ \([^)]*\b[a-z]+[A-Z]\w*[^)]*\)/g, "")];
+    if (s.note) out.push(s.note);
+    // Each address of the website, as seen now
+    // Email: each mail record (DKIM, SPF, DMARC, MX), ours to fix or advice
+    (s.checks || []).forEach(function (c) { out.push((c.state === "done" ? "✓ " : c.state === "fix" ? "✕ " : "… ") + c.name + ": " + c.todo + (c.state === "fix" && !c.weFix ? " (advice)" : "")); });
+    (s.addresses || []).forEach(function (h) { out.push((h.state === "done" ? "✓ " : h.state === "problem" ? "✕ " : "… ") + h.hostname + ": " + h.todo + (h.checkedAt ? " (checked " + when(h.checkedAt) + ")" : "")); });
+    if (s.since) out.push((s.state === "done" ? "Done " : "Since ") + when(s.since));
+    if (s.state !== "done" && p.checkedAt) out.push("Checked " + when(p.checkedAt));
+    return out.join("\n");
+  }
+  function copyRow(parts, value) {
     var r = el("div", "r");
-    if (ok !== undefined) r.appendChild(el("span", ok ? "ok" : "no", ok ? "✓" : "·"));
     parts.forEach(function (x) { r.appendChild(el("code", null, x)); });
     var v = el("code", "v", value); v.title = value; r.appendChild(v);
     r.appendChild(btn("Copy", "c", function (b) { copy(value, b); }));
     return r;
   }
+  // The one action under the line: only for the step that blocks, only
+  // when it needs the founder or their AI
+  function action(s) {
+    var box = el("div", "act");
+    if (s.link) { box.appendChild(btn("Add them with Cloudflare", "b", function () { openLink(s.link); })); return box; }
+    // The founder's own message to their AI: it acts, the view doesn't
+    if (s.ask) { box.appendChild(btn(s.ask, "b", function () { say(s.ask); })); return box; }
+    var copyable = (s.nameServers && s.nameServers.length) ? s.nameServers.map(function (n) { return [[], n]; })
+      : (s.records || []).filter(function (x) { return x.ok !== true; }).map(function (x) { return [[x.type, x.name + (x.priority != null ? " · " + x.priority : "")], x.value]; });
+    if (!copyable.length || s.who !== "founder") return null;
+    box.appendChild(btn(rows ? "Hide" : s.nameServers && s.nameServers.length ? "Nameservers to copy" : "Records to copy", "b o", function () { rows = !rows; render(); }));
+    if (!rows) return box;
+    var wrap = el("div");
+    wrap.appendChild(box);
+    var list = el("div", "rows");
+    copyable.forEach(function (c) { list.appendChild(copyRow(c[0], c[1])); });
+    wrap.appendChild(list);
+    return wrap;
+  }
   function render() {
     var main = document.getElementById("main");
-    document.body.className = none ? "none" : "";
     main.textContent = "";
-    if (none) { sendSize(); return; }
-    if (!p) {
-      // A check answer: its steps on request
-      if (domain) main.appendChild(btn("Show the steps for " + domain, null, function () { started = Date.now(); poll(); }));
-      sendSize();
-      return;
-    }
-    var head = el("div", "head");
-    head.appendChild(el("span", "dom", p.domain || "No own domain"));
-    head.appendChild(el("span", "m", PATH[p.path] || p.path));
-    main.appendChild(head);
-    var at = Date.parse(p.checkedAt || "");
-    main.appendChild(el("div", "wait", p.waitingOn + (at && !p.done ? " · checked " + new Date(at).toTimeString().slice(0, 5) : "")));
-    (p.steps || []).forEach(function (s) {
-      var row = el("div", "step");
-      row.appendChild(el("span", "dot " + s.state));
-      var body = el("div");
-      var top = el("div");
-      top.appendChild(el("span", "n", s.name));
-      if (s.state !== "done") top.appendChild(el("span", "who", s.who === "founder" ? "you" : "us"));
-      body.appendChild(top);
-      if (s.address && /^https?:/.test(s.address)) {
-        var a = el("div", "t");
-        a.appendChild(btn(s.address.replace(/^https?:\/\//, ""), "a", function () { openLink(s.address); }));
-        body.appendChild(a);
-      } else body.appendChild(el("div", "t" + (s.state === "problem" ? " problem" : ""), s.todo));
-      if (s.nameServers && s.nameServers.length) {
-        var ns = el("div", "rows");
-        s.nameServers.forEach(function (n) { ns.appendChild(copyRow([], n)); });
-        body.appendChild(ns);
-      }
-      if (s.records && s.records.length && s.state !== "done") {
-        var rs = el("div", "rows");
-        s.records.forEach(function (r) { rs.appendChild(copyRow([r.type, r.name + (r.priority != null ? " · " + r.priority : "")], r.value, r.ok === true ? true : r.ok === false ? false : undefined)); });
-        body.appendChild(rs);
-      }
-      if (s.note) body.appendChild(el("div", "note", s.note));
-      if (s.link && s.state !== "done") body.appendChild(btn("Add them with Cloudflare", null, function () { openLink(s.link); }));
-      // The founder's own message to their AI: it acts, the view doesn't
-      if (s.ask) body.appendChild(btn(s.ask, null, function () { say(s.ask); }));
-      row.appendChild(body);
-      main.appendChild(row);
+    if (!p) { main.appendChild(el("div", "m", line || "…")); sendSize(); return; }
+    var steps = p.steps || [], ks = kinds(steps), block = -1;
+    for (var i = 0; i < steps.length; i++) if (ks[i] === "wrong" || ks[i] === "todo") { block = i; break; }
+    var bar = el("div", "bar");
+    var name = el("span", "dom", p.domain || "No own domain");
+    name.title = [PATH[p.path] || p.path, p.waitingOn, p.checkedAt ? "Checked " + when(p.checkedAt) : "", p.next ? p.next.replace(/ \([^)]*\)/g, "") : ""]
+      .concat((p.timeline || []).map(function (e) { return when(e.at) + "  " + e.text; }))
+      .filter(Boolean).join("\n");
+    bar.appendChild(name);
+    steps.forEach(function (s, i) {
+      var seg = el("span", "seg");
+      // The line before a step fills once the step before it is done
+      if (i > 0) seg.appendChild(el("span", "join" + (ks[i - 1] === "done" ? " on" : "")));
+      var k = ks[i] === "todo" && i === block ? "block" : ks[i];
+      var st = el("button", "st " + k + (ks[i] === "todo" ? " todo" : ""));
+      st.type = "button";
+      st.title = detail(s);
+      st.setAttribute("aria-label", detail(s));
+      st.appendChild(el("span", "ic " + k));
+      st.appendChild(el("span", "l", s.name));
+      st.addEventListener("click", function () { open = open === i ? -1 : i; render(); });
+      seg.appendChild(st);
+      bar.appendChild(seg);
     });
-    if (p.next) main.appendChild(el("div", "note", p.next.replace(/ \([^)]*\)/g, "")));
-    if (!p.done && !timer && domain) main.appendChild(btn("Check again", null, function () { started = Date.now(); poll(); }));
+    main.appendChild(bar);
+    if (open >= 0 && steps[open]) main.appendChild(el("div", "detail" + (ks[open] === "wrong" ? " problem" : ""), detail(steps[open]).replace(/\n/g, " · ")));
+    var a = block >= 0 ? action(steps[block]) : null;
+    if (a) main.appendChild(a);
     sendSize();
   }
 
@@ -242,7 +288,7 @@
   }
   request("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: { name: "openpolsia-domain", version: "1.0.0" },
+    appInfo: { name: "openpolsia-domain", version: "2.0.0" },
     appCapabilities: { availableDisplayModes: ["inline"] }
   }).then(function (r) { applyContext(r && r.hostContext); initialized(); }).catch(function () { initialized(); });
 })();

@@ -5,12 +5,15 @@
 // thing to do) or a problem; and when email may start by itself
 // (mailStartOf): only where we add its records, never over mail that is
 // elsewhere (MX), not on a domain's first day, not without the card, not
-// when Resend's slots are full or another domain waits. DNS and D1 faked.
+// when Resend's slots are full or another domain waits; each step's time;
+// the view only on domainSteps. DNS and D1 faked.
 // Run: node scripts/check.mjs domain-progress.
 import assert from "node:assert/strict";
-import { domainProgress, mailStartOf, pathOf, platformProgress, type AddressFacts, type ProgressFacts } from "../src/capabilities/domains/domain-progress";
+import { domainProgress, hostState, mailStartOf, pathOf, platformProgress, type AddressFacts, type ProgressFacts } from "../src/capabilities/domains/domain-progress";
 import { DOMAIN_URI, DOMAIN_VIEW_TOOLS } from "../src/mcp/domain-app";
-import { listedTools } from "../src/mcp/tool-surface";
+import { judgeAddress } from "../src/capabilities/domains/domain-probe";
+import { judgeTest, mailTestId, readAuth } from "../src/capabilities/email/mail-test";
+import { listedTools, resolveCall } from "../src/mcp/tool-surface";
 import { readAppResource } from "../src/mcp/mcp-apps";
 
 let passed = 0;
@@ -55,14 +58,14 @@ await test("bought here: registration, website, email; the registrar's email to 
       registration: { ...reg, registeredAt: ago(24 * 40) },
       zoneOurs: true,
       addresses: [{ ...www(), hostname: "example.com", live: true, boughtHere: true }],
-      mail: { domain: "example.com", address: "hello@example.com", status: "verified", receiving: true, records: [] }
+      mail: { domain: "example.com", address: "hello@example.com", status: "verified", receiving: true, records: [], test: { state: "passed", at: ago(1) } }
     })
   );
   assert.equal(done.done, true);
   assert.equal(done.waitingOn, "All set");
   assert.equal(done.steps[0].note, undefined, "no reminder after 15 days");
   assert.equal(done.steps[1].address, "https://example.com");
-  assert.equal(mailOf(done).todo, "hello@example.com: sends and receives");
+  assert.equal(mailOf(done).todo, "hello@example.com: sends and receives; test passed");
   // Still being registered
   assert.deepEqual(shape(domainProgress(facts({ registration: { ...reg, state: "registering" }, addresses: [] })))[0], "registration:waiting:us");
 });
@@ -128,14 +131,15 @@ await test("DNS at the founder's provider: the records with their state and copy
   assert.equal(mailOf(mail).ask, undefined);
 });
 
-await test("mail elsewhere (MX): done, it stays there, sending from here too is the founder's ask; paused, failed, the card, the first day, Resend full", () => {
+await test("mail elsewhere (MX): not done (email is done only when it sends and receives here), it stays there, sending from here too is the founder's ask; paused, failed, the card, the first day, Resend full", () => {
   const live = { addresses: [www({ live: true })], zoneOurs: true, dnsMove: { state: "active", nameServers: [] } };
   const withMx = domainProgress(facts({ ...live, mailStart: { kind: "mx", mx: ["aspmx.l.google.com"] } }));
   const mx = mailOf(withMx);
-  assert.equal(mx.state, "done");
-  assert.equal(mx.todo, "Mail stays at aspmx.l.google.com");
+  assert.equal(mx.state, "waiting");
+  assert.equal(mx.who, "founder");
+  assert.equal(mx.todo, "Mail goes to aspmx.l.google.com; nothing sends from it here yet");
   assert.equal(mx.ask, "Also send email from example.com here.");
-  assert.equal(withMx.done, true, "nothing to wait for");
+  assert.equal(withMx.done, false);
   const later = mailOf(domainProgress(facts({ ...live, mailStart: { kind: "later", at: "2026-12-18 14:00 UTC" } })));
   assert.match(later.todo, /^From 2026-12-18 14:00 UTC: ask your AI/);
   assert.equal(later.who, "founder");
@@ -240,19 +244,156 @@ await test("mailStartOf: ready only in a zone of ours that is active, without MX
   mx = [];
 });
 
-await test("the view: setupDomain and domainStatus carry it in tools/list (not buyDomain); its HTML is served at its URI", () => {
-  assert.deepEqual([...DOMAIN_VIEW_TOOLS], ["setupDomain", "domainSteps"]);
+await test("the website is done only when every address is live: the bare domain's certificate keeps it open, with the reason, the address and when it started; both live: done", () => {
+  const live = { status: "active", ssl_status: "active", cf_id: "cf1", verified_at: ago(1), created_at: ago(2), active_at: ago(1) };
+  const www2 = hostState({ hostname: "www.example.com", ...live });
+  assert.deepEqual(www2, { hostname: "www.example.com", state: "done", kind: "live", todo: "live", since: ago(1) });
+  const cert = hostState({ hostname: "example.com", status: "active", ssl_status: "pending_validation", cf_id: "cf2", verified_at: ago(1), created_at: "2026-12-17T00:09:00Z", active_at: null });
+  assert.equal(cert.kind, "certificate");
+  assert.equal(cert.todo, "certificate being issued (usually 1–5 min), started 00:09 UTC");
+  const moved = { dnsMove: { state: "active", nameServers: [] }, zoneOurs: true, mail: { domain: "example.com", address: "hello@example.com", status: "verified" as const, receiving: true, records: [], test: { state: "passed" as const } } };
+  const waiting = domainProgress(facts({ ...moved, addresses: [www({ live: true, hosts: [www2, cert] })] }));
+  const site = waiting.steps.find((x) => x.key === "site")!;
+  assert.equal(site.state, "waiting");
+  assert.equal(site.who, "us");
+  assert.equal(site.todo, "https://www.example.com is live; example.com: certificate being issued (usually 1–5 min), started 00:09 UTC");
+  assert.deepEqual(site.addresses!.map((a) => [a.hostname, a.state]), [["www.example.com", "done"], ["example.com", "waiting"]]);
+  assert.equal(waiting.done, false);
+  assert.equal(waiting.waitingOn, "Waiting on us: certificate for example.com");
+  // Not pointed here yet, and failed with Cloudflare's error
+  const dns = hostState({ hostname: "example.com", status: "pending", ssl_status: "initializing", cf_id: null, verified_at: null, created_at: "2026-12-17T00:09:00Z" });
+  assert.equal(dns.todo, "waiting for DNS to point here, started 00:09 UTC");
+  assert.equal(domainProgress(facts({ ...moved, addresses: [www({ live: true, hosts: [www2, dns] })] })).waitingOn, "Waiting on us: DNS for example.com");
+  const failed = hostState({ hostname: "example.com", status: "active", ssl_status: "validation_timed_out", cf_id: "cf2", verification: JSON.stringify({ errors: ["CAA record blocks issuance"] }), created_at: ago(30) });
+  assert.equal(failed.state, "problem");
+  assert.equal(failed.todo, "certificate failed (validation timed out): CAA record blocks issuance");
+  const broken = domainProgress(facts({ ...moved, addresses: [www({ live: true, hosts: [www2, failed] })] }));
+  assert.equal(broken.steps.find((x) => x.key === "site")!.state, "problem");
+  assert.equal(broken.waitingOn, "Problem: example.com");
+  // Both live: done, all set
+  const both = domainProgress(facts({ ...moved, addresses: [www({ live: true, hosts: [www2, { ...www2, hostname: "example.com" }] })] }));
+  assert.equal(both.steps.find((x) => x.key === "site")!.state, "done");
+  assert.equal(both.waitingOn, "All set");
+});
+
+await test("email is done only when it sends and receives here: receiving asked for and coming is ours (minutes); mail going elsewhere is open, with where it goes", () => {
+  const base = { addresses: [www({ live: true })], zoneOurs: true, dnsMove: { state: "active", nameServers: [] } };
+  const mail = { domain: "example.com", address: "hello@example.com", status: "verified" as const, records: [] };
+  // Sends and receives, by the mail provider's word: not done until a round trip passed
+  const untested = mailOf(domainProgress(facts({ ...base, mail: { ...mail, receiving: true } })));
+  assert.deepEqual([untested.state, untested.who, untested.todo, untested.ask], ["waiting", "founder", "hello@example.com: sends and receives; not tested yet", "Test email on example.com."]);
+  assert.deepEqual([mailOf(domainProgress(facts({ ...base, mail: { ...mail, receiving: true, test: { state: "pending" } } }))).state, mailOf(domainProgress(facts({ ...base, mail: { ...mail, receiving: true, test: { state: "pending" } } }))).who], ["waiting", "us"]);
+  const failed = mailOf(domainProgress(facts({ ...base, mail: { ...mail, receiving: true, test: { state: "failed", why: "arrived, but DMARC fail" } } })));
+  assert.deepEqual([failed.state, failed.todo, failed.ask], ["problem", "Test failed: arrived, but DMARC fail", "Test email on example.com again."]);
+  assert.equal(mailOf(domainProgress(facts({ ...base, mail: { ...mail, receiving: true, test: { state: "passed" } } }))).state, "done");
+  const coming = mailOf(domainProgress(facts({ ...base, mail: { ...mail, receiving: false, receivingPlanned: true } })));
+  assert.deepEqual([coming.state, coming.who], ["waiting", "us"]);
+  const elsewhere = domainProgress(facts({ ...base, mail: { ...mail, receiving: false, mx: ["aspmx.l.google.com"] } }));
+  assert.deepEqual([mailOf(elsewhere).state, mailOf(elsewhere).who], ["waiting", "founder"]);
+  assert.equal(mailOf(elsewhere).todo, "hello@example.com: sends; mail to it still goes to aspmx.l.google.com");
+  assert.equal(elsewhere.done, false);
+  assert.equal(elsewhere.waitingOn, "Waiting on you: email");
+});
+
+await test("the probe: done only when seen working; a certificate being made is waiting with the reason and when it started; DNS still cached (our zone has the record) isn't a wrong record; a wrong record and a failed certificate are problems; our own network's 522 goes by Cloudflare", () => {
+  const ours = { a: ["104.16.1.1"], aaaa: [] };
+  const toUs = { cname: "fallback.openpolsia.com", a: ["104.16.1.1"], aaaa: [], ttl: 300, servfail: false };
+  const old = { cname: null, a: ["198.51.100.7"], aaaa: [], ttl: 3600, servfail: false };
+  const now = Date.parse("2026-12-18T00:12:00Z");
+  const base = { hostname: "example.com", cloudflare: toUs, google: toUs, zone: ["CNAME fallback.openpolsia.com"], ours, startedAt: "2026-12-18T00:09:00Z", now };
+  const live = { status: "active", ssl: "active", errors: [] };
+  // Both seen working: done
+  const done = judgeAddress({ ...base, cf: live, https: { ok: true, hops: [{ url: "https://example.com/", status: 301, location: "https://www.example.com/" }, { url: "https://www.example.com/", status: 200 }] } });
+  assert.deepEqual([done.state, done.todo], ["done", "live: 301 to https://www.example.com/"]);
+  // From our own network the hostname answers 522: Cloudflare's word counts
+  assert.equal(judgeAddress({ ...base, cf: live, https: { ok: false, hops: [{ url: "https://example.com/", status: 522 }], ourNetwork: true } }).state, "done");
+  // The bare domain's certificate still being made: waiting, why, since when, look again in a minute
+  const cert = judgeAddress({ ...base, cf: { status: "active", ssl: "pending_validation" }, https: { ok: false, hops: [], error: "TLS handshake failed" } });
+  assert.deepEqual([cert.state, cert.todo, cert.retryAfter, cert.certificate.state], ["waiting", "certificate being issued (usually 1–5 min), started 00:09 UTC", 60, "pending"]);
+  // Our zone has the record, public resolvers still the old one: cache, until its TTL
+  const cache = judgeAddress({ ...base, cloudflare: old, google: old, cf: { status: "pending", ssl: "pending_validation" }, https: null });
+  assert.equal(cache.dns.verdict, "cache");
+  assert.equal(cache.state, "waiting");
+  assert.equal(cache.todo, "DNS changed; public resolvers still show 198.51.100.7 (cached up to 3600 s)");
+  assert.equal(cache.retryAfter, 3600);
+  // The zone itself is wrong (or isn't ours): a wrong record, a problem
+  const wrong = judgeAddress({ ...base, cloudflare: old, google: old, zone: ["A 198.51.100.7"], cf: { status: "pending" }, https: null });
+  assert.deepEqual([wrong.dns.verdict, wrong.state, wrong.todo], ["wrong", "problem", "DNS points to 198.51.100.7, not here (the zone has A 198.51.100.7)"]);
+  assert.equal(judgeAddress({ ...base, cloudflare: old, google: old, zone: null, cf: null, https: null }).dns.verdict, "wrong");
+  // No record yet at the founder's provider
+  const none = judgeAddress({ ...base, cloudflare: { ...old, a: [] }, google: { ...old, a: [] }, zone: null, cf: null, https: null });
+  assert.deepEqual([none.dns.verdict, none.state, none.todo], ["none", "waiting", "no DNS record yet (at the domain's provider)"]);
+  // A failed certificate, with Cloudflare's error
+  const failed = judgeAddress({ ...base, cf: { status: "active", ssl: "validation_timed_out", errors: ["CAA record blocks issuance"] }, https: null });
+  assert.deepEqual([failed.state, failed.todo], ["problem", "certificate failed (validation timed out): CAA record blocks issuance"]);
+  // Live at Cloudflare, but HTTPS answers an error from elsewhere
+  assert.deepEqual([judgeAddress({ ...base, cf: live, https: { ok: false, hops: [{ url: "https://example.com/", status: 503 }] } }).state], ["problem"]);
+});
+
+await test("the email round trip: the test inbox's address, our MX's SPF, DKIM and DMARC (aligned with the From domain), and the verdict of both mails", () => {
+  const id = "abcdefghij0123456789";
+  assert.equal(mailTestId(`mailtest.${id}@firmkit.cloud`), id);
+  assert.equal(mailTestId(`mailtest.${id}@example.com`), null, "only our company mail domains");
+  assert.equal(mailTestId(`mailtest.short@firmkit.cloud`), null);
+  const ar = `mx.cloudflare.net; dkim=pass header.d=example.com header.s=resend header.b=abc; spf=pass (mx.cloudflare.net: domain of bounce@send.example.com) smtp.mailfrom=send.example.com; dmarc=pass header.from=example.com policy.dmarc=none`;
+  assert.deepEqual(readAuth(ar, "example.com"), { spf: "pass", dkim: "pass", dmarc: "pass", aligned: true, passed: true });
+  // Signed by someone else, DMARC failing: not passed
+  const bad = readAuth("mx.cloudflare.net; dkim=pass header.d=resend.dev; spf=softfail smtp.mailfrom=other.net; dmarc=fail header.from=example.com", "example.com");
+  assert.deepEqual(bad, { spf: "softfail", dkim: "pass", dmarc: "fail", aligned: false, passed: false });
+  assert.equal(readAuth("evil.example; dmarc=pass header.from=example.com", "example.com"), null, "only our MX's results count");
+  const row = { id, domain: "example.com", address: "hello@example.com", created_at: "2026-12-18T00:00:00Z", out_error: null, out_at: null, out_result: null, in_error: null };
+  const at = (m: number) => Date.parse("2026-12-18T00:00:00Z") + m * 60_000;
+  assert.equal(judgeTest(row, false, at(1), "example.com").state, "pending");
+  const passed = judgeTest({ ...row, out_at: "2026-12-18T00:01:00Z", out_result: JSON.stringify(readAuth(ar, "example.com")) }, true, at(2), "example.com");
+  assert.equal(passed.state, "passed");
+  const lost = judgeTest(row, false, at(11), "example.com", ["aspmx.l.google.com"]);
+  assert.equal(lost.state, "failed");
+  assert.equal(lost.out!.why, "never arrived at our test inbox (10 minutes)");
+  assert.equal(lost.in!.why, "mail to hello@example.com didn't reach the company's inbox: its MX points to aspmx.l.google.com");
+  const dmarc = judgeTest({ ...row, out_result: JSON.stringify(bad) }, true, at(2), "example.com");
+  assert.deepEqual([dmarc.state, dmarc.out!.why], ["failed", "arrived, but DMARC fail"]);
+});
+
+await test("each step's time, where known: done, when it was done; otherwise when it started (the view's hover); none made up", () => {
+  const reg = { state: "registered", registeredAt: ago(30), expiresAt: "2027-12-16T00:00:00Z", autoRenew: true };
+  const bought = domainProgress(
+    facts({
+      registration: reg,
+      zoneOurs: true,
+      addresses: [{ ...www(), hostname: "example.com", live: true, boughtHere: true, since: ago(31), liveSince: ago(29) }],
+      mail: { domain: "example.com", address: "hello@example.com", status: "pending", receiving: true, records: [], since: ago(2) }
+    })
+  );
+  assert.deepEqual(bought.steps.map((s) => [s.key, s.since]), [["registration", ago(30)], ["site", ago(29)], ["mail", ago(2)]]);
+  const moved = domainProgress(facts({ dnsMove: { state: "pending", nameServers: ["a.ns", "b.ns"], since: ago(5), activeSince: null }, addresses: [www({ since: ago(4) })], mailStart: { kind: "wait" } }));
+  assert.deepEqual(moved.steps.map((s) => [s.key, s.since]), [["nameservers", ago(5)], ["site", ago(4)], ["mail", undefined]]);
+  const verified = domainProgress(facts({ dnsMove: { state: "active", nameServers: [], since: ago(50), activeSince: ago(48) }, zoneOurs: true, addresses: [www({ live: true, liveSince: ago(47) })], mail: { domain: "example.com", address: "hello@example.com", status: "verified", receiving: true, records: [], since: ago(46), verifiedAt: ago(45), test: { state: "passed", at: ago(44) } } }));
+  // The timeline: what happened, oldest first
+  assert.deepEqual(verified.timeline!.map((e) => e.text), ["nameserver move started", "nameservers active", "www.example.com live", "email set up", "email verified", "mail test passed"]);
+  assert.deepEqual(verified.steps.map((s) => s.since), [ago(48), ago(47), ago(45)]);
+  // Without times in the facts: no since at all
+  assert.ok(domainProgress(facts({ mailStart: { kind: "offer" } })).steps.every((s) => !("since" in s)));
+});
+
+await test("the view: only domainSteps carries it in tools/list (a host shows a tool's view on every answer: setupDomain's records and domainStatus' prices have no steps); domainStatus steps still reaches it; its HTML is served at its URI", () => {
+  assert.deepEqual([...DOMAIN_VIEW_TOOLS], ["domainSteps"]);
+  assert.equal(DOMAIN_URI, "ui://openpolsia/domain-2.html");
   const meta = { ui: { resourceUri: DOMAIN_URI, visibility: ["model", "app"] }, "ui/resourceUri": DOMAIN_URI };
-  const def = (name: string, more: object = {}) => ({ name, description: name, inputSchema: { type: "object", properties: { domain: { type: "string" }, name: { type: "string" } } }, ...more });
-  const working = [def("setupDomain", { _meta: meta }), def("domainSteps", { _meta: meta }), def("checkDomain"), def("domains"), def("assignDomain"), def("removeDomain")];
+  const def = (name: string, more: object = {}) => ({ name, description: name, inputSchema: { type: "object", properties: { domain: { type: "string" }, name: { type: "string" }, share: { type: "boolean" } } }, ...more });
+  const working = [def("setupDomain"), def("domainSteps", { _meta: meta }), def("checkDomain"), def("domains"), def("assignDomain"), def("removeDomain")];
   const listed = listedTools(working as any);
   const by = (n: string) => listed.find((t) => t.name === n);
-  assert.deepEqual(by("setupDomain")?._meta, meta);
-  assert.deepEqual(by("domainStatus")?._meta, meta);
-  assert.equal(by("buyDomain")?._meta, undefined);
+  assert.deepEqual(by("domainSteps")?._meta, meta);
+  assert.equal(by("domainSteps")?.annotations?.readOnlyHint, true);
+  for (const n of ["setupDomain", "domainStatus", "buyDomain"]) assert.equal(by(n)?._meta, undefined, n);
+  assert.ok(!(by("domainStatus")?.inputSchema as any).properties.action.enum.includes("steps"), "steps is domainSteps' now");
+  // An old chat's or routine's domainStatus steps: domainSteps, with its arguments
+  assert.deepEqual(resolveCall("domainStatus", { action: "steps", domain: "example.com", company: "acme" }, working as any), { name: "domainSteps", args: { domain: "example.com", company: "acme" }, shown: "domainSteps" });
   const html = readAppResource(DOMAIN_URI, "https://openpolsia.com")!.contents[0].text;
-  assert.match(html, /domainStatus/);
+  assert.match(html, /name: "domainSteps", arguments: args\(\{ domain: domain \}\)/);
   assert.match(html, /"com\.openpolsia\/view": true/);
+  // The old URI still answers, with the new view
+  assert.match(readAppResource("ui://openpolsia/domain-1.html", "https://openpolsia.com")!.contents[0].text, /openpolsia-domain/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

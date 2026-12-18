@@ -156,7 +156,7 @@ export function companyInfoTools(ctx: ToolContext) {
     checkDomain: tool({
       description:
         "A domain for an app: its state, or one to buy.\n" +
-        "[check] Why the founder's own domain on an app isn't live, and what they change at their provider (you can't).\n" +
+        "[check] Why the founder's own domain on an app isn't live, and what they change at their provider (you can't; with its DNS here, what is left).\n" +
         "[price] Whether a name is free here, its price a year (Cloudflare's + 10%) and buyUrl, where the founder pays.\n" +
         "[buy] Only after the founder said yes to the name, years and price: paid with their saved card, within their limits. Above a limit, or the card refused: the answer has Stripe's page for them.",
       inputSchema: z.object({
@@ -201,7 +201,7 @@ export function companyInfoTools(ctx: ToolContext) {
             live: c.live,
             note: c.live
               ? `Every subdomain of ${c.zone} (one level, e.g. https://anything.${c.zone}) now goes to ${c.app}, within a minute; addresses given to other apps keep theirs.`
-              : `Saved, not live yet: ${c.problem} We retry by ourselves; domainStatus or domainStatus steps shows when it is live.`
+              : `Saved, not live yet: ${c.problem} We retry by ourselves; domainStatus or domainSteps shows when it is live.`
           };
         }
         if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };

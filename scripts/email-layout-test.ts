@@ -246,6 +246,7 @@ const OTHER_DOORS: Record<string, string> = {
   "src/capabilities/email/mail.ts": "the doors themselves; a company's own mail (sendMail, reply cards) is text",
   "src/capabilities/email/app-mail.ts": "an app's own mail to its visitors, in the app's look",
   "src/capabilities/email/inbound-mail.ts": "a company's received mail forwarded to its founder, as text",
+  "src/capabilities/email/mail-test.ts": "setupEmail test: one plain test mail from the company's own address to our test inbox (the mail in goes by sendPlatformEmail)",
   "src/capabilities/email/newsletter.ts": "a founder's newsletter to their subscribers, in the company's name",
   "src/capabilities/hosting/apps.ts": "no send: the how-to for an app's own mail",
   "src/capabilities/hosting/app-runtime.ts": "an app's sign-in emails, in the app's name",

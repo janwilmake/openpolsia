@@ -67,6 +67,9 @@ interface Listed {
   /** No such argument: the action follows from the others */
   pick?: (a: Args) => string;
   acts: Record<string, Act>;
+  /** An action that became a listed tool of its own: a call to it (an old
+   *  chat, a routine) goes there */
+  moved?: Record<string, string>;
   /** Rules after the actions: a part of a working tool's description */
   rules?: [tool: string, part: string];
   /** Arguments only this layer reads (for pick), by the action they are for */
@@ -246,20 +249,23 @@ export const SURFACE: readonly Listed[] = [
   },
 
   // ---------- Domains and email addresses ----------
+  // The domain steps view (MCP app, domain-app.ts) is this tool's alone: a
+  // host shows a tool's view on every answer of it, and only these carry steps
+  { name: "domainSteps", title: "Domain Progress", intro: "See how far a domain is: what is done, what is still loading and what waits on the founder.", ...one("domainSteps") },
   {
     name: "domainStatus",
     title: "Domain Status and Prices",
     intro: "See why a domain isn't working, which DNS records to add, whether a name is free and its price, and when the founder's domains end.",
     first: "check",
-    // steps first: its view (MCP app, domain-app.ts) is the listed tool's; check's answer shows it too
+    moved: { steps: "domainSteps" },
     acts: {
-      steps: { tool: "domainSteps" },
       check: { tool: "checkDomain", only: ["app", "env"], reads: true },
       price: { tool: "checkDomain", only: ["domain", "years"], rename: { domain: "name" }, needs: ["domain"], reads: true },
       list: { tool: "domains", set: { action: "list" }, only: [], reads: true },
-      records: { tool: "domains", set: { action: "dns" }, only: ["domain"], needs: ["domain"], part: "dns", reads: true }
+      records: { tool: "domains", set: { action: "dns" }, only: ["domain"], needs: ["domain"], part: "dns", reads: true },
+      probe: { tool: "domainProbe", needs: ["domain"] }
     },
-    args: { domain: "e.g. example.com; steps: leave out when the company has one domain", app: "check: the app (default the website)" }
+    args: { domain: "e.g. example.com", app: "check: the app (default the website)" }
   },
   {
     name: "setupDomain",
@@ -310,7 +316,8 @@ export const SURFACE: readonly Listed[] = [
       address: { tool: "setMailRoute", rename: { goesTo: "action" } },
       replyCopy: { tool: "setReplyCopy" },
       removeAddress: { tool: "removeMailRoute" },
-      removeDomain: { tool: "removeMailDomain" }
+      removeDomain: { tool: "removeMailDomain" },
+      test: { tool: "testMailDomain" }
     },
     args: {
       domain: "e.g. example.com",
@@ -678,6 +685,7 @@ export function resolveCall(asked: string, sent: Args, working: McpToolDef[]): R
   const by = byOf(l);
   const bare = !!l.bare && working.some((t) => t.name === l.acts[l.bare!]?.tool) && Object.entries(sent).every(([k, v]) => k === "company" || !given(v));
   const key = by ? (given(sent[by]) ? String(sent[by]) : bare ? l.bare! : (l.first ?? "")) : l.pick!(sent);
+  if (by && has(l.moved, key) && !has(l.acts, key)) return resolveCall(l.moved![key], Object.fromEntries(Object.entries(sent).filter(([k]) => k !== by)), working);
   if (!has(l.acts, key) || (working.some((t) => t.name === l.acts[key].tool) && !offers(l.acts[key], working.find((t) => t.name === l.acts[key].tool)))) {
     // adBalance status, billing portal: the old form of a tool with that name
     if (old) return asIs;

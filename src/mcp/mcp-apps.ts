@@ -30,8 +30,8 @@
 //   opens the social link (social-app.ts).
 // - deleteCompany (an account tool, mcp-account.ts): what goes, Delete and
 //   Keep it, then Undo (delete-company.ts). Only its view is here.
-// - setupDomain and domainStatus (company tools, mcp-dashboard.ts): a
-//   domain's steps and their live state (domain-progress.ts), read only
+// - domainSteps (a company tool, mcp-dashboard.ts): a domain's steps and
+//   their live state as one line (domain-progress.ts), read only
 //   (domain-app.ts). Only its view is here.
 //
 // The MCP Apps extension (io.modelcontextprotocol/ui, spec 2026-01-26:
@@ -145,7 +145,8 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/upload-2.html": UPLOAD_URI,
   "ui://openpolsia/approvals-10.html": APPROVALS_URI,
   "ui://openpolsia/overview-7.html": OVERVIEW_URI,
-  "ui://openpolsia/delete-company-1.html": DELETE_URI
+  "ui://openpolsia/delete-company-1.html": DELETE_URI,
+  "ui://openpolsia/domain-1.html": DOMAIN_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
