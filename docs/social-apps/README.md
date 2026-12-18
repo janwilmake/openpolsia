@@ -2,17 +2,17 @@
 
 The code is built for all of them. What's left is each network's approval. One file per network, written so Jan only pastes, records and clicks Submit. Claude sets keys and switches (the /passwords skill: clipboard, never typed in a chat).
 
-| Network | Unlocks | Jan's steps (minutes) | Wait (typical) | Status (14 Dec) |
+| Network | Unlocks | Jan's steps (minutes) | Wait (typical) | Status (18 Dec) |
 |---|---|---|---|---|
-| [Meta](meta.md): Instagram, Facebook Pages, Threads | Posts on all three for every founder; comments, mentions, DMs and "comment → DM" in the inbox; views per post; deleting Threads posts | Business Verification if not done (15); test accounts (20); screencast (60); paste texts, Submit (20) | Verification 1–5 working days; review 1–3 weeks | Built. Threads: test accounts only. Instagram, Facebook: no keys on prod. Not submitted |
+| [Meta](meta.md): Instagram, Facebook Pages, Threads | Posts on all three for every founder; comments, mentions, DMs and "comment → DM" in the inbox; views per post; deleting Threads posts | Business Verification if not done (15); test accounts (20); screencast (60); paste texts, Submit (20) | Verification 1–5 working days; review 1–3 weeks | Built. Business Verification in review since 18 Dec. Threads: test accounts only. Instagram, Facebook: no keys on prod. App review not submitted |
 | [WhatsApp](whatsapp.md) (Meta Tech Provider, Twilio) | A WhatsApp Business number per company, in the inbox | Same verification; new Meta app (15); 2 videos (30); Twilio ticket + Accept (10) | Review ~5 working days; Twilio 1–2 days | Built, off |
-| [LinkedIn pages](linkedin.md) | Posts as a company page | Second app (10); access form (15); demo video (20) | Days to weeks per tier | Built, off. Not requested |
+| [LinkedIn pages](linkedin.md) | Posts as a company page | Second app (10); access form (15); demo video (20) | Days to weeks per tier | Built, off. Denied 11 Dec (they couldn't verify the BV); appeal sent 18 Dec |
 | [TikTok](tiktok.md) | Public posts (now: private only) | Check the production review (5); audit form + video (30) | 1–4 weeks | Production review submitted 6 Dec; audit not yet |
-| [YouTube](youtube.md) | No "unverified app" screen or 100-user cap; public videos | Consent screen + scope texts + video (40); YouTube audit form (20) | 1–4 weeks each | Live, unverified; uploads private |
-| [Pinterest](pinterest.md) | Pins on a board | Create the app (10); Standard access + video (20) | Trial: days; Standard: 1–2 weeks | Built, no app yet |
+| [YouTube](youtube.md) | No "unverified app" screen or 100-user cap; public videos | Consent screen + scope texts + video (40); YouTube audit form (20) | 1–4 weeks each | Live; branding verified, scopes not yet; uploads private |
+| [Pinterest](pinterest.md) | Pins on a board | Create the app (10); Standard access + video (20) | Trial: days; Standard: 1–2 weeks | Trial access, keys and callbacks on prod (sandbox) since 18 Dec; Standard not asked |
 | [Google Business](google-business.md) | Reviews and replies in the inbox; updates | Quota check (5); after access: OAuth client (10) | Days to 2 weeks | Built; access applied |
 
-Not here: Unipile (a paid account, no application: TODO.md), Reddit.
+Not here: Unipile (off for now: plans/social-and-ads.md in the Firmkit company files), Reddit.
 
 ## Before the first submission (all networks check these)
 

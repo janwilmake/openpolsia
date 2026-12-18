@@ -225,17 +225,17 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("sms", "SMS and WhatsApp messages and reminders", "platform", ["infobip", "bird"], { status: "not now" }),
     g("phone", "Phone calls", "platform", [], { status: "not now" }),
     g("google-business", "Google Business Profile and reviews", "platform", [], { status: "API access applied" }),
-    // Each network's real status (TODO.md "Social", 14 Dec 2026; the applications: docs/social-apps/)
+    // Each network's real status (Firmkit company files: plans/social-and-ads.md, 18 Dec 2026; the applications: docs/social-apps/)
     g("social-networks", "Posting on Instagram, Facebook, Threads, TikTok, YouTube, Pinterest, LinkedIn pages", "platform", ["buffer", "metricool"], {
       status: "built; each network's approval",
       networks: [
-        { name: "Instagram", ids: ["instagram"], everyone: false, status: "built, in Meta's app review (posts, comments, DMs)" },
-        { name: "Facebook Pages", ids: ["facebook"], everyone: false, status: "built, in Meta's app review (posts, comments, Messenger)" },
+        { name: "Instagram", ids: ["instagram"], everyone: false, status: "built (posts, comments, DMs); Meta verifies our company first, then its app review" },
+        { name: "Facebook Pages", ids: ["facebook"], everyone: false, status: "built (posts, comments, Messenger); Meta verifies our company first, then its app review" },
         { name: "Threads", ids: ["threads"], everyone: false, status: "test accounts only until Meta's app review" },
         { name: "TikTok", ids: ["tiktok"], everyone: true, status: "private posts only until TikTok's audit" },
         { name: "YouTube", ids: ["youtube"], everyone: true, status: "up to 100 accounts until Google verifies the app; videos private until YouTube's audit" },
-        { name: "Pinterest", ids: ["pinterest"], everyone: false, status: "built, Pinterest's app approval next" },
-        { name: "LinkedIn pages", ids: ["linkedin_page"], everyone: false, status: "built, LinkedIn's API approval next" }
+        { name: "Pinterest", ids: ["pinterest"], everyone: false, status: "built, tests only until Pinterest's full approval" },
+        { name: "LinkedIn pages", ids: ["linkedin_page"], everyone: false, status: "built, LinkedIn's approval pending" }
       ]
     }),
     g("media-generation", "Image and video generation", "platform", ["canva", "heygen", "runway"], { status: "not now" }),
