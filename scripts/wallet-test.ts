@@ -34,6 +34,7 @@ import {
   companyWalletState,
   creditPayment,
   drawHold,
+  holdStep,
   expireCredits,
   ledgerRows,
   setCompanyCap,
@@ -430,6 +431,54 @@ await test("CompanyApps: the same for the account's free allowance: a draw that 
   } finally {
     Date.now = realNow;
     c.cleanup();
+  }
+});
+
+await test("many small companies on one wallet: each holds about what it uses, not $2, so a small wallet keeps all 42 online; a company that really spends still draws up to $2 at a time", async () => {
+  const { db, d1 } = freshDb();
+  db.exec("CREATE TABLE IF NOT EXISTS allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, month))");
+  reconciledNow(db);
+  await credit(d1, 46.6);
+  const all: ReturnType<typeof fakeCompany>[] = [];
+  const log = console.error;
+  console.error = () => {};
+  try {
+    for (let i = 0; i < 42; i++) {
+      const id = `m${i}`;
+      db.prepare(`INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES (?1, 'u1', ?1, ?1, 1, '2026-01-01')`).run(id);
+      const c = fakeCompany({ companyId: id });
+      all.push(c);
+      c.workerEnv.DB = d1;
+      c.workerEnv.RECONCILE_OK = "true";
+      (c.apps as any).o.allowanceMode = async () => true;
+      c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+      assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, id)).error);
+      // $0.004, then a cent more: the account's free $2 runs out after the first ten or so
+      c.apps.usage.add("shop", { rows_written: 4e3 });
+      await c.apps.usageStatus(true);
+    }
+    for (const c of all) {
+      c.apps.usage.add("shop", { rows_written: 1e4 });
+      const s = await c.apps.usageStatus(true);
+      assert.equal(s.reached, false, JSON.stringify(s));
+    }
+    const held = async () => (await walletNumbers(d1, "u1")).reserved / M;
+    assert.ok((await held()) > 1 && (await held()) < 10, `held ${await held()}`);
+    // One of them grows: its holds grow along, never further above its cost than before ($3)
+    const big = all[41];
+    for (let i = 0; i < 12; i++) {
+      big.apps.usage.add("shop", { rows_written: 5e5 });
+      const s = await big.apps.usageStatus(true);
+      assert.equal(s.reached, false, JSON.stringify(s));
+      assert.ok(s.wallet!.held <= s.cost + WALLET.chunk + WALLET.lowWater, `${s.wallet!.held} for ${s.cost}`);
+    }
+    // The steps: at least $0.20, at most $2
+    assert.deepEqual([0, 0.2, 1, 2, 30].map((c) => holdStep(c)), [
+      { chunk: 0.2, lowWater: 0.1 }, { chunk: 0.2, lowWater: 0.1 }, { chunk: 1, lowWater: 0.5 }, { chunk: 2, lowWater: 1 }, { chunk: 2, lowWater: 1 }
+    ]);
+  } finally {
+    console.error = log;
+    for (const c of all) c.cleanup();
   }
 });
 

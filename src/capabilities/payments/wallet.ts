@@ -20,7 +20,7 @@
 //
 // How spending stays within the balance, with many companies on one wallet
 // at once: a company never spends the balance itself. Its company DO draws
-// a small hold (WALLET.chunk) from the available balance (balance less
+// a small hold (holdStep) from the available balance (balance less
 // every open hold) in one conditional D1 statement, as its cost nears its
 // limit (included + held); the budget's limit grows with each hold, never
 // past the cap. Two companies can't hold the same dollar: each draw checks
@@ -60,8 +60,9 @@ export const WALLET = {
   autoAmount: 20,
   autoMonthMax: 100,
   autoMonthMaxLimit: 1000,
-  /** A hold is drawn in steps of about this much (USD), when the cost is
-   *  within lowWater of the limit */
+  /** A hold is drawn in steps of at most about this much (USD), when the
+   *  cost is within lowWater of the limit; smaller for a company that cost
+   *  little so far (holdStep) */
   chunk: 2,
   lowWater: 1,
   /** A month stays open (booked again) this many days after it ends */
@@ -276,6 +277,16 @@ export async function drawHold(db: D1Database, companyId: string, month: string,
 /** One draw of the account's monthly allowance (micro-dollars), and how
  *  close the cost may come to the included amount before the next */
 export const ALLOWANCE = { chunk: 200_000, lowWater: 50_000 } as const;
+
+/** One hold of the wallet (USD) and how close the cost may come to the limit
+ *  before the next, for a company that cost this much this month: as much as
+ *  it cost so far, from $0.20 up to WALLET.chunk. So a company that used a
+ *  cent holds cents, and an owner with many small companies doesn't have the
+ *  whole wallet held ($2 each) while nearly nothing is spent. */
+export function holdStep(cost: number): { chunk: number; lowWater: number } {
+  const chunk = Math.min(WALLET.chunk, Math.max(ALLOWANCE.chunk / 1e6, cost));
+  return { chunk, lowWater: (chunk * WALLET.lowWater) / WALLET.chunk };
+}
 
 /**
  * Take up to `want` micro-dollars of the free allowance of the company's
@@ -960,19 +971,19 @@ export class CompanyWallet {
   }
 
   /** Whether the budget should draw now: the wallet can give more and the
-   *  cost is within WALLET.lowWater of the limit. */
+   *  cost is close to the limit (holdStep). */
   wants(st: UsageStatus, now = Date.now()): boolean {
-    return !!st.wallet?.drawable && !this.unsure(now) && st.cost >= st.cap - WALLET.lowWater;
+    return !!st.wallet?.drawable && !this.unsure(now) && st.cost >= st.cap - holdStep(st.cost).lowWater;
   }
 
-  /** Draw a hold: enough to get WALLET.chunk above the cost, within the
+  /** Draw a hold: enough to get a step (holdStep) above the cost, within the
    *  cap. True when the limit grew. Only D1 in trouble leaves it open
    *  whether the wallet can pay (unsure); any other failure is a no. */
   async draw(st: UsageStatus, now = Date.now()): Promise<boolean> {
     const w = st.wallet;
     const db = this.d.db();
     if (!w || !db) return false;
-    const want = Math.min(w.cap - w.held, Math.max(WALLET.chunk, st.cost - st.cap + WALLET.chunk));
+    const want = Math.min(w.cap - w.held, Math.max(0, st.cost - st.cap) + holdStep(st.cost).chunk);
     try {
       // Pricing v3: a paused account draws nothing more (its apps stop at
       // their hold, as with an empty wallet; resumes once paid or raised)

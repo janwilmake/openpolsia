@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import Stripe from "stripe";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
+import { monthlyStripe } from "../src/capabilities/payments/monthly-topup";
 import { setPaid } from "./paid-fixture";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -99,6 +100,22 @@ for (const [who, card] of [["a founder without a card", false], ["a founder with
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM wallet_ledger").get() as any).n, 0);
   });
 }
+
+await test("an old plan converted to the monthly top-up: its invoice adds $50 to the wallet once, a repeat and a $0 invoice (a free month) nothing", async () => {
+  const { db, env } = setup();
+  env.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ appWalletChanged: async () => ({ ok: true }) }) };
+  db.prepare("INSERT INTO monthly_topup (user_id, subscription_id, amount_cents, status, created_at, updated_at) VALUES ('u1', 'sub_old', 5000, 'active', '2026-12-18', '2026-12-18')").run();
+  const real = monthlyStripe.invoice;
+  const paid = { in_free: { cents: 0, pi: null }, in_1: { cents: 5000, pi: "pi_new" } } as Record<string, { cents: number; pi: string | null }>;
+  monthlyStripe.invoice = async (_env, id) => ({ id, status: "paid", subscription: "sub_old", paidCents: paid[id].cents, creditCents: paid[id].cents, paymentIntent: paid[id].pi });
+  try {
+    for (const id of ["in_free", "in_1", "in_1"]) assert.equal((await webhook(env, "invoice.paid", { ...invoice, id })).status, 200);
+    const rows = db.prepare("SELECT user_id, kind, amount_micros, ref FROM wallet_ledger WHERE amount_micros > 0").all().map((r) => ({ ...(r as any) }));
+    assert.deepEqual(rows, [{ user_id: "u1", kind: "monthly", amount_micros: 50_000_000, ref: "pi:pi_new" }]);
+  } finally {
+    monthlyStripe.invoice = real;
+  }
+});
 
 await test("a wrong signature or none is refused", async () => {
   const { env } = setup();

@@ -2387,8 +2387,8 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Make sure an alarm is set for the next cron of an app (app-crons.ts),
    *  the trash's next purge or the upkeep, without moving an earlier
-   *  alarm. Called after live crons change outside the alarm (promote),
-   *  after a deletion and on /wake. */
+   *  alarm. Called after live crons change outside the alarm (promote)
+   *  and after a deletion. */
   private async ensureAlarm() {
     let at: number | null = null;
     const cronAt = this.apps.nextCronAt();

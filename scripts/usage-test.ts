@@ -13,8 +13,6 @@ import {
   CompanyUsage,
   UsageBuffer,
   USAGE_CAPS,
-  includedForPrice,
-  LEGACY_PLAN_CENTS,
   USAGE_PRICES,
   MONTH_MS,
   budgetReachedPage,

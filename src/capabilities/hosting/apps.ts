@@ -166,7 +166,7 @@ import {
   storageBillingStart,
   usageAppLabel
 } from "../../platform/usage";
-import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
+import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance, holdStep } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
 import { aliasesIn } from "./app-ai-catalog";
@@ -6217,9 +6217,9 @@ export class CompanyApps {
     const c = this.usageCache?.status;
     // (with the mark-up, cost + 10% above the included amount)
     const next = c ? c.cost + (c.markup > 0 || c.cost + extra > c.included ? extra * (1 + USAGE_MARKUP_BPS / 10_000) : extra) : 0;
-    // ... or may need a new hold from the wallet (within WALLET.lowWater of the limit)
+    // ... or may need a new hold from the wallet (close to the limit: wallet.ts holdStep)
     const crosses =
-      !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
+      !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - holdStep(next).lowWater));
     const st = await this.usageStatus(crosses ? true : metered.length > 0 || grew ? "report" : false);
     this.mirrorLater();
     const overLimit = n >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver());
@@ -7585,8 +7585,8 @@ export class CompanyApps {
     } catch {}
   }
 
-  /** End a pause for the plan (the DO's /wake, a changed schedule, the
-   *  plan seen paid again; the daily limit stays until the next UTC day):
+  /** End a pause for the plan (a changed schedule, the plan
+   *  seen paid again; the daily limit stays until the next UTC day):
    *  every cron starts at its next time from now, so runs missed while
    *  paused don't catch up. False when nothing was paused for the plan. */
   resumeCrons(now = Date.now()): boolean {
