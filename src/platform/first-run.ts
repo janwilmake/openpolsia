@@ -41,7 +41,7 @@
 // who connected an AI (mcp_grant).
 import type { Auth } from "./auth";
 import { cappedText } from "./capped-body";
-import { brandOfHost, brandText, type Brand } from "./brand";
+import { brandOfHost, brandText, type Brand, type BrandId } from "./brand";
 import { recordFunnel } from "./paywall";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { signInRedirect } from "./sign-in";
@@ -80,8 +80,53 @@ export const addPath = (ai: InterviewAi): string => `${CONNECT_PATH}/${ai}`;
 const ADD_AI = /^\/add\/(claude|grok-bot)$/;
 /** Claude's page's button: counted, then Claude's own Add connector form, filled in */
 export const ADD_CLAUDE_PATH = "/start/add/claude";
-/** Jan's short video of Claude's steps (an embeddable https address); empty: none shown */
-export const CONNECT_VIDEO_URL = "";
+/** Jan's video of Claude's 4 steps on the brand's /add/claude: our own
+ *  files in static/video/ (served by connectVideoAsset), per brand, as the
+ *  footage shows one brand's screens and name. The recording of 18 Dec
+ *  2026 shows OpenPolsia, so firmkit.ai shows none until one of its own.
+ *  Subtitles are burned in; the captions file is for screen readers. */
+export interface ConnectVideo {
+  src: string;
+  poster: string;
+  captions: string;
+}
+export const CONNECT_VIDEO: Partial<Record<BrandId, ConnectVideo>> = {
+  openpolsia: { src: "/video/connect-claude.mp4", poster: "/video/connect-claude.jpg", captions: "/video/connect-claude.en.vtt" }
+};
+const VIDEO_TYPES: Record<string, string> = { mp4: "video/mp4", jpg: "image/jpeg", vtt: "text/vtt;charset=utf-8" };
+const VIDEO_FILES = new Set(Object.values(CONNECT_VIDEO).flatMap((v) => (v ? [v.src, v.poster, v.captions] : [])));
+
+/** The connect video's files (static/video/), with byte ranges: Safari on
+ *  an iPhone plays a video only from an answer to Range. null: not one. */
+export async function connectVideoAsset(request: Request, env: Env, url: URL): Promise<Response | null> {
+  if (!VIDEO_FILES.has(url.pathname)) return null;
+  const method = request.method;
+  if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+  const res = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL(url.pathname, url.origin))) : null;
+  if (!res || !res.ok) {
+    await res?.body?.cancel().catch(() => {});
+    return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain;charset=utf-8", "Cache-Control": "no-store" } });
+  }
+  const body = new Uint8Array(await res.arrayBuffer());
+  const headers: Record<string, string> = {
+    "Content-Type": VIDEO_TYPES[url.pathname.split(".").pop()!],
+    "Cache-Control": "public, max-age=3600",
+    "Accept-Ranges": "bytes",
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin"
+  };
+  const size = body.length;
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") || "");
+  if (range && (range[1] || range[2])) {
+    // bytes=a-b, bytes=a- or the last b bytes (bytes=-b)
+    const from = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    const to = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (from >= size || from > to) return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
+    const part = body.subarray(from, to + 1);
+    return new Response(method === "HEAD" ? null : part, { status: 206, headers: { ...headers, "Content-Range": `bytes ${from}-${to}/${size}`, "Content-Length": String(part.length) } });
+  }
+  return new Response(method === "HEAD" ? null : body, { headers: { ...headers, "Content-Length": String(size) } });
+}
 export const SUMMARY_MAX = 2000;
 export const PLAN_MAX = 8000;
 /** /start/plan's body at most, in bytes: both boxes full, form-encoded (a 4-byte character is 12) */
@@ -284,9 +329,9 @@ export async function addFirstPlan(db: D1Database, userId: string, summary: stri
 
 const newNonce = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const see = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
-/** frame: the one origin a page may embed (the connect page's video) */
-function page(html: string, nonce: string, status = 200, frame = ""): Response {
-  const csp = ["default-src 'none'", "style-src 'unsafe-inline'", `script-src 'nonce-${nonce}'`, "img-src 'self' data:", "connect-src 'self'", ...(frame ? [`frame-src ${frame}`] : []), "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"].join("; ");
+/** media: the page plays our own video (the connect page's) */
+function page(html: string, nonce: string, status = 200, media = false): Response {
+  const csp = ["default-src 'none'", "style-src 'unsafe-inline'", `script-src 'nonce-${nonce}'`, "img-src 'self' data:", "connect-src 'self'", ...(media ? ["media-src 'self'"] : []), "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"].join("; ");
   return new Response(html, {
     status,
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": csp, "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex" }
@@ -471,8 +516,8 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     }
     const ai = addAi[1] as InterviewAi;
     if (counts(request)) ctx.waitUntil(countConnector(env.DB, brand, ai === "claude" ? "page" : "page-grok-bot"));
-    const video = ai === "claude" ? CONNECT_VIDEO_URL : "";
-    return page(connectPageHTML(view, { ai, video, mcpUrl: `https://${brand.siteDomain}/mcp?ref=interview` }), view.nonce, 200, video ? new URL(video).origin : "");
+    const video = (ai === "claude" && CONNECT_VIDEO[brand.id]) || null;
+    return page(connectPageHTML(view, { ai, video, mcpUrl: `https://${brand.siteDomain}/mcp?ref=interview` }), view.nonce, 200, !!video);
   }
   if (p === START_SKILL_PATH) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });

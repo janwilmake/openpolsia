@@ -18,7 +18,7 @@ import { fill, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
 import { icon, logo, esc } from "./site-kit";
 import { copyBox, copyScript, shell } from "./start-pages";
-import type { PlanError } from "../first-run";
+import type { ConnectVideo, PlanError } from "../first-run";
 
 export interface FirstRunView {
   brand: Brand;
@@ -202,14 +202,19 @@ ${PERSON(v.lang)}`,
  *  back to the same chat to say "I connected" (start.md then checks it).
  *  Claude: Jan's video when there is one, and the button to Claude's form
  *  (counted). Grok Bot adds it itself; the message to ask it, to copy. */
-export function connectPageHTML(v: FirstRunView, o: { ai: "claude" | "grok-bot"; video: string; mcpUrl: string }): string {
+export function connectPageHTML(v: FirstRunView, o: { ai: "claude" | "grok-bot"; video: ConnectVideo | null; mcpUrl: string }): string {
   const t = stringsOf(v.lang);
   const s = t.interview;
   const name = CLIENTS.find((x) => x.ref === o.ai)!.name;
   const b = { brand: v.brand.name, ai: name, button: s.addButton };
   const title = fill(s.addTitle, b);
   const claude = o.ai === "claude";
-  const video = claude && /^https:\/\//.test(o.video) ? `<div class="video"><iframe src="${esc(o.video)}" title="${esc(title)}" allow="fullscreen; picture-in-picture" loading="lazy"></iframe></div>` : "";
+  // Next to the steps, so the button stays in view on a phone; no
+  // playsinline: a tap plays it full screen there (9:16, made for a phone)
+  const video =
+    claude && o.video
+      ? `<video class="video" controls preload="metadata" poster="${esc(o.video.poster)}" width="1080" height="1920" aria-label="${esc(title)}"><source src="${esc(o.video.src)}" type="video/mp4"><track kind="captions" src="${esc(o.video.captions)}" srclang="en" label="English"></video>`
+      : "";
   const steps = claude ? [s.addClaude1, s.addClaude2, s.addClaude3, s.addBack] : [s.addGrokBot1, s.addGrokBot2, s.addGrokBot3, s.addBack];
   const action = claude
     ? `<p><a class="btn full" href="/start/add/claude" rel="noopener">${esc(s.addButton)}</a></p>`
@@ -218,9 +223,9 @@ export function connectPageHTML(v: FirstRunView, o: { ai: "claude" | "grok-bot";
     { ...v, inApp: false },
     title,
     `<h1>${esc(title)}</h1>
-${video}<ol class="steps">
+${video ? '<div class="with-video">' : ""}<ol class="steps">
 ${steps.map((x) => `<li>${esc(fill(x, b))}</li>`).join("\n")}
-</ol>
+</ol>${video ? `${video}</div>` : ""}
 ${action}
 ${PERSON(v.lang)}
 <p class="foot"><a href="/add?choose=1">${esc(s.addOther)}</a></p>`,
@@ -230,6 +235,7 @@ ${PERSON(v.lang)}
 const CONNECT_CSS = `
 ol.steps{margin:18px 0 22px;padding-left:22px;font-size:18px;line-height:1.5}
 ol.steps li{margin:8px 0}
-.video{position:relative;aspect-ratio:16/9;margin:14px 0;border-radius:14px;overflow:hidden;background:var(--rule)}
-.video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.with-video{display:grid;grid-template-columns:minmax(0,1fr) 34%;gap:14px;align-items:start;margin:18px 0 22px}
+.with-video ol.steps{margin:0}
+.video{display:block;width:100%;height:auto;aspect-ratio:9/16;border-radius:14px;background:var(--rule)}
 `;

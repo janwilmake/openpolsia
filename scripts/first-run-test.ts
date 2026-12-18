@@ -9,7 +9,8 @@
 // AI's own link, counted, nothing personal in it); /start/plan (empty, too
 // long, saved, shown again, only theirs, same-origin only, never in an
 // address); what the founder's AI is told (firstPlan, firstCompanyStep);
-// the admins' view and the numbers; the export and the deletion.
+// the admins' view and the numbers; the export and the deletion; Jan's
+// video on /add/claude (openpolsia.com only) and its files with byte ranges.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { BRANDS } from "../src/platform/brand";
-import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, fetchAiOf, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill, startSkillUrl } from "../src/platform/first-run";
+import { CONNECT_VIDEO, FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, fetchAiOf, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill, startSkillUrl } from "../src/platform/first-run";
 import { firstCompanyStep, firstPlanStep } from "../src/platform/onboarding";
 import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
@@ -309,7 +310,9 @@ await test("the two buttons: the AI's own link with the message filled in, count
       assert.ok(!html.includes("/start/plan") && html.includes('href="/add?choose=1"') && !html.includes("<iframe"), lang);
       assert.ok(!/open ?polsia/i.test(html), lang);
       assert.match(pg.headers.get("content-security-policy")!, /script-src 'nonce-/);
-      assert.doesNotMatch(pg.headers.get("content-security-policy")!, /frame-src/, "no video yet: nothing to embed");
+      // Jan's video shows OpenPolsia: none on firmkit.ai (CONNECT_VIDEO)
+      assert.ok(!html.includes("<video"), `${lang} ${ai}: no video on Firmkit`);
+      assert.doesNotMatch(pg.headers.get("content-security-policy")!, /frame-src|media-src/, "no video: nothing to play");
     }
     // /add with no AI (old links too): which AI; another AI: the guide
     const ch = await new Browser(FIRMKIT).req("/add", { headers: { "accept-language": lang } });
@@ -724,6 +727,65 @@ await test("plan by email: the answers in every language, each with its link and
   }
   assert.ok(interviewMessage(BRANDS.firmkit, "de", "claude", "abc23456").endsWith(LANGS.de.interview.emailPlan.replace("{address}", "plan+abc23456@firmkit.ai")));
   assert.ok(!interviewMessage(BRANDS.firmkit, "de", "claude").includes("plan@"), "signed out: no address");
+});
+
+await test("/add/claude's video on openpolsia.com: our own file next to the steps, poster and captions, never autoplay; its files served with byte ranges (an iPhone needs them), only the listed ones", async () => {
+  // The video, its poster and captions: small enough for a phone and Workers' 25 MB per file
+  const file = (f: string) => readFileSync(join(ROOT, "static/video", f));
+  assert.ok(file("connect-claude.mp4").length < 8 * 1024 * 1024, "the video under 8 MB");
+  assert.ok(file("connect-claude.jpg").length < 150 * 1024, "the poster under 150 KB");
+  assert.match(file("connect-claude.en.vtt").toString("utf8"), /^WEBVTT\n\n1\n\d\d:\d\d:\d\d\.\d{3} --> /);
+  for (const v of Object.values(CONNECT_VIDEO)) for (const f of [v!.src, v!.poster, v!.captions]) assert.ok(readFileSync(join(ROOT, "static", f)).length > 0, f);
+  assert.deepEqual(Object.keys(CONNECT_VIDEO), ["openpolsia"], "the footage shows OpenPolsia: that brand only");
+  const pg = await new Browser(ORIGIN).req("/add/claude", { headers: { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1" } });
+  assert.equal(pg.status, 200);
+  const html = await pg.text();
+  const tag = html.match(/<video [^>]*>[\s\S]*?<\/video>/)?.[0] ?? "";
+  assert.ok(tag, "the video");
+  assert.match(tag, /^<video class="video" controls preload="metadata" poster="\/video\/connect-claude\.jpg"/);
+  assert.ok(tag.includes('<source src="/video/connect-claude.mp4" type="video/mp4">') && tag.includes('<track kind="captions" src="/video/connect-claude.en.vtt" srclang="en" label="English">'));
+  assert.doesNotMatch(tag, /autoplay|muted|loop/, "never plays by itself: Jan's voice matters");
+  // Next to the steps, the button after them (in view on a phone)
+  assert.ok(html.indexOf('<div class="with-video"><ol class="steps">') < html.indexOf("<video") && html.indexOf("</video></div>") < html.indexOf('href="/start/add/claude"'));
+  const csp = pg.headers.get("content-security-policy")!;
+  assert.match(csp, /media-src 'self'/);
+  assert.match(csp, /img-src 'self'/, "the poster");
+  assert.doesNotMatch(csp, /frame-src/);
+  const grok = await (await new Browser(ORIGIN).get("/add/grok-bot")).text();
+  assert.ok(!grok.includes("<video"), "Claude's steps only");
+
+  // The files: from the assets binding, with ranges
+  const mp4 = file("connect-claude.mp4");
+  env.ASSETS = { fetch: async (r: Request) => new Response(readFileSync(join(ROOT, "static", new URL(r.url).pathname))) };
+  try {
+    const full = await new Browser(ORIGIN).get("/video/connect-claude.mp4");
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get("content-type"), "video/mp4");
+    assert.equal(full.headers.get("accept-ranges"), "bytes");
+    assert.equal(Number(full.headers.get("content-length")), mp4.length);
+    assert.ok(Buffer.from(await full.arrayBuffer()).equals(mp4));
+    const part = await new Browser(ORIGIN).req("/video/connect-claude.mp4", { headers: { range: "bytes=0-1" } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get("content-range"), `bytes 0-1/${mp4.length}`);
+    assert.ok(Buffer.from(await part.arrayBuffer()).equals(mp4.subarray(0, 2)));
+    const tail = await new Browser(ORIGIN).req("/video/connect-claude.mp4", { headers: { range: "bytes=-10" } });
+    assert.equal(tail.headers.get("content-range"), `bytes ${mp4.length - 10}-${mp4.length - 1}/${mp4.length}`);
+    const rest = await new Browser(ORIGIN).req("/video/connect-claude.mp4", { headers: { range: `bytes=${mp4.length - 5}-` } });
+    assert.equal((await rest.arrayBuffer()).byteLength, 5);
+    assert.equal((await new Browser(ORIGIN).req("/video/connect-claude.mp4", { headers: { range: `bytes=${mp4.length}-` } })).status, 416);
+    const head = await new Browser(ORIGIN).req("/video/connect-claude.mp4", { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+    assert.equal((await new Browser(ORIGIN).req("/video/connect-claude.mp4", { method: "POST" })).status, 405);
+    assert.equal((await new Browser(ORIGIN).get("/video/connect-claude.jpg")).headers.get("content-type"), "image/jpeg");
+    assert.equal((await new Browser(ORIGIN).get("/video/connect-claude.en.vtt")).headers.get("content-type"), "text/vtt;charset=utf-8");
+    // Only the listed files
+    assert.notEqual((await new Browser(ORIGIN).get("/video/other.mp4")).headers.get("content-type"), "video/mp4");
+  } finally {
+    delete env.ASSETS;
+  }
+  // No assets binding: a plain 404
+  assert.equal((await new Browser(ORIGIN).get("/video/connect-claude.mp4")).status, 404);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
