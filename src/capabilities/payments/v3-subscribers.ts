@@ -9,15 +9,14 @@
 // customer, amount and next charge, with one button per row. POST
 // /admin/api/billing/v3-subscribers (admin.ts) is the same: a dry run
 // without `subscription`; {subscription, cents} changes that one, when the
-// amount is still what Jan saw. Refused unless PRICING_V3_BILLING_FROM has
-// passed, and for an account the notice NOTICE_ID didn't go to: nobody's
-// plan changes before we told them.
+// amount is still what Jan saw. No email first, and not tied to the day the
+// prices start (Jan, 18 Dec: "just unpause it now", "no notice needed").
 //
 // - top-up: an active one with an amount in the monthly top-up's bounds.
 // - end: a trial, an unpaid one, or an account that already has a monthly
 //   top-up: cancelled at the end of its period, nothing more is charged.
 // - skip: cancelled by the founder already, an unknown customer, a price
-//   that isn't monthly in USD, not told yet.
+//   that isn't monthly in USD.
 //
 // A row is read from Stripe every time, and one that was changed is no
 // longer on the plan's product, so a second click changes nothing. Our own
@@ -29,10 +28,6 @@ import { getStripe } from "./stripe";
 import { monthlyOf as perMonth, planMoveStripe, type PlanPrice } from "./plan-move";
 import { LIVE_SQL, MONTHLY, MONTHLY_KIND, itemPrice, monthlyStripe, subOf, syncMonthly, type MonthlySub } from "./monthly-topup";
 import { stripeTaxOn } from "./stripe-tax";
-import { pricingV3BillingOn } from "../../platform/pricing";
-
-/** The email that tells them (notices.ts) */
-export const NOTICE_ID = "terms-2027-02";
 
 const STATUSES = ["active", "trialing", "past_due", "unpaid"];
 
@@ -132,7 +127,7 @@ export const v3SubscribersStripe = {
 };
 
 /** What happens with one (pure). */
-export function planRowOf(s: OldPlan, o: { userId: string | null; email: string | null; told: boolean; hasTopup: boolean; lastPaidCents: number | null }): PlanRow {
+export function planRowOf(s: OldPlan, o: { userId: string | null; email: string | null; hasTopup: boolean; lastPaidCents: number | null }): PlanRow {
   const p = s.item.price;
   const cents = p.currency === "usd" && p.interval === "month" && p.intervalCount === 1 ? (perMonth(p, s.item.quantity) ?? 0) : 0;
   const row = {
@@ -151,7 +146,6 @@ export function planRowOf(s: OldPlan, o: { userId: string | null; email: string 
   const end = (why: string): PlanRow => ({ ...row, action: "end", why });
   if (!o.userId) return skip("no account has this Stripe customer");
   if (s.ending) return skip("cancelled already: it ends by itself");
-  if (!o.told) return skip("the email about it didn't go to them yet");
   if (s.status !== "active") return end(`${s.status}: nothing more is charged`);
   if (o.hasTopup) return end("has a monthly top-up already");
   if (!cents) return skip("not a monthly price in USD");
@@ -174,14 +168,13 @@ async function rows(env: Env): Promise<{ plans: OldPlan[]; rows: PlanRow[] }> {
   for (const s of plans) {
     const u = await env.DB.prepare(
       `SELECT b.user_id, u.email,
-              EXISTS (SELECT 1 FROM notice_send n WHERE n.notice_id = ?2 AND n.user_id = b.user_id AND n.status IN ('sent', 'delivered')) AS told,
-              EXISTS (SELECT 1 FROM monthly_topup m WHERE m.user_id = b.user_id AND m.subscription_id IS NOT ?3 AND m.status IN ${LIVE_SQL}) AS has
+              EXISTS (SELECT 1 FROM monthly_topup m WHERE m.user_id = b.user_id AND m.subscription_id IS NOT ?2 AND m.status IN ${LIVE_SQL}) AS has
          FROM user_billing b LEFT JOIN "user" u ON u.id = b.user_id WHERE b.stripe_customer_id = ?1`
     )
-      .bind(s.customer, NOTICE_ID, s.id)
-      .first<{ user_id: string; email: string | null; told: number; has: number }>();
+      .bind(s.customer, s.id)
+      .first<{ user_id: string; email: string | null; has: number }>();
     const paid = u ? await v3SubscribersStripe.lastPaidCents(env, s.id).catch(() => null) : null;
-    out.push(planRowOf(s, { userId: u?.user_id ?? null, email: u?.email ?? null, told: !!u?.told, hasTopup: !!u?.has, lastPaidCents: paid }));
+    out.push(planRowOf(s, { userId: u?.user_id ?? null, email: u?.email ?? null, hasTopup: !!u?.has, lastPaidCents: paid }));
   }
   return { plans, rows: out.sort((a, b) => String(a.nextChargeOn).localeCompare(String(b.nextChargeOn))) };
 }
@@ -199,7 +192,6 @@ export async function v3Subscribers(env: Env, o: { subscription?: string; cents?
   const all = await rows(env);
   if (!o.subscription) return { rows: all.rows };
   const fail = (error: string): PlanTopups => ({ rows: all.rows, error });
-  if (!pricingV3BillingOn(env, now)) return fail("The new prices haven't started yet (PRICING_V3_BILLING_FROM)");
   await settleMoved(env.DB);
   const row = all.rows.find((r) => r.subscription === o.subscription);
   const plan = all.plans.find((p) => p.id === o.subscription);

@@ -360,7 +360,7 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.match(flat, new RegExp(`New money pays for ads after ${ADS.holdDays} days`));
   assert.match(flat, /"paid for by" Wilmake B\.V\./);
   assert.equal(ADS_PAYOR, "Wilmake B.V.");
-  assert.match(flat, /A Company plan subscription becomes a monthly top-up of the same amount, after we email you about it: from its next charge, what you pay is added to your wallet as credit\. You can lower, pause or stop it at any time/);
+  assert.match(flat, /A Company plan subscription becomes a monthly top-up of the same amount: from its next charge, what you pay is added to your wallet as credit\. You can lower, pause or stop it at any time/);
   assert.match(flat, /with W, a sole proprietorship in Groningen \(KvK 64843769\), until 20 December 2026\. Since 21 December 2026 they are with Wilmake B\.V\..*If you don't agree, close your account before 16 January 2027 and we refund the credit you paid for and didn't use\./);
   assert.match(APPROVED.body, new RegExp(`From ${day(Date.parse(BV_ALL_FROM))}, Wilmake B\\.V\\. runs`), "the notice names the code's date");
   assert.match(flat, /When you close your account, we refund unused credit you paid for/, "the notice: cancel and we refund your unused credit");

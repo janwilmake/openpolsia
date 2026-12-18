@@ -2,7 +2,7 @@
 
 8 Dec 2026. /terms §16 and the privacy page promise an email at least 30 days before a change that matters. This is how it goes out, and how we record which terms version each user accepted. Code: `src/platform/notices.ts`, `src/platform/terms-versions.ts`, migration `0087_notices.sql`, checks `node scripts/check.mjs notices`.
 
-**Sent: `move-subprocessors-2027-01`**, on 16 December 2026 (below: the move, the new sub-processors and separate controllers). **Not sent: `terms-2027-02`** (below: the prices, the old plans, and the move on an earlier day). The send waits for Jan's go. The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 21 December 2026 01:00 Dutch time (`BV_ALL_FROM` 2026-12-21T00:00:00Z; the sent notice said 16 January 2027, and its refund right runs until then: `LEAVE_BEFORE`). A notice of the move is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days).
+**Sent: `move-subprocessors-2027-01`**, on 16 December 2026 (below: the move, the new sub-processors and separate controllers). **Not sent: `terms-2027-02`** (below: the prices, the old plans, and the move on an earlier day); Jan decided on 18 December that no notice is needed. The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 21 December 2026 01:00 Dutch time (`BV_ALL_FROM` 2026-12-21T00:00:00Z; the sent notice said 16 January 2027, and its refund right runs until then: `LEAVE_BEFORE`). A notice of the move is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days).
 
 ## Terms versions
 
@@ -65,14 +65,14 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 
 ## The notice: terms-2027-02 (approved by Jan 8 Dec 2026, changed 18 Dec 2026)
 
-Jan's text of 8 December 2026 with, on 18 December (waits for Jan's OK before it is sent):
+**Not sent, and not going to be** (Jan, 18 Dec 2026: "no notice needed"). Kept as the checked example of a notice. Jan's text of 8 December 2026 with, on 18 December:
 
 - The prices and the move to Wilmake B.V. start on 21 December 2026, not on 1 February and 16 January 2027 (Jan: "just change it now", "lets do the bv, now"). The notice of 16 December promised a refund to who closes their account before 16 January 2027: that right stays, now for the prices too.
-- The Company plan doesn't end with 2 months of credit. It becomes a monthly top-up of the same amount (`v3-subscribers.ts`), after this email and after Jan's click per customer on /admin.
+- The Company plan doesn't end with 2 months of credit. It becomes a monthly top-up of the same amount (`v3-subscribers.ts`), by Jan's click on /admin.
 
 The new terms and privacy page are version `2027-02-01` (the id is the date first planned; `terms-versions.ts` SCHEDULED_VERSIONS): readable at `/terms/2027-02-01` and `/privacy/2027-02-01`, and served as `/terms` and `/privacy` from 21 December 2026, 00:00 UTC.
 
-**On the day** (admin token): deploy; publish `2027-02-01` again with the new date and texts; store this notice; the dry run; Jan says "send". Then Jan changes the plans on /admin.
+**On the day** (admin token): deploy; publish `2027-02-01` again with the new date and texts.
 
 `{{#if paid}}` is an active subscription; `{{#if unpaid}}` a live one that isn't paid (trial, past due, unpaid): that one ends.
 

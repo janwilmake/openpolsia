@@ -459,20 +459,25 @@ export function moneySection(rows: MoneyWeek[] | null, oldPlan: number | null): 
 
 /** The old Company plans that become monthly top-ups (v3-subscribers.ts):
  *  read from Stripe on a click, one button per customer, which asks once
- *  more with the amount and the day. Nothing while there are none. */
+ *  more with the amount and the day, and one for all top-ups together, which
+ *  asks with their number and total. Nothing while there are none. */
 export function planTopupSection(oldPlan: number | null): string {
   if (!oldPlan) return "";
   return `<h2 id="plans">Old plans to monthly top-ups</h2>
-<p class="note">Each keeps its amount, card and billing day. What they pay goes into their wallet. <button onclick="plansLoad(this)">Show the ${oldPlan}</button></p>
+<p class="note">Each keeps its amount, card and billing day. What they pay goes into their wallet. <button onclick="plansLoad(this)">Show the ${oldPlan}</button> <button id="plans-all" hidden></button></p>
 <div class="box" id="plans-box" hidden><table><thead><tr><th>Customer</th><th>A month</th><th title="Without VAT; lower with a discount">Paid last time</th><th>Next charge</th><th>State</th><th></th></tr></thead><tbody></tbody></table></div>
 <script>async function plansCall(body){const r=await fetch('/admin/api/billing/v3-subscribers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));return r.ok?j:{...j,error:j.error||'Failed'}}
 const plansUsd=c=>c==null?'–':'$'+(c/100).toFixed(2)
-async function plansLoad(b){b.disabled=true;const j=await plansCall({});b.disabled=false;if(!j.rows){b.textContent=j.error;return}
+let plansGo=[]
+async function plansLoad(b){plansGo=[];b.disabled=true;const j=await plansCall({});b.disabled=false;if(!j.rows){b.textContent=j.error;return}
 const box=document.getElementById('plans-box'),tb=box.querySelector('tbody');box.hidden=false;tb.replaceChildren(...j.rows.map(r=>{const tr=document.createElement('tr');
 for(const t of [r.email||r.customer,plansUsd(r.cents),plansUsd(r.lastPaidCents)+(r.discount?' (discount)':''),r.nextChargeOn||'–',r.status+(r.paused?', paused':'')]){const td=document.createElement('td');td.textContent=t;tr.append(td)}
 const td=document.createElement('td');if(r.action==='skip')td.textContent=r.why;else{const a=document.createElement('button');const up=r.action==='top-up';a.textContent=up?'Make it a top-up':'End it ('+r.why+')';
-a.onclick=()=>{a.textContent=up?'Sure? '+plansUsd(r.cents)+' a month, next '+(r.nextChargeOn||'?'):'Sure? It ends';a.onclick=async()=>{a.disabled=true;const d=await plansCall({subscription:r.subscription,cents:r.cents});td.textContent=d.error?d.error:up?'Top-up, next charge '+(d.done.nextChargeOn||'?'):'Ends by itself'}};td.append(a)}
-tr.append(td);return tr}))}</script>`;
+const go=async()=>{if(a.disabled)return;a.disabled=true;const d=await plansCall({subscription:r.subscription,cents:r.cents});td.textContent=d.error?d.error:up?'Top-up, next charge '+(d.done.nextChargeOn||'?'):'Ends by itself'};if(up)plansGo.push({r,go,a});
+a.onclick=()=>{a.textContent=up?'Sure? '+plansUsd(r.cents)+' a month, next '+(r.nextChargeOn||'?'):'Sure? It ends';a.onclick=go};td.append(a)}
+tr.append(td);return tr}));
+const all=document.getElementById('plans-all'),left=()=>plansGo.filter(x=>!x.a.disabled),say=()=>left().length+' top-ups, '+plansUsd(left().reduce((n,x)=>n+x.r.cents,0))+' a month';all.hidden=!plansGo.length;all.disabled=false;all.textContent='All '+say();
+all.onclick=()=>{const seen=left(),was=say();all.textContent='Sure? '+was;all.onclick=async()=>{all.disabled=true;for(const x of seen)await x.go();all.textContent='Done: see each row'}}}</script>`;
 }
 
 /** "Jan builds your first version" (start-build.ts): the companies Jan is in,

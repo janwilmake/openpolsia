@@ -477,7 +477,7 @@ await test("pages: every marker and block resolved, no plan, trial or plan price
 
 // ---------- The subscribers' route ----------
 
-await test("old plans to monthly top-ups: the table changes nothing; one at a time, at the amount seen, only after the email; a trial ends, a cancelled one is left alone", async () => {
+await test("old plans to monthly top-ups: the table changes nothing; one at a time, at the amount seen, before the prices start too; a trial ends, a cancelled one is left alone", async () => {
   const { db, d1 } = freshDb();
   db.exec(readFileSync(join(ROOT, "migrations/0087_notices.sql"), "utf8"));
   db.prepare(`UPDATE "company" SET active = 0 WHERE id = 'c2'`).run();
@@ -501,15 +501,11 @@ await test("old plans to monthly top-ups: the table changes nothing; one at a ti
   };
   try {
     const off = { DB: d1, STRIPE_SECRET_KEY: "sk", STRIPE_PRICE_COMPANY: "price_50" } as any;
-    const env = { ...off, PRICING_V3_BILLING_FROM: "2026-12-01T00:00:00Z" };
+    const env = { ...off, PRICING_V3_BILLING_FROM: "2099-01-01T00:00:00Z" };
     const how = async (e = env) => Object.fromEntries((await v3Subscribers(e)).rows.map((r) => [r.subscription, r.action]));
-    assert.deepEqual(await how(), { sub_a: "skip", sub_t: "skip", sub_c: "skip", sub_x: "skip" }, "nobody was told yet");
-    assert.match((await v3Subscribers(env, { subscription: "sub_a", cents: 10000 })).error!, /email about it didn't go/);
-    for (const u of ["u1", "u2", "u3"]) db.prepare(`INSERT INTO notice_send (notice_id, user_id, email, brand, variant, status, at, updated_at) VALUES ('terms-2027-02', ?, 'x', 'firmkit', 'v', 'delivered', 'x', 'x')`).run(u);
     assert.deepEqual(await how(), { sub_a: "top-up", sub_t: "end", sub_c: "skip", sub_x: "skip" });
     const a = (await v3Subscribers(env)).rows.find((r) => r.subscription === "sub_a")!;
     assert.deepEqual([a.cents, a.nextChargeOn, a.paused], [10000, "2027-01-09", true]);
-    assert.match((await v3Subscribers({ ...off, PRICING_V3_BILLING_FROM: "2099-01-01T00:00:00Z" }, { subscription: "sub_a", cents: 10000 })).error!, /haven't started/);
     assert.match((await v3Subscribers(env, { subscription: "sub_a", cents: 5000 })).error!, /amount changed/);
     assert.match((await v3Subscribers(env, { subscription: "sub_c", cents: 5000 })).error!, /cancelled already/);
     assert.deepEqual(did, [], "nothing so far");
