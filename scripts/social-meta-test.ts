@@ -335,12 +335,14 @@ const IG_SYSTEM = "26000000000000001";
 let igToken = "ig-bisu-1";
 let igPerms = ["instagram_basic"];
 let igExpires = 0;
+let igDebug = true;
 let igAccounts: { id: string; username?: string }[] = [{ id: IG_USER, username: "acme_shop" }];
 /** Instagram's sign-in on graph.facebook.com (null: not one of its calls) */
 const igSignIn = (s: Seen): Response | null => {
   const p = pathOf(s);
   const a = params(s);
   if (p === "/v27.0/oauth/access_token" && a.redirect_uri?.endsWith("/connect/instagram/callback")) return Response.json({ access_token: igToken, token_type: "bearer" });
+  if (p === "/v27.0/debug_token" && !igDebug) return Response.json({ error: { code: 2 } }, { status: 500 });
   if (p === "/v27.0/debug_token") return Response.json({ data: { app_id: "fb-app", is_valid: true, scopes: igPerms, expires_at: igExpires } });
   if (p === "/v27.0/me" && a.access_token === igToken) return Response.json({ id: IG_SYSTEM });
   if (p === "/v27.0/me/assigned_instagram_accounts") return Response.json({ data: igAccounts });
@@ -361,6 +363,12 @@ await test("Instagram: Unified Login (the configuration, no scope), publishing m
   assert.match(await refused.text(), /Instagram didn(&#39;|')t allow posting/);
   assert.equal(acct("instagram"), undefined);
   igPerms = ["instagram_basic", "instagram_content_publish"];
+  igDebug = false;
+  const unsure = await callback("instagram", (await go("instagram")).to.searchParams.get("state")!);
+  assert.equal(unsure.status, 502);
+  assert.match(await unsure.text(), /say what was allowed \(500\): try again/);
+  assert.equal(acct("instagram"), undefined, "not stored without knowing what was allowed");
+  igDebug = true;
   igAccounts = [];
   const none = await callback("instagram", (await go("instagram")).to.searchParams.get("state")!);
   assert.equal(none.status, 502);
@@ -375,7 +383,7 @@ await test("Instagram: Unified Login (the configuration, no scope), publishing m
     redirect_uri: "https://openpolsia.com/connect/instagram/callback",
     code: "the-code"
   });
-  assert.deepEqual(params(sent("https://graph.facebook.com/v27.0/debug_token").at(-1)!), { input_token: "ig-bisu-1", access_token: "fb-app|fb-secret" });
+  assert.deepEqual(params(sent("https://graph.facebook.com/v27.0/debug_token").at(-1)!), { input_token: "ig-bisu-1", access_token: "fb-app|fb-secret", appsecret_proof: hmacHex("fb-secret", "fb-app|fb-secret") });
   const asked = params(sent("https://graph.facebook.com/v27.0/me/assigned_instagram_accounts").at(-1)!);
   assert.equal(asked.appsecret_proof, hmacHex("fb-secret", "ig-bisu-1"));
   const a = acct("instagram");
@@ -940,7 +948,7 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   const status = await call(body.url);
   assert.equal(status.status, 200);
   const said = await status.text();
-  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Instagram and Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them \\(within 24 hours at the latest\\)\\.`));
+  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them \\(within 24 hours at the latest\\)\\.`));
   assert.match(said, /Posts already published, and the companies' records of them, aren't part of this\./, "no promise beyond what is deleted");
   assert.ok(!/everything/i.test(said));
   assert.equal((await call(body.url.slice(0, -1) + (body.url.endsWith("0") ? "1" : "0"))).status, 404, "a changed code isn't ours");
@@ -964,6 +972,15 @@ await test("Instagram's callbacks are signed by the Meta app: who the token is d
   const r = await metaPost("data-deletion", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: IG_SYSTEM }));
   assert.equal(r.status, 200);
   assert.equal(acct("instagram"), undefined);
+  const code = ((await r.json()) as any).url as string;
+  assert.match(await (await call(code)).text(), /we deleted the Instagram connections of that account/);
+  // Someone we keep nothing of: the page says so, never that something was deleted
+  const nobody = (await (await metaPost("data-deletion", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: "999000999" }))).json()) as any;
+  const page = await call(nobody.url);
+  assert.equal(page.status, 200);
+  const text = await page.text();
+  assert.match(text, /found none stored for that account/);
+  assert.ok(!/we deleted/.test(text));
 });
 
 // ---------- Disconnect and deletion ----------

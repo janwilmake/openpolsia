@@ -887,7 +887,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const f = new URLSearchParams(body.text);
   const choice = String(f.get("choice") || "");
   const pageId = String(f.get("page") || "");
-  if (!/^[A-Za-z0-9_-]{43}$/.test(choice) || !/^\d{1,30}$/.test(pageId)) return state("Not connected", "Pick a Page.", 400);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(choice) || !/^\d{1,30}$/.test(pageId)) return state("Not connected", `Pick ${network === "instagram" ? "an account" : "a Page"}.`, 400);
   const id = await choiceId(choice);
   const row = await env.DB.prepare(
     `SELECT user_id, link_hash, company_id, owner_id, pages_enc FROM social_page_choice WHERE id = ? AND user_id IN (?, ?) AND network = ? AND expires_at > ?`
@@ -922,7 +922,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const chosen = pages.find((p) => p?.id === pageId);
   const shared = li || pin || loc;
   const tokens: Tokens | null = shared ? (shared.tokens?.access ? shared.tokens : null) : chosen && "token" in chosen ? { access: chosen.token, scopes: chosen.scopes, expiresAt: chosen.expiresAt } : null;
-  if (!chosen || !tokens) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
+  if (!chosen || !tokens) return state("Not connected", `That isn't one of the ${network === "instagram" ? "accounts" : "Pages"} listed. Go back and pick one.`, 400);
   // Single use: the choice goes, with its sealed tokens
   const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, row.user_id).first();
   if (!taken) return state("Not connected", `This choice was used already. ${again}`, 410);
@@ -1047,8 +1047,9 @@ async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext,
     const code = url.pathname.slice(META_DELETION_PATH.length);
     const d = env.BETTER_AUTH_SECRET ? await readDeletionCode(env.BETTER_AUTH_SECRET, code) : null;
     if (!d) return plain("Unknown code", "This isn't a deletion confirmation code of ours.", 404);
-    const names = d.networks.map((n) => META_LABEL[n]).join(" and ");
     const at = new Date(d.at).toISOString().slice(0, 16).replace("T", " ");
+    if (!d.networks.length) return plain("Nothing stored", `Confirmation code ${code}: on ${at} UTC we looked for the connections Meta asked us to delete and found none stored for that account (any Page choice in progress was deleted).`, 200);
+    const names = d.networks.map((n) => META_LABEL[n]).join(" and ");
     return plain(
       "Deleted",
       `Confirmation code ${code}: on ${at} UTC we deleted the ${names} connections of that account (their tokens, ids and names) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them (within 24 hours at the latest). Posts already published, and the companies' records of them, aren't part of this.`,

@@ -273,15 +273,20 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
     const ownerId = idOf(me.json?.id);
     if (me.status !== 200 || !ID.test(ownerId)) return noProfile(me);
     // What was allowed and until when: Meta says it of the token
-    const about = await get(`${g}/debug_token`, { input_token: t.access, access_token: `${k.id}|${k.secret}` });
+    const app = `${k.id}|${k.secret}`;
+    const about = await get(`${g}/debug_token`, { input_token: t.access, access_token: app, appsecret_proof: await proof(k.secret, app) });
     const d = about.status === 200 ? about.json?.data : null;
-    const granted: string[] | null = Array.isArray(d?.scopes) ? d.scopes.map(String) : null;
-    if (granted && !granted.includes("instagram_content_publish")) return { error: "Instagram didn't allow posting: connect again and allow it." };
-    const ends = Number(d?.expires_at);
+    if (!Array.isArray(d?.scopes)) {
+      console.log("meta debug_token failed", n, about.status);
+      return { error: `Instagram didn't say what was allowed (${about.status || "no answer"}): try again.` };
+    }
+    const granted: string[] = d.scopes.map(String);
+    if (!granted.includes("instagram_content_publish")) return { error: "Instagram didn't allow posting: connect again and allow it." };
+    const ends = Number(d.expires_at);
     const expiresAt = t.expiresAt ?? (ends > 0 ? ends * 1000 : undefined);
     const acc = await get(`${g}/me/assigned_instagram_accounts`, { fields: "id,username", limit: "100", ...auth });
     if (acc.status !== 200 || !Array.isArray(acc.json?.data)) return { error: `Instagram didn't list your accounts (${acc.status || "no answer"}).` };
-    const scopes = granted ? granted.join(",").slice(0, 1000) : undefined;
+    const scopes = granted.join(",").slice(0, 1000);
     const pages: MetaPage[] = [];
     for (const a of acc.json.data) {
       const id = idOf(a?.id);
@@ -1052,21 +1057,23 @@ export async function verifySignedRequest(secret: string, signed: string, nowMs 
 
 /** Meta says a user removed the app or asks for their data to go: every
  *  stored account of theirs on the networks whose app secret signed it is
- *  deleted (and Page choices). null: no app of ours signed it. */
+ *  deleted (and Page choices). networks: those an account was deleted on
+ *  (the Meta app signs for Pages and Instagram alike; none: nothing of that
+ *  user was stored). null: no app of ours signed it. */
 export async function metaUserGone(env: Env, signed: string): Promise<{ networks: MetaNetwork[]; userId: string; companies: { company_id: string; network: MetaNetwork; account_key: string }[] } | null> {
-  const networks: MetaNetwork[] = [];
+  const signedFor: MetaNetwork[] = [];
   let userId = "";
   for (const n of META_NETWORKS) {
     const k = appKeys(env, n);
     const v = k ? await verifySignedRequest(k.secret, signed) : null;
     if (v) {
-      networks.push(n);
+      signedFor.push(n);
       userId = v.userId;
     }
   }
-  if (!networks.length) return null;
+  if (!signedFor.length) return null;
   const companies: { company_id: string; network: MetaNetwork; account_key: string }[] = [];
-  for (const n of networks) {
+  for (const n of signedFor) {
     // Facebook: the user (owner_id), never a Page id; Threads and Instagram: either id (Instagram is signed by the Meta app too)
     const stmt =
       n === "facebook"
@@ -1077,17 +1084,18 @@ export async function metaUserGone(env: Env, signed: string): Promise<{ networks
     companies.push(...(results || []).map((r) => ({ company_id: r.company_id, network: r.network, account_key: r.account_key })));
     await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = ? AND owner_id = ?`).bind(n, userId).run();
   }
-  return { networks, userId, companies };
+  return { networks: META_NETWORKS.filter((n) => companies.some((c) => c.network === n)), userId, companies };
 }
 
 /** The confirmation code of a deletion (alphanumeric, signed): when and
- *  on which networks. The status page checks it; nothing is stored. */
+ *  on which networks an account was deleted (none: nothing was stored). The
+ *  status page checks it; nothing is stored. */
 export async function deletionCode(secret: string, at: number, networks: MetaNetwork[]): Promise<string> {
   const body = at.toString(36).padStart(9, "0") + networks.map((n) => n[0]).join("");
   return body + hex(await hmac(secret, "social-meta-deletion:" + body)).slice(0, 20);
 }
 export async function readDeletionCode(secret: string, code: string): Promise<{ at: number; networks: MetaNetwork[] } | null> {
-  if (!/^[0-9a-z]{9}[tif]{1,3}[0-9a-f]{20}$/.test(code)) return null;
+  if (!/^[0-9a-z]{9}[tif]{0,3}[0-9a-f]{20}$/.test(code)) return null;
   const body = code.slice(0, -20);
   if (!timingSafeEqual(hex(await hmac(secret, "social-meta-deletion:" + body)).slice(0, 20), code.slice(-20))) return null;
   const networks = [...body.slice(9)].map((c) => META_NETWORKS.find((n) => n[0] === c)!).filter(Boolean);

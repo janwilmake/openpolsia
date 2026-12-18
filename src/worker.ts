@@ -425,7 +425,7 @@ const worker = {
       );
       // LinkedIn Page choices nobody made: gone, their sign-in's token revoked
       ctx.waitUntil(pruneLinkedInPageChoices(env).catch((e) => console.log("linkedin page choice prune failed", String(e).slice(0, 120))));
-      // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
+      // Threads tokens renewed before their 60 days end; old Facebook and Instagram choices
       ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
       // Accounts through Unipile (unipile.ts): months charged, unpaid ones stopped then disconnected, Unipile's list reconciled
       ctx.waitUntil(unipileTick(env).then((r) => (r.charged || r.unpaid || r.disconnected || r.deleted) && console.log("unipile tick", JSON.stringify(r))).catch((e) => console.log("unipile tick failed", String(e).slice(0, 120))));

@@ -60,6 +60,8 @@ function refused(n: MetaNetwork, r: Answer, what: string): string {
   const code = Number(e.code);
   const sub = Number(e.error_subcode);
   if (r.status === 0 || r.status >= 500) return `${META_LABEL[n]} didn't answer: the ${what} may have gone anyway. Check before approving again.`;
+  // Instagram's 10 is also an account that isn't professional any more, or a permission not given
+  if (n === "instagram" && code === 10 && sub !== 2534022 && sub !== 2018278) return `Instagram refused the ${what}: check that the account is still a professional (business or creator) one, then the founder connects it again (connectSocial) and allows everything asked.`;
   if (sub === 2018278 || sub === 2534022 || code === 10) return `${META_LABEL[n]} refused the ${what}: outside the 24 hours after the person's last message (Meta's rule for DMs).`;
   if (code === 551 || sub === 1545041) return `${META_LABEL[n]} refused the ${what}: the person isn't available (blocked the account or left).`;
   // Meta's "The account owner has disabled access to Instagram Direct Messaging"

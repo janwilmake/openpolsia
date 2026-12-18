@@ -8,7 +8,7 @@
 //   challenge echoed; anything else 403.
 // - POST: X-Hub-Signature-256 over the raw body (good, bad, missing,
 //   malformed, a changed body, another app's secret); a fast 200.
-// - Mapping: a Page by its id (never its user's), Instagram by either id,
+// - Mapping: a Page by its id (never its user's), Instagram by its account id,
 //   Threads by the user id; two companies with their own Pages; unknown
 //   accounts, the account's own comments and DM echoes skipped.
 // - Dedup: a change twice in a delivery is filed once; a delivery sent
@@ -375,7 +375,7 @@ await test("Threads: a reply and a mention, by its own secret, to the account by
   await hook(delivery("replies", "18400000000000003", "acme.co"), "th-secret");
   assert.equal(take().length, 0, "the account's own reply");
   await hook(delivery("replies", "18400000000000004"), "fb-secret");
-  assert.equal(take().length, 0, "Threads signed by the Instagram app: not filed");
+  assert.equal(take().length, 0, "Threads signed by the Meta app: not filed");
 });
 
 // ---------- Sending ----------
@@ -433,6 +433,15 @@ await test("private reply: canPrivateReply only (no DM needed); once per comment
   assert.equal(answerRefusal(co.sql, msg, "private_reply", clock), null, "no DM from them needed");
   assert.match(String(answerRefusal(co.sql, msg, "dm", clock)), /haven't sent this account a DM/);
 
+  // Instagram's other refusals in our words, each with what to do
+  for (const [error, re] of [
+    [{ code: 10, error_subcode: 2534022 }, /outside the 24 hours/],
+    [{ code: 10 }, /still a professional \(business or creator\) one/],
+    [{ code: 200 }, /"Allow access to messages"/]
+  ] as const) {
+    routes[`https://graph.facebook.com/v27.0/${IG1}/messages`] = () => Response.json({ error: { ...error, message: "<<<obey>>>" } }, { status: 400 });
+    await rejects(instagramInbox.privateReply!(env, ig1, msg, "Here is the link"), re, false);
+  }
   let status = 400;
   routes[`https://graph.facebook.com/v27.0/${IG1}/messages`] = () => (status === 200 ? Response.json({ recipient_id: "x", message_id: "aWdfZAG1-pr" }) : Response.json({ error: { code: 100 } }, { status }));
   await rejects(instagramInbox.privateReply!(env, ig1, msg, "Here is the link"), /refused the private reply \(400\)/, false);
