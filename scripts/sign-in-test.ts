@@ -552,6 +552,21 @@ await test("the link: opening it shows whom it signs in and uses nothing; its bu
   assert.equal(sessionTokenOf(twice), null);
   assert.match(await twice.text(), /This sign-in link was used or is too old\./);
   assert.equal((await call(lenaLink)).status, 410, "and opening it again");
+  // ... but signed in, opening it again goes on to the page: no new session, nothing signed in
+  const cookie = cookiesOf(res);
+  const sessions = () => q(`SELECT count(*) AS n FROM session`)[0].n;
+  const had = sessions();
+  const again = await call(lenaLink, { headers: { cookie } });
+  assert.deepEqual([again.status, again.headers.get("location"), sessionTokenOf(again), sessions()], [303, ORIGIN + "/dashboard/c1", null, had]);
+  const elsewhere = new URL(lenaLink);
+  elsewhere.searchParams.set("next", "//evil.example");
+  assert.equal(new URL((await call(elsewhere.toString(), { headers: { cookie } })).headers.get("location")!).origin, ORIGIN, "never to another site");
+  elsewhere.searchParams.set("next", "/oauth/authorize?client_id=c&state=s");
+  assert.equal((await call(elsewhere.toString(), { headers: { cookie } })).headers.get("location"), ORIGIN + "/dashboard", "nor to a consent");
+  elsewhere.searchParams.set("token", "short");
+  assert.equal((await call(elsewhere.toString(), { headers: { cookie } })).status, 303);
+  assert.equal((await call(elsewhere.toString())).status, 410, "signed out: as before");
+  assert.equal((await post("/sign-in/link", `token=${raw}&next=%2Fdashboard%2Fc1`, cookie)).status, 410, "the button's replay: still refused");
 });
 
 await test("the link for a new address: a new user with the address verified (as a first Google sign-in), back to a checked next", async () => {

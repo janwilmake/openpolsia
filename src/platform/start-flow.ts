@@ -210,6 +210,30 @@ export const inAppOf = (request: Request): InApp | null => {
 export type DeviceStep = "seen" | "start" | "in" | "ai";
 export const DEVICE_STEPS: DeviceStep[] = ["seen", "start", "in", "ai"];
 
+/** What the device runs. An iPad's Safari says it is a Mac. */
+export const SYSTEMS = ["iphone", "android", "windows", "mac", "other"] as const;
+export type System = (typeof SYSTEMS)[number];
+/** The system of a user agent (the user agent itself isn't kept); "other":
+ *  Linux, ChromeOS, or none sent. (An iPhone's says "like Mac OS X") */
+export function systemOf(ua: string | null | undefined): System {
+  const s = ua ?? "";
+  if (/iPhone|iPad|iPod/i.test(s)) return "iphone";
+  if (/Android/i.test(s)) return "android";
+  if (/Windows/i.test(s)) return "windows";
+  return /Macintosh|Mac OS X/i.test(s) ? "mac" : "other";
+}
+/** The steps counted per system, in start_device too: step "os:seen",
+ *  device "iphone" (the kinds of browser keep their own rows) */
+export type SystemStep = "seen" | "start" | "signin";
+export const SYSTEM_STEP = "os:";
+async function countSystem(db: D1Database, step: SystemStep, request: Request, brand: Brand): Promise<void> {
+  await db
+    .prepare(`INSERT INTO start_device (day, step, device, brand, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT(day, step, device, brand) DO UPDATE SET n = n + 1`)
+    .bind(new Date().toISOString().slice(0, 10), SYSTEM_STEP + step, systemOf(agentOf(request)), brand.id)
+    .run()
+    .catch((e) => console.error("start system not counted", String(e).slice(0, 120)));
+}
+
 /** One more of a step today, for this kind of browser. Never throws. */
 export async function countDevice(db: D1Database, step: DeviceStep, request: Request, brand: Brand): Promise<void> {
   await db
@@ -219,11 +243,19 @@ export async function countDevice(db: D1Database, step: DeviceStep, request: Req
     .catch((e) => console.error("start device not counted", String(e).slice(0, 120)));
 }
 
-/** One more of a step today (with request: also per kind of browser).
+/** The detail of a Start or a sign-in for the interview (/start/interview;
+ *  a sign-in: "interview-google"). Not in /start's own report (startFunnel,
+ *  its kinds of browser included): those people get no start_flow row, so
+ *  there they would all seem to stop at the sign-in */
+export const FOR_INTERVIEW = "interview";
+
+/** One more of a step today (with request: also per kind of browser, for a
+ *  page seen and /start, and per system).
  *  field: what was given in the home page's website field (waitlist.ts).
  *  Never throws. */
 export async function countStart(db: D1Database, step: "seen" | "start" | "signin" | "stuck" | "field", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
-  if (o.request && step !== "signin" && step !== "stuck" && step !== "field") await countDevice(db, step, o.request, o.brand);
+  if (o.request && (step === "seen" || (step === "start" && o.detail !== FOR_INTERVIEW))) await countDevice(db, step, o.request, o.brand);
+  if (o.request && (step === "seen" || step === "start" || step === "signin")) await countSystem(db, step, o.request, o.brand);
   await db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
     .bind(new Date().toISOString().slice(0, 10), step, o.detail ?? "", o.brand.id, o.lang ?? DEFAULT_LANG)
@@ -255,6 +287,19 @@ export function countLanding(request: Request, env: Env, ctx: Pick<ExecutionCont
   if (from && URL.canParse(from) && new URL(from).host === url.host) return;
   ctx.waitUntil(countStart(env.DB, "seen", { detail: sourceOfView(request, url), brand: brandOfHost(url.hostname), lang, request }));
 }
+
+/** Start pressed on the home page, signed out: its sign-in window opens in
+ *  the page (pages/join.ts), so nothing else tells us. Where there is no
+ *  window (no script, an app's browser) the link opens /start/interview,
+ *  which counts it itself (first-run.ts). */
+export const START_PRESSED_PATH = "/api/start/pressed";
+const PRESSED_PER_DAY = 5000;
+async function countPressed(db: D1Database, request: Request, brand: Brand): Promise<void> {
+  if (!humanAgent(request) || !(await reserveDailyLimit(db, "start_pressed", PRESSED_PER_DAY).catch(() => false))) return;
+  await countStart(db, "start", { detail: FOR_INTERVIEW, brand, lang: visitorLang(request, null), request });
+}
+/** A click on one of our own pages (not a link in an email or on another site) */
+export const fromOurPage = (request: Request): boolean => request.headers.get("sec-fetch-site") === "same-origin";
 
 // ---------- The routes ----------
 
@@ -293,6 +338,11 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (open) return openCarried(request, env, ctx, url, auth, open[1]);
   // The questions' old addresses: /start, which knows where someone is now
   if (OLD_STEP.test(p)) return see(START_PATH);
+  if (p === START_PRESSED_PATH) {
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    if (fromOurPage(request)) ctx.waitUntil(countPressed(env.DB, request, brandOfHost(url.hostname)));
+    return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+  }
   const api = p === START_STATUS_PATH || p === START_INSTALL_PATH;
   const m = p.match(STEP);
   if (!m && !api) return null;
@@ -618,7 +668,7 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
   const details = new Map<string, number>();
   const browsers = { start: perBrand() };
   for (const c of counts) {
-    if (!START_STEPS.includes(c.step)) continue;
+    if (!START_STEPS.includes(c.step) || (c.step !== "seen" && c.detail.startsWith(FOR_INTERVIEW))) continue;
     add(c.day, c.step, Number(c.n));
     if (c.step === "start") browsers.start[brandOf(c.brand).id] += Number(c.n);
     // (where views come from: ways-in.ts, brandReport)

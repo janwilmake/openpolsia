@@ -65,7 +65,7 @@ import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { isReviewAddress, reviewLogin, reviewPage, reviewSignIn } from "./review-login";
 import { recordCountry } from "./founder-country";
-import { START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath } from "./start-flow";
+import { FOR_INTERVIEW, START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { FROM_FIELD } from "./pages/sign-in-choices";
 import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
@@ -226,8 +226,8 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     if (!inAppOf(request)) return new Response(signInPage(request, env, at, { email: String(form?.get("email") || "").trim().slice(0, 254), fromField }), { status: 200, headers: CONSENT_HEADERS });
     via = "email";
   }
-  // From "Get started" (start-flow.ts): the step counted, no one named
-  if (next === START_PATH && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang }));
+  // From Start (start-flow.ts): the step counted, no one named
+  if ((next === START_PATH || next === FIRST_RUN_PATH) && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: next === FIRST_RUN_PATH ? `${FOR_INTERVIEW}-${via}` : via, brand: brandOfHost(url.hostname), lang, request }));
   // Under the line about the terms: kept with the sign-in, stored when it completes
   if (form?.get(AGREED) === "1" && (via === "google" || via === "microsoft")) auth = signInPageAuth(env, url);
   if (via === "google") return (await googleSignInRedirect(auth, request, next, { selectAccount: form?.get("switch") === "1", newUserURL: firstStop(env, next) }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again);
@@ -358,21 +358,26 @@ async function emailLinkPage(
   const at: At = { lang, url, next };
   const token = String((form ? form.get("token") : url.searchParams.get("token")) || "");
   const expired = () => say(at, "expiredTitle", "expired", 410, minutes, again);
-  if (!EMAIL_LINK_TOKEN.test(token)) return expired();
+  const now = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  // Opened again by someone signed in (the email as their way in: 17 Dec
+  // 2026, four times in a quarter of an hour): on to the page, as /sign-in
+  // itself does. The link signs no one in
+  const own = (next === HOME && OWN.exec(url.searchParams.get("own") || "")?.[0]) || "";
+  const onward = url.origin + next + (own ? `?own=${own}` : "");
+  const dead = () => (now && request.method !== "POST" ? see(onward) : expired());
+  if (!EMAIL_LINK_TOKEN.test(token)) return dead();
   const email = await emailLinkAddress(env.DB, token);
-  if (!email) return expired();
+  if (!email) return dead();
   // Never into an account that signs in with Google or Microsoft (checked before it is used up)
   if (await signsInWithGoogle(env.DB, email)) {
     const words = (await providerWords(env.DB, email, stringsOf(lang).signIn.or)) || "Google";
     return say(at, "useTitle", "use", 403, { email, provider: words }, again);
   }
-  const now = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   const current = now ? String(now.user.email || "").toLowerCase() : "";
   if (request.method !== "POST") {
     // Signed in as that address already: on, the link left unused
-    if (current === email) return see(url.origin + next + (next === HOME && OWN.test(url.searchParams.get("own") || "") ? `?own=${url.searchParams.get("own")}` : ""));
+    if (current === email) return see(onward);
     const s = stringsOf(lang).signIn;
-    const own = OWN.exec(url.searchParams.get("own") || "")?.[0];
     const other = now ? fill(s.signsOut, { email: String(now.user.email || "") }) : "";
     return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next, ...(own ? { own } : {}) } }, other, agreeHTML(lang, s.agree));
   }
@@ -395,8 +400,8 @@ async function emailLinkPage(
   if (form!.get(AGREED) === "1") await recordAccepted(env.DB, u.id, "sign-in").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
   // A waiting list's address that came with the link (waitlist.ts)
   if (next === WAITLIST_THANKS_PATH) await keepFromLink(env.DB, token, u.id);
-  const own = next === HOME ? OWN.exec(form!.get("own") || "")?.[0] : undefined;
-  const out = see(url.origin + (own ? `${HOME}?own=${own}` : (!known && firstStop(env, next)) || next));
+  const back = next === HOME ? OWN.exec(form!.get("own") || "")?.[0] : undefined;
+  const out = see(url.origin + (back ? `${HOME}?own=${back}` : (!known && firstStop(env, next)) || next));
   for (const c of r!.headers.getSetCookie()) out.headers.append("Set-Cookie", c);
   // Another account was signed in here: what it left isn't this one's
   if (now) for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);
