@@ -146,7 +146,8 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals-10.html": APPROVALS_URI,
   "ui://openpolsia/overview-7.html": OVERVIEW_URI,
   "ui://openpolsia/delete-company-1.html": DELETE_URI,
-  "ui://openpolsia/domain-1.html": DOMAIN_URI
+  "ui://openpolsia/domain-1.html": DOMAIN_URI,
+  "ui://openpolsia/social-1.html": SOCIAL_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
@@ -187,20 +188,21 @@ const viewMeta = (r: ViewReach, origin: string, domain?: string) => {
   };
 };
 
-/** origin: the platform host (issuerOf) */
-export function appResources(origin: string) {
+/** origin: the platform host (issuerOf); unipile: whether connectUnipile is
+ *  offered (unipile.ts unipileConnectOn), else its view isn't listed */
+export function appResources(origin: string, unipile: boolean) {
   // _meta.ui on the list entry too: claude.ai looks the view up in its stored
   // resources list and reads the view's settings from there
-  return RESOURCES.map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin) }));
+  return RESOURCES.filter((r) => unipile || r.uri !== UNIPILE_URI).map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin) }));
 }
 
 /** resources/read: the view's HTML, or null for an unknown URI. origin: the
  *  platform host (issuerOf); domain: the sandbox origin the host wants
- *  (claudeAppDomain), if any. */
-export function readAppResource(uri: unknown, origin: string, domain?: string) {
+ *  (claudeAppDomain), if any; unipile: as appResources. */
+export function readAppResource(uri: unknown, origin: string, domain?: string, unipile = false) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
   const r = RESOURCES.find((x) => x.uri === current);
-  if (!r) return null;
+  if (!r || (r.uri === UNIPILE_URI && !unipile)) return null;
   return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r, origin, domain) }] };
 }
 
@@ -446,7 +448,7 @@ const TOOLS: McpToolDef[] = [
     title: "Posting rule",
     description:
       "Whether you may approve your own post cards without asking the founder each time (listApprovals shows the rule).\n" +
-      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own approval.\n" +
+      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's) always wait for their own approval.\n" +
       "[stopPostingRule] Stops it at once: every post waits for the founder again.",
     inputSchema: {
       type: "object",

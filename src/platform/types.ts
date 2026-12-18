@@ -355,6 +355,12 @@ export interface Env {
   UNIPILE_DSN?: string;
   UNIPILE_API_KEY?: string;
   UNIPILE_WEBHOOK_SECRET?: string;
+  /** "on": founders can connect a new account through Unipile. Anything else
+   *  (the default): connectUnipile isn't offered to any client. The Claude
+   *  directory refuses a server that signs people in with another service's
+   *  password (18 Dec 2026), so keep it off while we are listed there.
+   *  Accounts connected before keep working until disconnected. */
+  UNIPILE_CONNECT?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */

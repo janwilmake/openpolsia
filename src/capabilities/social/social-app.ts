@@ -25,11 +25,11 @@ import { companyBrand } from "../../platform/brand";
 import { NETWORK_LABEL, companyAccounts, type AccountRow, type SocialNetwork } from "./social";
 import { linkConnectable, ownAccount, whoOf } from "./social-link";
 import { signupAddress } from "./signup-codes";
-import { UNIPILE_LABEL, UNIPILE_OFFERED, unipileConfigured, unipileMonthly } from "./unipile";
+import { UNIPILE_LABEL, UNIPILE_OFFERED, unipileConnectOn, unipileMonthly } from "./unipile";
 import { SIMPLE_ICONS } from "../../platform/pages/brand-icons";
 
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
-export const SOCIAL_URI = "ui://openpolsia/social-1.html";
+export const SOCIAL_URI = "ui://openpolsia/social-2.html";
 /** The working tool (listed as connectSocial show, or connectSocial alone) */
 export const SOCIAL_APP_NAME = "socialAccountsApp";
 /** The rows: the networks a post card goes out on, as the MCP instructions name them */
@@ -93,7 +93,7 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   const signup = await signupAddress(env.DB, { id: x.company.id, slug: x.company.slug }, await companyBrand(env.DB, x.company.id)).catch(() => null);
   const open = rows.filter((r) => r.state === "connect").map((r) => r.network);
   const connected = rows.filter((r) => r.state === "connected").length;
-  const unipile = unipileConfigured(env) ? { networks: UNIPILE_OFFERED.map((n) => UNIPILE_LABEL[n]), price: `${unipileMonthly()} a month per account` } : null;
+  const unipile = unipileConnectOn(env) ? { networks: UNIPILE_OFFERED.map((n) => UNIPILE_LABEL[n]), price: `${unipileMonthly()} a month per account` } : null;
   const link = open.length ? `connectSocial link with companies ["${x.company.slug}"] and networks ${JSON.stringify(open)}` : null;
   const next = connected
     ? "Next, once the founder says they're done here: draft 3 launch posts about the business as post cards (requestApproval kind post), one per message, each with the website's link (it gets ?ref=<network> by itself)."
@@ -114,7 +114,7 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   ].join("\n");
   return {
     content: [{ type: "text", text }],
-    structuredContent: { company: { name: x.company.name, slug: x.company.slug }, networks: rows, open, ...(signup ? { signup } : {}), ...(unipile ? { unipile } : {}) },
+    structuredContent: { company: { name: x.company.name, slug: x.company.slug }, networks: rows, open, ...(signup ? { signup } : {}), ...(unipile ? { own: { label: "Own login (Unipile)", ask: `Connect my own ${unipile.networks.join(" or ")} login through Unipile: tell me the risk first.` } } : {}) },
     isError: false
   };
 }

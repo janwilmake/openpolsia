@@ -69,6 +69,7 @@ import {
   type SocialNetwork
 } from "./social";
 import { PRUNE_AFTER_DAYS, forgetSocialData, pruneSocialData } from "./social-retention";
+import { unipileAgain } from "./unipile";
 
 export const INBOX_KINDS = ["comment", "mention", "dm", "review"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
@@ -700,7 +701,7 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   const label = netLabel(msg.network);
   const account = await messageAccount(env, env.DB, companyId, msg);
   if (!account) return { error: `The ${label} account it came to isn't connected any more: nothing was sent.`, close: true };
-  if (account.last_error === "reconnect") return { error: `The ${label} connection stopped working: the founder connects it again (connectSocial), then approves again.` };
+  if (account.last_error === "reconnect") return { error: `The ${label} connection stopped working: ${account.network.startsWith("unipile_") ? unipileAgain(env, ", then approves again") : "the founder connects it again (connectSocial), then approves again"}.` };
   const p = INBOX_PROVIDERS[msg.network];
   // A provider's own accounts (accounts()): it checks its availability itself
   if (!p?.accounts && (!isSocialNetwork(account.network) || !socialAvailable(env, account.network))) return { error: `${label} isn't available right now. Approve again later.` };

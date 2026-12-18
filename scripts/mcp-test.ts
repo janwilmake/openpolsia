@@ -698,7 +698,7 @@ const APP_TOOLS = ["connectUnipile", "decideCard", "overview", "pendingApprovals
 const ALL_TOOLS = [
   "account", "adBalance", "adCampaign", "adsStatus", "appLogs", "appUsage", "bash", "bashWrite",
   "businessFit", "buyDomain", "buyPhoneNumber", "changeAppData", "changePost", "commitFolder", "companyLog", "companyOverview", "confirmAction",
-  "connectSocial", "connectUnipile", "copyFile", "createCompany", "createRepo", "dailyIdeas", "decideApproval", "deleteApp", "deleteCompany",
+  "connectSocial", "copyFile", "createCompany", "createRepo", "dailyIdeas", "decideApproval", "deleteApp", "deleteCompany",
   "deleteFile", "deployApp", "domainStatus", "domainSteps", "draftReply", "editFile", "emailSetupStatus", "getAnalytics", "importAppData",
   "listApprovals", "listApps", "listCompanies", "listConnections", "listFiles", "listMail", "listRepos", "listSecrets",
   "listSubscribers", "manageRepo", "manageSecret", "manageTeam", "markNoReply", "moveToCompany", "phoneStatus", "promoteApp",
@@ -6045,12 +6045,42 @@ await test("the domain steps view only reads: a replayed old answer, a fresh one
   assert.match(text, /name: "domainSteps", arguments: args\(\{ domain: domain \}\)/);
 });
 
+await test("connectUnipile with Unipile set up: only UNIPILE_CONNECT \"on\" lists it, its view and the panel's words; otherwise no tool list, view or instruction names Unipile and a call is refused", async () => {
+  Object.assign(env, { UNIPILE_DSN: "api9.unipile.com:13443", UNIPILE_API_KEY: "test-key", UNIPILE_WEBHOOK_SECRET: "test-secret" });
+  const ask = async (method: string, params: any = {}) => (await (await rpc(T, { jsonrpc: "2.0", id: 9, method, params })).json()) as any;
+  try {
+    for (const off of [undefined, "off", "1"]) {
+      env.UNIPILE_CONNECT = off;
+      const tools = (await ask("tools/list")).result.tools;
+      assert.ok(tools.length > 50);
+      assert.ok(!tools.some((t: any) => t.name === "connectUnipile"));
+      assert.doesNotMatch(JSON.stringify(tools), /unipile/i, "no tool text names it");
+      const views = (await ask("resources/list")).result.resources.filter((r: any) => r.uri.startsWith("ui://"));
+      for (const v of views) assert.doesNotMatch(JSON.stringify(v) + (await ask("resources/read", { uri: v.uri })).result.contents[0].text, /unipile/i, v.uri);
+      assert.equal((await ask("resources/read", { uri: UNIPILE_URI })).error.code, -32002);
+      const init = await ask("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "x", version: "1" } });
+      assert.doesNotMatch(init.result.instructions, /unipile/i);
+      const call = (await ask("tools/call", { name: "connectUnipile", arguments: { network: "linkedin" } })).result;
+      assert.equal(call.isError, true);
+      assert.match(call.content[0].text, /^Not available: accounts can't be connected with their own login/);
+    }
+    env.UNIPILE_CONNECT = "on";
+    assert.ok((await ask("tools/list")).result.tools.some((t: any) => t.name === "connectUnipile"));
+    assert.ok((await ask("resources/list")).result.resources.some((r: any) => r.uri === UNIPILE_URI));
+    const html = (await ask("resources/read", { uri: UNIPILE_URI })).result.contents[0].text;
+    assert.match(html, /"ui\/initialize"/);
+    new Function([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1]);
+  } finally {
+    for (const k of ["UNIPILE_DSN", "UNIPILE_API_KEY", "UNIPILE_WEBHOOK_SECRET", "UNIPILE_CONNECT"]) delete env[k];
+  }
+});
+
 await test("MCP apps: initialize offers resources; resources/list and read give self-contained views (pendingApprovals, overview, uploadFiles, deleteCompany) that do the handshake in the spec's order; the tools name them", async () => {
   const init = (await (await rpc(T, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } }, clientInfo: { name: "x", version: "1" } } })).json()) as any;
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [UNIPILE_URI, MCP_APP_MIME], [SOCIAL_URI, MCP_APP_MIME], [DOMAIN_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [SOCIAL_URI, MCP_APP_MIME], [DOMAIN_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
     // The approvals view shows a post card's video and images from the platform host
     const resourceDomains = r.uri === APPROVALS_URI ? [ORIGIN] : [];
@@ -6061,7 +6091,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     );
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI, SOCIAL_URI, DOMAIN_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, SOCIAL_URI, DOMAIN_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
     const c = read.result.contents[0];
     assert.equal(c.uri, uri);
@@ -6094,7 +6124,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   // The handshake as the spec has it (and the SDK's App.connect): only
   // ui/initialize until the host answers, then ui/notifications/initialized,
   // then the sizes. Each view's script runs here against a fake host.
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI, SOCIAL_URI, DOMAIN_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, SOCIAL_URI, DOMAIN_URI]) {
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
     const v = runView(text);
     await tick();

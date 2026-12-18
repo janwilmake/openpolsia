@@ -156,9 +156,9 @@
     });
     main.appendChild(grid);
     if (d.signup && d.open.length) main.appendChild(el("div", "foot", "No account yet? Sign up with " + d.signup + ", then Connect."));
-    if (d.unipile) {
+    if (d.own) {
       var u = el("div", "foot");
-      u.appendChild(btn("a", "Own login (Unipile)", function () { say("Connect my own " + d.unipile.networks.join(" or ") + " login through Unipile: tell me the risk first."); }));
+      u.appendChild(btn("a", d.own.label, function () { say(d.own.ask); }));
       main.appendChild(u);
     }
     if (error) main.appendChild(el("div", "err", error));

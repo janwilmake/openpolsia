@@ -13,6 +13,8 @@
 //   panels gets the code in the text, with the rule to show the warning
 //   and ask, and to accept only on the founder's own yes in the chat (as
 //   deleteCompany does).
+// - Offered only with UNIPILE_CONNECT "on" (types.ts): without it no client
+//   gets the tool, and a call from an old tool list is refused.
 // - The founder sees no panel though the client says it shows them:
 //   connectUnipile {network, noPanel: true} gives the text's way.
 // - connectUnipile {network, code, accept: true}: the panel's tick (or that
@@ -23,7 +25,7 @@
 import type { Env } from "../../platform/types";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
 import { reserveDailyLimit } from "../../platform/caps";
-import { CODE_MS, UNIPILE_DOES, UNIPILE_LABEL, UNIPILE_OFFERED, UNIPILE_WARNING, UNIPILE_WARNING_VERSION, acceptUnipile, isUnipileNetwork, unipileMonthly, unipileOfferCode } from "./unipile";
+import { CODE_MS, UNIPILE_DOES, UNIPILE_LABEL, UNIPILE_OFF, UNIPILE_OFFERED, UNIPILE_WARNING, UNIPILE_WARNING_VERSION, acceptUnipile, isUnipileNetwork, unipileMonthly, unipileOfferCode } from "./unipile";
 
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
 export const UNIPILE_URI = "ui://openpolsia/unipile-1.html";
@@ -61,6 +63,7 @@ export async function connectUnipileCall(
   x: { userId: string; grantId: string; origin: string; companyId: string; panel: boolean; fromView: boolean },
   a: Record<string, unknown>
 ): Promise<McpCallAnswer> {
+  if (env.UNIPILE_CONNECT !== "on") return fail(UNIPILE_OFF);
   const network = String(a.network || "");
   if (!isUnipileNetwork(network) || !UNIPILE_OFFERED.includes(network)) return fail(`network: one of ${UNIPILE_OFFERED.join(", ")} (Messenger and X aren't offered by Unipile now).`);
   const label = UNIPILE_LABEL[network];

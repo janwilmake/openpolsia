@@ -4,6 +4,7 @@
 // unipile (also part of social and mcp). The real worker with every
 // migration on Node's SQLite, the company tools on a fake company
 // (app-fakes.ts), Unipile mocked at fetch.
+// - UNIPILE_CONNECT not "on" (the default): nothing offered, no code, no link.
 // - Off ("Not available yet") until UNIPILE_DSN, UNIPILE_API_KEY and
 //   UNIPILE_WEBHOOK_SECRET are set; Messenger and X aren't offered; the card gate.
 // - connectUnipile's panel: the warning word for word (with who sees the
@@ -38,7 +39,7 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { connectedChannels, socialPublisher } from "../src/capabilities/social/social";
-import { UNIPILE, UNIPILE_MONTH_MICROS, UNIPILE_WARNING, notifySignature, unipileTick } from "../src/capabilities/social/unipile";
+import { UNIPILE, UNIPILE_MONTH_MICROS, UNIPILE_WARNING, disconnectUnipile, notifySignature, unipileTick } from "../src/capabilities/social/unipile";
 import { handleUnipileHook } from "../src/capabilities/social/unipile-connect";
 import { runAppTool } from "../src/mcp/mcp-apps";
 import { argsSummary } from "../src/mcp/mcp";
@@ -126,12 +127,14 @@ const notes: string[] = [];
 const forgot: string[] = [];
 const pruned: string[] = [];
 const UNIPILE_ENV = { UNIPILE_DSN: DSN, UNIPILE_API_KEY: API_KEY, UNIPILE_WEBHOOK_SECRET: HOOK_SECRET };
+// The switch (types.ts UNIPILE_CONNECT): on for these checks, off in its own
 const env: any = {
   DB,
   BETTER_AUTH_URL: ORIGIN,
   BETTER_AUTH_SECRET: SECRET,
   GOOGLE_CLIENT_ID: "google-client",
   GOOGLE_CLIENT_SECRET: "google-secret",
+  UNIPILE_CONNECT: "on",
   COMPANY_DO: {
     idFromName: (n: string) => n,
     get: (id: string) => ({ mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`), socialInboxForget: async (key: string) => (forgot.push(`${id}:${key}`), 0), socialInboxPrune: async () => (pruned.push(id), 0) })
@@ -288,6 +291,22 @@ const leakFree = (what: string, ...extra: string[]) => {
 };
 
 // ---------- Off until set up ----------
+
+await test("UNIPILE_CONNECT not \"on\" (the default), though Unipile is set up: no offer, no code, no sign-in link, nothing sent to Unipile", async () => {
+  setUnipile(true);
+  // A code made while it was on is worth nothing once it is off
+  const made = await uni({ network: "linkedin" });
+  assert.equal(made.isError, false, made.text);
+  for (const off of [undefined, "", "off", "1"]) {
+    env.UNIPILE_CONNECT = off;
+    assert.match((await uni({ network: "linkedin" })).json.error, /^Not available: accounts can't be connected with their own login/);
+    assert.match((await uni({ network: "linkedin", code: made.meta.code, accept: true }, { fromView: true })).json.error, /^Not available: /);
+    assert.equal((await tool("listSocialAccounts")).json.unipile, undefined, "no offer");
+  }
+  assert.equal(seen.length, 0, "nothing sent to Unipile");
+  env.UNIPILE_CONNECT = "on";
+  main.prepare("DELETE FROM social_connect_link").run();
+});
 
 await test("off until UNIPILE_DSN, UNIPILE_API_KEY and UNIPILE_WEBHOOK_SECRET are set: Not available yet; the webhooks refuse", async () => {
   setUnipile(false);
@@ -945,6 +964,56 @@ await test("the inbox's daily prune reaches companies whose only accounts are th
 await test("never a secret in a panel's answer, a note, the activity or the call log", async () => {
   const r = await uni({ network: "whatsapp" });
   leakFree("everything", r.text, JSON.stringify(r.data), JSON.stringify(r.meta), JSON.stringify(seen.map((s) => [s.url.toString(), s.json, s.form])));
+});
+
+await test("UNIPILE_CONNECT off: a connected account keeps its month; a stopped login is never charged (also when its month was unpaid), kept for the grace in case it works again, then disconnected, and nobody is sent to connectUnipile", async () => {
+  const key = await connect("telegram", "acc-off");
+  env.UNIPILE_CONNECT = undefined;
+  try {
+    const charged = () => q("SELECT * FROM wallet_ledger WHERE kind = 'social'").length;
+    const before = charged();
+    await unipileTick(env, Date.parse(acct(key).paid_until) + 1000);
+    assert.equal(charged(), before + 1, "connected: its month goes on");
+    assert.equal(acct(key).status, "connected");
+    const told = notes.length;
+    await hook({ AccountStatus: { account_id: "acc-off", message: "CREDENTIALS" } });
+    assert.equal(acct(key).status, "reconnect");
+    const mine = (await tool("listSocialAccounts")).json.accounts.find((a: any) => a.account === `telegram:${key}`);
+    assert.match(mine.status, /its login stopped/);
+    assert.doesNotMatch(mine.status + notes.slice(told).join(" "), /connectUnipile/);
+    // The month is up a day after the login stopped (within the grace)
+    main.prepare("UPDATE unipile_account SET paid_until = ? WHERE account_key = ?").run(new Date(Date.now() + 86400_000).toISOString(), key);
+    const keep = balance();
+    await unipileTick(env, Date.now() + 86400_000 + 1000);
+    assert.equal(charged(), before + 1, "no month charged for a login that can't be made again");
+    assert.equal(balance(), keep);
+    assert.equal(acct(key).status, "reconnect", "kept for the grace: a short stop loses no account");
+    // It works again: the next run charges its month, and the old stop no longer counts
+    await hook({ AccountStatus: { account_id: "acc-off", message: "OK" } });
+    assert.equal(acct(key).status, "connected");
+    assert.equal(await disconnectUnipile(env, { account_key: key }, Date.now(), new Date().toISOString()), false, "a run that read it as stopped doesn't remove it once it works");
+    await unipileTick(env, Date.now() + 86400_000 + 1000);
+    assert.equal(charged(), before + 2, "works again: charged");
+    // Unpaid, then its login stops too: credit comes back, still nothing charged
+    main.prepare("UPDATE unipile_account SET status = 'unpaid', unpaid_since = ?, paid_until = ? WHERE account_key = ?").run(new Date().toISOString(), new Date(Date.now() - 3 * 86400_000).toISOString(), key);
+    await hook({ AccountStatus: { account_id: "acc-off", message: "CREDENTIALS" } });
+    assert.equal(acct(key).status, "unpaid");
+    assert.ok(acct(key).reconnect_since, "the stop is noted");
+    await unipileTick(env, Date.now());
+    assert.equal(charged(), before + 2, "unpaid and stopped: not charged");
+    // With the switch on the founder can connect it again: paid, it still says so
+    env.UNIPILE_CONNECT = "on";
+    await unipileTick(env, Date.now());
+    assert.equal(charged(), before + 3);
+    assert.equal(acct(key).status, "reconnect", "a paid month doesn't make a stopped login connected");
+    env.UNIPILE_CONNECT = undefined;
+    await unipileTick(env, Date.now() + 8 * 86400_000);
+    assert.equal(charged(), before + 3);
+    assert.equal(acct(key).status, "disconnected");
+    assert.equal(accounts.has("acc-off"), false, "deleted at Unipile");
+  } finally {
+    env.UNIPILE_CONNECT = "on";
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
