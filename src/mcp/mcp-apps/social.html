@@ -155,7 +155,7 @@
       grid.appendChild(tile);
     });
     main.appendChild(grid);
-    if (d.signup && d.open.length) main.appendChild(el("div", "foot", "No account yet? Sign up with " + d.signup + ", then Connect."));
+    if (d.open.length) main.appendChild(el("div", "foot", "No account yet? Sign up at the network first, then Connect."));
     if (d.own) {
       var u = el("div", "foot");
       u.appendChild(btn("a", d.own.label, function () { say(d.own.ask); }));

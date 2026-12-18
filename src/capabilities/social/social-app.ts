@@ -5,9 +5,8 @@
 //
 // - A tile per network (SOCIAL_APP_NETWORKS), its logo (socialView):
 //   connected (its handle), or grey with one button, or "soon" (the
-//   network's app isn't open to everyone yet). One line under them: sign up
-//   with the company's sign-up email (signup-codes.ts), so the codes the
-//   networks send come to the company. The text has each network's own
+//   network's app isn't open to everyone yet). One line under them: no
+//   account yet, sign up there first. The text has each network's own
 //   sign-up (SIGN_UP).
 // - The button opens the social link (social-link.ts, connectSocial link):
 //   one page where the founder, on any device, or whoever they send it to,
@@ -22,10 +21,8 @@
 import type { Env } from "../../platform/types";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
 import { chatGptNetworks } from "../../mcp/mcp-chatgpt";
-import { companyBrand } from "../../platform/brand";
 import { NETWORK_LABEL, companyAccounts, type AccountRow, type SocialNetwork } from "./social";
 import { linkConnectable, ownAccount, whoOf } from "./social-link";
-import { signupAddress } from "./signup-codes";
 import { UNIPILE_LABEL, UNIPILE_OFFERED, unipileConnectOn, unipileMonthly } from "./unipile";
 import { SIMPLE_ICONS } from "../../platform/pages/brand-icons";
 
@@ -93,7 +90,6 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   const all = socialRows(env, await companyAccounts(env.DB, x.company.id));
   // ChatGPT: no row to connect a network with a pasted password (mcp-chatgpt.ts)
   const rows = x.chatgpt ? all.filter((r) => r.state === "connected" || chatGptNetworks([r.network]).length) : all;
-  const signup = await signupAddress(env.DB, { id: x.company.id, slug: x.company.slug }, await companyBrand(env.DB, x.company.id)).catch(() => null);
   const open = rows.filter((r) => r.state === "connect").map((r) => r.network);
   const connected = rows.filter((r) => r.state === "connected").length;
   const unipile = unipileConnectOn(env) ? { networks: UNIPILE_OFFERED.map((n) => UNIPILE_LABEL[n]), price: `${unipileMonthly()} a month per account` } : null;
@@ -104,7 +100,6 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   const text = [
     `Social accounts of ${x.company.name}:`,
     ...rows.map((r) => `- ${rowText(r)}`),
-    ...(signup ? [`New accounts: sign up with ${signup}; the codes the networks email there show on the social link's page.`] : []),
     x.panel
       ? open.length
         ? "A panel shows the founder these rows: each button opens the social link, where they (on any device) or someone they send it to sign up and connect. Nothing to do until they say they're done; socialMedia accounts then shows what is connected."
@@ -117,7 +112,7 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   ].join("\n");
   return {
     content: [{ type: "text", text }],
-    structuredContent: { company: { name: x.company.name, slug: x.company.slug }, networks: rows, open, ...(signup ? { signup } : {}), ...(unipile ? { own: { label: "Own login (Unipile)", ask: `Connect my own ${unipile.networks.join(" or ")} login through Unipile: tell me the risk first.` } } : {}) },
+    structuredContent: { company: { name: x.company.name, slug: x.company.slug }, networks: rows, open, ...(unipile ? { own: { label: "Own login (Unipile)", ask: `Connect my own ${unipile.networks.join(" or ")} login through Unipile: tell me the risk first.` } } : {}) },
     isError: false
   };
 }

@@ -122,7 +122,10 @@ export function unipileBase(env: Partial<Env> | undefined): { api: string; apiUr
 export const unipileConfigured = (env: Partial<Env> | undefined): boolean => !!(env?.BETTER_AUTH_SECRET && env.UNIPILE_API_KEY && env.UNIPILE_WEBHOOK_SECRET && unipileBase(env));
 /** Whether founders can connect a new account through Unipile (types.ts
  *  UNIPILE_CONNECT). Off: no tool, no panel, no offer, no code, no sign-in
- *  link; what is connected keeps working. */
+ *  link; what is connected keeps working. Before it goes on again: the texts
+ *  of connectSocial, socialInbox, replySocial and changePost say every
+ *  account goes through its network's official API, and Anthropic's directory
+ *  refuses an app that acts through a personal session (18 Dec 2026). */
 export const unipileConnectOn = (env: Partial<Env> | undefined): boolean => env?.UNIPILE_CONNECT === "on" && unipileConfigured(env);
 export const UNIPILE_OFF = "Not available: accounts can't be connected with their own login. connectSocial connects the networks officially.";
 /** A login that stopped, in words for the AI: it can only be made again while

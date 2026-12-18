@@ -54,7 +54,7 @@ SELECT kind, from_number, to_number, status, transcript, datetime(at_ms / 1000, 
 
 The company's number can also be its WhatsApp Business number (Meta's and Twilio's per-message fees + 10%, in the phone's daily usage).
 
-1. `phoneStatus` action "whatsapp" gives the founder's sign-up link. They open it signed in (a computer is easiest), pick the number and the display name (their business's own name), and in Meta's popup pick or create their own Meta business and WhatsApp account. Meta texts a code to the number: it shows on our page. The popup allows 60 minutes.
+1. `phoneStatus` action "whatsapp" gives the founder's sign-up link. They open it signed in (a computer is easiest), pick the number and the display name (their business's own name), and in Meta's popup pick or create their own Meta business and WhatsApp account. Meta texts a code to the number: it reaches the founder by email like any text (the phone app must be live), and they type it in the popup themselves. The popup allows 60 minutes.
 2. `phoneStatus` action "whatsapp" again: "registering" turns "on" within minutes. A failed registration: `setupPhone` action "whatsapp" tries again.
 3. Messages arrive in the social inbox; answers go through it with the founder's approval. Free-form only within 24 hours of the customer's last message. Outside it, an approved template: `setupPhone` action "template" (name, body with {{1}}, category UTILITY or MARKETING, an example per variable), Meta approves in minutes to a day (`phoneStatus` action "templates"); the answer then carries the template's ID and its values as meta.
 4. Until Meta verifies the business, 250 new conversations a day. A marketing template goes only to someone who wrote to the company's WhatsApp before.
