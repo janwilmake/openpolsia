@@ -97,7 +97,7 @@ export const fr: Strings = {
     other: "Autre",
     claude: "Toutes les offres, même Free",
     gemini: "Compte personnel, en anglais",
-    grok: "Sur le web ou dans l'app",
+    grokBot: "Dans son app, sur téléphone ou ordinateur",
     text: "Par iMessage ou WhatsApp",
     us: "États-Unis uniquement",
     notOnPhone: "Non disponible sur mobile",
