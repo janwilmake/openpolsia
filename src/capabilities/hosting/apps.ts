@@ -2262,21 +2262,22 @@ export class CompanyApps {
     const look = () => this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
     let status = look();
     // Pricing v3: the account's free allowance first, in small draws
-    if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
+    if (this.usage.allowanceMode) {
+      await this.oneDraw(() => this.drawAllowanceFor(look(), month, now));
       status = look();
     }
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
-      status = look();
-      if (this.wallet.wants(status, now)) {
-        let drew = await this.wallet.draw(status, now);
+      await this.oneDraw(async () => {
+        const st = look();
+        if (!this.wallet.wants(st, now)) return false;
+        const drew = await this.wallet.draw(st, now);
         // Who pays changed unseen: first settled, then their draw
-        if (!drew && this.wallet.payerDue(now) && (await settle())) {
-          status = look();
-          drew = this.wallet.wants(status, now) && (await this.wallet.draw(status, now));
-        }
-        if (drew) status = look();
-      }
+        if (drew || !this.wallet.payerDue(now) || !(await settle())) return drew;
+        const again = look();
+        return this.wallet.wants(again, now) && (await this.wallet.draw(again, now));
+      });
+      status = look();
     }
     const unsure = this.unsureBudget(tier, status, now);
     const ceiling = unsure && this.pastUndecided(tier, status, now);
@@ -2379,13 +2380,15 @@ export class CompanyApps {
   /** A call's most (`amount` of its metric) held in the monthly budget next
    *  to every other call running now (AI's, Google Places'), or why not.
    *  Checked and held in one synchronous step, so calls at once can't pass
-   *  the budget together. */
+   *  the budget together. One draw at a time (oneDraw): the others wait for it
+   *  and look again. */
   private async holdInBudget(name: string, id: string, metric: "ai_neurons" | "places_micros", amount: number, refused: (tier: Tier) => string | null, less: string): Promise<string | null> {
     const most = amount * USAGE_PRICES[metric];
     this.usage.expireHolds();
     await this.usageStatus();
     for (let tries = 0; ; tries++) {
       const tier = await this.tier();
+      while (this.drawing) await this.drawing;
       const now = Date.now();
       const month = monthOf(now);
       const raise = this.raiseAllowed(tier);
@@ -2400,13 +2403,29 @@ export class CompanyApps {
       }
       // Not yet: more of the account's allowance, then of its wallet
       const asked = { ...st, cost };
-      const more = tries < 3 && ((this.usage.allowanceMode && (await this.drawAllowanceFor(asked, month, now))) || (!!st.wallet?.drawable && raise && (await this.wallet.draw(asked, now))));
+      // (D1 failed on the draw this call waited for: not asked again by each)
+      const allowance = this.usage.allowanceMode && now - this.allowanceFailedAt >= WALLET.retryMs;
+      const wallet = !!st.wallet?.drawable && raise && !this.wallet.unsure(now);
+      const more = tries < 3 && (await this.oneDraw(async () => (allowance && (await this.drawAllowanceFor(asked, month, now))) || (wallet && (await this.wallet.draw(asked, now)))));
       if (!more) {
         if (this.unsureBudget(tier, { ...st, cost: st.cap, reached: true }, now)) return "The company's monthly budget couldn't be checked just now: try again in a minute.";
         const left = Math.max(0, st.cap - st.cost - this.heldCost(st, 0));
         return `The company's monthly budget can't cover this call: it could cost up to $${most.toFixed(most < 0.01 ? 4 : 2)}, and $${left.toFixed(left < 0.01 ? 4 : 2)} is left${this.usage.heldUsd() > 0 ? " next to the calls running now" : ""}. ${less}, or the founder tops up the wallet or raises its cap on the billing page.`;
       }
     }
+  }
+
+  /** The draw (allowance or wallet) under way */
+  private drawing: Promise<void> | null = null;
+  /** Draw one at a time: `draw` starts after the draws before it, and looks
+   *  for itself whether more is still needed. Calls at once would else each
+   *  draw a hold of their own, and together hold the whole wallet for a few
+   *  cents of use. */
+  private async oneDraw(draw: () => Promise<boolean>): Promise<boolean> {
+    while (this.drawing) await this.drawing;
+    const now = draw().finally(() => (this.drawing = null));
+    this.drawing = now.then(() => {}, () => {});
+    return now;
   }
 
   /** Google Places calls of each app in the last minute (PLACES_LIMITS.perMinute) */

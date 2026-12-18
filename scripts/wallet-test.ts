@@ -482,6 +482,35 @@ await test("many small companies on one wallet: each holds about what it uses, n
   }
 });
 
+await test("sixty AI calls at once on a small wallet: one draw at a time, so all fit and the wallet isn't held for calls that cost cents", async () => {
+  const { db, d1 } = freshDb();
+  reconciledNow(db);
+  await credit(d1, 5);
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    // D1 takes a moment, as live: the calls really overlap
+    c.workerEnv.DB = new Proxy(d1 as any, { get: (t, p) => (p === "prepare" ? (sql: string) => slow(t.prepare(sql)) : t[p]) });
+    c.workerEnv.RECONCILE_OK = "true";
+    (c.apps as any).o.allowanceMode = async () => true;
+    db.exec("CREATE TABLE IF NOT EXISTS allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, month))");
+    // The account's free $2 is used up by its other companies
+    db.prepare("INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', ?, ?, '')").run(monthOf(Date.now()), 2 * M);
+    c.write("apps/chat/index.js", "export default { fetch: () => new Response('x') }");
+    c.write("apps/chat/openpolsia.json", '{"ai": true}');
+    assert.ok(!(await c.apps.deploy({ name: "chat", goLive: true }, "acme")).error);
+    const all = await Promise.all([...Array(60)].map((_, i) => c.apps.aiHold("chat", "production", `h${i}`, 0.01 / USAGE_PRICES.ai_neurons)));
+    assert.deepEqual(all.filter((x) => x !== null), []);
+    const held = (await walletNumbers(d1, "u1")).reserved / M;
+    assert.ok(held >= 0.6 && held < 3, `held ${held}`);
+  } finally {
+    c.cleanup();
+  }
+});
+function slow(s: any): any {
+  const later = (f: string) => async () => (await new Promise((r) => setTimeout(r, 2)), s[f]());
+  return { bind: (...a: any[]) => slow(s.bind(...a)), first: later("first"), all: later("all"), run: later("run"), runNow: () => s.runNow() };
+}
+
 await test("isDbTrouble: Cloudflare's messages for a database in trouble, never a query's own error", () => {
   for (const m of [OVERLOADED, "D1_ERROR: D1 DB is overloaded. Too many requests queued.", "D1 DB reset because its code was updated.", "Network connection lost.", "D1_ERROR: Currently processing a long-running import.", "Internal error in D1 DB storage caused object to be reset.", "Cannot resolve D1 DB due to transient issue on remote node.", "D1_ERROR: internal error; reference = abc"]) assert.equal(isDbTrouble(new Error(m)), true, m);
   for (const m of [CONSTRAINT, "D1_ERROR: no such table: wallet_month: SQLITE_ERROR", "D1_ERROR: near \"FRM\": syntax error: SQLITE_ERROR", "D1_ERROR: Exceeded maximum DB size", "x is not a function"]) assert.equal(isDbTrouble(new Error(m)), false, m);
