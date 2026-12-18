@@ -129,9 +129,6 @@
 
     /* The demo: what the scene shows, then the Claude app on a phone */
     .demo-col { justify-self: center; display: flex; flex-direction: column; align-items: center; gap: var(--s3); width: 340px; max-width: 100%; }
-    .cap { display: grid; text-align: center; font-size: 19px; line-height: 1.25; letter-spacing: -0.2px; }
-    .cap span { grid-area: 1 / 1; opacity: 0; transition: opacity 0.5s ease; }
-    .cap span.on { opacity: 1; }
     /* The Claude app on a phone */
     .device {
       --cl-bg: #faf9f5; --cl-ink: #141413; --cl-muted: #73726c; --cl-you: #f0eee6; --cl-line: rgba(20, 19, 15, 0.1);
@@ -188,9 +185,8 @@
     /* The newsletter as a draft, before it goes out */
     .mailc { margin: 12px 0 0 34px; padding: 10px; border-radius: 14px; border: 1px solid var(--cl-line); font-size: 12px; }
     .mailc .mh { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-    .mailc { cursor: pointer; }
-    .mailc .mopen { font: inherit; font-weight: 600; line-height: 1.3; text-align: left; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-    .mailc .mopen:focus-visible, .mailc .btns button:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; }
+    .mailc .mh b { line-height: 1.3; }
+    .mailc .btns button:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; }
     .mailc .mh span { flex: none; padding: 1px 6px; border-radius: 6px; background: var(--cl-you); color: var(--cl-muted); font-size: 10.5px; }
     .mailc .strip { height: 30px; margin: 8px 0; border-radius: 7px; background: linear-gradient(90deg, #e9b98a, #c97a3a 60%, #8a4f22); }
     .mailc > i { display: block; height: 5px; margin-top: 5px; border-radius: 3px; background: var(--cl-line); }
@@ -202,19 +198,30 @@
     .mailc .b1 { background: #D97757; color: #fff; border: 0; }
     .mailc .b2 { background: none; color: inherit; border: 1px solid var(--cl-line); }
     .mailc .b1.tap { transform: scale(0.92); filter: brightness(0.85); }
+    /* The demo taps its own buttons: a fingertip's press on Send and on the red end-call button */
+    .mailc .b1 { position: relative; }
+    .mailc .b1.tap::after, .endcall.tap::after { content: ""; position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%; background: rgba(255, 255, 255, 0.6); animation: press 0.45s ease-out forwards; pointer-events: none; }
+    @keyframes press { from { transform: scale(0.4); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
     .mailc .b1.glow { animation: glow 1.2s ease-in-out infinite; }
     @keyframes glow { 50% { box-shadow: 0 0 0 5px rgba(217, 119, 87, 0.35); } }
     .mailc .sched { display: none; font-style: normal; color: #3aa37a; font-weight: 600; font-size: 11px; }
     .mailc.scheduled .sched { display: inline; }
     .mailc.scheduled .b1, .mailc.scheduled .b2 { display: none; }
-    .site { color: #2b7de9; text-decoration: none; }
-    .site:hover { text-decoration: underline; }
+    .site { color: #2b7de9; }
+    /* Scene 3's result: one number, small, plainly the example's */
+    .stat { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 10px; margin: 14px 0 0 34px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--cl-line); font-size: 12px; color: var(--cl-muted); }
+    .stat b { font-size: 18px; color: #3aa37a; font-variant-numeric: tabular-nums; }
+    .stat svg { grid-column: 1 / 3; width: 100%; height: 22px; margin-top: 6px; fill: none; stroke: #3aa37a; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     @media (prefers-color-scheme: dark) { .site { color: #74a9ff; } }
     .pic span { display: block; padding: 7px 6px 0; }
-    /* Which scene: three bars, the current one filling for the scene's time */
-    /* (above the phone, under the caption: they follow a swipe too) */
-    .nav { display: flex; gap: 6px; width: 282px; max-width: 100%; }
-    .seg { flex: 1; height: 16px; padding: 6px 0; border: 0; background: none; cursor: pointer; }
+    /* Which scene: four bars, the current one filling for the scene's time */
+    /* (above the phone: they follow a swipe too) */
+    /* Each with its header: two lines at most, so the bars stay in one row */
+    .nav { display: flex; gap: var(--s2); width: 100%; }
+    .seg { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s1) 0 var(--s2); border: 0; background: none; color: var(--muted); font: 600 12px/1.25 var(--sans); text-align: center; cursor: pointer; }
+    .seg span { display: flex; align-items: flex-end; justify-content: center; height: 2.5em; hyphens: manual; }
+    .seg[aria-current="true"] { color: var(--ink); }
+    .seg:hover { color: var(--ink); }
     .seg i { display: block; height: 4px; border-radius: 2px; background: var(--rule); overflow: hidden; }
     .seg i::before { content: ""; display: block; height: 100%; width: 0; background: var(--ink); }
     .seg.done i::before, .seg[aria-current="true"] i::before { width: 100%; }
@@ -274,7 +281,7 @@
 
     /* Start, kept in reach on a phone: a bar at the bottom once the hero's
        Start is out of view, gone when it's back (the script below). Fixed,
-       so nothing moves; under the modal and the sign-in window */
+       so nothing moves; under the sign-in window */
     .sticky-start { display: none; }
     @media (max-width: 720px) {
       .sticky-start {
@@ -311,64 +318,6 @@
       .scene li, .scene.slide, .sticky-start, .sticky-start.on { transition: none; }
       .play li.seq.now i { animation: none; }
     }
-    /* The modal: the demo bakery's site, or the newsletter as an email */
-    .modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; font-family: var(--sans); }
-    .modal[hidden] { display: none; }
-    .mback { position: absolute; inset: 0; background: rgba(10, 10, 8, 0.55); }
-    .mbox { position: relative; display: flex; flex-direction: column; width: min(760px, 100%); max-height: min(90vh, 860px); border-radius: 14px; overflow: hidden; background: #fff; color: #1c1917; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35); }
-    .mbar { display: flex; align-items: center; gap: 10px; padding: 9px 10px 9px 14px; background: #f1efe9; border-bottom: 1px solid #e2ded5; }
-    .mbar .tl { display: flex; gap: 6px; } .mbar .tl i { width: 11px; height: 11px; border-radius: 50%; background: #dcd7cc; }
-    .mbar .url { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; border-radius: 8px; background: #fff; font-size: 13px; color: #57534e; white-space: nowrap; overflow: hidden; }
-    .mbar .url svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; }
-    .mx { flex: none; width: 30px; height: 30px; border: 0; border-radius: 8px; background: none; color: #57534e; font-size: 20px; line-height: 1; cursor: pointer; }
-    .mx:hover { background: #e6e2d9; }
-    .modal :focus-visible { outline: 2px solid #c2512a; outline-offset: 2px; }
-    .mbody { flex: 1; overflow: auto; overscroll-behavior: contain; }
-    .rb { background: #fffaf3; color: #2b1d14; }
-    .rb nav { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; font-size: 14px; }
-    .rb nav b { font-family: var(--serif); font-size: 21px; color: #9a3d1e; }
-    .rb nav span { display: flex; gap: 16px; color: #5b4333; }
-    .rb .hero { position: relative; height: 300px; }
-    .rb .hero img, .rb .grid img, .em img { display: block; width: 100%; height: 100%; object-fit: cover; background: #ead9c4; }
-    .rb .hero div { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 24px; background: linear-gradient(rgba(30, 15, 5, 0) 25%, rgba(30, 15, 5, 0.78)); color: #fff; }
-    .rb h2 { font-family: var(--serif); font-size: 36px; line-height: 1.1; }
-    .rb .hero p { margin: 6px 0 14px; max-width: 30em; font-size: 15px; }
-    .rb .btn, .em .btn { align-self: flex-start; display: inline-block; padding: 11px 20px; border: 0; border-radius: 999px; background: #c2512a; color: #fff; font: 600 15px var(--sans); text-decoration: none; cursor: pointer; }
-    .rb section { padding: 22px 20px 6px; }
-    .rb h3 { font-family: var(--serif); font-size: 22px; margin-bottom: 12px; }
-    .rb .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-    .rb .grid img { aspect-ratio: 1; height: auto; border-radius: 10px; }
-    .rb .grid b { display: block; margin-top: 7px; font-size: 14px; }
-    .rb .grid span { font-size: 14px; color: #8a5a3c; }
-    .rb .about p { max-width: 36em; line-height: 1.6; color: #4a3426; }
-    .rb .news { margin: 18px 20px 6px; padding: 20px; border-radius: 14px; background: #f6e7d6; }
-    .rb .news h3 { margin-bottom: 0; }
-    .rb .news form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-    .rb .news input { flex: 1; min-width: 180px; padding: 11px 15px; border: 1px solid #d9c3a9; border-radius: 999px; background: #fff; font: 15px var(--sans); color: #2b1d14; }
-    .rb .news .thx { margin-top: 12px; font-weight: 600; color: #2f6b47; }
-    .rb .foot { padding: 18px 20px 24px; font-size: 12px; color: #8a6d58; }
-    .em { padding: 18px; background: #f4f2ee; }
-    .em .meta { max-width: 560px; margin: 0 auto 12px; font-size: 13px; line-height: 1.6; color: #57534e; }
-    .em .meta b { color: #1c1917; }
-    .em .paper { max-width: 560px; margin: 0 auto; overflow: hidden; border-radius: 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
-    .em .paper img { height: auto; aspect-ratio: 56 / 24; }
-    .em .paper div { padding: 20px 22px 24px; }
-    .em h2 { margin-bottom: 10px; font-family: var(--serif); font-size: 24px; line-height: 1.2; color: #9a3d1e; }
-    .em p { margin-bottom: 11px; line-height: 1.6; color: #3a2a20; }
-    .em small { display: block; padding: 14px; text-align: center; font-size: 11.5px; color: #8a8580; }
-    .em small a { color: inherit; }
-    .mfoot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #e2ded5; background: #faf9f6; }
-    .mfoot button { padding: 9px 18px; border-radius: 999px; font: 600 14px var(--sans); cursor: pointer; }
-    .mfoot .ms { border: 0; background: #D97757; color: #fff; }
-    .mfoot .mc { border: 1px solid #d6d1c7; background: #fff; color: #1c1917; }
-    @media (max-width: 640px) {
-      .modal { padding: 0; }
-      .mbox { width: 100%; max-height: 100%; height: 100%; border-radius: 0; }
-      .rb .grid { grid-template-columns: repeat(2, 1fr); }
-      .rb .hero { height: 240px; }
-      .rb h2 { font-size: 30px; }
-      .mbar .tl { display: none; }
-    }
     {{logosCss}}
     {{langCss}}
   </style>
@@ -391,8 +340,7 @@
     </div>
 
     <div class="demo-col">
-    <p class="cap" aria-hidden="true"><span class="on">{{cap1}}</span><span>{{cap2}}</span><span>{{cap3}}</span></p>
-    <div class="nav"><button type="button" class="seg" aria-label="{{show1}}" aria-current="true" aria-controls="demo"><i></i></button><button type="button" class="seg" aria-label="{{show2}}" aria-controls="demo" data-ms="13000"><i></i></button><button type="button" class="seg" aria-label="{{show3}}" aria-controls="demo"><i></i></button></div>
+    <div class="nav"><button type="button" class="seg" aria-label="{{tab1}}, {{show1}}" aria-current="true" aria-controls="demo"><span>{{tab1}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab2}}, {{show2}}" aria-controls="demo" data-ms="13000"><span>{{tab2}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab3}}, {{show3}}" aria-controls="demo" data-ms="10000"><span>{{tab3}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab4}}, {{show4}}" aria-controls="demo"><span>{{tab4}}</span><i></i></button></div>
     <div class="device">
       <div class="screen">
         <span class="island" aria-hidden="true"></span>
@@ -411,10 +359,16 @@
             <p class="you callb seq"><b class="ph"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><span class="wave" aria-hidden="true"><i style="--h:5"></i><i style="--h:9"></i><i style="--h:14"></i><i style="--h:8"></i><i style="--h:12"></i><i style="--h:6"></i><i style="--h:10"></i><i style="--h:13"></i><i style="--h:7"></i><i style="--h:4"></i></span><span>{{d2Call}}</span></p>
             <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
             <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Story}}</span></li></ul>
-            <div class="mailc seq"><div class="mh"><button type="button" class="mopen">{{d2Subject}}</button><span>{{d2Draft}}</span></div><div class="strip"></div><i></i><i></i><i class="s"></i><div class="to">{{d2To}}</div><div class="btns"><button type="button" class="b1">{{d2Send}}</button><button type="button" class="b2">{{d2Schedule}}</button><em class="sched">{{d2Scheduled}}</em></div></div>
+            <div class="mailc seq"><div class="mh"><b>{{d2Subject}}</b><span>{{d2Draft}}</span></div><div class="strip"></div><i></i><i></i><i class="s"></i><div class="to">{{d2To}}</div><div class="btns"><button type="button" class="b1">{{d2Send}}</button><button type="button" class="b2">{{d2Schedule}}</button><em class="sched">{{d2Scheduled}}</em></div></div>
             <ul><li class="seq" data-wait=".b1"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Sent}}</span><span class="nets one">{{mail}}</span></li></ul>
           </section>
           <section class="scene" aria-roledescription="slide" aria-label="{{show3}}" hidden>
+            <p class="you seq">{{dcAsk}}</p>
+            <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
+            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{dcLeave}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{dcSticky}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{dcTest}}</span></li></ul>
+            <div class="stat seq"><span>{{dcOrders}}</span><b>{{dcUp}}</b><svg viewBox="0 0 60 20" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M1 16 9 14 17 15 25 12 33 13 41 8 49 6 59 2"/></svg></div>
+          </section>
+          <section class="scene" aria-roledescription="slide" aria-label="{{show4}}" hidden>
             <div class="you pic seq"><img class="photo" src="/landing/bread.webp" width="320" height="320" alt="{{d3Photo}}"><span>{{d3Ask}}</span></div>
             <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
             <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoPosts}}</span><span class="nets">{{nets}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoReplies}}</span></li></ul>
@@ -426,30 +380,6 @@
     </div>
     </div>
   </main>
-  <div class="modal" id="lpm" role="dialog" aria-modal="true" aria-labelledby="lpm-t" hidden>
-    <div class="mback" data-close></div>
-    <div class="mbox">
-      <div class="mbar"><span class="tl" aria-hidden="true"><i></i><i></i><i></i></span><span class="url"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span id="lpm-t"></span></span><button type="button" class="mx" data-close aria-label="{{close}}">&times;</button></div>
-    </div>
-  </div>
-  <template id="t-site" data-title="{{siteLabel}}"><div class="mbody rb">
-    <nav><b>Rose Bakery</b><span><span>{{siteNav1}}</span><span>{{siteNav2}}</span></span></nav>
-    <div class="hero"><img src="/landing/site-hero.webp" width="640" height="360" alt="{{siteHeroAlt}}"><div><h2>Rose Bakery</h2><p>{{siteTagline}}</p><button type="button" class="btn">{{siteOrder}}</button></div></div>
-    <section><h3>{{siteToday}}</h3><div class="grid">
-      <div><img src="/landing/bread.webp" width="320" height="320" alt=""><b>{{p1}}</b><span>{{price1}}</span></div>
-      <div><img src="/landing/croissant.webp" width="240" height="240" alt=""><b>{{p2}}</b><span>{{price2}}</span></div>
-      <div><img src="/landing/cinnamon.webp" width="240" height="240" alt=""><b>{{p3}}</b><span>{{price3}}</span></div>
-      <div><img src="/landing/buns.webp" width="240" height="240" alt=""><b>{{p4}}</b><span>{{price4}}</span></div>
-    </div></section>
-    <section class="about"><h3>{{siteAboutTitle}}</h3><p>{{siteAboutText}}</p></section>
-    <div class="news"><h3>{{siteNewsTitle}}</h3><form data-thanks="{{siteThanks}}"><input type="email" required placeholder="{{siteEmail}}" aria-label="{{siteEmail}}" autocomplete="off"><button type="submit" class="btn">{{siteSubscribe}}</button></form></div>
-    <p class="foot">&copy; Rose Bakery</p>
-  </div></template>
-  <template id="t-mail" data-title="{{d2Subject}}"><div class="mbody em">
-    <p class="meta"><b>{{mailFrom}}</b><br>{{d2To}}<br>{{d2Draft}}: {{d2Subject}}</p>
-    <div class="paper"><img src="/landing/mail-hero.webp" width="560" height="240" alt="{{mailHeroAlt}}"><div><h2>{{d2Subject}}</h2><p>{{mailP1}}</p><p>{{mailP2}}</p><p>{{mailP3}}</p><button type="button" class="btn">{{mailPreorder}}</button></div></div>
-    <small>{{mailFooter}} <a href="#" data-noop>{{mailUnsub}}</a></small>
-  </div><div class="mfoot"><button type="button" class="mc" data-schedule>{{d2Schedule}}</button><button type="button" class="ms" data-send>{{d2Send}}</button></div></template>
 
   <div class="wrap">
     <footer>{{english}}
@@ -490,35 +420,32 @@
       });
       seen.observe(start);
     })();
-    // The demo: three scenes, each its own chat played in order: a prompt is
+    // The demo: four scenes, each its own chat played in order: a prompt is
     // typed in the compose bar and sent, then the steps, one at a time (the
     // current one spins; what comes later isn't there yet). A scene lasts as
-    // long as its bar fills (9 s, scene 2 13 s), then the next. The bar's
+    // long as its bar fills (9 s, scene 2 13 s, scene 3 10 s), then the next. The bar's
     // clock stops while the pointer is over the phone, it's touched or
-    // focused, or the modal or the sign-in window is open, and goes on from there after; the scene
-    // itself plays on to its end and stays (only the modal stops it). Scene
-    // 2 waits for Send on the draft (its bar holds; 8 s of the bar's clock,
-    // then on without sending); after Send or Schedule its result stays 4 s
-    // while the bar finishes. A bar, a swipe or the arrow keys switch and start that
+    // focused, or the sign-in window is open, and goes on from there after;
+    // the scene itself plays on to its end and stays. The demo taps its own
+    // buttons (almost no one taps them, Jan 18 Dec 2026): Send on the draft
+    // glows, a fingertip presses it, then on; a visitor may still tap Send
+    // or Schedule first. After it the result stays 4 s while the bar
+    // finishes. A bar, a swipe or the arrow keys switch and start that
     // scene again. Reduced motion, or no script: each scene as it ends.
-    // The modal shows the demo bakery's site (its link) or the newsletter
-    // (the draft card): nothing in it goes anywhere.
     (function () {
       var root = document.getElementById("demo");
       if (!root) return;
       var device = root.closest(".device"), col = device.closest(".demo-col"), scenes = root.querySelectorAll(".scene"), segs = col.querySelectorAll(".seg");
       var compose = device.querySelector(".compose"), hint = compose.querySelector(".hint"), send = device.querySelector(".send");
       var card = root.querySelector(".mailc"), b1 = card.querySelector(".b1"), b2 = card.querySelector(".b2");
-      var modal = document.getElementById("lpm"), mbox = modal.querySelector(".mbox"), mtitle = document.getElementById("lpm-t");
       var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      var caps = document.querySelectorAll(".cap span");
       // The URL field's example follows the scene (the label stays; what was typed stays)
       var field = document.getElementById("w-url"), phs = field ? (field.getAttribute("data-ph") || "").split("|") : [];
-      var cur = 0, waiting = null, opener = null, signin = document.getElementById("si");
-      // ---- Two clocks: the scene's (stops only for the modal) and the
-      // bar's (also stops while someone holds the phone) ----
-      var now = 0, bnow = 0, queue = [], bar = { p0: 0, t0: 0, ms: 9000 }, frozen = null, waitUntil = null;
-      function paused() { return device.classList.contains("held") || !modal.hidden || (signin && signin.open); }
+      var cur = 0, waiting = null, signin = document.getElementById("si");
+      // ---- Two clocks: the scene's (always on) and the bar's (stops while
+      // someone holds the phone or signs in) ----
+      var now = 0, bnow = 0, queue = [], bar = { p0: 0, t0: 0, ms: 9000 }, frozen = null;
+      function paused() { return device.classList.contains("held") || (signin && signin.open); }
       function later(ms, f) { queue.push({ at: now + ms, f: f }); }
       function progress() { return frozen !== null ? frozen : Math.min(1, bar.p0 + (1 - bar.p0) * (bnow - bar.t0) / bar.ms); }
       // The bar from where it is to full in ms (after Send: the result stays)
@@ -528,18 +455,15 @@
         var dt = Math.min(100, t - (last || t)); last = t;
         if (!paused()) {
           bnow += dt;
-          if (waitUntil !== null && bnow >= waitUntil && waiting) { show(cur + 1); }
-          else if (progress() >= 1) show(cur + 1);
+          if (progress() >= 1) show(cur + 1);
         }
-        if (modal.hidden) {
-          now += dt;
-          for (;;) {
-            var due = null;
-            queue.forEach(function (q) { if (q.at <= now && (!due || q.at < due.at)) due = q; });
-            if (!due) break;
-            queue.splice(queue.indexOf(due), 1);
-            due.f();
-          }
+        now += dt;
+        for (;;) {
+          var due = null;
+          queue.forEach(function (q) { if (q.at <= now && (!due || q.at < due.at)) due = q; });
+          if (!due) break;
+          queue.splice(queue.indexOf(due), 1);
+          due.f();
         }
         segs[cur].style.setProperty("--p", progress().toFixed(4));
         requestAnimationFrame(frame);
@@ -565,7 +489,7 @@
           });
         });
       }
-      function stopWaiting() { waiting = null; waitUntil = null; device.classList.remove("wait"); b1.classList.remove("glow"); }
+      function stopWaiting() { waiting = null; device.classList.remove("wait"); b1.classList.remove("glow"); }
       function play(scene) {
         var items = scene.querySelectorAll(".seq"), k = 0;
         function next() {
@@ -582,12 +506,12 @@
               if (sec < 134) return later(1000, tick);
               later(450, function () {
                 end.classList.add("tap");
-                later(300, function () { end.classList.remove("tap"); device.classList.remove("incall"); el.classList.remove("on"); next(); });
+                later(450, function () { end.classList.remove("tap"); device.classList.remove("incall"); el.classList.remove("on"); next(); });
               });
             });
             return;
           }
-          // The draft's Send glows and the scene waits for it (8 s at most)
+          // The draft's Send glows, then the demo taps it itself
           if (el.hasAttribute("data-wait") && !el.sent) {
             k--;
             frozen = progress();
@@ -595,10 +519,10 @@
               stopWaiting(); el.sent = true;
               finishIn(4400);
               b1.classList.add("tap");
-              later(450, function () { b1.classList.remove("tap"); next(); });
+              later(500, function () { b1.classList.remove("tap"); next(); });
             };
             device.classList.add("wait"); b1.classList.add("glow");
-            waitUntil = bnow + 8000;
+            later(1400, function () { if (waiting) waiting(); });
             return;
           }
           el.classList.add(el.tagName === "LI" ? "now" : "on");
@@ -613,7 +537,6 @@
         bar = { p0: 0, t0: bnow, ms: Number(segs[cur].getAttribute("data-ms")) || 9000 }; frozen = null;
         card.classList.remove("scheduled");
         scenes.forEach(function (e, k) { e.hidden = k !== cur; });
-        caps.forEach(function (c, k) { c.classList.toggle("on", k === cur); });
         if (field && phs[cur]) field.placeholder = phs[cur];
         segs.forEach(function (d, k) { d.classList.remove("now"); d.classList.toggle("done", k < cur); d.setAttribute("aria-current", k === cur ? "true" : "false"); d.style.removeProperty("--p"); });
         if (still) { root.scrollTop = root.scrollHeight; return; }
@@ -627,53 +550,6 @@
       function schedule() { var w = waiting; card.classList.add("scheduled"); stopWaiting(); if (w) finishIn(3000); }
       b1.addEventListener("click", function (e) { e.stopPropagation(); sendNow(); });
       b2.addEventListener("click", function (e) { e.stopPropagation(); schedule(); });
-      // ---- The modal ----
-      function focusables() { return [].slice.call(modal.querySelectorAll("a[href], button, input")).filter(function (e) { return !e.disabled && e.offsetParent !== null; }); }
-      function openModal(kind, from) {
-        var tpl = document.getElementById("t-" + kind);
-        opener = from || document.activeElement;
-        mbox.querySelectorAll(".mbody, .mfoot").forEach(function (e) { e.remove(); });
-        mbox.appendChild(tpl.content.cloneNode(true));
-        mtitle.textContent = tpl.getAttribute("data-title");
-        modal.querySelector(".url svg").style.display = kind === "site" ? "" : "none";
-        modal.hidden = false;
-        document.documentElement.style.overflow = "hidden";
-        modal.querySelector(".mx").focus();
-      }
-      function closeModal() {
-        if (modal.hidden) return;
-        modal.hidden = true;
-        document.documentElement.style.overflow = "";
-        if (opener && opener.focus) opener.focus();
-      }
-      modal.addEventListener("click", function (e) {
-        var t = e.target;
-        if (t.closest("[data-close]")) return closeModal();
-        if (t.closest("[data-send]")) { closeModal(); return sendNow(); }
-        if (t.closest("[data-schedule]")) { closeModal(); return schedule(); }
-        if (t.closest("a[data-noop]")) e.preventDefault();
-      });
-      // The demo site's newsletter form: a thank-you here, nothing sent
-      modal.addEventListener("submit", function (e) {
-        e.preventDefault();
-        var f = e.target, p = document.createElement("p");
-        p.className = "thx"; p.textContent = f.getAttribute("data-thanks");
-        f.replaceWith(p);
-      });
-      modal.addEventListener("keydown", function (e) {
-        if (e.key === "Escape") return closeModal();
-        if (e.key !== "Tab") return;
-        var f = focusables(), first = f[0], last = f[f.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-      });
-      var swiped = 0;
-      root.addEventListener("click", function (e) {
-        if (Date.now() - swiped < 400) return;
-        var a = e.target.closest && e.target.closest("a.site");
-        if (a) { e.preventDefault(); return openModal("site", a); }
-        if (e.target.closest && e.target.closest(".mailc")) openModal("mail", card.querySelector(".mopen"));
-      });
       if (!still) { device.classList.add("play"); col.classList.add("playing"); }
       show(0);
       segs.forEach(function (d, k) { d.addEventListener("click", function () { show(k); }); });
@@ -683,7 +559,6 @@
       function drag(px) { var sc = scenes[cur]; sc.classList.remove("slide"); sc.style.transform = px ? "translateX(" + px + "px)" : ""; sc.style.opacity = px ? String(1 - Math.min(0.5, Math.abs(px) / 400)) : ""; }
       // Released past 40 px: the scene slides out that way, the next comes in from the other side
       function swipeTo(dir) {
-        swiped = Date.now();
         if (still) { drag(0); return show(cur + dir); }
         var out = scenes[cur], w = root.clientWidth;
         out.classList.add("slide"); out.style.transform = "translateX(" + (-dir * w) + "px)"; out.style.opacity = "0";

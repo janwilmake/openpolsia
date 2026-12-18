@@ -112,13 +112,10 @@ const NETS: TileIcon[] = [
   { si: "x", name: "X" },
   { si: "threads", name: "Threads" }
 ];
-/** The demo's example website, a link in scene 1. rosebakery.com is
- *  someone else's (parked): href "#" (goes nowhere) until there is a demo
- *  bakery of ours to point at */
-const DEMO_SITE = { label: "rosebakery.com", href: "#" };
-/** Its products' prices (EUR): sourdough loaf, croissant, cinnamon roll, cardamom bun */
-const DEMO_PRICES = [6.5, 2.4, 3.2, 3];
-const siteLink = () => `<a class="site" href="${esc(DEMO_SITE.href)}"${DEMO_SITE.href === "#" ? "" : ' target="_blank" rel="noopener"'}>${esc(DEMO_SITE.label)}</a>`;
+/** The demo's example website, in scene 1: an address in blue, not a link
+ *  (rosebakery.com is someone else's, parked) */
+const DEMO_SITE = { label: "rosebakery.com" };
+const siteLink = () => `<span class="site">${esc(DEMO_SITE.label)}</span>`;
 
 export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: LandingForm): string {
   const s = stringsOf(lang).landing;
@@ -129,7 +126,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     claudeLogo: logo({ si: "claude" }, ""), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
     d1Ask: text("d1Ask"), d1Code: text("d1Code"), d1Live: text("d1Live", { site: "\u0000" }).replace("\u0000", siteLink()), d1Ask2: text("d1Ask2"), d1Form: text("d1Form"), d1Pay: text("d1Pay"),
     d2Call: text("d2Call"), d2Story: text("d2Story"), d2Sent: text("d2Sent"), d2Subject: text("d2Subject"), d2Draft: text("d2Draft"), d2To: text("d2To"), d2Send: text("d2Send"), d2Schedule: text("d2Schedule"), d3Ask: text("d3Ask"), d3Photo: text("d3Photo"),
-    show1: text("demoShow", { n: "1" }), show2: text("demoShow", { n: "2" }), show3: text("demoShow", { n: "3" }),
+    show1: text("demoShow", { n: "1" }), show2: text("demoShow", { n: "2" }), show3: text("demoShow", { n: "3" }), show4: text("demoShow", { n: "4" }),
     // Where the posts go (capabilities.ts NETWORK_STATUS; Snapchat as Jan asked)
     // Where the site runs and how it's paid, in the same tiles
     cloudflare: tileIcon({ si: "cloudflare", name: "Cloudflare" }),
@@ -140,10 +137,6 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
     english: lang === DEFAULT_LANG ? "" : `<span>${text("english")}</span>` };
-  // The demo bakery's prices, in the page's language
-  const eur = new Intl.NumberFormat(langTag(lang), { style: "currency", currency: "EUR" });
-  DEMO_PRICES.forEach((p, i) => (parts[`price${i + 1}`] = esc(eur.format(p))));
-  parts.siteLabel = esc(DEMO_SITE.label);
   // Start (18 Dec 2026): sign in, then the interview by their own AI
   // (first-run.ts). The waiting list's field (the door pages' form) only
   // comes back here to fix what a POST to /waitlist sent (form)
@@ -153,7 +146,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   parts.joinCss = JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS;
   parts.signInWindow = signInWindow(lang);
   parts.joinScript = JOIN_SCRIPT;
-  // Every other text as it is (the demo site and the newsletter in the modal)
+  // Every other text as it is
   for (const k of Object.keys(s) as (keyof typeof s)[]) if (!(k in parts)) parts[k] = text(k);
   return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
 }
