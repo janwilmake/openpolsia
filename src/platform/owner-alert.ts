@@ -47,6 +47,25 @@ export async function alertOwner(
   return true;
 }
 
+/** Claim an email to a founder that all their companies would send (the
+ *  kind names the account): true for the first, again after `everyMs`
+ *  (null: never). D1 fails: true, one email too many beats none. */
+export async function claimAccountAlert(db: D1Database, kind: string, everyMs: number | null, now = Date.now()): Promise<boolean> {
+  try {
+    return !!(await db
+      .prepare(
+        `INSERT INTO alert_log (kind, last_sent) VALUES (?1, ?2)
+         ON CONFLICT(kind) DO UPDATE SET last_sent = excluded.last_sent WHERE alert_log.last_sent < ?3
+         RETURNING kind`
+      )
+      .bind(kind, new Date(now).toISOString(), everyMs === null ? "" : new Date(now - everyMs).toISOString())
+      .first());
+  } catch (e) {
+    console.error("account alert not claimed", String(e).slice(0, 200));
+    return true;
+  }
+}
+
 /** An email to the admins (ADMIN_EMAILS) when the platform needs a person;
  *  nothing when no admin or no Resend key is set, never throws */
 export async function alertAdmins(env: { ADMIN_EMAILS?: string; RESEND_API_KEY?: string }, subject: string, html: string): Promise<void> {

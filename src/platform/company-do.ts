@@ -3,7 +3,7 @@ import { pricingV3BillingOn } from "./pricing";
 import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
 import { companyCap } from "../capabilities/payments/wallet";
-import { budgetAlertText, payerAlertText } from "./budget-alert";
+import { budgetAlertText, budgetShared, payerAlertText } from "./budget-alert";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
@@ -77,7 +77,7 @@ import type { CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list-door";
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachSuppress, readStop, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
-import { alertAdmins, alertOwner } from "./owner-alert";
+import { alertAdmins, alertOwner, claimAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
 
@@ -2290,7 +2290,9 @@ export class CompanyDO extends DurableObject<Env> {
    *  budget (the included amount and, for a paid company, what the wallet
    *  may pay): the owner gets an email (platform address, once a month
    *  each, a stop once per reason: usage_alert) and a card on the
-   *  dashboard. */
+   *  dashboard. What all the account's companies share goes in one email:
+   *  the free allowance used up (one card too), and the apps paused for it
+   *  or for an empty wallet (once a day; a card in each company). */
   private async budgetAlert(kind: "warn" | "reached", s: UsageStatus) {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
@@ -2305,6 +2307,11 @@ export class CompanyDO extends DurableObject<Env> {
     // (the owner's own limit, without what a payer before them spent: wallet.ts skip)
     const cap = who && !pays && s.wallet && (await payersReady(this.env).catch(() => false)) ? await companyCap(this.env.DB, companyId).catch(() => s.wallet!.cap) : null;
     const { title, line, next } = texts?.owner ?? budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } });
+    // The free allowance and the wallet are the account's: all its companies
+    // find them used up within minutes. One email, not one per company.
+    const shared = !texts && who && s.allowance ? (kind === "warn" ? `free_used:${who.userId}:${s.month}` : budgetShared(s) ? `apps_paused:${who.userId}` : null) : null;
+    const first = !shared || (await claimAccountAlert(this.env.DB, shared, kind === "warn" ? null : 86400_000));
+    if (!first && kind === "warn") return;
     if (texts && pays && this.env.RESEND_API_KEY && (await reserveDailyCap(this.env.DB, "usage_email"))) {
       const t = texts.payer;
       await sendPlatformEmail(
@@ -2319,12 +2326,14 @@ export class CompanyDO extends DurableObject<Env> {
       console.error("budget card failed", String(e).slice(0, 200));
     }
     const to = (await this.ctx.storage.get("userEmail")) as string;
-    if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "usage_email"))) return;
-    await sendPlatformEmail(
+    if (!first || !to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "usage_email"))) return;
+    const sent = await sendPlatformEmail(
       this.env.RESEND_API_KEY,
       { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
       `usage-${kind}${s.stop && s.stop !== "included" ? "-" + s.stop : ""}-${companyId}-${s.month}`
     );
+    // (not sent: the next company that finds it tells them)
+    if (!sent && shared) await this.env.DB.prepare(`DELETE FROM alert_log WHERE kind = ?`).bind(shared).run();
   }
 
   /** A company's apps stopped because its usage couldn't be charged: an

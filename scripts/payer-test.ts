@@ -1324,6 +1324,34 @@ await test("what stays the owner's, and the recharge that fails for the owner, l
   near(w.spent("pete"), 2, "Pete's");
 });
 
+await test("one email when the account's free $2 is used up, not one per company; the wallet empty: one a day, a card in each company", async () => {
+  const w = await fresh();
+  await w.card("olive", 1, "visa OWNERCARD");
+  // (paid without auto-recharge: companies from before pricing v3)
+  w.db.prepare(`UPDATE wallet SET auto_on = 0 WHERE user_id = 'olive'`).run();
+  for (const id of ["c1", "c2"]) w.db.prepare(`INSERT INTO v3_grandfather (company_id, at) VALUES (?, ?)`).run(id, w.at);
+  const got = (re: RegExp, to = "olive@owner.example") => mails.filter((m) => m.to === to && re.test(m.subject)).length;
+  const cards = (id: string, re: RegExp) => [...w.company(id).ctx.storage.sql.exec("SELECT title FROM card")].filter((c: any) => re.test(c.title)).length;
+  const paused = /^Your apps are paused: your wallet is empty/;
+  // Not sent: the next company that finds it tells them
+  mailDown = true;
+  await w.use("c1", 2.25);
+  mailDown = false;
+  await w.use("c2", 0.25);
+  assert.equal(got(/free usage is used up/), 1);
+  assert.equal((await w.use("c1", 3)).stop, "empty");
+  assert.equal((await w.use("c2", 3)).stop, "empty");
+  assert.equal(got(/free usage is used up/), 1);
+  assert.equal(got(paused), 1);
+  assert.deepEqual([cards("c1", paused), cards("c2", paused)], [1, 1]);
+  assert.match(mails.find((m) => paused.test(m.subject))!.text, /The same goes for your other companies' apps/);
+  // Another account has its own
+  await w.card("pete", 5, "visa PAYERCARD");
+  await w.use("c3", 2.25);
+  assert.equal(got(/free usage is used up/, "pete@payer.example"), 1);
+  assert.equal(w.q(`SELECT kind FROM alert_log WHERE kind LIKE 'free_used:%' ORDER BY kind`).length, 2);
+});
+
 await test("nothing unfaked: no request of these checks reached the network (api.stripe.com)", () => assert.deepEqual(reached, []));
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -614,7 +614,8 @@ await test("the budget's email: no \"plan\"; the account's free $2 for all compa
   const w = { held: 0, cap: 50, allowed: true, frozen: false, empty: true };
   texts.push(budgetAlertText("warn", u.status("paid", now, true, false, w)), budgetAlertText("reached", u.status("paid", now, true, false, w)));
   assert.equal(texts[2].title, "This month's free usage is used up");
-  assert.match(texts[2].line, /your account's \$2\.00 of free usage a month \(all your companies together\) is used up\./);
+  assert.match(texts[2].line, /^Your account's \$2\.00 of free usage a month \(all your companies together\) is used up\. From here your prepaid wallet pays, up to each company's monthly limit;/);
+  assert.doesNotMatch(texts[2].line, /Your apps cost|Most of it/, "the account's, not one company's numbers");
   assert.match(texts[3].line, /Used up: your account's \$2\.00 of free usage a month \(all your companies together\), and your wallet has no credit left\./);
   const ours = budgetAlertText("reached", { ...u.status("paid", now, true, false, w), stop: "unchecked" });
   assert.equal(ours.title, "Your apps are paused: a fault on our side");

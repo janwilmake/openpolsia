@@ -41,6 +41,10 @@ export function payerAlertText(kind: "warn" | "reached", s: UsageStatus, o: { co
   };
 }
 
+/** The apps stopped for something all the account's companies share: its
+ *  free allowance (no wallet to go on with) or its empty wallet */
+export const budgetShared = (s: UsageStatus) => !!s.allowance && (s.stop === "empty" || s.stop === "included" || !s.stop);
+
 export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { title: string; line: string; next: string } {
   const resets = day(s.resetsAt);
   const w = s.wallet;
@@ -64,19 +68,27 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
         ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: walletSettings limits; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
         : `It starts again on ${resets}, or as soon as you add credit (in Claude: walletSettings topUp, or walletSettings autoRecharge). Ask Open Polsia what costs most (appUsage).`;
 
+  // The allowance is the account's: one email for all its companies, about
+  // none of them (company-do.ts budgetAlert)
+  if (kind === "warn" && s.allowance) {
+    const after = !w
+      ? `Apps that need more pause until next month: ${PAUSED_PAGE}.`
+      : w.allowed
+        ? `From here your prepaid wallet pays, up to each company's monthly limit; without credit apps that need more pause: ${PAUSED_PAGE}.`
+        : `Apps that need more pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare's): ${PAUSED_PAGE}.`;
+    return { title: "This month's free usage is used up", line: `Your account's ${usd(FREE_ALLOWANCE_USD)} of free usage a month (all your companies together) is used up. ${after}`, next };
+  }
   if (kind === "warn") {
     const after = !w
       ? `When it is used up they pause until next month: ${PAUSED_PAGE}.`
       : w.allowed
         ? `Above it, your prepaid wallet pays, up to ${usd(w.cap)} a month for this company; without credit they pause: ${PAUSED_PAGE}.`
         : `Above it they pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare's): ${PAUSED_PAGE}.`;
-    return s.allowance
-      ? { title: "This month's free usage is used up", line: `Your apps cost ${usd(s.cost)} so far this month, and ${free} is used up.${cloud}${top} ${after}`, next }
-      : {
-          title: `Your apps used ${Math.round((s.cost / Math.max(s.included, 0.01)) * 100)}% of this month's included amount`,
-          line: `Your apps cost ${usd(s.cost)} so far this month, of the ${usd(s.included)} included.${cloud}${top} ${after}`,
-          next
-        };
+    return {
+      title: `Your apps used ${Math.round((s.cost / Math.max(s.included, 0.01)) * 100)}% of this month's included amount`,
+      line: `Your apps cost ${usd(s.cost)} so far this month, of the ${usd(s.included)} included.${cloud}${top} ${after}`,
+      next
+    };
   }
   const why = {
     included,
@@ -87,7 +99,7 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
   }[s.stop || "included"];
   return {
     title: s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : s.stop === "unchecked" ? "Your apps are paused: a fault on our side" : "Your apps are paused: this month's budget is used",
-    line: `Your apps cost ${usd(s.cost)} this month.${notCharged(s)} Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.`,
+    line: `Your apps cost ${usd(s.cost)} this month.${notCharged(s)} Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.${budgetShared(s) ? " The same goes for your other companies' apps, once they need more." : ""}`,
     next
   };
 }
