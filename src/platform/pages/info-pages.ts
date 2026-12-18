@@ -1,4 +1,4 @@
-// /terms, /privacy, /security, /dpa and /docs (and its guides) in the site's look
+// /terms, /privacy, /security, /dpa, /domain-data and /docs (and its guides) in the site's look
 // (site-kit.ts: its menu, footer, paper and ink, light or dark), as a
 // reading page: one column of comfortable width, tables and code styled,
 // and on /docs a list of its sections ("On this page").
@@ -21,6 +21,7 @@ export const INFO_PAGES: Record<string, { toc?: boolean }> = {
   "/privacy": {},
   "/security": {},
   "/dpa": {},
+  "/domain-data": {},
   "/docs": { toc: true },
   "/docs/google-workspace-mail": {},
   "/docs/microsoft-365-mail": {}

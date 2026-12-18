@@ -155,6 +155,7 @@ const CALL_URL = "https://book--firmkit.openpolsia.app/";
 import mcpPageHTML from "../public/mcp.html";
 import securityPageHTML from "../public/security.html";
 import dpaPageHTML from "../public/dpa.html";
+import domainDataPageHTML from "../public/domain-data.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import { docsWithAutoConnect, handleAutoConnectPage } from "./platform/auto-connect-page";
@@ -1421,6 +1422,8 @@ const worker = {
       // Where data lives, backups, access, sub-processors; the DPA (GDPR art. 28)
       "/security": securityPageHTML,
       "/dpa": dpaPageHTML,
+      // Our policy on domain registration data (Cyberbeveiligingswet art. 49 and 50: must be public)
+      "/domain-data": domainDataPageHTML,
       "/pricing": pricingPageHTML,
       // How to connect and what the tools do: the stores ask for a docs URL
       "/docs": docsWithAutoConnect(docsPageHTML, autoConnectForAll(env)),
