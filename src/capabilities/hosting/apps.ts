@@ -2263,7 +2263,8 @@ export class CompanyApps {
     let status = look();
     // Pricing v3: the account's free allowance first, in small draws
     if (this.usage.allowanceMode) {
-      await this.oneDraw(() => this.drawAllowanceFor(look(), month, now));
+      // (D1 failed on the draw this check waited for: not asked again by each, they would wait one by one)
+      await this.oneDraw(async () => now - this.allowanceFailedAt >= WALLET.retryMs && (await this.drawAllowanceFor(look(), month, now)));
       status = look();
     }
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
@@ -2406,7 +2407,8 @@ export class CompanyApps {
       // (D1 failed on the draw this call waited for: not asked again by each)
       const allowance = this.usage.allowanceMode && now - this.allowanceFailedAt >= WALLET.retryMs;
       const wallet = !!st.wallet?.drawable && raise && !this.wallet.unsure(now);
-      const more = tries < 3 && (await this.oneDraw(async () => (allowance && (await this.drawAllowanceFor(asked, month, now))) || (wallet && (await this.wallet.draw(asked, now)))));
+      // (many tries: a call that waited may find its room taken by others. A draw that gives nothing ends it)
+      const more = tries < 100 && (await this.oneDraw(async () => (allowance && (await this.drawAllowanceFor(asked, month, now))) || (wallet && (await this.wallet.draw(asked, now)))));
       if (!more) {
         if (this.unsureBudget(tier, { ...st, cost: st.cap, reached: true }, now)) return "The company's monthly budget couldn't be checked just now: try again in a minute.";
         const left = Math.max(0, st.cap - st.cost - this.heldCost(st, 0));

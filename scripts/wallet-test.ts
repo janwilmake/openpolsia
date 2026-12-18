@@ -506,6 +506,54 @@ await test("sixty AI calls at once on a small wallet: one draw at a time, so all
     c.cleanup();
   }
 });
+await test("ten calls of up to $3 at once within the wallet and the cap: all fit, though others take the room a call drew", async () => {
+  const { db, d1 } = freshDb();
+  reconciledNow(db);
+  await credit(d1, 200);
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    c.workerEnv.DB = new Proxy(d1 as any, { get: (t, p) => (p === "prepare" ? (sql: string) => slow(t.prepare(sql)) : t[p]) });
+    c.workerEnv.RECONCILE_OK = "true";
+    (c.apps as any).o.allowanceMode = async () => true;
+    db.exec("CREATE TABLE IF NOT EXISTS allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, month))");
+    db.prepare("INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', ?, ?, '')").run(monthOf(Date.now()), 2 * M);
+    c.write("apps/chat/index.js", "export default { fetch: () => new Response('x') }");
+    c.write("apps/chat/openpolsia.json", '{"ai": true}');
+    assert.ok(!(await c.apps.deploy({ name: "chat", goLive: true }, "acme")).error);
+    const ask = (from: number, n: number) => Promise.all([...Array(n)].map((_, i) => c.apps.aiHold("chat", "production", `h${from + i}`, 3 / USAGE_PRICES.ai_neurons)));
+    assert.deepEqual((await ask(0, 10)).filter((x) => x !== null), []);
+    // The cap ($50) still ends it: sixteen in all
+    assert.equal((await ask(10, 10)).filter((x) => x === null).length, 6);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("D1 failing on the free allowance: checks at once don't ask it one by one", async () => {
+  const { db, d1 } = freshDb();
+  reconciledNow(db);
+  const c = fakeCompany({ companyId: "c1" });
+  const log = console.error;
+  let asked = 0;
+  try {
+    c.workerEnv.RECONCILE_OK = "true";
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    c.workerEnv.DB = d1;
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    (c.apps as any).o.allowanceMode = async () => true;
+    c.workerEnv.DB = new Proxy(d1 as any, {
+      get: (t, p) => (p === "prepare" ? (sql: string) => { if (/allowance_month/.test(sql)) { asked++; throw new Error(OVERLOADED); } return t.prepare(sql); } : t[p])
+    });
+    console.error = () => {};
+    c.apps.usage.add("shop", { rows_written: 1e4 });
+    const all = await Promise.all([...Array(30)].map(() => c.apps.usageStatus(true)));
+    assert.equal(asked, 1);
+    assert.ok(all.every((s) => !s.reached && s.unsure), "undecided: nothing stops");
+  } finally {
+    console.error = log;
+    c.cleanup();
+  }
+});
 function slow(s: any): any {
   const later = (f: string) => async () => (await new Promise((r) => setTimeout(r, 2)), s[f]());
   return { bind: (...a: any[]) => slow(s.bind(...a)), first: later("first"), all: later("all"), run: later("run"), runNow: () => s.runNow() };
