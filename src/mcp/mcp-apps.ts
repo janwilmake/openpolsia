@@ -521,6 +521,8 @@ export interface AppLine {
   name: string;
   main: boolean;
   state: "live" | "preview" | "off" | "empty";
+  /** state "off": who turned it off, or "move": it is moving here from another company */
+  offBy?: "founder" | "openpolsia" | "move";
   address: string | null;
   previewAddress: string | null;
   previewNewer: boolean;
@@ -555,6 +557,7 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
         name: a.name,
         main: !!a.main,
         state: a.disabled ? "off" : a.production ? "live" : a.preview ? "preview" : "empty",
+        ...(a.disabled ? { offBy: a.disabled.by } : {}),
         address: a.liveUrl || null,
         previewAddress: a.previewUrl || null,
         previewNewer: !!(a.previewAhead && a.production),

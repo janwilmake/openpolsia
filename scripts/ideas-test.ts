@@ -275,6 +275,25 @@ await test("dailyIdeas: what was done as short facts (no argument, no text of th
   assert.equal(r.companies[1].done, "nothing since the last run");
   assert.doesNotMatch(JSON.stringify(r) + JSON.stringify(q(`SELECT * FROM ideas_fact`)), /SECRET-TEXT|customer@example/);
   assert.deepEqual([count("ideas_run"), count("ideas_fact")], [0, 0], "reading changes nothing");
+  // An app turned off on purpose: said so, no alarm (its errors, a failed deploy, a newer preview), and each app's own visitors next to the company's
+  overview = async () => ({
+    apps: [
+      { name: "site", main: true, state: "live", address: "https://acme.example", errors: 0, visitors: 40, visitorsBefore: 25 },
+      { name: "shop", main: false, state: "off", offBy: "founder", previewNewer: true, errors: 9, visitors: 1, visitorsBefore: 0 },
+      { name: "wiki", main: false, state: "off", offBy: "openpolsia", errors: 120, visitors: 0, visitorsBefore: 0 },
+      { name: "blog", main: false, state: "off", offBy: "move", errors: 2, visitors: 0, visitorsBefore: 0 },
+      ...Array.from({ length: 8 }, (_, i) => ({ name: `z${i}`, main: false, state: "live", errors: 0, visitors: 0, visitorsBefore: 0 }))
+    ],
+    mailWaiting: 0,
+    cards: 0
+  });
+  const off = (await tool("ann", "dailyIdeas")).json.companies[0];
+  assert.deepEqual(off.unfinished, ["wiki was turned off by us: the founder asks support why", "wiki fails: 120 errors for visitors in 7 days", "the domain acme.example isn't connected yet", "payments aren't set up"]);
+  assert.deepEqual(off.apps, { site: "live, 40 visitors in 7 days, 25 in the 7 before", shop: "turned off by the founder, on purpose, 1 visitor in 7 days", wiki: "turned off by us, not by the founder, 0 visitors in 7 days", blog: "moving here from another company, 0 visitors in 7 days", ...Object.fromEntries([0, 1, 2, 3, 4, 5].map((i) => [`z${i}`, "live, 0 visitors in 7 days"])), more: "2 quieter ones: listApps" });
+  // The website alone, turned off
+  overview = async () => ({ apps: [{ name: "site", main: true, state: "off", offBy: "founder", errors: 3 }], mailWaiting: 0, cards: 0 });
+  const alone = (await tool("ann", "dailyIdeas")).json.companies[0];
+  assert.deepEqual([alone.website, alone.apps], ["turned off by the founder, on purpose", undefined]);
   assert.equal((await skip("ann", T0)).isError, false);
   assert.doesNotMatch(JSON.stringify(q(`SELECT * FROM ideas_fact`)), /SECRET-TEXT|customer@example/);
   assert.deepEqual(q(`SELECT user_id, day, asked, grant_id FROM ideas_run`), [{ user_id: "ann", day: day(T0), asked: 0, grant_id: "g_ann" }]);
