@@ -324,12 +324,17 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
   // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number
   interview: {
     title: "Let your AI interview you",
-    sub: "5 minutes. It looks at your business or idea, asks a few questions and makes a 7-day plan: one step a day, about 15 minutes each.",
+    sub: "5 minutes. It looks at your business or idea, asks a few questions and makes a 7-day plan. Your AI does the work; you say yes.",
     claudeHint: "Web, desktop or phone app",
     grokBotHint: "Grok Bot's app",
     message: "Read {url} and follow it: interview me about my business and make my 7-day plan. If you can't open links, tell me and I'll paste it.",
     connectLink: "At the end, to save the plan and build day 1, give me this link to connect {brand}: {link}",
     connectSelf: "At the end, to save the plan and build day 1, add the {brand} MCP server for me: {link}",
+    addTitle: "Add {brand} to Claude",
+    addStep1: "Tap the button. Claude's Add connector form opens, filled in: tap Add.",
+    addStep2: "Tap Connect and sign in to {brand}.",
+    addStep3: "Back in your chat, turn {brand} on (the + or tools menu) and say: save the plan.",
+    addButton: "Add to Claude",
     send: "It opens with the first message filled in. Press send.",
     other: "Another AI? Copy this message",
     whole: "Can't it open links? Copy the whole interview",

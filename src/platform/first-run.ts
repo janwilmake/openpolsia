@@ -43,7 +43,7 @@ import { notEvalUser } from "./evals";
 import { readStanding, seenWaiting, WAITLIST_CALL_PATH } from "./waitlist";
 import { BY_NAME, LINKS } from "./pages/routines-button";
 import { IN_BROWSER, claudeAddUrl, urlFor } from "./pages/site-kit";
-import { firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
+import { connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
 import { DEFAULT_LANG, browserLang, chosenLang, fill, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
 
@@ -56,8 +56,12 @@ export const FIRST_PLAN_FILE = "plans/first-7-days.md";
 export const INTERVIEW_AIS = ["claude", "grok-bot"] as const;
 export type InterviewAi = (typeof INTERVIEW_AIS)[number];
 const GO = /^\/start\/interview\/go\/(claude|grok-bot)$/;
-/** start.md's link to add the connector in Claude: counted, no sign-in, then Claude's own form */
+/** The short link to add the connector in Claude: a page with the 3 steps and the button (no sign-in) */
+export const CONNECT_PATH = "/add";
+/** That button: counted, then Claude's own Add connector form, filled in */
 export const ADD_CLAUDE_PATH = "/start/add/claude";
+/** Jan's short video of the 3 steps (an embeddable https address); empty: none shown */
+export const CONNECT_VIDEO_URL = "";
 export const SUMMARY_MAX = 2000;
 export const PLAN_MAX = 8000;
 /** /start/plan's body at most, in bytes: both boxes full, form-encoded (a 4-byte character is 12) */
@@ -80,13 +84,13 @@ export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi): st
   const connect =
     ai === "grok-bot"
       ? fill(t.connectSelf, { brand: brand.name, link: `${site}/mcp?ref=interview` })
-      : fill(t.connectLink, { brand: brand.name, link: ai === "claude" ? `${site}${ADD_CLAUDE_PATH}` : `${site}/start/ai` });
+      : fill(t.connectLink, { brand: brand.name, link: ai === "claude" ? `${site}${CONNECT_PATH}` : `${site}/start/ai` });
   return `${fill(t.message, { url: `${site}${START_SKILL_PATH}` })} ${connect}`;
 };
 
 /** /start.md: the interview the founder's own AI runs. Written naming
  *  OpenPolsia, served in the host's brand. Short enough to paste whole
- *  (START_SKILL_MAX), voice-friendly (no tables). */
+ *  (START_SKILL_MAX), voice-friendly (a table only in text). */
 export function startSkill(brand: Brand): string {
   const site = "https://openpolsia.com";
   return brandText(
@@ -96,7 +100,9 @@ You are the founder's own AI. Run OpenPolsia's interview (${site}): in about 5 m
 
 ## Rules
 
-- Short turns: one to three questions at a time, in their language. It must work by voice (the Claude phone app): short sentences, no tables.
+- Short turns: one to three questions at a time, in their language. It must work by voice (the Claude phone app): short sentences; by voice, no tables.
+- You, their AI, do the work; they approve. Never hand them a to-do list.
+- They already run a site, shop or product somewhere (Cloudflare, Vercel, Shopify, WordPress...)? It stays there. Never make moving it a step: build next to it. A new home is only for a new idea.
 - Multiple choice where it fits: your app's choice buttons if it has them, else numbered options they answer with one number. Always leave room for "something else".
 - Facts only from them or from pages you really opened. Never invent numbers, customers or reviews; say when you're guessing.
 - No promises about revenue, customers or results.
@@ -104,7 +110,7 @@ You are the founder's own AI. Run OpenPolsia's interview (${site}): in about 5 m
 
 ## 1. Where to start
 
-Ask: "Which business or accounts should we work on? Your website, your Instagram, TikTok, LinkedIn or X handle, or just an idea."
+Ask: "Which business or product should we work on? Your website, your Instagram, TikTok, LinkedIn or X handle, or just an idea."
 
 ## 2. Look first
 
@@ -116,29 +122,27 @@ Ask only what you couldn't find out. For example:
 - Who buys? 1. people nearby 2. businesses 3. anyone online 4. something else
 - What do they sell, and at what price?
 - Where are they? 1. just an idea 2. first customers 3. steady, wants to grow
-- What's in the way? 1. no website 2. not found online 3. no time for socials 4. can't get paid online 5. something else
-- Time a day for this? 1. 15 minutes 2. 30 minutes 3. an hour
+- What's in the way most? 1. no website 2. not found online 3. no time for socials 4. don't dare to post or reach out yet 5. can't get paid online 6. something else
 
 ## 4. The plan
 
-Write:
-- Summary: one paragraph: what the business is, for whom, its stage.
-- Your first 7 days: Day 1 to Day 7, one concrete step a day for this business (not generic), about 15 minutes each. Day 1 is something you can build together today, like a page that takes sign-ups.
+Pick the one thing in the way that matters most now, not everything you could do. Show it short, about 8 lines (by voice: 3 short sentences):
+- One line: the business, for whom, its stage.
+- The top challenge, in one line.
+- A table with Day, "I do" (you, their AI) and "You do": Day 1 to Day 7, one concrete step a day for this business. You do the work; their part is mostly one yes, or nothing. Mark the rare step only they can do. Day 1 is something you build together today.
 
 Ask: "Does this fit? Anything to change?"
 
 ## 5. Save it and build day 1
 
 Ask: "Shall I save this plan and build day 1 with you? For that, add the OpenPolsia connector (free to start)." With their yes:
-- You are Claude (web, desktop or phone): give them ${site}${ADD_CLAUDE_PATH}. It opens Claude's Add connector form, filled in: Add, then Connect and sign in. Turn it on in this chat (the + or tools menu), or start a new chat and paste the plan.
+- You are Claude (web, desktop or phone): give them ${site}${CONNECT_PATH}: 3 steps and a button to Claude's Add connector form, filled in. Then turn it on in this chat (the + or tools menu), or start a new chat and paste the plan.
 - You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. You show them a card: they tap Connect and sign in, within about 10 minutes.
 - Any other AI: ${site}/start/ai
 
+Always give a second, smaller line under it: "Not now? Save the plan here: ${site}${FIRST_PLAN_PATH}" (they paste the summary and the plan; it's kept for their account, Jan sees it, their AI reads it once they connect). Never put the plan or anything personal in a link.
+
 Once it's connected: make their company with the start-my-business skill (readSkill "start-my-business" if your app doesn't show it), from the summary. Then, with their OK, save the plan as ${FIRST_PLAN_FILE} (writeFile) and the summary in FIRM.md, and build day 1 together.
-
-## 6. Not connecting now?
-
-They can paste the summary and the plan at ${site}${FIRST_PLAN_PATH} (signed in): it's kept for their account, Jan sees it, and their AI reads it once they connect. Never put the plan or anything personal in a link.
 
 ## Stuck?
 
@@ -207,8 +211,9 @@ export async function saveFirstPlan(db: D1Database, userId: string, summary: str
 
 const newNonce = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const see = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
-function page(html: string, nonce: string, status = 200): Response {
-  const csp = ["default-src 'none'", "style-src 'unsafe-inline'", `script-src 'nonce-${nonce}'`, "img-src 'self' data:", "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"].join("; ");
+/** frame: the one origin a page may embed (the connect page's video) */
+function page(html: string, nonce: string, status = 200, frame = ""): Response {
+  const csp = ["default-src 'none'", "style-src 'unsafe-inline'", `script-src 'nonce-${nonce}'`, "img-src 'self' data:", ...(frame ? [`frame-src ${frame}`] : []), "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"].join("; ");
   return new Response(html, {
     status,
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": csp, "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex" }
@@ -226,7 +231,21 @@ async function elsewhere(env: Env, userId: string): Promise<boolean> {
   return s === null || s === "invited";
 }
 
-/** start.md's Claude link (ADD_CLAUDE_PATH): straight on to Claude's Add
+/** A person's own GET (no link preview, prefetch or crawler) */
+const counts = (request: Request): boolean =>
+  request.method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "") && classifyAgent(request.headers.get("user-agent") || "").agent === "human";
+/** One more per day: the connect page seen ("page"), or its button clicked signed out ("claude") */
+const countConnector = (db: D1Database, brand: Brand, detail: "page" | "claude"): Promise<void> =>
+  db
+    .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, 'connector', ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
+    .bind(new Date().toISOString().slice(0, 10), detail, brand.id, DEFAULT_LANG)
+    .run()
+    .then(
+      () => {},
+      (e) => console.error("connector not counted", String(e).slice(0, 120))
+    );
+
+/** The connect page's button (ADD_CLAUDE_PATH): straight on to Claude's Add
  *  connector form, filled in, with no sign-in (it opens in Claude's own
  *  browser, often signed out here). Counted once per click: per account
  *  when signed in here (funnel_event interview_connect), else per day
@@ -234,16 +253,12 @@ async function elsewhere(env: Env, userId: string): Promise<boolean> {
 async function addClaude(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth, brand: Brand): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
   const ua = request.headers.get("user-agent") || "";
-  const counted = request.method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "") && classifyAgent(ua).agent === "human";
-  if (counted) {
+  if (counts(request)) {
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     ctx.waitUntil(
       session
         ? recordFunnel(env.DB, session.user.id, "interview_connect", { feature: "claude" })
-        : env.DB.prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, 'connector', 'claude', ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
-            .bind(new Date().toISOString().slice(0, 10), brand.id, DEFAULT_LANG)
-            .run()
-            .then(() => {}, (e) => console.error("connector click not counted", String(e).slice(0, 120)))
+        : countConnector(env.DB, brand, "claude")
     );
   }
   // (an Android phone opens the app from this address only without the ending)
@@ -255,10 +270,18 @@ async function addClaude(request: Request, env: Env, ctx: Pick<ExecutionContext,
 export async function handleFirstRun(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
   const p = url.pathname;
   const go = p.match(GO);
-  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && !go) return null;
+  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && !go) return null;
   const method = request.method;
   const brand = brandOfHost(url.hostname);
   if (p === ADD_CLAUDE_PATH) return addClaude(request, env, ctx, auth, brand);
+  if (p === CONNECT_PATH) {
+    if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
+    const switched = langSwitch(request, url);
+    if (switched) return switched;
+    const nonce = newNonce();
+    if (counts(request)) ctx.waitUntil(countConnector(env.DB, brand, "page"));
+    return page(connectPageHTML({ brand, lang: langFor(request), nonce, phone: isPhone(request), path: p }, { video: CONNECT_VIDEO_URL }), nonce, 200, CONNECT_VIDEO_URL ? new URL(CONNECT_VIDEO_URL).origin : "");
+  }
   if (p === START_SKILL_PATH) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
     return new Response(method === "HEAD" ? null : startSkill(brand), {
@@ -345,12 +368,16 @@ export async function firstRunCounts(db: D1Database, days = 30, now = Date.now()
   return (results ?? []).map((r) => ({ day: String(r.day), signedUp: Number(r.signedUp), opened: Number(r.opened), pasted: Number(r.pasted), saved: Number(r.saved), connectClicked: Number(r.connectClicked), connected: Number(r.connected), connectedByInterview: Number(r.connectedByInterview) }));
 }
 
-/** Clicks on start.md's Claude link by someone not signed in here, per UTC day (newest first) */
-export async function connectorClicks(db: D1Database, days = 30, now = Date.now()): Promise<{ day: string; n: number }[]> {
+/** Per UTC day (newest first): the connect page seen (CONNECT_PATH), and its
+ *  Claude button clicked by someone not signed in here */
+export async function connectorClicks(db: D1Database, days = 30, now = Date.now()): Promise<{ day: string; n: number; seen: number }[]> {
   const since = new Date(now - days * 86400_000).toISOString().slice(0, 10);
   const { results } = await db
-    .prepare(`SELECT day, SUM(n) AS n FROM start_count WHERE step = 'connector' AND day >= ? GROUP BY day ORDER BY day DESC`)
+    .prepare(
+      `SELECT day, SUM(CASE WHEN detail = 'claude' THEN n ELSE 0 END) AS n, SUM(CASE WHEN detail = 'page' THEN n ELSE 0 END) AS seen
+         FROM start_count WHERE step = 'connector' AND day >= ? GROUP BY day ORDER BY day DESC`
+    )
     .bind(since)
-    .all<{ day: string; n: number }>();
-  return (results ?? []).map((r) => ({ day: r.day, n: Number(r.n) }));
+    .all<{ day: string; n: number; seen: number }>();
+  return (results ?? []).map((r) => ({ day: r.day, n: Number(r.n), seen: Number(r.seen) }));
 }
