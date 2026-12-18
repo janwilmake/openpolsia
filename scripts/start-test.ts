@@ -685,7 +685,7 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     const html = await (await new Browser().get(path)).text();
     assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>'), path);
     assert.ok(!html.includes("if:microsoft"), path);
-    assert.ok(html.includes('name="mail_no"') && html.includes("At most one a week."), path + ": the line about emails");
+    assert.ok(html.includes('name="mail_no"') && html.includes("max once a week."), path + ": the line about emails");
   }
   assert.ok(!(await (await new Browser().get("/pricing")).text()).includes('<dialog class="si"'), "only where the form is");
   // The script: what it fetches, only in the handlers
@@ -1240,7 +1240,7 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
   };
   const page = await b.go("/start");
   shown(page.html, nl.signIn.google, nl.signIn.send, nl.signIn.or, nl.build.terms);
-  assert.ok(page.html.includes('<p class="agree">Door in te loggen ga je akkoord met de <a href="/terms"'));
+  assert.ok(page.html.includes('<p class="agree">Door in te loggen accepteer je de <a href="/terms"'));
   shown(await (await b.post("/sign-in", { via: "email", email: "nope", next: "/start" })).text(), nl.signIn.badEmail);
   const link = await emailLink(b, "bakker@example.com");
   const mail = mails.at(-1)!;

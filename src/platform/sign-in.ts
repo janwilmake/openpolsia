@@ -37,8 +37,8 @@
 //   connection starts again from the AI app, signed in.
 // The terms: under every way in, on the page itself (also as a step of "Get
 // started", inside an app's browser, and on the emailed link's page): "By
-// signing in you agree to the Terms, the Privacy policy and the DPA, and
-// confirm you are 18 or older". When the sign-in completes, the version in
+// signing in you accept the Terms, Privacy policy and DPA, and confirm
+// you're 18+". When the sign-in completes, the version in
 // force is stored as accepted by that account, new or existing ("sign-in",
 // terms-versions.ts): by the callback for Google and Microsoft (auth.ts
 // signInPageAuth), by the link's button here. Only from a page that showed

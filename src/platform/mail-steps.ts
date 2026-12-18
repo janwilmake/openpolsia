@@ -1,6 +1,6 @@
-// The emails after sign-up: "We email you your next step, sometimes with a
-// short story about Firmkit. At most one a week. [ ] No thanks" (approved by
-// Jan, 16 Dec 2026; the EU Court's C-654/23 and the Telecommunicatiewet
+// The emails after sign-up: "We email your next step and Firmkit news, max
+// once a week. [ ] No thanks" (approved by Jan, 16 Dec 2026, shortened
+// 18 Dec; the EU Court's C-654/23 and the Telecommunicatiewet
 // 11.7: a clear choice at sign-up, free, the box the no, unticked).
 // Shown small next to the terms line wherever someone signs in with
 // sign-in-choices.ts (the window on the home page and the door pages,
@@ -27,7 +27,7 @@ export interface MailStepsSeen {
 
 /** The switch on /account and the line next to it (English: the page is) */
 export const MAIL_STEPS_LABEL = "Emails with your next step";
-export const mailStepsHint = (brand: string): string => `At most one a week, sometimes with a short story about ${brand}.`;
+export const mailStepsHint = (brand: string): string => `Plus ${brand} news, max once a week.`;
 /** ... as text, stored with a change there */
 export const mailStepsAccountText = (brand: string): string => `[${MAIL_STEPS_LABEL}] ${mailStepsHint(brand)}`;
 
