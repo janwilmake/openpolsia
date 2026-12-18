@@ -31,7 +31,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   setWalletCap: "self",
   autoRecharge: "self",
   members: "member",
-  // Only the domains of companies the caller owns (mcp-domains.ts)
+  // The domains of companies the caller owns; an admin only their DNS records (mcp-domains.ts)
   domains: "self",
   // Only between companies the caller owns (mcp-move.ts)
   move: "self",

@@ -226,6 +226,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       list.push(r);
       return ok(r);
     }
+    if (req.method === "PATCH") {
+      const r = list.find((x: any) => x.id === m![3]);
+      return r ? ok(Object.assign(r, body)) : err(404, 81044, "not found");
+    }
     if (req.method === "DELETE") {
       const i = list.findIndex((x: any) => x.id === m![3]);
       if (i < 0) return err(404, 81044, "not found");
@@ -1087,6 +1091,55 @@ await test("the domains tool on a zone moved here: dns, addRecord (SRV, CAA), de
   assert.match((await call("u1", { action: "autoRenew", domain: "example.com", on: false })).error, /registered elsewhere/);
   assert.match((await call("u1", { action: "transferOut", domain: "example.com" })).error, /registered elsewhere/);
   void db;
+});
+
+await test("an admin of the company changes its DNS records (a zone moved here and a domain bought here), in its activity with their name; renewals, transfers and moves stay the owner's; a member, an outsider and a removed admin: nothing; a company with customer data asks their tick first", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await startDnsMove(env, "c1", "example.com");
+  zone("example.com")!.status = "active";
+  await dnsMoveTick(env);
+  const now = new Date().toISOString();
+  const role = (company: string, user: string, r: string) => db.prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, created_at) VALUES (?, ?, ?, ?)`).run(company, user, r, now);
+  for (const u of ["u1", "u2", "u3"]) db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', 'Claude', ?)`).run("g_" + u, u, now);
+  const call = async (user: string, a: Record<string, unknown>) =>
+    JSON.parse((await runDomainsTool(env, { grant: { id: "g_" + user, user_id: user, client_name: "Claude" }, origin: "https://openpolsia.com" } as any, a)).content[0].text);
+  const add = { action: "addRecord", domain: "example.com", type: "CNAME", name: "k1._domainkey", content: "k1.mail.example" };
+  // An outsider and a member: refused, nothing written
+  const before = recs("example.com");
+  assert.match((await call("u3", add)).error, /owns or is an admin of/);
+  role("c1", "u3", "member");
+  for (const a of [add, { action: "dns", domain: "example.com" }]) assert.match((await call("u3", a)).error, /owns or is an admin of/);
+  assert.equal((await call("u3", { action: "list" })).dnsAsAdmin, undefined);
+  assert.deepEqual(recs("example.com"), before);
+  // An admin: the records, and the list names the domain
+  role("c1", "u3", "admin");
+  const list = await call("u3", { action: "list" });
+  assert.deepEqual([list.domains, list.dnsAsAdmin], [[], [{ domain: "example.com", company: "acme" }]]);
+  assert.match((await call("u3", { action: "dns", domain: "example.com" })).records, /MX example\.com/);
+  const made = await call("u3", add);
+  assert.equal(made.added, true, made.error);
+  assert.ok(recs("example.com").includes("CNAME k1._domainkey.example.com k1.mail.example"));
+  const changed = await call("u3", { action: "updateRecord", domain: "example.com", id: made.id, content: "k2.mail.example" });
+  assert.equal(changed.updated, true, changed.error);
+  assert.equal((await call("u3", { action: "deleteRecord", domain: "example.com", id: made.id })).deleted, true);
+  assert.deepEqual(
+    q(db, `SELECT action, actor_id, actor_label, ok FROM company_audit WHERE company_id = 'c1' AND action LIKE 'dns.%' ORDER BY id`),
+    ["addRecord", "updateRecord", "deleteRecord"].map((a) => ({ action: "dns." + a, actor_id: "u3", actor_label: "cy@free.example", ok: 1 }))
+  );
+  for (const a of [{ action: "autoRenew", on: false }, { action: "transferOut" }, { action: "move", company: "free" }]) assert.match((await call("u3", { ...a, domain: "example.com" })).error, /Only the owner of "Acme"/);
+  // A domain bought in another company: only once they are its admin
+  assert.match((await call("u3", { action: "autoRenew", domain: "bought.com", on: false })).error, /owns or is an admin of/);
+  role("c2", "u3", "admin");
+  for (const a of [{ action: "autoRenew", on: false }, { action: "transferOut" }, { action: "move", company: "free" }]) assert.match((await call("u3", { ...a, domain: "bought.com" })).error, /Only the owner of "Other"/);
+  // Customer data: this connection's tick first
+  db.prepare(`UPDATE "company" SET customer_data_at = ? WHERE id = 'c1'`).run(now);
+  assert.ok((await call("u3", { action: "dns", domain: "example.com" })).attestUrl);
+  db.prepare(`UPDATE "company" SET customer_data_at = NULL WHERE id = 'c1'`).run();
+  // Removed from the team: nothing any more
+  db.prepare(`DELETE FROM company_member WHERE user_id = 'u3'`).run();
+  assert.match((await call("u3", add)).error, /owns or is an admin of/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

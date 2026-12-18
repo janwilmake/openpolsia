@@ -1,7 +1,8 @@
 // The founder's domains over MCP: one account tool, domains, for the
 // domains bought or imported here (domain-sales.ts, domain-admin.ts), across
-// every company the founder owns (domain-manage.ts). Owner only: the money
-// (renewals on their card) and the registration are the owner's.
+// every company the founder owns (domain-manage.ts). The money (renewals on
+// their card) and the registration are the owner's; an admin of the company
+// may read and change its DNS records (adminDnsZone).
 // Buying stays checkDomain (with a name) and the founder's click on the
 // page; connecting an app stays setupDomain / removeDomain.
 import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../platform/caps";
@@ -10,11 +11,13 @@ import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import type { McpState } from "./mcp-account";
 import { addRecord, dnsOf, nextRenewalPriceCents, removeRecord, requestTransferOut, updateRecord, DOMAIN_SALES, type DnsRow } from "../capabilities/domains/domain-sales";
-import { domainsPageUrl, listOwnerDomains, ownedDnsZone, ownedReg, ownerDnsZones, setDomainAutoRenew } from "../capabilities/domains/domain-manage";
+import { adminDnsZone, adminDnsZones, domainsPageUrl, listOwnerDomains, ownedDnsZone, ownedReg, ownerDnsZones, setDomainAutoRenew } from "../capabilities/domains/domain-manage";
 import { runMoveTool } from "./mcp-move";
 import { askRenewOff, renewOffWaits } from "./confirmed-act";
 import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
+import { recordGrantAudit } from "../platform/audit";
+import { attestAnswer, attestationMissing } from "../platform/customer-data";
 import { APP_USER_DOMAINS, appUserDomainsOfOwner, type AppUsersGroup } from "../capabilities/domains/app-user-domains";
 
 /** The domains apps' users connected (app-user-domains.ts), in their own group */
@@ -26,6 +29,8 @@ function appUsersPart(groups: AppUsersGroup[]): Record<string, unknown> {
   };
 }
 
+/** What an admin of the company may do too; the rest is the owner's */
+const DNS_ACTIONS: readonly string[] = ["dns", "addRecord", "updateRecord", "deleteRecord"];
 const ACTIONS = ["list", "dns", "addRecord", "updateRecord", "deleteRecord", "autoRenew", "move", "transferOut"] as const;
 
 export const DOMAINS_TOOL: McpToolDef = {
@@ -76,8 +81,10 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
     if (!registrarConfigured(env)) return answer({ domains: [], ...users, note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });
     const list = await listOwnerDomains(env, userId, state.origin);
     const dnsHere = await ownerDnsZones(env.DB, userId);
+    const asAdmin = await adminDnsZones(env.DB, userId);
     return answer({
       domains: list,
+      ...(asAdmin.length ? { dnsAsAdmin: asAdmin, dnsAsAdminNote: "In companies the founder is an admin of: dns, addRecord, updateRecord and deleteRecord work on them; renewals, moves and transfers are the owner's." } : {}),
       ...(dnsHere.length ? { dnsHere, dnsHereNote: "Registered elsewhere, DNS here (Use Firmkit DNS): dns, addRecord, updateRecord and deleteRecord work on them." } : {}),
       ...users,
       ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. domainStatus price checks one to buy; a domain at another provider is connected with setupDomain." })
@@ -87,11 +94,20 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   if (typeof a.domain !== "string" || !a.domain.trim()) return fail("domain: e.g. example.com (list shows them)");
   const found = await ownedReg(env.DB, userId, a.domain);
   const dnsOnly = found ? null : await ownedDnsZone(env.DB, userId, a.domain);
-  if (!found && !dnsOnly) return fail(`${String(a.domain).slice(0, 100)} isn't a domain bought or moved here in a company the founder owns (list shows them).`);
+  if (!found && !dnsOnly) {
+    // Not the owner: an admin of its company changes its DNS records, nothing else
+    const asAdmin = await adminDnsZone(env.DB, userId, a.domain);
+    if (!asAdmin) return fail(`${String(a.domain).slice(0, 100)} isn't a domain bought or moved here in a company the founder owns or is an admin of (list shows them).`);
+    if (!DNS_ACTIONS.includes(a.action)) return fail(`Only the owner of "${asAdmin.company.name}" can do that with ${asAdmin.row.domain}: the founder is an admin there, who may change its DNS records (dns, addRecord, updateRecord, deleteRecord).`);
+    // The domain names the company here, so its customer-data tick is asked here
+    const missing = await attestationMissing(env.DB, state.grant.id, asAdmin.company.id);
+    if (missing) return answer(attestAnswer(state.origin, asAdmin.company, state.grant.id, missing), true);
+    return dnsActions(env, state, a, asAdmin.row, asAdmin.company);
+  }
   if (dnsOnly) {
     // Registered elsewhere: only its DNS records are managed here
-    if (!["dns", "addRecord", "updateRecord", "deleteRecord"].includes(a.action)) return fail(`${dnsOnly.row.domain} is registered elsewhere; only its DNS is here (dns, addRecord, updateRecord, deleteRecord). Renewals and transfers are at its registrar.`);
-    return dnsActions(env, a, dnsOnly.row, dnsOnly.company);
+    if (!DNS_ACTIONS.includes(a.action)) return fail(`${dnsOnly.row.domain} is registered elsewhere; only its DNS is here (dns, addRecord, updateRecord, deleteRecord). Renewals and transfers are at its registrar.`);
+    return dnsActions(env, state, a, dnsOnly.row, dnsOnly.company);
   }
   const { row, company } = found!;
   const page = domainsPageUrl(state.origin, company.id);
@@ -102,7 +118,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
     case "addRecord":
     case "updateRecord":
     case "deleteRecord":
-      return dnsActions(env, a, row, company);
+      return dnsActions(env, state, a, row, company);
     case "autoRenew": {
       if (typeof a.on !== "boolean") return fail("on: true (renew every year) or false (cancel: it ends on its date)");
       // Off lets the domain go: the founder confirms it with their passkey (confirmed-act.ts)
@@ -128,8 +144,9 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
 }
 
 /** dns, addRecord, updateRecord, deleteRecord: a domain bought here or a
- *  zone moved here (Use Firmkit DNS), the founder's own either way */
-async function dnsActions(env: Env, a: Record<string, any>, row: DnsRow, company: { id: string; slug: string | null }): Promise<McpCallAnswer> {
+ *  zone moved here (Use Firmkit DNS), in a company the founder owns or is an
+ *  admin of. Each change is in the company's activity, with who made it. */
+async function dnsActions(env: Env, state: McpState, a: Record<string, any>, row: DnsRow, company: { id: string; slug: string | null }): Promise<McpCallAnswer> {
   switch (a.action) {
     case "dns": {
       const d = await dnsOf(env, row);
@@ -149,18 +166,29 @@ async function dnsActions(env: Env, a: Record<string, any>, row: DnsRow, company
       if (a.action !== "addRecord" && (typeof a.id !== "string" || !a.id)) return fail("id: the record's id (dns lists them)");
       const paid = await isPaidCompany(env.DB, company.id);
       if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, paidCeiling(DNS_CHANGES_PER_DAY, paid)))) return fail(`Limit: ${paidCeiling(DNS_CHANGES_PER_DAY, paid)} DNS changes a day per company.${paid ? "" : payLifts(null, false, true)}`);
+      const log = (ok: boolean) =>
+        recordGrantAudit(env.DB, state.grant.id, {
+          companyId: company.id,
+          via: state.grant.client_name,
+          action: `dns.${a.action}`,
+          detail: JSON.stringify({ domain: row.domain, id: a.id, type: a.type, name: a.name, content: typeof a.content === "string" ? a.content.slice(0, 200) : undefined }),
+          ok
+        });
       const f = { type: a.type, name: a.name, content: a.content, priority: a.priority, proxied: a.proxied };
       if (a.action === "addRecord") {
         const r = await addRecord(env, row, f);
+        await log(r.ok);
         return r.ok ? answer({ added: true, domain: row.domain, id: r.id ?? null, note: "Live within minutes (DNS caches can take up to the TTL)." }) : fail(r.error);
       }
       if (a.action === "updateRecord") {
         const given = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined));
         if (!Object.keys(given).length) return fail("Give the fields to change: type, name, content, priority or proxied.");
         const r = await updateRecord(env, row, a.id, given);
+        await log(r.ok);
         return r.ok ? answer({ updated: true, domain: row.domain, id: a.id }) : fail(r.error);
       }
       const r = await removeRecord(env, row, a.id);
+      await log(r.ok);
       return r.ok ? answer({ deleted: true, domain: row.domain, id: a.id }) : fail(r.error);
     }
   }
