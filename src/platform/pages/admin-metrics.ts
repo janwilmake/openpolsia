@@ -14,7 +14,7 @@ import { trialMetrics } from "../../mcp/mcp-trial";
 import { BRANDS, type PerBrand } from "../brand";
 import { NONE, campaignReport, signupSources, type CampaignReport, type CampaignRow, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
-import { DEVICE_STEPS, START_STEPS, startFunnel, type DeviceStep, type StartDevice, type StartFunnelReport, type StartStepName } from "../start-flow";
+import { SIGNUP_BEFORE, SIGNUP_BRANCHES, SIGNUP_STEPS, signupFunnel, type SignupFunnelReport, type SignupStep } from "../signup-funnel";
 import { WAYS, brandReport, onboarding, type BrandReport, type OnboardingRow, type OnboardingStep, type Way } from "../ways-in";
 import { founders } from "../founder-step";
 import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
@@ -211,18 +211,6 @@ export function signupSourcesSection(r: SignupSourceReport | null): string {
 <div class="box"><table><thead><tr><th>Day</th><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${days || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
 }
 
-const START_WORDS: Record<StartStepName, [name: string, title: string]> = {
-  seen: ["Page seen", "The landing page opened, not from one of our own pages. Views, not people; bots left out"],
-  start: ["Get started", "/start opened signed out"],
-  signin: ["Sign-in", "Google, Microsoft or an email link asked for"],
-  signedUp: ["Signed up", "A new account that came through /start"],
-  ai: ["AI chosen", "People, once each"],
-  install: ["Install", "The install button or Copy clicked"],
-  connected: ["Connected", "The AI has access"],
-  firstCall: ["Asked", "Asked something: the AI's first tool call (kept 30 days)"],
-  built: ["Built", "Built something: a company made or changed, files written, or a deploy (kept 30 days)"]
-};
-
 /** Daily ideas (ideas/funnel.ts): by the week of connecting, then by AI */
 export function ideasFunnelSection(r: IdeasFunnel | null): string {
   const head = `<h2>Daily ideas</h2>`;
@@ -285,6 +273,50 @@ export function onboardingSection(r: OnboardingRow[] | null, before: OnboardingR
     .join("");
   return `${head}
 <div class="box"><table class="funnel" title="Who came in, each by one way, at the steps reached by the period's end; without us"><thead><tr><th></th><th class="wide"></th><th>All</th><th>Of the step before</th>${brandHeads}${before ? `<th>${days} days before</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+const SIGNUP_WORDS: Record<SignupStep, [name: string, title: string, short?: string]> = {
+  seen: ["Page seen", "The landing page opened, not from our own pages, by the site's brand. Views, not people; bots left out"],
+  start: ["Start", "Start clicked signed out (/start). Clicks, not people"],
+  signedUp: ["Signed up", "New accounts made on the website (not on the sign-in page an AI opened, not by an invite), without us. People from here on, by the day of their account"],
+  interview: ["Interview opened", "Opened Claude or Grok Bot from /start/interview (interview_ai). Before 18 Dec: an AI chosen on /start/ai"],
+  connect: ["Connect clicked", "The /add button clicked signed in (interview_connect), or connected by the interview's link (ref=interview: Grok Bot adds it itself). Before 18 Dec: Install clicked. Share: of Interview opened"],
+  plan: ["Plan emailed (or pasted, before 18 Dec)", "A plan kept for their account (first_plan): emailed to the plan address, or pasted on /start/plan. Share: of Interview opened", "Plan emailed"],
+  connected: ["Connected", "An AI connected (Allow). Share: of Connect clicked"],
+  firstCall: ["First message", "Their AI's first tool call"],
+  ideasOn: ["Daily ideas on", "Daily ideas ran by themselves on a second day"],
+  allow: ["Always allow proven", "Always allow seen: 3 calls of one connection within 10 s, one a change (saying so alone doesn't count)"]
+};
+
+/** The sign-up funnel (signup-funnel.ts): the steps with their share and
+ *  brands, the two branches after the interview, then per day. */
+export function signupFunnelSection(r: SignupFunnelReport | null, days = PERIOD): string {
+  const head = `<h2>Sign-up funnel (last ${r ? r.days : days} days)</h2>`;
+  if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
+  const of = (s: SignupStep) => r.steps.find((x) => x.step === s)!.n;
+  const pct = (n: number, d: number) => (d ? `${Math.round((100 * n) / d)}%` : "");
+  const sub: Partial<Record<SignupStep, string>> = {
+    interview: `Claude ${r.interviewBy.claude} · Grok Bot ${r.interviewBy.grokBot}${r.interviewBy.other ? ` · other (old) ${r.interviewBy.other}` : ""}`,
+    connect: `+${r.connectSignedOut} signed out · /add seen ${r.addSeen}`,
+    plan: `emailed ${r.planBy.emailed} · pasted ${r.planBy.pasted}`
+  };
+  const rows = r.steps
+    .map((s) => {
+      const [name, title] = SIGNUP_WORDS[s.step];
+      const before = SIGNUP_BEFORE[s.step];
+      const branch = SIGNUP_BRANCHES.includes(s.step);
+      const extra = sub[s.step] ? ` <small title="${s.step === "connect" ? "Clicks and views, not people: the button clicked signed out, and /add opened" : ""}">${sub[s.step]}</small>` : "";
+      return `<tr title="${esc(title)}"><td${branch ? ' style="padding-left:28px"' : ""}>${branch ? "↳ " : ""}${esc(name)}${extra}</td><td><strong>${s.n}</strong></td>${brandCells(s.byBrand)}<td>${before ? pct(s.n, of(before)) : ""}</td></tr>`;
+    })
+    .join("");
+  const ths = SIGNUP_STEPS.map((s) => `<th title="${esc(SIGNUP_WORDS[s][1])}">${esc(SIGNUP_WORDS[s][2] ?? SIGNUP_WORDS[s][0])}</th>`).join("");
+  const perDay = r.perDay
+    .map((d) => `<tr><td>${esc(d.day)}</td>${SIGNUP_STEPS.map((s) => `<td>${d[s]}${s === "connect" && d.connectSignedOut ? ` <small title="Clicked signed out">+${d.connectSignedOut}</small>` : ""}</td>`).join("")}</tr>`)
+    .join("");
+  return `${head}
+<div class="box"><table><thead><tr><th></th><th>All</th>${brandHeads}<th title="Of the step before; the two branches: of Interview opened">%</th></tr></thead><tbody>${rows}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody>${perDay}</tbody></table></div>
+<p class="note">JSON: /admin/api/signup-funnel</p>`;
 }
 
 /** Which of the two names brings people in (ways-in.ts). */
@@ -385,47 +417,6 @@ export function moneySection(rows: MoneyWeek[] | null, oldPlan: number | null): 
 <p class="note">Paid in is credit we owe until it is used; of what is used we keep the 10%.${oldPlan ? ` Still on the old plan: ${oldPlan}.` : ""} Our own companies are in it.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th title="Top-ups, less refunds and disputes">Paid into wallets</th><th title="Usage, phone, domains, ads">Used from wallets</th><th title="Live payments of founders' customers, less what went back">Sales fee</th><th>Old plan</th><th title="Companies' apps as Cloudflare counts them, evals included; the company AI until December 2026">Cost</th></tr></thead><tbody>${trs}</tbody></table></div>`;
 }
-
-/** The start flow, landing page to first tool call (start-flow.ts): in all
- *  and per day, then per AI. */
-export function startFunnelSection(r: StartFunnelReport | null): string {
-  const head = `<h2>Start flow per day, AI and browser (last ${r ? r.days : PERIOD} days)</h2>`;
-  if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
-  const ths = START_STEPS.map((s) => `<th title="${esc(START_WORDS[s][1])}">${START_WORDS[s][0]}</th>`).join("");
-  const all = START_STEPS.map((s, i) => {
-    const before = i ? r.total[START_STEPS[i - 1]] : 0;
-    return `<td>${r.total[s]}${before ? ` <small>${Math.round((100 * r.total[s]) / before)}%</small>` : ""}</td>`;
-  }).join("");
-  const days = r.perDay.map((d) => `<tr><td>${esc(d.day)}</td>${START_STEPS.map((s) => `<td>${d[s]}</td>`).join("")}</tr>`).join("");
-  const ais = r.byAi.map((a) => `<tr><td>${esc(a.ai)}</td><td>${a.chosen}</td><td>${a.install}</td><td>${a.connected}</td><td>${a.firstCall}</td><td>${a.built}</td></tr>`).join("");
-  const devices = r.byDevice
-    .map((d) => `<tr><td>${DEVICE_WORDS[d.device]}</td>${DEVICE_STEPS.map((s, i) => `<td>${d[s]}${i && d[DEVICE_STEPS[i - 1]] ? ` <small>${Math.round((100 * d[s]) / d[DEVICE_STEPS[i - 1]])}%</small>` : ""}</td>`).join("")}</tr>`)
-    .join("");
-  return `${head}
-<p class="note">${r.details.map((d) => `${esc(d.detail)} ${d.n}`).join(" · ") || "No sign-ins yet"}.${r.langs.length ? ` Seen → signed up per language: ${r.langs.map((l) => `${esc(l.lang)} ${l.seen} → ${l.signedUp}`).join(" · ")}.` : ""} JSON: /admin/api/start-funnel</p>
-<div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody><tr><td><strong>All</strong></td>${all}</tr>${days}</tbody></table></div>
-<div class="box"><table><thead><tr><th>AI</th><th>Chosen</th><th>Install</th><th>Connected</th><th>Asked</th><th>Built</th></tr></thead><tbody>${ais || '<tr><td colspan="6">None yet</td></tr>'}</tbody></table></div>
-<div class="box"><table><thead><tr><th>Browser</th>${DEVICE_STEPS.map((s) => `<th title="${esc(DEVICE_STEP_WORDS[s][1])}">${DEVICE_STEP_WORDS[s][0]}</th>`).join("")}</tr></thead><tbody>${devices || `<tr><td colspan="${DEVICE_STEPS.length + 1}">None yet (counted since migration 0138)</td></tr>`}</tbody></table></div>`;
-}
-
-const DEVICE_WORDS: Record<StartDevice, string> = {
-  computer: "Computer",
-  phone: "Phone",
-  x: "In X",
-  instagram: "In Instagram",
-  facebook: "In Facebook",
-  linkedin: "In LinkedIn",
-  tiktok: "In TikTok",
-  threads: "In Threads",
-  snapchat: "In Snapchat",
-  app: "In another app"
-};
-const DEVICE_STEP_WORDS: Record<DeviceStep, [name: string, title: string]> = {
-  seen: ["Page seen", "The landing page opened, not from one of our own pages"],
-  start: ["Get started", "/start opened signed out"],
-  in: ["Signed in", "The first page of the flow signed in"],
-  ai: ["AI chosen", "Clicks, not people"]
-};
 
 /** "Jan builds your first version" (start-build.ts): the companies Jan is in,
  *  the ones waiting first; nothing while there are none. */
@@ -569,12 +560,13 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       return null;
     });
   const flatFrom = await feeFlatFrom(env);
-  const [start, steps, brands, campaigns, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
-    read("start funnel", startFunnel(db, PERIOD, Date.now(), adminEmails(env))),
+  // Everyone's milestones (founder-step.ts), for the sign-up funnel and the onboarding
+  const milestonesP = founders(env).then((all) => new Map([...all].map(([id, f]) => [id, f.milestones])));
+  const [signup, steps, brands, campaigns, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+    read("signup funnel", milestonesP.then((milestones) => signupFunnel(db, milestones, PERIOD, Date.now(), adminEmails(env)))),
     read(
       "onboarding",
-      founders(env).then((all) => {
-        const milestones = new Map([...all].map(([id, f]) => [id, f.milestones]));
+      milestonesP.then((milestones) => {
         return Promise.all([onboarding(db, milestones, PERIOD, Date.now(), adminEmails(env)), onboarding(db, milestones, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))]);
       })
     ),
@@ -646,6 +638,7 @@ ${feeRebateWarningsHTML(rebateProblems ?? [])}
 ${feeOverRateWarningsHTML(overRate ?? [])}
 ${gscPoolWarningHTML(gscPool)}
 <h1>Metrics</h1>
+${signupFunnelSection(signup)}
 ${onboardingSection(steps?.[0] ?? null, steps?.[1] ?? null)}
 ${brandSection(brands)}
 ${campaignSection(campaigns)}
@@ -653,7 +646,6 @@ ${startBuildsSection(builds ?? [])}
 ${moneySection(money, subs ? subs.paying + subs.pastDue + subs.unpaid : null)}
 ${retentionSection(retention)}
 ${ideasFunnelSection(ideas)}
-${more("Start flow per day, AI and browser", startFunnelSection(start))}
 ${more("Where founders come from", signupSourcesSection(sources) + sourceFunnelSection(funnelBySource) + countrySection(countries))}
 ${more("Gaps founders hit", gapSection(gaps))}
 <p class="note"><a href="/admin/stuck">Stuck</a>: every founder's step, since when and why, and the milestones in three tracks.</p>

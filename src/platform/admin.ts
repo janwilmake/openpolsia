@@ -41,7 +41,7 @@ import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
 import { adminContextResponse } from "./pages/admin-context";
 import { adminStuckResponse } from "./pages/admin-stuck";
-import { stuckReport } from "./founder-step";
+import { founders, stuckReport } from "./founder-step";
 import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
 import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
@@ -49,6 +49,7 @@ import { sendDailyReport } from "./monitor";
 import { signupSources } from "./signup-source";
 import { sourceFunnel } from "./source-funnel";
 import { startFunnel } from "./start-flow";
+import { signupFunnel } from "./signup-funnel";
 import { backfillTrialFunnel, trialFunnel } from "./trial-funnel";
 import { retentionReport, rollupFounderActivity } from "./retention";
 import { countryReport } from "./founder-country";
@@ -646,6 +647,13 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
     return json(await startFunnel(env.DB, days, Date.now(), adminEmails(env)));
+  }
+  // The sign-up funnel of /admin/metrics: landing page to Always allow, in all, per brand and per day (?days=1..90; signup-funnel.ts)
+  if (path === "/admin/api/signup-funnel" && method === "GET") {
+    await audit(env, actor, request);
+    const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 7), 1), 90);
+    const all = await founders(env);
+    return json(await signupFunnel(env.DB, new Map([...all].map(([id, f]) => [id, f.milestones])), days, Date.now(), adminEmails(env)));
   }
   // "Jan builds your first version": the companies Jan is in, each with its
   // first message; POST <company id>/ready emails the founder, GET .../preview its address and version, POST .../live {version} puts that live, .../claude
