@@ -622,13 +622,15 @@ export async function whatsappView(env: WaEnv, companyId: string, now = Date.now
   const pricing = `Meta's and Twilio's per-message fees + ${PHONE_MARKUP_BPS / 100}%, in the phone's daily usage (wallet)`;
   if (!row || row.status === "signup" || row.status === "closed") {
     const acc = await phoneAccount(env.DB, companyId);
-    const numbers = acc && acc.status !== "closed" ? ((await env.DB.prepare(`SELECT number FROM phone_number WHERE company_id = ? AND released_at IS NULL ORDER BY created_at`).bind(companyId).all<{ number: string }>()).results ?? []).map((n) => n.number) : [];
+    const numbers = acc && acc.status !== "closed" ? ((await env.DB.prepare(`SELECT number, app FROM phone_number WHERE company_id = ? AND released_at IS NULL ORDER BY created_at`).bind(companyId).all<{ number: string; app: string | null }>()).results ?? []) : [];
     const first = !acc || acc.status === "setup" || acc.status === "closed" ? "Turn the phone on (setupPhone on), buy a number (phoneStatus search, buyPhoneNumber buy), then: " : !numbers.length ? "Buy a number first (phoneStatus search, buyPhoneNumber buy; WhatsApp takes the company's own Twilio number), then: " : "";
+    // Meta texts its code to the number: without an app on it, nobody gets that text
+    const app = numbers.some((n) => n.app) ? "" : "put the phone app live on the number (readSkill add-phone: it emails the founder their texts, so also Meta's code), then ";
     return {
       whatsapp: "not connected",
-      numbers,
+      numbers: numbers.map((n) => n.number),
       connect: await whatsappConnectUrl(env, companyId),
-      how: `${first}the founder opens the connect link signed in (a computer is easiest), picks the number, and in Meta's popup picks or creates their own Meta business, the WhatsApp account and its display name (their business's own name), and types the code we show them. The popup allows 60 minutes. Meta reviews the display name; business verification with Meta lifts the 250-a-day limit.`,
+      how: `${first}${app}the founder opens the connect link signed in (a computer is easiest), picks the number, and in Meta's popup picks or creates their own Meta business, the WhatsApp account and its display name (their business's own name), and types the code Meta texts to the number, which they get by email from the phone app (never ask for it or read it for them). The popup allows 60 minutes. Meta reviews the display name; business verification with Meta lifts the 250-a-day limit.`,
       pricing
     };
   }

@@ -113,7 +113,7 @@ const TESTS = {
   usage: ["usage-test"],
   wallet: ["wallet-test", "pricing-v3-test", "monthly-topup-test", "finances-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links; the monthly top-up, the card bonus, credit lots and expiry; finances-test: /billing's money across companies (recurring, payments, wallet use, sales, the CSV)
   ads: ["ads-test"], // first-party ads: drafts, the card, the wallet reservation and release, Google, Meta and Snapchat faked, the tick, caps, kill switch, currency, Snap sign-in
-  whatsapp: ["whatsapp-test"], // WhatsApp per company (whatsapp.ts): the sign-up page and Meta's answer (state, owner), the sender registered (Senders API), Meta's code from the SMS, the webhook into the inbox, the 24-hour window, templates, caps, the bill (Twilio faked); also in phone
+  whatsapp: ["whatsapp-test"], // WhatsApp per company (whatsapp.ts): the sign-up page and Meta's answer (state, owner), the sender registered (Senders API), Meta's code never read, the webhook into the inbox, the 24-hour window, templates, caps, the bill (Twilio faked); also in phone
   phone: ["phone-test", "whatsapp-test"], // phone on Twilio: subaccounts, the restricted key, numbers and the wallet, metering, stops, the webhook proxy, compliance, the add-phone template (Twilio and Resend faked)
   support: ["support-test"], // the add-support skill's app template (contact form and the assistant), deployed and run
   "mobile-app": ["mobile-app-test"], // the mobile-app skill: the installable web app's files served with the right types (static site, worker site, worker app), its service worker and install button run in fakes; store-check with Apple and Google faked

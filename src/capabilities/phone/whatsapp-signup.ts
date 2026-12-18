@@ -38,6 +38,8 @@ import { WA_SIGNUP_TTL_MS, WA_UNAVAILABLE, WHATSAPP_PATH, cleanE164, finishSignu
 
 const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
 const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
+/** A number nothing answers: Meta's code would reach nobody */
+const NO_APP = "Meta texts a code to the number, and no app passes its texts on to you yet. Ask your AI: “put our phone app live, with texts by email”. Then open this link again.";
 const json = (o: unknown, status = 200) => Response.json(o, { status, headers: { "Cache-Control": "no-store" } });
 
 /** The second page's headers: Meta's SDK and popup, nothing else */
@@ -112,6 +114,7 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
       const number = cleanE164(b?.number);
       const displayName = String(b?.name ?? "").trim().replace(/\s+/g, " ");
       if (!number || !live.some((n) => n.number === number)) return json({ ok: false, error: "Pick one of the company's numbers." }, 400);
+      if (!live.some((n) => n.number === number && n.app)) return json({ ok: false, error: NO_APP }, 409);
       if (displayName.length < 3 || displayName.length > 100 || /[<>]/.test(displayName)) return json({ ok: false, error: "The display name: your business's own name, 3 to 100 characters." }, 400);
       const s = await startSignup(wenv, companyId, session.user.id, number, displayName);
       return "error" in s ? json({ ok: false, error: s.error }, 409) : json({ ok: true, state: s.state });
@@ -156,14 +159,20 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
   }
   const name = String(co.name || "");
   const acc = await phoneAccount(env.DB, companyId);
-  const numbers = acc && acc.status === "active" ? (await liveNumbers(env.DB, companyId)).map((n) => n.number) : [];
+  const all = acc && acc.status === "active" ? await liveNumbers(env.DB, companyId) : [];
+  // Only a number with an app on it: Meta's code comes by text, and without one nobody gets it
+  const numbers = all.filter((n) => n.app).map((n) => n.number);
   if (!acc || acc.status !== "active") {
     drop();
     return state(`WhatsApp for ${name}`, "WhatsApp runs on the company's phone. Ask your AI: “turn on our phone and buy a number for WhatsApp”. Then open this link again.", 409);
   }
-  if (!numbers.length) {
+  if (!all.length) {
     drop();
     return state(`WhatsApp for ${name}`, "The company needs a phone number first. Ask your AI: “buy a phone number for WhatsApp”. Then open this link again.", 409);
+  }
+  if (!numbers.length) {
+    drop();
+    return state(`WhatsApp for ${name}`, NO_APP, 409);
   }
   const row = await whatsappSender(env.DB, companyId);
   if (row && (row.status === "ONLINE" || row.status === "ONLINE:UPDATING")) {

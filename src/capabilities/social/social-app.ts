@@ -10,7 +10,7 @@
 //   sign-up (SIGN_UP).
 // - The button opens the social link (social-link.ts, connectSocial link):
 //   one page where the founder, on any device, or whoever they send it to,
-//   signs up and connects every network, with no account here. The view
+//   connects every network, with no account here. The view
 //   makes it on the first click (one link for all the rows not connected,
 //   the founder's own calls: socialLink's limits and roles apply) and opens
 //   it for every button after.
@@ -49,7 +49,7 @@ export const SOCIAL_APP_TOOL: McpToolDef = {
   name: SOCIAL_APP_NAME,
   title: "Social Accounts to Connect",
   description:
-    "The first step once the website is live: a panel for the founder with a tile per network (LinkedIn, X, Bluesky, TikTok, Threads, Instagram, Facebook Page), connected or not, one button each that opens the social link (one page where they, on any device, or someone they send it to, sign up and connect), and the network's own sign-up for one they have no account on. Without a panel the same rows come as text. Once one is connected: draft 3 launch posts as post cards.",
+    "The first step once the website is live: a panel for the founder with a tile per network (LinkedIn, X, Bluesky, TikTok, Threads, Instagram, Facebook Page), connected or not, one button each that opens the social link (one page where they, on any device, or someone they send it to, connect), and the network's own sign-up for one they have no account on. Without a panel the same rows come as text. Once one is connected: draft 3 launch posts as post cards.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   _meta: { ui: { resourceUri: SOCIAL_URI, visibility: ["model", "app"] }, "ui/resourceUri": SOCIAL_URI }
@@ -102,7 +102,7 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
     ...rows.map((r) => `- ${rowText(r)}`),
     x.panel
       ? open.length
-        ? "A panel shows the founder these rows: each button opens the social link, where they (on any device) or someone they send it to sign up and connect. Nothing to do until they say they're done; socialMedia accounts then shows what is connected."
+        ? "A panel shows the founder these rows: each button opens the social link, where they (on any device) or someone they send it to connect. Nothing to do until they say they're done; socialMedia accounts then shows what is connected."
         : "A panel shows the founder these rows."
       : link
         ? `This client shows no panel: give the founder these rows, and for the connecting the social link: ${link} (one page for all of them, on any device; they can send it to whoever sets up their accounts).`
