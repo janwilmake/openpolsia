@@ -24,8 +24,8 @@
 //   an OAuth consent, an invite, a takeover, a payer's or a domain's page
 //   goes on where it went;
 // - /dashboard shows them the same block (waitlistBlock) instead of "Get
-//   started", and /start sends them there (start-flow.ts). With a company,
-//   a team or an AI both are as they were.
+//   started"; /start still gives them its steps (start-flow.ts). With a
+//   company, a team or an AI the dashboard is as it was.
 // - with an open invite (to a team, or to take a company over) the
 //   dashboard shows that instead (an admin's or the owner's opens only by
 //   the link in their mailbox): never on the list, no welcome, no note;

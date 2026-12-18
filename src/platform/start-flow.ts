@@ -22,9 +22,9 @@
 // reached /start signed in. They are done when an AI is connected (a live
 // mcp_grant).
 //
-// While there is a waiting list (waitlist.ts standing) someone without a
-// company, a team or an AI has no steps here: signed in, /start is the
-// dashboard with the waiting list's block, or with their open invite.
+// While there is a waiting list (waitlist.ts standing) the home page's form
+// puts people on it, but /start stays the steps for everyone signed in: who
+// comes here asks for them. Only an open invite goes to the dashboard.
 //
 // Someone who joined a company by an invite (startForMember) gets the same
 // steps, and the last page names that company and its first message.
@@ -315,8 +315,9 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (!flow && humanAgent(request)) ctx.waitUntil(countDevice(env.DB, "in", request, brand));
   const lang = visitorLang(request, flow?.lang);
   const drop = dropStartAnswer(request, url);
-  // Who waits (waitlist.ts) has no steps here: the dashboard shows the waiting list
-  if ((await hasNoCompany(env.DB, userId)) && (await standing(env, userId)) !== "in") return see("/dashboard", drop);
+  // An open invite (waitlist.ts): the dashboard shows it. Who waits gets the
+  // steps here too: coming to /start is asking for them
+  if ((await hasNoCompany(env.DB, userId)) && (await standing(env, userId)) === "invited") return see("/dashboard", drop);
   // New here, or another language from the menu (the reminders use it)
   if (!flow || flow.lang !== lang) {
     await noteFlow(env.DB, userId, { lang, brand });
