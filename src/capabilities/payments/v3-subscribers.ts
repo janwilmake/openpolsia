@@ -20,13 +20,18 @@
 //
 // A row is read from Stripe every time, and one that was changed is no
 // longer on the plan's product, so a second click changes nothing. Our own
-// records (user_billing) follow at once, and are put right on the next run
-// when that failed (settleMoved).
+// records (user_billing) follow at once, or with Stripe's event when that
+// failed (both syncMonthly).
+//
+// Their card is saved to the wallet with it, but they never chose that their
+// AI may buy on it: its limit for one purchase starts at $0, so a domain or
+// a phone number waits for their yes until they raise it.
 import type Stripe from "stripe";
 import type { Env } from "../../platform/types";
 import { getStripe } from "./stripe";
 import { monthlyOf as perMonth, planMoveStripe, type PlanPrice } from "./plan-move";
 import { LIVE_SQL, MONTHLY, MONTHLY_KIND, itemPrice, monthlyStripe, subOf, syncMonthly, type MonthlySub } from "./monthly-topup";
+import { ensureWalletStatement } from "./wallet";
 import { stripeTaxOn } from "./stripe-tax";
 
 const STATUSES = ["active", "trialing", "past_due", "unpaid"];
@@ -56,6 +61,8 @@ export interface PlanRow {
   status: string;
   paused: boolean;
   discount: boolean;
+  /** Stripe has a card to charge */
+  card: boolean;
   /** A month, before tax and discount (USD cents) */
   cents: number;
   /** What its last paid invoice came to, without tax (cents) */
@@ -85,7 +92,7 @@ export const v3SubscribersStripe = {
           status: s.status,
           paused: !!s.pause_collection,
           ending: !!(s.cancel_at_period_end || s.cancel_at),
-          discount: !!(s.discount || s.discounts?.length || s.customer?.discount),
+          discount: !!(s.discount || s.discounts?.length || item.discounts?.length || s.customer?.discount),
           next: s.status === "trialing" && s.trial_end ? Number(s.trial_end) : Number(item.current_period_end ?? s.current_period_end) || null,
           card: idOf(s.default_payment_method) ?? idOf(s.customer?.invoice_settings?.default_payment_method),
           item: {
@@ -138,6 +145,7 @@ export function planRowOf(s: OldPlan, o: { userId: string | null; email: string 
     status: s.status,
     paused: s.paused,
     discount: s.discount,
+    card: !!s.card,
     cents,
     lastPaidCents: o.lastPaidCents,
     nextChargeOn: s.next ? new Date(s.next * 1000).toISOString().slice(0, 10) : null
@@ -152,15 +160,6 @@ export function planRowOf(s: OldPlan, o: { userId: string | null; email: string 
   if (cents < MONTHLY.min * 100 || cents > MONTHLY.max * 100) return skip(`a monthly top-up is $${MONTHLY.min} to $${MONTHLY.max}`);
   return { ...row, action: "top-up" };
 }
-
-/** Our records of the ones that are a monthly top-up now: no plan any more. */
-const settleMoved = (db: D1Database) =>
-  db
-    .prepare(
-      `UPDATE user_billing SET subscription_status = 'cancelled', stripe_subscription_id = NULL
-        WHERE stripe_subscription_id IN (SELECT subscription_id FROM monthly_topup WHERE subscription_id IS NOT NULL)`
-    )
-    .run();
 
 async function rows(env: Env): Promise<{ plans: OldPlan[]; rows: PlanRow[] }> {
   const plans = await v3SubscribersStripe.subscriptions(env, await v3SubscribersStripe.product(env));
@@ -185,27 +184,31 @@ export interface PlanTopups {
   done?: { subscription: string; action: "top-up" | "end"; nextChargeOn: string | null };
 }
 
-/** The table, or with `subscription` that one changed. `cents`: the amount
- *  a month Jan saw; another one now is refused. */
-export async function v3Subscribers(env: Env, o: { subscription?: string; cents?: number; now?: number } = {}): Promise<PlanTopups> {
+/** The table, or with `subscription` that one changed. `action` and `cents`:
+ *  what Jan saw; something else now is refused. */
+export async function v3Subscribers(env: Env, o: { subscription?: string; action?: string; cents?: number; now?: number } = {}): Promise<PlanTopups> {
   const now = o.now ?? Date.now();
   const all = await rows(env);
   if (!o.subscription) return { rows: all.rows };
   const fail = (error: string): PlanTopups => ({ rows: all.rows, error });
-  await settleMoved(env.DB);
   const row = all.rows.find((r) => r.subscription === o.subscription);
   const plan = all.plans.find((p) => p.id === o.subscription);
   if (!row || !plan) return fail("Not on the old plan (any more): reload");
   if (row.action === "skip" || !row.userId) return fail(`Nothing done: ${row.why}`);
-  if (row.cents !== o.cents) return fail("The amount changed since you saw it: reload");
+  if (row.cents !== o.cents || row.action !== o.action) return fail("It changed since you saw it: reload");
   if (row.action === "end") {
     await v3SubscribersStripe.cancelAtPeriodEnd(env, row.subscription);
     return { rows: all.rows, done: { subscription: row.subscription, action: "end", nextChargeOn: null } };
   }
+  // Before the card is saved (above): no purchase without their yes
+  await env.DB.batch([
+    ensureWalletStatement(env.DB, row.userId, now),
+    env.DB.prepare(`UPDATE wallet SET purchase_limit_cents = 0 WHERE user_id = ? AND payment_method_id IS NULL AND purchase_limit_cents IS NULL`).bind(row.userId)
+  ]);
   const sub = await v3SubscribersStripe.toTopup(env, plan, row.userId, row.cents);
   // Changed at Stripe: from here its events come to monthly-topup.ts too
-  await syncMonthly(env, sub.id, now, sub);
-  await settleMoved(env.DB);
+  const mine = await syncMonthly(env, sub.id, now, sub);
+  if (mine?.subscription_id !== sub.id) return fail("They started a top-up of their own meanwhile: this one was cancelled. Reload");
   // Their companies: all active (no slots any more)
   await env.DB.prepare(`UPDATE "company" SET active = 1, activated_at = COALESCE(activated_at, ?) WHERE user_id = ? AND active != 1`).bind(new Date(now).toISOString(), row.userId).run();
   return { rows: all.rows, done: { subscription: row.subscription, action: "top-up", nextChargeOn: sub.next ? new Date(sub.next * 1000).toISOString().slice(0, 10) : row.nextChargeOn } };

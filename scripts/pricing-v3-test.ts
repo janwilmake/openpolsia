@@ -25,6 +25,7 @@ import { TOPUP_KIND, rechargeFailed, rechargeNow, settlePayment } from "../src/c
 import { handleWalletLink, runWalletTool, type WalletCaller } from "../src/capabilities/payments/wallet-tools";
 import { PAYWALL_KEY, expandPaywall, paywall } from "../src/platform/paywall";
 import { v3Subscribers, v3SubscribersStripe, type OldPlan } from "../src/capabilities/payments/v3-subscribers";
+import { syncMonthly } from "../src/capabilities/payments/monthly-topup";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 
 let passed = 0;
@@ -506,17 +507,23 @@ await test("old plans to monthly top-ups: the table changes nothing; one at a ti
     assert.deepEqual(await how(), { sub_a: "top-up", sub_t: "end", sub_c: "skip", sub_x: "skip" });
     const a = (await v3Subscribers(env)).rows.find((r) => r.subscription === "sub_a")!;
     assert.deepEqual([a.cents, a.nextChargeOn, a.paused], [10000, "2027-01-09", true]);
-    assert.match((await v3Subscribers(env, { subscription: "sub_a", cents: 5000 })).error!, /amount changed/);
-    assert.match((await v3Subscribers(env, { subscription: "sub_c", cents: 5000 })).error!, /cancelled already/);
+    assert.match((await v3Subscribers(env, { subscription: "sub_a", action: "top-up", cents: 5000 })).error!, /It changed/);
+    assert.match((await v3Subscribers(env, { subscription: "sub_c", action: "top-up", cents: 5000 })).error!, /cancelled already/);
+    assert.match((await v3Subscribers(env, { subscription: "sub_t", action: "top-up", cents: 5000 })).error!, /It changed/, "ends now, seen as a top-up");
     assert.deepEqual(did, [], "nothing so far");
-    assert.deepEqual((await v3Subscribers(env, { subscription: "sub_a", cents: 10000 })).done, { subscription: "sub_a", action: "top-up", nextChargeOn: "2027-01-09" });
-    await v3Subscribers(env, { subscription: "sub_t", cents: 5000 });
-    assert.match((await v3Subscribers(env, { subscription: "sub_a", cents: 10000 })).error!, /Not on the old plan/, "a second click");
+    assert.deepEqual((await v3Subscribers(env, { subscription: "sub_a", action: "top-up", cents: 10000 })).done, { subscription: "sub_a", action: "top-up", nextChargeOn: "2027-01-09" });
+    await v3Subscribers(env, { subscription: "sub_t", action: "end", cents: 5000 });
+    assert.match((await v3Subscribers(env, { subscription: "sub_a", action: "top-up", cents: 10000 })).error!, /Not on the old plan/, "a second click");
     assert.deepEqual(did, ["top-up sub_a u1 10000 pm_sub_a", "end sub_t"]);
     assert.deepEqual({ ...q(db, `SELECT subscription_id, amount_cents, status FROM monthly_topup WHERE user_id = 'u1'`)[0] }, { subscription_id: "sub_a", amount_cents: 10000, status: "active" });
     assert.deepEqual({ ...q(db, `SELECT subscription_status AS s, stripe_subscription_id AS id FROM user_billing WHERE user_id = 'u1'`)[0] }, { s: "cancelled", id: null }, "no plan any more");
     assert.equal(q(db, `SELECT active FROM "company" WHERE id = 'c2'`)[0].active, 1);
     assert.equal((await autoChargeOf(d1, "u1")).ready, true, "the card gate stays open: nothing of theirs stops");
+    assert.equal(q(db, `SELECT purchase_limit_cents AS c FROM wallet WHERE user_id = 'u1'`)[0].c, 0, "their AI buys nothing on the saved card without their yes");
+    // The click died after Stripe's change: Stripe's event puts our records right
+    db.prepare(`UPDATE user_billing SET subscription_status = 'active', stripe_subscription_id = 'sub_a' WHERE user_id = 'u1'`).run();
+    await syncMonthly(env, "sub_a", Date.now(), { id: "sub_a", customer: "cus_ada", status: "active", paused: false, userId: "u1", itemId: "si", cents: 10000, product: "op_wallet_monthly_topup", next: null, card: null });
+    assert.equal(q(db, `SELECT stripe_subscription_id AS id FROM user_billing WHERE user_id = 'u1'`)[0].id, null);
     // One with a top-up already: the plan only ends, never two charges
     plans = [plan("sub_b", "cus_ada")];
     assert.equal((await how()).sub_b, "end");

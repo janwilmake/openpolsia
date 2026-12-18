@@ -739,7 +739,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     try {
       const subscription = typeof b?.subscription === "string" ? b.subscription : undefined;
       if (subscription && !actor.label.startsWith("web:")) return json({ error: "Only from the table on /admin, signed in" }, 403);
-      const out = await v3Subscribers(env, { subscription, cents: typeof b?.cents === "number" ? b.cents : undefined });
+      const out = await v3Subscribers(env, { subscription, action: typeof b?.action === "string" ? b.action : undefined, cents: typeof b?.cents === "number" ? b.cents : undefined });
       return json(out, out.error ? 409 : 200);
     } catch (e) {
       return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);
