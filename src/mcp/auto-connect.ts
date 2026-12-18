@@ -427,12 +427,12 @@ export const AUTO_ACCOUNT_TOOLS: readonly string[] = ["listCompanies", "switchCo
 export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
   // Reading
   "whoami", "readFile", "listApps", "appLogs", "appEmailLog", "appUsage", "appScriptRuns", "queryAppDb", "testApp", "screenshotPage", "getAnalytics", "shareLinks", "listTasks", "listCards", "repoHistory", "repoCloneLink", "stripeStatus", "stripeEvents", "stripeRead", "listSecrets", "listTrash", "listRepos",
-  "domainSteps", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "companyLog", "pendingApprovals",
+  "domainSteps", "domainProbe", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "companyLog", "pendingApprovals",
   // The work
   "testAppWrite", "callApp", "uploadLink", "uploadFiles", "saveFile", "writeFile", "editFile", "bash", "bashWrite", "deployApp", "runAppScript", "runAppCron", "importAppData", "createRepo", "commitFolder", "restoreFromRepo", "importRepo", "deleteApp", "deleteDocuments", "restoreFromTrash", "copyFile", "deleteFile",
   "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "markNoReply", "sendWeeklyUpdate", "draftNewsletter", "sendToList", "uploadSecretLink",
   // An admin's
-  "promoteApp", "rollbackApp", "decideCard", "deleteSecret", "moveSecret", "assignDomain", "updateCompany", "setAppEnabled", "setupDomain", "removeDomain", "setupMailDomain", "removeMailDomain", "setMailRoute", "removeMailRoute", "setReplyCopy", "restoreAppDb", "deleteRepo", "setRepoPublic", "deleteSignups", "stripeBranding",
+  "promoteApp", "rollbackApp", "decideCard", "deleteSecret", "moveSecret", "assignDomain", "updateCompany", "setAppEnabled", "setupDomain", "removeDomain", "setupMailDomain", "testMailDomain", "removeMailDomain", "setMailRoute", "removeMailRoute", "setReplyCopy", "restoreAppDb", "deleteRepo", "setRepoPublic", "deleteSignups", "stripeBranding",
   "connectSocial", "pickSocialAccount", "connectUnipile", "inviteSocial", "disconnectSocial", "deletePost", "reschedulePost",
   // Only a confirm link for the owner (live Stripe, a rule), or looking
   "stripeWrite", "stripeRule", "postRule", "phone", "phoneNumber", "phoneCompliance", "ads", "adCampaign"

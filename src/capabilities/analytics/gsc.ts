@@ -13,7 +13,7 @@
 // - Verification: Google's DNS TXT value (webResource.getToken). Where the
 //   domain's DNS is in our own Cloudflare account (bought or moved here, an
 //   admin's grant: zoneOwner, the same company), we add the record; else it
-//   is an optional step in the domain's steps (domainStatus steps:
+//   is an optional step in the domain's steps (domainSteps:
 //   googleSearch). Then webResource.insert, sites.add and the sitemap
 //   (https://<main address>/sitemap.xml, sitemaps.submit). Tried daily
 //   (DNS here: again within the hour); after GIVE_UP_DAYS, it stops with a
@@ -619,7 +619,7 @@ export async function searchForCompany(db: D1Database, companyId: string, o: { a
 }
 
 /** The optional TXT record of a company's domain whose DNS is the
- *  founder's (domainStatus steps), or null. */
+ *  founder's (domainSteps), or null. */
 export async function searchRecordOf(db: D1Database, companyId: string, domains: string[]): Promise<{ domain: string; type: "TXT"; name: string; value: string; note: string } | null> {
   const list = [...new Set(domains.map(registrable).filter((d): d is string => !!d))];
   if (!list.length) return null;

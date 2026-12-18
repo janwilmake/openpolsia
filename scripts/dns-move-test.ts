@@ -848,7 +848,7 @@ await test("a live version under the catch-all of its domain: no record is made,
   assert.deepEqual(recs("bought.com"), before);
 });
 
-await test("the steps view: a pending move shows the 2 nameservers; once active, setupDomain connect with mail elsewhere (MX) starts no email (done, theirs); nor with email false, nor when the nameservers aren't ours; a failing mail provider doesn't fail the connect; without MX it starts email and its records go in the zone", async () => {
+await test("the steps view: a pending move shows the 2 nameservers; once active, setupDomain connect with mail elsewhere (MX) starts no email (theirs, open); nor with email false, nor when the nameservers aren't ours; a failing mail provider doesn't fail the connect; without MX it starts email and its records go in the zone", async () => {
   resetCf();
   publicDns();
   saas.clear();
@@ -867,13 +867,13 @@ await test("the steps view: a pending move shows the 2 nameservers; once active,
   assert.deepEqual(pending.progress.steps[0].nameServers, ["kim.ns.cloudflare.com", "lou.ns.cloudflare.com"]);
   zone("example.com")!.status = "active";
   await dnsMoveTick(env);
-  // Google Workspace's MX on the domain: never touched; the mail step is done, sending from here too is the founder's ask
+  // Google Workspace's MX on the domain: never touched; the mail step stays open (email here is done only when it sends and receives here), sending from here too is the founder's ask
   const withMx = await acme.setupDomain.execute({ ...auto, domain: "example.com" });
   assert.equal(withMx.error, undefined, withMx.error);
   assert.equal(withMx.mailStarted, undefined);
   const mail = withMx.progress.steps.find((x: any) => x.key === "mail");
-  assert.equal(mail.state, "done");
-  assert.match(mail.todo, /^Mail stays at aspmx\.l\.google\.com/);
+  assert.equal(mail.state, "waiting");
+  assert.match(mail.todo, /^Mail goes to aspmx\.l\.google\.com/);
   assert.equal(mail.ask, "Also send email from example.com here.");
   assert.equal(q(db, `SELECT * FROM mail_domain`).length, 0);
   assert.deepEqual(resend.calls, [], "nothing asked of Resend");

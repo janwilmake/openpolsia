@@ -198,7 +198,7 @@ await test("a domain registered 13 hours ago: its mail lands in spam until its f
   assert.equal(planMailDns(facts({ registeredAt: new Date(NOW - 40 * 3600_000).toISOString() })).checks.find((c) => c.key === "age"), undefined);
 });
 
-await test("domain steps: verified email with a record to fix stays open with one ask; all done is done, each check listed", () => {
+await test("domain steps: verified email with a record to fix stays open with one ask; all done (and a round trip passed) is done, each check listed", () => {
   const base = { domain: D, addresses: [{ hostname: `www.${D}`, app: "site", env: "production" as const, live: true, dnsHere: true }], zoneOurs: true, dnsMove: { state: "active", nameServers: [] }, now: NOW };
   const p = planMailDns(facts());
   const open = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: p.checks, dnsHere: true, ask: `Fix the email records of ${D}.` } });
@@ -208,19 +208,20 @@ await test("domain steps: verified email with a record to fix stays open with on
   assert.equal(mail.ask, `Fix the email records of ${D}.`);
   assert.match(mail.todo, /^hello@letter\.example: sends and receives\. SPF: /);
   assert.equal(mail.checks!.length, p.checks.length);
-  const done = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: [{ key: "dmarc", name: "DMARC", state: "done", todo: "p=none" }], dnsHere: true } });
+  const done = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: [{ key: "dmarc", name: "DMARC", state: "done", todo: "p=none" }], dnsHere: true, test: { state: "passed" } } });
+  // ... once a round trip passed (setupEmail test, mail-test.ts); see domain-progress-test
   assert.equal(done.steps.find((s) => s.key === "mail")!.state, "done");
   assert.equal(done.done, true);
   // DMARC missing at the founder's own provider, or they removed ours: advice, the step stays done
   const outside = planMailDns(facts({ ours: false, copied: [], records: without("r5"), dmarcSeen: "" }));
-  const hinted = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: outside.checks, dnsHere: false, hint: mailDnsHint(outside.checks) } });
+  const hinted = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: outside.checks, dnsHere: false, hint: mailDnsHint(outside.checks), test: { state: "passed" as const } } });
   const step = hinted.steps.find((s) => s.key === "mail")!;
   assert.equal(step.state, "done");
   assert.equal(step.ask, undefined);
   assert.match(step.note!, /^DMARC: No DMARC policy at _dmarc\.letter\.example \(add TXT _dmarc\.letter\.example: v=DMARC1; p=none\)$/);
   // The first day doesn't hide the hint
   const young = planMailDns(facts({ ours: false, copied: [], records: without("r5"), dmarcSeen: "", registeredAt: new Date(NOW - 3 * 3600_000).toISOString() }));
-  const both = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: young.checks, dnsHere: false, hint: mailDnsHint(young.checks) } });
+  const both = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: young.checks, dnsHere: false, hint: mailDnsHint(young.checks), test: { state: "passed" as const } } });
   assert.match(both.steps.find((s) => s.key === "mail")!.note!, /^Registered 3 hours ago: .*\. DMARC: No DMARC policy/);
   // A Resend record missing in a zone we host: ours to put right (setupEmail domain), the step waits on us, naming it
   const lost = planMailDns(facts({ copied: [], records: without("r5").concat([{ id: "r6", type: "TXT", name: `_dmarc.${D}`, content: "v=DMARC1; p=none" }]), dmarcSeen: "v=DMARC1; p=none", wanted: wanted().map((r) => (r.purpose === "DKIM" ? { ...r, status: "not_started" } : r)) }));

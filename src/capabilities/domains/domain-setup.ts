@@ -1196,7 +1196,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     .prepare(`SELECT hostname, verified_at, cf_id, status, ssl_status, updated_at, app_name, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? AND added_by IS NULL ORDER BY created_at`)
     .bind(companyId, appName, domainEnv, row.hostname)
     .all<DomainRow>();
-  const otherAddresses = (more || []).length ? (more || []).map((m) => `${m.hostname} (${isActiveDomain(m) ? "live" : "not live yet: domainStatus steps " + m.hostname})`) : undefined;
+  const otherAddresses = (more || []).length ? (more || []).map((m) => `${m.hostname} (${isActiveDomain(m) ? "live" : "not live yet: domainSteps " + m.hostname})`) : undefined;
   const liveLine = `${s.hostname} is live. It is the app's main address: give https://${s.hostname} in every link; the openpolsia.app address redirects there${otherAddresses ? "; its other addresses serve the same app" : ""}.`;
   if (bought) {
     // Its zone is ours (connectBought wrote the records): never DNS steps for the founder
@@ -1234,6 +1234,8 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     };
   }
   const here = !s.live && platform ? await liveHere(platform, r, guideText(s.guide)) : null;
+  // Its zone is ours (moved or granted here), live or not: never a provider
+  const ours = !here && (await zoneOwner(db, s.zone).catch(() => null))?.companyId === companyId;
   return {
     connected: true,
     app: s.app,
@@ -1250,8 +1252,10 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     ...(otherAddresses ? { otherAddresses } : {}),
     subdomains,
     note: here
-      ? "Explain in plain words. The domain's DNS is here: the records go in with setupDomain addRecord, never at a provider; domainStatus steps gives the same steps."
-      : "Explain in plain words. The founder fixes DNS at their provider; domainStatus steps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
+      ? "Explain in plain words. The domain's DNS is here: the records go in with setupDomain addRecord, never at a provider; domainSteps gives the same steps."
+      : ours
+      ? "Explain in plain words. The domain's DNS is here: its records go in here (we make most; one the steps ask for, you add with setupDomain addRecord), never at a provider; domainSteps says what is left and why."
+      : "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
   };
 }
 

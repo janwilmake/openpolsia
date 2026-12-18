@@ -123,7 +123,7 @@ export function liveHereText(d: OwnDns): { text: string; done: boolean } {
       `${d.zone}'s DNS is here, not at a provider: put the records below in with setupDomain addRecord (the owner's): domainStatus records lists them with their ids, addRecord adds one, updateRecord changes one, deleteRecord removes one. ` +
       `Change only the A, AAAA or CNAME record at a name; leave the MX and TXT records that are there alone (email). ` +
       (d.state === "there" ? `${d.hostname} itself has the right record already: leave it. ` : "") +
-      `After each change run domainStatus steps. What the steps say about signing in somewhere doesn't apply.\n\n`,
+      `After each change run domainSteps. What the steps say about signing in somewhere doesn't apply.\n\n`,
     done: false,
   };
 }

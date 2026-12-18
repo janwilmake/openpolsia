@@ -129,6 +129,8 @@ export interface MailDomainRow {
   receiving: number;
   records: string | null;
   created_at: string;
+  /** When it was last verified: again after a failure or a pause (an email
+   *  test counts only from then, mail-test.ts) */
   verified_at: string | null;
   last_checked_at: string | null;
   /** Mail to an address without a rule (mail-routes.ts) */
@@ -945,9 +947,11 @@ export async function checkMailDomain(env: Pick<Env, "DB" | "RESEND_API_KEY" | "
     return getMailDomain(env.DB, row.company_id, row.domain);
   }
 
+  // verified_at: when it was last verified (again after a failure or a
+  // pause: an email test from before then doesn't count, mail-test.ts)
   const moved = await env.DB.prepare(
-    `UPDATE mail_domain SET status = ?, receiving = ?, records = ?, last_checked_at = ?, verified_at = COALESCE(verified_at, ?)
-     WHERE company_id = ? AND domain = ? AND status = ? AND resend_domain_id = ? RETURNING company_id`
+    `UPDATE mail_domain SET status = ?1, receiving = ?2, records = ?3, last_checked_at = ?4, verified_at = CASE WHEN ?5 IS NULL THEN verified_at WHEN status = 'verified' THEN COALESCE(verified_at, ?5) ELSE ?5 END
+     WHERE company_id = ?6 AND domain = ?7 AND status = ?8 AND resend_domain_id = ?9 RETURNING company_id`
   )
     .bind(next.status, next.receiving ? 1 : 0, JSON.stringify(records), at, next.status === "verified" ? at : null, row.company_id, row.domain, row.status, row.resend_domain_id)
     .first();

@@ -50,7 +50,7 @@
 // Runs when email is set up (setupEmail domain, also asked again), when a
 // DNS move turns active (dnsMoveTick), within 30 minutes of a domain's
 // verification and each domain once a day, a few an hour (mailDnsTick). The views
-// (emailSetupStatus, domainStatus steps) only read, from public DNS: no
+// (emailSetupStatus, domainSteps) only read, from public DNS: no
 // Cloudflare call, no RDAP lookup.
 import type { Env } from "../../platform/types";
 import { CNAME_TARGET } from "../domains/domain-guide";

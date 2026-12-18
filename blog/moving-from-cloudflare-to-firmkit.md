@@ -48,7 +48,7 @@ Two habits make it safe:
 ## What I learned
 
 1. **The deployed code is the truth.** For several Workers, GitHub didn't match what was deployed. Move the deployed bundle, and compare every file byte for byte with the live site.
-2. **Pick one main address.** On Cloudflare, www and the bare domain both answered 200. On Firmkit, one is the main address and the other redirects to it (301, path and query kept). My first try made www the main one, so check `domainStatus` (steps).
+2. **Pick one main address.** On Cloudflare, www and the bare domain both answered 200. On Firmkit, one is the main address and the other redirects to it (301, path and query kept). My first try made www the main one, so check `domainSteps`.
 3. **Your zone's firewall rules stop working.** Once a hostname points at Firmkit, rules on your own zone don't see its traffic. Put them in the app as `"block"` in `firmkit.json` (header, user agent, country, path or IP). After my MCP server moved, the rules blocked about 550 requests a minute. About 20 a minute got through to the app, against about 1,800 on Cloudflare before.
 4. **Bots cost more after a move.** One site gets about 190 million requests a month, 97% of them from a scraper. Before our optimizations, I estimated it at $197 to $215 a month on Firmkit, against $112 to $131 on Cloudflare. Block bots first.
 5. **List your objects first.** One Worker had 25,883 Durable Objects. Only 9 had a name the code uses, and together they held 36 rows. I imported those 9 by name.
