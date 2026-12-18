@@ -9,7 +9,6 @@ import { DEFAULT_BRAND, siteBrandOf, brandSiteHost, type Brand } from "./brand";
 import { pictureOf } from "./picture";
 import { b64url, fromB64url, sha256, timingSafeEqual } from "./encode";
 import { recordAccepted } from "./terms-versions";
-import { mailStepsFromLink, recordMailStepsAtSignUp, type MailStepsSeen } from "./mail-steps";
 
 /** Better Auth's base URL for a request: a brand's own site for that
  *  brand's host, as asked (firmkit.ai, and firmkit.cc for the sign-ins
@@ -35,20 +34,16 @@ export function createAuth(env: Env, url?: URL | null) {
 }
 
 /** The same for a Google or Microsoft sign-in started by a button under
- *  "By signing in you agree to ..." (sign-in.ts): its state, kept on the
+ *  "By signing in you accept ..." (sign-in.ts): its state, kept on the
  *  server and bound to this browser, says so (Better Auth's serverContext:
  *  never from a request's body), and the callback that completes it stores
- *  the acceptance for the account that signed in (and, for an account it
- *  made, the choice next to it about emails: mail-steps.ts). A sign-in started any
+ *  the acceptance for the account that signed in. A sign-in started any
  *  other way (an invite's page, the admin's, a POST to /api/auth) has none. */
-export function signInPageAuth(env: Env, url?: URL | null, mail?: MailStepsSeen | null): Auth {
-  const context = { [TERMS_SHOWN]: true, ...(mail ? { [MAIL_STEPS]: mail } : {}) };
+export function signInPageAuth(env: Env, url?: URL | null): Auth {
+  const context = { [TERMS_SHOWN]: true };
   return betterAuth({ ...authOptions(env, url), hooks: { before: createAuthMiddleware(async () => addOAuthServerContext(context)) } }) as unknown as Auth;
 }
 const TERMS_SHOWN = "termsShown";
-/** The emails after sign-up, as chosen next to the terms (mail-steps.ts):
- *  stored by the callback only when it made the account */
-const MAIL_STEPS = "mailSteps";
 
 /** How a sign-in session started (session.sign_in, migration 0105) */
 export type SignInMethod = "google" | "microsoft" | "email-link";
@@ -186,12 +181,6 @@ function authOptions(env: Env, url?: URL | null, via?: SignInMethod) {
             const started = (await getOAuthState().catch(() => null))?.serverContext;
             if (started?.[TERMS_SHOWN] === true) {
               await recordAccepted(env.DB, session.userId, "sign-in").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
-            }
-            // The emails after sign-up: only for the account this sign-in made
-            const mail = started?.[MAIL_STEPS] as MailStepsSeen | undefined;
-            if (mail && made === session.userId) {
-              const seen = mailStepsFromLink(mail.choice, mail.lang, brand.name);
-              if (seen) await recordMailStepsAtSignUp(env.DB, session.userId, seen).catch((e) => console.error("mail steps choice not stored", String(e).slice(0, 120)));
             }
             if (googlePicture !== undefined) {
               await env.DB.prepare(`UPDATE "user" SET image = ?1 WHERE id = ?2 AND image IS NOT ?1`)

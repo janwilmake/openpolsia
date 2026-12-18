@@ -675,8 +675,8 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     const page = (await b.go("/sign-in?next=/waitlist/thanks&lang=" + lang)).html;
     assert.ok(only(win).length > 1000, lang);
     assert.equal(only(win), only(page), lang + ": one source");
-    // Next to the terms: the emails after sign-up, its box the no, unticked (mail-steps.ts)
-    assert.ok(win.includes(`<p class="agree mail-line"><input type="hidden" name="mail_line" value="${lang}">${s.signIn.mailLine.replace("{brand}", "OpenPolsia").replaceAll("'", "&#39;")} <label><input type="checkbox" name="mail_no" value="1">${s.signIn.mailNo}</label></p></form>`), lang + ": the line about emails");
+    // One line under the buttons: the terms; nothing about emails (mail-steps.ts)
+    assert.ok(/<p class="agree">[^]*?href="\/privacy"[^]*?<\/p><\/form>/.test(win) && !win.includes("mail_no") && !win.includes("mail-line"), lang + ": the terms line only");
     // Start, in each language, then the interview (first-run.ts); no field on the home page
     assert.ok(html.includes(`data-next="/start/interview">${s.landing.start}<svg`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && !html.includes('id="w-url"'), lang);
     assert.doesNotMatch(html, / on(?:click|submit|input)=|<script[^>]+src=|<link rel="(?:preload|preconnect)"/);
@@ -685,7 +685,7 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     const html = await (await new Browser().get(path)).text();
     assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>'), path);
     assert.ok(!html.includes("if:microsoft"), path);
-    assert.ok(html.includes('name="mail_no"') && html.includes("max once a week."), path + ": the line about emails");
+    assert.ok(html.includes("By signing in you accept our") && !html.includes('name="mail_no"'), path + ": the terms line, nothing about emails");
   }
   assert.ok(!(await (await new Browser().get("/pricing")).text()).includes('<dialog class="si"'), "only where the form is");
   // The script: what it fetches, only in the handlers
@@ -1240,7 +1240,7 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
   };
   const page = await b.go("/start");
   shown(page.html, nl.signIn.google, nl.signIn.send, nl.signIn.or, nl.build.terms);
-  assert.ok(page.html.includes('<p class="agree">Door in te loggen accepteer je de <a href="/terms"'));
+  assert.ok(page.html.includes('<p class="agree">Door in te loggen accepteer je onze <a href="/terms"'));
   shown(await (await b.post("/sign-in", { via: "email", email: "nope", next: "/start" })).text(), nl.signIn.badEmail);
   const link = await emailLink(b, "bakker@example.com");
   const mail = mails.at(-1)!;

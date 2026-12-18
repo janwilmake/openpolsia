@@ -44,7 +44,7 @@ import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
 import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
-import { MAIL_STEPS_LABEL, mailStepsHint } from "../mail-steps";
+import { MAIL_STEPS_HINT, MAIL_STEPS_LABEL } from "../mail-steps";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn, type WaitlistView } from "./landing";
 import { interviewCard } from "./interview-card";
@@ -996,7 +996,7 @@ export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intr
   const body = `<div class="head"><h1>Account</h1></div>
 ${aboutCard(i.intro ?? null)}
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}</span></div></div>
-<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="mail-steps-line"${i.mailSteps ? " checked" : ""} onchange="mailSteps(this)">${MAIL_STEPS_LABEL}</label><span class="hint" id="mail-steps-line">${escapeHtml(mailStepsHint(brand.name))}</span></div></div>
+<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="mail-steps-line"${i.mailSteps ? " checked" : ""} onchange="mailSteps(this)">${MAIL_STEPS_LABEL}</label><span class="hint" id="mail-steps-line">${escapeHtml(MAIL_STEPS_HINT)}</span></div></div>
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;

@@ -439,7 +439,7 @@ await test("in every language: the buttons' texts, the terms' links, the pages a
     const o = offerText(brand, lang);
     const mailed = [receivedEmail(brand, lang, { name: "Sam de Wit", company: "{site} Tea" }), readyEmail(brand, lang, { name: null, company: "Tea", id: "c9" })];
     const agree = START_BUILD.agree({ lang, brand });
-    assert.ok(['/terms', '/privacy', '/dpa'].every((p) => agree.includes(`<a href="${p}" target="_blank" rel="noopener">`)), lang);
+    assert.ok(['/terms', '/privacy'].every((p) => agree.includes(`<a href="${p}" target="_blank" rel="noopener">`)) && !agree.includes('href="/dpa"'), lang);
     assert.doesNotMatch([o.yes, o.note, o.no, agree, await START_BUILD.gone(env, { lang, brand }), mailed[1].subject, mailed[1].text].join(" "), /\{\w+\}/, lang);
     assert.ok(mailed[0].text.includes("{site} Tea") && mailed[0].text.includes("Sam") && !mailed[0].text.includes("de Wit"), lang);
     for (const m of mailed) for (const w of ["https://firmkit.ai/start", '"Remove Jan"', "https://firmkit.ai/dashboard"]) assert.ok(m.text.includes(w), `${lang} ${w}`);

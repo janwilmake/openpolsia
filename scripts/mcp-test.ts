@@ -847,7 +847,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="btn full">Allow<\/button>/);
-  assert.match(html, /By allowing, you accept the <a href="\/terms"[^>]*>Terms<\/a>, <a href="\/privacy"[^>]*>Privacy policy<\/a> and <a href="\/dpa"[^>]*>DPA<\/a>, and confirm you're 18\+\./, "the terms, privacy, DPA and age under the buttons");
+  assert.match(html, /By allowing, you accept our <a href="\/terms"[^>]*>Terms<\/a> and confirm you're 18\+\. · <a href="\/privacy"[^>]*>Privacy policy<\/a>/, "the terms, age and the privacy link under the buttons");
   assert.match(html, /For all your companies, it can:<\/p><ul class="can">(<li>[^<]+<\/li>){4}<\/ul>/);
   assert.match(html, /<details><summary>Everything it can do<\/summary><ul class="can"><li>Start companies and switch between them<\/li>/);
   assert.doesNotMatch(html, /<script|name="step"|name="page"/, "nothing but Allow and Cancel");
