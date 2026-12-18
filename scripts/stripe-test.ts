@@ -4537,15 +4537,16 @@ await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the 
     // The fee on sales: the flat 10% only once FEE_FLAT_FROM has come; the brackets before (and while it's in the future)
     const flatEnv = { ...env, FEE_FLAT_FROM: "2026-12-01T09:30:00Z", FEE_TIERS_FROM: "2026-12" };
     page = await renderPricePage("/pricing", pricing, flatEnv);
-    assert.match(page, /a fee on sales \(10% of each payment \(at least €0\.30\), Stripe's fees included\)/);
-    assert.match(page, /Selling more than \$10,000 a month\?<\/dt>/);
-    assert.match(page, /<dd>10% of each payment, at least €0\.30 \(never more than the payment\)/);
+    assert.match(page, /<b>When you sell:<\/b> 10% of each payment \(at least €0\.30\), Stripe's fees included\./);
+    assert.match(page, /Selling more than \$10,000 a month\?<\/summary>/);
+    assert.match(page, /<p>10% of each payment, at least €0\.30 \(never more than the payment\)/);
+    assert.match(page, /The sales-fee minimum is €0\.30/);
     assert.ok(!/20% of the first €100/.test(page) && !page.includes("<!--if:"));
     for (const before of [{ ...env, FEE_FLAT_FROM: "" }, { ...env, FEE_FLAT_FROM: "2999-01-01T00:00:00Z" }, { ...env, FEE_FLAT_FROM: "2026-11-01T00:00:00Z", FEE_TIERS_FROM: "2026-12" }]) {
       page = await renderPricePage("/pricing", pricing, before);
-      assert.match(page, /a fee on sales \(20% of the first €100 a month/);
+      assert.match(page, /<b>When you sell:<\/b> 20% of the first €100 a month/);
       assert.ok(!/Talk to us/.test(page), "no big-volume line before the switch");
-      assert.match(page, /<dd>A fee by your company's revenue in a calendar month/);
+      assert.match(page, /<p>By your company's revenue in a calendar month/);
       assert.ok(!/at least €0\.30/.test(page));
       t = await renderPricePage("/terms", terms, before);
       assert.match(t, /<strong>Our fee<\/strong> goes by each company's revenue in a calendar month/);

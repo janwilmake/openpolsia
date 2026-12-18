@@ -463,7 +463,7 @@ await test("pages: every marker and block resolved, no plan, trial or plan price
       assert.doesNotMatch(html, /\{\{|<!--if:|<!--\/if:/, `${page}: all resolved`);
       if (page === "pricing") {
         // (the FAQ for former subscribers names the old plan on purpose)
-        const plan = html.replace(/<dt>I had the Company plan[\s\S]*?<\/dd>/g, "").replace(/"I had the Company plan[\s\S]*?"text": "[^"]*"/g, "").match(/.{0,100}(Company plan|free trial|3-day|per company \/ month).{0,60}/i);
+        const plan = html.replace(/<summary>I had the Company plan[\s\S]*?<\/details>/g, "").replace(/"I had the Company plan[\s\S]*?"text": "[^"]*"/g, "").match(/.{0,100}(Company plan|free trial|3-day|per company \/ month).{0,60}/i);
         assert.equal(plan, null, `no plan on /pricing: ${plan?.[0]}`);
         assert.match(html, /\$2/);
         assert.match(html, /10%/);

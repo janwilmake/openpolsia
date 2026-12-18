@@ -866,8 +866,8 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
     const pricing = await (await call("/pricing")).text();
     assert.match(pricing, /<meta name="description" content="Open Polsia pricing: companies are free; a monthly top-up of usage credit/);
     assert.ok(!/US\$50|per company \/ month|3-day free trial/.test(pricing), "no plan price, no trial");
-    assert.match(pricing, /<dd>A fee by your company's revenue in a calendar month: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000 and 5% above\. €150 in a month costs €25\./);
-    assert.match(pricing, /<dt>Which currency\?<\/dt>\s*<dd>All prices are in US dollars\. The fee on sales is counted in euros\.<\/dd>/);
+    assert.match(pricing, /<p>By your company's revenue in a calendar month: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000, 5% above \(€150 in a month: €25\)\./);
+    assert.match(pricing, /<summary>Which currency\?<\/summary><p>All prices are in US dollars\. The fee on sales is counted in euros\.<\/p>/);
     const terms = await (await call("/terms")).text();
     assert.match(terms, /<strong>Our fee<\/strong> goes by each company's revenue in a calendar month \(UTC\), counted like tax\s+brackets/);
     assert.match(terms, /Each company on the Company plan includes an amount of app usage a month, at our provider's list/);
