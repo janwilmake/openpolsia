@@ -145,6 +145,9 @@
     .top .logo { width: 17px; height: 17px; }
     .scenes { flex: 1; padding: 16px 14px 8px; overflow: hidden; touch-action: pan-y; }
     .scene[hidden] { display: none; }
+    /* A swipe: the scene follows the finger, then slides out and the next one in */
+    .scene { will-change: transform; }
+    .scene.slide { transition: transform 0.22s ease, opacity 0.22s ease; }
     .you + .bot, .chat-gap { margin-top: 14px; }
     ul + .you { margin-top: 14px; }
     .callb { display: flex; align-items: center; gap: 8px; }
@@ -198,12 +201,13 @@
     @media (prefers-color-scheme: dark) { .site { color: #74a9ff; } }
     .pic span { display: block; padding: 7px 6px 0; }
     /* Which scene: three bars, the current one filling for the scene's time */
-    .nav { display: flex; gap: 5px; padding: 8px 16px 0; }
-    .seg { flex: 1; height: 14px; padding: 5px 0; border: 0; background: none; cursor: pointer; }
-    .seg i { display: block; height: 3px; border-radius: 2px; background: var(--cl-line); overflow: hidden; }
-    .seg i::before { content: ""; display: block; height: 100%; width: 0; background: var(--cl-muted); }
+    /* (above the phone, under the caption: they follow a swipe too) */
+    .nav { display: flex; gap: 6px; width: 282px; max-width: 100%; }
+    .seg { flex: 1; height: 16px; padding: 6px 0; border: 0; background: none; cursor: pointer; }
+    .seg i { display: block; height: 4px; border-radius: 2px; background: var(--rule); overflow: hidden; }
+    .seg i::before { content: ""; display: block; height: 100%; width: 0; background: var(--ink); }
     .seg.done i::before, .seg[aria-current="true"] i::before { width: 100%; }
-    .play .seg.now i::before { width: calc(var(--p, 0) * 100%); }
+    .playing .seg.now i::before { width: calc(var(--p, 0) * 100%); }
     .seg:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; border-radius: 3px; }
     .you { margin-left: auto; max-width: 88%; width: fit-content; padding: 10px 13px; border-radius: 18px; background: var(--cl-you); font-size: 13.5px; line-height: 1.45; }
     .bot { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
@@ -266,7 +270,7 @@
       .links { gap: 14px; font-size: 14px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .scene li { transition: none; }
+      .scene li, .scene.slide { transition: none; }
       .play li.seq.now i { animation: none; }
     }
     /* The modal: the demo bakery's site, or the newsletter as an email */
@@ -350,6 +354,7 @@
 
     <div class="demo-col">
     <p class="cap" aria-hidden="true"><span class="on">{{cap1}}</span><span>{{cap2}}</span><span>{{cap3}}</span></p>
+    <div class="nav"><button type="button" class="seg" aria-label="{{show1}}" aria-current="true" aria-controls="demo"><i></i></button><button type="button" class="seg" aria-label="{{show2}}" aria-controls="demo" data-ms="13000"><i></i></button><button type="button" class="seg" aria-label="{{show3}}" aria-controls="demo"><i></i></button></div>
     <div class="device">
       <div class="screen">
         <span class="island" aria-hidden="true"></span>
@@ -376,9 +381,6 @@
             <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
             <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoPosts}}</span><span class="nets">{{nets}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoReplies}}</span></li></ul>
           </section>
-        </div>
-        <div class="nav">
-          <button type="button" class="seg" aria-label="{{show1}}" aria-current="true" aria-controls="demo"><i></i></button><button type="button" class="seg" aria-label="{{show2}}" aria-controls="demo" data-ms="13000"><i></i></button><button type="button" class="seg" aria-label="{{show3}}" aria-controls="demo"><i></i></button>
         </div>
         <span class="endcall" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></span>
         <div class="reply" aria-hidden="true"><span class="compose"><span class="hint">{{demoReply}}</span></span><b class="call"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><b class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></b></div>
@@ -454,7 +456,7 @@
     (function () {
       var root = document.getElementById("demo");
       if (!root) return;
-      var device = root.closest(".device"), scenes = root.querySelectorAll(".scene"), segs = device.querySelectorAll(".seg");
+      var device = root.closest(".device"), col = device.closest(".demo-col"), scenes = root.querySelectorAll(".scene"), segs = col.querySelectorAll(".seg");
       var compose = device.querySelector(".compose"), hint = compose.querySelector(".hint"), send = device.querySelector(".send");
       var card = root.querySelector(".mailc"), b1 = card.querySelector(".b1"), b2 = card.querySelector(".b2");
       var modal = document.getElementById("lpm"), mbox = modal.querySelector(".mbox"), mtitle = document.getElementById("lpm-t");
@@ -622,15 +624,41 @@
         if (a) { e.preventDefault(); return openModal("site", a); }
         if (e.target.closest && e.target.closest(".mailc")) openModal("mail", card.querySelector(".mopen"));
       });
-      if (!still) device.classList.add("play");
+      if (!still) { device.classList.add("play"); col.classList.add("playing"); }
       show(0);
       segs.forEach(function (d, k) { d.addEventListener("click", function () { show(k); }); });
       device.addEventListener("keydown", function (e) { if (e.target.closest(".mailc")) return; if (e.key === "ArrowLeft") show(cur - 1); else if (e.key === "ArrowRight") show(cur + 1); });
-      var x = null;
+      var x = null, dx = 0;
       function hold(on) { device.classList.toggle("held", on); }
-      root.addEventListener("pointerdown", function (e) { x = e.clientX; hold(true); });
-      root.addEventListener("pointerup", function (e) { if (x !== null && Math.abs(e.clientX - x) > 40) { swiped = Date.now(); show(cur + (e.clientX < x ? 1 : -1)); } x = null; if (e.pointerType !== "mouse") hold(false); });
-      root.addEventListener("pointercancel", function () { x = null; hold(false); });
+      function drag(px) { var sc = scenes[cur]; sc.classList.remove("slide"); sc.style.transform = px ? "translateX(" + px + "px)" : ""; sc.style.opacity = px ? String(1 - Math.min(0.5, Math.abs(px) / 400)) : ""; }
+      // Released past 40 px: the scene slides out that way, the next comes in from the other side
+      function swipeTo(dir) {
+        swiped = Date.now();
+        if (still) { drag(0); return show(cur + dir); }
+        var out = scenes[cur], w = root.clientWidth;
+        out.classList.add("slide"); out.style.transform = "translateX(" + (-dir * w) + "px)"; out.style.opacity = "0";
+        setTimeout(function () {
+          out.classList.remove("slide"); out.style.transform = ""; out.style.opacity = "";
+          show(cur + dir);
+          var inc = scenes[cur];
+          inc.style.transform = "translateX(" + (dir * w) + "px)"; inc.style.opacity = "0";
+          void inc.offsetWidth;
+          inc.classList.add("slide"); inc.style.transform = ""; inc.style.opacity = "";
+          setTimeout(function () { inc.classList.remove("slide"); }, 260);
+        }, 200);
+      }
+      root.addEventListener("pointerdown", function (e) { x = e.clientX; dx = 0; hold(true); });
+      root.addEventListener("pointermove", function (e) {
+        if (x === null) return;
+        dx = e.clientX - x;
+        if (Math.abs(dx) > 8) { if (root.setPointerCapture && !root.hasPointerCapture(e.pointerId)) root.setPointerCapture(e.pointerId); drag(dx); }
+      });
+      root.addEventListener("pointerup", function (e) {
+        if (x !== null && Math.abs(e.clientX - x) > 40) swipeTo(e.clientX < x ? 1 : -1);
+        else if (x !== null) drag(0);
+        x = null; if (e.pointerType !== "mouse") hold(false);
+      });
+      root.addEventListener("pointercancel", function () { x = null; drag(0); hold(false); });
       device.addEventListener("mouseenter", function () { hold(true); });
       device.addEventListener("mouseleave", function () { hold(false); });
       device.addEventListener("focusin", function () { hold(true); });

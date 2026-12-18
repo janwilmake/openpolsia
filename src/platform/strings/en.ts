@@ -15,11 +15,11 @@ export const en = {
     url: "Your website or social URL (e.g. LinkedIn)",
     isEmail: "We need a website or social, no email",
     phName: "yourname",
-    noBiz: "No business yet? Fine: in the interview your AI helps you pick one.",
+    noBiz: "No business yet? Your AI helps you pick one.",
     cta: "GO",
-    // The home page's main button (pages/join.ts startButton): the sign-in window, then the interview (first-run.ts)
+    // The home page's main button (pages/join.ts startButton): the sign-in window, then the interview (first-run.ts); startNote under it: no time asked here
     start: "Start",
-    startNote: "Sign in with Google or email. Then your own AI interviews you for 5 minutes and makes a 7-day plan for your business.",
+    startNote: "Sign in, and your AI shows where it can help your business most.",
     badUrl: "Your website or a social media profile, like linkedin.com/in/yourname or example.com.",
     thanksTitle: "You're on the waiting list.",
     thanks: "We'll onboard people gradually and email you when it's your turn.",

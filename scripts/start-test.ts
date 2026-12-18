@@ -258,11 +258,13 @@ await test("landing: one promise, the AIs, Start (then the interview), Sign in; 
   // Start (18 Dec 2026): sign in, then the interview by their own AI (first-run.ts); no website field on the home page
   assert.ok(html.includes('<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">Start<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>'));
   assert.ok(!html.includes('action="/waitlist"') && !html.includes('id="w-url"'), "no field");
-  assert.ok(html.includes('<p class="snote">Sign in with Google or email. Then your own AI interviews you for 5 minutes and makes a 7-day plan for your business.</p>'));
+  // What they get, no time asked here (Matt, 18 Dec: the time and the 7-day plan come later, in the interview)
+  assert.ok(html.includes('<p class="snote">Sign in, and your AI shows where it can help your business most.</p>'));
+  assert.ok(!/5 minutes|7-day plan/.test(html), "no time investment on the landing");
   assert.ok(!html.includes("Free to start") && html.includes('<div class="device">') && html.includes("Reply to Claude"), "the Claude app on a phone");
   assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
-  assert.ok(html.includes("<p class=\"nobiz\">No business yet? Fine: in the interview your AI helps you pick one.</p>"));
+  assert.ok(html.includes("<p class=\"nobiz\">No business yet? Your AI helps you pick one.</p>"));
   // The two apps as on a phone: their icons
   assert.match(html, /<p class="sub">Works with your <span class="app"><span class="ic" style="background:#000"><svg [^>]+><path [^>]+><\/svg><\/span>Grok Bot<\/span> or <span class="app"><span class="ic" style="background:#D97757"><svg [^>]+><path [^>]+><\/svg><\/span>Claude<\/span>\. Ready in minutes\.<\/p>/);
   assert.ok(html.includes('<a href="/dashboard" data-sign-in>Sign in</a>'));
@@ -282,6 +284,10 @@ await test("landing: one promise, the AIs, Start (then the interview), Sign in; 
   assert.ok(html.includes('<section class="scene on" aria-roledescription="slide" aria-label="Example 1 of 3">') && (html.match(/aria-label="Example [23] of 3"[^>]*hidden>/g) || []).length === 2);
   assert.ok(html.includes('aria-live="polite"') && (html.match(/<button type="button" class="seg" aria-label="Example [123] of 3"/g) || []).length === 3 && !html.includes('class="prev"'));
   assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Schedule this") && html.includes('<img class="photo" src="/landing/bread.webp" width="320" height="320" alt="A photo of fresh bread">'));
+  // The three bars above the phone, under the caption, not in it; no other dots (a swipe moves the scene)
+  const cap = html.indexOf('<p class="cap"'), nav = html.indexOf('<div class="nav">'), dev = html.indexOf('<div class="device">');
+  assert.ok(cap > 0 && cap < nav && nav < dev, "caption, bars, phone");
+  assert.ok(html.includes('root.addEventListener("pointermove"') && html.includes("function swipeTo(dir)"));
   // A caption per scene, the first shown without script
   assert.ok(html.includes('<p class="cap" aria-hidden="true"><span class="on">Your website in minutes</span><span>Your story, in everyone&#39;s inbox</span>') || html.includes("<span>Your story, in everyone's inbox</span>"));
   // The newsletter's draft, and the demo site's link that goes nowhere yet
