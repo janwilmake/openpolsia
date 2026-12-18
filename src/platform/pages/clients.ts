@@ -975,7 +975,7 @@ export const CLIENTS: ClientGuide[] = [
     uses: [
       { id: "landing", prompt: "Start a company for my idea: weekend climbing trips. Put a landing page live." },
       { id: "booking", prompt: "Let people book a spot on a trip and pay a deposit." },
-      { id: "social", prompt: "Draft an Instagram-style post for LinkedIn and Threads about the first trip." },
+      { id: "social", prompt: "Draft an Instagram-style post for LinkedIn and Bluesky about the first trip." },
       { id: "inbox", prompt: "Reply to everyone who asked about dates." }
     ],
     usesSub: "goose runs long tasks on its own; approvals keep money and posts in your hands.",
@@ -1168,7 +1168,7 @@ export const CLIENTS: ClientGuide[] = [
       { id: "landing", prompt: "Start a company for my idea: French lessons over video. Put a landing page live." },
       { id: "booking", prompt: "Let students book and pay for a 45-minute lesson." },
       { id: "mail", prompt: "Set up bonjour@parlons.fr." },
-      { id: "social", prompt: "Draft a Threads and LinkedIn post in French and English for me to approve." },
+      { id: "social", prompt: "Draft a Bluesky and LinkedIn post in French and English for me to approve." },
       { id: "newsletter", prompt: "Send students a newsletter with this week's free lesson." }
     ],
     usesSub: "Mistral's assistant in French, English or any language; your company follows along.",

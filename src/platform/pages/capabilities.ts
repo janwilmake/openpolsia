@@ -33,20 +33,20 @@ export interface Capability {
   extra?: string;
 }
 
-/** The networks a post card goes to, and where each stands (7 Dec 2026).
+/** The networks a post card goes to, and where each stands (18 Dec 2026).
  *  live: post today; review: built, the network's app review or testing
  *  isn't done. Reddit is built but not offered for now. */
 export const NETWORK_STATUS: { id: string; status: "live" | "review"; note: string }[] = [
-  { id: "linkedin", status: "live", note: "Your profile. A company page waits for LinkedIn's API approval" },
+  { id: "linkedin", status: "live", note: "Your profile. A company page waits for LinkedIn's approval" },
   { id: "x", status: "live", note: "Posts, threads and images" },
   { id: "bluesky", status: "live", note: "With an app password, never your own" },
-  { id: "threads", status: "live", note: "Text, images and videos" },
   { id: "mastodon", status: "live", note: "Any server: you type yours" },
   { id: "telegram", status: "live", note: "A channel, through your own bot" },
   { id: "discord", status: "live", note: "A channel, through its webhook" },
   { id: "tiktok", status: "review", note: "Videos; private posts only until TikTok's review" },
-  { id: "youtube", status: "review", note: "Videos; the app is in Google's testing, not public yet" },
-  { id: "pinterest", status: "review", note: "Pins; waiting for Pinterest's app approval" },
+  { id: "youtube", status: "review", note: "Videos; private, and up to 100 accounts, until Google has reviewed the app" },
+  { id: "pinterest", status: "review", note: "Pins; tests only until Pinterest's full approval" },
+  { id: "threads", status: "review", note: "Test accounts only until Meta's app review" },
   { id: "instagram", status: "review", note: "Waiting for Meta's app review" },
   { id: "facebook", status: "review", note: "A Facebook Page; waiting for Meta's app review" }
 ];
@@ -282,9 +282,9 @@ export const CAPABILITIES: Capability[] = [
     ic: "social",
     colors: ["#ffb4a3", "#c2413a", "#33090a"],
     title: "Social posts your AI drafts, you approve | OpenPolsia",
-    description: "Your AI drafts posts for LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord, and answers comments and DMs; each goes out from your own account when you approve it.",
+    description: "Your AI drafts posts for LinkedIn, X, Bluesky, Mastodon, Telegram and Discord, and answers comments and DMs; each goes out from your own account when you approve it.",
     h1: "Posts your AI drafts. Out when you approve.",
-    bullets: ["Your own accounts, connected once", "LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord", "You say yes to each post; schedule it if you like"],
+    bullets: ["Your own accounts, connected once", "LinkedIn, X, Bluesky, Mastodon, Telegram, Discord", "You say yes to each post; schedule it if you like"],
     mock: {
       ask: "Write a launch post for LinkedIn and X.",
       rows: [
@@ -313,7 +313,7 @@ export const CAPABILITIES: Capability[] = [
     ],
     faq: [
       ["Can my AI post without me?", "Only if you let it. A post waits as a card and your AI asks you first; you approve it by its link, or by your yes in the chat with Confirm in the chat on. You can also let it post on the networks you pick (only with your passkey), and stop that any time."],
-      ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Threads, Mastodon, Telegram and Discord. TikTok posts privately until TikTok has reviewed our app; YouTube is in Google's testing; Pinterest, Instagram, Facebook Pages and LinkedIn company pages wait for the networks' approval."],
+      ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Mastodon, Telegram and Discord. TikTok posts privately until TikTok has reviewed our app; YouTube videos stay private until Google has; Threads, Instagram, Facebook Pages, Pinterest and LinkedIn company pages wait for the networks' approval."],
       ["Does it schedule posts?", "Yes. A post can wait for a time you pick; you still approve it first, and you can move or delete it."]
     ]
   },

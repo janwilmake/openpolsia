@@ -6,7 +6,7 @@
 //
 // Accounts: one client account per company under the manager
 // (CreateCustomerClient, in USD). The project's Explorer access level
-// can't create client accounts (Basic can): when Google refuses for that,
+// can't create client accounts (Basic can; ours since 7 Dec 2026): when Google refuses for that,
 // and GOOGLE_ADS_CUSTOMER_ID is set, the company's campaigns run in that
 // one client account instead (only for ADS_SHARED_ACCOUNT_COMPANY, our own
 // company: Google allows one end advertiser per account), named "fk:<slug> ...",

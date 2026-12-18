@@ -72,7 +72,7 @@ const OURS = {
   payments: "A Stripe account in your name, per company or one for all you run alone; every live change waits for your click",
   phone: "A business number forwarded to your mobile, voicemail by email (Twilio's price + 10%)",
   ads: "Opening soon: Google, Meta, Microsoft, Snapchat from our ad accounts; spend + 10%; you approve each campaign",
-  social: "From your own accounts (LinkedIn, X, Bluesky, Threads and more); each post waits for your OK",
+  social: "From your own accounts (LinkedIn, X, Bluesky, Mastodon and more); each post waits for your OK",
   code: 'The platform is open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0</a>; your apps live in Git repos you can clone'
 };
 

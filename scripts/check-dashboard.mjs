@@ -925,7 +925,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const social = m.GUIDE_PAGES["/social"];
   check(
     "/social: every network with its status (live or pending); Reddit isn't offered",
-    ["LinkedIn", "X", "Bluesky", "Threads", "Mastodon", "Telegram", "Discord"].every((n) => social.includes(`<b>${n} <span class="tag">Live<`)) &&
+    ["LinkedIn", "X", "Bluesky", "Mastodon", "Telegram", "Discord"].every((n) => social.includes(`<b>${n} <span class="tag">Live<`)) &&
       ["TikTok", "YouTube", "Pinterest", "Instagram", "Facebook"].every((n) => social.includes(`<b>${n} <span class="tag dim">Pending<`)) &&
       !social.includes("Reddit")
   );
