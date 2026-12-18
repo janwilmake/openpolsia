@@ -528,7 +528,11 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   run(`INSERT INTO founder_step (user_id, step, milestones, company_id, companies, updated_at) VALUES ('u1', 'live', '{}', 'c1', '{"c1":{"step":"live","m":{}}}', ?)`, new Date().toISOString());
   live("c1");
   assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "live", "at most an hour behind");
-  // A page put live makes it again: the answer and the dashboard move on at once (the social accounts first)
+  // A page put live makes it again: the answer and the dashboard move on at once (daily ideas first, for a few days: Jan, 18 Dec 2026)
+  const p0 = (await tool(ada.token, "promoteApp", { app: "site" })).data;
+  assert.deepEqual(p0.nextStep, { id: "ideas", next: "Every morning, your next step by email.", yes: "turn on my daily ideas." }, JSON.stringify(p0));
+  // A no to daily ideas: the social accounts
+  run(`INSERT INTO ideas_state (user_id, stopped_at) VALUES ('u1', ?) ON CONFLICT(user_id) DO UPDATE SET stopped_at = excluded.stopped_at`, new Date().toISOString());
   const p = (await tool(ada.token, "promoteApp", { app: "site" })).data;
   assert.equal(p.nextStep?.id, "social", JSON.stringify(p));
   assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "social");
@@ -558,6 +562,7 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   const later = (referer: string) => call(ORIGIN + "/api/step/later", { ...form(cookie, "step=social"), headers: { ...form(cookie, "").headers, referer } }).then((r) => r.headers.get("location"));
   assert.deepEqual([await later(ORIGIN + "/dashboard/c9"), await later("https://evil.example.org/dashboard/c9"), await later(ORIGIN + "/billing")], ["/dashboard/c9", "/dashboard", "/dashboard"]);
   run(`DELETE FROM "company" WHERE id = 'c9'`);
+  run(`UPDATE ideas_state SET stopped_at = NULL`);
   // The intro's hint goes out: no second question beside it
   run(`DELETE FROM founder_intro`);
   forgetQuiet();
