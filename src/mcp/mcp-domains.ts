@@ -10,7 +10,7 @@ import { isPaidCompany, paidCeiling, payLifts } from "../platform/paid-limits";
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import type { McpState } from "./mcp-account";
-import { addRecord, dnsOf, nextRenewalPriceCents, removeRecord, requestTransferOut, updateRecord, DOMAIN_SALES, type DnsRow } from "../capabilities/domains/domain-sales";
+import { addRecord, dnsDetail, dnsOf, nextRenewalPriceCents, removeRecord, requestTransferOut, updateRecord, DOMAIN_SALES, type DnsBy, type DnsLine, type DnsRow } from "../capabilities/domains/domain-sales";
 import { adminDnsZone, adminDnsZones, domainsPageUrl, listOwnerDomains, ownedDnsZone, ownedReg, ownerDnsZones, setDomainAutoRenew } from "../capabilities/domains/domain-manage";
 import { runMoveTool } from "./mcp-move";
 import { askRenewOff, renewOffWaits } from "./confirmed-act";
@@ -102,7 +102,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
     // The domain names the company here, so its customer-data tick is asked here
     const missing = await attestationMissing(env.DB, state.grant.id, asAdmin.company.id);
     if (missing) return answer(attestAnswer(state.origin, asAdmin.company, state.grant.id, missing), true);
-    return dnsActions(env, state, a, asAdmin.row, asAdmin.company);
+    return dnsActions(env, state, a, asAdmin.row, asAdmin.company, { admin: true });
   }
   if (dnsOnly) {
     // Registered elsewhere: only its DNS records are managed here
@@ -146,7 +146,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
 /** dns, addRecord, updateRecord, deleteRecord: a domain bought here or a
  *  zone moved here (Use Firmkit DNS), in a company the founder owns or is an
  *  admin of. Each change is in the company's activity, with who made it. */
-async function dnsActions(env: Env, state: McpState, a: Record<string, any>, row: DnsRow, company: { id: string; slug: string | null }): Promise<McpCallAnswer> {
+async function dnsActions(env: Env, state: McpState, a: Record<string, any>, row: DnsRow, company: { id: string; slug: string | null }, by: DnsBy = {}): Promise<McpCallAnswer> {
   switch (a.action) {
     case "dns": {
       const d = await dnsOf(env, row);
@@ -166,29 +166,23 @@ async function dnsActions(env: Env, state: McpState, a: Record<string, any>, row
       if (a.action !== "addRecord" && (typeof a.id !== "string" || !a.id)) return fail("id: the record's id (dns lists them)");
       const paid = await isPaidCompany(env.DB, company.id);
       if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, paidCeiling(DNS_CHANGES_PER_DAY, paid)))) return fail(`Limit: ${paidCeiling(DNS_CHANGES_PER_DAY, paid)} DNS changes a day per company.${paid ? "" : payLifts(null, false, true)}`);
-      const log = (ok: boolean) =>
-        recordGrantAudit(env.DB, state.grant.id, {
-          companyId: company.id,
-          via: state.grant.client_name,
-          action: `dns.${a.action}`,
-          detail: JSON.stringify({ domain: row.domain, id: a.id, type: a.type, name: a.name, content: typeof a.content === "string" ? a.content.slice(0, 200) : undefined }),
-          ok
-        });
+      const log = (r: { ok: boolean; error?: string; was?: DnsLine; now?: DnsLine }) =>
+        recordGrantAudit(env.DB, state.grant.id, { companyId: company.id, via: state.grant.client_name, action: `dns.${a.action}`, detail: dnsDetail(row.domain, r), ok: r.ok });
       const f = { type: a.type, name: a.name, content: a.content, priority: a.priority, proxied: a.proxied };
       if (a.action === "addRecord") {
-        const r = await addRecord(env, row, f);
-        await log(r.ok);
+        const r = await addRecord(env, row, f, by);
+        await log(r);
         return r.ok ? answer({ added: true, domain: row.domain, id: r.id ?? null, note: "Live within minutes (DNS caches can take up to the TTL)." }) : fail(r.error);
       }
       if (a.action === "updateRecord") {
         const given = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined));
         if (!Object.keys(given).length) return fail("Give the fields to change: type, name, content, priority or proxied.");
-        const r = await updateRecord(env, row, a.id, given);
-        await log(r.ok);
+        const r = await updateRecord(env, row, a.id, given, by);
+        await log(r);
         return r.ok ? answer({ updated: true, domain: row.domain, id: a.id }) : fail(r.error);
       }
-      const r = await removeRecord(env, row, a.id);
-      await log(r.ok);
+      const r = await removeRecord(env, row, a.id, by);
+      await log(r);
       return r.ok ? answer({ deleted: true, domain: row.domain, id: a.id }) : fail(r.error);
     }
   }

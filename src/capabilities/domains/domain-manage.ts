@@ -55,6 +55,11 @@ export async function ownedReg(db: D1Database, userId: string, domain: string): 
   return { row: row as RegRow, company: { id: row.company_id, slug: co_slug, name: co_name || "a deleted company" } };
 }
 
+/** SQL: no other company has this zone's live registration here (an import or
+ *  a move of the registration leaves the old owned_zone row): then the DNS
+ *  is that company's, not this one's. */
+const STILL_THEIRS = `NOT EXISTS (SELECT 1 FROM domain_registration x WHERE x.domain = o.zone AND x.company_id != o.company_id AND x.state IN ('paid', 'registering', 'registered'))`;
+
 /** A domain registered elsewhere whose DNS was moved here (Use Firmkit DNS,
  *  domain-dns-move.ts), in a company the founder owns: only its DNS records
  *  are managed here. The same ownership as ownedReg (the company's owner),
@@ -65,7 +70,7 @@ export async function ownedDnsZone(db: D1Database, userId: string, domain: strin
   const r = await db
     .prepare(
       `SELECT o.zone, o.zone_id, o.company_id, c.slug, c.name FROM owned_zone o JOIN "company" c ON c.id = o.company_id
-       WHERE o.zone = ? AND o.source = 'dns-move' AND o.account = 'registrar' AND c.user_id = ? LIMIT 1`
+       WHERE o.zone = ? AND o.source = 'dns-move' AND o.account = 'registrar' AND c.user_id = ? AND ${STILL_THEIRS} LIMIT 1`
     )
     .bind(d, userId)
     .first<{ zone: string; zone_id: string; company_id: string; slug: string; name: string }>()
@@ -87,7 +92,7 @@ export async function adminDnsZone(db: D1Database, userId: string, domain: strin
        WHERE r.domain = ?1 AND r.state = 'registered'
        UNION ALL
        SELECT o.zone, o.zone_id, 'registered', 0, c.id, c.slug, c.name FROM owned_zone o JOIN "company" c ON c.id = o.company_id ${admin}
-       WHERE o.zone = ?1 AND o.source = 'dns-move' AND o.account = 'registrar' LIMIT 1`
+       WHERE o.zone = ?1 AND o.source = 'dns-move' AND o.account = 'registrar' AND ${STILL_THEIRS} LIMIT 1`
     )
     .bind(d, userId)
     .first<{ domain: string; zone_id: string | null; state: "registered"; sandbox: number; id: string; slug: string; name: string }>()
@@ -102,7 +107,7 @@ export async function adminDnsZones(db: D1Database, userId: string): Promise<{ d
   const { results } = await db
     .prepare(
       `SELECT r.domain, c.slug FROM domain_registration r JOIN "company" c ON c.id = r.company_id ${admin} WHERE r.state = 'registered'
-       UNION SELECT o.zone, c.slug FROM owned_zone o JOIN "company" c ON c.id = o.company_id ${admin} WHERE o.source = 'dns-move' AND o.account = 'registrar' ORDER BY 1 LIMIT 500`
+       UNION SELECT o.zone, c.slug FROM owned_zone o JOIN "company" c ON c.id = o.company_id ${admin} WHERE o.source = 'dns-move' AND o.account = 'registrar' AND ${STILL_THEIRS} ORDER BY 1 LIMIT 500`
     )
     .bind(userId)
     .all<{ domain: string; slug: string }>()
@@ -113,7 +118,7 @@ export async function adminDnsZones(db: D1Database, userId: string): Promise<{ d
 /** The founder's zones moved here by Use Firmkit DNS (domains list) */
 export async function ownerDnsZones(db: D1Database, userId: string): Promise<{ domain: string; company: string }[]> {
   const { results } = await db
-    .prepare(`SELECT o.zone, c.slug FROM owned_zone o JOIN "company" c ON c.id = o.company_id WHERE o.source = 'dns-move' AND c.user_id = ? ORDER BY o.zone`)
+    .prepare(`SELECT o.zone, c.slug FROM owned_zone o JOIN "company" c ON c.id = o.company_id WHERE o.source = 'dns-move' AND c.user_id = ? AND ${STILL_THEIRS} ORDER BY o.zone`)
     .bind(userId)
     .all<{ zone: string; slug: string }>()
     .catch(() => ({ results: [] as { zone: string; slug: string }[] }));

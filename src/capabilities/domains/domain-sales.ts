@@ -3006,22 +3006,56 @@ function cleanRecord(row: Pick<DnsRow, "domain">, f: Record<string, unknown>): {
   return { rec: { type, name, content, ttl: 1, proxied, ...(priority !== undefined ? { priority } : {}) } };
 }
 
+/** A record as the company's activity shows it: what was really written or
+ *  was there (cleaned), not what the call sent. */
+export interface DnsLine {
+  type: string;
+  name: string;
+  content: string;
+  priority?: number;
+  proxied?: boolean;
+}
+const lineOf = (r: Pick<DnsRecord, "type" | "name" | "content"> & { priority?: number; proxied?: boolean }): DnsLine => ({
+  type: r.type,
+  name: r.name,
+  content: String(r.content ?? "").slice(0, 120),
+  ...(r.type === "MX" && r.priority !== undefined ? { priority: r.priority } : {}),
+  ...(r.proxied ? { proxied: true } : {})
+});
+
+/** The TXT that lets a Claude organisation's people in (domain-proof.ts):
+ *  who gets into a company is the owner's, so an admin never adds, changes
+ *  or deletes one. */
+const teamProof = (r: Pick<DnsRecord, "type" | "content">) => r.type === "TXT" && /firmkit-team=/i.test(txtText(r.content));
+const TEAM_PROOF = "That record lets a Claude organisation's people into a company: only the owner of the domain's company adds, changes or deletes it.";
+
+/** Who changes a record: an admin of the company, or (without it) its owner */
+export interface DnsBy {
+  admin?: boolean;
+}
+
 const NO_DNS = "This domain has no DNS here.";
 const refused = (r: { error?: { message: string }; status: number }) => ({ ok: false as const, error: `Cloudflare refused: ${r.error?.message || r.status}` });
 
 /** Add a record (A, AAAA, CNAME, TXT, MX) to a domain's zone here. */
-export async function addRecord(env: Env, row: DnsRow, f: Record<string, unknown>): Promise<{ ok: true; id?: string } | { ok: false; error: string }> {
+export async function addRecord(env: Env, row: DnsRow, f: Record<string, unknown>, by: DnsBy = {}): Promise<{ ok: true; id?: string; now: DnsLine } | { ok: false; error: string; now?: DnsLine }> {
   if (!row.zone_id || row.state !== "registered") return { ok: false, error: NO_DNS };
   const c = cleanRecord(row, f);
   if ("error" in c) return { ok: false, error: c.error };
+  const now = lineOf(c.rec);
+  if (by.admin && teamProof(c.rec)) return { ok: false, error: TEAM_PROOF, now };
   const { content: _value, ...fields } = c.rec;
   const r = await addDns(env, row.zone_id, (DATA_TYPES.has(c.rec.type) ? fields : c.rec) as Omit<DnsRecord, "id">);
   if (r.ok && c.rec.proxied) await resyncCatchallZone(env, row.domain);
-  return r.ok ? { ok: true, id: r.result?.id } : refused(r);
+  return r.ok ? { ok: true, id: r.result?.id, now } : { ...refused(r), now };
 }
 
+/** A record change for the company's activity (audit.ts). */
+export const dnsDetail = (domain: string, r: { error?: string; was?: DnsLine; now?: DnsLine }): string =>
+  JSON.stringify({ domain, ...(r.was ? { was: r.was } : {}), ...(r.now ? { now: r.now } : {}), ...(r.error ? { error: r.error.slice(0, 120) } : {}) });
+
 /** The record `id` of the zone, if the platform doesn't need it. */
-async function changeable(env: Env, row: DnsRow, id: string): Promise<{ rec: ShownRecord } | { error: string }> {
+async function changeable(env: Env, row: DnsRow, id: string, by: DnsBy): Promise<{ rec: ShownRecord } | { error: string }> {
   // Only while it is ours (a domain transferred out or lapsed keeps its zone, not to be touched)
   if (row.state !== "registered" || !row.zone_id) return { error: NO_DNS };
   const list = await dnsOf(env, row);
@@ -3029,14 +3063,15 @@ async function changeable(env: Env, row: DnsRow, id: string): Promise<{ rec: Sho
   const rec = list.records.find((r) => r.id === id);
   if (!rec) return { error: "No such record (dns lists them with their id)." };
   if (rec.neededFor) return { error: `That record is needed: it ${rec.neededFor}. Remove that use first (setupDomain remove, setupEmail removeDomain), then the record.` };
+  if (by.admin && teamProof(rec)) return { error: TEAM_PROOF };
   if (rec.meta?.read_only) return { error: "Cloudflare keeps that record itself (read-only)." };
   return { rec };
 }
 
 /** Change a record (any of type, name, value, priority, proxied; the rest
  *  as it was), unless the platform needs it. */
-export async function updateRecord(env: Env, row: DnsRow, id: string, f: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
-  const c0 = await changeable(env, row, id);
+export async function updateRecord(env: Env, row: DnsRow, id: string, f: Record<string, unknown>, by: DnsBy = {}): Promise<{ ok: true; was: DnsLine; now: DnsLine } | { ok: false; error: string; was?: DnsLine; now?: DnsLine }> {
+  const c0 = await changeable(env, row, id, by);
   if ("error" in c0) return { ok: false, error: c0.error };
   const old = c0.rec;
   if (DATA_TYPES.has(old.type) || DATA_TYPES.has(String(f.type || "").toUpperCase())) return { ok: false, error: "SRV and CAA records aren't changed in place: delete it and add it again." };
@@ -3049,20 +3084,22 @@ export async function updateRecord(env: Env, row: DnsRow, id: string, f: Record<
   };
   const c = cleanRecord(row, merged);
   if ("error" in c) return { ok: false, error: c.error };
+  const lines = { was: lineOf(old), now: lineOf(c.rec) };
+  if (by.admin && teamProof(c.rec)) return { ok: false, error: TEAM_PROOF, ...lines };
   const r = await updateDns(env, row.zone_id!, id, c.rec);
   // A proxied record now or before: the catch-all's routes follow (domain-catchall.ts)
   if (r.ok && (c.rec.proxied || old.proxied)) await resyncCatchallZone(env, row.domain);
-  return r.ok ? { ok: true } : refused(r);
+  return r.ok ? { ok: true, ...lines } : { ...refused(r), ...lines };
 }
 
 /** Delete a record, unless the platform needs it (the app's CNAMEs while
  *  an app is on it, the email records while email runs on it). */
-export async function removeRecord(env: Env, row: DnsRow, id: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const c = await changeable(env, row, id);
+export async function removeRecord(env: Env, row: DnsRow, id: string, by: DnsBy = {}): Promise<{ ok: true; was: DnsLine } | { ok: false; error: string; was?: DnsLine }> {
+  const c = await changeable(env, row, id, by);
   if ("error" in c) return { ok: false, error: c.error };
   const r = await deleteDns(env, row.zone_id!, id);
   if (r.ok && c.rec.proxied) await resyncCatchallZone(env, row.domain);
-  return r.ok ? { ok: true } : refused(r);
+  return r.ok ? { ok: true, was: lineOf(c.rec) } : { ...refused(r), was: lineOf(c.rec) };
 }
 
 /** Email on a domain bought here (setupMailDomain): its zone is ours, so

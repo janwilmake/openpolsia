@@ -15,10 +15,12 @@ import type { createAuth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { brandOfHost } from "../../platform/brand";
 import { pendingCount } from "../../platform/confirmations";
+import { recordAudit } from "../../platform/audit";
 import { noStoreJson as json, type Company, type Env } from "../../platform/types";
 import {
   DOMAIN_SALES,
   addRecord,
+  dnsDetail,
   cleanBuyName,
   companyReg,
   companyRegs,
@@ -148,6 +150,16 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, paidCeiling(DNS_CHANGES_PER_DAY, paid))))
     return render(env, url, company, user, { notice: { ok: false, text: `Limit: ${paidCeiling(DNS_CHANGES_PER_DAY, paid)} DNS changes a day.${paid ? "" : payLifts(url.origin, false, true)}` } }, 429);
   const r = form.op === "delete" ? await removeRecord(env, row, String(form.id || "")) : form.op === "update" ? await updateRecord(env, row, String(form.id || ""), form) : await addRecord(env, row, form);
+  await recordAudit(env.DB, {
+    companyId: company.id,
+    kind: "user",
+    actorId: user.id,
+    label: user.email,
+    via: "page",
+    action: `dns.${form.op === "delete" ? "deleteRecord" : form.op === "update" ? "updateRecord" : "addRecord"}`,
+    detail: dnsDetail(row.domain, r),
+    ok: r.ok
+  });
   return r.ok ? back("dns") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
 }
 

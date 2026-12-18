@@ -1124,10 +1124,24 @@ await test("an admin of the company changes its DNS records (a zone moved here a
   const changed = await call("u3", { action: "updateRecord", domain: "example.com", id: made.id, content: "k2.mail.example" });
   assert.equal(changed.updated, true, changed.error);
   assert.equal((await call("u3", { action: "deleteRecord", domain: "example.com", id: made.id })).deleted, true);
+  // The activity: who, and the record as it was and as it is (not the call's own words)
+  const was = (content: string) => ({ type: "CNAME", name: "k1._domainkey.example.com", content });
   assert.deepEqual(
-    q(db, `SELECT action, actor_id, actor_label, ok FROM company_audit WHERE company_id = 'c1' AND action LIKE 'dns.%' ORDER BY id`),
-    ["addRecord", "updateRecord", "deleteRecord"].map((a) => ({ action: "dns." + a, actor_id: "u3", actor_label: "cy@free.example", ok: 1 }))
+    q(db, `SELECT action, actor_id, actor_label, ok, detail FROM company_audit WHERE company_id = 'c1' AND action LIKE 'dns.%' ORDER BY id`).map((r) => ({ ...r, detail: JSON.parse(r.detail) })),
+    [
+      { action: "dns.addRecord", now: was("k1.mail.example") },
+      { action: "dns.updateRecord", was: was("k1.mail.example"), now: was("k2.mail.example") },
+      { action: "dns.deleteRecord", was: was("k2.mail.example") }
+    ].map(({ action, ...d }) => ({ action, actor_id: "u3", actor_label: "cy@free.example", ok: 1, detail: { domain: "example.com", ...d } }))
   );
+  // Who a Claude organisation lets in is the owner's: an admin doesn't touch that TXT
+  const team = { domain: "example.com", type: "TXT", name: "_firmkit-abc", content: "firmkit-team=0123" };
+  assert.match((await call("u3", { ...team, action: "addRecord" })).error, /only the owner/);
+  const proof = await call("u1", { ...team, action: "addRecord" });
+  assert.equal(proof.added, true, proof.error);
+  const txt = await call("u3", { ...team, action: "addRecord", name: "note", content: "hello" });
+  for (const a of [{ action: "deleteRecord", id: proof.id }, { action: "updateRecord", id: proof.id, content: "x" }, { action: "updateRecord", id: txt.id, content: '"firmkit-" "team=0123"' }])
+    assert.match((await call("u3", { ...a, domain: "example.com" })).error, /only the owner/, JSON.stringify(a));
   for (const a of [{ action: "autoRenew", on: false }, { action: "transferOut" }, { action: "move", company: "free" }]) assert.match((await call("u3", { ...a, domain: "example.com" })).error, /Only the owner of "Acme"/);
   // A domain bought in another company: only once they are its admin
   assert.match((await call("u3", { action: "autoRenew", domain: "bought.com", on: false })).error, /owns or is an admin of/);
@@ -1137,6 +1151,15 @@ await test("an admin of the company changes its DNS records (a zone moved here a
   db.prepare(`UPDATE "company" SET customer_data_at = ? WHERE id = 'c1'`).run(now);
   assert.ok((await call("u3", { action: "dns", domain: "example.com" })).attestUrl);
   db.prepare(`UPDATE "company" SET customer_data_at = NULL WHERE id = 'c1'`).run();
+  // Its registration is another company's now: the old DNS row gives nobody here access, owner or admin
+  db.exec(`INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at)
+    VALUES ('dr_x', 'example.com', 'c3', 'u2', 'site', 1, 'registered', 0, 1000, 1000, 1100, '{}', '${now}', '${now}', '${now}')`);
+  assert.match((await call("u1", { action: "dns", domain: "example.com" })).error, /owns or is an admin of/);
+  db.exec(`UPDATE domain_registration SET company_id = 'c2', user_id = 'u2' WHERE id = 'dr_x'`);
+  db.prepare(`DELETE FROM company_member WHERE user_id = 'u3' AND company_id = 'c2'`).run();
+  assert.match((await call("u3", add)).error, /owns or is an admin of/);
+  assert.equal((await call("u3", { action: "list" })).dnsAsAdmin, undefined);
+  db.exec(`DELETE FROM domain_registration WHERE id = 'dr_x'`);
   // Removed from the team: nothing any more
   db.prepare(`DELETE FROM company_member WHERE user_id = 'u3'`).run();
   assert.match((await call("u3", add)).error, /owns or is an admin of/);
