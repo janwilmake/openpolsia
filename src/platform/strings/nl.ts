@@ -313,6 +313,7 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     addButton: "Toevoegen aan Claude",
     send: "Hij opent met het eerste bericht al ingevuld. Druk op verzenden.",
     readBy: "{ai} leest het",
+    readByYours: "Je AI leest het",
     notRead: "Nog niet gelezen?",
     notReadSend: "Ingevuld, niet verzonden? Druk op verzenden.",
     notReadSignIn: "Niet ingelogd bij {ai}? Log in en tik hier opnieuw op {ai}.",

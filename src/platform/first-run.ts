@@ -34,7 +34,7 @@
 //
 // Counted (firstRunCounts, GET /admin/api/first-run): per day, new
 // accounts; of those, who opened an AI from the page (funnel_event
-// interview_ai), whose AI fetched its start.md (funnel_event start_fetched), who pasted a plan (first_plan), whose AI saved
+// interview_ai), who pasted a plan (first_plan), whose AI saved
 // plans/first-7-days.md in a company (funnel_event first_plan, mcp.ts) and
 // who connected an AI (mcp_grant).
 import type { Auth } from "./auth";
@@ -326,7 +326,8 @@ export function fetchAiOf(ua: string): FetchAi {
 const PREVIEW_UA = /slackbot|whatsapp|facebookexternalhit|facebot|twitterbot|discordbot|telegrambot|linkedinbot|skypeuripreview|iframely|embedly|preview|googlebot|bingbot|applebot/i;
 const isPreview = (request: Request): boolean =>
   /prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "") || PREVIEW_UA.test(request.headers.get("user-agent") || "");
-/** A second fetch within this is not written again (each write moves last_at, for the interview page) */
+/** A second fetch within this is not written again, unless a click came
+ *  after the last one written (each write moves last_at, for the interview page) */
 const FETCH_QUIET_MS = 10_000;
 
 /** funnel_event start_fetched (feature: the AI), first and last time; never throws */
@@ -336,7 +337,8 @@ export async function recordStartFetch(db: D1Database, userId: string, ai: Fetch
     await db
       .prepare(
         `INSERT INTO funnel_event (user_id, kind, feature, company_id, first_at, last_at, hits) VALUES (?1, 'start_fetched', ?2, NULL, ?3, ?3, 1)
-         ON CONFLICT(user_id, kind, feature) DO UPDATE SET last_at = excluded.last_at, hits = hits + 1 WHERE funnel_event.last_at < ?4`
+         ON CONFLICT(user_id, kind, feature) DO UPDATE SET last_at = excluded.last_at, hits = hits + 1
+           WHERE funnel_event.last_at < ?4 OR funnel_event.last_at < (SELECT MAX(c.last_at) FROM funnel_event c WHERE c.user_id = ?1 AND c.kind = 'interview_ai')`
       )
       .bind(userId, ai, at, new Date(now - FETCH_QUIET_MS).toISOString())
       .run();

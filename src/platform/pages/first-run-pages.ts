@@ -95,10 +95,10 @@ function notReadHelp(lang: Lang): string {
 
 /** After a click on Claude or Grok Bot: asks every 4 s whether the AI read
  *  the interview (READ_PATH), only while the page is shown, for 5 minutes.
- *  Read: "<AI> is reading it". None after a minute: the help for that AI */
+ *  Read: "<AI> is reading it" (named only when the fetch was that AI's, else "your AI"). None after a minute: the help for that AI */
 const readScript = (lang: Lang) => {
   const s = stringsOf(lang).interview;
-  const by = JSON.stringify({ claude: fill(s.readBy, { ai: "Claude" }), "grok-bot": fill(s.readBy, { ai: "Grok Bot" }) }).replace(/</g, "\\u003c");
+  const by = JSON.stringify({ claude: fill(s.readBy, { ai: "Claude" }), "grok-bot": fill(s.readBy, { ai: "Grok Bot" }), other: s.readByYours }).replace(/</g, "\\u003c");
   return `
 (function () {
   var box = document.getElementById("read"), text = box.querySelector("span"), by = ${by};
@@ -113,7 +113,7 @@ const readScript = (lang: Lang) => {
   }
   function ask() {
     clearTimeout(timer);
-    if (done || asking || document.hidden || !ai) return;
+    if (done || asking || document.hidden || !ai || Date.now() - began > 300000) return;
     asking = true;
     fetch(${JSON.stringify(READ_PATH_CLIENT)}, { cache: "no-store", credentials: "same-origin" }).then(function (r) {
       asking = false;
@@ -124,7 +124,8 @@ const readScript = (lang: Lang) => {
           help(false);
           box.hidden = false;
           box.classList.add("on");
-          text.textContent = "\u2713 " + by[ai];
+          // (the AI named only when its fetcher said so: Grok's often doesn't)
+          text.textContent = "\u2713 " + (d.ai === ai ? by[ai] : by.other);
           return;
         }
         if (Date.now() - began > 60000) help(true);

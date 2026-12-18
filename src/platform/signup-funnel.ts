@@ -135,7 +135,8 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
     const is: Record<Exclude<SignupStep, "seen" | "start">, boolean> = {
       signedUp: true,
       interview: !!p.ais,
-      read: reads.length > 0,
+      // (a step of Interview opened: a fetch by a copied message alone isn't in it)
+      read: !!p.ais && reads.length > 0,
       connect: !!p.connect,
       plan: !!p.plan,
       connected: !!p.connected || reached(m, "connected"),
@@ -148,9 +149,9 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
     if (ais.includes("claude")) interviewBy.claude++;
     if (ais.includes("grok-bot")) interviewBy.grokBot++;
     if (ais.some((a) => a !== "claude" && a !== "grok-bot")) interviewBy.other++;
-    if (reads.includes("claude")) readBy.claude++;
-    if (reads.includes("grok-bot")) readBy.grokBot++;
-    if (reads.includes("other")) readBy.other++;
+    if (p.ais && reads.includes("claude")) readBy.claude++;
+    if (p.ais && reads.includes("grok-bot")) readBy.grokBot++;
+    if (p.ais && reads.includes("other")) readBy.other++;
     if (p.plan === "email") planBy.emailed++;
     else if (p.plan) planBy.pasted++;
   }

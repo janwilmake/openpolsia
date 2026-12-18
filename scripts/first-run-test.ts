@@ -413,7 +413,23 @@ await test("a founder's own start.md (/start/<code>.md): the same text with thei
   }
   assert.equal(q(`SELECT COUNT(*) AS n FROM funnel_event WHERE kind = 'start_fetched'`)[0].n, before);
   const robots = await (await new Browser().get("/robots.txt")).text();
-  assert.ok(robots.includes("Allow: /start/*.md$\n") && robots.indexOf("Allow: /start/*.md$") < robots.indexOf("Disallow: /start"), "Claude-User honours robots.txt");
+  // Claude-User honours robots.txt: the longest matching rule wins (RFC 9309), matched against the path with its query (?v=)
+  const allowed = (pathAndQuery: string) => {
+    let best = { len: -1, allow: true };
+    for (const line of robots.split("\n")) {
+      const m = line.match(/^(Allow|Disallow):\s*(\S*)$/);
+      if (!m || !m[2]) continue;
+      const end = m[2].endsWith("$");
+      const re = new RegExp("^" + m[2].replace(/\$$/, "").replace(/[.+?^{}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + (end ? "$" : ""));
+      if (re.test(pathAndQuery) && m[2].length >= best.len) best = { len: m[2].length, allow: m[1] === "Allow" };
+    }
+    return best.allow;
+  };
+  const own = new URL(startSkillUrl(BRANDS.openpolsia, code));
+  assert.ok(allowed(own.pathname + own.search) && allowed(own.pathname), "their own start.md, with and without ?v=");
+  const pub = new URL(startSkillUrl(BRANDS.openpolsia));
+  assert.ok(allowed(pub.pathname + pub.search) && allowed("/start.md"), "the public one");
+  assert.ok(!allowed("/start/interview") && !allowed("/start/plan") && !allowed("/dashboard"), "the signed-in pages stay out");
 });
 
 await test("the interview page asks whether the AI read it: signed in only, only the caller's own state, read only when the fetch came after the last click", async () => {
@@ -441,6 +457,17 @@ await test("the interview page asks whether the AI read it: signed in only, only
   assert.deepEqual(await read(), { read: false, ai: "claude" });
   run(`UPDATE funnel_event SET last_at = '2030-01-01T00:00:01.000Z' WHERE user_id = ? AND kind = 'start_fetched'`, id);
   assert.deepEqual(await read(), { read: true, ai: "claude" });
+  // A tap again within the quiet seconds after a fetch: the next fetch is still written
+  const now = new Date().toISOString();
+  run(`UPDATE funnel_event SET last_at = ? WHERE user_id = ? AND kind = 'start_fetched'`, now, id);
+  run(`UPDATE funnel_event SET last_at = ? WHERE user_id = ? AND kind = 'interview_ai'`, new Date(Date.parse(now) + 1).toISOString(), id);
+  assert.equal((await read()).read, false);
+  await new Promise((r) => setTimeout(r, 5));
+  await fetchAs(`/start/${code}.md`, CLAUDE_UA);
+  assert.deepEqual(await read(), { read: true, ai: "claude" }, "a click after the last fetch: written again at once");
+  // The page names the AI only when the fetch was that AI's
+  const page = await (await b.get("/start/interview")).text();
+  assert.ok(page.includes("d.ai === ai ? by[ai] : by.other") && page.includes(JSON.stringify(LANGS.en.interview.readByYours)));
   assert.equal((await b.req("/start/interview/read", { method: "POST", headers: { "sec-fetch-site": "same-origin" } })).status, 405);
 });
 

@@ -313,6 +313,7 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     addButton: "Añadir a Claude",
     send: "Se abre con el primer mensaje ya escrito. Pulsa enviar.",
     readBy: "{ai} lo está leyendo",
+    readByYours: "Tu IA lo está leyendo",
     notRead: "¿Aún sin leer?",
     notReadSend: "¿Escrito, sin enviar? Pulsa enviar.",
     notReadSignIn: "¿No has iniciado sesión en {ai}? Inicia sesión y vuelve a pulsar {ai} aquí.",

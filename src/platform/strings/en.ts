@@ -335,6 +335,7 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     addButton: "Add to Claude",
     send: "It opens with the first message filled in. Press send.",
     readBy: "{ai} is reading it",
+    readByYours: "Your AI is reading it",
     notRead: "Not read yet?",
     notReadSend: "Filled in, not sent? Tap send.",
     notReadSignIn: "Not signed in to {ai}? Sign in, then tap {ai} here again.",
