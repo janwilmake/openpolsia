@@ -296,8 +296,10 @@ export interface Env {
   /** Meta's networks (social-meta.ts), each off until its pair is set.
    *  Facebook Pages: the Meta app (Facebook Login); META_LOGIN_CONFIG_ID
    *  when the app uses Facebook Login for Business (its configuration's
-   *  permissions replace the scope). Threads and Instagram: the app id and
-   *  secret Meta shows in each use case's settings. META_API_VERSION
+   *  permissions replace the scope). Instagram: the same app, and the
+   *  configuration made under its "API setup with Unified login"
+   *  (INSTAGRAM_LOGIN_CONFIG_ID, not a secret). Threads: the app id and
+   *  secret Meta shows in its use case's settings. META_API_VERSION
    *  (vNN.N) overrides the Graph API version of Instagram and Facebook. */
   META_APP_ID?: string;
   META_APP_SECRET?: string;
@@ -305,8 +307,7 @@ export interface Env {
   META_API_VERSION?: string;
   THREADS_APP_ID?: string;
   THREADS_APP_SECRET?: string;
-  INSTAGRAM_APP_ID?: string;
-  INSTAGRAM_APP_SECRET?: string;
+  INSTAGRAM_LOGIN_CONFIG_ID?: string;
   /** "1": the social inbox on Meta's networks (social-meta-inbox.ts): the
    *  inbox permissions are asked at sign-in, accounts are subscribed to the
    *  webhook, and /connect/meta/webhook answers. Off: none of that (the

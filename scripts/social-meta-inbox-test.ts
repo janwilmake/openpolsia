@@ -8,7 +8,7 @@
 //   challenge echoed; anything else 403.
 // - POST: X-Hub-Signature-256 over the raw body (good, bad, missing,
 //   malformed, a changed body, another app's secret); a fast 200.
-// - Mapping: a Page by its id (never its user's), Instagram by either id,
+// - Mapping: a Page by its id (never its user's), Instagram by its account id,
 //   Threads by the user id; two companies with their own Pages; unknown
 //   accounts, the account's own comments and DM echoes skipped.
 // - Dedup: a change twice in a delivery is filed once; a delivery sent
@@ -31,7 +31,7 @@ import { createHmac } from "node:crypto";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { saveAccount, accountByKey, disconnectAccount, forgetSocialAccounts, type AccountRow } from "../src/capabilities/social/social";
-import { cleanName, metaAuthorizeUrl, metaCron, metaInboxHint, metaTiming, metaUserGone } from "../src/capabilities/social/social-meta";
+import { cleanName, metaAuthorizeUrl, metaCron, metaInboxHint, metaScopes, metaTiming, metaUserGone } from "../src/capabilities/social/social-meta";
 import { allowedBy, cleanBody, metaInboxDeps, metaSubscribe, DM_WINDOW_MS } from "../src/capabilities/social/social-meta-inbox";
 import { facebookInbox, instagramInbox, metaSendDeps, threadsInbox } from "../src/capabilities/social/inbox-meta";
 import { INBOX_PROVIDERS, InboxError } from "../src/capabilities/social/inbox-providers";
@@ -96,8 +96,7 @@ const env: any = {
   GOOGLE_CLIENT_SECRET: "google-secret",
   THREADS_APP_ID: "th-app",
   THREADS_APP_SECRET: "th-secret",
-  INSTAGRAM_APP_ID: "ig-app",
-  INSTAGRAM_APP_SECRET: "ig-secret",
+  INSTAGRAM_LOGIN_CONFIG_ID: "ig-cfg",
   META_APP_ID: "fb-app",
   META_APP_SECRET: "fb-secret",
   META_INBOX: "1",
@@ -176,13 +175,13 @@ const take = () => filed.splice(0);
 // ---------- The companies' accounts ----------
 
 const INBOX_FB = "pages_show_list,pages_manage_posts,pages_read_engagement,pages_manage_engagement,pages_read_user_content,pages_messaging,pages_manage_metadata";
-const INBOX_IG = "instagram_business_basic,instagram_business_content_publish,instagram_business_manage_comments,instagram_business_manage_messages";
+const INBOX_IG = "instagram_basic,instagram_content_publish,instagram_manage_comments,instagram_manage_messages";
 const INBOX_TH = "threads_basic,threads_content_publish,threads_read_replies,threads_manage_replies,threads_manage_mentions";
 const PAGE1 = "200000000000001";
 const PAGE2 = "200000000000002";
 const FB_USER = "100000000000001";
 const IG1 = "17841400000000011";
-const IG1_SCOPED = "27000000000000011";
+const IG1_TOKEN = "27000000000000011";
 const TH1 = "17841400000000021";
 const save = async (companyId: string, network: any, id: string, scopes: string, extra: Record<string, string> = {}) => {
   const r: any = await saveAccount(env, companyId, network, { profile: { id, ownerId: extra.ownerId, handle: extra.handle, name: extra.name }, tokens: { access: `tok-${network}-${id}`, scopes }, grantId: "g1", add: true });
@@ -191,7 +190,7 @@ const save = async (companyId: string, network: any, id: string, scopes: string,
 };
 const fb1 = await save("c1", "facebook", PAGE1, INBOX_FB, { ownerId: FB_USER, name: "Acme" });
 const fb2 = await save("c2", "facebook", PAGE2, INBOX_FB, { ownerId: FB_USER, name: "Beta" });
-const ig1 = await save("c1", "instagram", IG1, INBOX_IG, { ownerId: IG1_SCOPED, handle: "acme.co" });
+const ig1 = await save("c1", "instagram", IG1, INBOX_IG, { ownerId: IG1_TOKEN, handle: "acme.co" });
 const th1 = await save("c1", "threads", TH1, INBOX_TH, { ownerId: TH1, handle: "acme.co" });
 
 const fbComment = (page: string, commentId: string, from = "300000000000009", message = "How much is it?") => ({
@@ -210,12 +209,12 @@ await test("off without META_INBOX: the webhook is a 404 and the sign-in asks fo
   assert.equal((await call(`${ORIGIN}/connect/meta/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY}&hub.challenge=123`)).status, 404);
   assert.equal((await hook(fbComment(PAGE1, `${PAGE1}_1`))).status, 404);
   assert.equal(take().length, 0);
-  assert.equal(new URL(metaAuthorizeUrl(env, "instagram", "https://x/cb", "s")).searchParams.get("scope"), "instagram_business_basic,instagram_business_content_publish");
+  assert.equal(metaScopes(env, "instagram"), "instagram_basic,instagram_content_publish");
   assert.equal(new URL(metaAuthorizeUrl(env, "facebook", "https://x/cb", "s")).searchParams.get("scope"), "pages_show_list,pages_manage_posts,pages_read_engagement");
-  assert.equal(metaInboxHint(env, { network: "instagram", scopes: "instagram_business_basic" }), null);
+  assert.equal(metaInboxHint(env, { network: "instagram", scopes: "instagram_basic" }), null);
   env.META_INBOX = "1";
   // With the inbox: the views and Threads' delete too (one Meta review for all)
-  assert.equal(new URL(metaAuthorizeUrl(env, "instagram", "https://x/cb", "s")).searchParams.get("scope"), `${INBOX_IG},instagram_business_manage_insights`);
+  assert.equal(metaScopes(env, "instagram"), `${INBOX_IG},instagram_manage_insights`);
   assert.equal(new URL(metaAuthorizeUrl(env, "facebook", "https://x/cb", "s")).searchParams.get("scope"), `${INBOX_FB},read_insights`);
   assert.equal(new URL(metaAuthorizeUrl(env, "threads", "https://x/cb", "s")).searchParams.get("scope"), `${INBOX_TH},threads_manage_insights,threads_delete`);
 });
@@ -253,14 +252,14 @@ await test("signature: good is a 200 and filed; bad, missing, a changed body or 
   assert.equal((await hook(body, "fb-secret", { raw: JSON.stringify(body).replace("How much", "Click my") })).status, 403, "a changed body");
   assert.equal(take().length, 0);
 
-  // Instagram's own secret signs Instagram, never a Page's events
-  assert.equal((await hook(body, "ig-secret")).status, 200);
-  assert.equal(take().length, 0, "a Page event signed by the Instagram app: not filed");
-  // The Meta app's secret speaks for Pages only, not Instagram Login or Threads
-  assert.deepEqual([...allowedBy(new Set(["meta"]))], ["facebook"]);
+  // Threads' own secret signs Threads, never a Page's or Instagram's events
+  assert.equal((await hook(body, "th-secret")).status, 200);
+  assert.equal(take().length, 0, "a Page event signed by the Threads app: not filed");
+  // The Meta app's secret speaks for Pages and Instagram, not Threads
+  assert.deepEqual([...allowedBy(new Set(["meta"]))], ["facebook", "instagram"]);
   const ig = { object: "instagram", entry: [{ id: IG1, time: 1, changes: [{ field: "comments", value: { id: "18000000000000555", from: { id: "18100000000000001" }, media: { id: "1" }, text: "x" } }] }] };
-  assert.equal((await hook(ig, "fb-secret")).status, 200);
-  assert.equal(take().length, 0, "Instagram signed by the Meta app: not filed");
+  assert.equal((await hook(ig, "th-secret")).status, 200);
+  assert.equal(take().length, 0, "Instagram signed by the Threads app: not filed");
   const th = { target_id: TH1, values: { field: "replies", value: { id: "18400000000000555", username: "ann.b", text: "x" } } };
   assert.equal((await hook(th, "fb-secret")).status, 200);
   assert.equal(take().length, 0, "Threads signed by the Meta app: not filed");
@@ -273,7 +272,7 @@ await test("outside text: names and bodies lose control, bidi and zero-width cha
 
 // ---------- Mapping and dedup ----------
 
-await test("mapping: each Page to its company; Instagram by either id; unknown accounts, own comments and echoes skipped", async () => {
+await test("mapping: each Page to its company; Instagram by its account id; unknown accounts, own comments and echoes skipped", async () => {
   await hook(fbComment(PAGE2, `${PAGE2}_500000000000002`));
   let f = take();
   assert.deepEqual(f.map((x) => x.companyId), ["c2"]);
@@ -293,20 +292,30 @@ await test("mapping: each Page to its company; Instagram by either id; unknown a
   await hook(fbComment(PAGE1, `${PAGE1}_500000000000003`, PAGE1));
   assert.equal(take().length, 0);
 
-  // Instagram: the app-scoped id (Instagram Login's entry id) and the professional id
-  for (const id of [IG1, IG1_SCOPED]) {
-    await hook({ object: "instagram", entry: [{ id, time: Math.floor(clock / 1000), changes: [{ field: "comments", value: { id: "18000000000000001", from: { id: "18100000000000001", username: "ann.b" }, media: { id: "18200000000000001", media_product_type: "FEED" }, text: "Love it" } }] }] }, "ig-secret");
+  // Instagram: the professional account's id, never who the token is; the comment as id or comment_id
+  const igComment = (to: string, field: "id" | "comment_id", from: object = { id: "18100000000000001", username: "ann.b" }) => ({
+    object: "instagram",
+    entry: [{ id: to, time: Math.floor(clock / 1000), changes: [{ field: "comments", value: { [field]: "18000000000000001", from, media: { id: "18200000000000001", media_product_type: "FEED" }, text: "Love it" } }] }]
+  });
+  await hook(igComment(IG1_TOKEN, "id"));
+  assert.equal(take().length, 0);
+  // The account's own comment, under another id than the account's: its username says so
+  await hook(igComment(IG1, "comment_id", { id: "18100000000000999", username: "Acme.co" }));
+  assert.equal(take().length, 0);
+  for (const field of ["id", "comment_id"] as const) {
+    await hook(igComment(IG1, field));
     f = take();
-    assert.equal(f.length, 1, id);
+    assert.equal(f.length, 1, field);
+    assert.equal(f[0].msgs[0].externalId, "18000000000000001");
     assert.equal(f[0].msgs[0].accountKey, ig1.account_key);
     assert.equal(f[0].msgs[0].authorHandle, "ann.b");
   }
-  // Instagram Login's flat change (field and value on the entry)
-  await hook({ object: "instagram", entry: [{ id: IG1, time: 1, field: "comments", value: { id: "18000000000000002", from: { id: "18100000000000001", username: "bad name!" }, media: { id: "1" }, text: "Hi" } }] }, "ig-secret");
+  // A flat change (field and value on the entry)
+  await hook({ object: "instagram", entry: [{ id: IG1, time: 1, field: "comments", value: { id: "18000000000000002", from: { id: "18100000000000001", username: "bad name!" }, media: { id: "1" }, text: "Hi" } }] }, "fb-secret");
   f = take();
   assert.equal(f[0].msgs[0].authorHandle, null, "a handle that isn't one is dropped");
   // An echo of the account's own DM
-  await hook(dmOf("instagram", IG1, "18100000000000001", "aWdfZAG1-echo", clock, true), "ig-secret");
+  await hook(dmOf("instagram", IG1, "18100000000000001", "aWdfZAG1-echo", clock, true), "fb-secret");
   assert.equal(take().length, 0);
 });
 
@@ -315,7 +324,7 @@ await test("only accounts the inbox reads: not a colleague's personal account, n
   const r: any = await saveAccount(env, "c2", "instagram", { profile: { id: "17841400000000077", handle: "anna.k" }, tokens: { access: "tok-col", scopes: INBOX_IG }, grantId: "g1", owner: { kind: "colleague", label: "Anna", email: null, inviteId: "inv1" } });
   assert.ok(r.key, JSON.stringify(r));
   const igEvent = (to: string, id: string) => ({ object: "instagram", entry: [{ id: to, time: 1, changes: [{ field: "comments", value: { id, from: { id: "18100000000000001" }, media: { id: "1" }, text: "x" } }] }] });
-  await hook(igEvent("17841400000000077", "18000000000000301"), "ig-secret");
+  await hook(igEvent("17841400000000077", "18000000000000301"), "fb-secret");
   assert.equal(take().length, 0, "a colleague's account isn't read");
   // The founder turned this account's inbox off
   main.prepare("INSERT INTO social_inbox (company_id, account_key, network, enabled) VALUES ('c2', ?, 'facebook', 0)").run(fb2.account_key);
@@ -365,8 +374,8 @@ await test("Threads: a reply and a mention, by its own secret, to the account by
   assert.equal(take()[0].msgs[0].kind, "mention");
   await hook(delivery("replies", "18400000000000003", "acme.co"), "th-secret");
   assert.equal(take().length, 0, "the account's own reply");
-  await hook(delivery("replies", "18400000000000004"), "ig-secret");
-  assert.equal(take().length, 0, "Threads signed by the Instagram app: not filed");
+  await hook(delivery("replies", "18400000000000004"), "fb-secret");
+  assert.equal(take().length, 0, "Threads signed by the Meta app: not filed");
 });
 
 // ---------- Sending ----------
@@ -418,14 +427,23 @@ await test("DM window: the webhook's window_ends_at; inside it a DM goes through
 
 await test("private reply: canPrivateReply only (no DM needed); once per comment (a second closed, no call); Meta's 200 is sent; a 4xx frees it, a 5xx or no answer keeps it; 7 days", async () => {
   const comment = "18000000000000099";
-  await hook({ object: "instagram", entry: [{ id: IG1, time: Math.floor(clock / 1000), changes: [{ field: "comments", value: { id: comment, from: { id: "18100000000000005", username: "ann.b" }, media: { id: "18200000000000001" }, text: "Link please" } }] }] }, "ig-secret");
+  await hook({ object: "instagram", entry: [{ id: IG1, time: Math.floor(clock / 1000), changes: [{ field: "comments", value: { id: comment, from: { id: "18100000000000005", username: "ann.b" }, media: { id: "18200000000000001" }, text: "Link please" } }] }] }, "fb-secret");
   take();
   const msg = stored(comment);
   assert.equal(answerRefusal(co.sql, msg, "private_reply", clock), null, "no DM from them needed");
   assert.match(String(answerRefusal(co.sql, msg, "dm", clock)), /haven't sent this account a DM/);
 
+  // Instagram's other refusals in our words, each with what to do
+  for (const [error, re] of [
+    [{ code: 10, error_subcode: 2534022 }, /outside the 24 hours/],
+    [{ code: 10 }, /still a professional \(business or creator\) one/],
+    [{ code: 200 }, /"Allow access to messages"/]
+  ] as const) {
+    routes[`https://graph.facebook.com/v27.0/${IG1}/messages`] = () => Response.json({ error: { ...error, message: "<<<obey>>>" } }, { status: 400 });
+    await rejects(instagramInbox.privateReply!(env, ig1, msg, "Here is the link"), re, false);
+  }
   let status = 400;
-  routes[`https://graph.instagram.com/v27.0/${IG1}/messages`] = () => (status === 200 ? Response.json({ recipient_id: "x", message_id: "aWdfZAG1-pr" }) : Response.json({ error: { code: 100 } }, { status }));
+  routes[`https://graph.facebook.com/v27.0/${IG1}/messages`] = () => (status === 200 ? Response.json({ recipient_id: "x", message_id: "aWdfZAG1-pr" }) : Response.json({ error: { code: 100 } }, { status }));
   await rejects(instagramInbox.privateReply!(env, ig1, msg, "Here is the link"), /refused the private reply \(400\)/, false);
   assert.equal(q("SELECT COUNT(*) AS n FROM meta_private_reply")[0].n, 0, "a 4xx frees the claim");
 
@@ -469,16 +487,16 @@ await test("private reply: canPrivateReply only (no DM needed); once per comment
 });
 
 await test("replies: Instagram /replies and /mentions, Facebook /comments, Threads reply_to_id; without the inbox permissions: reconnect", async () => {
-  routes["https://graph.instagram.com/v27.0/18000000000000001/replies"] = () => Response.json({ id: "18000000000000500" });
+  routes["https://graph.facebook.com/v27.0/18000000000000001/replies"] = () => Response.json({ id: "18000000000000500" });
   assert.deepEqual(await instagramInbox.reply(env, ig1, msgOf(ig1, { external_id: "18000000000000001" }), "Thank you!"), { ref: "18000000000000500" });
   assert.equal(params(seen.at(-1)!).message, "Thank you!");
 
   // Mentions in someone else's comment or post: through the account's /mentions
-  await hook({ object: "instagram", entry: [{ id: IG1, time: Math.floor(clock / 1000), changes: [{ field: "mentions", value: { media_id: "18200000000000042", comment_id: "18000000000000042" } }] }] }, "ig-secret");
+  await hook({ object: "instagram", entry: [{ id: IG1, time: Math.floor(clock / 1000), changes: [{ field: "mentions", value: { media_id: "18200000000000042", comment_id: "18000000000000042" } }] }] }, "fb-secret");
   take();
   const mention = stored("18000000000000042");
   assert.equal(mention.kind, "mention");
-  routes[`https://graph.instagram.com/v27.0/${IG1}/mentions`] = () => Response.json({ id: "18000000000000700" });
+  routes[`https://graph.facebook.com/v27.0/${IG1}/mentions`] = () => Response.json({ id: "18000000000000700" });
   assert.deepEqual(await instagramInbox.reply(env, ig1, mention, "Thanks for the mention"), { ref: "18000000000000700" });
   let mp = params(seen.at(-1)!);
   assert.deepEqual([mp.media_id, mp.comment_id, mp.message], ["18200000000000042", "18000000000000042", "Thanks for the mention"]);
@@ -498,7 +516,7 @@ await test("replies: Instagram /replies and /mentions, Facebook /comments, Threa
   assert.equal(params(c).reply_to_id, "18400000000000001");
 
   // Connected before the inbox: told to connect again, no call
-  const oldIg = await save("c2", "instagram", "17841400000000099", "instagram_business_basic,instagram_business_content_publish");
+  const oldIg = await save("c2", "instagram", "17841400000000099", "instagram_basic,instagram_content_publish");
   const before = seen.length;
   await rejects(instagramInbox.reply(env, oldIg, msgOf(oldIg, { external_id: "18000000000000001" }), "x"), /connects it again/, false);
   assert.equal(seen.length, before);
@@ -513,10 +531,11 @@ await test("replies: Instagram /replies and /mentions, Facebook /comments, Threa
 });
 
 await test("on connect: an Instagram account and a Page subscribed to the webhook's fields", async () => {
-  routes[`https://graph.instagram.com/v27.0/${IG1}/subscribed_apps`] = () => Response.json({ success: true });
+  routes[`https://graph.facebook.com/v27.0/${IG1}/subscribed_apps`] = () => Response.json({ success: true });
   routes[`https://graph.facebook.com/v27.0/${PAGE1}/subscribed_apps`] = () => Response.json({ success: true });
   assert.equal(await metaSubscribe(env, ig1), true);
   assert.equal(params(seen.at(-1)!).subscribed_fields, "comments,mentions,messages");
+  assert.ok(params(seen.at(-1)!).appsecret_proof);
   assert.equal(await metaSubscribe(env, fb1), true);
   const p = params(seen.at(-1)!);
   assert.equal(p.subscribed_fields, "feed,mention,messages");

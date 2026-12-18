@@ -24,7 +24,7 @@
 //   connect again before anything is sent.
 import { InboxError, type InboxProvider } from "./inbox-providers";
 import { metaOf, type SocialMessage } from "./inbox";
-import { META_LABEL, appKeys, fbGraph, hasMetaScope, idOf, igGraph, markReconnect, metaAccessToken, metaInboxOn, metaReply, post, proof, reconnectLine, tokenDead, type Answer, type MetaNetwork } from "./social-meta";
+import { META_LABEL, fbGraph, hasMetaScope, idOf, markReconnect, metaAccessToken, metaAuth, metaInboxOn, metaReply, post, reconnectLine, tokenDead, type Answer, type MetaNetwork } from "./social-meta";
 import type { Env } from "../../platform/types";
 import type { AccountRow } from "./social";
 
@@ -60,8 +60,12 @@ function refused(n: MetaNetwork, r: Answer, what: string): string {
   const code = Number(e.code);
   const sub = Number(e.error_subcode);
   if (r.status === 0 || r.status >= 500) return `${META_LABEL[n]} didn't answer: the ${what} may have gone anyway. Check before approving again.`;
+  // Instagram's 10 is also an account that isn't professional any more, or a permission not given
+  if (n === "instagram" && code === 10 && sub !== 2534022 && sub !== 2018278) return `Instagram refused the ${what}: check that the account is still a professional (business or creator) one, then the founder connects it again (connectSocial) and allows everything asked.`;
   if (sub === 2018278 || sub === 2534022 || code === 10) return `${META_LABEL[n]} refused the ${what}: outside the 24 hours after the person's last message (Meta's rule for DMs).`;
   if (code === 551 || sub === 1545041) return `${META_LABEL[n]} refused the ${what}: the person isn't available (blocked the account or left).`;
+  // Meta's "The account owner has disabled access to Instagram Direct Messaging"
+  if (n === "instagram" && code === 200 && what !== "reply") return `Instagram refused the ${what}: the founder turns on "Allow access to messages" in the Instagram app (Settings → Messages and story replies → Message controls → Connected tools), then approves again.`;
   if (r.status === 429 || code === 4 || code === 32 || code === 613) return `${META_LABEL[n]} is limiting sends right now (${r.status}). Approve again later.`;
   return `${META_LABEL[n]} refused the ${what} (${r.status}).`;
 }
@@ -69,7 +73,7 @@ function refused(n: MetaNetwork, r: Answer, what: string): string {
 async function auth(env: Env, row: AccountRow): Promise<Record<string, string>> {
   const token = await metaAccessToken(env, row);
   if (typeof token !== "string") throw new InboxError(token.error);
-  return row.network === "facebook" ? { access_token: token, appsecret_proof: await proof(appKeys(env, "facebook")!.secret, token) } : { access_token: token };
+  return metaAuth(env, row.network as MetaNetwork, token);
 }
 
 /** Meta's answer: a 200 is sent (its id when usable); else an InboxError. */
@@ -92,12 +96,12 @@ const dmLength = (n: "instagram" | "facebook", text: string) => {
 async function sendDm(env: Env, row: AccountRow, msg: SocialMessage, text: string): Promise<{ url?: string }> {
   const n = row.network as MetaNetwork;
   if (n === "threads") throw new InboxError("Threads has no DMs through its API: answer in public (mode reply).", { close: true });
-  check(env, row, msg, [n === "instagram" ? "instagram_business_manage_messages" : "pages_messaging"]);
+  check(env, row, msg, [n === "instagram" ? "instagram_manage_messages" : "pages_messaging"]);
   const user = metaId(msg.author_id);
   if (!user || user.includes("_")) throw new InboxError(`${META_LABEL[n]}: who to write to isn't known.`, { close: true });
   dmLength(n, text);
   const a = await auth(env, row);
-  const r = await post(`${n === "instagram" ? igGraph(env) : fbGraph(env)}/${row.account_id}/messages`, {
+  const r = await post(`${fbGraph(env)}/${row.account_id}/messages`, {
     recipient: JSON.stringify({ id: user }),
     message: JSON.stringify({ text }),
     ...(n === "facebook" ? { messaging_type: "RESPONSE" } : {}),
@@ -118,7 +122,7 @@ async function sendReply(env: Env, row: AccountRow, msg: SocialMessage, text: st
     if ("error" in r) throw new InboxError(r.error);
     return {};
   }
-  check(env, row, msg, [n === "instagram" ? "instagram_business_manage_comments" : "pages_manage_engagement"]);
+  check(env, row, msg, [n === "instagram" ? "instagram_manage_comments" : "pages_manage_engagement"]);
   if (!target) throw new InboxError(`${META_LABEL[n]}: what to answer isn't known.`, { close: true });
   const a = await auth(env, row);
   if (n === "instagram") {
@@ -128,10 +132,10 @@ async function sendReply(env: Env, row: AccountRow, msg: SocialMessage, text: st
       const meta = metaOf(msg);
       const media = metaId(meta.media_id) || metaId(msg.thread_ref);
       if (!media) throw new InboxError("Instagram: the post of this mention isn't known.", { close: true });
-      const r = await post(`${igGraph(env)}/${row.account_id}/mentions`, { media_id: media, ...(meta.in === "comment" ? { comment_id: target } : {}), message: text, ...a });
+      const r = await post(`${fbGraph(env)}/${row.account_id}/mentions`, { media_id: media, ...(meta.in === "comment" ? { comment_id: target } : {}), message: text, ...a });
       return sent(env, row, r, "reply");
     }
-    return sent(env, row, await post(`${igGraph(env)}/${target}/replies`, { message: text, ...a }), "reply");
+    return sent(env, row, await post(`${fbGraph(env)}/${target}/replies`, { message: text, ...a }), "reply");
   }
   // A comment: a reply in its thread; a mention: a comment on that post
   return sent(env, row, await post(`${fbGraph(env)}/${target}/comments`, { message: text, ...a }), "reply");
@@ -160,7 +164,7 @@ async function sendPrivateReply(env: Env, row: AccountRow, msg: SocialMessage, t
   const why = privateReplyRefusal(msg);
   if (why) throw new InboxError(why, { close: true });
   if (n !== "instagram" && n !== "facebook") throw new InboxError("No private replies here.", { close: true });
-  check(env, row, msg, n === "instagram" ? ["instagram_business_manage_comments", "instagram_business_manage_messages"] : ["pages_messaging"]);
+  check(env, row, msg, n === "instagram" ? ["instagram_manage_comments", "instagram_manage_messages"] : ["pages_messaging"]);
   dmLength(n, text);
   const comment = metaId(msg.external_id);
   const a = await auth(env, row);
@@ -176,7 +180,7 @@ async function sendPrivateReply(env: Env, row: AccountRow, msg: SocialMessage, t
     throw new InboxError("Private replies aren't ready yet (a database update is pending). Approve again later.");
   }
   if (!claimed) throw new InboxError("A private reply to this comment went already: Meta allows one. Once they answer it, DMs are open for 24 hours.", { close: true });
-  const r = await post(`${n === "instagram" ? igGraph(env) : fbGraph(env)}/${row.account_id}/messages`, {
+  const r = await post(`${fbGraph(env)}/${row.account_id}/messages`, {
     recipient: JSON.stringify({ comment_id: comment }),
     message: JSON.stringify({ text }),
     ...a

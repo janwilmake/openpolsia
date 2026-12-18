@@ -151,8 +151,7 @@ const env: any = {
   TIKTOK_CLIENT_SECRET: "tt-secret",
   THREADS_APP_ID: "th-app",
   THREADS_APP_SECRET: "th-secret",
-  INSTAGRAM_APP_ID: "ig-app",
-  INSTAGRAM_APP_SECRET: "ig-secret",
+  INSTAGRAM_LOGIN_CONFIG_ID: "ig-cfg",
   META_APP_ID: "fb-app",
   META_APP_SECRET: "fb-secret",
   RESEND_API_KEY: "re_test"
@@ -399,7 +398,7 @@ routes["https://graph.facebook.com/v27.0/"] = (s) => {
     shares: { count: 2 }
   });
 };
-routes["https://graph.instagram.com/v27.0/"] = () => Response.json({ like_count: 40, comments_count: 5, id: "1" });
+routes["https://graph.facebook.com/v27.0/9002"] = () => Response.json({ like_count: 40, comments_count: 5, id: "1" });
 // TikTok: the creator info asked again before a post
 let creatorInfoCalls = 0;
 routes["https://open.tiktokapis.com/v2/post/publish/creator_info/query/"] = () => {
@@ -1228,7 +1227,7 @@ await test("numbers on Meta: a Page's reactions, comments and shares; Instagram'
   assert.equal(sent("https://graph.threads.com").length, th0, "nothing asked of Threads");
   const fb = sent("https://graph.facebook.com/v27.0/555_1").at(-1)!;
   assert.match(fb.url, /appsecret_proof=[0-9a-f]{64}/);
-  assert.match(sent("https://graph.instagram.com/v27.0/9002").at(-1)!.url, /fields=like_count%2Ccomments_count/);
+  assert.match(sent("https://graph.facebook.com/v27.0/9002").at(-1)!.url, /fields=like_count%2Ccomments_count/);
 });
 
 await test("the line per network, last 30 days: posts, views, clicks and sign-ups from ?ref=<network> (analytics src and fsrc); in the overview too", async () => {

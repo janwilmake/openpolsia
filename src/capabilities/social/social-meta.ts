@@ -1,24 +1,29 @@
 // Meta's networks for first-party social posting (social.ts has the tools
 // and the other networks; social-connect.ts the link pages): Threads,
-// Instagram (a professional account, Instagram API with Instagram Login)
-// and a Facebook Page. Endpoints, scopes and flows as Meta documents them
-// (developers.facebook.com/docs/threads, /docs/instagram-platform/
-// instagram-api-with-instagram-login, /docs/pages-api):
+// Instagram (a professional account, Instagram API with Unified Login: new
+// Meta apps can't use the older Instagram Login) and a Facebook Page.
+// Endpoints, scopes and flows as Meta documents them
+// (developers.facebook.com/docs/threads, /documentation/instagram-platform/
+// instagram-api-with-unified-login, /docs/pages-api):
 //
-// - Sign-in: OAuth with the network's own app (Meta gives Threads and
-//   Instagram an app id and secret of their own: THREADS_APP_ID and
-//   THREADS_APP_SECRET, INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET; Facebook
-//   Login uses the Meta app's META_APP_ID and META_APP_SECRET). A network is
-//   off until its pair is set. No PKCE (none of the three documents it for
-//   a web server app): the state is single use and bound to the founder and
-//   the link (social-connect.ts), the code exchange needs the app secret.
-// - Tokens: Threads and Instagram give a short-lived token (1 hour) that is
-//   exchanged at once for a long-lived one (60 days); it is renewed (same
-//   endpoint family, once it is 24 hours old) when a post or the daily cron
-//   finds it within RENEW_BEFORE_MS of its end. Facebook: the long-lived
-//   user token only fetches the Pages (/me/accounts); the Page token it
-//   gives doesn't expire and is the only one kept. Tokens are sealed like
-//   the other networks' (social.ts saveAccount), never logged or returned.
+// - Sign-in: OAuth. Threads has an app id and secret of its own
+//   (THREADS_APP_ID, THREADS_APP_SECRET); Facebook Pages and Instagram use
+//   the Meta app's (META_APP_ID, META_APP_SECRET), Instagram also a Facebook
+//   Login for Business configuration (INSTAGRAM_LOGIN_CONFIG_ID: it, not a
+//   scope, says which permissions are asked). A network is off until its
+//   keys are set. No PKCE (none of the three documents it for a web server
+//   app): the state is single use and bound to the founder and the link
+//   (social-connect.ts), the code exchange needs the app secret.
+// - Tokens: Threads gives a short-lived token (1 hour) that is exchanged at
+//   once for a long-lived one (60 days); it is renewed (once it is 24 hours
+//   old) when a post or the daily cron finds it within RENEW_BEFORE_MS of
+//   its end. Facebook: the long-lived user token only fetches the Pages
+//   (/me/accounts); the Page token it gives doesn't expire and is the only
+//   one kept. Instagram: one token of the founder's business portfolio for
+//   every Instagram account they shared (several: they pick one); it
+//   doesn't expire unless the configuration says so, and isn't renewed.
+//   Tokens are sealed like the other networks' (social.ts saveAccount),
+//   never logged or returned.
 // - Posting (only on the founder's approval of a post card): a media
 //   container, its status polled until FINISHED (videos take a while), then
 //   publish; the post's permalink is asked for. Threads: TEXT, IMAGE, VIDEO
@@ -59,7 +64,7 @@ export const META_POSTS_PER_DAY: Record<MetaNetwork, number> = { threads: 10, in
 /** The permissions asked for (comma-separated, as Meta's dialogs take them) */
 export const META_SCOPES: Record<MetaNetwork, string> = {
   threads: "threads_basic,threads_content_publish",
-  instagram: "instagram_business_basic,instagram_business_content_publish",
+  instagram: "instagram_basic,instagram_content_publish",
   // pages_read_engagement: pages_manage_posts depends on it
   facebook: "pages_show_list,pages_manage_posts,pages_read_engagement"
 };
@@ -68,7 +73,7 @@ export const META_SCOPES: Record<MetaNetwork, string> = {
  *  comments and replies, mentions, DMs and private replies. */
 export const META_INBOX_SCOPES: Record<MetaNetwork, string> = {
   threads: "threads_read_replies,threads_manage_replies,threads_manage_mentions",
-  instagram: "instagram_business_manage_comments,instagram_business_manage_messages",
+  instagram: "instagram_manage_comments,instagram_manage_messages",
   facebook: "pages_manage_engagement,pages_read_user_content,pages_messaging,pages_manage_metadata"
 };
 /** A post's views (metaStats) and deleting a Threads post (metaDelete):
@@ -76,12 +81,13 @@ export const META_INBOX_SCOPES: Record<MetaNetwork, string> = {
  *  one Meta review covers both (docs/social-apps/meta.md). */
 export const META_EXTRA_SCOPES: Record<MetaNetwork, string> = {
   threads: "threads_manage_insights,threads_delete",
-  instagram: "instagram_business_manage_insights",
+  instagram: "instagram_manage_insights",
   facebook: "read_insights"
 };
 export const metaInboxOn = (env: Partial<Env> | undefined) => env?.META_INBOX === "1";
 /** What a sign-in asks for now: posting, and with META_INBOX the inbox's,
- *  the views and Threads' delete. */
+ *  the views and Threads' delete. Instagram: what its configuration at Meta
+ *  must hold (INSTAGRAM_LOGIN_CONFIG_ID). */
 export const metaScopes = (env: Partial<Env> | undefined, n: MetaNetwork) =>
   metaInboxOn(env) ? `${META_SCOPES[n]},${META_INBOX_SCOPES[n]},${META_EXTRA_SCOPES[n]}` : META_SCOPES[n];
 /** Graph API version of Instagram and Facebook (Meta keeps each about two
@@ -95,14 +101,7 @@ export const THREADS_API = {
   refresh: "https://graph.threads.com/refresh_access_token",
   graph: "https://graph.threads.com/v1.0"
 };
-export const INSTAGRAM_API = {
-  authorize: "https://www.instagram.com/oauth/authorize",
-  token: "https://api.instagram.com/oauth/access_token",
-  longLived: "https://graph.instagram.com/access_token",
-  refresh: "https://graph.instagram.com/refresh_access_token",
-  /** + /<version> */
-  graph: "https://graph.instagram.com"
-};
+/** Facebook Pages and Instagram (Unified Login) */
 export const FACEBOOK_API = {
   /** + /<version>/dialog/oauth */
   dialog: "https://www.facebook.com",
@@ -118,7 +117,7 @@ export const MEDIA_LINK_TTL_MS = 60 * 60_000;
 /** A long-lived token is renewed when less than this is left (it is then
  *  30 days old: Meta renews only tokens at least 24 hours old) */
 export const RENEW_BEFORE_MS = 30 * 86400_000;
-/** Facebook: the Page choice of one sign-in */
+/** Facebook, Instagram: the Page or account choice of one sign-in */
 export const PAGE_CHOICE_TTL_MS = 10 * 60_000;
 
 const FETCH_MS = 20_000;
@@ -138,14 +137,13 @@ export const metaTiming = {
 
 // ---------- Keys ----------
 
+/** The app a network signs in with: Threads' own, else the Meta app. */
 export function appKeys(env: Partial<Env> | undefined, n: MetaNetwork): { id: string; secret: string } | null {
-  const [id, secret] =
-    n === "threads" ? [env?.THREADS_APP_ID, env?.THREADS_APP_SECRET] : n === "instagram" ? [env?.INSTAGRAM_APP_ID, env?.INSTAGRAM_APP_SECRET] : [env?.META_APP_ID, env?.META_APP_SECRET];
+  const [id, secret] = n === "threads" ? [env?.THREADS_APP_ID, env?.THREADS_APP_SECRET] : [env?.META_APP_ID, env?.META_APP_SECRET];
   return id && secret ? { id, secret } : null;
 }
-export const metaAvailable = (env: Partial<Env> | undefined, n: MetaNetwork) => !!appKeys(env, n);
+export const metaAvailable = (env: Partial<Env> | undefined, n: MetaNetwork) => !!appKeys(env, n) && (n !== "instagram" || !!env?.INSTAGRAM_LOGIN_CONFIG_ID);
 const version = (env: Partial<Env>) => (/^v\d{1,3}\.\d$/.test(env.META_API_VERSION || "") ? env.META_API_VERSION! : META_API_VERSION);
-export const igGraph = (env: Partial<Env>) => `${INSTAGRAM_API.graph}/${version(env)}`;
 export const fbGraph = (env: Partial<Env>) => `${FACEBOOK_API.graph}/${version(env)}`;
 
 /** The network's sign-in for this state and redirect URI. */
@@ -153,8 +151,9 @@ export function metaAuthorizeUrl(env: Env, n: MetaNetwork, redirectUri: string, 
   const k = appKeys(env, n)!;
   if (n === "threads") return `${THREADS_API.authorize}?${new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, response_type: "code", scope: metaScopes(env, "threads"), state })}`;
   if (n === "instagram") {
-    // force_reauth: the founder picks the professional account, not whichever is signed in
-    return `${INSTAGRAM_API.authorize}?${new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, response_type: "code", scope: metaScopes(env, "instagram"), state, force_reauth: "true" })}`;
+    // prompt=login: both ways in (Instagram, Facebook), not whichever Facebook account is signed in
+    const q = new URLSearchParams({ client_id: k.id, config_id: env.INSTAGRAM_LOGIN_CONFIG_ID || "", redirect_uri: redirectUri, state, response_type: "code", prompt: "login" });
+    return `${FACEBOOK_API.dialog}/${version(env)}/dialog/oauth?${q}`;
   }
   // Facebook Login, or Facebook Login for Business with a configuration
   // (META_LOGIN_CONFIG_ID: its permissions replace the scope)
@@ -195,6 +194,12 @@ export async function hmac(key: string, data: string): Promise<Uint8Array> {
 export const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 /** Facebook's appsecret_proof: every Graph call with a token proves it comes from us */
 export const proof = async (secret: string, token: string) => hex(await hmac(secret, token));
+/** A call's token, with its appsecret_proof where Facebook's Graph API is
+ *  called (Pages, Instagram). */
+export async function metaAuth(env: Partial<Env>, n: MetaNetwork, token: string): Promise<Record<string, string>> {
+  const k = n === "threads" ? null : appKeys(env, n);
+  return { access_token: token, ...(k ? { appsecret_proof: await proof(k.secret, token) } : {}) };
+}
 
 /** Meta refused the token for good (expired, revoked, the app removed). */
 export const tokenDead = (r: Answer) => r.status === 401 || r.json?.error?.code === 190;
@@ -215,18 +220,24 @@ function longLived(json: any): Tokens | null {
 
 // ---------- Sign-in ----------
 
+/** A Facebook Page or an Instagram account the founder shared */
 export interface MetaPage {
   id: string;
   name: string;
-  /** What the founder granted (Facebook Login) */
+  /** Instagram: its username */
+  handle?: string;
+  /** What the founder granted */
   scopes?: string;
-  /** The Page access token (sealed whenever it is stored) */
+  /** The Page's token; Instagram: the business portfolio's, the same for
+   *  each of its accounts (sealed whenever it is stored) */
   token: string;
+  /** ms since the epoch; none: it doesn't expire */
+  expiresAt?: number;
 }
 export type MetaSignIn = { profile: Profile; tokens: Tokens } | { pages: MetaPage[]; ownerId: string } | { error: string };
 
-/** The authorization code for the account (Threads, Instagram) or the
- *  Pages the founder may post on (Facebook). */
+/** The authorization code for the account (Threads), the Pages the founder
+ *  may post on (Facebook) or the accounts they shared (Instagram). */
 export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirectUri: string): Promise<MetaSignIn> {
   const k = appKeys(env, n)!;
   const label = META_LABEL[n];
@@ -252,25 +263,40 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
   }
 
   if (n === "instagram") {
-    const r = await post(INSTAGRAM_API.token, { client_id: k.id, client_secret: k.secret, grant_type: "authorization_code", redirect_uri: redirectUri, code });
-    const d = Array.isArray(r.json?.data) ? r.json.data[0] : r.json;
-    const short = r.status === 200 && typeof d?.access_token === "string" ? d.access_token : "";
-    if (!short) return noToken(r);
-    const granted = Array.isArray(d.permissions) ? d.permissions.map(String) : typeof d.permissions === "string" ? d.permissions.split(",") : null;
-    if (granted && !granted.map((s: string) => s.trim()).includes("instagram_business_content_publish")) {
-      return { error: "Instagram didn't allow posting: connect again and allow it." };
+    // The code for a token of the founder's business portfolio (not of a person)
+    const g = fbGraph(env);
+    const r = await get(`${g}/oauth/access_token`, { client_id: k.id, client_secret: k.secret, redirect_uri: redirectUri, code });
+    const t = r.status === 200 ? longLived(r.json) : null;
+    if (!t) return noToken(r);
+    const auth = await metaAuth(env, n, t.access);
+    // Who the token is (not the Instagram account), as ownerId
+    const me = await get(`${g}/me`, { fields: "id", ...auth });
+    const ownerId = idOf(me.json?.id);
+    if (me.status !== 200 || !ID.test(ownerId)) return noProfile(me);
+    // What was allowed and until when: Meta says it of the token
+    const app = `${k.id}|${k.secret}`;
+    const about = await get(`${g}/debug_token`, { input_token: t.access, access_token: app, appsecret_proof: await proof(k.secret, app) });
+    const d = about.status === 200 ? about.json?.data : null;
+    if (!Array.isArray(d?.scopes)) {
+      console.log("meta debug_token failed", n, about.status);
+      return { error: `Instagram didn't say what was allowed (${about.status || "no answer"}): try again.` };
     }
-    const l = await get(INSTAGRAM_API.longLived, { grant_type: "ig_exchange_token", client_secret: k.secret, access_token: short });
-    const tokens = l.status === 200 ? longLived(l.json) : null;
-    if (!tokens) return noToken(l);
-    // user_id: the professional account (it posts); id: app-scoped (Meta's callbacks)
-    const me = await get(`${igGraph(env)}/me`, { fields: "id,user_id,username,name", access_token: tokens.access });
-    const userId = idOf(me.json?.user_id);
-    const scoped = idOf(me.json?.id);
-    if (me.status !== 200 || !ID.test(userId)) return noProfile(me);
-    const handle = typeof me.json.username === "string" && USERNAME.test(me.json.username) ? me.json.username : undefined;
-    const scopes = (granted || metaScopes(env, "instagram").split(",")).map((x: string) => x.trim()).join(",").slice(0, 1000);
-    return { profile: { id: userId, handle, name: cleanName(me.json.name), ownerId: ID.test(scoped) ? scoped : userId }, tokens: { ...tokens, scopes } };
+    const granted: string[] = d.scopes.map(String);
+    if (!granted.includes("instagram_content_publish")) return { error: "Instagram didn't allow posting: connect again and allow it." };
+    const ends = Number(d.expires_at);
+    const expiresAt = t.expiresAt ?? (ends > 0 ? ends * 1000 : undefined);
+    const acc = await get(`${g}/me/assigned_instagram_accounts`, { fields: "id,username", limit: "100", ...auth });
+    if (acc.status !== 200 || !Array.isArray(acc.json?.data)) return { error: `Instagram didn't list your accounts (${acc.status || "no answer"}).` };
+    const scopes = granted.join(",").slice(0, 1000);
+    const pages: MetaPage[] = [];
+    for (const a of acc.json.data) {
+      const id = idOf(a?.id);
+      if (!ID.test(id)) continue;
+      const handle = typeof a.username === "string" && USERNAME.test(a.username) ? a.username : undefined;
+      pages.push({ id, name: handle ? `@${handle}` : `Instagram ${id}`, handle, token: t.access, scopes, expiresAt });
+    }
+    if (!pages.length) return { error: "No Instagram account was shared. It must be a professional (business or creator) account: connect again and pick it." };
+    return { pages: pages.slice(0, 50), ownerId };
   }
 
   // Facebook: the code, a long-lived user token, who, what was allowed, the Pages
@@ -316,14 +342,11 @@ export async function markReconnect(db: D1Database, row: AccountRow): Promise<vo
     .run();
 }
 
-/** Renew a Threads or Instagram long-lived token (stored only on the same
- *  account as read): the new token, or why not (reconnect: refused for good). */
+/** Renew a Threads long-lived token (stored only on the same account as
+ *  read): the new token, or why not (reconnect: refused for good). */
 async function renew(env: Env, row: AccountRow, token: string): Promise<string | { reconnect: boolean }> {
   const n = row.network as MetaNetwork;
-  const r =
-    n === "threads"
-      ? await get(THREADS_API.refresh, { grant_type: "th_refresh_token", access_token: token })
-      : await get(INSTAGRAM_API.refresh, { grant_type: "ig_refresh_token", access_token: token });
+  const r = await get(THREADS_API.refresh, { grant_type: "th_refresh_token", access_token: token });
   const t = r.status === 200 ? longLived(r.json) : null;
   if (!t) {
     console.log("meta token renewal failed", n, r.status);
@@ -340,8 +363,8 @@ async function renew(env: Env, row: AccountRow, token: string): Promise<string |
   return t.access;
 }
 
-/** A usable token for the account: Threads' and Instagram's renewed when
- *  they near their end; a Page's doesn't expire. */
+/** A usable token for the account: Threads' renewed when it nears its end;
+ *  a Page's doesn't expire, Instagram's only if its configuration says so. */
 export async function metaAccessToken(env: Env, row: AccountRow): Promise<string | { error: string }> {
   const n = row.network as MetaNetwork;
   const token = await open(env.BETTER_AUTH_SECRET, row.company_id, tokenName(n), row.token_enc);
@@ -350,9 +373,9 @@ export async function metaAccessToken(env: Env, row: AccountRow): Promise<string
   const left = Number(row.expires_at) - Date.now();
   if (left <= 60_000) {
     await markReconnect(env.DB, row);
-    return { error: `The ${META_LABEL[n]} connection ran out (60 days without a renewal): the founder connects it again (connectSocial), then approves again.` };
+    return { error: `The ${META_LABEL[n]} connection ran out${n === "threads" ? " (60 days without a renewal)" : ""}: the founder connects it again (connectSocial), then approves again.` };
   }
-  if (left > RENEW_BEFORE_MS) return token;
+  if (n !== "threads" || left > RENEW_BEFORE_MS) return token;
   const t = await renew(env, row, token);
   if (typeof t === "string") return t;
   if (t.reconnect) {
@@ -362,16 +385,16 @@ export async function metaAccessToken(env: Env, row: AccountRow): Promise<string
   return token; // still valid: renewed another time
 }
 
-/** The daily cron: Threads and Instagram tokens renewed before they run out
- *  (a company that posts rarely stays connected); old Facebook Page choices
+/** The daily cron: Threads tokens renewed before they run out (a company
+ *  that posts rarely stays connected); old Facebook and Instagram choices
  *  go (LinkedIn's: social.ts pruneLinkedInPageChoices). */
 export async function metaCron(env: Env): Promise<void> {
-  await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = 'facebook' AND expires_at < ?`).bind(Date.now()).run();
+  await env.DB.prepare(`DELETE FROM social_page_choice WHERE network IN ('facebook', 'instagram') AND expires_at < ?`).bind(Date.now()).run();
   await pruneMetaInbox(env.DB, Date.now());
   if (!env.BETTER_AUTH_SECRET) return;
   const now = Date.now();
   const { results } = await env.DB.prepare(
-    `SELECT * FROM social_account WHERE network IN ('threads', 'instagram') AND (last_error IS NULL OR last_error != 'reconnect') AND expires_at > ? AND expires_at < ? ORDER BY expires_at LIMIT 100`
+    `SELECT * FROM social_account WHERE network = 'threads' AND (last_error IS NULL OR last_error != 'reconnect') AND expires_at > ? AND expires_at < ? ORDER BY expires_at LIMIT 100`
   )
     .bind(now + 60_000, now + RENEW_BEFORE_MS)
     .all<AccountRow>();
@@ -439,12 +462,12 @@ export async function pruneMetaInbox(db: D1Database, now: number): Promise<void>
 
 export const META_DISCONNECT_NOTE: Record<MetaNetwork, string> = {
   threads: "Disconnected. Threads has no way for us to revoke the access: the founder can remove the app in Threads: Settings → Account → Website permissions.",
-  instagram: "Disconnected. Instagram has no way for us to revoke the access: the founder can remove the app in Instagram: Settings → Website permissions → Apps and websites.",
+  instagram: "Disconnected. Instagram has no way for us to revoke the access: the founder can remove the app from their business portfolio in Meta's Business settings (business.facebook.com/settings): Integrations → Connected apps.",
   facebook: "Disconnected; Facebook was asked to remove the app's access (unless another company here uses the same Facebook login)."
 };
 export const META_CONNECT_HOW: Record<MetaNetwork, string> = {
   threads: "sign in at Threads and allow posting",
-  instagram: "sign in with the company's professional (business or creator) Instagram account and allow posting",
+  instagram: "sign in with Instagram or Facebook, pick the business portfolio and the company's professional (business or creator) Instagram account, and allow everything asked",
   facebook: "sign in at Facebook, allow posting and pick the company's Page"
 };
 
@@ -733,19 +756,20 @@ async function quotaLeft(r: Answer): Promise<boolean> {
 async function postContainers(env: Env, row: AccountRow, token: string, text: string, items: MediaItem[]): Promise<Posted> {
   const n = row.network as "threads" | "instagram";
   const label = META_LABEL[n];
-  const g = n === "threads" ? THREADS_API.graph : igGraph(env);
+  const g = n === "threads" ? THREADS_API.graph : fbGraph(env);
+  const auth = await metaAuth(env, n, token);
   const uid = row.account_id;
   const dead = async () => {
     await markReconnect(env.DB, row);
     return { error: reconnectLine(n) };
   };
-  const limit = await get(`${g}/${uid}/${n === "threads" ? "threads_publishing_limit" : "content_publishing_limit"}`, { fields: "quota_usage,config", access_token: token });
+  const limit = await get(`${g}/${uid}/${n === "threads" ? "threads_publishing_limit" : "content_publishing_limit"}`, { fields: "quota_usage,config", ...auth });
   if (tokenDead(limit)) return dead();
   if (!(await quotaLeft(limit))) return { error: `${label}'s own limit of posts a day for this account is used. Approve again tomorrow.` };
 
   const urls = await Promise.all(items.map((m) => mediaLink(env, row.company_id, m)));
   const create = async (params: Record<string, string>): Promise<string | Posted> => {
-    const r = await post(`${g}/${uid}/${n === "threads" ? "threads" : "media"}`, { ...params, access_token: token });
+    const r = await post(`${g}/${uid}/${n === "threads" ? "threads" : "media"}`, { ...params, ...auth });
     if (tokenDead(r)) return dead();
     const id = idOf(r.json?.id);
     if (r.status !== 200 || !ID.test(id)) {
@@ -758,7 +782,7 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
   // One wait limit for the whole post, however many items it has
   const budget = { leftMs: items.some(isVideo) ? metaTiming.videoBudgetMs : metaTiming.imageBudgetMs };
   const ready = async (id: string, video: boolean): Promise<Posted | null> => {
-    const s = await waitReady(() => get(`${g}/${id}`, { fields: n === "threads" ? "status,error_message" : "status_code", access_token: token }), field, budget);
+    const s = await waitReady(() => get(`${g}/${id}`, { fields: n === "threads" ? "status,error_message" : "status_code", ...auth }), field, budget);
     if (s === "FINISHED") return null;
     if (s === "DEAD") return dead();
     if (s === "TIMEOUT") return { error: `${label} is still processing the ${video ? "video" : "media"}. Approve again in a few minutes.` };
@@ -801,7 +825,7 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
   const wait = await ready(creation, video);
   if (wait) return wait;
 
-  const pub = await post(`${g}/${uid}/${n === "threads" ? "threads_publish" : "media_publish"}`, { creation_id: creation, access_token: token });
+  const pub = await post(`${g}/${uid}/${n === "threads" ? "threads_publish" : "media_publish"}`, { creation_id: creation, ...auth });
   if (tokenDead(pub)) return dead();
   const id = idOf(pub.json?.id);
   if (pub.status !== 200 || !ID.test(id)) {
@@ -809,7 +833,7 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
     return { error: refused(n, pub.status === 200 ? 0 : pub.status) };
   }
   // The post's address: Meta's permalink, else the profile
-  const link = await get(`${g}/${id}`, { fields: "permalink", access_token: token });
+  const link = await get(`${g}/${id}`, { fields: "permalink", ...auth });
   const permalink = String(link.json?.permalink || "");
   const host = n === "threads" ? /^https:\/\/(www\.)?threads\.(com|net)\/[^\s<>"]{1,300}$/ : /^https:\/\/(www\.)?instagram\.com\/[^\s<>"]{1,300}$/;
   if (link.status === 200 && host.test(permalink)) return { url: permalink, ref: id };
@@ -819,8 +843,7 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
 
 /** A Page: /feed (text; a link gets its preview) or /photos (one photo). */
 async function postPage(env: Env, row: AccountRow, token: string, text: string, items: MediaItem[]): Promise<Posted> {
-  const k = appKeys(env, "facebook")!;
-  const auth = { access_token: token, appsecret_proof: await proof(k.secret, token) };
+  const auth = await metaAuth(env, "facebook", token);
   const page = row.account_id;
   const r = items.length
     ? await post(`${fbGraph(env)}/${page}/photos`, { url: await mediaLink(env, row.company_id, items[0]), message: text, ...auth })
@@ -883,8 +906,7 @@ export async function metaReply(env: Env, row: AccountRow, chain: string[], text
   if (n === "facebook") {
     const root = chain[0] || "";
     if (!/^\d{1,30}(_\d{1,30})?$/.test(root)) return { error: "Facebook: the post to comment on isn't known." };
-    const k = appKeys(env, "facebook")!;
-    const r = await post(`${fbGraph(env)}/${root}/comments`, { message: text, access_token: token, appsecret_proof: await proof(k.secret, token) });
+    const r = await post(`${fbGraph(env)}/${root}/comments`, { message: text, ...(await metaAuth(env, n, token)) });
     if (tokenDead(r)) return dead();
     const id = String(r.json?.id || "");
     if (r.status !== 200 || !/^\d{1,30}(_\d{1,30})?$/.test(id)) return { error: refused(n, r.status === 200 ? 0 : r.status) };
@@ -922,8 +944,7 @@ export async function metaDelete(env: Env, row: AccountRow, refs: string[]): Pro
   const ids = n === "facebook" ? refs.slice(0, 1) : [...refs].reverse();
   for (const id of ids) {
     if (!/^\d{1,30}(_\d{1,30})?$/.test(id)) return { error: `${META_LABEL[n]}: this post's id isn't known.` };
-    const auth: Record<string, string> = { access_token: token };
-    if (n === "facebook") auth.appsecret_proof = await proof(appKeys(env, "facebook")!.secret, token);
+    const auth = await metaAuth(env, n, token);
     const r = await call(`${n === "facebook" ? fbGraph(env) : THREADS_API.graph}/${id}?${new URLSearchParams(auth)}`, { method: "DELETE", headers: { Accept: "application/json" } });
     if (tokenDead(r)) {
       await markReconnect(env.DB, row);
@@ -936,8 +957,8 @@ export async function metaDelete(env: Env, row: AccountRow, refs: string[]): Pro
 }
 
 /** A post's numbers on a Meta network, where the connection may read them:
- *  Instagram's likes and comments (instagram_business_basic), its views
- *  with instagram_business_manage_insights; a Page post's reactions,
+ *  Instagram's likes and comments (instagram_basic), its views with
+ *  instagram_manage_insights; a Page post's reactions,
  *  comments and shares (pages_read_engagement), its views with
  *  read_insights; Threads' only with threads_manage_insights. null: none
  *  readable. */
@@ -962,14 +983,15 @@ export async function metaStats(env: Env, row: AccountRow, ref: string): Promise
     insights(r.json);
     return { ...(out.views !== undefined ? { views: out.views } : {}), ...(out.likes !== undefined ? { likes: out.likes } : {}), ...(out.replies !== undefined ? { comments: out.replies } : {}), ...(out.reposts !== undefined || out.quotes !== undefined || out.shares !== undefined ? { shares: (out.reposts || 0) + (out.quotes || 0) + (out.shares || 0) } : {}) };
   }
+  const auth = await metaAuth(env, n, token);
   if (n === "instagram") {
-    const r = await get(`${igGraph(env)}/${ref}`, { fields: "like_count,comments_count", access_token: token });
+    const r = await get(`${fbGraph(env)}/${ref}`, { fields: "like_count,comments_count", ...auth });
     if (r.status !== 200) return { error: `Instagram didn't give the numbers (${r.status || "no answer"}).` };
     const stats: Record<string, number> = {};
     if (num(r.json?.like_count) !== undefined) stats.likes = r.json.like_count;
     if (num(r.json?.comments_count) !== undefined) stats.comments = r.json.comments_count;
-    if (has("instagram_business_manage_insights")) {
-      const i = await get(`${igGraph(env)}/${ref}/insights`, { metric: "views,shares", access_token: token });
+    if (has("instagram_manage_insights")) {
+      const i = await get(`${fbGraph(env)}/${ref}/insights`, { metric: "views,shares", ...auth });
       if (i.status === 200) {
         insights(i.json);
         if (out.views !== undefined) stats.views = out.views;
@@ -978,8 +1000,6 @@ export async function metaStats(env: Env, row: AccountRow, ref: string): Promise
     }
     return stats;
   }
-  const k = appKeys(env, "facebook")!;
-  const auth = { access_token: token, appsecret_proof: await proof(k.secret, token) };
   const r = await get(`${fbGraph(env)}/${ref}`, { fields: "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares", ...auth });
   if (r.status !== 200) return { error: `Facebook didn't give the numbers (${r.status || "no answer"}).` };
   const stats: Record<string, number> = {};
@@ -1029,22 +1049,24 @@ export async function verifySignedRequest(secret: string, signed: string, nowMs 
 
 /** Meta says a user removed the app or asks for their data to go: every
  *  stored account of theirs on the networks whose app secret signed it is
- *  deleted (and Page choices). null: no app of ours signed it. */
+ *  deleted (and Page choices). networks: those an account was deleted on
+ *  (the Meta app signs for Pages and Instagram alike; none: nothing of that
+ *  user was stored). null: no app of ours signed it. */
 export async function metaUserGone(env: Env, signed: string): Promise<{ networks: MetaNetwork[]; userId: string; companies: { company_id: string; network: MetaNetwork; account_key: string }[] } | null> {
-  const networks: MetaNetwork[] = [];
+  const signedFor: MetaNetwork[] = [];
   let userId = "";
   for (const n of META_NETWORKS) {
     const k = appKeys(env, n);
     const v = k ? await verifySignedRequest(k.secret, signed) : null;
     if (v) {
-      networks.push(n);
+      signedFor.push(n);
       userId = v.userId;
     }
   }
-  if (!networks.length) return null;
+  if (!signedFor.length) return null;
   const companies: { company_id: string; network: MetaNetwork; account_key: string }[] = [];
-  for (const n of networks) {
-    // Facebook: the user (owner_id), never a Page id; Threads and Instagram: either id
+  for (const n of signedFor) {
+    // Facebook: the user (owner_id), never a Page id; Threads and Instagram: either id (Instagram is signed by the Meta app too)
     const stmt =
       n === "facebook"
         ? env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND owner_id = ? RETURNING company_id, network, account_id, account_key`).bind(n, userId)
@@ -1054,17 +1076,18 @@ export async function metaUserGone(env: Env, signed: string): Promise<{ networks
     companies.push(...(results || []).map((r) => ({ company_id: r.company_id, network: r.network, account_key: r.account_key })));
     await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = ? AND owner_id = ?`).bind(n, userId).run();
   }
-  return { networks, userId, companies };
+  return { networks: META_NETWORKS.filter((n) => companies.some((c) => c.network === n)), userId, companies };
 }
 
 /** The confirmation code of a deletion (alphanumeric, signed): when and
- *  on which networks. The status page checks it; nothing is stored. */
+ *  on which networks an account was deleted (none: nothing was stored). The
+ *  status page checks it; nothing is stored. */
 export async function deletionCode(secret: string, at: number, networks: MetaNetwork[]): Promise<string> {
   const body = at.toString(36).padStart(9, "0") + networks.map((n) => n[0]).join("");
   return body + hex(await hmac(secret, "social-meta-deletion:" + body)).slice(0, 20);
 }
 export async function readDeletionCode(secret: string, code: string): Promise<{ at: number; networks: MetaNetwork[] } | null> {
-  if (!/^[0-9a-z]{9}[tif]{1,3}[0-9a-f]{20}$/.test(code)) return null;
+  if (!/^[0-9a-z]{9}[tif]{0,3}[0-9a-f]{20}$/.test(code)) return null;
   const body = code.slice(0, -20);
   if (!timingSafeEqual(hex(await hmac(secret, "social-meta-deletion:" + body)).slice(0, 20), code.slice(-20))) return null;
   const networks = [...body.slice(9)].map((c) => META_NETWORKS.find((n) => n[0] === c)!).filter(Boolean);
