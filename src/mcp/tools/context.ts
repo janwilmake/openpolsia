@@ -28,7 +28,7 @@ export interface ToolContext {
   companyName: string;
   userEmail?: string;
   userName?: string;
-  /** Has a real (paid or trial) subscription: app, repo and file limits */
+  /** The company has the paid limits (plan.ts COMPANY_PAID_SQL): apps, repos, files */
   paidSubscriber?: boolean;
   /** Called when company metadata changes so the DO can update its stored values */
   onMetadataUpdate?: (updates: { slug?: string; name?: string }) => Promise<void>;

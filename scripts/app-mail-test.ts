@@ -683,13 +683,13 @@ await test("per company and day: 500 paid, half in the first 7 days, 50 free; on
     // A saved card or a trial, but no money received yet: 100
     t.db.exec("DELETE FROM wallet_ledger");
     forgetPaidAccounts();
-    const unpaid = /sent 100 emails today, the daily limit until the first payment\. Try again tomorrow\. Paying \(a wallet top-up or the plan\) raises this limit 5×\.$/;
+    const unpaid = /sent 100 emails today, the daily limit until the first payment\. Try again tomorrow\. Paying \(a wallet top-up\) raises this limit 5×\.$/;
     setToday(99);
     assert.equal((await t.send(gw, email({ to: "n1@example.com" }))).status, 200);
     assert.match((await json(await t.send(gw, email({ to: "n2@example.com" })))).message, unpaid);
     assert.equal(((await mail.status()) as any).today.limit, 100);
     assert.deepEqual(mail.dailyLimit("free", "2026-01-01", Date.now(), false), { limit: 50, young: false }, "a free company keeps its 50");
-    assert.deepEqual(withoutPayLines({ m: "x. Paying (a wallet top-up or the plan) raises this limit 5×." }), { m: "x." }, "not shown in ChatGPT");
+    assert.deepEqual(withoutPayLines({ m: "x. Paying (a wallet top-up) raises this limit 5×." }), { m: "x." }, "not shown in ChatGPT");
     t.db.prepare(`INSERT INTO wallet_ledger VALUES (1, 'u1', 'topup', 10000000, 'pi_w1', 'topup:1', '2026-12-01')`).run();
     forgetPaidAccounts();
     // ... and in its first 7 days: the 250 it gets then, not 500

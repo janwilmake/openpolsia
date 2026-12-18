@@ -48,6 +48,7 @@ import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { CHATGPT_HIDDEN_TOOLS } from "../src/mcp/mcp-chatgpt";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -109,7 +110,7 @@ function freshDb() {
     CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT, ref TEXT);
     INSERT INTO "user" (id, email, name) VALUES ('u1', 'ada@acme.example', 'Ada'), ('u2', 'bob@other.example', 'Bob');
     INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 1, '2026-01-01'), ('c2', 'u1', 'Beta', 'beta', 1, '2026-01-02'), ('c3', 'u2', 'Other', 'other', 1, '2026-01-03');
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u1', 'cus_ada', 'active'), ('u2', NULL, 'active');
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada'), ('u2', NULL);
     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01'), ('g2', 'u2', 'c3', 'full', 'cl', 'Claude', '2026-01-01');
   `);
   for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0132_company_trash.sql", "0022_files.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8").split("-- The confirm links")[0]);
@@ -372,8 +373,8 @@ await test("CompanyApps: ... and at most $10 past the budget, however short; not
   const u = await drawsFail(100);
   const realNow = Date.now;
   try {
-    // What its plan includes was never read: $25 may be far within it ($50)
-    (u.c.apps as any).o.planIncluded = async () => { throw new Error(OVERLOADED); };
+    // Whether it is on the account's allowance was never read
+    (u.c.apps as any).o.allowanceMode = async () => { throw new Error(OVERLOADED); };
     u.fail.with = OVERLOADED;
     u.c.apps.usage.add("shop", { rows_written: 25e6 });
     const b = u.again();
@@ -406,7 +407,7 @@ await test("CompanyApps: the same for the account's free allowance: a draw that 
   const { c, fail, told, admins, again } = await drawsFail(0.01);
   const realNow = Date.now;
   try {
-    (c.apps as any).o.allowanceMode = async () => ({ allowance: true, subscribed: false });
+    (c.apps as any).o.allowanceMode = async () => true;
     fail.when = /allowance_month/;
     fail.with = CONSTRAINT;
     const a = again();
@@ -1055,6 +1056,7 @@ await test("tools: the four account tools, hidden from ChatGPT, each with a titl
   assert.equal(TOOL_META.wallet.annotations.readOnlyHint, false, "its monthlyTopUp lowers, pauses or stops the top-up");
   const { db, d1 } = freshDb();
   const { env } = envOf(d1);
+  setPaid(db, "u1");
   reconciledNow(db);
   let w = await call(env, caller(d1), "wallet", {});
   assert.equal(w.json.balanceUsd, 0);
@@ -1070,14 +1072,8 @@ await test("tools: the four account tools, hidden from ChatGPT, each with a titl
   const acme = w.json.companies.find((x: any) => x.company === "acme");
   assert.deepEqual(acme, { company: "acme", plan: "paid", includedUsd: 50, includedUsedUsd: 50, walletUsedUsd: 1.25, walletCapUsd: 50, walletHeldUsd: 2 });
   assert.ok(!w.json.companies.some((x: any) => x.company === "other"), "only the founder's companies");
-  // A company without its usage row this month yet: the plan's own included amount ($50 on the old price, and before migration 0069), $10 on the new
-  assert.equal(w.json.companies.find((x: any) => x.company === "beta").includedUsd, 50);
-  db.exec("ALTER TABLE user_billing ADD COLUMN plan_unit_cents INTEGER; ALTER TABLE user_billing ADD COLUMN plan_legacy_until TEXT");
-  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 50, "price not known yet: $50");
-  db.exec("UPDATE user_billing SET plan_unit_cents = 2000 WHERE user_id = 'u1'");
-  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 10, "on the $20 price: $10");
-  db.exec("UPDATE user_billing SET plan_legacy_until = '2999-01-01T00:00:00.000Z' WHERE user_id = 'u1'");
-  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 50, "moved this month: $50 to its end");
+  // A company without its usage row this month yet: nothing drawn of the free allowance
+  assert.equal(w.json.companies.find((x: any) => x.company === "beta").includedUsd, 0);
   assert.equal(w.json.ledger[0].kind, "topup");
   assert.equal(w.json.autoRecharge.on, false);
   // Gate off: said plainly
@@ -1305,14 +1301,15 @@ await test("review 4: a missing or detached card turns auto-recharge off with on
   assert.equal(keys.length, 2, "no recharge past the maximum");
 });
 
-await test("review 5: a top-up's invoice isn't counted as subscription revenue; a subscription invoice still is", async () => {
+await test("a paid invoice of a top-up, or of the old plan: no revenue row and no credit", async () => {
   const { db, d1 } = freshDb();
   db.exec("CREATE TABLE revenue_event (id TEXT PRIMARY KEY, created_at TEXT, user_id TEXT, stripe_customer_id TEXT, amount_usd REAL, kind TEXT, billing_reason TEXT)");
   const { env } = envOf(d1);
   await webhook(env, "invoice.paid", { id: "in_top", object: "invoice", customer: "cus_ada", amount_paid: 2000, metadata: { op_kind: TOPUP_KIND, user_id: "u1" } });
   assert.equal(q(db, "SELECT COUNT(*) AS n FROM revenue_event")[0].n, 0);
   await webhook(env, "invoice.paid", { id: "in_sub", object: "invoice", customer: "cus_ada", amount_paid: 5000, billing_reason: "subscription_cycle", metadata: {} });
-  assert.deepEqual(q(db, "SELECT id, kind FROM revenue_event"), [{ id: "in_sub", kind: "subscription" }]);
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM revenue_event")[0].n, 0);
+  assert.equal(await balance(d1), 0);
 });
 
 await test("review 6: the terms authorise auto-recharge (saved card, threshold, amount, monthly maximum, off on failure, cancel any time)", () => {

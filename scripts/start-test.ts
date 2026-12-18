@@ -1653,7 +1653,7 @@ await test("money per week: paid into wallets and used from them apart, credit w
     { week: "2026-11-23", plan: 50, walletIn: 0, walletUsed: 0, fee: "", cost: 0, signups: 0 }
   ]);
   assert.equal((await moneyByWeek(d1(db), Date.parse("2026-12-14T00:00:00Z"), 1))[0].week, "2026-12-14", "Monday");
-  assert.ok(moneySection(rows, 12).includes("Still on the old plan: 12.") && !moneySection(rows, 0).includes("Still on") && moneySection(null, null).includes("Not available"));
+  assert.ok(moneySection(rows).includes("€0.80 · $0.50") && moneySection(null).includes("Not available"));
 });
 
 await test("a new company's object is asked for first with a hint near its founder; no country, no hint", async () => {

@@ -22,6 +22,7 @@
 // in a cohort, so someone active before it doesn't look new.
 import { notEvalUser } from "./evals";
 import { adminEmails } from "./types";
+import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import { weekOf } from "./source-funnel";
 import { clientOf } from "./trial-funnel";
 import { TOOL_META } from "../mcp/mcp-tool-meta";
@@ -191,8 +192,8 @@ export interface RetentionReport {
   cohorts: CohortRow[];
   /** Founders with a doing call in the last 7 days, most calls first */
   active: ActiveFounder[];
-  /** Companies on a paid plan now (covered, not on trial), and on trial */
-  paid: { companies: number; onTrial: number } | null;
+  /** Companies whose owner's auto-charge is ready now (paidCompanyRows) */
+  paid: { companies: number } | null;
 }
 
 /** WAF, the weeks, the cohorts and this week's founders. */
@@ -309,7 +310,7 @@ export async function retentionReport(
     .sort((a, b) => b.doingCalls - a.doingCalls || (a.lastAt < b.lastAt ? 1 : -1))
     .slice(0, opts.activeLimit ?? 50);
 
-  return { now: new Date(now).toISOString(), dataSince, rollup, waf, weeks, cohorts, active, paid: await paidCompanies(db, owner, now).catch(() => null) };
+  return { now: new Date(now).toISOString(), dataSince, rollup, waf, weeks, cohorts, active, paid: await paidCompanyRows(db, owner).then((rows) => ({ companies: rows.length }), () => null) };
 }
 
 /** The founders WAF counts now: a doing call in the last 7 days (today
@@ -321,26 +322,12 @@ export async function weeklyActiveFounderIds(env: { DB: D1Database; ADMIN_EMAILS
   return [...doing].filter(([, n]) => n > 0).map(([u]) => u);
 }
 
-/** Each company a paid plan covers now (active, the owner's plan active),
- *  its founder, and whether the plan is still on trial. Not the owner's nor
- *  evals'. */
-export async function paidCompanyRows(db: D1Database, owner: string[], now: number): Promise<{ userId: string; onTrial: boolean }[]> {
+/** Each company whose owner's card is ready to charge now (the gate:
+ *  auto-recharge or a monthly top-up, pricing.ts), and its founder. Not the
+ *  owner's nor evals'. */
+export async function paidCompanyRows(db: D1Database, owner: string[]): Promise<{ userId: string }[]> {
   const r = await db
-    .prepare(
-      `SELECT c.user_id, u.email, b.trial_ends_at
-         FROM "company" c JOIN user_billing b ON b.user_id = c.user_id JOIN "user" u ON u.id = c.user_id
-        WHERE c.active = 1 AND b.subscription_status = 'active' AND ${notEvalUser("c.user_id")}`
-    )
-    .all<{ user_id: string; email: string; trial_ends_at: string | null }>();
-  const at = new Date(now).toISOString();
-  return (r.results ?? [])
-    .filter((x) => !owner.includes((x.email || "").toLowerCase()))
-    .map((x) => ({ userId: x.user_id, onTrial: !!x.trial_ends_at && x.trial_ends_at > at }));
-}
-
-/** Companies a paid plan covers now (out of its trial), and those on trial. */
-async function paidCompanies(db: D1Database, owner: string[], now: number): Promise<{ companies: number; onTrial: number }> {
-  const rows = await paidCompanyRows(db, owner, now);
-  const trial = rows.filter((x) => x.onTrial).length;
-  return { companies: rows.length - trial, onTrial: trial };
+    .prepare(`SELECT c.user_id, u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE ${AUTO_CHARGE_READY_SQL("c.user_id")} AND ${notEvalUser("c.user_id")}`)
+    .all<{ user_id: string; email: string }>();
+  return (r.results ?? []).filter((x) => !owner.includes((x.email || "").toLowerCase())).map((x) => ({ userId: x.user_id }));
 }

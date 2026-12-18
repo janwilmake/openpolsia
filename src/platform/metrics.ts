@@ -1,4 +1,4 @@
-// Cost and revenue tracking. Recording must never break the request it
+// Cost tracking. Recording must never break the request it
 // measures, so every write swallows its own errors.
 
 // Cloudflare Images transformations (image-transform.ts), USD per transform:
@@ -16,39 +16,6 @@ export async function recordImageTransformUsage(db: D1Database, companyId: strin
       .run();
   } catch (e) {
     console.error("recordImageTransformUsage failed", e);
-  }
-}
-
-export async function recordRevenue(
-  db: D1Database,
-  event: {
-    id: string;
-    createdAt: string;
-    userId: string | null;
-    stripeCustomerId: string | null;
-    amountUsd: number;
-    kind: "subscription" | "task_credits";
-    billingReason?: string | null;
-  }
-): Promise<void> {
-  try {
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO revenue_event (id, created_at, user_id, stripe_customer_id, amount_usd, kind, billing_reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(
-        event.id,
-        event.createdAt,
-        event.userId,
-        event.stripeCustomerId,
-        event.amountUsd,
-        event.kind,
-        event.billingReason ?? null
-      )
-      .run();
-  } catch (e) {
-    console.error("recordRevenue failed", e);
   }
 }
 

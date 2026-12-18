@@ -48,6 +48,7 @@ import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { DAILY_CAPS } from "../src/platform/caps";
 import { USE_KINDS } from "../src/capabilities/payments/finances";
 import { fileObjects } from "./file-index-fakes";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -108,10 +109,11 @@ async function fresh(o: { migrations?: boolean } = {}) {
   db.exec(`
     INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@other.example', 1, '${now}', '${now}');
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Other', 'other', 'manual', '${now}', 1), ('c3', 'u1', 'Acme Two', 'acme-two', 'manual', '${now}', 1);
-    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1);
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada');
     INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:test', '${now}');
     INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN${"1".repeat(32)}', 'c1', '${NUMBER}', 'US', 'local', NULL, 1150000, '2099-01-01T00:00:00.000Z', '${now}', '${now}');
   `);
+  setPaid(db, "u1");
   db.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, auth_token_sealed, key_sid, key_secret_sealed, status, daily_cap_cents, dialing_set, created_at, updated_at) VALUES ('c1', 'u1', ?, ?, 'SK${"c".repeat(32)}', ?, 'active', 1000, 1, ?, ?)`).run(
     SUB,
     await seal(AUTH, "c1", PHONE_AUTH_NAME, SUB_TOKEN),

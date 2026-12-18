@@ -4,7 +4,8 @@
 // refusal, the reconnect mark, and a post's company file read from R2 (or an
 // image document) in parts. Nothing here imports social.ts (it imports the
 // network modules through social-more.ts): types only.
-import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "../files/files";
+import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
+import { companyTier } from "../../platform/plan";
 import { isImagePath } from "../../platform/doc-store";
 import type { Env } from "../../platform/types";
 import type { AccountRow, Tokens } from "./social";
@@ -110,14 +111,6 @@ export function linkInText(text: string, raw: unknown): string | null {
 
 // ---------- A post's files ----------
 
-async function tierOf(db: D1Database, companyId: string): Promise<FilesTier> {
-  const b = await db
-    .prepare(`SELECT b.subscription_status AS s FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
-    .bind(companyId)
-    .first<{ s: string }>()
-    .catch(() => null);
-  return b?.s === "active" ? "paid" : "free";
-}
 const apiPath = (path: string) => "/" + path.split("/").map(encodeURIComponent).join("/");
 
 export interface FileParts {
@@ -155,7 +148,7 @@ export async function openMedia(env: Env, companyId: string, rawPath: string, do
   const t = parseFilesTarget(apiPath(path));
   if ("error" in t || t.folder) return { error: `${path} isn't a file's path (listFiles gives them).` };
   if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
-  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await tierOf(env.DB, companyId), scope: t.scope });
+  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env, companyId), scope: t.scope });
   try {
     const info = await files.head(t.path);
     if (!info) return { error: `There is no file ${path} (listFiles shows the company's files).` };

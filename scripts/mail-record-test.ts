@@ -224,7 +224,7 @@ await test("replies: a database from before they were counted gets the columns o
 
 function d1() {
   const db = new DatabaseSync(":memory:");
-  db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT, slug TEXT); CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT, trial_ends_at TEXT);
+  db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT, slug TEXT);
     CREATE TABLE revenue_event (user_id TEXT, kind TEXT, amount_usd REAL); CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY, user_id TEXT, kind TEXT, amount_micros INTEGER, stripe_id TEXT, ref TEXT);
     INSERT INTO company VALUES ('c1', 'u1', 'acme'), ('c2', 'u2', 'beta')`);
   for (const m of ["0124_mail_record", "0131_mail_replies"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));

@@ -86,7 +86,7 @@ const TESTS = {
   "first-run": ["first-run-test"], // the first run (first-run.ts): /start.md on both brands, the interview page and its two buttons, the pasted plan (/start/plan), what their AI is told, the admins' view and numbers; also in start
   start: ["start-test", "waiting-test", "first-run-test"], // first-run-test: above; waiting-test: who is on the waiting list, its page and the dashboard, their links, the welcome and the notes; start-test: the landing page and the start flow (/start): the questions, the answer kept over sign-in, which AI, the install steps, connected, going on where someone stopped, the counts, the strings of every language
   newsletter: ["newsletter-test"], // the list: double opt-in, Turnstile, unsubscribe, sendToList's card, the first slice, batches, caps, breaker
-  "plan-wake": ["plan-wake-test"],
+  "old-plan": ["old-plan-test"], // the old Company plan is gone: what its subscription, invoices, refunds and disputes still send gets 200, changes nothing and credits no wallet
   reconcile: ["reconcile-test"],
   seo: ["app-seo-test", "seo-reach-test"], // also in app-edge
   "seo-reach": ["seo-reach-test"], // missing pages (404s people got, where from), "redirects" in openpolsia.json (301 before the app, query kept, prefixes, checked at deploy, named by testApp and promoteApp), llms.txt, AI crawler visits per crawler; also in app-edge and seo

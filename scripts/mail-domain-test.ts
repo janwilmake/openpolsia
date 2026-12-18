@@ -68,6 +68,7 @@ import { applyMailRecords, handleCallback, startMailConnect } from "../src/capab
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/capabilities/email/pages/mail-panel";
 import { mailDomainView } from "../src/capabilities/email/mail-domain";
 import { seal } from "../src/platform/secrets";
+import { setPaid } from "./paid-fixture";
 
 let passed = 0;
 let failed = 0;
@@ -122,16 +123,12 @@ function setupDb() {
   db.exec(`
     CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
     CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, active INTEGER, created_at TEXT);
-    CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT, subscribed_company_count INTEGER DEFAULT 1, last_company_switch_at TEXT);
     CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
     CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, zone TEXT, active_at TEXT, added_by TEXT, app_name TEXT, env TEXT, status TEXT);
     CREATE TABLE domain_alias (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, active_at TEXT);
     CREATE TABLE domain_oauth_state (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, app_name TEXT NOT NULL, env TEXT NOT NULL DEFAULT 'production',
       hostname TEXT NOT NULL, purpose TEXT NOT NULL, verifier TEXT, token_enc TEXT, data TEXT, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
-    -- The card gate (pricing.ts AUTO_CHARGE_READY_SQL): a saved card with auto-recharge or a monthly top-up
-    CREATE TABLE wallet (user_id TEXT PRIMARY KEY, payment_method_id TEXT, auto_on INTEGER DEFAULT 0);
-    CREATE TABLE monthly_topup (user_id TEXT PRIMARY KEY, status TEXT);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
@@ -146,15 +143,15 @@ function setupDb() {
   db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
   // user.brand and company.brand (NULL: OpenPolsia)
   db.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
-  const add = (id: string, user: string, slug: string, status: string, active = 1) => {
+  const add = (id: string, user: string, slug: string, paid: boolean, active = 1) => {
     db.prepare(`INSERT OR IGNORE INTO "user" (id, email, name) VALUES (?, ?, ?)`).run(user, `${user}@founder.example`, `Founder ${user}`);
-    db.prepare(`INSERT OR REPLACE INTO user_billing (user_id, subscription_status) VALUES (?, ?)`).run(user, status);
+    setPaid(db, user, paid);
     db.prepare(`INSERT INTO company (id, user_id, name, slug, active, created_at) VALUES (?, ?, ?, ?, ?, '2026-01-01')`).run(id, user, `Company ${id}`, slug, active);
   };
-  add("c1", "u1", "acme", "active");
-  add("c2", "u2", "beta", "active");
-  add("c3", "u3", "gone", "cancelled");
-  add("c4", "u4", "late", "past_due");
+  add("c1", "u1", "acme", true);
+  add("c2", "u2", "beta", true);
+  add("c3", "u3", "gone", false);
+  add("c4", "u4", "late", true);
   return db;
 }
 
@@ -1142,7 +1139,7 @@ await test("a failed delete at Resend is queued and tried again; an orphan is ne
   assert.equal(await getMailDomain(env.DB, "c3"), null, "the row goes");
   assert.deepEqual((db.prepare(`SELECT resend_domain_id FROM mail_domain_orphan`).all() as any[]).map((r) => r.resend_domain_id), ["rd-3"]);
   // Someone types the domain while the old one is still at Resend: not adopted
-  db.prepare(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'`).run();
+  setPaid(db, "u1");
   record("gone.dev", 2, "ns1.example-dns.net.");
   resendCreate = () => ({ status: 403, json: { name: "validation_error", message: "The gone.dev domain has been registered already." } });
   resendList = [{ id: "rd-3", name: "gone.dev", status: "verified", capabilities: { sending: "enabled", receiving: "enabled" } }];
@@ -1242,8 +1239,8 @@ await test("plan ended without a card, or company deleted: deleted at Resend and
   // Without a plan but past the card gate (pricing v3): kept
   db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u5', 'u5@founder.example', 'Founder u5'), ('u6', 'u6@founder.example', 'Founder u6')`).run();
   db.prepare(`INSERT INTO company (id, user_id, name, slug, active, created_at) VALUES ('c5', 'u5', 'Card', 'card', 1, '2026-01-01'), ('c6', 'u6', 'Topup', 'topup', 1, '2026-01-01')`).run();
-  db.prepare(`INSERT INTO wallet (user_id, payment_method_id, auto_on) VALUES ('u5', 'pm_5', 1), ('u6', 'pm_6', 0)`).run();
-  db.prepare(`INSERT INTO monthly_topup (user_id, status) VALUES ('u6', 'active')`).run();
+  db.prepare(`INSERT INTO wallet (user_id, payment_method_id, auto_on, created_at, updated_at) VALUES ('u5', 'pm_5', 1, 'x', 'x')`).run();
+  setPaid(db, "u6");
   const ins = db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES (?, ?, ?, 'hello', 'verified', 1, '2026-11-01')`);
   ins.run("c1", "acme.com", "rd-1");
   ins.run("c3", "gone.dev", "rd-3");
@@ -1275,8 +1272,7 @@ await test("grace: a paused monthly top-up pauses email on the own domain (the s
   // u5: a card and a monthly top-up, no plan
   db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u5', 'u5@founder.example', 'Founder u5')`).run();
   db.prepare(`INSERT INTO company (id, user_id, name, slug, active, created_at) VALUES ('c5', 'u5', 'Card', 'card', 1, '2026-01-01')`).run();
-  db.prepare(`INSERT INTO wallet (user_id, payment_method_id, auto_on) VALUES ('u5', 'pm_5', 0)`).run();
-  db.prepare(`INSERT INTO monthly_topup (user_id, status) VALUES ('u5', 'active')`).run();
+  setPaid(db, "u5");
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c5', 'card.dev', 'rd-5', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const t0 = Date.parse("2026-12-09T07:00:00Z");
   const day = 86_400_000;
@@ -1324,18 +1320,16 @@ await test("grace: a paused monthly top-up pauses email on the own domain (the s
   assert.ok(await getMailDomain(oldEnv.DB, "c3"));
 });
 
-await test("grace: one owner's companies only (the subscription.deleted webhook); a paused company's own Remove clears the pause", async () => {
+await test("grace: a paused company's own Remove clears the pause", async () => {
   reset();
   const db = setupDb();
   const { env } = envFor(db);
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-1', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
-  db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'u1'`).run();
-  assert.equal(await mailDomainGate(env, { userId: "u3" }), 1);
-  assert.deepEqual((db.prepare(`SELECT company_id FROM mail_domain_pause`).all() as any[]).map((r) => r.company_id), ["c3"], "u1's company waits for its own turn");
+  assert.equal(await mailDomainGate(env), 1);
+  assert.deepEqual((db.prepare(`SELECT company_id FROM mail_domain_pause`).all() as any[]).map((r) => r.company_id), ["c3"]);
   assert.ok((await removeMailDomain(env, "c3")).ok);
-  await mailDomainGate(env, { userId: "u1" });
-  assert.deepEqual((db.prepare(`SELECT company_id FROM mail_domain_pause`).all() as any[]).map((r) => r.company_id), ["c1"], "c3 has no domain left: no pause");
+  await mailDomainGate(env);
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain_pause`).get() as any).n, 0, "c3 has no domain left: no pause");
 });
 
 await test("grace: the paused email isn't lost: the shared cap used up or Resend failing, it is tried again on the next run until it went out, then never again", async () => {
@@ -1394,7 +1388,7 @@ await test("grace: a handover restarts the clock for the new owner, who is the o
   // A row of the old owner the check hasn't seen yet never removes it either
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-1', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   db.prepare(`INSERT INTO mail_domain_pause (company_id, user_id, paused_at, warned_at) VALUES ('c1', 'u9', '2026-11-01', '2026-11-01')`).run();
-  db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'u1'`).run();
+  setPaid(db, "u1", false);
   assert.equal(await sweepMailDomains(env, t0 + 30 * day), 0);
   assert.equal((db.prepare(`SELECT user_id FROM mail_domain_pause WHERE company_id = 'c1'`).get() as any).user_id, "u1");
 });
@@ -1428,7 +1422,7 @@ await test("grace: sendMail from a paused domain says it is paused, until when a
   assert.equal((await mailDomainView((await getMailDomain(env.DB, "c3", "later.dev"))!, "gone", removeOn)).removeOn, null);
   // Only a pending domain: no email to send, marked done (not tried forever)
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c4', 'wait.dev', 'rd-4', 'hello', 1, 'pending', 0, '2026-12-08')`).run();
-  db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'u4'`).run();
+  setPaid(db, "u4", false);
   calls = [];
   await mailDomainGate(env, { now: t0 });
   assert.equal(sent("/emails").filter((c) => c.method === "POST").length, 0);

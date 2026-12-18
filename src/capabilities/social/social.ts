@@ -89,7 +89,8 @@ import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type ReplyMode, type TikTokPrivacy } from "../../platform/cards";
-import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "../files/files";
+import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
+import { companyTier } from "../../platform/plan";
 import { siteBrandOf } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
@@ -1384,15 +1385,6 @@ export function tiktokChunks(size: number): { chunkSize: number; count: number }
 /** Waits between status checks: about 25 seconds in all, so the founder's approval doesn't hang (TikTok processes up to 512 MB in under 30; it allows 30 checks a minute) */
 export const tiktokTiming = { pollMs: [2000, 3000, 5000, 5000, 10_000] };
 
-/** The paid tier of the company's owner, for the files' daily limits */
-async function companyTier(db: D1Database, companyId: string): Promise<FilesTier> {
-  const b = await db
-    .prepare(`SELECT b.subscription_status FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
-    .bind(companyId)
-    .first<{ subscription_status: string }>()
-    .catch(() => null);
-  return b?.subscription_status === "active" ? "paid" : "free";
-}
 
 interface Video {
   size: number;
@@ -1406,7 +1398,7 @@ async function tiktokVideo(env: Env, companyId: string, path: string): Promise<V
   const t = parseFilesTarget("/" + path.split("/").map(encodeURIComponent).join("/"));
   if ("error" in t || t.folder) return { error: "payload.video isn't a file's path (listFiles gives them, e.g. videos/launch.mp4)." };
   if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
-  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
+  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env, companyId), scope: t.scope });
   try {
     const info = await files.head(t.path);
     if (!info) return { error: `There is no file ${path} (listFiles shows the company's files).` };
@@ -1736,7 +1728,7 @@ export async function mediaFingerprints(env: Env, companyId: string, paths: stri
     const t = parseFilesTarget("/" + raw.split("/").map(encodeURIComponent).join("/"));
     if ("error" in t || t.folder) return { error: `${raw} isn't a file's path (listFiles).` };
     if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env, companyId), scope: t.scope });
     const info = await files.head(t.path).catch((e) => (e instanceof FilesError ? null : Promise.reject(e)));
     if (!info) return { error: `There is no file ${raw} (listFiles shows the company's files).` };
     out[raw] = info.etag ? `etag:${info.etag}` : `file:${info.size}:${new Date(info.uploaded).getTime()}`;

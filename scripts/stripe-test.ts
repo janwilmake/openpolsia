@@ -4479,49 +4479,21 @@ await test("the flat fee's start: only FEE_FLAT_FROM (empty, not a time or befor
   }
 });
 
-await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the plan's price as Stripe has it, the switch's exact time; the owner hears of new over-charges once a day", async () => {
-  const { planPriceCheck, forgetPlanPrice, PLAN_PRICE_TIMEOUT_MS } = await import("../src/capabilities/payments/stripe");
+await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the switch's exact time; the owner hears of new over-charges once a day", async () => {
   const { renderPricePage, priceTexts } = await import("../src/platform/pages/price-pages");
   const { feeOverRateAlert } = await import("../src/capabilities/payments/fee");
   const pricing = readFileSync(join(ROOT, "public/pricing.html"), "utf8");
   const terms = readFileSync(join(ROOT, "public/terms.html"), "utf8");
-  const saved = { price: env.STRIPE_PRICE_COMPANY, tax: env.STRIPE_TAX, flat: env.FEE_FLAT_FROM };
-  const price = (unit: number, tax: string | null = "exclusive") => async (id: string) => ({ id, currency: "usd", unit_amount: unit, recurring: { interval: "month", interval_count: 1 }, tax_behavior: tax }) as any;
+  const saved = { tax: env.STRIPE_TAX, flat: env.FEE_FLAT_FROM };
   try {
-    env.STRIPE_PRICE_COMPANY = "price_plan";
-    // Still the $50 price
-    forgetPlanPrice();
-    let check = await planPriceCheck(env, price(5000, null));
-    assert.deepEqual(check, { id: "price_plan", monthlyUsdCents: 5000, taxBehavior: null, ok: false });
+    env.STRIPE_TAX = "";
     let page = await renderPricePage("/pricing", pricing, env);
     assert.ok(!/per company \/ month/.test(page), "no plan price on /pricing");
     assert.ok(!page.includes("{{") && !/VAT/.test(page), "no VAT while STRIPE_TAX is off");
-    // The $20 price, tax on: reverse charge said; no warning
-    forgetPlanPrice();
-    check = await planPriceCheck(env, price(2000));
-    assert.equal(check!.ok, true);
+    // Tax on: reverse charge said
     env.STRIPE_TAX = "1";
     page = await renderPricePage("/pricing", pricing, env);
     assert.match(page, /reverse charge/);
-    // Stripe unreachable after a good read: the last price stays (never a guess)
-    forgetPlanPrice();
-    await planPriceCheck(env, price(5000));
-    const down = async () => { throw new Error("Stripe down"); };
-    assert.equal((await quietly(() => planPriceCheck(env, down, 0)))?.monthlyUsdCents, 5000);
-    forgetPlanPrice();
-    assert.equal(await quietly(() => planPriceCheck(env, down, 0)), null, "never read: unknown, no amount");
-    // Never read, but PLAN_PRICE_CENTS configured (the key lacks Prices: Read): that price, not ok
-    forgetPlanPrice();
-    assert.deepEqual(await quietly(() => planPriceCheck({ ...env, PLAN_PRICE_CENTS: "5000" } as any, down, 0)), { id: "price_plan", monthlyUsdCents: 5000, taxBehavior: null, ok: false });
-    forgetPlanPrice();
-    // Stripe slow: at most PLAN_PRICE_TIMEOUT_MS, then no amount (a cold read never holds a page or a tool)
-    forgetPlanPrice();
-    const t0 = Date.now();
-    assert.equal(await quietly(() => planPriceCheck(env, () => new Promise(() => {}), 0)), null);
-    assert.ok(Date.now() - t0 < PLAN_PRICE_TIMEOUT_MS + 1000, `waited ${Date.now() - t0} ms`);
-    // Unknown (no key)
-    forgetPlanPrice();
-    assert.equal(await planPriceCheck({ STRIPE_SECRET_KEY: "", STRIPE_PRICE_COMPANY: "x" } as any), null);
     // No plan price among the markers any more
     assert.ok(!Object.keys(priceTexts({ tax: false })).some((k) => /PLAN_PRICE|INCLUDED/.test(k)));
     // The terms: the switch to the minute, VAT by the flag
@@ -4581,10 +4553,8 @@ await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the 
     assert.equal(checkedMonthOver(b, Date.UTC(2027, 4, 3) / 1000, Date.UTC(2027, 5, 1)), "2027-05");
     assert.equal(checkedMonthOver(b, Date.UTC(2027, 4, 3) / 1000, Date.UTC(2027, 4, 20)), null, "this month: not yet");
   } finally {
-    env.STRIPE_PRICE_COMPANY = saved.price;
     env.STRIPE_TAX = saved.tax;
     env.FEE_FLAT_FROM = saved.flat;
-    forgetPlanPrice();
   }
 });
 

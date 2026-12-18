@@ -72,9 +72,11 @@ export function isEvalTier(v: unknown): v is EvalTier {
 }
 
 /** The SQL statements that create (or keep) the eval user of a tier and its
- *  billing row. Free: lots of task credits, so tasks the AI makes in an eval
- *  company keep running; paid: an "active" subscription covering many
- *  companies (no Stripe ids, so nothing syncs it). */
+ *  billing rows. paid: it passes the gate (pricing.ts AUTO_CHARGE_READY_SQL)
+ *  by a monthly top-up that is only here: no Stripe ids and no
+ *  auto-recharge, so nothing can charge or sync it, and no credit is ever
+ *  added by itself (past the account's free allowance: an adjustment,
+ *  POST /admin/api/wallet/:user/adjust). */
 export function evalUserStatements(tier: EvalTier, now: string): { sql: string; args: unknown[] }[] {
   const id = EVAL_USER_IDS[tier];
   return [
@@ -82,10 +84,20 @@ export function evalUserStatements(tier: EvalTier, now: string): { sql: string; 
       sql: `INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 0, ?, ?)`,
       args: [id, `OpenPolsia evals (${tier})`, EVAL_USER_EMAILS[tier], now, now]
     },
-    {
-      sql: `INSERT INTO user_billing (user_id, task_credits, tasks_used, subscription_status, subscribed_company_count) VALUES (?, 1000000, 0, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET task_credits = 1000000, tasks_used = 0, subscription_status = excluded.subscription_status, subscribed_company_count = excluded.subscribed_company_count`,
-      args: [id, tier === "paid" ? "active" : "none", tier === "paid" ? 1000 : 0]
-    }
+    { sql: `INSERT OR IGNORE INTO user_billing (user_id) VALUES (?)`, args: [id] },
+    ...(tier === "paid"
+      ? [
+          {
+            sql: `INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, created_at, updated_at) VALUES (?1, 0, 'eval', 'eval card', ?2, ?2)
+                  ON CONFLICT(user_id) DO UPDATE SET auto_on = 0, payment_method_id = excluded.payment_method_id, card_label = excluded.card_label, updated_at = excluded.updated_at`,
+            args: [id, now]
+          },
+          {
+            sql: `INSERT INTO monthly_topup (user_id, subscription_id, amount_cents, status, created_at, updated_at) VALUES (?1, NULL, 0, 'active', ?2, ?2)
+                  ON CONFLICT(user_id) DO UPDATE SET subscription_id = NULL, amount_cents = 0, status = 'active', updated_at = excluded.updated_at`,
+            args: [id, now]
+          }
+        ]
+      : [])
   ];
 }

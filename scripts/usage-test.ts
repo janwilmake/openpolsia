@@ -455,48 +455,28 @@ await test("CompanyApps: 80% and 100% tell the owner once a month (onBudget), th
   }
 });
 
-await test("the included amount follows the plan's price: $50 while the subscription is on the old $50 price (or it isn't known), $10 once it moved to the $20 price; nobody's cut at deploy", async () => {
-  assert.equal(LEGACY_PLAN_CENTS, 5000);
-  assert.equal(includedForPrice(null), 50, "not known yet: every subscription before the change was $50");
-  assert.equal(includedForPrice(undefined), 50);
-  assert.equal(includedForPrice(5000), 50);
-  assert.equal(includedForPrice(2000), 10);
-  assert.equal(includedForPrice(1500), 10, "a lower price by agreement: the new plan's");
-  // Moved mid-month: the old $50 to the end of that month, then $10
-  const now0 = Date.UTC(2027, 0, 20);
-  assert.equal(includedForPrice(2000, "2027-02-01T00:00:00.000Z", now0), 50, "moved on 20 Jan: $50 to the end of January");
-  assert.equal(includedForPrice(2000, "2027-02-01T00:00:00.000Z", Date.UTC(2027, 1, 1)), 10, "from 1 February: $10");
-  assert.equal(includedForPrice(5000, "2027-02-01T00:00:00.000Z", Date.UTC(2027, 1, 2)), 50, "still on $50: $50");
-  // The budget's arithmetic with the old plan's amount
+await test("without the account's allowance: $10 for a company with the paid limits, $1 for another; an answer kept from an old plan (\"plan\") is the allowance since it's gone", async () => {
   const u = usage();
   const now = at("2026-12-10T10:00:00Z");
-  u.paidIncluded = 50;
-  u.add("shop", { rows_written: 30e6 }, now); // $30: fine on the old plan, over $10
-  let s = u.status("paid", now);
-  assert.deepEqual([s.included, s.cap, s.reached, s.capMax], [50, 50, false, 50]);
-  assert.match(String((u.setCap(60) as any).error), /only be lowered: between \$1 and \$50/);
-  assert.equal(u.status("free", now).cap, 1, "the free plan stays at $1");
-  u.paidIncluded = 10;
-  s = u.status("paid", now);
-  assert.deepEqual([s.included, s.reached], [10, true], "moved to $20: $10 from then on");
-  // Through CompanyApps: the company DO's planIncluded (by user_billing.plan_unit_cents)
-  for (const [included, cap] of [[50, 50], [10, 10]]) {
-    const c = fakeCompany({ planIncluded: included });
-    try {
-      c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
-      assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
-      c.apps.usage.add("shop", { rows_written: 12e6 }); // $12
-      const st = await c.apps.usageStatus(true);
-      assert.deepEqual([st.included, st.cap, st.reached], [cap, cap, cap === 10], `planIncluded ${included}`);
-    } finally {
-      c.cleanup();
-    }
+  u.add("shop", { rows_written: 12e6 }, now); // $12
+  const s = u.status("paid", now);
+  assert.deepEqual([s.included, s.cap, s.reached, s.capMax], [10, 10, true, 10]);
+  assert.equal(u.status("free", now).cap, 1);
+  const { c, d, again } = accountCompany();
+  try {
+    c.apps.usage.noteKnown("allowance", "plan");
+    d.down = true;
+    const b = again();
+    await b.usageStatus(true);
+    assert.equal(b.usage.allowanceMode, true);
+  } finally {
+    c.cleanup();
   }
 });
 
 /** A company whose D1 reads about its account fail while `down`; `again()`: its company DO restarted. */
-function accountCompany(included = 50) {
-  const c = fakeCompany({ planIncluded: included });
+function accountCompany() {
+  const c = fakeCompany();
   const d = { down: false, told: [] as string[], reads: 0 };
   const o = (c.apps as any).o;
   const fails = <T>(v: T) => async () => {
@@ -505,8 +485,7 @@ function accountCompany(included = 50) {
     return v;
   };
   o.isPaid = fails(true);
-  o.planIncluded = fails(included);
-  o.allowanceMode = fails({ allowance: false, subscribed: false });
+  o.allowanceMode = fails(false);
   o.onBudget = (kind: string, s: any) => d.told.push(`${kind} of $${s.included}`);
   const again = () => new (c.apps.constructor as any)(o) as typeof c.apps;
   return { c, d, again };
@@ -518,13 +497,13 @@ await test("a failed read of the owner's account never lowers the budget, mails 
   try {
     c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
-    c.apps.usage.add("shop", { rows_written: 1.79e6 }); // $1.79: over the free $1, far within $50
-    assert.equal((await c.apps.usageStatus(true)).cap, 50);
+    c.apps.usage.add("shop", { rows_written: 1.79e6 }); // $1.79: over the free $1, far within $10
+    assert.equal((await c.apps.usageStatus(true)).cap, 10);
     d.down = true;
     // The DO restarts while D1 fails (a card said "of the $1.00", and the apps stopped)
     const b = again();
     const s = await b.usageStatus(true);
-    assert.deepEqual([s.included, s.cap, s.reached, s.warn], [50, 50, false, false]);
+    assert.deepEqual([s.included, s.cap, s.reached, s.warn], [10, 10, false, false]);
     assert.equal(await b.tier(), "paid");
     const rec = await b.record("shop", "production");
     assert.ok(rec.version?.loaderId && !rec.budget, "its apps run on");
@@ -561,13 +540,13 @@ await test("an account D1 never answered about: nothing is decided (no mail, no 
     assert.equal(b.usage.storageValue("storage_full"), "");
     await assert.rejects(() => b.record("shop", "production"), /couldn't be read/);
     // A company from before "tier" was kept: its wallet noted an included amount this month, so it was paid
-    b.usage.setWalletValue(`included:${monthOf(Date.now())}`, "50");
+    b.usage.setWalletValue(`included:${monthOf(Date.now())}`, "10");
     assert.equal(await again().tier(), "paid");
     // D1 back: the real stop
     d.down = false;
     const real = await again().usageStatus(true);
-    assert.deepEqual([real.unsure, real.reached, real.included], [undefined, true, 50]);
-    assert.deepEqual(d.told, ["warn of $50", "reached of $50"]);
+    assert.deepEqual([real.unsure, real.reached, real.included], [undefined, true, 10]);
+    assert.deepEqual(d.told, ["warn of $10", "reached of $10"]);
     // ... which a failing D1 doesn't lift either
     d.down = true;
     c.sql.exec("DELETE FROM usage_setting WHERE k LIKE 'known:%' OR k LIKE 'wallet:%'");
@@ -611,11 +590,12 @@ await test("two budget checks at once on a new instance wait for the same read: 
   try {
     c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
-    c.apps.usage.add("shop", { rows_written: 8.16e6 }); // 82% of the default $10, 16% of its $50
-    (c.apps as any).o.planIncluded = () => new Promise((r) => setTimeout(() => r(50), 20));
+    c.apps.usage.add("shop", { rows_written: 4e6 }); // over a free company's $1, 40% of its $10
+    c.sql.exec("DELETE FROM usage_setting WHERE k LIKE 'known:%' OR k LIKE 'wallet:%'");
+    (c.apps as any).o.isPaid = () => new Promise((r) => setTimeout(() => r(true), 20));
     const b = again();
     const both = await Promise.all([b.usageStatus(true), b.usageStatus(true)]);
-    assert.deepEqual(both.map((s) => [s.included, s.warn]), [[50, false], [50, false]]);
+    assert.deepEqual(both.map((s) => [s.included, s.warn]), [[10, false], [10, false]]);
     assert.deepEqual(d.told, []);
   } finally {
     c.cleanup();

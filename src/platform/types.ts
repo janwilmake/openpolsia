@@ -79,14 +79,9 @@ export interface Env {
   PARALLEL_API_KEY?: string;
   STRIPE_SECRET_KEY: string;
   /** Restricted live key for Stripe Connect (founders' payments, see stripe-connect.ts);
-   *  separate from STRIPE_SECRET_KEY, which only bills OpenPolsia subscriptions */
+   *  separate from STRIPE_SECRET_KEY, which only bills the founders (wallet, domains) */
   STRIPE_CONNECT_LIVE_KEY?: string;
   STRIPE_WEBHOOK_SECRET: string;
-  STRIPE_PRICE_COMPANY: string;
-  /** The plan's monthly price in US cents ("5000") as configured beside
-   *  STRIPE_PRICE_COMPANY: shown when Stripe's price can't be read (the
-   *  platform key may lack Prices: Read). Change it together with that price. */
-  PLAN_PRICE_CENTS?: string;
   /** Test-mode secret key of the same Stripe account (Stripe Connect for
    *  companies in test mode: previews and the AI, see stripe-connect.ts) */
   STRIPE_TEST_SECRET_KEY?: string;
@@ -166,7 +161,7 @@ export interface Env {
    *  zones live in), never the platform's: a leaked registrar token can't
    *  touch openpolsia.com. Required; there is no fallback. */
   CF_REGISTRAR_ACCOUNT_ID?: string;
-  /** "1": Stripe Tax on our own checkouts: the plan, wallet top-ups and recharges (stripe-tax.ts checkoutTaxParams), domains (domain-sales.ts: Checkout with
+  /** "1": Stripe Tax on our own checkouts: wallet top-ups and recharges (stripe-tax.ts checkoutTaxParams), domains (domain-sales.ts: Checkout with
    *  automatic tax, renewals through the Tax Calculation API); prices are
    *  then excl. VAT */
   STRIPE_TAX?: string;
@@ -379,7 +374,7 @@ export interface Company {
   method: string;
   source_input: string | null;
   created_at: string;
-  /** 1 = covered by the owner's subscription (see plan.ts); ignored without one */
+  /** Was: covered by the old plan. Every company is active now (plan.ts) */
   active?: number | null;
   activated_at?: string | null;
 }

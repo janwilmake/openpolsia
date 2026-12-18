@@ -198,10 +198,10 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   throw new Error("unexpected fetch: " + u.hostname);
 }) as typeof fetch;
 
-/** D1 answers: the plan (subscribed or not), Resend's slots in use, a waiting domain, the company's email domains */
-function envWith(o: { subscribed?: boolean; used?: number; waiting?: string | null; mine?: number }): any {
+/** D1 answers: the saved card (paid or not), Resend's slots in use, a waiting domain, the company's email domains */
+function envWith(o: { paid?: boolean; used?: number; waiting?: string | null; mine?: number }): any {
   const first = async (sql: string) => {
-    if (/subscription_status/.test(sql)) return { subscription_status: o.subscribed ? "active" : null };
+    if (/FROM wallet WHERE user_id/.test(sql)) return o.paid ? { auto_on: 1, payment_method_id: "pm_1", card_label: "visa 4242" } : null;
     if (/m\.status = 'pending'/.test(sql)) return o.waiting ? { domain: o.waiting } : null;
     if (/FROM mail_domain WHERE company_id/.test(sql)) return { n: o.mine ?? 0 };
     if (/COUNT/i.test(sql)) return { n: o.used ?? 0 };
@@ -215,32 +215,32 @@ const start = (env: any, more: Partial<Parameters<typeof mailStartOf>[1]> = {}) 
 
 await test("mailStartOf: ready only in a zone of ours that is active, without MX, after the first day, with the card, a free slot and nothing else waiting", async () => {
   mx = [];
-  assert.deepEqual(await start(envWith({ subscribed: true })), { kind: "ready" });
+  assert.deepEqual(await start(envWith({ paid: true })), { kind: "ready" });
   // Existing mail elsewhere: never touched, the founder chooses
   mx = ["aspmx.l.google.com"];
-  assert.deepEqual(await start(envWith({ subscribed: true })), { kind: "mx", mx: ["aspmx.l.google.com"] });
+  assert.deepEqual(await start(envWith({ paid: true })), { kind: "mx", mx: ["aspmx.l.google.com"] });
   // DNS without a clear answer: left alone
   mx = null;
-  assert.deepEqual(await start(envWith({ subscribed: true })), { kind: "wait" });
+  assert.deepEqual(await start(envWith({ paid: true })), { kind: "wait" });
   mx = [];
-  assert.deepEqual(await start(envWith({ subscribed: true }), { zoneActive: false }), { kind: "wait" }, "nameservers not set yet");
-  assert.deepEqual(await start(envWith({ subscribed: true }), { path: "bought", registeredAt: ago(2) }), { kind: "later", at: "2026-12-18 12:00 UTC" });
-  assert.deepEqual(await start(envWith({ subscribed: true }), { path: "bought", registeredAt: ago(27) }), { kind: "ready" });
-  assert.deepEqual(await start(envWith({ subscribed: false })), { kind: "card" });
-  const waiting = await start(envWith({ subscribed: true, waiting: "other.com" }));
+  assert.deepEqual(await start(envWith({ paid: true }), { zoneActive: false }), { kind: "wait" }, "nameservers not set yet");
+  assert.deepEqual(await start(envWith({ paid: true }), { path: "bought", registeredAt: ago(2) }), { kind: "later", at: "2026-12-18 12:00 UTC" });
+  assert.deepEqual(await start(envWith({ paid: true }), { path: "bought", registeredAt: ago(27) }), { kind: "ready" });
+  assert.deepEqual(await start(envWith({ paid: false })), { kind: "card" });
+  const waiting = await start(envWith({ paid: true, waiting: "other.com" }));
   assert.equal(waiting.kind, "unavailable");
   assert.doesNotMatch(JSON.stringify(waiting), /other\.com/, "another company's domain isn't named");
-  assert.equal((await start(envWith({ subscribed: true, mine: 3 }))).kind, "unavailable", "the company's cap");
+  assert.equal((await start(envWith({ paid: true, mine: 3 }))).kind, "unavailable", "the company's cap");
   // A null MX ("0 ."): no mail anywhere, so not mail elsewhere
   mx = ["."];
-  assert.deepEqual(await start(envWith({ subscribed: true })), { kind: "ready" });
+  assert.deepEqual(await start(envWith({ paid: true })), { kind: "ready" });
   mx = [];
-  assert.equal((await start({ ...envWith({ subscribed: true }), RESEND_API_KEY: "" })).kind, "unavailable");
+  assert.equal((await start({ ...envWith({ paid: true }), RESEND_API_KEY: "" })).kind, "unavailable");
   // At the founder's provider: never by itself, after the website's records
-  assert.deepEqual(await start(envWith({ subscribed: true }), { path: "dns", zoneActive: false, siteRecordsDone: false }), { kind: "wait" });
-  assert.deepEqual(await start(envWith({ subscribed: true }), { path: "dns", zoneActive: false, siteRecordsDone: true }), { kind: "offer" });
+  assert.deepEqual(await start(envWith({ paid: true }), { path: "dns", zoneActive: false, siteRecordsDone: false }), { kind: "wait" });
+  assert.deepEqual(await start(envWith({ paid: true }), { path: "dns", zoneActive: false, siteRecordsDone: true }), { kind: "offer" });
   mx = ["mx.other.example"];
-  assert.equal((await start(envWith({ subscribed: true }), { path: "dns", zoneActive: false, siteRecordsDone: true })).kind, "mx");
+  assert.equal((await start(envWith({ paid: true }), { path: "dns", zoneActive: false, siteRecordsDone: true })).kind, "mx");
   mx = [];
 });
 

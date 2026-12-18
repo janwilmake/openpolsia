@@ -44,7 +44,8 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { ALL_BRANDS, BRANDS, siteHostsOf } from "../../platform/brand";
 import { sha256Hex } from "../../platform/encode";
 import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
-import { resolveMedia, tierOf, type DocLookup, type MediaItem } from "./social-meta";
+import { companyTier } from "../../platform/plan";
+import { resolveMedia, type DocLookup, type MediaItem } from "./social-meta";
 import type { Env } from "../../platform/types";
 import type { AccountRow, Profile, Tokens } from "./social";
 
@@ -470,7 +471,7 @@ async function mediaSource(env: Env, companyId: string, m: MediaItem, max: numbe
   const t = parseFilesTarget(apiPath(m.path));
   if ("error" in t || t.folder || !env.FILES) return { error: `payload.media: ${m.path} isn't a file.` };
   try {
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await tierOf(env.DB, companyId), scope: t.scope });
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env, companyId), scope: t.scope });
     const f = await files.get(t.path);
     if (!f) return { error: `payload.media: ${m.path} is gone.` };
     // The file may have changed since it was checked

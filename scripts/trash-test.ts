@@ -951,7 +951,7 @@ await test("repo commits and clone links: a paid company gets ten times the free
   forgetPaidAccounts();
   used(LINKS_PER_DAY);
   const free = await reserveToday(rctx, "repo_link");
-  assert.match(String((free as any)?.error), new RegExp(`limit of ${LINKS_PER_DAY} clone links.*Paying \\(a wallet top-up or the plan\\) raises this limit 10×`));
+  assert.match(String((free as any)?.error), new RegExp(`limit of ${LINKS_PER_DAY} clone links.*Paying \\(a wallet top-up\\) raises this limit 10×`));
   db.raw.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 10000000, 'pi:p1', 'p1', '2026-12-08')`).run();
   forgetPaidAccounts();
   assert.equal(await reserveToday(rctx, "repo_link"), null, "paid: past the free limit");

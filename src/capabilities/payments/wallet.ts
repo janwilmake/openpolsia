@@ -1,6 +1,6 @@
 // The usage wallet: one prepaid USD balance per user account, for what
-// their companies' apps use above the plan's included amount (usage.ts
-// USAGE_CAPS: $10 a month per paid company, at Cloudflare's list prices,
+// their companies' apps use above the free allowance (usage.ts
+// USAGE_CAPS; the owner's shared $2 a month, at Cloudflare's list prices,
 // 1:1; above it cost + 10% from USAGE_MARKUP_FROM on, usage.ts markupOf).
 // Decisions of 6 December 2026 (Jan):
 // - Per company and month the included amount is spent first, then the
@@ -42,8 +42,8 @@
 // and the ones that hold stop at what they used).
 import { isDbTrouble } from "../../platform/db-retry";
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
-import { dayOf, includedForPrice, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
-import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, monthBounds } from "../../platform/pricing";
+import { dayOf, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
+import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, autoChargeOf, monthBounds } from "../../platform/pricing";
 import { ARRANGEMENT_SQL, PAYER_SQL } from "./payer-of";
 import { CREDIT_KINDS, CREDIT_VALID, expiredLeft, expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
 
@@ -661,11 +661,11 @@ export async function ledgerRows(db: D1Database, userId: string, limit = 10): Pr
 export async function walletView(db: D1Database, userId: string, o: { allowed: boolean; now?: number; ledger?: number; paidBy?: Map<string, string> }) {
   const now = o.now ?? Date.now();
   const month = monthOf(now);
-  const [nums, settings, recharged, plan, companies, ledger] = await Promise.all([
+  const [nums, settings, recharged, auto, companies, ledger] = await Promise.all([
     walletNumbers(db, userId),
     walletSettings(db, userId),
     rechargedThisMonth(db, userId, now),
-    db.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(userId).first<{ subscription_status: string | null }>(),
+    autoChargeOf(db, userId),
     db
       .prepare(
         `SELECT c.id, c.slug, c.active,
@@ -681,16 +681,6 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
       .all<{ id: string; slug: string; active: number | null; cap_cents: number | null; held: number | null; included: number | null; counted: number | null; cost: number | null; wallet: number | null }>(),
     ledgerRows(db, userId, o.ledger ?? 10)
   ]);
-  const subscribed = plan?.subscription_status === "active";
-  // A company without its usage row this month yet: the plan's own included amount (usage.ts includedForPrice: $50 on the old price)
-  const price = subscribed
-    ? await db
-        .prepare(`SELECT plan_unit_cents, plan_legacy_until FROM user_billing WHERE user_id = ?`)
-        .bind(userId)
-        .first<{ plan_unit_cents: number | null; plan_legacy_until: string | null }>()
-        .catch(() => null)
-    : null;
-  const paidIncluded = includedForPrice(price?.plan_unit_cents ?? null, price?.plan_legacy_until ?? null, now);
   const slugOf = new Map((companies.results ?? []).map((c) => [c.id, c.slug]));
   const cents = (n: number) => Math.round(n * 100) / 100;
   return {
@@ -702,8 +692,9 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
       : "paused: the daily check of app usage against Cloudflare's own numbers isn't running, so apps stop at the included amount for now. Credit stays.",
     month,
     companies: (companies.results ?? []).map((c) => {
-      const paid = subscribed;
-      const included = paid ? Number(c.included ?? paidIncluded) : Number(c.included ?? USAGE_CAPS.free);
+      const paid = auto.ready;
+      // (no usage mirrored yet: nothing drawn of the account's allowance)
+      const included = Number(c.included ?? (paid ? 0 : USAGE_CAPS.free));
       const counted = Number(c.counted ?? c.cost ?? 0);
       const other = o.paidBy?.get(c.id);
       if (other) return { company: c.slug, paidBy: other, usedUsd: cents(counted) };
@@ -773,7 +764,7 @@ export class CompanyWallet {
   constructor(private d: CompanyWalletDeps) {}
 
   // "skip:<month>": what the company used that nobody is charged for
-  // (micro-dollars): under a plan that ended in the month (keepIncluded),
+  // (micro-dollars): under an old plan that ended in the month (keepIncluded),
   // or what an old payer's hold didn't cover. It widens the budget and is
   // never booked.
   //
@@ -813,26 +804,22 @@ export class CompanyWallet {
     return this.d.usage.walletValue("payer_other") === "1";
   }
 
-  /** A subscription ended, was paused or moved to a lower price in the
-   *  month: what was used under it stays free ("nothing more is charged",
-   *  public/pricing.html). Skip grows, so that what was billed until now
-   *  stays what it was; while one runs (again) it shrinks. Before any draw.
-   *  Only for an amount noted under a subscription: without one (a card
+  /** An old plan ended in the month: what was used under its included amount
+   *  (noted before the plans went, 18 Dec 2026: "included_plan:<month>")
+   *  stays free. Skip grows, so that what was billed until now stays what it
+   *  was. Before any draw. Only for such an amount: without one (a card
    *  added or taken off, auto-recharge) nothing was promised.
-   *  "billed:<month>": the most that was billed before a subscription began,
-   *  so its end doesn't give that back as credit for later use. */
+   *  "billed:<month>": the most that was billed before a plan began that
+   *  month, so its end doesn't give that back as credit for later use.
+   *  Nothing writes either key any more: this can go once December 2026 is
+   *  over. */
   keepIncluded(month: string, included: number, costOf: (month: string, included: number) => number) {
     const u = this.d.usage;
     const noted = Number(u.walletValue(`included:${month}`) || NaN);
-    const fell = included < noted && u.walletValue(`included_plan:${month}`) === "1";
-    const rose = included > noted && u.subscribed;
-    if (!fell && !rose) return;
-    const skip = this.skip(month);
+    if (!(included < noted && u.walletValue(`included_plan:${month}`) === "1")) return;
     const over = (inc: number) => microsOf(Math.max(0, costOf(month, inc) - inc));
-    const billed = Math.max(Number(u.walletValue(`billed:${month}`)) || 0, over(noted) - skip);
-    const next = Math.max(0, over(included) - billed);
-    if (fell || next < skip) u.setWalletValue(`skip:${month}`, String(next));
-    if (rose && billed > 0) u.setWalletValue(`billed:${month}`, String(billed));
+    const billed = Math.max(Number(u.walletValue(`billed:${month}`)) || 0, over(noted) - this.skip(month));
+    u.setWalletValue(`skip:${month}`, String(Math.max(0, over(included) - billed)));
     this.noteIncluded(month, included);
   }
 
@@ -922,15 +909,13 @@ export class CompanyWallet {
     };
   }
 
-  /** The included amount the budget used for a month (booking uses it), and
-   *  whether a subscription gave it (the same amount a moment after it
-   *  ended, before everything about the account is read again: still). */
+  /** The included amount the budget used for a month (booking uses it). Once
+   *  it changes, it is no old plan's any more (keepIncluded). */
   noteIncluded(month: string, included: number) {
     const u = this.d.usage;
-    const same = u.walletValue(`included:${month}`) === String(included);
-    const plan = u.subscribed || (same && u.walletValue(`included_plan:${month}`) === "1") ? "1" : "";
-    if (!same) u.setWalletValue(`included:${month}`, String(included));
-    if (u.walletValue(`included_plan:${month}`) !== plan) u.setWalletValue(`included_plan:${month}`, plan || null);
+    if (u.walletValue(`included:${month}`) === String(included)) return;
+    u.setWalletValue(`included:${month}`, String(included));
+    if (u.walletValue(`included_plan:${month}`)) u.setWalletValue(`included_plan:${month}`, null);
   }
 
   private store(month: string, s: { held?: number; capCents?: number; available?: number }) {

@@ -37,6 +37,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { appFilesSize, fileQuotaBytes, FilesError, ScopedFiles, download, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
+import { companyTier } from "../platform/plan";
 import { handleFilesApi } from "../capabilities/files/files-api";
 import { addTrash, trashDocuments } from "../platform/trash";
 import { companyWithRole } from "../platform/members";
@@ -416,7 +417,7 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   }
   if (!d || typeof d.e !== "number" || d.e < Date.now()) return fail(410, "This link expired: ask for a new one (listFiles with its path).");
   // Its maker (the grant's user, or the person an app made it for) still in
-  // the company (any role: members.ts); the plan is the owner's
+  // the company (any role: members.ts)
   const maker = typeof d.g === "string" && d.g ? (await usableGrant(env, d.g))?.user_id : typeof d.u === "string" && d.u ? d.u : null;
   const owner = maker && (await companyWithRole<{ user_id: string }>(env.DB, String(d.c), maker, "member", "c.user_id"));
   if (!maker || !owner) return fail(404, "This link doesn't work any more.");
@@ -426,9 +427,8 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   const t = parseFilesTarget(apiPath(String(d.p)));
   if ("error" in t || t.folder) return fail(404, "This link doesn't work.");
   if (!env.FILES) return fail(503, "Files aren't available right now.");
-  const billing = await env.DB.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(owner.user_id).first<{ subscription_status: string }>().catch(() => null);
   try {
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: String(d.c), tier: billing?.subscription_status === "active" ? "paid" : "free", scope: t.scope });
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: String(d.c), tier: await companyTier(env, String(d.c)), scope: t.scope });
     const f = request.method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
     if (!f) return fail(404, "This file doesn't exist (anymore).");
     const res = download(f, { attachment: true });

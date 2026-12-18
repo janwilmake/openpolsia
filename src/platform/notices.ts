@@ -24,14 +24,10 @@
 //
 // The template (markdown) has placeholders and blocks:
 //   {{first_name}} {{brand}} {{site}} {{apps_domain}} {{companies}}
-//   {{plan_companies}} {{plan_monthly_old}} {{plan_companies_new}} {{plan_monthly_new}}
-//   {{#if paid_one}} ... {{/if}}  {{#unless free}} ... {{/unless}}
-//   flags: free, paid, paid_one, paid_many, unpaid, firmkit, openpolsia,
-//   moves (the account is W's and moves to the BV: entity.ts)
-// A variant is the brand and the plan: free; paid_one or paid_many (an
-// active subscription: it becomes a monthly top-up, v3-subscribers.ts);
-// unpaid (a live subscription whose period isn't paid: trialing, past due,
-// unpaid, incomplete, paused: it ends). The
+//   {{#if moves}} ... {{/if}}  {{#unless firmkit}} ... {{/unless}}
+//   flags: firmkit, openpolsia, moves (the account is W's and moves to the
+//   BV: entity.ts)
+// A variant is the brand, with /bv for an account that doesn't move. The
 // values are put in after the markdown is turned into text and HTML, so a
 // name can't add a link; a first name that isn't one plain word is
 // "there". Text left in [brackets] (an unfilled "[move date]") stops the
@@ -67,7 +63,6 @@ import { getVersion, recordNotified, VERSION_ID } from "./terms-versions";
 import { resendSend, singleAddress, undeliverable } from "../capabilities/email/mail";
 import { addressHash } from "../capabilities/email/outreach";
 import { breakerTripped, sendSlot } from "../capabilities/email/app-mail";
-import { PLAN_MOVE_MIN_COMPANIES, PLAN_MOVE_UNIT_CENTS } from "../capabilities/payments/plan-move";
 
 export const NOTICE_KIND = "notice";
 /** A notice id (also a Resend tag value: letters, digits, - and _ only) */
@@ -93,14 +88,10 @@ export const NOTICE_LIMITS = {
  *  closes an account above 4% bounces or 0.08% complaints. */
 export const NOTICE_STOP = { bounces: 5, bounceRate: 0.02, complaints: 2, complaintRate: 0.001 };
 
-/** stripe.ts LIVE_SUBSCRIPTION_STATES (not imported: that module brings Stripe's SDK) */
-const LIVE_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
-
-export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new"] as const;
-export const FLAGS = ["free", "paid", "paid_one", "paid_many", "unpaid", "firmkit", "openpolsia", "moves"] as const;
+export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies"] as const;
+export const FLAGS = ["firmkit", "openpolsia", "moves"] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
 type Flag = (typeof FLAGS)[number];
-export type PlanGroup = "free" | "paid_one" | "paid_many" | "unpaid";
 
 export interface Recipient {
   userId: string;
@@ -109,11 +100,6 @@ export interface Recipient {
   brand: Brand;
   /** Companies they own (eval companies not counted) */
   companies: number;
-  plan: PlanGroup;
-  /** Companies on their subscription (0 without one) */
-  planCompanies: number;
-  /** Their price per company a month in cents (plan_unit_cents; null: the old $50) */
-  planUnitCents: number | null;
   /** Made under W (entity.ts madeUnderW): the notice tells them their contract moves */
   moves: boolean;
 }
@@ -141,8 +127,6 @@ type Draft = Pick<NoticeRow, "subject" | "body" | "reply_to" | "terms_version">;
 
 // ---------- The template ----------
 
-const usd = (cents: number) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
-
 /** A first name we can put in an email: the first word of the name when it
  *  is one plain word (letters, ' and -), else "there". */
 export function firstName(name: string | null | undefined): string {
@@ -151,30 +135,19 @@ export function firstName(name: string | null | undefined): string {
 }
 
 export function valuesFor(r: Recipient): { values: Record<Placeholder, string>; flags: Record<Flag, boolean>; variant: string } {
-  const n = r.planCompanies;
-  const newCount = Math.max(PLAN_MOVE_MIN_COMPANIES, n);
   const values: Record<Placeholder, string> = {
     first_name: firstName(r.name),
     brand: r.brand.name,
     site: r.brand.siteDomain,
     apps_domain: r.brand.appsDomain,
-    companies: String(r.companies),
-    plan_companies: String(n),
-    plan_monthly_old: usd((r.planUnitCents ?? 5000) * n),
-    plan_companies_new: String(newCount),
-    plan_monthly_new: usd(PLAN_MOVE_UNIT_CENTS * newCount)
+    companies: String(r.companies)
   };
   const flags: Record<Flag, boolean> = {
-    free: r.plan === "free",
-    paid: r.plan === "paid_one" || r.plan === "paid_many",
-    paid_one: r.plan === "paid_one",
-    paid_many: r.plan === "paid_many",
-    unpaid: r.plan === "unpaid",
     firmkit: r.brand.id === "firmkit",
     openpolsia: r.brand.id === "openpolsia",
     moves: r.moves
   };
-  return { values, flags, variant: `${r.brand.id}/${r.plan}${r.moves ? "" : "/bv"}` };
+  return { values, flags, variant: `${r.brand.id}${r.moves ? "" : "/bv"}` };
 }
 
 /** The blocks chosen; placeholders left in. Errors: an unknown flag, a
@@ -278,15 +251,14 @@ export function renderNotice(n: Pick<Draft, "subject" | "body">, r: Recipient): 
   return { subject, text, html, variant, unfilled: unfilled(`${subject}\n${text}`) };
 }
 
-/** The first address a reader would see written out, in any brand and plan, or null */
+/** The first address a reader would see written out, in any variant, or null */
 function addressShown(n: Pick<Draft, "subject" | "body">): string | null {
   for (const brand of ALL_BRANDS)
-    for (const plan of ["free", "paid_one", "paid_many", "unpaid"] as PlanGroup[])
-      for (const moves of [true, false]) {
-        const r = renderNotice(n, { userId: "", email: "", name: "Ann", brand, companies: 2, plan, planCompanies: plan === "free" ? 0 : 2, planUnitCents: null, moves });
-        const shown = "error" in r ? [] : writtenOut(r.html);
-        if (shown.length) return shown[0];
-      }
+    for (const moves of [true, false]) {
+      const r = renderNotice(n, { userId: "", email: "", name: "Ann", brand, companies: 2, moves });
+      const shown = "error" in r ? [] : writtenOut(r.html);
+      if (shown.length) return shown[0];
+    }
   return null;
 }
 
@@ -331,9 +303,8 @@ export async function noticeRecipients(
   const rows = ((
     await env.DB.prepare(
       `SELECT u.id, u.email, u.name, u.brand, u."createdAt" AS created_at,
-              (SELECT COUNT(*) FROM "company" c WHERE c.user_id = u.id AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)) AS companies,
-              b.subscription_status, b.subscribed_company_count, b.plan_unit_cents
-         FROM "user" u LEFT JOIN user_billing b ON b.user_id = u.id
+              (SELECT COUNT(*) FROM "company" c WHERE c.user_id = u.id AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)) AS companies
+         FROM "user" u
         WHERE ${notEvalUser("u.id")}
         ORDER BY u."createdAt", u.id`
     ).all<any>()
@@ -362,21 +333,12 @@ export async function noticeRecipients(
       excluded.invalid++;
       continue;
     }
-    // A live subscription (stripe.ts LIVE_SUBSCRIPTION_STATES). Only an
-    // active one becomes a monthly top-up (v3-subscribers.ts), so the
-    // others are "unpaid" (theirs ends)
-    const status = String(u.subscription_status || "");
-    const live = LIVE_STATES.includes(status);
-    const n = live ? Math.max(1, Number(u.subscribed_company_count) || 0) : 0;
     const r: Recipient = {
       userId: String(u.id),
       email,
       name: String(u.name || ""),
       brand: brandOf(u.brand),
       companies: Number(u.companies) || 0,
-      plan: !live ? "free" : status !== "active" ? "unpaid" : n >= 2 ? "paid_many" : "paid_one",
-      planCompanies: n,
-      planUnitCents: u.plan_unit_cents === null || u.plan_unit_cents === undefined ? null : Number(u.plan_unit_cents),
       moves: madeUnderW(env, String(u.created_at || ""))
     };
     const hash = listed.size ? await addressHash(env.OUTREACH_HASH_KEY, email) : null;

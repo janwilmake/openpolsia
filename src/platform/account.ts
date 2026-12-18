@@ -25,12 +25,12 @@
 // delete the account. The page shows what goes and what blocks it; the
 // founder types their email address and clicks (a same-origin POST,
 // worker.ts). Blocked (deletionPlan) while something can't be settled by
-// itself: a running ad campaign, an unpaid plan payment, a wallet below
+// itself: a running ad campaign, a wallet below
 // zero, a frozen ad balance, a recharge or domain purchase in flight, an
 // admin account. Then deleteAccount, in this order (each step can run
 // again: a cut-off run is finished by the hourly cron):
-//  1. the plan ends at the end of its paid period at Stripe (a Stripe
-//     refusal on the first run stops everything: nothing was deleted);
+//  1. subscriptions at Stripe end: the monthly top-up at once, an old
+//     plan's at the end of its paid period (a Stripe refusal on the first run stops everything: nothing was deleted);
 //  2. the wallet's auto-recharge off and its card forgotten;
 //  3. every connection revoked (agents stop at once);
 //  4. others' companies left as the members tool's remove does (their
@@ -146,10 +146,10 @@ const personal = (u: UserRow) => !undeliverable(u.email);
 // ---------- Stripe (replaced in the checks) ----------
 
 export const accountStripe = {
-  /** The plan's subscriptions of this customer end: a paying or trialing
-   *  one at the end of its period (no refund of a started period, terms),
-   *  one that never started at once. One whose payment failed throws
-   *  (deletionPlan blocks it first). A short line of what happened. */
+  /** The customer's subscriptions end: the monthly top-up at once; any
+   *  other (an old plan's) at the end of its period (no refund of a started
+   *  period, terms), one that never started at once, and one whose payment
+   *  failed throws. A short line of what happened. */
   async endPlan(env: Env, customer: string): Promise<string> {
     const stripe = getStripe(env);
     const subs = await stripe.subscriptions.list({ customer, status: "all", limit: 100 });
@@ -238,13 +238,6 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
 
   if (adminEmails(env).includes(u.email.toLowerCase())) blockers.push("This is an admin account: take it off ADMIN_EMAILS first.");
   if (env.ADS_SHARED_ACCOUNT_COMPANY && companies.some((c) => c.id === env.ADS_SHARED_ACCOUNT_COMPANY)) blockers.push("You own the company whose ads run on the shared ad accounts: hand it over first.");
-
-  const billing = await one<{ subscription_status: string | null }>(db, `SELECT subscription_status FROM user_billing WHERE user_id = ?`, userId);
-  if (billing?.subscription_status === "past_due" || billing?.subscription_status === "unpaid") {
-    blockers.push("Your last plan payment failed: pay it or cancel the plan on the billing page (/billing), then try again.");
-  } else if (billing?.subscription_status === "active") {
-    notices.push("Your plan ends at the end of the period you paid for. No more charges.");
-  }
 
   for (const c of await paysFor(env, userId).catch(() => [])) notices.push(`You pay for ${c.name}: that stops. It runs on its owner's wallet for ${PAYER_GRACE_DAYS} days.`);
 
@@ -885,7 +878,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
  * first; what is left of each paid lot (top-ups, recharges, monthly
  * top-ups, less what was refunded or disputed of them) and not expired is
  * refundable, newest payment first. Credit we gave (the card bonus, the
- * subscribers' credit, adjustments) and the earned builder share are
+ * old subscribers' credit, adjustments) and the earned builder share are
  * never refunded to a card.
  */
 export async function walletRefundPlan(

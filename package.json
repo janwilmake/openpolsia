@@ -49,7 +49,7 @@
     "check:admin-audit": "node scripts/check.mjs admin-audit",
     "check:app-auth": "node scripts/check.mjs app-auth",
     "check:app-crons": "node scripts/check.mjs app-crons",
-    "check:plan-wake": "node scripts/check.mjs plan-wake",
+    "check:old-plan": "node scripts/check.mjs old-plan",
     "check:email-layout": "node scripts/check.mjs email-layout",
     "check:mail-domain": "node scripts/check.mjs mail-domain",
     "check:stripe": "node scripts/check.mjs stripe",
