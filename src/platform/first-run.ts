@@ -16,7 +16,7 @@
 //      start-my-business skill, the plan as plans/first-7-days.md and the
 //      summary in FIRM.md;
 //   4. not connecting: /start/plan (signed in), where they paste the plan and
-//      the summary. Kept for their account (first_plan, migration 0175), shown
+//      the summary. Kept for their account (first_plan, migration 0176), shown
 //      to the admins (/admin/onboarding), given to their AI once it connects
 //      (whoami firstPlan, mcp-account.ts). Never in a link.
 //

@@ -53,7 +53,7 @@ db.exec(`
   CREATE TABLE admin_token (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
   CREATE TABLE admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, company_id TEXT, detail TEXT);
 `);
-for (const m of ["0068_user_country", "0127_founder_intro", "0151_waitlist_contact", "0164_founder_step", "0170_company_step", "0172_founder_profile", "0175_first_plan"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0068_user_country", "0127_founder_intro", "0151_waitlist_contact", "0164_founder_step", "0170_company_step", "0172_founder_profile", "0176_first_plan"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 
 const now = Date.now();
 const daysAgo = (n: number) => new Date(now - n * 86_400_000).toISOString();
