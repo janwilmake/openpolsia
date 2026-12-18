@@ -252,16 +252,17 @@ const count = (step: string, detail = "") => Number(q(`SELECT COALESCE(SUM(n), 0
 
 // ---------- The landing page ----------
 
-await test("landing: one promise, the AIs, the waiting list's form, Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
+await test("landing: one promise, the AIs, Start (then the interview), Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
   const html = await (await new Browser().get("/")).text();
-  assert.equal((html.match(/class="cta"/g) || []).length, 1);
-  assert.ok(html.includes('<form class="join" method="post" action="/waitlist" novalidate>') && html.includes('<button class="cta" type="submit">GO<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>'));
-  const join = html.match(/<form class="join"[\s\S]*?<\/form>/)![0];
-  assert.ok(join.includes('name="url" type="url" inputmode="url" autocomplete="off"') && !join.includes('type="email"') && join.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>') && join.includes('placeholder="linkedin.com/in/yourname" data-ph="linkedin.com/in/yourname|rosebakery.com|instagram.com/yourname"'), "a label people see, LinkedIn first; no email field");
+  assert.equal((html.match(/class="cta[ "]/g) || []).length, 1);
+  // Start (18 Dec 2026): sign in, then the interview by their own AI (first-run.ts); no website field on the home page
+  assert.ok(html.includes('<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">Start<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>'));
+  assert.ok(!html.includes('action="/waitlist"') && !html.includes('id="w-url"'), "no field");
+  assert.ok(html.includes('<p class="snote">Sign in with Google or email. Then your own AI interviews you for 5 minutes and makes a 7-day plan for your business.</p>'));
   assert.ok(!html.includes("Free to start") && html.includes('<div class="device">') && html.includes("Reply to Claude"), "the Claude app on a phone");
   assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
-  assert.ok(html.includes("<p class=\"nobiz\">No business yet? Paste your LinkedIn. You'll shape your idea with your AI after signing in.</p>"));
+  assert.ok(html.includes("<p class=\"nobiz\">No business yet? Fine: in the interview your AI helps you pick one.</p>"));
   // The two apps as on a phone: their icons
   assert.match(html, /<p class="sub">Works with your <span class="app"><span class="ic" style="background:#000"><svg [^>]+><path [^>]+><\/svg><\/span>Grok Bot<\/span> or <span class="app"><span class="ic" style="background:#D97757"><svg [^>]+><path [^>]+><\/svg><\/span>Claude<\/span>\. Ready in minutes\.<\/p>/);
   assert.ok(html.includes('<a href="/dashboard" data-sign-in>Sign in</a>'));
@@ -350,7 +351,7 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.doesNotMatch(welcome.html, /<img|<table|el-/, "a plain letter");
   assert.equal(
     welcome.text,
-    "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up with rose-bakery.example.com, cool!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nCheers,\nJan\n"
+    "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up with rose-bakery.example.com, cool!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nRather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://openpolsia.com/start/interview\n\nCheers,\nJan\n"
   );
   const note = mailsTo("admin@example.com", before).at(-1)!;
   assert.equal(note.subject, "Waiting list: wl-wendy@example.com");
@@ -667,8 +668,8 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     assert.equal(only(win), only(page), lang + ": one source");
     // Next to the terms: the emails after sign-up, its box the no, unticked (mail-steps.ts)
     assert.ok(win.includes(`<p class="agree mail-line"><input type="hidden" name="mail_line" value="${lang}">${s.signIn.mailLine.replace("{brand}", "OpenPolsia").replaceAll("'", "&#39;")} <label><input type="checkbox" name="mail_no" value="1">${s.signIn.mailNo}</label></p></form>`), lang + ": the line about emails");
-    assert.ok(html.includes(`<label for="w-url">${s.landing.url}</label>`), lang);
-    for (const ph of html.match(/data-ph="([^"]+)"/)![1].split("|")) assert.ok(!EMAIL_TYPED.test(ph) && waitlistUrl(ph), ph);
+    // Start, in each language, then the interview (first-run.ts); no field on the home page
+    assert.ok(html.includes(`data-next="/start/interview">${s.landing.start}<svg`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && !html.includes('id="w-url"'), lang);
     assert.doesNotMatch(html, / on(?:click|submit|input)=|<script[^>]+src=|<link rel="(?:preload|preconnect)"/);
   }
   for (const path of ["/for/hiring", "/for/teams", "/for/smb"]) {
@@ -679,7 +680,7 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
   }
   assert.ok(!(await (await new Browser().get("/pricing")).text()).includes('<dialog class="si"'), "only where the form is");
   // The script: what it fetches, only in the handlers
-  assert.deepEqual([...JOIN_SCRIPT.matchAll(/fetch\("([^"]+)"/g)].map((m) => m[1]), ["/waitlist", "/api/auth/get-session"]);
+  assert.deepEqual([...JOIN_SCRIPT.matchAll(/fetch\("([^"]+)"/g)].map((m) => m[1]), ["/api/auth/get-session", "/waitlist"]);
   new Function(JOIN_SCRIPT);
   // Its rule for an app's browser is the server's
   const app = new RegExp(IN_APP_SOURCE);
@@ -1168,12 +1169,12 @@ await test("landing: an address per language with canonical and hreflang; the ro
     assert.ok(html.includes(`<html lang="${langTag(lang)}">`) && html.includes(`<link rel="canonical" href="${ORIGIN}${landingPath(lang)}" />`), lang);
     for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `${lang} > ${l}`);
     assert.ok(html.includes(`hreflang="x-default" href="${ORIGIN}/" />`));
-    assert.equal((html.match(/class="cta"/g) || []).length, 1);
+    assert.equal((html.match(/class="cta[ "]/g) || []).length, 1);
     // The line names the two AIs (chips), the description says what it does
-    const { sub, description, cta } = LANGS[lang].landing;
+    const { sub, description, start } = LANGS[lang].landing;
     assert.ok(sub.includes("{grokBot}") && sub.includes("{claude}"), lang);
     assert.equal(html.split(description).length - 1, 2, lang);
-    assert.ok(html.includes(`<button class="cta" type="submit">${cta}<svg`) && html.includes(`name="lang" value="${lang}"`), lang);
+    assert.ok(html.includes(`<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">${start}<svg`), lang);
     assert.doesNotMatch(html, /\{\{|\{brand\}/);
     assert.match(res.headers.get("cache-control")!, /private/);
     assert.match(res.headers.get("vary")!, /Accept-Language.*Cookie/);
@@ -1181,7 +1182,7 @@ await test("landing: an address per language with canonical and hreflang; the ro
   const nl = await new Browser(CHROME, FIRMKIT, "nl-NL,nl;q=0.9").get("/");
   assert.equal(nl.status, 200);
   const html = await nl.text();
-  assert.ok(html.includes(LANGS.nl.landing.cta) && html.includes('canonical" href="https://openpolsia.com/nl"'));
+  assert.ok(html.includes(`>${LANGS.nl.landing.start}<svg`) && html.includes('canonical" href="https://openpolsia.com/nl"'));
   for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `firmkit.ai > ${l}`);
   assert.doesNotMatch(withoutSeoTags(html).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
   const bot = await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", ORIGIN, "nl").get("/");
@@ -1523,7 +1524,7 @@ await test("onboarding: who came in, each by one way (the one that came first), 
   assert.ok(b.weeks.slice(1).every((x) => x.views === null) && brandSection(b).includes("Firmkit"));
   const html = onboardingSection(rows, before);
   assert.ok(!html.includes("@") && onboardingSection(null).includes("Not available") && html.includes("7 days before"));
-  assert.ok(html.indexOf("Came in") < html.indexOf("Waiting list (home page form) <strong>3</strong>") && html.indexOf("Invite / handover") < html.indexOf("<td>Signed in") && html.indexOf("Allowed") < html.indexOf("Social connected") && html.indexOf("Social connected") < html.indexOf("Ready for voice"));
+  assert.ok(html.indexOf("Came in") < html.indexOf("Website (Start or a door form) <strong>3</strong>") && html.indexOf("Invite / handover") < html.indexOf("<td>Signed in") && html.indexOf("Allowed") < html.indexOf("Social connected") && html.indexOf("Social connected") < html.indexOf("Ready for voice"));
   assert.ok(html.includes("<td><strong>6</strong></td><td>86%</td>"), "signed in: its share of all who came in");
 });
 

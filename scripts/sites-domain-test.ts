@@ -468,7 +468,7 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   r = await get(env, "https://firmkit.ai/");
   assert.equal(r.status, 200);
   const home = await r.text();
-  assert.match(home, /<form class="join" method="post" action="\/waitlist" novalidate>/);
+  assert.ok(home.includes('<a class="cta start" href="/start/interview"'), "Start (first-run.ts)");
   // openpolsia.com only in its addresses for search engines (site-seo.ts)
   assert.doesNotMatch(withoutSeoTags(home), /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
   assert.ok(home.includes('<link rel="canonical" href="https://openpolsia.com/" />'));

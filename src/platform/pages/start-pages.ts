@@ -238,7 +238,7 @@ export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }):
   return shell(v, s.ai.title, `${o.draft ?? ""}${joined(v, s)}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
 }
 
-const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean; /** On one line, cut off: a long link */ one?: boolean } = {}) =>
+export const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean; /** On one line, cut off: a long link */ one?: boolean } = {}) =>
   `<div class="copy${o.say ? " say" : ""}${o.one ? " one" : ""}"><code>${esc(text)}</code><button type="button" data-copy${o.install ? " data-install" : ""}>${esc(s.connect.copy)}</button></div>`;
 
 /** The steps of one AI: as few as it needs */
@@ -359,7 +359,7 @@ ${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.ideas ? `<p><a class
 const js = (v: string) => JSON.stringify(v).replace(/</g, "\\u003c");
 
 /** Copy buttons, and the install click noted (which AI, nothing else) */
-const copyScript = (s: Strings) => `
+export const copyScript = (s: Strings) => `
 (function () {
   var wait = document.getElementById("wait"), noted = false;
   function note() {

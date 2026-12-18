@@ -256,7 +256,7 @@ const STEP_WORDS: Record<OnboardingStep, [name: string, title: string]> = {
   voice: ["Ready for voice", "Always allow in their AI (said, or seen: 3 calls in 10 s) and Confirm in the chat on"]
 };
 const WAY_WORDS: Record<Way, [name: string, title: string]> = {
-  home: ["Waiting list (home page form)", "An account made on the website: the home page's form or its sign-in"],
+  home: ["Website (Start or a door form)", "An account made on the website: the home page's Start (then the interview), a door page's form, or its sign-in"],
   direct: ["Straight from their AI", "An account made on the sign-in page their AI opened"],
   invite: ["Invite / handover", "Invited, with no account before: to a team, or a company handed over"]
 };

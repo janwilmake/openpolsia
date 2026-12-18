@@ -10,8 +10,10 @@ export const de: Strings = {
     url: "Deine Website oder Social-URL (z. B. LinkedIn)",
     isEmail: "Wir brauchen eine Website oder ein Social-Profil, keine E-Mail",
     phName: "deinname",
-    noBiz: "Noch kein Unternehmen? Füg dein LinkedIn ein. Nach dem Anmelden formst du deine Idee mit deiner KI.",
+    noBiz: "Noch kein Unternehmen? Kein Problem: Im Interview hilft dir deine KI, eins zu finden.",
     cta: "LOS",
+    start: "Starten",
+    startNote: "Melde dich mit Google oder per E-Mail an. Dann interviewt dich deine eigene KI 5 Minuten lang und macht einen 7-Tage-Plan für dein Unternehmen.",
     badUrl: "Deine Website oder ein Social-Media-Profil, etwa linkedin.com/in/deinname oder example.com.",
     thanksTitle: "Du stehst auf der Warteliste.",
     thanks: "Wir lassen nach und nach Leute rein und schreiben dir, wenn du dran bist.",
@@ -298,5 +300,31 @@ Anders überlegt? Klick auf "Remove Jan": {site}/dashboard`,
 - Oder antworte auf diese E-Mail mit dem, was du möchtest, und Jan macht es.
 
 Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchtest, klick auf "Remove Jan": {site}/dashboard`
+  },
+  interview: {
+    title: "Lass dich von deiner KI interviewen",
+    sub: "5 Minuten. Sie schaut sich dein Unternehmen oder deine Idee an, stellt ein paar Fragen und macht einen 7-Tage-Plan: ein Schritt pro Tag, je etwa 15 Minuten.",
+    claudeHint: "Web, Desktop oder Handy-App",
+    grokBotHint: "Die App von Grok Bot",
+    message: "Lies {url} und folge der Anleitung: Interview mich zu meinem Unternehmen und mach meinen 7-Tage-Plan. Wenn du keine Links öffnen kannst, sag es mir, dann füge ich den Text ein.",
+    send: "Sie öffnet sich mit der ersten Nachricht schon ausgefüllt. Tippe auf Senden.",
+    other: "Eine andere KI? Kopiere diese Nachricht",
+    whole: "Öffnet sie keine Links? Kopiere das ganze Interview",
+    person: "Lieber mit einem Menschen sprechen?",
+    call: "Termin buchen",
+    number: "Nummer hinterlassen",
+    pasteAsk: "Deine KI hat den Plan gemacht, aber du hast sie nicht verbunden?",
+    pasteLink: "Speichere den Plan hier",
+    planTitle: "Speichere deinen Plan",
+    planSub: "Füge die Zusammenfassung und den 7-Tage-Plan deiner KI ein. Nur du und Jan sehen ihn, und deine KI liest ihn, sobald du sie verbindest.",
+    summaryLabel: "Dein Unternehmen in einem Absatz",
+    planLabel: "Dein 7-Tage-Plan",
+    save: "Speichern",
+    saved: "Gespeichert. Jan sieht ihn und meldet sich vielleicht. Als Nächstes: Verbinde deine KI, damit sie den Plan in deinem Unternehmen speichert und Tag 1 mit dir baut.",
+    connect: "KI verbinden",
+    tooLong: "Zu lang: höchstens {max} Zeichen.",
+    empty: "Füge beides ein: die Zusammenfassung und den Plan.",
+    failed: "Das wurde nicht gespeichert, sorry. Versuch es gleich noch mal.",
+    back: "Zurück"
   }
 };

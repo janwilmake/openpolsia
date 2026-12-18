@@ -76,6 +76,7 @@ import { withFirstTouch } from "./signup-source";
 import { recordAccepted } from "./terms-versions";
 import { WAITLIST_THANKS_PATH, keepFromLink, rememberForLink } from "./waitlist";
 import { waitlistOn, type Env } from "./types";
+import { FIRST_RUN_PATH } from "./first-run";
 import { brandOfHost } from "./brand";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { AGREED, CONSENT_HEADERS, signInPageHTML, teamPageHTML } from "../mcp/pages/mcp-consent";
@@ -116,14 +117,15 @@ export function safeNext(raw: string | null | undefined, origin: string): string
  *  start flow (start-flow.ts), paying for a company (payer.ts, from an
  *  email) or the waiting list's thank-you page or call block (waitlist.ts), without a query;
  *  anything else (an OAuth consent, an approval) is the dashboard. */
-const LINK_NEXT = [/^\/waitlist\/(?:thanks|call)$/, /^\/dashboard(?:\/[A-Za-z0-9_-]{1,80}){0,2}$/, /^\/account$/, /^\/invite\/opiv_[A-Za-z0-9_-]{43}$/, /^\/transfer\/opxf_[A-Za-z0-9_-]{43}$/, /^\/pay\/[\w-]{1,100}$/];
+const LINK_NEXT = [/^\/waitlist\/(?:thanks|call)$/, /^\/start\/(?:interview|plan)$/, /^\/dashboard(?:\/[A-Za-z0-9_-]{1,80}){0,2}$/, /^\/account$/, /^\/invite\/opiv_[A-Za-z0-9_-]{43}$/, /^\/transfer\/opxf_[A-Za-z0-9_-]{43}$/, /^\/pay\/[\w-]{1,100}$/];
 export function linkNext(raw: string | null | undefined, origin: string): string {
   const next = safeNext(raw, origin);
   return LINK_NEXT.some((re) => re.test(next)) || isStartPath(next) ? next : HOME;
 }
 
 /** Where the first sign-in of a new account goes when it has no place of its
- *  own to go (the dashboard): the waiting list's page (waitlist.ts). Every
+ *  own to go (the dashboard): the interview with their own AI (first-run.ts;
+ *  until 18 Dec 2026 the waiting list's page, waitlist.ts). Every
  *  later one: where it was going. (An emailed link for someone on their way
  *  to a page linkNext doesn't allow goes to the dashboard, which tells them
  *  to go back there: OWN.) */
@@ -132,7 +134,7 @@ export function linkNext(raw: string | null | undefined, origin: string): string
  *  dashboard says so (account-pages.ts NOTICES) instead of the waiting list */
 const OWN = /^(?:1|page)$/;
 const ownOf = (next: string): string => (next.split("?")[0] === HOME ? "" : next.startsWith("/oauth/") ? "1" : "page");
-const firstStop = (env: Env, next: string): string | undefined => (next.split("?")[0] === HOME && waitlistOn(env) ? WAITLIST_THANKS_PATH : undefined);
+const firstStop = (env: Env, next: string): string | undefined => (next.split("?")[0] === HOME && waitlistOn(env) ? FIRST_RUN_PATH : undefined);
 
 /** The key an IP is counted by: an IPv6 address by its /64 */
 export function ipPrefix(ip: string): string {

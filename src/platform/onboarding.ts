@@ -1,6 +1,7 @@
 // A brand-new founder's first company. Nobody is asked about it on a page
-// any more (16 December 2026): the home page takes a website or social
-// profile for the waiting list (waitlist.ts), and someone who connects an AI
+// any more (16 December 2026): after the home page's sign-in their own AI
+// interviews them and makes a 7-day plan (first-run.ts, 18 December 2026;
+// the plan they saved there: whoami firstPlan), and someone who connects an AI
 // straight away signs in, allows it and is back in their AI. There the AI
 // asks one short question in the chat (firstCompanyStep, said in whoami and
 // the server instructions: mcp-account.ts, mcp.ts) and makes the company.
@@ -25,6 +26,7 @@ export const FIRST_QUESTION = "What's your website or LinkedIn (or another socia
 export function firstCompanyStep(): string {
   return (
     `The founder has no company yet. Ask them this one question, in their language, and nothing else first: "${FIRST_QUESTION}" ` +
+    `Not when they come from OpenPolsia's interview (this chat has their 7-day plan and business summary, or whoami's firstPlan has the ones they saved): then make the company from the summary as below, with their OK save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and build day 1 with them. ` +
     `A link: look at that public page only. Their business: createCompany {"method": "existing", "text": "<the business in a line>", "link": "<the link>"} (the link is kept with their profile, so we can look at it too). A page about them, not a business: ask in one line what they want to start. ` +
     `An idea: createCompany {"method": "idea", "text": "<their sentence>"}. ` +
     `Then at once the start-my-business skill, step "Live in minutes": name and address, the founder's one yes to put the page live there, then the landing page with a working sign-up form, live; give them the address.`

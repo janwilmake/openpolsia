@@ -75,6 +75,7 @@ import { backfillSocialData } from "../capabilities/social/social-retention";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { fieldCounts, waitlistForAdmin } from "./waitlist";
+import { firstRunCounts } from "./first-run";
 import { adminOnboardingResponse, onboardingRows, profileChange, saveProfile } from "./pages/admin-onboarding";
 import { oldFormsDryRun } from "./old-forms-gate";
 import type { SaveOldForms } from "../capabilities/hosting/static-signups";
@@ -646,6 +647,14 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/waitlist" && method === "GET") {
     await audit(env, actor, request);
     return json({ waiting: await waitlistForAdmin(env.DB, Number(url.searchParams.get("limit")) || 500).catch(() => null), field: await fieldCounts(env.DB).catch(() => null) });
+  }
+  // The first run (first-run.ts): per day of sign-up, new accounts and of
+  // those who opened their AI from the interview page, pasted a plan, had it
+  // saved in a company, connected an AI (?days=1..90, default 30)
+  if (path === "/admin/api/first-run" && method === "GET") {
+    await audit(env, actor, request);
+    const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days")) || 30));
+    return json({ days, perDay: await firstRunCounts(env.DB, days, Date.now(), adminEmails(env)).catch(() => null) });
   }
   // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   if (path === "/admin/api/signup-sources" && method === "GET") {

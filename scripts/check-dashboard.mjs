@@ -1216,7 +1216,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // The landing page with its shared parts (pages/landing.ts)
   const lp = m.landingHTML(landing);
   check("landing page: every text filled in, the Claude app on a phone", !/<!--lp:|\{\{|\{brand\}|\{grokBot\}|\{claude\}/.test(lp) && lp.includes('<div class="device">'));
-  check("landing page: one button, GO (the waiting list)", (lp.match(/class="cta"/g) || []).length === 1 && lp.includes('<form class="join" method="post" action="/waitlist" novalidate>') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
+  check("landing page: one button, Start (sign in, then the interview: first-run.ts)", (lp.match(/class="cta[ "]/g) || []).length === 1 && lp.includes('<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">') && !lp.includes('action="/waitlist"') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
   const also = m.alsoWorksIn();
   const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
   const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);

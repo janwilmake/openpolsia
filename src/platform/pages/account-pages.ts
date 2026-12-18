@@ -14,7 +14,7 @@
 //   arrow that closes it to one line of totals (totalsHtml, TREE_SCRIPT);
 //   for its owner a bin, a menu that asks their AI to delete it
 //   (deleteCompany: Open in Claude, Open in Grok, Copy prompt); Turn on
-//   daily ideas (routines-button.ts) and Add to ▾. With none: the waiting list's block for who is on it
+//   daily ideas (routines-button.ts) and Add to ▾. With none: the interview (first-run.ts) for who has nothing yet
 //   (waitlist.ts standing), their open invites, else the signed-in address and Get started; and Use
 //   another account (Log out, then the sign-in page).
 // - /dashboard/<company>: one company: its addresses (own domains with
@@ -46,7 +46,8 @@ import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { MAIL_STEPS_LABEL, mailStepsHint } from "../mail-steps";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
-import { ALSO_CSS, WAITLIST_CSS, alsoWorksIn, waitlistBlock, type WaitlistView } from "./landing";
+import { ALSO_CSS, alsoWorksIn, type WaitlistView } from "./landing";
+import { interviewCard } from "./first-run-pages";
 import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { forCompany, stepOfId, type StepId } from "../founder-step";
@@ -750,7 +751,8 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
 }
 
 /** /dashboard: every company of the founder's, one row each; none: the
- *  waiting list's block (waiting: they are on it), their open invites, or
+ *  interview with their own AI (waiting: no company, team or AI yet;
+ *  first-run.ts), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
 export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
@@ -779,7 +781,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
     ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? getPaidButton(i.getPaid.country, i.getPaid.forAll) : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
-    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<style>${WAITLIST_CSS}</style>${waitlistBlock(i.waiting.lang, { ...i.waiting, from: "dashboard" })}
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${interviewCard(i.waiting.lang)}
 <div class="empty">${who}</div>${loose}`
     : i.invites?.length || i.passing
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>

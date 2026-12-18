@@ -219,7 +219,11 @@ export function waitlistPhone(raw: unknown): string | null {
   return /^\d{6,15}$/.test(digits) ? (intl ? "+" : "") + digits : null;
 }
 
-/** Jan's welcome email: plain text, in his words (approved 15 Dec 2026).
+/** The interview after sign-in (first-run.ts FIRST_RUN_PATH; not imported: first-run.ts imports this) */
+const INTERVIEW_PATH = "/start/interview";
+
+/** Jan's welcome email: plain text, in his words (approved 15 Dec 2026; the
+ *  interview's line added 18 Dec 2026, for Jan to read in the PR).
  *  name: the account's; only a plain first name is used. Without a link it
  *  asks for one, on the page that has the field and the number */
 export function janWelcome(brand: Brand, name: string | null | undefined, link: string | null): { subject: string; text: string; personal: true; look: Look } {
@@ -233,7 +237,8 @@ export function janWelcome(brand: Brand, name: string | null | undefined, link: 
       links: [
         { url: `https://${brand.siteDomain}/call`, words: "grab a time here" },
         { url: `https://${brand.siteDomain}${WAITLIST_CALL_PATH}`, words: "leave your number here" },
-        { url: `https://${brand.siteDomain}${WAITLIST_CALL_PATH}`, words: "Drop them here" }
+        { url: `https://${brand.siteDomain}${WAITLIST_CALL_PATH}`, words: "Drop them here" },
+        { url: `https://${brand.siteDomain}${INTERVIEW_PATH}`, words: "let your own AI interview you" }
       ]
     },
     text: `${hey}
@@ -247,6 +252,8 @@ Curious what you're working on. ${
 
 Easiest is a quick call: grab a time here https://${brand.siteDomain}/call, or leave your number on that same page and I'll ring you.`
     }
+
+Rather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://${brand.siteDomain}${INTERVIEW_PATH}
 
 Cheers,
 Jan
