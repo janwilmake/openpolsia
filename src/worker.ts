@@ -42,6 +42,7 @@ import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handleWeeklyReviewStop, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
+import { mailDnsTick } from "./capabilities/email/mail-dns";
 import { mailNumbers, mailNumbersLine } from "./capabilities/email/mail-numbers";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import { sweepDomains } from "./capabilities/domains/domains";
@@ -495,7 +496,17 @@ const worker = {
       // Email domains that aren't verified yet (mail-domain.ts)
       // Claude's auto-connect (claude-org.ts): is each domain still the company's, asked outside about daily
       ctx.waitUntil(checkTrusts(env).then((r) => r.asked && console.log("auto-connect domains", JSON.stringify(r))).catch((e) => console.log("auto-connect domain check failed", String(e).slice(0, 120))));
-      ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
+      ctx.waitUntil(
+        checkMailDomains(env)
+          .catch((e) => console.log("mail domain check failed", String(e).slice(0, 120)))
+          // Just verified: its DMARC and SPF put right where the DNS is ours
+          .then(() => mailDnsTick(env))
+          .catch((e) => console.log("mail dns check failed", String(e).slice(0, 120)))
+          // ... then, once an hour (the :00 run), each other one once a day and those left without DMARC
+          // (after the first, in one invocation: never two runs on one domain at once)
+          .then(() => (new Date(controller.scheduledTime).getUTCMinutes() < 15 ? mailDnsTick(env, { all: true }) : 0))
+          .catch((e) => console.log("mail dns daily failed", String(e).slice(0, 120)))
+      );
       // ... and email on own domains paused or back with the owner's gate
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet

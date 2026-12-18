@@ -81,7 +81,7 @@ With FIRM.md done, propose the improved page in six lines: the design direction 
 
 ## 5. The email address
 
-The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the live page with its link, FIRM.md, the plan) and the next three steps. The founder's own domain comes later, only when they ask: `setupDomain` connects it to the website, `domainStatus steps` gives the records to add at their provider and what is still missing, and `setupEmail domain` (needs a saved card) puts the company's email on it (domains-and-email.md). No domain yet and they want one: when `domainStatus` has price, check one that fits the company (it suggests free endings when taken), say the price, and give them its buy link; they pay there, and it goes on the website by itself.
+The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the live page with its link, FIRM.md, the plan) and the next three steps. The founder's own domain comes later, only when they ask: then propose its complete setup in one go (domains-and-email.md; email needs a saved card). No domain yet and they want one: when `domainStatus` has price, check one that fits the company (it suggests free endings when taken), say the price, and give them its buy link; they pay there, and it goes on the website by itself.
 
 ## 6. The first customers
 

@@ -5475,7 +5475,13 @@ await test("email on the company's domain: set up (records), change the address,
       assert.equal(r.json.default, true, "the website's domain");
       assert.deepEqual(r.json.records.map((x: any) => x.type), ["TXT"]);
       assert.equal(lastC1Note(), "(Note: An outside agent (MCP) set up email on `acme-shop.com`.)");
-      assert.match((await s7("setupMailDomain", { domain: "acme-shop.com" })).json.error, /already set up/);
+      // Asked again: its records checked (mail-dns.ts); its DNS isn't ours here, so advice only
+      const again = await s7("setupMailDomain", { domain: "acme-shop.com" });
+      assert.equal(again.isError, false, JSON.stringify(again.json));
+      assert.equal(again.json.address, "hello@acme-shop.com");
+      assert.match(again.json.note, /at the founder's provider: they add or change each record marked fix there/);
+      assert.equal(again.json.fixed, undefined, "nothing written in a zone that isn't ours");
+      assert.ok(again.json.mailRecords.some((c: any) => c.name === "DMARC"));
       const lp = await s7("setupMailDomain", { domain: "acme-shop.com", localPart: "team" });
       assert.equal(lp.json.address, "team@acme-shop.com");
       assert.equal(lastC1Note(), "(Note: An outside agent (MCP) changed the company's email address to `team@acme-shop.com`.)");

@@ -26,6 +26,29 @@ interface DohResult {
 
 const clean = (s: string) => String(s || "").trim().toLowerCase().replace(/\.$/, "");
 
+/** A domain registered this recently is on Spamhaus's Zero Reputation
+ *  Domain list (ZRD: first seen in the last 24 hours), and spam filters
+ *  that use it (SpamAssassin's URIBL_ZRD, Fastmail: +6, spam alone) send an
+ *  email that names it to Spam, as a link or as plain text: its own email
+ *  too (From, links). Bought here: domain_registration says when; else
+ *  registeredAt (RDAP). */
+export const NEW_DOMAIN_QUIET_MS = 26 * 3600_000;
+
+/** When a domain was registered (ISO), from its registry's RDAP (rdap.org
+ *  finds it), or null: no answer within 5 seconds, or none given. Only
+ *  the domain's name is sent; the answer is only read for one date. */
+export async function registeredAt(domain: string): Promise<string | null> {
+  try {
+    const res = await fetch(`https://rdap.org/domain/${encodeURIComponent(clean(domain))}`, { headers: { accept: "application/rdap+json" }, signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { events?: { eventAction?: unknown; eventDate?: unknown }[] };
+    const at = (j.events || []).find((e) => e?.eventAction === "registration")?.eventDate;
+    return typeof at === "string" && Number.isFinite(Date.parse(at)) ? new Date(Date.parse(at)).toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One DNS question. null when the resolver can't be reached. */
 export async function doh(name: string, type: keyof typeof TYPES, resolver: keyof typeof RESOLVERS = "cf"): Promise<DohResult | null> {
   try {

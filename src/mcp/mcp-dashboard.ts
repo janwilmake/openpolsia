@@ -45,6 +45,7 @@ import { catchallView, companyCatchalls, removeCatchall } from "../capabilities/
 import { dnsMoveView, getDnsMove, startDnsMove } from "../capabilities/domains/domain-dns-move";
 import { getDomain } from "tldts";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
+import { applyMailDns, knownRegisteredAt, type MailDnsResult } from "../capabilities/email/mail-dns";
 import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, mailRemoveOn, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
 import { mailDomainOfHost, ownDomainAddress, replyCopyList, setReplyCopy, verifiedMailDomains } from "../capabilities/email/mail";
@@ -268,6 +269,8 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   }
   const m = (await listMailDomains(ctx.db, ctx.companyId)).find((r) => zones.has(r.domain) || host.endsWith("." + r.domain));
   const mail = m ? await mailView(ctx, m) : undefined;
+  // Its mail records (mail-dns.ts), read only: DKIM, SPF, DMARC, MX, leftovers
+  const mailDns = m && m.status === "verified" ? await applyMailDns(env, ctx.companyId, m.domain, { write: false, row: m }) : null;
   // The catch-all of the domain (domain-catchall.ts): every subdomain to one app
   const c = (await companyCatchalls(ctx.db, ctx.companyId)).filter((x) => zones.has(x.zone) || host.endsWith("." + x.zone)).map(catchallView)[0];
   const catchAll = c && { ...c, status: c.live ? `live: every subdomain of ${c.zone} (one level) goes to ${c.app}` : `not live yet${c.problem ? `: ${c.problem}` : ""} (we retry by ourselves)` };
@@ -285,7 +288,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       companyDomains: (own || []).map((r) => r.hostname)
     };
   }
-  const progress = await progressOf(ctx, { host, zone: getDomain(host) || host, facts, mailRow: m ?? null, mailFacts: mail ? mailFactsOf(m!, mail, cf && origin) : null, dnsMove: moveRow && moveRow.company_id === ctx.companyId ? moveRow : null });
+  const progress = await progressOf(ctx, { host, zone: getDomain(host) || host, facts, mailRow: m ?? null, mailFacts: mail ? mailFactsOf(m!, mail, cf && origin, mailDns) : null, dnsMove: moveRow && moveRow.company_id === ctx.companyId ? moveRow : null });
   return {
     domain: host,
     progress,
@@ -321,9 +324,10 @@ function recordRows(s: DomainStatus): ProgressRecord[] {
   }));
 }
 
-function mailFactsOf(row: MailDomainRow, v: Awaited<ReturnType<typeof mailView>>, cfOrigin: string | false): MailFacts {
+function mailFactsOf(row: MailDomainRow, v: Awaited<ReturnType<typeof mailView>>, cfOrigin: string | false, dns: MailDnsResult | null = null): MailFacts {
   const status = v.status.startsWith("paused") ? "paused" : row.status;
   return {
+    ...(dns?.checks.length ? { checks: dns.checks.map(({ key, name, state, todo, weFix }) => ({ key, name, state, todo, ...(weFix ? { weFix } : {}) })), dnsHere: dns.ours, ...(dns.ask ? { ask: dns.ask } : {}), ...(dns.hint ? { hint: dns.hint } : {}) } : {}),
     domain: v.domain,
     address: v.address,
     status,
@@ -372,7 +376,8 @@ async function progressOf(
     domain: o.zone,
     path: first.path,
     zoneActive: base.zoneOurs && (!o.dnsMove || o.dnsMove.state === "active"),
-    registeredAt: registration?.registered_at ?? null,
+    // Moved here: when it was registered, as looked up once (never from this polled view)
+    registeredAt: registration?.registered_at ?? (first.path === "moved" ? await knownRegisteredAt(ctx.db, o.zone) : null),
     siteRecordsDone: records?.state === "done"
   }).catch(() => null);
   return domainProgress({ ...base, mailStart });
@@ -406,13 +411,34 @@ async function startMail(ctx: ToolContext, domain: string, localPart?: string, m
     }
     return { error: r.error };
   }
-  // Its zone is ours (bought or moved here): the records are made now
+  // Its zone is ours (bought or moved here): the records are made now,
+  // with its DMARC and SPF put right (mail-dns.ts)
   const here = await mailRecordsHere(ctx.env!, ctx.companyId, r.row.domain);
   const fresh = (await getMailDomain(ctx.db, ctx.companyId, r.row.domain)) || r.row;
+  const dns = await applyMailDns(ctx.env!, ctx.companyId, fresh.domain, { row: fresh });
   const view = await mailView(ctx, fresh);
   const apps = (await appSenders(ctx))(view.domain);
-  if (here) return { ...view, apps, recordsAdded: here.done ? "all" : here.error || `${here.left} left` };
-  return { ...view, apps };
+  const young = dns?.checks.find((c) => c.key === "age" && c.state === "waiting");
+  const more = { ...(dns?.fixed.length ? { alsoFixed: dns.fixed } : {}), ...(young ? { warning: `${young.todo}. Send what matters from the shared address until then (sendMail from).` } : {}) };
+  if (here) return { ...view, apps, recordsAdded: here.done ? "all" : here.error || `${here.left} left`, ...more };
+  return { ...view, apps, ...more };
+}
+
+/** setupEmail domain on a domain set up already: its records checked, and
+ *  put right where its DNS is ours (Resend's missing ones, DMARC, SPF). The
+ *  founder's own ask: our DMARC goes in again even after they removed it
+ *  (force). emailSetupStatus only reads. */
+async function fixMail(ctx: ToolContext, row: MailDomainRow) {
+  const here = await mailRecordsHere(ctx.env!, ctx.companyId, row.domain);
+  const dns = await applyMailDns(ctx.env!, ctx.companyId, row.domain, { force: true });
+  const view = await mailView(ctx, (await getMailDomain(ctx.db, ctx.companyId, row.domain)) || row);
+  return {
+    ...view,
+    apps: (await appSenders(ctx))(view.domain),
+    ...(here && !here.done ? { recordsLeft: here.error || `${here.left} left` } : {}),
+    ...(dns ? { mailRecords: dns.checks.map(({ name, state, todo, record }) => ({ name, state, todo, ...(record && !dns.ours && state === "fix" ? { record } : {}) })), ...(dns.fixed.length ? { fixed: dns.fixed } : {}), ...(dns.failed.length ? { failed: dns.failed } : {}) } : {}),
+    note: dns?.ours ? "Its DNS is here: what could be put right was." : "Its DNS is at the founder's provider: they add or change each record marked fix there (you can't)."
+  };
 }
 
 /** setupDomain connect on the website's domain: email starts by itself
@@ -435,7 +461,7 @@ async function autoMail(ctx: ToolContext, zone: string): Promise<Record<string, 
       domain: zone,
       path: reg ? "bought" : "moved",
       zoneActive: true,
-      registeredAt: reg?.registered_at ?? null
+      registeredAt: reg?.registered_at ?? (await knownRegisteredAt(ctx.db, zone, true))
     });
     if (s.kind !== "ready" || !(await mailGate(ctx)).eligible) return null;
     const r = await startMail(ctx, zone);
@@ -665,7 +691,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupMailDomain: tool({
       description:
-        "Once the founder adds the records at their provider (emailSetupStatus checks; in DNS here they go in by themselves), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it.",
+        "Once the founder adds the records at their provider (emailSetupStatus checks; in DNS here they go in by themselves), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it; neither: its records checked and, with its DNS here, put right (DMARC, SPF; emailSetupStatus only reads).",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         localPart: z.string().optional().describe('The default address, before the @ (default "hello")'),
@@ -678,7 +704,8 @@ export function mcpDashboardTools(ctx: ToolContext) {
         const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
         const mine = d ? await getMailDomain(ctx.db, ctx.companyId, d) : null;
         if (mine && mine.status !== "failed") {
-          if (localPart === undefined && !makeDefault) return { error: `Email on ${mine.domain} is already set up (emailSetupStatus shows it).` };
+          // Asked again: its records checked and put right (mail-dns.ts)
+          if (localPart === undefined && !makeDefault) return fixMail(ctx, mine);
           if (localPart !== undefined) {
             const r = await setLocalPart(ctx.db, ctx.companyId, localPart, mine.domain);
             if (!r.ok) return { error: r.error };
@@ -717,9 +744,12 @@ export function mcpDashboardTools(ctx: ToolContext) {
           if (!row.last_checked_at || Date.now() - Date.parse(row.last_checked_at) > 20_000) row = (await checkMailDomain(env, row)) || row;
           const cf = eligible && row.status === "pending" && !!row.resend_domain_id && cloudflareConnectAvailable(env);
           const view = await mailView(ctx, row);
+          // Why mail from it may land in spam: each mail record (mail-dns.ts), read only
+          const dns = row.status === "verified" ? await applyMailDns(env, ctx.companyId, row.domain, { write: false, row }) : null;
           out.push({
             ...view,
             apps: senders(view.domain),
+            ...(dns?.checks.length ? { mailRecords: dns.checks.map(({ name, state, todo, record }) => ({ name, state, todo, ...(record && state === "fix" ? { record } : {}) })), ...(dns.ask ? { ask: dns.ask } : {}), ...(dns.hint ? { hint: dns.hint } : {}) } : {}),
             ...(cf ? { connectWithCloudflare: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: ctx.companyId, domain: row.domain })}` } : {})
           });
         }

@@ -2,30 +2,37 @@
 
 What `setupDomain`, `domainStatus`, `buyDomain`, `setupEmail` and `emailSetupStatus` do beyond their short descriptions. DNS changes, the catch-all, buying, auto-renew and transfers: only on the founder's word.
 
+## Propose the complete setup, in one go
+
+For any domain, propose all of it, ask once, then do it:
+- DNS here: bought here, or its nameservers moved here (firmkitDns), not records at another provider: we make every record. Their one step: the 2 nameservers at their registrar.
+- The website on www (bought here: on the bare domain), the other redirecting, and "*" (apps on subdomains).
+- Email on the whole domain: any address reaches the company inbox and it sends from any, unless they'd rather not (mail elsewhere, an MX, stays there). DKIM, SPF and our DMARC go in by themselves; what the old host left is put right.
+- Registered in the last day: its mail lands in spam for a day; send what matters from the shared address meanwhile.
+
 ## The founder's own domain on an app (`setupDomain connect`)
 
 - It does what the founder's domain page does. Each part has its own switch: www.example.com, the bare example.com, a preview address, "*" and email. A subdomain typed (shop.example.com) is that one address.
-- "*" (wildcard): afterwards `setupDomain address` puts apps on subdomains without a step for the founder.
-- email (the website only): hello@example.com on the domain. `setupEmail domain` does the same with a chosen address.
-- preview: the app's preview on a name we pick, preview.example.com (preview-shop.example.com next to shop.example.com). For a name of your own: env "preview" with that exact subdomain (test.example.com, not example.com or www). Then nothing else is set up (no www, bare domain or email), and whoever has that address sees the preview.
-- An app can have several addresses, like a Cloudflare Worker's custom domains. A new one is added next to the others and serves the same app directly (GET and POST, no redirect), e.g. api.example.com for webhooks next to example.com. The first is the main address: links and emails use it, the others name it as canonical. primary: true makes the new one main.
-- www and the bare domain on one app: a page load on the one that isn't main goes on to the main one (301); anything else is served there. Never make a separate www app.
-- A domain bought here is set up on example.com, with www.example.com redirecting to it. A domain from elsewhere is set up on www.example.com, with example.com redirecting. To use www for a bought one, on the founder's word: domain www.example.com with primary: true (when www already redirects, `setupDomain remove` www.example.com first).
+- "*": afterwards `setupDomain address` puts apps on subdomains with no step for the founder. email (the website only): hello@example.com; `setupEmail domain` with a chosen address.
+- preview: the app's preview on a name we pick, preview.example.com (preview-shop.example.com next to shop.example.com). A name of your own: env "preview" with that exact subdomain (test.example.com, not example.com or www); nothing else is set up, and whoever has the address sees the preview.
+- An app can have several addresses, like a Worker's custom domains: a new one serves the same app directly (GET and POST, no redirect), e.g. api.example.com for webhooks. The first is main: links and emails use it, the others name it as canonical. primary: true makes the new one main.
+- www and the bare domain on one app: a page load on the one that isn't main goes to the main one (301); the rest is served there. Never make a separate www app.
+- To use www for a domain bought here, on the founder's word: domain www.example.com with primary: true (when www already redirects, `setupDomain remove` www.example.com first).
 - A domain that only sends visitors to another site: an app whose openpolsia.json is `{"redirect": "https://example.com"}`, with the domain connected to it.
-- The answer has the steps (as `domainStatus steps`): the records the founder adds at their domain provider. You can't change DNS there. When the domain's DNS is here (bought, or moved with firmkitDns), nobody goes to a provider: we make a missing preview or bare domain record; others go in with `setupDomain addRecord`.
-- firmkitDns, alone: moves the DNS of a domain registered elsewhere to us. We make its zone, copy the records public DNS shows (MX, SPF, DKIM, DMARC, www, the usual names, the addresses connected here) and answer with 2 nameservers. The founder sets those at the registrar; nothing else changes. Once active (minutes to a day) the domain is the company's here, and the catch-all works on it. Asking again gives the status.
+- The answer has the steps (as `domainStatus steps`): the records the founder adds at their provider (you can't change DNS there). With the DNS here nobody goes to a provider: we make a missing preview or bare domain record; others go in with `setupDomain addRecord`.
+- firmkitDns, alone: moves a domain's DNS here. We copy the records public DNS shows (MX, SPF, DKIM, DMARC, www, the usual names) into its zone and answer with 2 nameservers for the registrar; once active we clean the old host's SPF and DMARC. Active in minutes to a day; ask again for the status.
 
 ## Apps on subdomains and the catch-all (`setupDomain address`)
 
-- Puts an app on shop.example.com with no step for the founder. It needs "*" on that domain (`domainStatus steps` says). Without "*" the answer says so: ask the founder whether to add it (`setupDomain connect` with wildcard, then the records they add).
+- Puts an app on shop.example.com with no step for the founder. It needs "*" on that domain; without it the answer says so: ask the founder whether to add it (`setupDomain connect` with wildcard).
 - Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address.
 - A new address joins the app's others and serves it directly; its first address stays main. Its openpolsia.app address redirects to the main one once that is secured, within minutes.
 - replace: true makes the new address main and removes the old one without a redirect: only after the founder said yes. The answer says how to put it back.
-- Catch-all: hostname "*.example.com" sends every subdomain of a domain bought or moved here (one level deep only: not a.b.example.com, not www, not example.com itself) to this app's live version, at once. An address given to an app of its own still goes to that app. The app reads which subdomain was asked from request.url or the Host header. Only on the founder's word; the same call with another app switches it; `setupDomain remove` "*.example.com" stops it.
+- Catch-all: hostname "*.example.com" sends every subdomain of a domain bought or moved here (one level deep only: not a.b.example.com, not www, not example.com itself) to this app's live version, at once. An address given to an app of its own still goes to that app. The app reads the subdomain from the Host header. Only on the founder's word; the same call with another app switches it; `setupDomain remove` "*.example.com" stops it.
 
 ## Your app's users' own domains (`"domains": true`)
 
-For an app whose own users each want their domain on it (a docs tool: docs.theircompany.com; a shop builder: theircompany.com). Not for the founder's own domain: that is `setupDomain`.
+For an app whose own users each want their domain on it (a docs tool, a shop builder). Not for the founder's own domain: that is `setupDomain`.
 
 - Add `"domains": true` to the app's openpolsia.json and deploy it live. The app gets env.CLOUDFLARE_API_TOKEN and env.CLOUDFLARE_ZONE_ID and calls Cloudflare's own custom_hostnames API with them, unchanged. Only the live version adds or removes; a preview lists.
 - Each hostname serves the app's live version. The app reads `request.headers.get("host")` to know whose it is; keep that mapping in the app's own database.
@@ -75,7 +82,7 @@ async function connectDomain(request, env) {
 ## Why a domain isn't working (`domainStatus`)
 
 - check: the founder's own domain on an app (the website by default): whether it is live, what DNS shows now and exactly what to change at their provider. Explain it in plain words; the founder makes the change.
-- steps: each step in order (done, waiting on the founder or us, or a problem), live where the client shows MCP apps: then say in one line what waits on the founder. Also each address (its app, live or not, what is wrong), the records to add, what DNS shows, www or the bare domain, "*", email, a Connect with Cloudflare link. Use it while a domain isn't live. share: true adds a link with only the steps, for whoever manages the domain.
+- steps: each step in order (done, waiting on the founder or us, or a problem), live where the client shows MCP apps: then say in one line what waits on the founder. Also each address (its app, what is wrong), the records to add, what DNS shows, email, a Connect with Cloudflare link. Use it while a domain isn't live. share: true adds a link with only the steps, for whoever manages the domain.
 
 ## Buying and keeping a domain (`domainStatus price`, `buyDomain`)
 
@@ -97,10 +104,10 @@ async function connectDomain(request, env) {
 ## Email on the company's own domain (`setupEmail domain`, `emailSetupStatus`)
 
 - Once the records are in, the company sends from and receives at every address there (`emailSetupStatus` says how many domains).
-- The answer has the records; `emailSetupStatus` checks them at the mail provider (at most every 20 seconds per domain) and gives a Connect with Cloudflare link when that adds them. With its DNS here we add them; `setupDomain connect` starts it when the domain has no MX (mail elsewhere stays), is a day old and a card is saved.
+- The answer has the records; `emailSetupStatus` checks them at the mail provider (at most every 20 seconds per domain) and gives a Connect with Cloudflare link when that adds them. With its DNS here we add them; `setupDomain connect` starts it when the domain has no MX (mail elsewhere stays), is a day old and a card is saved. Verified: `emailSetupStatus` (only reads) shows each mail record (DKIM, SPF, DMARC, MX, leftovers, first day); `setupEmail domain` again fixes them if the DNS is here, else the founder fixes those marked fix.
 - A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. Adding one for one app changes no other sender (no separate company); the answer's `apps` lists its apps. The first is the default unless only another app is on it (then the shared address until makeDefault); `sendMail` and newsletters use it. localPart (default "hello") sets its address.
-- When another company once started on the same domain and never finished, the answer can have a takeover link for the founder to open where they are signed in.
-- `emailSetupStatus domains`: per domain the default address, whether it is the default domain, verified and receiving, each record (ok or not), `apps`, and the address the company sends from when it asks for none.
+- Another company's unfinished claim on it: the answer has a takeover link for the founder.
+- `emailSetupStatus domains`: per domain its default address, default or not, verified, receiving, each record, `apps`, and the company's sending address.
 
 ## Where mail to each address goes (`setupEmail address`, `emailSetupStatus addresses`)
 

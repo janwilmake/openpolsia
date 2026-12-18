@@ -77,7 +77,7 @@ jobs:
           - group: two-files
             sets: two-files check-release bash
           - group: payments
-            sets: stripe stripe-owner wallet payer ads usage reconcile funnel domain-sales domain-hosts domain-proxy catchall dns-move domain-progress mail-domain owner-mail signup-mail plan-wake phone app-user-domains wildcard-claims
+            sets: stripe stripe-owner wallet payer ads usage reconcile funnel domain-sales domain-hosts domain-proxy catchall dns-move domain-progress mail-domain mail-dns owner-mail signup-mail plan-wake phone app-user-domains wildcard-claims
           - group: recipes
             sets: booking client-work meetings meet support brand-kit mobile-app books shop customers pipeline waitlist survey short-links newsletter
           - group: account
