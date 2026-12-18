@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { BRANDS } from "../src/platform/brand";
-import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill } from "../src/platform/first-run";
+import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill } from "../src/platform/first-run";
 import { firstCompanyStep } from "../src/platform/onboarding";
 import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
 import { LANGS, LANG_CODES } from "../src/platform/strings";
@@ -164,8 +164,8 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     "about 15 minutes",
     "Summary: one paragraph: what the business is, for whom, its stage.",
     "Shall I save this plan and build day 1 with you?",
-    "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dinterview",
-    "https://openpolsia.com/grok-bot",
+    "You are Claude (web, desktop or phone): give them https://openpolsia.com/start/add/claude.",
+    "You are Grok Bot: add the MCP server https://openpolsia.com/mcp?ref=interview yourself. You show them a card: they tap Connect and sign in",
     "https://openpolsia.com/start/ai",
     "start-my-business",
     FIRST_PLAN_FILE,
@@ -178,7 +178,7 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     assert.ok(text.includes(must), must);
   assert.doesNotMatch(text, /^\|/m, "no tables: it is read out loud");
   const fk = await (await new Browser(FIRMKIT).get("/start.md")).text();
-  assert.ok(fk.includes("Firmkit's interview") && fk.includes("https://firmkit.ai/start/plan") && fk.includes("connectorName=Firmkit&connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp%3Fref%3Dinterview"));
+  assert.ok(fk.includes("Firmkit's interview") && fk.includes("https://firmkit.ai/start/plan") && fk.includes("https://firmkit.ai/start/add/claude") && fk.includes("https://firmkit.ai/mcp?ref=interview"));
   assert.doesNotMatch(fk, /open ?polsia/i);
   assert.equal((await new Browser().req("/start.md", { method: "POST" })).status, 405);
   const robots = await (await new Browser().get("/robots.txt")).text();
@@ -239,6 +239,18 @@ await test("the two buttons: the AI's own link with the message filled in, count
   await b.get("/start/interview/go/claude");
   assert.deepEqual(q(`SELECT feature, hits FROM funnel_event WHERE user_id = ? AND kind = 'interview_ai' ORDER BY feature`, idOf("buttons@example.com")), [{ feature: "claude", hits: 2 }, { feature: "grok-bot", hits: 1 }]);
   assert.equal((await b.get("/start/interview/go/chatgpt")).status, 404);
+  // start.md's Claude link: no sign-in, straight to Claude's form filled in, counted per account or per day
+  const add = "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Firmkit&connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp%3Fref%3Dinterview";
+  const out = await new Browser(FIRMKIT).get("/start/add/claude");
+  assert.equal(out.status, 302);
+  assert.equal(out.headers.get("location"), add + "#no_universal_links");
+  assert.equal((await new Browser(FIRMKIT).req("/start/add/claude", { headers: { "user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/143.0.0.0 Mobile Safari/537.36" } })).headers.get("location"), add, "Android: the app opens it");
+  await new Browser(FIRMKIT).req("/start/add/claude", { headers: { "user-agent": "Slackbot-LinkExpanding 1.0" } });
+  await new Browser(FIRMKIT).req("/start/add/claude", { headers: { "sec-purpose": "prefetch" } });
+  assert.deepEqual(q(`SELECT brand, SUM(n) AS n FROM start_count WHERE step = 'connector' AND detail = 'claude' GROUP BY brand`), [{ brand: "firmkit", n: 2 }], "people only, signed out: per day");
+  await b.get("/start/add/claude");
+  assert.deepEqual(q(`SELECT feature, hits FROM funnel_event WHERE user_id = ? AND kind = 'interview_connect'`, idOf("buttons@example.com")), [{ feature: "claude", hits: 1 }]);
+  assert.equal((await new Browser().req("/start/add/claude", { method: "POST" })).status, 405);
   // Someone with a company of their own, or in a team: where they went before
   run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c-fr', ?, 'Rose', 'rose-fr', 'describe', ?, 1)`, idOf("buttons@example.com"), new Date().toISOString());
   assert.equal(at(await b.get("/start/interview")), "/dashboard");
@@ -320,7 +332,10 @@ await test("the admins: the pasted plan on /admin/onboarding, escaped; the numbe
   run(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at, hits) VALUES (?, 'first_plan', 'company', ?, ?, 1)`, idOf("buttons@example.com"), new Date().toISOString(), new Date().toISOString());
   const [today] = await firstRunCounts(DB, 30, Date.now(), ["other-plan@example.com", "invited-fr@example.com"]);
   assert.equal(today.day, new Date().toISOString().slice(0, 10));
-  assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 4, opened: 1, pasted: 1, saved: 1, connected: 1 });
+  assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 4, opened: 1, pasted: 1, saved: 1, connectClicked: 1, connected: 1, connectedByInterview: 0 });
+  run(`UPDATE mcp_grant SET ref = 'interview' WHERE id = 'g-fr'`);
+  assert.equal((await firstRunCounts(DB, 30, Date.now(), ["other-plan@example.com", "invited-fr@example.com"]))[0].connectedByInterview, 1);
+  assert.deepEqual(await connectorClicks(DB), [{ day: new Date().toISOString().slice(0, 10), n: 2 }]);
   // The route is the admins' only
   const { b } = await signIn("nosy@example.com");
   assert.notEqual((await b.req("/admin/api/first-run", { headers: { accept: "application/json" } })).status, 200);
