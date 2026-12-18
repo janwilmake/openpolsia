@@ -7,9 +7,9 @@
 //   (our Meta app, its configuration, Twilio's Partner Solution). In Meta's
 //   popup they pick or create their own Meta business portfolio, the
 //   WhatsApp Business Account and its display name, and verify the number:
-//   Meta texts a code to the Twilio number, which arrives at our phone hook
-//   and shows on that founder's page (captureSignupCode), so nobody hunts
-//   for it. Meta's answer gives the WABA id; our server proves it with Meta
+//   Meta texts a code to the Twilio number, which the phone app
+//   passes on to the founder like any text (we read no code and keep none),
+//   and they type it in the popup. Meta's answer gives the WABA id; our server proves it with Meta
 //   (wabaProblem: the code exchanged, debug_token's granted targets), the
 //   only call of ours to Meta.
 // - Registration (registerSender): the number as a WhatsApp sender in the
@@ -44,7 +44,6 @@
 // WhatsApp onboarding pending".
 import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
-import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { dropWhatsAppSender, phoneAccount, subCreds, PHONE_MARKUP_BPS, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { META_API_VERSION } from "../social/social-meta";
@@ -65,7 +64,6 @@ export const WA_HOOK_APP = "_whatsapp";
 export const WA_SIGNUP_TTL_MS = 60 * 60_000;
 /** WhatsApp's customer service window */
 export const WA_WINDOW_MS = 86_400_000;
-export const WA_OTP_NAME = "whatsapp:otp";
 /** Statuses a sender sends in */
 const READY = new Set(["ONLINE", "ONLINE:UPDATING"]);
 /** WhatsApp per company and UTC day. Business-initiated: messages a
@@ -282,7 +280,7 @@ export async function refreshSender(env: WaEnv, companyId: string, now = Date.no
 /** Every 15 minutes (phoneTick): senders still registering, and the
  *  others' quality and tier every 6 hours. */
 export async function whatsappTick(env: WaEnv, now = Date.now()): Promise<void> {
-  // Sign-ups past their hour: their state and Meta's codes go
+  // Sign-ups past their hour: their state goes (and any code kept before 18 Dec 2026)
   await env.DB.prepare(`UPDATE whatsapp_sender SET signup_nonce = NULL, otp_sealed = NULL, otp_at = NULL WHERE status = 'signup' AND signup_at < ? AND (signup_nonce IS NOT NULL OR otp_sealed IS NOT NULL)`)
     .bind(nowIso(now - WA_SIGNUP_TTL_MS))
     .run()
@@ -390,64 +388,6 @@ export async function whatsappStatus(env: WaEnv, account: PhoneAccountRow, p: UR
     console.log("whatsapp: message", status, account.company_id, code);
   }
   return new Response(null, { status: 204 });
-}
-
-/** Meta's verification text to the company's Twilio number during its
- *  sign-up (phone-hook.ts, any SMS after the signature): its code kept,
- *  sealed, for that founder's sign-up page. The SMS still goes on as usual. */
-export async function captureSignupCode(env: WaEnv, companyId: string, p: URLSearchParams, now = Date.now()): Promise<boolean> {
-  const to = p.get("To") || "";
-  if (/^whatsapp:/i.test(to) || !p.has("Body")) return false;
-  const number = cleanE164(to);
-  const body = String(p.get("Body") || "").slice(0, 500);
-  const m = /\b(\d{3})[- ]?(\d{3})\b/.exec(body);
-  if (!number || !m || !/whatsapp|facebook|meta/i.test(body)) return false;
-  const code = { c: m[1] + m[2], f: String(p.get("From") || "").slice(0, 40) };
-  try {
-    // A compare-and-set on otp_at, tried again when another text came in
-    // between: no code is lost to a race
-    for (let i = 0; i < 4; i++) {
-      const row = await env.DB.prepare(`SELECT otp_sealed, otp_at FROM whatsapp_sender WHERE company_id = ? AND status = 'signup' AND number = ? AND signup_at > ?`)
-        .bind(companyId, number, nowIso(now - WA_SIGNUP_TTL_MS))
-        .first<{ otp_sealed: string | null; otp_at: string | null }>();
-      if (!row) return false;
-      const kept = keepTwo(code, row.otp_sealed ? await signupEntries(env, companyId, row.otp_sealed) : []);
-      const at = nowIso(Math.max(now, row.otp_at ? Date.parse(row.otp_at) + 1 : 0));
-      const r = await env.DB.prepare(`UPDATE whatsapp_sender SET otp_sealed = ?, otp_at = ?, updated_at = ? WHERE company_id = ? AND status = 'signup' AND number = ? AND otp_at IS ?`)
-        .bind(await seal(env.BETTER_AUTH_SECRET, companyId, WA_OTP_NAME, JSON.stringify(kept)), at, at, companyId, number, row.otp_at)
-        .run();
-      if (r.meta?.changes) return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-type CodeEntry = { c: string; f: string };
-
-/** The newest code, and the newest one before it from another sender when
- *  there is one (anyone may text the number: one sender's texts can't push
- *  Meta's code out), else the one just before */
-export function keepTwo(code: CodeEntry, before: CodeEntry[]): CodeEntry[] {
-  const rest = before.filter((e) => e.c !== code.c);
-  const second = rest.find((e) => e.f !== code.f) ?? rest[0];
-  return second ? [code, second] : [code];
-}
-
-async function signupEntries(env: Pick<WaEnv, "BETTER_AUTH_SECRET">, companyId: string, sealed: string): Promise<CodeEntry[]> {
-  const raw = await open(env.BETTER_AUTH_SECRET, companyId, WA_OTP_NAME, sealed);
-  try {
-    const list = JSON.parse(raw || "[]");
-    return Array.isArray(list) ? list.filter((e) => e && typeof e.c === "string" && /^\d{6}$/.test(e.c)).map((e) => ({ c: e.c, f: String(e.f || "") })).slice(0, 2) : [];
-  } catch {
-    return [];
-  }
-}
-
-/** The codes kept for a sign-up's page (newest first) */
-export async function signupCodes(env: Pick<WaEnv, "BETTER_AUTH_SECRET">, companyId: string, sealed: string): Promise<string[]> {
-  return (await signupEntries(env, companyId, sealed)).map((e) => e.c);
 }
 
 // ---------- Sending (the inbox's provider) ----------
@@ -682,13 +622,15 @@ export async function whatsappView(env: WaEnv, companyId: string, now = Date.now
   const pricing = `Meta's and Twilio's per-message fees + ${PHONE_MARKUP_BPS / 100}%, in the phone's daily usage (wallet)`;
   if (!row || row.status === "signup" || row.status === "closed") {
     const acc = await phoneAccount(env.DB, companyId);
-    const numbers = acc && acc.status !== "closed" ? ((await env.DB.prepare(`SELECT number FROM phone_number WHERE company_id = ? AND released_at IS NULL ORDER BY created_at`).bind(companyId).all<{ number: string }>()).results ?? []).map((n) => n.number) : [];
+    const numbers = acc && acc.status !== "closed" ? ((await env.DB.prepare(`SELECT number, app FROM phone_number WHERE company_id = ? AND released_at IS NULL ORDER BY created_at`).bind(companyId).all<{ number: string; app: string | null }>()).results ?? []) : [];
     const first = !acc || acc.status === "setup" || acc.status === "closed" ? "Turn the phone on (setupPhone on), buy a number (phoneStatus search, buyPhoneNumber buy), then: " : !numbers.length ? "Buy a number first (phoneStatus search, buyPhoneNumber buy; WhatsApp takes the company's own Twilio number), then: " : "";
+    // Meta texts its code to the number: without an app on it, nobody gets that text
+    const app = numbers.some((n) => n.app) ? "" : "put the phone app live on the number (readSkill add-phone: it emails the founder their texts, so also Meta's code), then ";
     return {
       whatsapp: "not connected",
-      numbers,
+      numbers: numbers.map((n) => n.number),
       connect: await whatsappConnectUrl(env, companyId),
-      how: `${first}the founder opens the connect link signed in (a computer is easiest), picks the number, and in Meta's popup picks or creates their own Meta business, the WhatsApp account and its display name (their business's own name), and types the code we show them. The popup allows 60 minutes. Meta reviews the display name; business verification with Meta lifts the 250-a-day limit.`,
+      how: `${first}${app}the founder opens the connect link signed in (a computer is easiest), picks the number, and in Meta's popup picks or creates their own Meta business, the WhatsApp account and its display name (their business's own name), and types the code Meta texts to the number, which they get by email from the phone app (never ask for it or read it for them). The popup allows 60 minutes. Meta reviews the display name; business verification with Meta lifts the 250-a-day limit.`,
       pricing
     };
   }

@@ -98,7 +98,7 @@
 //
 // The social link (social-link.ts):
 //   GET  /connect/social-link/<token>  a contributor's grid (businesses x
-//                                     networks); /codes its sign-up codes
+//                                     networks)
 //   POST /connect/social-link/<token>  a business and network picked: a
 //                                     one-time connect link as above, bound
 //                                     to this browser like an invite's; the

@@ -373,7 +373,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "connectSocial",
     title: "Connect Social Accounts",
-    intro: "Show the founder which social media accounts to connect or create, connect one (LinkedIn, Instagram, Facebook, X, TikTok and more), let a colleague connect theirs, give a freelancer one link to set up and connect the accounts of the founder's businesses, or disconnect one.",
+    intro: "Show the founder which social media accounts to connect or create, connect one (LinkedIn, Instagram, Facebook, X, TikTok and more), let a colleague connect theirs, give a freelancer one link to connect the accounts of the founder's businesses, or disconnect one. Every connection is through the network's official API.",
     first: "connect",
     bare: "show",
     // show first: its view (MCP app) is the listed tool's; it counts as a change, as its button makes the social link
@@ -394,7 +394,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "changePost",
     title: "Reschedule or Delete a Post",
-    intro: "Post something later or earlier than planned, or delete a published post (a tweet, a LinkedIn or Facebook post).",
+    intro: "Post something later or earlier than planned, or delete a published post (a tweet, a LinkedIn or Facebook post), through the network's official API.",
     acts: { reschedule: { tool: "reschedulePost" }, delete: { tool: "deletePost" } },
     args: { card: "The post's id (socialMedia posts)" }
   },

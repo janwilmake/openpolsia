@@ -83,7 +83,6 @@ import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent }
 import { outreachDoor } from "./outreach";
 import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
 import { FORWARD_HEADER, forwardToOwner } from "./owner-mail";
-import { noteSignupCode } from "../social/signup-codes";
 import { addressKey } from "./mail";
 
 export interface HeaderGetter {
@@ -646,18 +645,6 @@ export async function handleInboundMail(
     );
     if (opts.waitUntil) opts.waitUntil(sent);
     else await sent;
-  }
-
-  // A sign-up code from a social network to the company's sign-up address,
-  // while a social link for it is open (social/signup-codes.ts): its subject
-  // and code also show on that link's page for 30 minutes. Only from an
-  // authenticated sender (DMARC); the email stays in the inbox as it is
-  if (!fromFounder && !fromMember && !copy) {
-    const code = noteSignupCode(env, { id: company.id, slug: String(company.slug || "") }, { to: mail.to, from: fromAuthenticated(mail), subject: mail.subject, text: body }).catch((e) =>
-      console.log("signup code not kept", String(e).slice(0, 120))
-    );
-    if (opts.waitUntil) opts.waitUntil(code);
-    else await code;
   }
 
   // The founder's email stays in the inbox like any other (listMail shows

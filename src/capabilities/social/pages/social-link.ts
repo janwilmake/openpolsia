@@ -1,9 +1,8 @@
 // The social link's pages (social-link.ts): the grid a contributor (a
-// freelancer setting up the founder's social accounts) works from, and the
-// frame with the sign-up codes that refreshes itself. Few words, compact
+// freelancer setting up the founder's social accounts) works from. Few words, compact
 // rows: one row per business, one column per network (on a phone each row
 // becomes a block with a line per network). Per business the brand info to
-// paste into a new profile: name, bio, website, sign-up email, logo. The
+// paste into a new profile: name, bio, website, logo. The
 // secret pages' look (pages/mcp-secret.ts); its only script is a copy
 // button (a nonce); forms post back here, in a new tab (the grid stays).
 import { escapeHtml } from "../../../platform/types";
@@ -27,7 +26,6 @@ export interface GridBusiness {
   name: string;
   bio: string;
   website: string;
-  signup: string;
   logo: string | null;
   cells: GridCell[];
 }
@@ -46,7 +44,6 @@ const STYLE = `
   .kv input { margin: 0; padding: 4px 8px; font-size: 14px; }
   .kv button { padding: 4px 10px; font-size: 13px; background: transparent; color: inherit; }
   .logo { width: 40px; height: 40px; border-radius: 6px; border: 1px solid var(--line); vertical-align: middle; }
-  iframe { width: 100%; height: 132px; border: 1px solid var(--line); border-radius: 8px; }
   @media (max-width: 700px) {
     .grid thead { display: none; }
     .grid, .grid tbody, .grid tr, .grid td { display: block; width: 100%; }
@@ -75,11 +72,11 @@ function info(b: GridBusiness): string {
     value ? `<label for="${key}">${e(label)}</label><input type="text" id="${key}" value="${e(value)}" readonly><button type="button" data-copy="${key}">Copy</button>` : "";
   const k = (what: string) => `${what}-${b.id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}`;
   return `<h2 id="${e(b.slug)}">${b.logo ? `<img class="logo" src="${e(b.logo)}" alt=""> ` : ""}${e(b.name)}</h2>
-<div class="kv">${row(k("name"), "Name", b.name)}${row(k("bio"), "Bio", b.bio)}${row(k("web"), "Website", b.website)}${row(k("mail"), "Sign-up email", b.signup)}${b.logo ? row(k("logo"), "Logo", b.logo) : ""}</div>`;
+<div class="kv">${row(k("name"), "Name", b.name)}${row(k("bio"), "Bio", b.bio)}${row(k("web"), "Website", b.website)}${b.logo ? row(k("logo"), "Logo", b.logo) : ""}</div>`;
 }
 
-/** The grid: codes on top, then a row per business, then each one's brand info. */
-export function socialLinkHTML(v: { businesses: GridBusiness[]; networks: { id: string; label: string }[]; daysLeft: number; codesSrc: string; nonce: string; error?: string }): string {
+/** The grid: a row per business, then each one's brand info. */
+export function socialLinkHTML(v: { businesses: GridBusiness[]; networks: { id: string; label: string }[]; daysLeft: number; nonce: string; error?: string }): string {
   const head = `<tr><th>Business</th>${v.networks.map((n) => `<th>${e(n.label)}</th>`).join("")}</tr>`;
   const rows = v.businesses.map((b) => `<tr><td class="biz"><a href="#${e(b.slug)}">${e(b.name)}</a></td>${b.cells.map((c) => cell(c, b.id)).join("")}</tr>`).join("\n");
   const script = `document.addEventListener("click",function(ev){var b=ev.target.closest&&ev.target.closest("button[data-copy]");if(!b)return;var i=document.getElementById(b.getAttribute("data-copy"));if(!i)return;i.select();var done=function(){b.textContent="Copied";setTimeout(function(){b.textContent="Copy"},1500)};if(navigator.clipboard){navigator.clipboard.writeText(i.value).then(done,function(){document.execCommand("copy");done()})}else{document.execCommand("copy");done()}});`;
@@ -87,9 +84,8 @@ export function socialLinkHTML(v: { businesses: GridBusiness[]; networks: { id: 
     "Connect social accounts",
     `<style>${STYLE}</style>
 <h1>Social accounts</h1>
-<p class="muted">Sign up with each business's sign-up email; its codes show here. Don't add your own phone number as a second factor. Connect opens the network in a new tab. Works ${v.daysLeft} more day${v.daysLeft === 1 ? "" : "s"}.</p>
+<p class="muted">No account yet? Sign up at the network with an email address the business owner gave you. Don't add your own phone number as a second factor. Connect opens the network in a new tab. Works ${v.daysLeft} more day${v.daysLeft === 1 ? "" : "s"}.</p>
 ${v.error ? `<div class="box">${e(v.error)}</div>` : ""}
-<iframe src="${e(v.codesSrc)}" title="Sign-up codes"></iframe>
 <div style="overflow-x:auto"><table class="grid"><thead>${head}</thead><tbody>
 ${rows}
 </tbody></table></div>
@@ -97,22 +93,4 @@ ${v.businesses.map(info).join("\n")}
 <p class="can">This page only connects accounts. Give the passwords to the business owner, never to this page.</p>
 <script nonce="${e(v.nonce)}">${script}</script>`
   );
-}
-
-/** The codes frame: refreshes itself every 15 seconds. */
-export function codesHTML(v: { codes: { business: string; label: string; subject: string; code: string; minutesAgo: number }[] }): string {
-  const list = v.codes.length
-    ? v.codes
-        .map(
-          (c) =>
-            `<div class="code"><b>${e(c.code)}</b> <span>${e(c.business)} · ${e(c.label)} · ${c.minutesAgo < 1 ? "now" : `${c.minutesAgo} min`}</span><div class="dim">${e(c.subject)}</div></div>`
-        )
-        .join("")
-    : `<p class="dim">No codes yet. They show here within a minute of arriving.</p>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="15"><meta name="referrer" content="no-referrer"><title>Codes</title><style>
-:root { --fg: #111; --muted: #666; --line: #ddd; } @media (prefers-color-scheme: dark) { :root { --fg: #e6e6e6; --muted: #999; --line: #333; } }
-body { margin: 0; padding: 8px 10px; color: var(--fg); font: 14px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-.code { padding: 4px 0; border-bottom: 1px solid var(--line); } .code b { font-family: ui-monospace, Menlo, monospace; font-size: 18px; letter-spacing: 1px; user-select: all; }
-.dim { color: var(--muted); font-size: 12px; } p { margin: 4px 0; } h3 { font-size: 13px; margin: 0 0 4px; }
-</style></head><body><h3>Sign-up codes (last 30 minutes)</h3>${list}</body></html>`;
 }
