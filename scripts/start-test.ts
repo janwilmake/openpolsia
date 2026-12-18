@@ -45,7 +45,7 @@ import { en } from "../src/platform/strings/en";
 import { BRANDS, brandOfHost } from "../src/platform/brand";
 import { linkNext } from "../src/platform/sign-in";
 import { appOf, connectedClients, connectionApp, nameClient } from "../src/mcp/mcp-clients";
-import { routinesButton, turnOnMessage, turnOnUrl } from "../src/platform/pages/routines-button";
+import { routinesButton, stepClient, turnOnMessage, turnOnUrl } from "../src/platform/pages/routines-button";
 
 setClock(false);
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -885,6 +885,12 @@ await test("Turn on daily ideas: one app opens with the message in it, several a
   assert.equal(param(gpt, "prompt"), many);
   assert.ok(!gpt.includes("q=") && gpt.includes(`data-copy="${many}"`));
   assert.ok(html([CODE]).includes('href="claude-cli://open?q=') && html([CODE]).includes("data-copy"));
+  // The next step opens a chat app before a coding tool used later; only coding tools: the last one
+  const pickRef = (list: (typeof CLAUDE)[]) => stepClient(list.map(nameClient))?.ref;
+  assert.equal(pickRef([CODE, CLAUDE]), "claude");
+  assert.equal(pickRef([CURSOR, CODE, GPT]), "chatgpt");
+  assert.equal(pickRef([CODE, CURSOR]), "claude-code");
+  assert.equal(pickRef([]), undefined);
   // On a phone there is no terminal and no Cursor: copied, nothing opened
   for (const c of [CODE, CURSOR]) assert.ok(html([c], { phone: true }).startsWith("<button") && !html([c], { phone: true }).includes("href"));
   // An unproven client: its name as text, no link of any kind

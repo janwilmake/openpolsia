@@ -133,15 +133,23 @@ function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string,
   return `<a class="${cls}" href="${escapeHtml(href)}"${href.startsWith("https:") ? ' target="_blank" rel="noopener"' : ""}${copy}>${label}</a>`;
 }
 
+/** The AI a next step opens: the one they used last, but a chat app before
+ *  a coding tool (Claude Code, Cursor). A founder whose agent at the
+ *  terminal calls us all day still posts and talks to customers in Claude,
+ *  ChatGPT or Grok: "draft 3 launch posts" shouldn't open a terminal.
+ *  Only coding tools: the last one. */
+export const stepClient = (clients: NamedClient[]): NamedClient | undefined =>
+  clients.find((c) => !(c.ref && LINKS[c.ref]?.computer)) ?? clients[0];
+
 /** The dashboard's one next step (founder-step.ts): what it is, and the
- *  button: the AI they used last opened with the message, or a page. None
+ *  button: the AI they used last (stepClient) opened with the message, or a page. None
  *  for a step with its own button here (daily ideas) or nothing to do.
  *  later: the step's id, for a quiet "later" that hides it a while.
  *  note: a sentence after it (Get paid: a country Stripe doesn't take). */
 export function nextLine(step: Step | null, b: RoutinesButton | undefined, brand: Brand, later?: string | null, note?: string | null): string {
   if (!step?.next || !step.button) return "";
   const { label } = step.button;
-  const client = b?.clients[0] ?? YOUR_AI;
+  const client = (b && stepClient(b.clients)) ?? YOUR_AI;
   // /help opens with their AI picked (help.ts reads ?ai=)
   const ai = client.ref === "claude" ? "claude" : /^grok bot$/i.test(client.name) ? "grok-bot" : client.ref === "chatgpt" ? "chatgpt" : null;
   const href = (h: string) => (ai && h.startsWith("/help") ? h.replace(/^\/help/, `/help?ai=${ai}`) : h);
