@@ -340,7 +340,7 @@
     </div>
 
     <div class="demo-col">
-    <div class="nav"><button type="button" class="seg" aria-label="{{tab1}}, {{show1}}" aria-current="true" aria-controls="demo"><span>{{tab1}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab2}}, {{show2}}" aria-controls="demo" data-ms="13000"><span>{{tab2}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab3}}, {{show3}}" aria-controls="demo" data-ms="10000"><span>{{tab3}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab4}}, {{show4}}" aria-controls="demo"><span>{{tab4}}</span><i></i></button></div>
+    <div class="nav"><button type="button" class="seg" aria-label="{{tab1}}, {{show1}}" aria-current="true" aria-controls="demo"><span>{{tab1}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab2}}, {{show2}}" aria-controls="demo" data-ms="13000"><span>{{tab2}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab3}}, {{show3}}" aria-controls="demo"><span>{{tab3}}</span><i></i></button><button type="button" class="seg" aria-label="{{tab4}}, {{show4}}" aria-controls="demo"><span>{{tab4}}</span><i></i></button></div>
     <div class="device">
       <div class="screen">
         <span class="island" aria-hidden="true"></span>
@@ -365,7 +365,7 @@
           <section class="scene" aria-roledescription="slide" aria-label="{{show3}}" hidden>
             <p class="you seq">{{dcAsk}}</p>
             <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
-            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{dcLeave}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{dcSticky}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{dcTest}}</span></li></ul>
+            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{dcLeave}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{dcSticky}}</span></li></ul>
             <div class="stat seq"><span>{{dcOrders}}</span><b>{{dcUp}}</b><svg viewBox="0 0 60 20" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M1 16 9 14 17 15 25 12 33 13 41 8 49 6 59 2"/></svg></div>
           </section>
           <section class="scene" aria-roledescription="slide" aria-label="{{show4}}" hidden>
@@ -423,7 +423,7 @@
     // The demo: four scenes, each its own chat played in order: a prompt is
     // typed in the compose bar and sent, then the steps, one at a time (the
     // current one spins; what comes later isn't there yet). A scene lasts as
-    // long as its bar fills (9 s, scene 2 13 s, scene 3 10 s), then the next. The bar's
+    // long as its bar fills (9 s, scene 2 13 s), then the next. The bar's
     // clock stops while the pointer is over the phone, it's touched or
     // focused, or the sign-in window is open, and goes on from there after;
     // the scene itself plays on to its end and stays. The demo taps its own

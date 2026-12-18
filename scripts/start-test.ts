@@ -286,12 +286,14 @@ await test("landing: one promise, the AIs, Start (then the interview), Sign in; 
   assert.equal((html.match(/<section class="scene/g) || []).length, 4);
   assert.ok(html.includes('<section class="scene on" aria-roledescription="slide" aria-label="Example 1 of 4">') && (html.match(/aria-label="Example [234] of 4"[^>]*hidden>/g) || []).length === 3);
   // Each bar has its header, and is a button to its scene
-  const tabs = ["Websites &amp; payments", "Send newsletters", "Optimise conversion", "Manage socials"];
+  // What the owner gets, not a feature menu (Jan, 18 Dec 2026)
+  const tabs = ["Take orders", "Stay in touch", "Sell more", "Get seen"];
   tabs.forEach((t, i) => assert.ok(new RegExp(`<button type="button" class="seg" aria-label="${t}, Example ${i + 1} of 4"[^>]*><span>${t}</span><i></i></button>`).test(html), t));
   assert.ok(html.includes('aria-live="polite"') && (html.match(/class="seg"/g) || []).length === 4 && !html.includes('class="prev"'));
   assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Post this on our socials, Friday 9:00") && html.includes('<img class="photo" src="/landing/bread.webp" width="320" height="320" alt="A photo of fresh bread">'));
   // Scene 3: why people don't order, what changed, the example's number
-  assert.ok(html.includes("Why aren't people ordering?") && html.includes("Most visitors leave at the menu") && html.includes("Order button now sticks at the top") && html.includes("Testing both versions") && html.includes("<span>Orders this week</span><b>↑ 18%</b>"));
+  assert.ok(html.includes("Why aren't people ordering?") && html.includes("Most visitors leave at the menu") && html.includes("Order button now sticks at the top") && !html.includes("Testing both versions") && html.includes("<span>Orders this week</span><b>↑ 18%</b>"));
+  assert.ok(html.includes("<span>Your site, done</span>") && html.includes("<span>Answers every comment for you</span>") && !html.includes("Keyword HI"));
   // The bars (with their headers) above the phone, not in it; no other caption or dots (a swipe moves the scene)
   const nav = html.indexOf('<div class="nav">'), dev = html.indexOf('<div class="device">');
   assert.ok(nav > 0 && nav < dev && !html.includes('class="cap"') && !html.includes("Your website in minutes"), "bars, phone");
