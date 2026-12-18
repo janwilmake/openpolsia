@@ -176,6 +176,7 @@ import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
 import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
+import { inboxLine, indexCard } from "../src/platform/confirmations";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
 // The move kit as founders install it (npm i firmkit-move)
@@ -312,7 +313,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8
 main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
 // The founder's social accounts (social.ts; scripts/social-test.ts checks them)
 main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
-for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team", "0149_social_link"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 // The outreach lists and the shared breaker first contacts check (outreach.ts)
 main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
@@ -4343,7 +4344,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(!isChatGptClient(grant, hints as any), grant.client_name);
   }
 
-  const HIDDEN = ["confirmAction", "stripeRead", "stripeWrite", "wallet", "walletSettings"];
+  const HIDDEN = ["adBalance", "buyDomain", "buyPhoneNumber", "confirmAction", "stripeRead", "stripeWrite", "uploadSecretLink", "wallet", "walletSettings"];
   const MENTIONS = /\b(stripeRead|stripeWrite|stripeRequest|billing)\b|checkout\.stripe\.com|billing\.stripe\.com/;
   // Tool texts: testApp and testAppWrite may say what a working checkout in
   // the founder's own app answers (a 303 to checkout.stripe.com)
@@ -4382,8 +4383,12 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(HIDDEN.every((n) => ct.some((t) => t.name === n)), "Claude still has them");
     assert.equal(gt.length, ct.length - HIDDEN.length);
     for (const t of gt) assert.doesNotMatch(JSON.stringify(t), TOOL_MENTIONS, t.name);
-    for (const t of gt) if (!["createCompany", "manageTeam", "team"].includes(t.name)) assert.deepEqual(t, ct.find((c) => c.name === t.name), `${t.name}: identical`);
+    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill"].includes(t.name)) assert.deepEqual(t, ct.find((c) => c.name === t.name), `${t.name}: identical`);
     assert.match(gt.find((t) => t.name === "createCompany").description, /Companies are free and unlimited\.$/);
+    // readSkill: without the ads' skill, the rest the same
+    const [gs, cs] = [gt, ct].map((l) => l.find((t) => t.name === "readSkill"));
+    assert.doesNotMatch(JSON.stringify(gs), /run-ads/);
+    assert.deepEqual(gs.inputSchema.properties.skill.enum, cs.inputSchema.properties.skill.enum.filter((s: string) => s !== "run-ads"));
     // members: the seats without paying (mcp-members.ts MEMBERS_SEATS_TEXT_CHATGPT), the rest the same
     const gm = gt.find((t) => t.name === "manageTeam");
     const cm = ct.find((t) => t.name === "manageTeam");
@@ -4464,6 +4469,132 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     // A company tool's plan answer (the company DO): u1 on the free plan
     const gpt1 = await rawConnect(founder, CHATGPT_CLIENT_ID);
     grants.push(gpt1);
+    // Selling and keys, through the real call: refused before any tool runs,
+    // by the listed name and an old one
+    const ran = doCalls.length;
+    const cards = () => [...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM card")][0] as any;
+    const cardsBefore = cards().n;
+    for (const [name, args] of [
+      ["checkDomain", { name: "acme-shop.com", buy: true }],
+      ["buyDomain", { action: "buy", domain: "acme-shop.com" }],
+      ["domains", { action: "autoRenew", domain: "acme-shop.com", on: true }],
+      ["buyPhoneNumber", { action: "buy", number: "+14155550123" }],
+      ["phoneNumber", { action: "buy", number: "+14155550123" }],
+      ["setupPhone", { action: "a2p" }],
+      ["phoneCompliance", { action: "campaign" }],
+      ["ads", { action: "resume", campaign: "adc_1" }],
+      ["adCampaign", { action: "launch", campaign: "adc_1" }],
+      ["adBalance", { action: "topup", amountUsd: 50 }],
+      ["uploadSecretLink", { name: "OPENAI_API_KEY" }],
+      ["account", { action: "token", label: "Other AI" }],
+      ["connectSocial", { action: "connect", network: "bluesky" }],
+      ["connectSocial", { network: "telegram" }]
+    ] as [string, Record<string, unknown>][]) {
+      freshMinute();
+      const r = await rawCall(gpt1.access_token, "", name, { ...args, ...(name === "account" ? {} : { company: "acme" }) });
+      assert.equal(r.isError, true, name);
+      assert.match(r.content[0].text, /^Not available in ChatGPT: /, `${name} ${JSON.stringify(args)}`);
+    }
+    assert.equal(doCalls.length, ran, "nothing reached the company");
+    assert.equal(cards().n, cardsBefore);
+    // Stopping ads stays: without its campaign, the arguments' own error
+    assert.match((await rawCall(gpt1.access_token, "", "adCampaign", { action: "stop", company: "acme" })).content[0].text, /campaign/);
+    // The pages that connect accounts never ask for a password or token: the
+    // social link, a colleague's invite and the panel, by any name
+    Object.assign(env, { X_CLIENT_ID: "x-client", X_CLIENT_SECRET: "x-secret" });
+    const claude1 = await rawConnect(founder, stepClient);
+    grants.push(claude1);
+    const KEYED = /bluesky|telegram|discord/i;
+    try {
+      for (const [name, args] of [
+        ["connectSocial", { action: "link", networks: ["bluesky"] }],
+        ["socialLink", { networks: ["bluesky", "telegram"] }],
+        ["connectSocial", { action: "invite", name: "Ann", networks: ["bluesky"] }],
+        ["inviteSocial", { name: "Ann", networks: ["discord"] }]
+      ] as [string, Record<string, unknown>][]) {
+        freshMinute();
+        const r = await rawCall(gpt1.access_token, "", name, { ...args, company: "acme" });
+        assert.equal(r.isError, true, `${name} ${JSON.stringify(args)}`);
+        assert.match(r.content[0].text, /Not available in ChatGPT: adding an API key, token or password/);
+      }
+      for (const [name, args] of [
+        ["connectSocial", { action: "link", companies: ["acme"] }],
+        ["connectSocial", { action: "link", companies: ["acme"], networks: ["x", "bluesky"] }],
+        ["connectSocial", { action: "invite", name: "Ann" }]
+      ] as [string, Record<string, unknown>][]) {
+        freshMinute();
+        const of = async (token: string) => JSON.parse((await rawCall(token, "", name, { ...args, company: "acme" })).content[0].text);
+        const g = await of(gpt1.access_token);
+        assert.ok(g.url && g.networks.length, JSON.stringify(g));
+        assert.doesNotMatch(g.networks.join(), KEYED, `${name} ${JSON.stringify(args)}`);
+        assert.ok((await of(claude1.access_token)).networks.includes("bluesky"), "Claude: as it was");
+        // The stored link, which the page and its sign-ins go by
+        if (args.action === "link") assert.doesNotMatch(q(`SELECT networks FROM social_link WHERE id = ?`, g.link)[0].networks, KEYED);
+        else assert.doesNotMatch(q(`SELECT networks FROM social_invite WHERE id = ?`, g.invite)[0].networks, KEYED);
+      }
+      const panel = async (token: string) => (await rawCall(token, "", "connectSocial", { company: "acme" })).structuredContent.networks.map((n: any) => n.network) as string[];
+      assert.ok(!(await panel(gpt1.access_token)).includes("bluesky"));
+      assert.ok((await panel(claude1.access_token)).includes("bluesky"));
+    } finally {
+      q(`UPDATE social_link SET revoked_at = ? WHERE revoked_at IS NULL RETURNING id`, Date.now());
+      q(`UPDATE social_invite SET revoked_at = ? WHERE revoked_at IS NULL RETURNING id`, Date.now());
+    }
+    // An ad campaign's card, made by another AI: no confirm link (its page
+    // sells the ads), rejecting it stays
+    companies.c1.sql.exec(
+      `INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('card-ads', 'decision', 'Ad campaign: Shoes', '', ?, 'pending', 'mcp', ?)`,
+      JSON.stringify({ network: "Google Ads", total_cap: "$110.00", _action: "ads_campaign", _campaign: "adc_none", _hash: "x" }), new Date().toISOString()
+    );
+    freshMinute();
+    const links = () => Number(q(`SELECT COUNT(*) AS n FROM stripe_approval_link`)[0].n);
+    const linksBefore = links();
+    const pay = await rawCall(gpt1.access_token, "", "decideApproval", { company: "acme", id: "card-ads", decision: "approve" });
+    assert.equal(pay.isError, true);
+    assert.match(JSON.stringify(pay), /Not available in ChatGPT: buying/);
+    assert.doesNotMatch(JSON.stringify(pay), /\/mcp\/approve\//);
+    assert.equal(links(), linksBefore, "no confirm link made");
+    assert.match(JSON.stringify(await rawCall(claude1.access_token, "", "decideApproval", { company: "acme", id: "card-ads", decision: "approve" })), /\/mcp\/approve\//, "Claude: the link, as it was");
+    companies.c1.sql.exec(`DELETE FROM card WHERE id = 'card-ads'`);
+    // The skills: none for ads; one that names a tool it hasn't says so after it
+    const skills = await rawCall(gpt1.access_token, "", "readSkill", { company: "acme" });
+    assert.doesNotMatch(JSON.stringify(skills), /"run-ads/);
+    assert.equal((await rawCall(gpt1.access_token, "", "readSkill", { company: "acme", skill: "run-ads" })).isError, true);
+    const ask = async (token: string, method: string, params: any = {}) => (await (await rpc(token, { jsonrpc: "2.0", id: 9, method, params })).json()) as any;
+    for (const method of ["resources/list", "skills/list"]) {
+      freshMinute();
+      assert.doesNotMatch(JSON.stringify(await ask(gpt1.access_token, method)), /run-ads/, method);
+      assert.match(JSON.stringify(await ask(claude1.access_token, method)), /skill:\/\/run-ads\/SKILL\.md/, `${method}: Claude as it was`);
+    }
+    for (const method of ["resources/read", "skills/get"]) assert.ok((await ask(gpt1.access_token, method, { uri: "skill://run-ads/SKILL.md" })).error, method);
+    main.prepare(`DELETE FROM mcp_skill_use WHERE grant_id = ?`).run(gpt1.grant); // counted in a test below
+    main.prepare(`DELETE FROM mcp_skill_use WHERE grant_id = ?`).run(claude1.grant);
+    // whoami: no setup page (its Bluesky button asks an app password)
+    freshMinute();
+    const who = await rawCall(gpt1.access_token, "", "whoami", { company: "acme" });
+    assert.equal(who.isError ?? false, false);
+    assert.doesNotMatch(JSON.stringify(who), /\/connect\?|\\"setup\\"/);
+    // (made again with the founder's step stored, as in production: Claude's has the page)
+    main.exec("CREATE TABLE founder_step (user_id TEXT, milestones TEXT, company_id TEXT, companies TEXT, step TEXT, updated_at INTEGER); CREATE TABLE ideas_state (user_id TEXT, stopped_at INTEGER)");
+    try {
+      main.prepare("INSERT INTO founder_step (user_id, milestones, company_id, companies) VALUES ('u1', '{}', 'c1', ?)").run(JSON.stringify({ c1: { m: {} } }));
+      freshMinute();
+      assert.match(JSON.stringify(await rawCall(claude1.access_token, "", "whoami", { company: "acme" })), /\/connect\?company=acme/, "Claude: the setup page, as it was");
+      assert.doesNotMatch(JSON.stringify(await rawCall(gpt1.access_token, "", "whoami", { company: "acme" })), /\/connect\?/);
+      const start = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } };
+      assert.doesNotMatch(JSON.stringify(await ask(gpt1.access_token, "initialize", start)), /\/connect\?/);
+    } finally {
+      main.exec("DROP TABLE founder_step; DROP TABLE ideas_state");
+    }
+    // The approvals page: no link while a card waits there (an ad campaign, a live payment)
+    await indexCard(env.DB, { userId: "u1", companyId: "c1", cardId: "card-ads", grantId: claude1.grant });
+    const inboxOf = (g: string) => inboxLine(env.DB, "u1", ORIGIN, g);
+    assert.equal((await inboxOf(gpt1.grant)).inbox, "the Approvals page of their dashboard");
+    assert.match((await inboxOf(claude1.grant)).inbox, /\/approvals$/);
+    main.prepare(`DELETE FROM confirmation WHERE card_id = 'card-ads'`).run();
+    assert.match((await inboxLine(env.DB, "nobody", ORIGIN, gpt1.grant)).inbox, /\/approvals$/, "no card waits: the link");
+    const secrets = await rawCall(gpt1.access_token, "", "listSecrets", { company: "acme" });
+    assert.match(secrets.content.at(-1).text, /^Not available in ChatGPT: uploadSecretLink\. .*\/agents\.$/);
+    assert.doesNotMatch(JSON.stringify(await rawCall(claude1.access_token, "", "listSecrets", { company: "acme" })), /Not available in ChatGPT/);
     const gptWho = await sessionTool(gpt1.access_token, "", "whoami");
     assert.equal(gptWho.isError, false, JSON.stringify(gptWho.json));
     assert.equal(gptWho.json.planSettings, undefined, "whoami: no billing page on ChatGPT");

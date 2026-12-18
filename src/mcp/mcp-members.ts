@@ -88,7 +88,7 @@ import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { disconnectTheirAccounts, theirAccounts } from "../capabilities/social/social";
 import { AGREED, CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
-import { billingUrl } from "./mcp-chatgpt";
+import { billingUrl } from "../platform/billing-urls";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, noCompanyAnswer, notFound, type McpState } from "./mcp-account";
 import {

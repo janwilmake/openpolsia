@@ -90,7 +90,8 @@ import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { FIRST_PLAN_FILE } from "../platform/first-run";
 import { firstCompanyStep, onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
-import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
+import { CHATGPT_HIDDEN_TOOLS, chatGptHides, chatGptRefusal, isChatGptClient, withHiddenNote, withoutAdsSkill } from "./mcp-chatgpt";
+import { pricingUrl } from "../platform/billing-urls";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
 import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
@@ -197,7 +198,7 @@ const ACCOUNT_LINE = (chatgpt: boolean) =>
   `The founder's account: companies are free and unlimited (no plan, no slots). ${chatgpt ? "" : "The usage wallet (wallet: credit that pays usage above the free allowance, at cost + 10%; walletSettings monthlyTopUp, topUp, autoRecharge, limits) and the founder's billing page (/billing: card, monthly top-up, auto-recharge, limits). "}listConnections (the founder's connected agents; the account tool's disconnect revokes one) and deleteCompany (two calls: the first lists what goes, the second, with its code, deletes after the founder's yes in the chat; restoreFromTrash brings it back for 7 days; a delete that releases a phone number, turns a domain's renewal off or ends live payments or ads waits for the founder's confirm link instead); the account tool's export and delete (the founder's data, their whole account: links emailed to the founder only). team and manageTeam: the company's team (invite people by email as member or admin, remove them; invite with role owner hands the company over in one step; a handover or an admin waits for the founder's confirm link; seats are free); the owner pays for what a company uses, unless someone in the team agreed to (team). moveToCompany: one domain, app, repo or the phone to another company the founder owns, with its data (dryRun first). Building it for a client: createCompany with parent (the founder's agency company) so it shows under that one in their list of companies (each person's own list; a handover doesn't pass it on; updateCompany parent moves one later), and put live payments (setupPayments for) and bought domains (the page's registrant choice) in the client's name from day 1, so they move with the handover.`;
 const MONEY_LINE = (chatgpt: boolean) =>
   chatgpt
-    ? "Money: companies are free. The website, its sign-up form and small worker apps are free; apps past the free limits (email, payments, outgoing requests), a phone number, ads, buying a domain and email above the free daily limit need the founder's card with a monthly top-up or auto-recharge (a tool that needs it answers with paywall: tell the founder why in one line). A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall."
+    ? "Money: companies are free. The website, its sign-up form and small worker apps are free; apps past the free limits (email, payments, outgoing requests), a phone number, ads and email above the free daily limit need the founder's card with a monthly top-up or auto-recharge (a tool that needs it answers with paywall: tell the founder why in one line). A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall."
     : "Money: companies are free. The website, its sign-up form and small worker apps are free; apps past the free limits (email, payments, outgoing requests), a phone number, ads, buying a domain and email above the free daily limit need the founder's saved card with a monthly top-up or auto-recharge (whoami autoCharge). Once, early: ask briefly what they want done and their budget a month, then propose a monthly top-up that fits (walletSettings monthlyTopUp with step \"propose\" and amount, $50 without a view): the founder's click starts it, saves the card ($5 bonus on the first card) and adds the amount each month; you may lower, pause or stop it, never start or raise it. Or walletSettings topUp with saveCard: true, then walletSettings autoRecharge on. With it you may buy a domain (buyDomain) or a phone number on the card without a link, within the founder's limits (whoami autoCharge); each purchase emails a receipt; above a limit or when the card is refused you get a link for the founder instead. You can never raise a limit: walletSettings limits gives a confirm link the founder clicks. whoami billing says when the card was declined or a limit is near: tell the founder in one line, with the link. A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall.";
 
 /** What the company is and what was done in it (company-context.ts,
@@ -287,7 +288,7 @@ export function mcpInstructions(
     // Early too: what the company still needs set up, once a chat (none open: nothing)
     ...(setup?.open.length && !trial && !auto ? [setupLine(setup, choose)] : []),
     // The skills early: a client may cut the instructions short
-    `Skills: the know-how for the founder's work: ${SKILL_NAMES.join(", ")} (readSkill without skill says what each is for; run-ads is paid from the company's ad balance, each campaign confirmed by the founder; bookkeeping and compliance-pack are not tax or legal advice). Load the one that fits before you start that work; in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
+    `Skills: the know-how for the founder's work: ${SKILL_NAMES.filter((s) => !chatgpt || s !== "run-ads").join(", ")} (readSkill without skill says what each is for; ${chatgpt ? "" : "run-ads is paid from the company's ad balance, each campaign confirmed by the founder; "}bookkeeping and compliance-pack are not tax or legal advice). Load the one that fits before you start that work; in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
       stage ? `Now: ${stage.skill} (${stage.why.replace(/\.$/, "")}).` : "whoami says which one fits now (nextSkill)."
     }`,
     ...(trial || auto ? [] : [NEXT_STEP_LINE]),
@@ -296,7 +297,7 @@ export function mcpInstructions(
     // A company an agent trial started and the founder kept (mcp-trial.ts)
     ...(trialMadeAt ? [trialMadeNote(trialMadeAt)] : []),
     chatgpt
-      ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, with your steps for a key from another site as instructions (the link to where it's made, what to paste), or, for a new name, your shell sends it with curl; never ask for a value in the chat) and delete them (manageSecret delete), put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, appLogs webhooks). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideApproval only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded, with who made it, in the company's activity (team activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`
+      ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, appLogs webhooks). Not from ChatGPT: adding an API key, token or password (never ask for one in the chat; manageSecret still moves and deletes what is there), and buying a domain, a phone number or ads: the founder does those with another AI app connected to their account. The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideApproval only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded, with who made it, in the company's activity (team activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`
       : `Access: full: upload, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days; restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, with your steps for a key from another site as instructions (the link to where it's made, what to paste), or, for a new name, your shell sends it with curl; never ask for a value in the chat) and delete them (manageSecret delete), the company's own domain, its name, slug and description, and Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon) waits for the founder's approval: it answers with a card id and a confirm link: give the founder the link with one line on what it does; they open it signed in to OpenPolsia and confirm with their passkey, and it runs once. You can't approve it yourself (decideApproval only gives a fresh link). The same for a handover or an admin (manageTeam), a delete a restore doesn't undo (deleteCompany), releasing a number, closing the phone and turning a domain's renewal off: all on their approvals page (/approvals), across their companies. A passkey works 24 hours after they add it there: suggest it early. A post (requestApproval kind post, on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page, from accounts connected with connectSocial; a colleague's own, connectSocial invite, also needs that colleague's yes from their email) goes out only when the founder approves it (or at the scheduledAt they approved). Without a posting rule that covers it, ask the founder first: show the text and where it goes; decideApproval approve then only gives them the post's confirm link (signed in, they click Post). With the owner's posting rule (listApprovals shows it; only the owner turns it on, by a confirm link with their passkey after decideApproval postingRule when they ask, never by a yes in the chat) you may approve your own posts on its networks and tell them what went out, only as the owner's own AI and for accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's) always wait for their own yes. socialMedia posts shows what went out, with its numbers; TikTok needs the founder's own choices per post (socialMedia accounts: ask, never assume). Limits still apply (emails a day, live refunds a day). Each change you make is recorded in the company's activity (team activity), which the founder doesn't read: tell them yourself what you changed.`,
     ...(auto ? [] : [ACCOUNT_LINE(chatgpt)]),
     MONEY_LINE(chatgpt),
@@ -687,9 +688,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // What the company still needs set up (founder-step.ts setupOf), in the
   // instructions of the founder's own AI: the session's company if it is
   // theirs, with several (choose) the one used last; not a trial's, a
-  // colleague's by their Claude organisation, an eval's or a build connection's
+  // colleague's by their Claude organisation, an eval's or a build connection's.
+  // Nor ChatGPT's: the setup page connects with pasted passwords too (mcp-chatgpt.ts)
   const setupFor = async (company: { id: string; role?: string } | null, choose: boolean, waitMs: number): Promise<Setup | null> =>
-    trial || auto || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
+    trial || auto || chatgpt || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
       ? null
       : setupOf(env, grant.user_id, { company: choose ? null : company!.id, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt, waitMs });
   const startLimited = () => reply(rpcError(id, -32000, `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`), 429);
@@ -724,12 +726,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     case "skills/list":
     case "skills/get":
       skillUse(msg.method === "skills/list" ? "list" : "read");
-      return skillsAnswer(skillsRequest(msg.method, msg.params, brand) as Promise<SkillsAnswer>);
+      return skillsAnswer(skillsRequest(msg.method, msg.params, brand, chatgpt) as Promise<SkillsAnswer>);
     // The MCP apps' views (ui://, mcp-apps.ts) and the skills' files
     // (skill://): static, the same for everyone
     case "resources/list":
       skillUse("list");
-      return skillsAnswer(skillResources(brand).then((resources) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)), ...resources], ...PRIVATE_CACHE } })));
+      return skillsAnswer(skillResources(brand, chatgpt).then((resources) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)), ...resources], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
@@ -738,7 +740,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // By scheme: skill:// is a skill's file, the rest an app's view
       if (uri.startsWith("skill://")) {
         skillUse("read");
-        return skillsAnswer(readSkillResource(uri, brand));
+        return skillsAnswer(readSkillResource(uri, brand, chatgpt));
       }
       // Claude's sandbox origin, from the URL the connector was added with
       // (this request's, without the query)
@@ -793,8 +795,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name) && !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
-      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args) => !trial || trialArgsProblem(tool, args) === null)];
-      return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
+      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args) => (!trial || trialArgsProblem(tool, args) === null) && !(chatgpt && chatGptHides(tool, args)))];
+      return done(inBrand({ tools: tools.map(withToolMeta).map((t) => (chatgpt ? withoutAdsSkill(t) : t)) }), PRIVATE_CACHE);
     }
     case "tools/call": {
       const called = msg.params?.name;
@@ -829,8 +831,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // A tool taken out (REMOVED_TOOLS): a short error, no call
       if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
       // Not for ChatGPT (mcp-chatgpt.ts): a short error, no call
-      if (chatgpt && (CHATGPT_HIDDEN_TOOLS.includes(called) || CHATGPT_HIDDEN_TOOLS.includes(asked) || CHATGPT_HIDDEN_TOOLS.includes(name))) {
-        return done({ content: [{ type: "text", text: chatGptRefusal(issuer) }], isError: true });
+      // (by the tool that does the work: adCampaign's pause and stop are ads')
+      if (chatgpt && (chatGptHides(name, args) || chatGptHides(name, sentArgs))) {
+        return done({ content: [{ type: "text", text: chatGptRefusal(issuer, name) }], isError: true });
       }
       // Not offered (unipile.ts UNIPILE_CONNECT), also to a chat's cached list
       if (name === "connectUnipile" && !unipileConnectOn(env)) return done({ content: [{ type: "text", text: UNIPILE_OFF }], isError: true });
@@ -971,7 +974,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const actor = acting?.actor;
         const app =
           !own && target
-            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true, bound: isBoundGrant(grant) }, name, callArgs)
+            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true, bound: isBoundGrant(grant), chatgpt }, name, callArgs)
             : null;
         if (own) answer = own;
         else if (app) {
@@ -1001,7 +1004,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         } else if (name === "readSkill") {
           // No company yet: start-my-business is the guide to the first one
           skillUse("tool");
-          const out = await skillText(brand, callArgs.skill as string | undefined, callArgs.file as string | undefined);
+          const out = await skillText(brand, callArgs.skill as string | undefined, callArgs.file as string | undefined, chatgpt);
           answer = { content: [{ type: "text", text: JSON.stringify(out, null, 1) }], isError: "error" in out };
         } else answer = companyTool ? noCompanyAnswer() : { unknownTool: true };
       } catch (e) {
@@ -1031,7 +1034,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       }
       // ChatGPT sees no pay text: a limit's "Paying lifts this limit" line
       // made where the client isn't known goes (paid-limits.ts)
-      if (chatgpt) answer = withoutPayLines(answer);
+      if (chatgpt) answer = withHiddenNote(withoutPayLines(answer), issuer);
       // Every company tool's answer names its company: an agent whose chat
       // meant another one sees it
       if (worked && !badRef && !lostRefused && (companyTool || name === "members")) answer = namedAnswer(answer, worked);
@@ -1119,7 +1122,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       }
       // What the company still needs set up: the instructions' list
       // (setupLine), newest; nothing when all is done
-      if (ownAI && !run && !fromView && companyId && name === "whoami" && !(await inRun(env.DB, grant.id))) {
+      if (ownAI && !chatgpt && !run && !fromView && companyId && name === "whoami" && !(await inRun(env.DB, grant.id))) {
         const setup = await setupOf(env, grant.user_id, { company: companyId, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt });
         if (setup?.open.length) answer = withLine(answer, "setup", { open: setup.open.map((k) => SETUP_WORDS[k]), link: setup.link });
       }

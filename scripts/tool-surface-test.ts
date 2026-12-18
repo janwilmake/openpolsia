@@ -10,7 +10,7 @@ import { join } from "node:path";
 import ts from "typescript";
 import { accountTools } from "../src/mcp/mcp-account";
 import { appTools } from "../src/mcp/mcp-apps";
-import { CHATGPT_HIDDEN_TOOLS } from "../src/mcp/mcp-chatgpt";
+import { CHATGPT_HIDDEN_TOOLS, chatGptHides, chatGptRefusal } from "../src/mcp/mcp-chatgpt";
 import { isAuditedCall, TOOL_META, withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpToolListWithoutCompany, type McpToolDef } from "../src/mcp/mcp-tools";
 import { withCompanyArg } from "../src/mcp/mcp";
@@ -231,15 +231,74 @@ await test("roles go by the action: as each tool always had", () => {
 
 await test("ChatGPT: what it doesn't get is in no list, and a call for it is refused by the tool's own name", () => {
   const mine = [...accountTools(true), ...companyTools].filter((t) => !CHATGPT_HIDDEN_TOOLS.includes(t.name));
-  const gpt = listedTools(mine);
+  const gpt = listedTools(mine, (tool, args) => !chatGptHides(tool, args));
   const names = gpt.map((t) => t.name);
-  for (const n of ["wallet", "walletSettings", "stripeRead", "stripeWrite", "confirmAction"]) assert.ok(!names.includes(n), n);
+  for (const n of ["wallet", "walletSettings", "stripeRead", "stripeWrite", "confirmAction", "uploadSecretLink", "buyDomain", "buyPhoneNumber", "adBalance"]) assert.ok(!names.includes(n), n);
   for (const { l, key, act } of acts) {
-    if (!CHATGPT_HIDDEN_TOOLS.includes(act.tool)) continue;
+    if (!chatGptHides(act.tool, act.set)) continue;
     const t = gpt.find((x) => x.name === l.name);
     if (t) assert.ok(!(t.inputSchema as any).properties[by(l)!].enum.includes(key), `${l.name} ${key}`);
-    if (by(l)) assert.equal(resolveCall(l.name, { [by(l)!]: key }, mine).name, act.tool, `${l.name} ${key}: refused as ${act.tool}`);
+    if (!by(l)) continue;
+    const r = resolveCall(l.name, { [by(l)!]: key }, mine);
+    assert.ok(r.error || chatGptHides(r.name, r.args), `${l.name} ${key}: refused as ${act.tool}`);
   }
+});
+
+await test("ChatGPT: no adding of keys or passwords, no buying of domains, phone numbers or ads, by the listed name or an old one; the rest of those tools stays", () => {
+  const mine = [...accountTools(true), ...companyTools].filter((t) => !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+  const gpt = listedTools(mine, (tool, args) => !chatGptHides(tool, args));
+  const refused = (name: string, args: Record<string, unknown>) => {
+    const r = resolveCall(name, args, mine);
+    return chatGptHides(r.name, r.args);
+  };
+  for (const [name, args] of [
+    ["uploadSecretLink", { name: "OPENAI_API_KEY" }],
+    ["setRoutineTrigger", {}],
+    ["connectSocial", { action: "connect", network: "bluesky" }],
+    ["connectSocial", { network: "telegram" }],
+    ["buyDomain", { action: "buy", domain: "a.com" }],
+    ["buyDomain", { action: "autoRenew", domain: "a.com", on: true }],
+    ["checkDomain", { name: "a.com", buy: true }],
+    ["checkDomain", { name: "a.com", buy: "true" }],
+    ["domains", { action: "autoRenew", domain: "a.com", on: true }],
+    ["buyPhoneNumber", { action: "buy", number: "+14155550123" }],
+    ["phoneNumber", { action: "buy", number: "+14155550123" }],
+    ["adCampaign", { action: "launch", campaign: "adc_1" }],
+    ["adCampaign", { action: "resume", campaign: "adc_1" }],
+    ["ads", { action: "resume", campaign: "adc_1" }],
+    ["adBalance", { action: "topup", amountUsd: 50 }],
+    ["adBalance", {}],
+    ["setupPhone", { action: "a2p" }],
+    ["setupPhone", { action: "campaign" }],
+    ["account", { action: "token", label: "Other AI" }],
+    ["connectionToken", { label: "Other AI" }]
+  ] as [string, Record<string, unknown>][]) assert.ok(refused(name, args), `${name} ${JSON.stringify(args)}`);
+  for (const [name, args] of [
+    ["checkDomain", { name: "a.com" }],
+    ["checkDomain", { name: "a.com", buy: false }],
+    ["connectSocial", { action: "connect", network: "linkedin" }],
+    ["connectSocial", {}],
+    ["connectSocial", { network: "telegram", inbox: false }],
+    ["setupPhone", { action: "profile" }],
+    ["account", { action: "disconnect", id: "g1" }],
+    ["adsStatus", { action: "balance" }],
+    ["adsStatus", {}],
+    ["adCampaign", { action: "pause", campaign: "adc_1" }],
+    ["adCampaign", { action: "stop", campaign: "adc_1" }],
+    ["manageSecret", { action: "delete", name: "OLD_KEY", level: "company" }],
+    ["phoneStatus", {}]
+  ] as [string, Record<string, unknown>][]) assert.ok(!refused(name, args), `${name} ${JSON.stringify(args)} stays`);
+  // What is left of the ads tool says only what it still does
+  const ads = gpt.find((t) => t.name === "adCampaign")!;
+  assert.deepEqual((ads.inputSchema as any).properties.action.enum, ["pause", "stop"]);
+  assert.equal(ads.title, "Pause or Stop Ads");
+  assert.doesNotMatch(ads.description, /launch|top ?up|approval/i);
+  assert.equal(listed.find((t) => t.name === "adCampaign")!.title, "Advertise: Campaigns", "every other AI: as it was");
+  // The answers name no page that sells and ask for no key
+  const o = "https://firmkit.ai";
+  assert.match(chatGptRefusal(o, "uploadSecretLink"), /Never ask for one in this chat.*firmkit\.ai\/agents/);
+  assert.match(chatGptRefusal(o, "checkDomain"), /buying.*firmkit\.ai\/agents/);
+  assert.match(chatGptRefusal(o, "stripeWrite"), /firmkit\.ai\/pricing/);
 });
 
 await test("the ChatGPT package (store/chatgpt): firmkit.ai everywhere, the OAuth addresses OpenAI asks for, test cases that name tools ChatGPT gets", () => {
@@ -253,7 +312,7 @@ await test("the ChatGPT package (store/chatgpt): firmkit.ai everywhere, the OAut
   for (const k of ["websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"]) assert.ok(shown[k].startsWith(site), k);
   assert.ok(shown.displayName.length <= 30 && shown.shortDescription.length <= 30 && shown.longDescription.length <= 4000);
   assert.ok(shown.defaultPrompt.length <= 3 && shown.defaultPrompt.every((p: string) => p.length <= 128));
-  const names = listedTools([...accountTools(true), ...companyTools].filter((t) => !CHATGPT_HIDDEN_TOOLS.includes(t.name))).map((t) => t.name);
+  const names = listedTools([...accountTools(true), ...companyTools].filter((t) => !CHATGPT_HIDDEN_TOOLS.includes(t.name)), (tool, args) => !chatGptHides(tool, args)).map((t) => t.name);
   assert.equal(review.test_cases.positive.length, 5);
   assert.equal(review.test_cases.negative.length, 3);
   for (const c of review.test_cases.positive) for (const n of c.tools_triggered.split(", ")) assert.ok(names.includes(n), `${n}: in "${c.prompt}"`);

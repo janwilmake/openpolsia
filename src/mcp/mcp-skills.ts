@@ -193,6 +193,13 @@ export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[
   return skills;
 }
 
+/** A connection's skills. Ads aren't sold in ChatGPT (mcp-chatgpt.ts), so
+ *  their skill isn't there. */
+const skillsFor = async (brand: Brand, chatgpt: boolean) => (await servedSkills(brand)).filter((s) => !chatgpt || s.name !== "run-ads");
+
+/** ... and how long to keep them: public, the same for everyone but ChatGPT */
+const cacheFor = (chatgpt: boolean) => (chatgpt ? { ...CACHE, cacheScope: "private" as const } : CACHE);
+
 const entry = (s: ServedSkill) => ({
   uri: s.uri,
   frontmatter: { ...s.frontmatter },
@@ -204,32 +211,32 @@ const invalid = (message: string): SkillsAnswer => ({ error: { code: -32602, mes
 const short = (v: unknown) => String(v ?? "").slice(0, 200);
 
 /** skills/list and skills/get; null for any other method. */
-export async function skillsRequest(method: string, params: any, brand: Brand = DEFAULT_BRAND): Promise<SkillsAnswer | null> {
+export async function skillsRequest(method: string, params: any, brand: Brand = DEFAULT_BRAND, chatgpt = false): Promise<SkillsAnswer | null> {
   if (method === "skills/list") {
     if (params?.cursor !== undefined && params?.cursor !== null) return invalid("Unknown cursor: the list has one page");
-    return { result: { skills: (await servedSkills(brand)).map(entry), ...CACHE } };
+    return { result: { skills: (await skillsFor(brand, chatgpt)).map(entry), ...cacheFor(chatgpt) } };
   }
   if (method === "skills/get") {
-    const s = (await servedSkills(brand)).find((x) => x.uri === params?.uri);
+    const s = (await skillsFor(brand, chatgpt)).find((x) => x.uri === params?.uri);
     if (!s) return invalid(`No skill is served at ${short(params?.uri)}`);
-    return { result: { skill: entry(s), ...CACHE } };
+    return { result: { skill: entry(s), ...cacheFor(chatgpt) } };
   }
   return null;
 }
 
 /** resources/read of a skill:// URI. */
-export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAND): Promise<SkillsAnswer> {
-  for (const s of await servedSkills(brand)) {
+export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAND, chatgpt = false): Promise<SkillsAnswer> {
+  for (const s of await skillsFor(brand, chatgpt)) {
     const f = s.files.find((x) => x.uri === uri);
-    if (f) return { result: { contents: [{ uri: f.uri, mimeType: mimeOf(f.path), text: f.text }], ...CACHE } };
+    if (f) return { result: { contents: [{ uri: f.uri, mimeType: mimeOf(f.path), text: f.text }], ...cacheFor(chatgpt) } };
   }
   return invalid(`Unknown resource: ${short(uri)}`);
 }
 
 /** The skills' files for resources/list: a SKILL.md carries its skill's
  *  name and description. */
-export async function skillResources(brand: Brand = DEFAULT_BRAND): Promise<Record<string, unknown>[]> {
-  return (await servedSkills(brand)).flatMap((s) =>
+export async function skillResources(brand: Brand = DEFAULT_BRAND, chatgpt = false): Promise<Record<string, unknown>[]> {
+  return (await skillsFor(brand, chatgpt)).flatMap((s) =>
     s.files.map((f) =>
       f.path === "SKILL.md"
         ? { uri: f.uri, name: s.name, description: s.frontmatter.description, mimeType: "text/markdown", size: f.size }
@@ -240,8 +247,8 @@ export async function skillResources(brand: Brand = DEFAULT_BRAND): Promise<Reco
 
 /** What readSkill answers (tools/skill.ts in the company DO; mcp.ts for a
  *  founder without a company, who needs start-my-business most). */
-export async function skillText(brand: Brand, skill?: string, file?: string): Promise<Record<string, unknown>> {
-  const skills = await servedSkills(brand);
+export async function skillText(brand: Brand, skill?: string, file?: string, chatgpt = false): Promise<Record<string, unknown>> {
+  const skills = await skillsFor(brand, chatgpt);
   if (!skill) {
     return {
       skills: skills.map((s) => ({ skill: s.name, for: s.frontmatter.description })),
@@ -249,7 +256,7 @@ export async function skillText(brand: Brand, skill?: string, file?: string): Pr
     };
   }
   const s = skills.find((x) => x.name === skill);
-  if (!s) return { error: `No skill ${skill}.` };
+  if (!s) return { error: chatgpt && skill === "run-ads" ? "Not available in ChatGPT: starting or paying for ads. The founder can do it with another AI app connected to their account." : `No skill ${skill}.` };
   const path = String(file || "SKILL.md").replace(/^\.?\/+/, "").replace(new RegExp(`^${s.name}/`), "");
   const f = s.files.find((x) => x.path === path);
   const others = s.files.filter((x) => x.path !== "SKILL.md").map((x) => x.path);

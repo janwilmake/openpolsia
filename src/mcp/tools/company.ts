@@ -38,7 +38,7 @@ import { websiteAddress } from "../../capabilities/hosting/app-address";
 import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
-import { billingUrl } from "../mcp-chatgpt";
+import { billingUrl } from "../../platform/billing-urls";
 import { connectionApp } from "../mcp-clients";
 import { weeklyReviewState } from "../../platform/weekly-review";
 import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";

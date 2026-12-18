@@ -211,10 +211,12 @@ export const CLIENTS: ClientGuide[] = [
     more: `<p><strong>Plans</strong>: OpenAI names Business, Enterprise and Edu, where an admin adds it or allows it. It isn't clear about Plus and Pro. On another plan, <a href="/claude">Claude</a> works, also its free one.</p>
       <p><strong>On your phone</strong>: it can't be added there ("web only", says OpenAI).</p>
       <p><strong>Codex in the ChatGPT desktop app</strong> has its own list: <a href="/codex">Codex guide</a>.</p>
-      <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code>, <code>wallet</code> and <code>walletSettings</code>. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>`,
+      <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code>, <code>wallet</code> and <code>walletSettings</code>. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>
+      <p class="note">Also not in ChatGPT, by OpenAI's rules: adding API keys and passwords (<code>uploadSecretLink</code>; Bluesky, Telegram and Discord accounts), buying a domain, a phone number or ads, registering for US texting, and making an account token. Do those from <a href="/claude">Claude</a> or <a href="/agents">another AI</a>; after that they work in ChatGPT too.</p>`,
     works: [
-      ["Tools", "Websites and apps, files, Git repos, email, domains, analytics, approvals", "yes"],
+      ["Tools", "Websites and apps, files, Git repos, email, your own domain, analytics, approvals", "yes"],
       ["Payments", "Not in ChatGPT: stripeRead, stripeWrite, wallet and walletSettings. Use openpolsia.com or Claude for those", "no"],
+      ["Keys and buying", "Not in ChatGPT: adding API keys or passwords; buying a domain, a phone number or ads. Use Claude or another AI", "no"],
       ["Where", "ChatGPT on the web; workspaces need an admin's OK for plugins with MCPs", "part"]
     ],
     uses: [
@@ -224,9 +226,10 @@ export const CLIENTS: ClientGuide[] = [
       { id: "domain", prompt: "@OpenPolsia connect leafy.io to the website." },
       { id: "analytics", prompt: "@OpenPolsia how many visitors did the site get this week, and from where?" }
     ],
-    usesSub: "Mention @OpenPolsia, then ask. Payments are the one thing to do elsewhere.",
+    usesSub: "Mention @OpenPolsia, then ask. Payments, keys and buying are for elsewhere.",
     faq: [
-      ["Why no Stripe in ChatGPT?", 'The payment and billing tools (<code>stripeRead</code>, <code>stripeWrite</code>, <code>walletSettings</code>) are left out in ChatGPT. Set up payments at <a href="/">openpolsia.com</a> or from Claude; everything else works.'],
+      ["Why no Stripe in ChatGPT?", 'The payment and billing tools (<code>stripeRead</code>, <code>stripeWrite</code>, <code>walletSettings</code>) are left out in ChatGPT. Set up payments at <a href="/">openpolsia.com</a> or from Claude.'],
+      ["What else is left out?", "OpenAI's rules for plugins: no adding of API keys or passwords, and no selling of digital goods, so no buying of domains, phone numbers or ads. Do those once from Claude or another AI app; your company is the same there."],
       ["Do I need a paid ChatGPT plan?", "OpenAI names Business, Enterprise and Edu for custom MCP servers, with an admin's OK. It isn't clear about Plus and Pro."],
       ["How do I use it in a chat?", "Type <code>@</code>, pick OpenPolsia, then ask in plain words."],
       ["Is my company the same everywhere?", "Yes. One sign-in reaches all your companies, from ChatGPT, Claude or any other client."]
@@ -419,10 +422,11 @@ export const CLIENTS: ClientGuide[] = [
         <li>Open <a href="https://chatgpt.com/dots" target="_blank" rel="noopener">chatgpt.com/dots</a> and ask your dot.</li>
       </ol>`,
     more: `<p>On your phone: your dot's profile, then <strong>Customize → Plugins</strong>.</p>
-      <p class="note">Plus and Pro have dots, but OpenAI names only Business, Enterprise and Edu for adding a custom MCP server. On Plus or Pro, use <a href="/claude">Claude</a>, <a href="/grok">Grok</a> or <a href="/agents">another AI</a> for now. Payments aren't in ChatGPT: do those at <a href="/">openpolsia.com</a>.</p>`,
+      <p class="note">Plus and Pro have dots, but OpenAI names only Business, Enterprise and Edu for adding a custom MCP server. On Plus or Pro, use <a href="/claude">Claude</a>, <a href="/grok">Grok</a> or <a href="/agents">another AI</a> for now. Payments aren't in ChatGPT: do those at <a href="/">openpolsia.com</a>. Adding keys or passwords and buying a domain, a phone number or ads aren't either: use <a href="/claude">Claude</a>.</p>`,
     works: [
       ["Tools", "Websites and apps, files, email, domains, analytics, approvals", "yes"],
       ["Payments and billing", "Not inside ChatGPT, so not in a dot either: use openpolsia.com or Claude", "no"],
+      ["Keys and buying", "Not inside ChatGPT: adding API keys or passwords; buying a domain, a phone number or ads", "no"],
       ["Plans", "Business, Enterprise and Edu; not Plus or Pro yet", "part"]
     ],
     uses: [

@@ -504,8 +504,8 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
     const v = regView(mine, Date.now(), pricingV3BillingOn(env));
     return {
       boughtHere: v,
-      page,
-      note: "The founder sees the same on the page: dates, renewal, DNS records, transfer out."
+      // (Its page sells renewals: not from ChatGPT, mcp-chatgpt.ts)
+      ...(o.chatgpt ? {} : { page, note: "The founder sees the same on the page: dates, renewal, DNS records, transfer out." })
     };
   }
   if (!registrarConfigured(env)) return { error: "Buying domains isn't available yet." };

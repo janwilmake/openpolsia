@@ -48,6 +48,7 @@ import { sendPlatformEmail, singleAddress } from "../email/mail";
 import { emailVerified, personName } from "../../platform/invite-why";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
+import { chatGptNetworks, chatGptRefusal } from "../../mcp/mcp-chatgpt";
 import { readCapped } from "../../mcp/mcp-secret";
 import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { approveHTML, leaveHTML } from "./pages/social-team";
@@ -664,7 +665,11 @@ export function teamTools(ctx: ToolContext) {
           const other = [...known.map((r) => cleanLabel(r.label) || "colleague"), ...(invited.results || []).map((i) => inviteLabel(i))].find((n) => n.toLowerCase() !== who.toLowerCase());
           if (other) return { error: `${to} is ${other}'s here already: one email is one colleague (use that name, or another email).` };
         }
-        const offered = (networks?.length ? INVITE_NETWORKS.filter((n) => networks.includes(n)) : [...INVITE_NETWORKS]).filter((n) => socialAvailable(ctx.env, n));
+        const askedFor = networks?.length ? INVITE_NETWORKS.filter((n) => networks.includes(n)) : [...INVITE_NETWORKS];
+        // No page that asks for a password or a token from ChatGPT (mcp-chatgpt.ts)
+        const allowed = ctx.mcp.chatgpt ? chatGptNetworks(askedFor) : askedFor;
+        if (askedFor.length && !allowed.length) return { error: chatGptRefusal(ctx.mcp.origin, "inviteSocial") };
+        const offered = allowed.filter((n) => socialAvailable(ctx.env, n));
         if (!offered.length) return { error: networks?.length === 1 && networks[0] === "tiktok" ? "TikTok isn't offered to colleagues: TikTok wants the creator to choose each post's audience themselves." : "None of these networks is available yet." };
         if (!(await reserveDailyLimit(ctx.db, `social_invites:${ctx.mcp.grantId}`, INVITES_PER_DAY))) return { error: `This connection made ${INVITES_PER_DAY} invites today, the most a day (UTC). Try again tomorrow.` };
         const token = "opsi_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
