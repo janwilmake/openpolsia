@@ -3,11 +3,13 @@
   "mcpServers": {
     "firmkit": {
       "type": "streamable-http",
-      "url": "https://firmkit.cc/mcp",
+      "url": "https://firmkit.ai/mcp",
       "extensions": {
         "com.openai": {
           "auth": {
             "type": "oauth",
+            "authorizationUrl": "https://firmkit.ai/oauth/authorize",
+            "tokenUrl": "https://firmkit.ai/oauth/token",
             "client": { "mode": "cimd" }
           }
         }
