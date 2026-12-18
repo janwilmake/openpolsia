@@ -35,6 +35,8 @@
 //   account, an invite, a transfer, /start), never an OAuth consent or any other
 //   page a link someone else asked for could carry you to; an OAuth
 //   connection starts again from the AI app, signed in.
+// One address may sign in with a password, for app stores' reviewers, when
+// the secret REVIEW_LOGIN names it: review-login.ts.
 // The terms: under every way in, on the page itself (also as a step of "Get
 // started", inside an app's browser, and on the emailed link's page): "By
 // signing in you accept our Terms and confirm you're 18+ · Privacy policy"
@@ -61,6 +63,7 @@ import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, em
 import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
+import { isReviewAddress, reviewLogin, reviewPage, reviewSignIn } from "./review-login";
 import { recordCountry } from "./founder-country";
 import { START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
@@ -237,11 +240,17 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     // (the page in an app's browser shows it: start-flow.ts)
     if (!EMAIL.test(email) && isOpenPath(next)) return see(`${next}?e=1`);
     if (!EMAIL.test(email)) return new Response(signInPage(request, env, at, { error: s.badEmail, email: email.slice(0, 254), fromField }), { status: 400, headers: CONSENT_HEADERS });
+    // The app stores' reviewers: a password instead of an email (review-login.ts)
+    if (isReviewAddress(env, email)) return reviewPage(SIGN_IN_PATH, next, email);
     if (fromField) ctx.waitUntil(countField(env.DB, request, brandOfHost(url.hostname), lang, ["email-signin"]));
     return sendSignInEmail(request, env, ctx, url, email, next, lang);
   }
+  if (via === "review" && reviewLogin(env)) return reviewSignIn(request, env, url, auth, form!, next, SIGN_IN_PATH, await ipKeyOf(request));
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
 }
+
+/** The asker's IP, hashed, as the limits here count it */
+const ipKeyOf = async (request: Request) => (await sha256Hex("signin-ip:" + ipPrefix(request.headers.get("cf-connecting-ip") || "unknown"))).slice(0, 32);
 
 /** The sign-in page as a step of "Get started": back to the home page */
 const startBack = (next: string) => (next === START_PATH ? "/" : undefined);
@@ -258,7 +267,7 @@ async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionCo
   const at: At = { lang, url, next };
   const ip = ipPrefix(request.headers.get("cf-connecting-ip") || "unknown");
   const hash = async (s: string) => (await sha256Hex(s)).slice(0, 32);
-  const ipKey = await hash("signin-ip:" + ip);
+  const ipKey = await ipKeyOf(request);
   const pairKey = await hash(`signin-to-from:${email}|${ip}`);
   const toKey = await hash("signin-to:" + email);
   // A burst (the binding; none, or an error: refused)

@@ -186,6 +186,21 @@ ${
   );
 }
 
+/** The password field of the store reviewers' account (platform/review-login.ts) */
+export function reviewPasswordPageHTML(v: { action: string; next: string; email: string; error?: string; agree: string }): string {
+  return page(
+    "Sign in with a password",
+    `<h1>Sign in with a password</h1>
+<p class="muted">For app store reviewers: ${escapeHtml(v.email)}</p>
+${v.error ? `<div class="box" role="alert">${escapeHtml(v.error)}</div>` : ""}
+<form method="post" action="${escapeHtml(v.action)}"><input type="hidden" name="next" value="${escapeHtml(v.next)}">${AGREED_FIELD}
+<input type="text" name="email" value="${escapeHtml(v.email)}" autocomplete="username" readonly hidden>
+<p><input type="password" name="password" required autofocus autocomplete="current-password" aria-label="Password" placeholder="Password" style="width:100%;padding:11px 12px;font:inherit;border:1px solid #8886;border-radius:8px;background:transparent;color:inherit"></p>
+<div class="actions"><button type="submit" class="primary" name="via" value="review">Sign in</button></div></form>
+<p class="agree">${v.agree}</p>`
+  );
+}
+
 // The sign-in page's own look: the dashboard's paper, ink and forest
 // (account-pages.ts), a centered card with the ways to sign in
 // (sign-in-choices.ts).
