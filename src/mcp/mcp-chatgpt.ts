@@ -36,7 +36,14 @@ export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "st
   // A page that shows a token for the whole account
   "connectionToken",
   // Digital goods and services sold, and credit for them (5.1): ads
-  "adCampaign"];
+  "adCampaign",
+  // One tool for any request to an app: OpenAI wants each operation as its
+  // own tool (its scan, 18 Dec 2026)
+  "callApp", "useAppAsFounder",
+  // Needs the old host's token, which can't be added here
+  "importAppData"];
+
+const APP_TOOLS = ["callApp", "useAppAsFounder", "importAppData"];
 
 /** The networks whose account is connected with a pasted password, token or
  *  webhook address (social-connect.ts); the others sign in there. */
@@ -117,12 +124,13 @@ export function chatGptRefusal(origin: string, tool = ""): string {
   const elsewhere = `The founder can do it with another AI app connected to their account: ${origin}/agents.`;
   if (KEY_TOOLS.includes(tool)) return `Not available in ChatGPT: adding an API key, token or password. Never ask for one in this chat. ${elsewhere}`;
   if (BUY_TOOLS.includes(tool)) return `Not available in ChatGPT: buying, renewing or giving up a domain or a phone number, registering for US texting, and starting or paying for ads. ${elsewhere}`;
+  if (APP_TOOLS.includes(tool)) return `Not available in ChatGPT: ${tool === "importAppData" ? "moving in an app's data from another host" : "working in an app as the founder (they can do it in the app itself, signed in)"}. ${elsewhere}`;
   return `Not available in ChatGPT: manage payments and billing at ${origin} (plans: ${pricingUrl(origin)}).`;
 }
 
 /** What an answer or a skill may tell the AI to call that ChatGPT hasn't:
  *  the texts are the same for every client. */
-const NAMES_HIDDEN = /\b(?:uploadSecretLink|buyDomain|buyPhoneNumber|adBalance|adCampaign (?:draft|propose|launch|resume))\b/g;
+const NAMES_HIDDEN = /\b(?:uploadSecretLink|importAppData|useAppAsFounder|buyDomain|buyPhoneNumber|adBalance|adCampaign (?:draft|propose|launch|resume))\b/g;
 
 /** A ChatGPT connection's answer that names such a tool says so after it
  *  (mcp.ts), so the AI doesn't promise the founder what it can't do. */
@@ -134,10 +142,19 @@ export function withHiddenNote<T>(answer: T, origin: string): T {
   return { ...answer, content: [...content, { type: "text", text: `Not available in ChatGPT: ${named.join(", ")}. The founder can do that with another AI app connected to their account: ${origin}/agents.` }] };
 }
 
-/** readSkill and adsStatus as ChatGPT sees them: without the ads' skill
+/** What a tool's description says that isn't so in ChatGPT: a hidden tool or
+ *  skill it names, a page to buy on (OpenAI's scan compares the two). */
+const NOT_HERE: Record<string, [string, string]> = {
+  adsStatus: [" Skill run-ads.", ""],
+  listSecrets: [" uploadSecretLink adds one.", ""],
+  domainStatus: [" and buyUrl, where the founder pays.", "."]
+};
+
+/** A tool as ChatGPT sees it: NOT_HERE, and readSkill without the ads' skill
  *  (mcp-skills.ts serves it none). Every other tool as it is. */
-export function withoutAdsSkill<T extends { name: string; description?: string; inputSchema?: any }>(tool: T): T {
-  if (tool.name === "adsStatus") return { ...tool, description: tool.description?.replace(" Skill run-ads.", "") };
+export function forChatGpt<T extends { name: string; description?: string; inputSchema?: any }>(tool: T): T {
+  const not = Object.hasOwn(NOT_HERE, tool.name) ? NOT_HERE[tool.name] : null;
+  if (not) return { ...tool, description: tool.description?.replace(...not) };
   const skill = tool.name === "readSkill" ? tool.inputSchema?.properties?.skill : null;
   if (!skill) return tool;
   return {

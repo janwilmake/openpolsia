@@ -140,6 +140,7 @@ export const SURFACE: readonly Listed[] = [
     name: "account",
     title: "Account: Access, Export, Delete",
     intro: "Disconnect an AI assistant, make an API token for another tool, download all the founder's data, or delete their account.",
+    without: { act: "token", title: "Account: Access, Export, Delete", intro: "Disconnect an AI assistant, email the founder all their data, or delete their account." },
     acts: { disconnect: { tool: "revokeConnection" }, token: { tool: "connectionToken" }, export: { tool: "exportAccount" }, delete: { tool: "deleteAccount" } }
   },
 

@@ -97,8 +97,9 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // The company (src/tools/)
   whoami: read("Current Company"),
   readFile: read("Read Document"),
-  // Overwrites a document (the earlier version goes to the trash)
-  writeFile: destructive("Write Document", true),
+  // Overwrites a document (the earlier version goes to the trash); fromUrl
+  // and screenshotOf fetch from the web
+  writeFile: destructive("Write Document", true, true),
   // As writeFile; twice the same edit can change the text twice
   editFile: destructive("Edit Document", false),
   // The same shell: bash saves nothing, bashWrite does
@@ -172,7 +173,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
 
   listRepos: read("List Repos"),
   createRepo: write("Create Repo", false),
-  commitFolder: write("Commit Folder", true),
+  // A public repo's commit is public
+  commitFolder: write("Commit Folder", true, true),
   repoHistory: read("Repo History"),
   restoreFromRepo: destructive("Restore Files from Repo", true),
   deleteRepo: destructive("Delete Repo", true, true),
