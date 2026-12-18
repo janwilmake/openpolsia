@@ -160,6 +160,8 @@ export function teamPageHTML(v: {
   box?: string;
   agree?: string;
   button?: { label: string; action: string; intent?: string; tick?: { name: string; label: string; note?: string }; fields?: Record<string, string>; also?: { label: string; intent: string } | { label: string; intent: string }[]; other?: string };
+  /** Where to go on, under it all: a page here */
+  link?: { label: string; href: string };
 }): string {
   const intent = (i?: string) => (i ? ` name="intent" value="${escapeHtml(i)}"` : "");
   const b = v.button;
@@ -181,7 +183,7 @@ ${
         .map((a) => `<button type="submit"${intent(a.intent)}>${escapeHtml(a.label)}</button>`)
         .join("")}</div>${b.other && also.length ? "</details>" : ""}</form>`
     : ""
-}${b && v.agree ? `<p class="agree">${v.agree}</p>` : ""}`,
+}${b && v.agree ? `<p class="agree">${v.agree}</p>` : ""}${v.link ? `<p><a href="${escapeHtml(v.link.href)}">${escapeHtml(v.link.label)}</a></p>` : ""}`,
     v.lang
   );
 }

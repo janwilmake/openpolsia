@@ -57,6 +57,9 @@
 // registration call first asks Cloudflare whether the domain is in our
 // account; the daily reconcile lists the account's registrations against
 // our rows and alerts the owner about any mismatch.
+// Before all that the registrant's email address is confirmed
+// (registrant-email.ts): not yet, then no row, no payment, only a link to
+// that address. Renewals, imports and purchases under way don't ask.
 // Caps (at payment): BUYS_PER_COMPANY a day per company and
 // DAILY_CAPS.domain_buy for all.
 // Every company can buy once the registrar is set (CF_REGISTRAR_TOKEN and
@@ -85,6 +88,7 @@ import { claimsLeft, heldByOther, heldNames, releaseClaims } from "./domain-clai
 import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
+import { CONFIRM_DAYS, askRegistrant, registrantProof, registrantState, type RegistrantProof } from "./registrant-email";
 import {
   addDns,
   checkDomains,
@@ -359,6 +363,12 @@ export interface RegRow {
   /** The client as registrant (the purchase page's choice): their email,
    *  lowercase (migration 0073; undefined before it) */
   registrant_email?: string | null;
+  /** The proof that the registrant's email address was confirmed before the
+   *  purchase (registrant-email.ts, migration 0181; null: bought before it,
+   *  or imported): the address, when, and "link" or "sign-in" */
+  registrant_confirmed_email?: string | null;
+  registrant_confirmed_at?: string | null;
+  registrant_confirmed_by?: string | null;
   /** A members transfer handed it over: the owner before (user id), and when */
   handed_over_from?: string | null;
   handed_over_at?: string | null;
@@ -376,6 +386,9 @@ export interface RegRow {
 
 /** A query on migration 0073's columns before it is applied. */
 const clientColumnsMissing = (e: unknown) => /no such column: .*(registrant_email|handed_over)/i.test(String((e as Error)?.message ?? e));
+
+/** An INSERT with migration 0181's columns before it is applied. */
+const proofColumnsMissing = (e: unknown) => /registrant_confirmed_/i.test(String((e as Error)?.message ?? e)) && /no (such )?column/i.test(String((e as Error)?.message ?? e));
 
 const LIVE = `('checkout', 'paid', 'registering', 'registered')`;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
@@ -536,15 +549,17 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   if (!el.ok) return { ...out, canBuy: false, why: el.error };
   if (o.chatgpt) return { ...out, canBuy: false, why: "Buying a domain isn't offered in ChatGPT." };
   const saved = await completeIdentity(env.DB, o.companyId);
+  const email = saved && (await registrantState(env, { userId: el.company.user_id, email: saved.email }));
   return {
     ...out,
     buyUrl: `${page}?buy=${encodeURIComponent(q.domain)}&years=${years}`,
     // The registrant: the company's saved details (updateCompany identity), or the form on the page once
     registrant: saved ? "saved: the page shows them with one Buy button" : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
+    ...(email ? { registrantEmail: email.confirmed ? "confirmed" : "not confirmed yet: buying first emails a link to the registrant's address, and goes on once it is clicked" } : {}),
     registrantChoice:
-      "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the registrar emails the client to confirm their address, and the domain comes along when the company is handed over to them (manageTeam invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant).",
+      "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the client confirms their email address first (we email them a link when the founder chooses Buy), the registrar emails them a link of its own after it, and the domain comes along when the company is handed over to them (manageTeam invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant).",
     note:
-      `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept Cloudflare's registration agreement and pay. Nothing is bought until they pay. ` +
+      `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept Cloudflare's registration agreement and pay. An email address not confirmed here before gets a link first. Nothing is bought until they pay. ` +
       `Price: ${MARGIN_TEXT}, one price a year; not refundable once registered. Renews yearly: ${pricingV3BillingOn(env) ? "paid from the company owner's wallet" : "their card is charged"} ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
   };
 }
@@ -713,7 +728,8 @@ export interface StripePayment {
   payment_method: string | { id: string } | null;
 }
 
-export type PurchaseResult = { ok: true; url: string } | { ok: false; error: string };
+/** confirm: nothing was bought, the registrant's address gets a link first (error says so) */
+export type PurchaseResult = { ok: true; url: string } | { ok: false; error: string; confirm?: string };
 
 const todayStart = (now = Date.now()) => new Date(now).toISOString().slice(0, 10) + "T00:00:00.000Z";
 
@@ -742,7 +758,8 @@ export const ONE_CLICK_BUSY_MS = 30 * 60_000;
 /**
  * The purchase page's form (the founder signed in, the company theirs):
  * checks, caps, the price again (it must still be the price the page
- * showed), a row, then Stripe's Checkout page (its URL), or one click with
+ * showed), the registrant's email address confirmed (else a link to it and
+ * nothing more), a row, then Stripe's Checkout page (its URL), or one click with
  * a saved card. The form's purchase id makes a repeated submit the same
  * purchase. Sandbox: no payment, registered at once.
  */
@@ -805,6 +822,10 @@ export async function startPurchase(
     const inbound = await inboundMailboxRefusal(env.DB, registrantEmail, o.companyId);
     if (inbound) return { ok: false, error: inbound };
   }
+  // The registrant's address is confirmed before anything is bought or
+  // replaced (registrant-email.ts; also in the sandbox). Not known: no purchase
+  const proof = await registrantProof(env, { userId: o.userId, email: contact.contact.email });
+  if (proof && "error" in proof) return { ok: false, error: proof.error };
   const app = String(o.form.app || MAIN_APP).slice(0, 63);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(app)) return { ok: false, error: "Unknown app." };
   const sandbox = sandboxOn(env);
@@ -819,7 +840,7 @@ export async function startPurchase(
   if (live?.oneclick_at && Date.now() - Date.parse(live.oneclick_at) < ONE_CLICK_BUSY_MS) {
     return { ok: false, error: `A payment for ${c.domain} is under way: this page shows it in a minute.` };
   }
-  if (live && live.id !== formId) await expireCheckout(env, live);
+  if (proof && live && live.id !== formId) await expireCheckout(env, live);
 
   if (!sandbox) {
     const n = await paidToday(env.DB, o.companyId);
@@ -836,17 +857,22 @@ export async function startPurchase(
   const shown = Number(o.form.price);
   if (o.form.price !== undefined && shown !== q.priceCents) return { ok: false, error: `The price of ${c.domain} changed: now ${usd(q.priceCents)} for ${years} year${years > 1 ? "s" : ""}. Check it and buy again.` };
 
-  // "Save for next time" (on by default): the company identity, once the purchase is going ahead
+  // "Save for next time" (on by default): the company identity, once the
+  // purchase is going ahead or waits for the registrant's click
   if (o.form.use_saved !== "1" && o.form.save === "1") {
     await saveIdentity(env.DB, o.companyId, identityOf(contact.contact), "purchase").catch((e) => console.log("company identity not saved", String(e).slice(0, 120)));
+  }
+  if (!proof) {
+    const asked = await askRegistrant(env, { email: contact.contact.email, userId: o.userId, company: el.company, domain: c.domain, years, client: !!registrantEmail, origin: o.origin, brand: o.brand });
+    return "error" in asked ? { ok: false, error: asked.error } : { ok: false, error: asked.emailed, confirm: contact.contact.email };
   }
 
   const id = formId || newPurchaseId();
   const now = nowIso();
-  try {
-    await env.DB.prepare(
-      `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, agreed_version, agreed_ip, created_at, updated_at, margin_bps${registrantEmail ? ", registrant_email" : ""})
-       VALUES (?, ?, ?, ?, ?, ?, 'checkout', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${registrantEmail ? ", ?" : ""})`
+  const insert = (kept: RegistrantProof | null) =>
+    env.DB.prepare(
+      `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, agreed_version, agreed_ip, created_at, updated_at, margin_bps${registrantEmail ? ", registrant_email" : ""}${kept ? ", registrant_confirmed_email, registrant_confirmed_at, registrant_confirmed_by" : ""})
+       VALUES (?, ?, ?, ?, ?, ?, 'checkout', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${registrantEmail ? ", ?" : ""}${kept ? ", ?, ?, ?" : ""})`
     )
       .bind(
         id,
@@ -866,9 +892,16 @@ export async function startPurchase(
         now,
         now,
         DOMAIN_SALES.marginBps,
-        ...(registrantEmail ? [registrantEmail] : [])
+        ...(registrantEmail ? [registrantEmail] : []),
+        ...(kept ? [kept.email, kept.at, kept.by] : [])
       )
       .run();
+  try {
+    await insert(proof).catch((e) => {
+      // Before migration 0181 only a proven sign-in gets here: bought as before
+      if (!proofColumnsMissing(e)) throw e;
+      return insert(null);
+    });
   } catch (e) {
     // Before migration 0073: only in the founder's own name
     if (registrantEmail && clientColumnsMissing(e)) return { ok: false, error: "Registering in the client's name isn't switched on yet: choose your own name, or try again later." };
@@ -980,8 +1013,9 @@ export async function agentBuyDomain(
     agent: true,
     yes: o.yes
   });
+  if (!r.ok && r.confirm) return { bought: false, waitsForEmail: r.confirm, note: `Nothing was bought or charged. The registrant's address ${r.confirm} must be confirmed first: we emailed a link there (it works ${CONFIRM_DAYS} days). Tell the founder; once it is clicked, buy again the same way. Another address: updateCompany identity.` };
   if (!r.ok) return { error: r.error };
-  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, note: "Charged to the founder's saved card; a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it)." };
+  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, note: "Charged to the founder's saved card; a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it). Cloudflare then emails the registrant a link of its own: they click it within 15 days, or the domain is suspended." };
   if (r.fallback) return { bought: false, url: r.url, why: (r as { error?: string }).error || "The founder pays on this page.", note: "Nothing was charged. Give the founder this link (Stripe's page) and say why in one line." };
   return { bought: o.domain, charged: "pending", status: r.url, note: "The payment is being confirmed by Stripe: domainStatus price shows when it is registered." };
 }
@@ -1453,7 +1487,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
       // read the domains in the body, and one registered minutes ago is on
       // Spamhaus's ZRD list (domain-setup.ts NEW_DOMAIN_QUIET_MS)
       `It is registered in your name at Cloudflare, Inc. until ${day(done.expires_at) || "next year"}.`,
-      "Cloudflare (the registrar) emails you to confirm your email address: click its link within 15 days, or the domain is suspended.",
+      `Cloudflare (the registrar) emails ${done.registrant_email ? "the client a link of its own to confirm their" : "you a link of its own to confirm your"} email address: click that one too, within 15 days, or the domain is suspended.`,
       connected?.ok
         ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`}${connected.other ? " now, with and without www" : " now"}: that takes minutes. Your AI can check it (domainStatus).`
         : connected

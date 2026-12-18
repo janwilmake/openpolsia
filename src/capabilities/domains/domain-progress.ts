@@ -254,7 +254,7 @@ export function domainProgress(f: ProgressFacts): DomainProgress {
               state: "done",
               who: "us",
               todo: renews || "Registered here",
-              note: confirmBy > now ? `Click the link in the registrar's email to confirm your address (by ${day(new Date(confirmBy).toISOString())}), or the domain is suspended.` : r?.renewal ? `Renewal: ${r.renewal}` : undefined
+              note: confirmBy > now ? `Click the link in the registrar's own email too, to confirm your address (by ${day(new Date(confirmBy).toISOString())}), or the domain is suspended.` : r?.renewal ? `Renewal: ${r.renewal}` : undefined
             }
           : r.state === "paid" || r.state === "registering"
             ? { key: "registration", name: "Registration", state: "waiting", who: "us", todo: "Being registered (minutes)" }

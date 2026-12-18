@@ -245,6 +245,7 @@ async function look(x: X, a: Act): Promise<Look | null> {
           `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(card.label)} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
           `In the name of ${[id.name, id.organization].map(flat).filter(Boolean).join(", ")}. Not refundable once registered.`,
           `It renews every year, charged ${DOMAIN_SALES.renewDays} days before it ends, until auto-renew is turned off.`,
+          `Cloudflare then emails ${flat(id.email)} a link of its own: click it within 15 days, or the domain is suspended.`,
           `They confirm: I agree to Cloudflare's Domain Registration Agreement (${DRA_URL}) and have read the registrants' benefits and responsibilities (${REGISTRANT_RIGHTS_URL}).`
         ].join("\n")
       };
@@ -343,6 +344,8 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
     case "domain": {
       const r = await agentBuyDomain(env, { userId: who.id, userEmail: who.email, companyId: a.company, domain: a.domain, years: a.years, origin: who.origin, brand: await companyBrand(env.DB, a.company), price: a.cents, yes: true });
       if (r.error) return { ok: false, text: String(r.error) };
+      // (the company's email address changed since they were asked)
+      if (r.waitsForEmail) return { ok: false, text: String(r.note) };
       return r.bought === false ? { ok: false, text: String(r.why), url: String(r.url) } : { ok: true, text: String(r.note) };
     }
     case "phone": {

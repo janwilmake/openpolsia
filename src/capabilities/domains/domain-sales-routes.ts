@@ -45,6 +45,7 @@ import {
   type Quote,
   type RegRow
 } from "./domain-sales";
+import { registrantState } from "./registrant-email";
 import { registrarConfigured, sandboxOn } from "./registrar";
 import { setDomainAutoRenew } from "./domain-manage";
 import { askRenewOff, renewOffWaits } from "../../mcp/confirmed-act";
@@ -109,8 +110,10 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     const r = await startPurchase(env, { userId: user.id, userEmail: user.email, companyId: company.id, form, origin: url.origin, brand, ip: request.headers.get("cf-connecting-ip") });
     if (r.ok) return Response.redirect(r.url, 303);
     const years = Number(form.years) || 1;
+    // The registrant's address gets a link first (registrant-email.ts): the same page, to buy on after the click
+    const waits = !!r.confirm;
     // The one-button form (saved details): shown again as it was, with the new price; the full form: as typed
-    return render(env, url, company, user, { notice: { ok: false, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? {} : { form }) }, 400);
+    return render(env, url, company, user, { notice: { ok: waits, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? { registrant: form.registrant } : { form }) }, waits ? 200 : 400);
   }
   // The company's details (its identity: the registrant of new domains): save, or delete
   if (api![5] === "identity") {
@@ -217,7 +220,7 @@ async function render(
   url: URL,
   company: Company,
   user: { id: string; email: string },
-  o: { notice?: SalesPageInput["notice"]; buyName?: string; years?: number; form?: Record<string, string>; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
+  o: { notice?: SalesPageInput["notice"]; buyName?: string; years?: number; form?: Record<string, string>; /** Whose name they chose on the one-button form */ registrant?: string; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
   status = 200
 ): Promise<Response> {
   // Registrations still running: finished here only when Cloudflare says it
@@ -237,6 +240,8 @@ async function render(
   const savedRaw = await getIdentity(env.DB, company.id);
   const saved = await completeIdentity(env.DB, company.id);
   let buy: BuyView | null = null;
+  // The saved address: confirmed before, and the client's when they last bought with it
+  const email = saved && buyName ? await registrantState(env, { userId: user.id, email: saved.email }) : null;
   if (buyName) {
     const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
     const c = cleanBuyName(buyName);
@@ -256,8 +261,9 @@ async function render(
       refusal: el.ok ? null : el.error,
       sandbox: sandboxOn(env),
       tax: taxOn(env),
-      form: o.form || formOf(savedRaw, user.email),
+      form: o.form || { ...formOf(savedRaw, user.email), registrant: o.registrant ?? (email?.client ? "client" : "self") },
       saved,
+      unconfirmed: !!email && !email.confirmed,
       // A failed submit, or the founder's "change": the full form
       edit: !!o.form || url.searchParams.get("edit") === "1",
       purchaseId: newPurchaseId(),
