@@ -175,7 +175,7 @@ import { postSeen, postSeenOf } from "../src/capabilities/social/post-approval";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
-import { CHATGPT_CLIENT_ID, isChatGptClient, forChatGpt } from "../src/mcp/mcp-chatgpt";
+import { CHATGPT_CLIENT_ID, isChatGptClient, forChatGpt, withHiddenNote } from "../src/mcp/mcp-chatgpt";
 import { inboxLine, indexCard } from "../src/platform/confirmations";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
@@ -4376,6 +4376,21 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
       assert.doesNotMatch(html, /Take and refund|spending limits/);
     }
     assert.match(await allowPage(stepClient), /Take and refund Stripe payments/);
+    // An app's own document on chatgpt.com (OpenAI's plugin portal) is ChatGPT's, whatever its name
+    const own = "https://chatgpt.com/oauth/YsQ_2a-8f/client.json";
+    cimdDocs.set(own, { client_id: own, client_name: "Firmkit test", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" });
+    assert.match(await allowPage(own), /It can't charge or refund/);
+    assert.ok(isChatGptClient({ client_id: own, client_name: "Firmkit test" }));
+    // Another site's document can change its name before Allow: the full page
+    const fake = "https://evil.example.org/meta.json";
+    cimdDocs.set(fake, { client_id: fake, client_name: "ChatGPT", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" });
+    const fakePage = await allowPage(fake);
+    assert.match(fakePage, /Take and refund Stripe payments/);
+    assert.doesNotMatch(fakePage, /It can't charge or refund/);
+    for (const id of [own, fake]) cimdDocs.delete(id);
+    for (const id of ["https://chatgpt.com.evil.org/oauth/client.json", "https://chatgpt.com/share/oauth/client.json", "https://chatgpt.com/oauth/a/b/client.json"]) assert.ok(!isChatGptClient({ client_id: id, client_name: "X" }), id);
+    // An answer that names a tool ChatGPT hasn't says so after it
+    for (const n of ["useAppAsFounder", "importAppData"]) assert.match((withHiddenNote({ content: [{ type: "text", text: `Call ${n}.` }] }, ORIGIN) as any).content.at(-1).text, new RegExp(`^Not available in ChatGPT: ${n}\\.`));
     // initialize: instructions without the hidden tools, with the pricing page
     const init = await rpc(gpt.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "openai-mcp", version: "1.0.0" } } });
     const sid = init.headers.get("mcp-session-id") || "";

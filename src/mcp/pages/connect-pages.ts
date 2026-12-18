@@ -73,7 +73,7 @@ export const CHATGPT_ACCESS = {
     "Move or delete keys your apps use, without seeing them",
     "Show your numbers and what waits for your approval"
   ],
-  note: ["It can't charge or refund in your Stripe account itself, add keys, or buy domains, phone numbers or ads. Apps it builds can charge your customers.", "Most of a deleted company can be restored for 7 days."]
+  note: ["It can't charge or refund in your Stripe account itself, add keys, or buy domains, phone numbers or ads. Apps it builds can charge your customers, and refund them where you allowed that app to.", "What it runs can use your credit, and your saved card if auto-recharge is on, within your limits. Most of a deleted company can be restored for 7 days."]
 };
 /** Under the buttons: the terms' own conditions (terms: 18 or older;
  *  Firmkit company files: research/promises-check.md). Relative links: the page is on the brand's
@@ -93,7 +93,7 @@ export interface ConsentView {
   /** Signed for Allow */
   hidden: Hidden;
   error?: string;
-  /** A ChatGPT connection (isChatGptClient): what it can do is less */
+  /** ChatGPT (allowPageIsChatGpt): what it can do is less */
   chatgpt?: boolean;
   /** Their companies that hold customer data (customer-data.ts): one box
    *  each, the sentence to tick; unticked, this AI is refused there */

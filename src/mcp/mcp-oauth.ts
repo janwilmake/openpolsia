@@ -65,7 +65,7 @@ import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { ipLimitKey } from "../capabilities/git/repos-host";
 import { alertAdmins, alertOwner } from "../platform/owner-alert";
 import { escapeHtml } from "../platform/types";
-import { isChatGptClient } from "./mcp-chatgpt";
+import { allowPageIsChatGpt } from "./mcp-chatgpt";
 import { consentPageHTML } from "./pages/connect-pages";
 import { oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
@@ -1052,7 +1052,7 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, o: { error?
       verifiedHost: r.client.kind === "cimd" ? new URL(r.client.client_id).host : undefined,
       known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
       webRedirect: web,
-      chatgpt: isChatGptClient(r.client),
+      chatgpt: allowPageIsChatGpt(r.client),
       hidden: await signedFields(env, userId, r),
       error: o.error,
       // Companies that hold customer data (customer-data.ts): one box each

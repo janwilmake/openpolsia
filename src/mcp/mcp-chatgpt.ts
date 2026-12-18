@@ -13,7 +13,8 @@
 //
 // Which connection is ChatGPT's: isChatGptClient, the one rule. Hiding only
 // takes tools away, so a client that wrongly claims to be ChatGPT only loses
-// them (no security check depends on it).
+// them. The Allow page's shorter text does depend on who it is:
+// allowPageIsChatGpt, which a name in a document the client hosts can't pass.
 import { pricingUrl } from "../platform/billing-urls";
 import type { Grant } from "./mcp-oauth";
 
@@ -40,7 +41,8 @@ export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "st
   // One tool for any request to an app: OpenAI wants each operation as its
   // own tool (its scan, 18 Dec 2026)
   "callApp", "useAppAsFounder",
-  // Needs the old host's token, which can't be added here
+  // Moving from another host asks for that host's token, which can't be added
+  // here (a file import needs none, but is one of the same tool's ways)
   "importAppData"];
 
 const APP_TOOLS = ["callApp", "useAppAsFounder", "importAppData"];
@@ -100,7 +102,7 @@ export interface ClientHints {
 
 /** Is this connection ChatGPT's? In order:
  *  1. The grant's client (stored, the reliable signal): ChatGPT's CIMD
- *     client_id, or a client it registered itself (dynamic registration,
+ *     client_id (one for all, or an app's own: OpenAI's plugin portal), or a client it registered itself (dynamic registration,
  *     before CIMD worked here) under the name "ChatGPT".
  *  2. Fallbacks from the request, for a grant whose client says nothing:
  *     clientInfo.name "openai-mcp" (or one starting with "ChatGPT"), and
@@ -109,12 +111,22 @@ export interface ClientHints {
  *     with every request, so it also covers the requests of a session after
  *     initialize, where clientInfo isn't sent again (nothing is stored). */
 export function isChatGptClient(grant: Pick<Grant, "client_id" | "client_name">, hints: ClientHints = {}): boolean {
-  if (grant.client_id === CHATGPT_CLIENT_ID) return true;
+  if (isChatGptDocument(grant.client_id)) return true;
   if (/^chatgpt\b/i.test(grant.client_name || "")) return true;
   const info = typeof hints.clientInfoName === "string" ? hints.clientInfoName.trim() : "";
   if (/^(openai-mcp|chatgpt)\b/i.test(info)) return true;
   return /^openai-mcp\//i.test(hints.userAgent || "");
 }
+
+/** A metadata document on ChatGPT's own site: client.json, or an app's own
+ *  (https://chatgpt.com/oauth/<id>/client.json). */
+const isChatGptDocument = (clientId: string): boolean => /^https:\/\/chatgpt\.com\/oauth\/(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(clientId);
+
+/** May the Allow page say what ChatGPT can't do? Only when the grant is
+ *  surely held to it: a document on chatgpt.com, or a name fixed at
+ *  registration (dcr). Another site's document can name itself ChatGPT on
+ *  the page and something else at Allow. */
+export const allowPageIsChatGpt = (client: { client_id: string; client_name: string; kind: "dcr" | "cimd" }): boolean => isChatGptDocument(client.client_id) || (client.kind === "dcr" && isChatGptClient(client));
 
 const KEY_TOOLS = ["uploadSecretLink", "setRoutineTrigger", "connectSocial", "socialLink", "inviteSocial", "connectionToken"];
 const BUY_TOOLS = ["checkDomain", "domains", "phoneNumber", "phone", "phoneCompliance", "ads", "adCampaign", "adBalance", "decideCard"];
