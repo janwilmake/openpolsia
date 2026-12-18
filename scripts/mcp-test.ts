@@ -4420,7 +4420,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.doesNotMatch(gt.find((t) => t.name === "account").description, /token/);
     assert.match(ct.find((t) => t.name === "account").description, /make an API token/);
     assert.match(ct.find((t) => t.name === "listSecrets").description, /uploadSecretLink adds one/);
-    for (const n of ["writeFile", "commitFolder"]) assert.equal(gt.find((t) => t.name === n).annotations.openWorldHint, true, n);
+    for (const n of ["writeFile", "commitFolder", "restoreFromTrash"]) assert.equal(gt.find((t) => t.name === n).annotations.openWorldHint, true, n);
     for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill"].includes(t.name)) assert.deepEqual(t, forChatGpt(ct.find((c) => c.name === t.name)!), `${t.name}: identical`);
     assert.match(gt.find((t) => t.name === "createCompany").description, /Companies are free and unlimited\.$/);
     // readSkill: without the ads' skill, the rest the same

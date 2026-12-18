@@ -48,7 +48,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   revokeConnection: destructive("Revoke Connection", true),
   connectionToken: write("Connection Token Link", false),
   // The first call only lists and gives a code
-  deleteCompany: destructive("Delete Company", false),
+  deleteCompany: destructive("Delete Company", false, true),
   // Emails the founder a download link (never to the agent)
   exportAccount: write("Export Account Data", false, true),
   // Only emails the founder a confirm link: the founder deletes
@@ -188,7 +188,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
 
   deleteDocuments: destructive("Delete Documents", true),
   listTrash: read("List Trash"),
-  restoreFromTrash: write("Restore from Trash", true),
+  restoreFromTrash: write("Restore from Trash", true, true),
 
   listFiles: read("List Files"),
   fileLink: read("File Download Link"),
