@@ -227,7 +227,11 @@ await test("connecting an AI by an emailed link: the dashboard says to go back t
   const { b } = await signIn("via-1-email@example.com", "email", "/oauth/authorize?client_id=c&state=s");
   assert.ok(!(await (await b.get("/dashboard?own=%3Cb%3E")).text()).includes("<b>"));
   // An emailed link opened with another own: only the two there are
-  assert.equal((await b.get("/sign-in/link?token=" + "a".repeat(32) + "&next=%2Fdashboard&own=//evil.example")).status, 410);
+  const dead = "/sign-in/link?token=" + "a".repeat(32) + "&next=%2Fdashboard";
+  assert.equal(at(await b.get(dead + "&own=//evil.example")), "/dashboard");
+  // A used link opened again, signed in: what it was for stays (else they'd be on the waiting list)
+  assert.equal(at(await b.get(dead + "&own=1")), "/dashboard?own=1");
+  assert.equal(contact("via-1-email@example.com"), undefined);
 });
 
 await test("an open invite (member, admin, or to take a company over) to their verified address: the dashboard shows it, a member's page works from there; not on the list, no note, no welcome; withdrawn or run out: they wait", async () => {

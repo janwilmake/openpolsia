@@ -13,7 +13,8 @@
 //
 // Which connection is ChatGPT's: isChatGptClient, the one rule. Hiding only
 // takes tools away, so a client that wrongly claims to be ChatGPT only loses
-// them (no security check depends on it).
+// them. The Allow page's shorter text does depend on who it is:
+// allowPageIsChatGpt, which a name in a document the client hosts can't pass.
 import { pricingUrl } from "../platform/billing-urls";
 import type { Grant } from "./mcp-oauth";
 
@@ -36,7 +37,15 @@ export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "st
   // A page that shows a token for the whole account
   "connectionToken",
   // Digital goods and services sold, and credit for them (5.1): ads
-  "adCampaign"];
+  "adCampaign",
+  // One tool for any request to an app: OpenAI wants each operation as its
+  // own tool (its scan, 18 Dec 2026)
+  "callApp", "useAppAsFounder",
+  // Moving from another host asks for that host's token, which can't be added
+  // here (a file import needs none, but is one of the same tool's ways)
+  "importAppData"];
+
+const APP_TOOLS = ["callApp", "useAppAsFounder", "importAppData"];
 
 /** The networks whose account is connected with a pasted password, token or
  *  webhook address (social-connect.ts); the others sign in there. */
@@ -93,7 +102,7 @@ export interface ClientHints {
 
 /** Is this connection ChatGPT's? In order:
  *  1. The grant's client (stored, the reliable signal): ChatGPT's CIMD
- *     client_id, or a client it registered itself (dynamic registration,
+ *     client_id (one for all, or an app's own: OpenAI's plugin portal), or a client it registered itself (dynamic registration,
  *     before CIMD worked here) under the name "ChatGPT".
  *  2. Fallbacks from the request, for a grant whose client says nothing:
  *     clientInfo.name "openai-mcp" (or one starting with "ChatGPT"), and
@@ -102,12 +111,22 @@ export interface ClientHints {
  *     with every request, so it also covers the requests of a session after
  *     initialize, where clientInfo isn't sent again (nothing is stored). */
 export function isChatGptClient(grant: Pick<Grant, "client_id" | "client_name">, hints: ClientHints = {}): boolean {
-  if (grant.client_id === CHATGPT_CLIENT_ID) return true;
+  if (isChatGptDocument(grant.client_id)) return true;
   if (/^chatgpt\b/i.test(grant.client_name || "")) return true;
   const info = typeof hints.clientInfoName === "string" ? hints.clientInfoName.trim() : "";
   if (/^(openai-mcp|chatgpt)\b/i.test(info)) return true;
   return /^openai-mcp\//i.test(hints.userAgent || "");
 }
+
+/** A metadata document on ChatGPT's own site: client.json, or an app's own
+ *  (https://chatgpt.com/oauth/<id>/client.json). */
+const isChatGptDocument = (clientId: string): boolean => /^https:\/\/chatgpt\.com\/oauth\/(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(clientId);
+
+/** May the Allow page say what ChatGPT can't do? Only when the grant is
+ *  surely held to it: a document on chatgpt.com, or a name fixed at
+ *  registration (dcr). Another site's document can name itself ChatGPT on
+ *  the page and something else at Allow. */
+export const allowPageIsChatGpt = (client: { client_id: string; client_name: string; kind: "dcr" | "cimd" }): boolean => isChatGptDocument(client.client_id) || (client.kind === "dcr" && isChatGptClient(client));
 
 const KEY_TOOLS = ["uploadSecretLink", "setRoutineTrigger", "connectSocial", "socialLink", "inviteSocial", "connectionToken"];
 const BUY_TOOLS = ["checkDomain", "domains", "phoneNumber", "phone", "phoneCompliance", "ads", "adCampaign", "adBalance", "decideCard"];
@@ -117,12 +136,13 @@ export function chatGptRefusal(origin: string, tool = ""): string {
   const elsewhere = `The founder can do it with another AI app connected to their account: ${origin}/agents.`;
   if (KEY_TOOLS.includes(tool)) return `Not available in ChatGPT: adding an API key, token or password. Never ask for one in this chat. ${elsewhere}`;
   if (BUY_TOOLS.includes(tool)) return `Not available in ChatGPT: buying, renewing or giving up a domain or a phone number, registering for US texting, and starting or paying for ads. ${elsewhere}`;
+  if (APP_TOOLS.includes(tool)) return `Not available in ChatGPT: ${tool === "importAppData" ? "moving in an app's data from another host" : "working in an app as the founder (they can do it in the app itself, signed in)"}. ${elsewhere}`;
   return `Not available in ChatGPT: manage payments and billing at ${origin} (plans: ${pricingUrl(origin)}).`;
 }
 
 /** What an answer or a skill may tell the AI to call that ChatGPT hasn't:
  *  the texts are the same for every client. */
-const NAMES_HIDDEN = /\b(?:uploadSecretLink|buyDomain|buyPhoneNumber|adBalance|adCampaign (?:draft|propose|launch|resume))\b/g;
+const NAMES_HIDDEN = /\b(?:uploadSecretLink|importAppData|useAppAsFounder|buyDomain|buyPhoneNumber|adBalance|adCampaign (?:draft|propose|launch|resume))\b/g;
 
 /** A ChatGPT connection's answer that names such a tool says so after it
  *  (mcp.ts), so the AI doesn't promise the founder what it can't do. */
@@ -134,10 +154,19 @@ export function withHiddenNote<T>(answer: T, origin: string): T {
   return { ...answer, content: [...content, { type: "text", text: `Not available in ChatGPT: ${named.join(", ")}. The founder can do that with another AI app connected to their account: ${origin}/agents.` }] };
 }
 
-/** readSkill and adsStatus as ChatGPT sees them: without the ads' skill
+/** What a tool's description says that isn't so in ChatGPT: a hidden tool or
+ *  skill it names, a page to buy on (OpenAI's scan compares the two). */
+const NOT_HERE: Record<string, [string, string]> = {
+  adsStatus: [" Skill run-ads.", ""],
+  listSecrets: [" uploadSecretLink adds one.", ""],
+  domainStatus: [" and buyUrl, where the founder pays.", "."]
+};
+
+/** A tool as ChatGPT sees it: NOT_HERE, and readSkill without the ads' skill
  *  (mcp-skills.ts serves it none). Every other tool as it is. */
-export function withoutAdsSkill<T extends { name: string; description?: string; inputSchema?: any }>(tool: T): T {
-  if (tool.name === "adsStatus") return { ...tool, description: tool.description?.replace(" Skill run-ads.", "") };
+export function forChatGpt<T extends { name: string; description?: string; inputSchema?: any }>(tool: T): T {
+  const not = Object.hasOwn(NOT_HERE, tool.name) ? NOT_HERE[tool.name] : null;
+  if (not) return { ...tool, description: tool.description?.replace(...not) };
   const skill = tool.name === "readSkill" ? tool.inputSchema?.properties?.skill : null;
   if (!skill) return tool;
   return {

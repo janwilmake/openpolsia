@@ -26,7 +26,7 @@ import worker from "../src/worker";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
-import { EXPORT_DOWNLOADS, EXPORTS_PER_DAY, WALLET_REFUND_DELAY_MS, accountStripe, deleteAccount, deletionPlan, exportPrefix, finishAccountDeletions, refundClosedWallets, walletRefundPlan } from "../src/platform/account";
+import { EXPORT_DOWNLOADS, EXPORTS_PER_DAY, WALLET_REFUND_DELAY_MS, accountStripe, buildExport, deleteAccount, deletionPlan, exportPrefix, finishAccountDeletions, refundClosedWallets, walletRefundPlan } from "../src/platform/account";
 import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -100,7 +100,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps", "0181_registrant_email"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -592,6 +592,26 @@ await test("an admin account is blocked; an eval connection can't use the tools"
     const e = await tool(ev.token, n);
     assert.equal(e.isError, true, n);
   }
+});
+
+await test("links to confirm a registrant's address: in the export without the address, gone with the account; the registration keeps its proof", async () => {
+  addUser("u9", "nine@example.com");
+  addCompany("c9x", "u9", "Nine Co", "nine-co");
+  run(`INSERT INTO registrant_email_link (token_hash, email, user_id, company_id, domain, created_at, expires_at, sent_at, confirmed_at) VALUES ('h9', 'third@party.example', 'u9', 'c9x', 'nine.example', ?, 1, ?, ?)`, nowIso, nowIso, nowIso);
+  run(`INSERT INTO registrant_email_link (token_hash, email, user_id, company_id, domain, created_at, expires_at) VALUES ('h2', 'other@party.example', 'u2', 'c3', 'two.example', ?, 1)`, nowIso);
+  run(
+    `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at, registrant_confirmed_email, registrant_confirmed_at, registrant_confirmed_by)
+     VALUES ('r9', 'nine.example', 'c9x', 'u9', 1, 'lapsed', 1000, 1000, 1300, '{}', ?, ?, ?, 'third@party.example', ?, 'link')`,
+    nowIso, nowIso, nowIso, nowIso
+  );
+  const out = (await buildExport(env, "u9")) as any;
+  const text = JSON.stringify(out);
+  assert.match(text, /"domainConfirms":\[\{"domain":"nine\.example"/);
+  assert.ok(!text.includes("third@party") && !text.includes("two.example") && !text.includes("h9"), text);
+  const r = await deleteAccount(env, "u9", () => {});
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(q(`SELECT token_hash FROM registrant_email_link`).map((x) => x.token_hash), ["h2"], "only this account's");
+  assert.deepEqual(q(`SELECT registrant_confirmed_email AS email, registrant_confirmed_by AS by FROM domain_registration WHERE id = 'r9'`), [{ email: "third@party.example", by: "link" }]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

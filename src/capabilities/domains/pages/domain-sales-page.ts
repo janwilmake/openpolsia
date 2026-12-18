@@ -32,6 +32,8 @@ export interface BuyView {
   form: Record<string, string>;
   /** The company's saved details, complete: the summary and one button */
   saved?: CompanyIdentity | null;
+  /** Their email address isn't confirmed yet (registrant-email.ts): Buy emails a link first */
+  unconfirmed?: boolean;
   /** The founder chose to change the details or the term: the full form */
   edit?: boolean;
   /** A card saved before ("Visa •••• 4242"): one-click payment */
@@ -141,13 +143,13 @@ function buySection(companyId: string, b: BuyView): string {
   const client = b.form.registrant === "client";
   const choice = (mine: string) => `<fieldset><legend class="muted">Whose name is the domain in?</legend>
 <label><input type="radio" name="registrant" value="self"${client ? "" : " checked"}>${mine}</label>
-<label><input type="radio" name="registrant" value="client"${client ? " checked" : ""}>The client's: the business's owner, when you build it for someone. Use their details: the registrar emails them to confirm their address, and the domain goes with the company when you hand it over to them (their card pays the renewals then).</label></fieldset>`;
+<label><input type="radio" name="registrant" value="client"${client ? " checked" : ""}>The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then).</label></fieldset>`;
   const terms = `<ul class="legal">
 <li>Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
 <li>Price: ${MARGIN_TEXT}, the same each year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
 <li>Moving it to another registrar: possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN); ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
-<li>WHOIS privacy where the registry allows it. The registrar emails the registrant to confirm their address: click its link within 15 days. <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
+<li>WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days. <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
 </ul>
 <label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.</label>`;
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
@@ -165,7 +167,7 @@ function buySection(companyId: string, b: BuyView): string {
         ? `<button type="submit" name="pay" value="saved">Buy for ${price}${vat} with ${e(b.card)}</button> <button type="submit" class="small">Pay another way</button>`
         : `<button type="submit">Buy for ${price}${vat}</button>`;
     return `${head}<input type="hidden" name="years" value="${b.years}"><input type="hidden" name="use_saved" value="1"><input type="hidden" name="price" value="${priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents}">
-<dl style="margin-top:8px"><dt>Term</dt><dd>${b.years} year${b.years > 1 ? "s" : ""}, ${price}${vat}</dd><dt>Registrant</dt><dd>${e(who)}</dd><dt>Contact</dt><dd>${e(s.email)} · ${e(s.phone)}</dd><dt>Address</dt><dd>${e(where)}</dd></dl>
+<dl style="margin-top:8px"><dt>Term</dt><dd>${b.years} year${b.years > 1 ? "s" : ""}, ${price}${vat}</dd><dt>Registrant</dt><dd>${e(who)}</dd><dt>Contact</dt><dd>${e(s.email)} · ${e(s.phone)}${b.unconfirmed ? `<br><span class="muted">Email not confirmed yet: Buy sends it a link first</span>` : ""}</dd><dt>Address</dt><dd>${e(where)}</dd></dl>
 <p class="muted"><a href="${pageUrl}&amp;edit=1">Change details or term</a></p>
 ${choice("Yours: these are my details")}
 ${terms}

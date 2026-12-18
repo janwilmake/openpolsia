@@ -42,7 +42,7 @@ await test("bought here: registration, website, email; the registrar's email to 
   assert.equal(settling.path, "bought");
   assert.deepEqual(shape(settling), ["registration:done:us", "site:waiting:us", "mail:waiting:founder"]);
   assert.match(settling.steps[0].todo, /Until 2027-12-16, renews by itself/);
-  assert.match(settling.steps[0].note!, /confirm your address \(by 2026-12-31\)/);
+  assert.match(settling.steps[0].note!, /registrar's own email too, to confirm your address \(by 2026-12-31\)/);
   assert.equal(settling.waitingOn, "Waiting on us: website");
   // Ready: the founder's AI starts it (setupDomain connect does by itself); no promise of "by itself" here
   assert.equal(mailOf(settling).ask, "Set up email on example.com.");

@@ -347,7 +347,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       mailDomains: await by("mail_domain"),
       mailRoutes: await by("mail_route"),
       mailDays: await by("mail_record_day", "ORDER BY day"),
-      domainsBought: await by("domain_registration", "", ["contact", "registrant_email", "agreed_ip", "payment_method_id"]),
+      domainsBought: await by("domain_registration", "", ["contact", "registrant_email", "registrant_confirmed_email", "agreed_ip", "payment_method_id"]),
       stripe: await by("stripe_account", "", ["created_for_email", "onboarding_for_email", "onboarded_by_email"]),
       stripeRules: await by("stripe_app_rule"),
       stripeOnYourAccount: { company: await by("stripe_shared_company"), links: await by("stripe_shared_link"), payments: await by("stripe_shared_charge") },
@@ -426,6 +426,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // The emails about connecting: the welcome after the first connection, the one reminder (connect-welcome.ts, connect-reminder.ts)
       connectWelcome: cleanAll(await rows(db, `SELECT sent_at FROM connect_welcome WHERE user_id = ?`, userId)),
       connectReminder: cleanAll(await rows(db, `SELECT ai, sent_at FROM connect_reminder WHERE user_id = ?`, userId)),
+      // Email addresses confirmed for buying domains (registrant-email.ts): which address is a registrant contact, left out
+      domainConfirms: cleanAll(await rows(db, `SELECT domain, created_at, sent_at, confirmed_at FROM registrant_email_link WHERE user_id = ? ORDER BY created_at`, userId)),
       // The waiting list: the number they left for a call, Jan's welcome (waitlist.ts)
       waitlist: cleanAll(await rows(db, `SELECT phone, phone_at, consented_at, consent_text, welcome_at, notified_at, links_at, links_noted_at FROM waitlist_contact WHERE user_id = ?`, userId)),
       // The daily ideas (ideas/): the days it ran, the emails, the ideas, their answers to them
@@ -785,6 +787,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM mail_steps WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM connect_reminder WHERE user_id = ?`,
+    // (the proof of each registration stays with it: domain_registration)
+    `DELETE FROM registrant_email_link WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     ...["ideas_run", "ideas_email", "idea", "ideas_fact", "ideas_reply", "ideas_state", "ideas_taste"].map((t) => `DELETE FROM ${t} WHERE user_id = ?`),
     `DELETE FROM outreach_block WHERE user_id = ?`,

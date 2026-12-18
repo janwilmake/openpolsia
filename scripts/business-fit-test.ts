@@ -250,7 +250,9 @@ await test("over MCP: a company tool, read-only, in agent trials; the instructio
   for (const chatgpt of [false, true]) {
     const text = mcpInstructions({ id: "c1", name: "Canal Cuts" }, null, { chatgpt });
     assert.match(text, /At the start of a business, businessFit/);
-    assert.match(text, /businessFit with hit \(the gap's id\) names the companion to offer\. To add one, give the founder its directory link for their AI \(claude or grok, one click\), its URL as a custom connector only when there is none/);
+    // OpenAI: a plugin's instructions send the AI to no other connector
+    if (chatgpt) assert.doesNotMatch(text, /companion|custom connector|MCP server/);
+    else assert.match(text, /businessFit with hit \(the gap's id\) names the companion to offer\. To add one, give the founder its directory link for their AI \(claude or grok, one click\), its URL as a custom connector only when there is none/);
     assert.match(text, /Never say OpenPolsia covers a gap/);
   }
   const skill = readFileSync(join(ROOT, "skills/start-my-business/SKILL.md"), "utf8");

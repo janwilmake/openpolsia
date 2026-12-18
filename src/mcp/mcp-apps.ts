@@ -248,7 +248,7 @@ const CARD_SCHEMA = obj(
     approver: { type: "string", enum: ["owner", "admin"], description: "Who may approve or edit it: the owner only (money, the live Stripe account), or an admin or the owner. An admin or the owner may reject any card" },
     details: { type: "array", items: { type: "array", items: STR, minItems: 2, maxItems: 2 } },
     links: { type: "array", items: obj({ label: STR, url: STR }) },
-    secretName: { type: "string", description: "An Add key card's secret name (uploadSecretLink)" },
+    secretName: { type: "string", description: "An Add key card's secret name" },
     postsTo: { type: "array", items: STR, description: "A post card: the networks approving posts it on (connected accounts, connectSocial)" },
     post: {
       type: "object",
