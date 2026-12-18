@@ -143,7 +143,7 @@ const idOf = (email: string) => q(`SELECT id FROM "user" WHERE email = ?`, email
 
 // ---------- /start.md ----------
 
-await test("/start.md: public on both brands, markdown, each brand's words only; short enough to paste whole; the rules it must say; robots.txt lets AIs read it", async () => {
+await test("/start.md: public on both brands, markdown, each brand's words only; short enough to paste whole; the rules it must say (one top challenge, the AI does the work, a running site stays where it is, both links, widgets with a text fallback); robots.txt lets AIs read it", async () => {
   const op = await new Browser().get("/start.md");
   assert.equal(op.status, 200);
   assert.equal(op.headers.get("content-type"), "text/markdown; charset=utf-8");
@@ -153,7 +153,7 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
   assert.ok(text.length <= START_SKILL_MAX, `${text.length} characters`);
   for (const must of [
     "OpenPolsia's interview",
-    "Which business or accounts should we work on? Your website, your Instagram, TikTok, LinkedIn or X handle, or just an idea.",
+    "Which business or product should we work on? Your website, your Instagram, TikTok, LinkedIn or X handle, or just an idea.",
     "search the web",
     "numbered options",
     "voice",
@@ -161,10 +161,22 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     "No promises about revenue",
     "Ask before you save",
     "Day 1 to Day 7",
-    "about 15 minutes",
-    "Summary: one paragraph: what the business is, for whom, its stage.",
+    "by voice, no tables",
+    "You, their AI, do the work; they approve. Never hand them a to-do list.",
+    "It stays there. Never make moving it a step",
+    "A new home is only for a new idea.",
+    "Pick the one thing in the way that matters most now",
+    "about 8 lines",
+    "\"I do\" (you, their AI) and \"You do\"",
+    "don't dare to post or reach out",
+    "Visual when you can: your app's widgets (Claude's inline visuals). Plain text without them or by voice.",
+    "A widget can't save or send: what they tap or type comes back as their next message.",
+    "option buttons that send the answer as their next message; as text, numbered options",
+    "a card with the top challenge, the table, the 7 days as a timeline or step cards, at most one chart and only with real numbers",
+    "As a widget: a big button to that link, a smaller one to the paste page.",
     "Shall I save this plan and build day 1 with you?",
-    "You are Claude (web, desktop or phone): give them https://openpolsia.com/start/add/claude.",
+    "You are Claude (web, desktop or phone): give them https://openpolsia.com/add: 3 steps and a button",
+    "Always give a second, smaller line under it: \"Not now? Save the plan here: https://openpolsia.com/start/plan\"",
     "You are Grok Bot: add the MCP server https://openpolsia.com/mcp?ref=interview yourself. You show them a card: they tap Connect and sign in",
     "https://openpolsia.com/start/ai",
     "start-my-business",
@@ -176,9 +188,9 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     "https://openpolsia.com/waitlist/call"
   ])
     assert.ok(text.includes(must), must);
-  assert.doesNotMatch(text, /^\|/m, "no tables: it is read out loud");
+  assert.ok(!/Time a day/.test(text) && !/15 minutes/.test(text), "no time asked of them: the AI does the work");
   const fk = await (await new Browser(FIRMKIT).get("/start.md")).text();
-  assert.ok(fk.includes("Firmkit's interview") && fk.includes("https://firmkit.ai/start/plan") && fk.includes("https://firmkit.ai/start/add/claude") && fk.includes("https://firmkit.ai/mcp?ref=interview"));
+  assert.ok(fk.includes("Firmkit's interview") && fk.includes("https://firmkit.ai/start/plan") && fk.includes("https://firmkit.ai/add:") && fk.includes("https://firmkit.ai/mcp?ref=interview"));
   assert.doesNotMatch(fk, /open ?polsia/i);
   assert.equal((await new Browser().req("/start.md", { method: "POST" })).status, 405);
   const robots = await (await new Browser().get("/robots.txt")).text();
@@ -195,7 +207,7 @@ await test("the message the buttons fill in: only start.md's address, in every l
       for (const ai of ["claude", "grok-bot"] as const) {
         const mine = interviewMessage(brand, lang, ai);
         // The connect step in the founder's own words, not only in start.md (Claude held back, 18 Dec)
-        assert.ok(mine.includes(ai === "claude" ? `https://${brand.siteDomain}/start/add/claude` : `https://${brand.siteDomain}/mcp?ref=interview`) && mine.includes(brand.name) && !/\{\w+\}/.test(mine), `${lang} ${ai}`);
+        assert.ok(mine.includes(ai === "claude" ? `https://${brand.siteDomain}/add` : `https://${brand.siteDomain}/mcp?ref=interview`) && mine.includes(brand.name) && !/\{\w+\}/.test(mine), `${lang} ${ai}`);
         assert.ok(openIn(ai, mine).length < 1500, `${lang} ${ai}`);
       }
     }
@@ -246,7 +258,22 @@ await test("the two buttons: the AI's own link with the message filled in, count
   await b.get("/start/interview/go/claude");
   assert.deepEqual(q(`SELECT feature, hits FROM funnel_event WHERE user_id = ? AND kind = 'interview_ai' ORDER BY feature`, idOf("buttons@example.com")), [{ feature: "claude", hits: 2 }, { feature: "grok-bot", hits: 1 }]);
   assert.equal((await b.get("/start/interview/go/chatgpt")).status, 404);
-  // start.md's Claude link: no sign-in, straight to Claude's form filled in, counted per account or per day
+  // The short link (/add): no sign-in; the 3 steps, the button and the paste link; seen counted per day, people only
+  for (const lang of LANG_CODES) {
+    const pg = await new Browser(FIRMKIT).req("/add", { headers: { "accept-language": lang } });
+    assert.equal(pg.status, 200, lang);
+    const html = await pg.text();
+    const s = LANGS[lang].interview;
+    for (const k of ["addStep1", "addStep2", "addStep3"] as const) assert.ok(html.includes(s[k].replace("{brand}", "Firmkit").replace(/&/g, "&amp;").replace(/'/g, "&#39;")) || html.includes(s[k].replace("{brand}", "Firmkit")), `${lang} ${k}`);
+    assert.ok(html.includes('href="/start/add/claude"') && html.includes('href="/start/plan"') && !html.includes("<iframe"), lang);
+    assert.ok(!/open ?polsia/i.test(html), lang);
+    assert.match(pg.headers.get("content-security-policy")!, /script-src 'nonce-/);
+    assert.doesNotMatch(pg.headers.get("content-security-policy")!, /frame-src/, "no video yet: nothing to embed");
+  }
+  await new Browser(FIRMKIT).req("/add", { headers: { "user-agent": "Slackbot-LinkExpanding 1.0" } });
+  assert.deepEqual(q(`SELECT SUM(n) AS n FROM start_count WHERE step = 'connector' AND detail = 'page'`), [{ n: LANG_CODES.length }]);
+  assert.equal((await new Browser().req("/add", { method: "POST" })).status, 405);
+  // Its button: no sign-in, straight to Claude's form filled in, counted per account or per day
   const add = "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Firmkit&connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp%3Fref%3Dinterview";
   const out = await new Browser(FIRMKIT).get("/start/add/claude");
   assert.equal(out.status, 302);
@@ -342,7 +369,7 @@ await test("the admins: the pasted plan on /admin/onboarding, escaped; the numbe
   assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 4, opened: 1, pasted: 1, saved: 1, connectClicked: 1, connected: 1, connectedByInterview: 0 });
   run(`UPDATE mcp_grant SET ref = 'interview' WHERE id = 'g-fr'`);
   assert.equal((await firstRunCounts(DB, 30, Date.now(), ["other-plan@example.com", "invited-fr@example.com"]))[0].connectedByInterview, 1);
-  assert.deepEqual(await connectorClicks(DB), [{ day: new Date().toISOString().slice(0, 10), n: 2 }]);
+  assert.deepEqual(await connectorClicks(DB), [{ day: new Date().toISOString().slice(0, 10), n: 2, seen: LANG_CODES.length }]);
   // The route is the admins' only
   const { b } = await signIn("nosy@example.com");
   assert.notEqual((await b.req("/admin/api/first-run", { headers: { accept: "application/json" } })).status, 200);

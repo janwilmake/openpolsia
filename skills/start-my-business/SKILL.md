@@ -28,7 +28,7 @@ Call `whoami`. No company: do what it says to do now (usually step 1's question)
 
 No company yet: ask one short question, nothing before it: "What's your website or LinkedIn (or another social)? Or tell me your idea in one sentence."
 
-- **A link.** Look at that public page only. Their business: `createCompany` method "existing", text: the business in a line, link: the link. Don't invent a new business: you grow the one they have. A page about them, not a business: ask in one line what they want to start.
+- **A link.** Look at that public page only. Their business: `createCompany` method "existing", text: the business in a line, link: the link. Don't invent a new business: you grow the one they have. Their site stays where it runs: never propose moving it. A page about them, not a business: ask in one line what they want to start.
 - **An idea.** `createCompany` method "idea", text: their sentence.
 - **From OpenPolsia's interview** (its 7-day plan in the chat, or in whoami): don't ask; create it from the summary, then save the plan in plans/ as whoami says.
 

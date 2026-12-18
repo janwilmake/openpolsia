@@ -92,3 +92,31 @@ ${PERSON(v.lang)}
     { css: CSS }
   );
 }
+
+/** The short connect link (first-run.ts CONNECT_PATH): the 3 steps, Jan's
+ *  video when there is one, and the button to Claude's form (counted) */
+export function connectPageHTML(v: FirstRunView, o: { video: string }): string {
+  const s = stringsOf(v.lang).interview;
+  const b = { brand: v.brand.name };
+  const video = /^https:\/\//.test(o.video) ? `<div class="video"><iframe src="${esc(o.video)}" title="${esc(fill(s.addTitle, b))}" allow="fullscreen; picture-in-picture" loading="lazy"></iframe></div>` : "";
+  return shell(
+    { ...v, inApp: false },
+    fill(s.addTitle, b),
+    `<h1>${esc(fill(s.addTitle, b))}</h1>
+${video}<ol class="steps">
+<li>${esc(fill(s.addStep1, b))}</li>
+<li>${esc(fill(s.addStep2, b))}</li>
+<li>${esc(fill(s.addStep3, b))}</li>
+</ol>
+<p><a class="btn full" href="/start/add/claude" rel="noopener">${esc(s.addButton)}</a></p>
+<p class="note">${esc(s.pasteAsk)} <a href="/start/plan">${esc(s.pasteLink)}</a></p>
+${PERSON(v.lang)}`,
+    { css: CSS + CONNECT_CSS }
+  );
+}
+const CONNECT_CSS = `
+ol.steps{margin:18px 0 22px;padding-left:22px;font-size:18px;line-height:1.5}
+ol.steps li{margin:8px 0}
+.video{position:relative;aspect-ratio:16/9;margin:14px 0;border-radius:14px;overflow:hidden;background:var(--rule)}
+.video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+`;
