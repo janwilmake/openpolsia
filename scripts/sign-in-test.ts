@@ -561,6 +561,11 @@ await test("the link: opening it shows whom it signs in and uses nothing; its bu
   const elsewhere = new URL(lenaLink);
   elsewhere.searchParams.set("next", "//evil.example");
   assert.equal(new URL((await call(elsewhere.toString(), { headers: { cookie } })).headers.get("location")!).origin, ORIGIN, "never to another site");
+  elsewhere.searchParams.set("next", "/oauth/authorize?client_id=c&state=s");
+  assert.equal((await call(elsewhere.toString(), { headers: { cookie } })).headers.get("location"), ORIGIN + "/dashboard", "nor to a consent");
+  elsewhere.searchParams.set("token", "short");
+  assert.equal((await call(elsewhere.toString(), { headers: { cookie } })).status, 303);
+  assert.equal((await call(elsewhere.toString())).status, 410, "signed out: as before");
   assert.equal((await post("/sign-in/link", `token=${raw}&next=%2Fdashboard%2Fc1`, cookie)).status, 410, "the button's replay: still refused");
 });
 
