@@ -22,6 +22,7 @@
     "check:catchall": "node scripts/check.mjs catchall",
     "check:dns-move": "node scripts/check.mjs dns-move",
     "check:repos": "node scripts/check.mjs repos",
+    "check:repo-diagrams": "node scripts/check.mjs repo-diagrams",
     "check:files": "node scripts/check.mjs files",
     "check:file-transfer": "node scripts/check.mjs file-transfer",
     "check:funnel": "node scripts/check.mjs funnel",

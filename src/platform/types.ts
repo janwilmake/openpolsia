@@ -21,6 +21,10 @@ export interface Env {
   ARTIFACTS?: Artifacts;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
   IMAGES?: ImagesBinding;
+  /** Workers static assets (static/, wrangler.json "assets", the Worker runs
+   *  first for every request): only what a route of ours fetches from it,
+   *  Mermaid for the repo pages (repos-host.ts) */
+  ASSETS?: Fetcher;
   /** R2: large and binary files of companies and apps (see files.ts) */
   FILES?: R2Bucket;
   BETTER_AUTH_URL: string;

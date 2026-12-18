@@ -70,6 +70,10 @@ const up = relative(dist, root) || ".";
 const migrations = (o) => (o.d1_databases || []).forEach((d) => d.migrations_dir && (d.migrations_dir = join(up, d.migrations_dir)));
 migrations(config);
 Object.values(config.env || {}).forEach(migrations);
+// Static assets (static/: Mermaid for the repo pages): the same folder, from dist
+const assets = (o) => o.assets?.directory && (o.assets.directory = join(up, o.assets.directory));
+assets(config);
+Object.values(config.env || {}).forEach(assets);
 writeFileSync(
   join(dist, "wrangler.json"),
   JSON.stringify(
