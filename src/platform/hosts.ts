@@ -162,3 +162,11 @@ export function slugOfCompanyAddress(address: string): string | null {
   if (at <= 0 || !COMPANY_MAIL_DOMAINS.includes(a.slice(at + 1).replace(/\.$/, ""))) return null;
   return a.slice(0, at);
 }
+
+/** <slug>+social@ is <slug>@: the address the social link gave for new
+ *  accounts at the networks until 18 Dec 2026. Their mail keeps arriving in
+ *  the company's inbox like any other (worker.ts email()). */
+export function untagSignup(address: string): string {
+  const a = String(address || "").trim();
+  return a.replace(/\+social(?=@[^@]*$)/i, "");
+}

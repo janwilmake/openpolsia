@@ -44,7 +44,6 @@ import {
   type MailRecord
 } from "../src/capabilities/email/mail-domain";
 import { verifiedMailDomains, mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, ownDomainAddress, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
-import { signupAddress } from "../src/capabilities/social/signup-codes";
 import { promoteSiteMailDomain } from "../src/capabilities/domains/domains";
 import { BRANDS, brandMail } from "../src/platform/brand";
 import { companyAddress } from "../src/platform/hosts";
@@ -1672,7 +1671,6 @@ await test("the default: the first domain, unless only another app is on it (the
   assert.equal(await verifiedMailDomain(env.DB, "c1"), null);
   assert.equal(await ownDomainAddress(env.DB, "c1"), null, "whoami: no own-domain address");
   assert.deepEqual(resolveFrom("acme", await verifiedMailDomains(env.DB, "c1")), { address: "acme@openpolsia.app", replyTo: null, custom: false }, "sendMail: the shared address");
-  assert.equal(await signupAddress(env.DB, { id: "c1", slug: "acme" }, BRANDS.openpolsia), "acme+social@openpolsia.app", "connectSocial: the shared sign-up address");
   assert.equal(await defaultMailDomain(env.DB, "c1"), null);
   // A domain with no app on it (the founder's website lives elsewhere): the default
   assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
@@ -1680,7 +1678,6 @@ await test("the default: the first domain, unless only another app is on it (the
   assert.equal(await verifiedMailDomain(env.DB, "c1"), null, "not verified yet: still the shared address");
   verify("acme.com");
   assert.equal((await verifiedMailDomain(env.DB, "c1"))!.domain, "acme.com");
-  assert.equal(await signupAddress(env.DB, { id: "c1", slug: "acme" }, BRANDS.openpolsia), "social@acme.com");
   // With a default: the next one isn't
   assert.ok((await createMailDomain(env, "c1", { domain: "shop.io" })).ok);
   verify("shop.io");

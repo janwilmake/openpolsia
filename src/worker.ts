@@ -54,7 +54,7 @@ import { resolveCompanyHost } from "./capabilities/hosting/company-host";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "./capabilities/hosting/app-auth-broker";
-import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, slugOfCompanyAddress } from "./platform/hosts";
+import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, slugOfCompanyAddress, untagSignup } from "./platform/hosts";
 import { renamedTo } from "./platform/slug-hold";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
@@ -105,7 +105,6 @@ import { connectOrigin, handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capab
 import { connectPage, connectPost, SETUP_PATH } from "./platform/connect-setup";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
-import { pruneSignupCodes, untagSignup } from "./capabilities/social/signup-codes";
 import { unipileTick } from "./capabilities/social/unipile";
 import { gscConfigured, gscTick } from "./capabilities/analytics/gsc";
 import { handleUnipileHook } from "./capabilities/social/unipile-connect";
@@ -156,6 +155,7 @@ const CALL_URL = "https://book--firmkit.openpolsia.app/";
 import mcpPageHTML from "../public/mcp.html";
 import securityPageHTML from "../public/security.html";
 import dpaPageHTML from "../public/dpa.html";
+import domainDataPageHTML from "../public/domain-data.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import { docsWithAutoConnect, handleAutoConnectPage } from "./platform/auto-connect-page";
@@ -411,12 +411,11 @@ const worker = {
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB, Date.now(), env).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
-      // The social links' pages (social-link.ts): the founder's daily digest, then old links and sign-up codes
+      // The social links' pages (social-link.ts): the founder's daily digest, then old links
       ctx.waitUntil(
         socialLinkDigests(env)
           .catch((e) => console.log("social link digest failed", String(e).slice(0, 120)))
           .then(() => pruneSocialLinkRows(env.DB))
-          .then(() => pruneSignupCodes(env.DB))
           .catch((e) => console.log("social link rows prune failed", String(e).slice(0, 120)))
       );
       // LinkedIn Page choices nobody made: gone, their sign-in's token revoked
@@ -1423,6 +1422,8 @@ const worker = {
       // Where data lives, backups, access, sub-processors; the DPA (GDPR art. 28)
       "/security": securityPageHTML,
       "/dpa": dpaPageHTML,
+      // Our policy on domain registration data (Cyberbeveiligingswet art. 49 and 50: must be public)
+      "/domain-data": domainDataPageHTML,
       "/pricing": pricingPageHTML,
       // How to connect and what the tools do: the stores ask for a docs URL
       "/docs": docsWithAutoConnect(docsPageHTML, autoConnectForAll(env)),
@@ -1475,7 +1476,7 @@ const worker = {
       console.log("ideas mail", await handleIdeasMail(message, env));
       return;
     }
-    // <slug>+social@: the sign-up address of a social link (social/signup-codes.ts), the company's too;
+    // <slug>+social@: the address networks' accounts were made with until 18 Dec 2026 (hosts.ts untagSignup), the company's too;
     // <slug>+re-<code><proof>@: the owner's answer to a forwarded email (owner-reply.ts)
     const replyTag = replyTagOf(message.to);
     const slug = slugOfCompanyAddress(untagSignup(replyTag?.address ?? message.to));

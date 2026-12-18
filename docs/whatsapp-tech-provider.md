@@ -22,7 +22,8 @@ Until the env vars and the secret below are set, WhatsApp answers "Not available
    - `TWILIO_WA_PARTNER_SOLUTION_ID`: the Partner Solution ID (step 4)
    - And one secret: `META_WA_APP_SECRET`, the Meta app's secret (Settings → Basic), with `wrangler secret put META_WA_APP_SECRET --env prod` (from the clipboard, never typed into a chat). Required: our server exchanges the popup's code and asks Meta's `debug_token` whether the WhatsApp Business Account the page reports is really the one the founder granted. WhatsApp stays off without it.
 7. **Migration**: `wrangler d1 migrations apply` with `0143_whatsapp.sql` (SQL in the PR).
-8. Try it on Firmkit's own company: `phoneStatus whatsapp`, open the link, sign up with a Firmkit number, message it from a phone, answer through the inbox.
+8. **Before it goes on:** the sign-up takes any number with an app on it, also an app that takes calls only (`"phone": {"sms": null}`); Meta's code then reaches nobody. Let the page and `phoneStatus whatsapp` check that the app takes texts.
+9. Try it on Firmkit's own company: `phoneStatus whatsapp`, open the link, sign up with a Firmkit number, message it from a phone, answer through the inbox.
 
 ### App Review video 1: sending a message (`whatsapp_business_messaging`)
 
@@ -50,7 +51,7 @@ Needs: the phone on (`setupPhone on`), one Twilio number (`buyPhoneNumber buy`),
 1. Their AI: `phoneStatus whatsapp` gives `https://<site>/whatsapp/connect?company=<id>`.
 2. One page (the only web page WhatsApp has: Meta's SDK needs our registered domain): they pick the number and a display name (their business's own name; Meta reviews it).
 3. "Continue with Facebook" opens Meta's popup (60 minutes). They pick or create **their own** Meta business portfolio and WhatsApp Business Account. An agency that is admin of their portfolio can do it for them.
-4. Meta asks for the number and texts it a code. The text reaches our phone hook; the last two codes texted to the number show on our page (newest first); they type Meta's in the popup.
+4. Meta asks for the number and texts it a code. The company's phone app passes the text on to the founder by email like any text to the number (so that app must be live); they type the code in the popup. We read no code and keep none.
 5. Done: our page registers the number at Twilio (Senders API, the company's subaccount). "CREATING", then "ONLINE" within minutes (`phoneStatus whatsapp`).
 6. Messages arrive in the social inbox (network `whatsapp`, kind `dm`). Replies go through `replySocial` and its approval card: free-form within 24 hours of the customer's last message; outside it, an approved template (card `meta: {contentSid, variables}`). Templates: `setupPhone template`, `phoneStatus templates`.
 

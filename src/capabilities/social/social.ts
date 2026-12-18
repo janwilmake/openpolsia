@@ -892,8 +892,6 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
     .all<SealedRow & { network: SocialNetwork }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
   await env.DB.prepare(`DELETE FROM social_invite WHERE company_id = ?`).bind(companyId).run().catch(() => {});
-  // Sign-up codes kept for a social link's page (signup-codes.ts)
-  await env.DB.prepare(`DELETE FROM social_link_code WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   // The posting rule (post-rule.ts)
   await forgetPostRule(env.DB, companyId);
   // The social inbox's rows and our Telegram webhooks (the DO goes with the company)
@@ -1946,7 +1944,7 @@ export function socialTools(ctx: ToolContext) {
   return {
     connectSocial: tool({
       description:
-        `A one-time link (${MINUTES} minutes) the founder opens, signed in to OpenPolsia as the owner, to connect their account on that network. Connecting again replaces it, unless add. A post goes out from it only when the founder approves its card (or under their posting rule), never before; tokens are never shown.`,
+        `A one-time link (${MINUTES} minutes) the founder opens, signed in to OpenPolsia as the owner, to connect their account through that network's official API. Connecting again replaces it, unless add. A post goes out from it only when the founder approves its card (or under their posting rule), never before; tokens are never shown.`,
       inputSchema: z.object({
         network: networkSchema,
         add: z.boolean().optional().describe("A second account on this network, next to the founder's"),

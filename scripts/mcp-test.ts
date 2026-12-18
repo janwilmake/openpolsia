@@ -176,7 +176,7 @@ import { postSeen, postSeenOf } from "../src/capabilities/social/post-approval";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
-import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
+import { CHATGPT_CLIENT_ID, isChatGptClient, withoutAdsSkill } from "../src/mcp/mcp-chatgpt";
 import { inboxLine, indexCard } from "../src/platform/confirmations";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
@@ -4379,7 +4379,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(HIDDEN.every((n) => ct.some((t) => t.name === n)), "Claude still has them");
     assert.equal(gt.length, ct.length - HIDDEN.length);
     for (const t of gt) assert.doesNotMatch(JSON.stringify(t), TOOL_MENTIONS, t.name);
-    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill"].includes(t.name)) assert.deepEqual(t, ct.find((c) => c.name === t.name), `${t.name}: identical`);
+    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill"].includes(t.name)) assert.deepEqual(t, withoutAdsSkill(ct.find((c) => c.name === t.name)!), `${t.name}: identical`);
     assert.match(gt.find((t) => t.name === "createCompany").description, /Companies are free and unlimited\.$/);
     // readSkill: without the ads' skill, the rest the same
     const [gs, cs] = [gt, ct].map((l) => l.find((t) => t.name === "readSkill"));
@@ -4588,6 +4588,25 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.match((await inboxOf(claude1.grant)).inbox, /\/approvals$/);
     main.prepare(`DELETE FROM confirmation WHERE card_id = 'card-ads'`).run();
     assert.match((await inboxLine(env.DB, "nobody", ORIGIN, gpt1.grant)).inbox, /\/approvals$/, "no card waits: the link");
+    assert.doesNotMatch(JSON.stringify(withoutAdsSkill({ name: "adsStatus", description: "Ads. Skill run-ads.\n[report]" })), /run-ads/);
+    // A domain bought here: no page for ChatGPT (it sells renewals)
+    // (its table, from the migrations)
+    const regSql = readdirSync(join(ROOT, "migrations")).sort().flatMap((f) => readFileSync(join(ROOT, "migrations", f), "utf8").match(/(CREATE TABLE IF NOT EXISTS domain_registration|CREATE TABLE domain_registration|ALTER TABLE domain_registration)\b[^;]*;/g) ?? []);
+    for (const q of regSql) main.exec(q);
+    main.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('r-gpt', 'gpt-shop.com', 'c1', 'u1', 'site', 1, 'registered', 0, 1000, 1000, 1200, 'x', ?1, ?1, ?1)`).run(new Date().toISOString());
+    Object.assign(env, { CF_REGISTRAR_TOKEN: "x", CF_REGISTRAR_ACCOUNT_ID: "y" });
+    try {
+      for (const a of [{ action: "list" }, { action: "price", domain: "gpt-shop.com" }]) {
+        freshMinute();
+        const [g, c] = [JSON.stringify(await rawCall(gpt1.access_token, "", "domainStatus", { company: "acme", ...a })), JSON.stringify(await rawCall(claude1.access_token, "", "domainStatus", { company: "acme", ...a }))];
+        assert.match(g, /gpt-shop\.com/, a.action);
+        assert.doesNotMatch(g, /\/domains/, a.action);
+        assert.match(c, /\/domains/, `${a.action}: Claude as it was`);
+      }
+    } finally {
+      Object.assign(env, { CF_REGISTRAR_TOKEN: undefined, CF_REGISTRAR_ACCOUNT_ID: undefined });
+      main.exec("DROP TABLE domain_registration");
+    }
     const secrets = await rawCall(gpt1.access_token, "", "listSecrets", { company: "acme" });
     assert.match(secrets.content.at(-1).text, /^Not available in ChatGPT: uploadSecretLink\. .*\/agents\.$/);
     assert.doesNotMatch(JSON.stringify(await rawCall(claude1.access_token, "", "listSecrets", { company: "acme" })), /Not available in ChatGPT/);

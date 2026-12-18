@@ -98,7 +98,7 @@ const INBOX_NETWORKS: [string, string][] = [
 function capStrip(): string {
   const nets = NETWORK_STATUS.map((n) => `<span class="tile${n.status === "live" ? "" : " soon"}" title="${NETWORK_LOGOS[n.id].name}">${logo(NETWORK_LOGOS[n.id].logo, NETWORK_LOGOS[n.id].name)}</span>`).join("");
   return `${capGrid()}
-    <div class="netrow">${nets}<small>Posts to LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord today; answers comments and DMs on X, Bluesky, Mastodon and Telegram. <a href="/social">All networks</a></small></div>`;
+    <div class="netrow">${nets}<small>Posts to LinkedIn, X, Bluesky, Mastodon, Telegram and Discord today; answers comments and DMs on X, Bluesky, Mastodon and Telegram. <a href="/social">All networks</a></small></div>`;
 }
 
 const HOW_IT_WORKS = `<div class="grid g3 hiw">
@@ -443,7 +443,7 @@ export const GUIDE_REDIRECTS: Record<string, string> = {
 
 /** Every page of the brand sites for search engines: the static pages in
  *  public/, the guides and the blog */
-export const SITE_PATHS: string[] = [...LANG_CODES.map(landingPath), "/pricing", "/docs", "/docs/google-workspace-mail", "/docs/microsoft-365-mail", "/terms", "/privacy", "/security", "/dpa", ...Object.keys(GUIDE_PAGES), ...BLOG_PATHS];
+export const SITE_PATHS: string[] = [...LANG_CODES.map(landingPath), "/pricing", "/docs", "/docs/google-workspace-mail", "/docs/microsoft-365-mail", "/terms", "/privacy", "/security", "/dpa", "/domain-data", ...Object.keys(GUIDE_PAGES), ...BLOG_PATHS];
 
 /** Where security reports go (security.txt, public/security.html): the
  *  support address the terms name for abuse reports, then the owner's.

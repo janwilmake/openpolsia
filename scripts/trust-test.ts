@@ -174,6 +174,22 @@ await test("/dpa on both brands: controller and processor, the party named as /t
   delete env.BV_FROM;
 });
 
+// ---------- /domain-data ----------
+
+await test("/domain-data on both brands: what the law wants public (what we keep, how it is checked, what is public, requests answered within 72 hours); the days and the linked pages match the code", async () => {
+  for (const host of SITES) {
+    const res = await call(`https://${host}/domain-data`);
+    assert.equal(res.status, 200, host);
+    const html = (await res.text()).replace(/\s+/g, " ");
+    for (const id of ["keep", "check", "public", "request"]) assert.ok(html.includes(`id="${id}"`), `${host}: #${id}`);
+    assert.ok(html.includes("at the latest within 72 hours") && html.includes('href="mailto:support@firmkit.ai"'), host);
+    assert.ok(html.includes("Not clicked within 15 days") && html.includes("At least two years after the domain ends"), host);
+    assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
+    if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
+    assert.ok((await (await call(`https://${host}/security`)).text()).includes('href="/domain-data"'), `${host}: linked from /security`);
+  }
+});
+
 // ---------- /status ----------
 
 await test("/status: live checks (worker, D1, R2), up, the incident history; JSON for monitors; cached a minute", async () => {

@@ -22,16 +22,14 @@
 //   replaces, disconnects, posts or reads anything. TikTok's sign-in is only
 //   on firmkit.cc (social.ts TIKTOK_SITE): elsewhere its cell links to the
 //   same page there.
-// - Per business: the brand info to paste (name, bio, website, logo) and its
-//   sign-up email address (signup-codes.ts: social@ its own domain, else
-//   <slug>+social@); the frame on top shows the sign-up codes the networks
-//   email there for this link's networks not connected yet (subject and code
-//   only, 30 minutes; never a login, second factor or reset; a code goes to
-//   one link only, the newest that asks for it).
+// - Per business: the brand info to paste (name, bio, website, logo).
+//   Nothing about signing up at a network passes through here: no address to
+//   sign up with, no code a network sends (both until 18 Dec 2026). Who
+//   makes an account uses an email address the owner reads, and the owner
+//   gives them what arrives there.
 // - It works while the connection that made it is live and the founder is
 //   still an owner or admin of the business. Limits: links per founder and
-//   day, open links per founder, views and connects per link and day, the
-//   codes frame's refreshes per link and per browser's network.
+//   day, open links per founder, views and connects per link and day.
 // - Each connect is in the company's activity ("social link", by the
 //   contributor) and its chat; the founder gets one email once every cell
 //   that can be connected is, and a daily digest of what was connected
@@ -51,8 +49,7 @@ import { activeOwnDomains, appAddress, websiteAddress } from "../hosting/app-add
 import { sendPlatformEmail } from "../email/mail";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
-import { codesHTML, socialLinkHTML, type GridBusiness, type GridCell } from "./pages/social-link";
-import { signupAddress, signupCodes } from "./signup-codes";
+import { socialLinkHTML, type GridBusiness, type GridCell } from "./pages/social-link";
 import { browserHash, inviteCookie } from "./social-team";
 import {
   NETWORK_LABEL,
@@ -77,11 +74,8 @@ export const SOCIAL_LINKS_PER_DAY = 10;
 export const MAX_OPEN_SOCIAL_LINKS = 5;
 /** Businesses on one link */
 export const MAX_LINK_COMPANIES = 20;
-/** Per link and UTC day: page views, codes frame refreshes (every 15 s), Connect clicks */
+/** Per link and UTC day: page views, Connect clicks */
 export const LINK_VIEWS_PER_DAY = 1000;
-export const LINK_CODE_VIEWS_PER_DAY = 40_000;
-/** ... and per browser's network (an IP's hash): one tab all day and night */
-export const LINK_CODE_VIEWS_PER_IP_DAY = 6000;
 export const LINK_CONNECTS_PER_DAY = 100;
 /** Who a connect is by, in the company's activity */
 export const SOCIAL_LINK_ACTOR = "social link (contributor)";
@@ -189,7 +183,6 @@ export async function linkGrid(env: Env, link: SocialLinkRow, origin: string, se
       // A profile's bio (Instagram's: 150 characters at most)
       bio: String(c.context_line || c.description || "").replace(/[\u0000-\u001f\u007f\u2028\u2029\s]+/g, " ").trim().slice(0, 150),
       website: websiteAddress(slug, own, brand.appsDomain),
-      signup: await signupAddress(env.DB, { id, slug }, brand),
       logo: hasBrandApp ? `${appAddress("brand", slug, "production", null, own, brand.appsDomain)}/icon.png` : null,
       cells
     });
@@ -207,28 +200,22 @@ export const gridDone = (grid: GridBusiness[]) => {
 
 const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
 const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
-/** The grid: its copy buttons' script (a nonce), the codes frame, the logos from the businesses' own sites */
+/** The grid: its copy buttons' script (a nonce), the logos from the businesses' own sites */
 const gridHeaders = (nonce: string) => ({
   ...SECRET_PAGE_HEADERS,
-  "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https:; frame-src 'self'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
+  "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https:; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
 });
-/** The codes frame: only in the grid's page (same site) */
-const CODES_HEADERS = {
-  ...SECRET_PAGE_HEADERS,
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'",
-  "X-Frame-Options": "SAMEORIGIN"
-};
-const PATH = /^\/connect\/social-link\/([A-Za-z0-9_-]{1,80})(\/codes)?$/;
+const PATH = /^\/connect\/social-link\/([A-Za-z0-9_-]{1,80})$/;
 
-/** /connect/social-link/<token>[/codes] (social-connect.ts routes here). */
+/** /connect/social-link/<token> (social-connect.ts routes here). */
 export async function socialLinkPage(request: Request, env: Env, url: URL, origin: string | null): Promise<Response> {
   const method = request.method;
   const drop = () => request.body?.cancel().catch(() => {});
   const read = method === "GET" || method === "HEAD";
   const m = url.pathname.match(PATH);
-  if (!read && (method !== "POST" || m?.[2])) {
+  if (!read && method !== "POST") {
     drop();
-    return new Response("Method not allowed", { status: 405, headers: { Allow: m?.[2] ? "GET" : "GET, POST" } });
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
   }
   const site = request.headers.get("sec-fetch-site");
   if (!read && site && site !== "same-origin") {
@@ -251,22 +238,6 @@ export async function socialLinkPage(request: Request, env: Env, url: URL, origi
   }
   const self = `${SOCIAL_LINK_PATH}${m[1]}`;
 
-  // The codes frame (refreshes itself): only the subject and the code
-  if (m[2]) {
-    const ip = await sha256Hex("social-link-ip:" + (request.headers.get("cf-connecting-ip") || "unknown"));
-    if (!(await reserveDailyLimit(env.DB, `social_link_codes:${id}:${ip.slice(0, 16)}`, LINK_CODE_VIEWS_PER_IP_DAY)) || !(await reserveDailyLimit(env.DB, `social_link_codes:${id}`, LINK_CODE_VIEWS_PER_DAY))) {
-      return html(codesHTML({ codes: [] }), 429, CODES_HEADERS);
-    }
-    const names = new Map<string, string>();
-    for (const c of idList(link.companies).slice(0, MAX_LINK_COMPANIES)) {
-      const row = await companyWithRole<{ name: string }>(env.DB, c, link.user_id, "admin", "c.name").catch(() => null);
-      if (row) names.set(c, String(row.name));
-    }
-    const codes = await signupCodes(env, id, [...names.keys()]);
-    const now = Date.now();
-    return html(codesHTML({ codes: codes.map((x) => ({ business: names.get(x.companyId) || "", label: x.label, subject: x.subject, code: x.code, minutesAgo: Math.floor((now - x.at) / 60_000) })) }), 200, CODES_HEADERS);
-  }
-
   const view = async (status: number, error?: string) => {
     drop();
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
@@ -274,7 +245,7 @@ export async function socialLinkPage(request: Request, env: Env, url: URL, origi
     if (!businesses.length) return state("Nothing here", "None of the businesses on this link can be connected now.", 410);
     const networks = networkList(link.networks).map((n) => ({ id: n, label: NETWORK_LABEL[n] }));
     const daysLeft = Math.max(1, Math.ceil((Number(link.expires_at) - Date.now()) / 86400_000));
-    return html(socialLinkHTML({ businesses, networks, daysLeft, codesSrc: `${self}/codes`, nonce, error }), status, gridHeaders(nonce));
+    return html(socialLinkHTML({ businesses, networks, daysLeft, nonce, error }), status, gridHeaders(nonce));
   };
   if (read) {
     if (!(await reserveDailyLimit(env.DB, `social_link_views:${id}`, LINK_VIEWS_PER_DAY))) return state("Too many visits", "This link was opened too often today. Try again tomorrow.", 429);
@@ -440,7 +411,7 @@ export function socialLinkTools(ctx: ToolContext) {
   return {
     socialLink: tool({
       description:
-        `One link (default ${SOCIAL_LINK_DAYS} days, at most ${SOCIAL_LINK_MAX_DAYS}) for whoever sets up the founder's social accounts, e.g. a freelancer: one page, a row per business and a column per network, each business's name, bio, website, logo and sign-up email to copy, and the codes the networks email there. They sign up and connect at the networks themselves, with no account here; they can't post, disconnect or read other mail. Default: every business the founder owns with a network not connected yet. With revoke: stop a link; with list: the open ones. The founder gets an email once all are connected.`,
+        `One link (default ${SOCIAL_LINK_DAYS} days, at most ${SOCIAL_LINK_MAX_DAYS}) for whoever sets up the founder's social accounts, e.g. a freelancer: one page, a row per business and a column per network, each business's name, bio, website and logo to copy. They connect through each network's official API: its own sign-in, or for Bluesky, Telegram and Discord an app password, bot token or webhook made there; with no account here; they can't post, disconnect or read anything. New accounts: they sign up at the network with an email address the founder gives them. Default: every business the founder owns with a network not connected yet. With revoke: stop a link; with list: the open ones. The founder gets an email once all are connected.`,
       inputSchema: z.object({
         companies: z.array(z.string()).optional().describe("Businesses on the link (slug or id); default: every one the founder owns with a network not connected"),
         networks: z.array(networkEnum).optional().describe(`Networks to ask for (default: ${DEFAULT_LINK_NETWORKS.join(", ")})`),
@@ -532,7 +503,7 @@ export function socialLinkTools(ctx: ToolContext) {
           ...(comingNow.length ? { coming: comingNow, comingNote: "Not open to everyone yet (each network's app review): the page shows them as coming, and they can be connected once it is." } : {}),
           expiresAt: new Date(expires).toISOString(),
           ...(replaced.length ? { replaced: replaced.map((r) => r.id) } : {}),
-          note: `${replaced.length ? "It replaces the earlier open link for this business (that one stopped). " : ""}Give this link to the person who sets up the accounts (the founder sends it; it's a key: anyone with it can connect accounts to these businesses). They need no account here. Each business shows its sign-up email (new accounts sign up with it, so password resets come to the company) and the networks' codes sent there. They can only connect: never post, disconnect or read the inbox. Each connect is in the business's activity; the founder gets an email once all are connected, and a daily digest meanwhile. Stop it: connectSocial link with revoke "${id}".`
+          note: `${replaced.length ? "It replaces the earlier open link for this business (that one stopped). " : ""}Give this link to the person who sets up the accounts (the founder sends it; it's a key: anyone with it can connect accounts to these businesses). They need no account here. For an account that doesn't exist yet, the founder gives them an email address of their own to sign up with, so password resets come to the founder. They can only connect: never post, disconnect or read the inbox. Each connect is in the business's activity; the founder gets an email once all are connected, and a daily digest meanwhile. Stop it: connectSocial link with revoke "${id}".`
         };
       }
     })
