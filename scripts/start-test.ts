@@ -39,7 +39,7 @@ import { createCompanyRecord } from "../src/platform/companies";
 import { placeOf } from "../src/platform/company-place";
 import { EMAIL_TYPED } from "../src/platform/email-typed";
 import { IN_APP_SOURCE } from "../src/platform/in-app";
-import { JOIN_SCRIPT } from "../src/platform/pages/join";
+import { JOIN_SCRIPT, PERSON_SCRIPT } from "../src/platform/pages/join";
 import { SETTLE_MS, fieldCounts, janWelcome, noteNewSignup, waitlistForAdmin, waitlistPhone, waitlistTick, waitlistUrl } from "../src/platform/waitlist";
 import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type Lang } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
@@ -1537,6 +1537,10 @@ await test("onboarding: who came in, each by one way (the one that came first), 
   assert.deepEqual(b.weeks[0], { week: "2026-12-07", views: { openpolsia: 2, firmkit: 3 }, signups: { openpolsia: 3, firmkit: 3 }, connected: { openpolsia: 1, firmkit: 1 } });
   const row = (s: string) => b.sources.find((x) => x.source === s);
   assert.deepEqual([row("Invite")?.signups, row("Straight from their AI")?.signups, row("Google")?.signups, row("X")?.views], [{ openpolsia: 0, firmkit: 1 }, { openpolsia: 1, firmkit: 1 }, { openpolsia: 1, firmkit: 0 }, { openpolsia: 2, firmkit: 0 }], "an invite after the account isn't how they came");
+  // From 19 December a view is a person's, not every page load
+  db.exec(`INSERT INTO start_count VALUES ('2026-12-18', 'seen', 'X', 'firmkit', 'en', 5), ('2026-12-19', 'seen', 'X', 'firmkit', 'en', 70), ('2026-12-19', 'person', 'X', 'firmkit', 'en', 4)`);
+  const people19 = await brandReport(d1(db), 7, Date.parse("2026-12-20T12:00:00Z"));
+  assert.deepEqual([people19.weeks[0].views!.firmkit, people19.sources.find((x) => x.source === "X")!.views.firmkit], [9, 9]);
   assert.ok(b.weeks.slice(1).every((x) => x.views === null) && brandSection(b).includes("Firmkit"));
   const html = onboardingSection(rows, before);
   assert.ok(!html.includes("@") && onboardingSection(null).includes("Not available") && html.includes("7 days before"));
@@ -1563,7 +1567,7 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
       ('fay', 'fay@example.com', '${today}', 'firmkit'), ('own', 'admin@example.com', '${today}', 'firmkit'), ('pre', 'pre@example.com', '2026-11-01T00:00:00.000Z', 'firmkit');
     INSERT INTO signup_source VALUES ('eve', NULL, NULL, 'Claude'), ('ann', 'www.google.com', NULL, NULL);
     INSERT INTO company_invite VALUES ('i1', 'co', 'fay@example.com', '2026-12-17T00:00:00.000Z', 1, 'fay', NULL);
-    INSERT INTO start_count VALUES ('2026-12-18', 'seen', 'Google', 'firmkit', 'en', 10), ('2026-12-18', 'seen', 'X', 'openpolsia', 'en', 4), ('2026-12-18', 'start', '', 'firmkit', 'en', 5), ('2026-12-18', 'start', '', 'openpolsia', 'nl', 2),
+    INSERT INTO start_count VALUES ('2026-12-18', 'person', 'Google', 'firmkit', 'en', 10), ('2026-12-18', 'person', 'X', 'openpolsia', 'en', 4), ('2026-12-18', 'seen', 'X', 'openpolsia', 'en', 90), ('2026-12-18', 'start', '', 'firmkit', 'en', 5), ('2026-12-18', 'start', '', 'openpolsia', 'nl', 2),
       ('2026-12-18', 'connector', 'claude', 'firmkit', 'en', 3), ('2026-12-18', 'connector', 'page', 'firmkit', 'en', 6), ('2026-12-18', 'signin', 'email', 'firmkit', 'en', 9), ('2026-12-10', 'seen', '', 'firmkit', 'en', 50);
     INSERT INTO funnel_event VALUES ('ann', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('ann', 'interview_connect', 'claude', NULL, '${later}', '${later}', 1),
       ('bob', 'interview_ai', 'grok-bot', NULL, '${later}', '${later}', 1), ('dan', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('gil', 'interview_ai', 'grok-bot', NULL, '${later}', '${later}', 1),
@@ -1590,12 +1594,13 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
   assert.deepEqual([r.interviewBy, r.planBy, r.connectSignedOut, r.addSeen], [{ claude: 2, grokBot: 2, other: 1 }, { emailed: 1, pasted: 1 }, 3, 6]);
   assert.deepEqual(r.perDay.map((d) => d.day), ["2026-12-18", "2026-12-17", "2026-12-16", "2026-12-15", "2026-12-14", "2026-12-13", "2026-12-12"], "every day, newest first");
   assert.deepEqual([r.perDay[0].signedUp, r.perDay[0].seen, r.perDay[0].connect, r.perDay[0].connectSignedOut, r.perDay[3].signedUp, r.perDay[3].connect, r.perDay[3].firstCall], [4, 14, 2, 3, 1, 1, 1], "by the day of the account");
+  assert.deepEqual([r.loads, r.peopleFrom, r.perDay[0].loads], [90, "2026-12-19", 90], "every page load apart, and since when people are told apart");
   assert.ok(!JSON.stringify(r).includes("@"));
   const html = signupFunnelSection(r);
   assert.ok(html.includes("Sign-up funnel (last 7 days)") && !html.includes("@") && signupFunnelSection(null).includes("Not available"));
   const order = ["Page seen", "Start", "Signed up", "Interview opened", "AI read it", "Connect clicked","Plan emailed (or pasted, before 18 Dec)", "Connected", "First message", "Daily ideas on", "Always allow proven"].map((w) => html.indexOf(w, html.indexOf("</thead>")));
   assert.ok(order.every((i, k) => i > 0 && (!k || i > order[k - 1])), "the steps in order");
-  assert.ok(/Page seen<span class="tipbox"[^]*?<\/span><\/span><\/td><td><strong>14<\/strong><\/td><td>10<\/td><td>4<\/td>/.test(html), "page seen: Firmkit, then OpenPolsia");
+  assert.ok(/Page seen<span class="tipbox"[^]*?<\/span><\/span><\/small><\/td><td><strong>14<\/strong><\/td><td>10<\/td><td>4<\/td>/.test(html), "page seen: Firmkit, then OpenPolsia");
   assert.ok(html.includes("Claude 2 · Grok Bot 2 · other (old) 1") && html.includes("emailed 1 · pasted 1") && html.includes("+3 signed out · /add seen 6"));
   assert.ok(html.includes("Claude 1 · Grok Bot 0 · other 1") && html.includes("via /start 5 · via the AI sign-in 1"), "AI read it per AI; sign-ups by way");
   // Every step (and each split under one) says how it is measured, at once on hover or a tap: a CSS tooltip, no title attribute
@@ -1603,7 +1608,7 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
     const [name, how] = SIGNUP_WORDS[step];
     assert.ok(how.length > 40 && html.includes(`${name.replace(/&/g, "&amp;")}<span class="tipbox" role="tooltip">`), `${step}: its hover`);
   }
-  assert.equal((html.match(/<span class="tip(?: end)?" tabindex="0">/g) ?? []).length, SIGNUP_STEPS.length + 5 + 1, "every step, the five splits and the % column");
+  assert.equal((html.match(/<span class="tip(?: end)?" tabindex="0">/g) ?? []).length, SIGNUP_STEPS.length + 6 + 1, "every step, the six splits and the % column");
   assert.ok(!/<tr title=|<th title=|<small title=/.test(html), "no native title delay");
   assert.ok(/\.tip:hover \.tipbox,\.tip:focus \.tipbox/.test(TIP_CSS) && !/transition/.test(TIP_CSS), "shown at once on hover and on focus (a tap)");
   assert.ok(/↳ <span class="tip" tabindex="0">Connect clicked.*?<td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>60%<\/td>/.test(html) && /↳ <span class="tip" tabindex="0">Plan emailed.*?<td>40%<\/td>/.test(html), "the branches: of Interview opened");
@@ -1620,6 +1625,17 @@ await test("who comes: Start on the home page counted (its window, or the link w
     ["iphone", "android", "windows", "mac", "other", "other", "other"]
   );
   const same = { "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors" };
+  // Seen by a person: the page's script says so, with where they came from
+  const person = (b: Browser, fields: Record<string, string>, headers: Record<string, string> = same) => b.req("/api/start/person", { method: "POST", body: new URLSearchParams(fields).toString(), headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8", ...headers } });
+  const reader = new Browser(IPHONE);
+  assert.equal((await person(reader, { from: "https://www.google.com", utm_source: "", lang: "pt-BR" })).status, 204);
+  await person(reader, { from: "", utm_source: "", lang: "<b>" });
+  await person(reader, { from: "https://www.google.com" }, { "sec-fetch-site": "cross-site" });
+  await person(new Browser("curl/8.0"), { from: "https://www.google.com" });
+  await person(reader, { from: "x".repeat(3000) });
+  assert.equal((await reader.get("/api/start/person")).status, 405);
+  assert.deepEqual(q("SELECT detail, lang, n FROM start_count WHERE step = 'person' ORDER BY detail").map((r) => ({ ...r })), [{ detail: "Google", lang: "pt-br", n: 1 }, { detail: "Typed in or not sent", lang: "en", n: 1 }]);
+  main.exec("DELETE FROM start_count WHERE step = 'person'");
   const press = (b: Browser, headers: Record<string, string> = same) => b.req("/api/start/pressed", { method: "POST", headers });
   const phone = new Browser(IPHONE);
   await phone.get("/");
@@ -1639,7 +1655,7 @@ await test("who comes: Start on the home page counted (its window, or the link w
   assert.deepEqual([count("seen", "Typed in or not sent"), count("start", "interview"), count("signin", "interview-email")], [1, 2, 1]);
   const rows = q("SELECT step, device, SUM(n) AS n FROM start_device GROUP BY step, device ORDER BY step, device").map((r) => ({ ...r }));
   assert.deepEqual(rows, [
-    { step: "os:seen", device: "iphone", n: 1 },
+    { step: "os:person", device: "iphone", n: 2 },
     { step: "os:signin", device: "android", n: 1 },
     { step: "os:start", device: "android", n: 1 },
     { step: "os:start", device: "iphone", n: 1 },
@@ -1669,7 +1685,7 @@ await test("who comes, the numbers and the pies: people by their first sign-in's
   const then = "2026-12-18T10:00:00.000Z";
   db.exec(`INSERT INTO "user" VALUES ('ann', 'ann@example.com', '${at}', 'firmkit'), ('bob', 'bob@example.com', '${at}', NULL), ('cat', 'cat@example.com', '${at}', NULL), ('own', 'admin@example.com', '${at}', NULL);
     INSERT INTO "session" VALUES ('s2', 'ann', '${then}', 'Mozilla/5.0 (Windows NT 10.0)'), ('s1', 'ann', '${at}', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X)'), ('s3', 'bob', '${at}', 'Mozilla/5.0 (Macintosh)'), ('s4', 'own', '${at}', 'Mozilla/5.0 (Macintosh)');
-    INSERT INTO start_device VALUES ('2026-12-17', 'os:seen', 'iphone', 'firmkit', 6), ('2026-12-18', 'os:seen', 'windows', 'firmkit', 2), ('2026-12-18', 'os:start', 'iphone', 'openpolsia', 3), ('2026-12-18', 'os:signin', 'iphone', 'openpolsia', 1), ('2026-12-18', 'seen', 'phone', 'firmkit', 9), ('2026-12-01', 'os:seen', 'mac', 'firmkit', 50);
+    INSERT INTO start_device VALUES ('2026-12-17', 'os:person', 'iphone', 'firmkit', 6), ('2026-12-18', 'os:person', 'windows', 'firmkit', 2), ('2026-12-18', 'os:start', 'iphone', 'openpolsia', 3), ('2026-12-18', 'os:signin', 'iphone', 'openpolsia', 1), ('2026-12-18', 'seen', 'phone', 'firmkit', 9), ('2026-12-01', 'os:person', 'mac', 'firmkit', 50);
     INSERT INTO funnel_event VALUES ('ann', 'interview_ai', 'claude', NULL, '${then}', '${then}', 1), ('ann', 'interview_ai', 'grok-bot', NULL, '${then}', '${then}', 1), ('cat', 'start_ai', 'chatgpt', NULL, '${then}', '${then}', 1), ('own', 'interview_ai', 'grok-bot', NULL, '${then}', '${then}', 1);
     INSERT INTO mcp_grant VALUES ('g1', 'bob', '${then}', NULL);
     INSERT INTO mcp_call VALUES ('${then}', 'g1', 'whoami', 1);`);
@@ -1695,7 +1711,7 @@ await test("who comes, the numbers and the pies: people by their first sign-in's
   assert.ok(pieHTML("One", [{ name: "Only <b>", n: 4, colour: "#000" }]).includes("<circle") && !pieHTML("One", [{ name: "Only <b>", n: 4, colour: "#000" }]).includes("<b>"));
   assert.ok(pieHTML("Empty", []).includes("None yet"));
   const html = whoComesSection(r, { weeks: [], sources: [source("Google", 2)] });
-  assert.ok(html.includes("Landing page views by device") && html.includes("iPhone, iPad <strong>75%</strong>") && html.includes("counted per device since 2026-12-17") && !html.includes("@"));
+  assert.ok(html.includes("People on the landing page by device") && html.includes("iPhone, iPad <strong>75%</strong>") && html.includes("counted per device since 2026-12-17") && !html.includes("@"));
   assert.ok(whoComesSection(null, null).includes("Not available") && whoComesSection(r, null).includes("<table>"));
 });
 

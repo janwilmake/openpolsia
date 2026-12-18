@@ -21,7 +21,7 @@ import { brandOf, perBrand, type BrandId, type PerBrand } from "./brand";
 import { notEvalCompany, notEvalUser } from "./evals";
 import type { Milestone, Milestones } from "./founder-step";
 import { NO_SOURCE, sourceName } from "./signup-source";
-import { periodOf } from "./start-flow";
+import { PEOPLE_FROM, periodOf } from "./start-flow";
 
 const DAY = 86400_000;
 
@@ -142,6 +142,8 @@ export interface BrandReport {
 }
 
 const VIEWS_FROM = "2026-12-11";
+/** A page view: by a person; before that was known, every page load */
+const VIEW = `step = CASE WHEN day >= '${PEOPLE_FROM}' THEN 'person' ELSE 'seen' END`;
 const weekSql = (col: string) => `date(${col}, 'weekday 0', '-6 days')`;
 
 /** What each brand brings in. A new account's brand is the host it was made
@@ -153,14 +155,14 @@ export async function brandReport(db: D1Database, days = 7, now = Date.now(), le
   const notUs = leaveOut.length ? `AND LOWER(u.email) NOT IN (${leaveOut.map((_, i) => `?${i + 2}`).join(", ")})` : "";
   const all = async <T>(sql: string, ...b: unknown[]) => (await db.prepare(sql).bind(...b).all<T>()).results ?? [];
   const [views, people, seen, joined] = await Promise.all([
-    all<{ w: string; brand: string; n: number }>(`SELECT ${weekSql("day")} AS w, brand, SUM(n) AS n FROM start_count WHERE day >= ? AND step = 'seen' GROUP BY w, brand`, from.slice(0, 10)),
+    all<{ w: string; brand: string; n: number }>(`SELECT ${weekSql("day")} AS w, brand, SUM(n) AS n FROM start_count WHERE day >= ? AND ${VIEW} GROUP BY w, brand`, from.slice(0, 10)),
     all<{ w: string; brand: string | null; n: number; connected: number }>(
       `SELECT ${weekSql("u.createdAt")} AS w, u.brand, COUNT(*) AS n, SUM(EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id)) AS connected
          FROM "user" u WHERE u.createdAt >= ?1 AND ${notEvalUser("u.id")} ${notUs} GROUP BY w, u.brand`,
       from,
       ...leaveOut
     ),
-    all<{ detail: string; brand: string; n: number }>(`SELECT detail, brand, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? AND step = 'seen' AND detail <> '' GROUP BY detail, brand`, since.slice(0, 10), until.slice(0, 10)),
+    all<{ detail: string; brand: string; n: number }>(`SELECT detail, brand, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? AND ${VIEW} AND detail <> '' GROUP BY detail, brand`, since.slice(0, 10), until.slice(0, 10)),
     all<{ brand: string | null; referrer_host: string | null; utm_source: string | null; mcp_client: string | null; tracked: number; invited: number }>(
       `SELECT u.brand, s.referrer_host, s.utm_source, s.mcp_client, s.user_id IS NOT NULL AS tracked, EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id AND i.created_at < u.createdAt) AS invited
          FROM "user" u LEFT JOIN signup_source s ON s.user_id = u.id WHERE u.createdAt >= ?1 AND ${notEvalUser("u.id")} ${notUs}`,

@@ -49,8 +49,9 @@ import { classifyAgent } from "../capabilities/analytics/analytics";
 import { hasNoCompany } from "./onboarding";
 import { recordFunnel } from "./paywall";
 import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
+import { cappedText } from "./capped-body";
 import { reserveDailyLimit } from "./caps";
-import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
+import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceName, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { FIRST_RUN_PATH } from "./first-run";
 import { WAITLIST_THANKS_PATH, standing, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
@@ -222,9 +223,9 @@ export function systemOf(ua: string | null | undefined): System {
   if (/Windows/i.test(s)) return "windows";
   return /Macintosh|Mac OS X/i.test(s) ? "mac" : "other";
 }
-/** The steps counted per system, in start_device too: step "os:seen",
+/** The steps counted per system, in start_device too: step "os:person",
  *  device "iphone" (the kinds of browser keep their own rows) */
-export type SystemStep = "seen" | "start" | "signin";
+export type SystemStep = "person" | "start" | "signin";
 export const SYSTEM_STEP = "os:";
 async function countSystem(db: D1Database, step: SystemStep, request: Request, brand: Brand): Promise<void> {
   await db
@@ -253,9 +254,9 @@ export const FOR_INTERVIEW = "interview";
  *  page seen and /start, and per system).
  *  field: what was given in the home page's website field (waitlist.ts).
  *  Never throws. */
-export async function countStart(db: D1Database, step: "seen" | "start" | "signin" | "stuck" | "field", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
+export async function countStart(db: D1Database, step: "seen" | "person" | "start" | "signin" | "stuck" | "field", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
   if (o.request && (step === "seen" || (step === "start" && o.detail !== FOR_INTERVIEW))) await countDevice(db, step, o.request, o.brand);
-  if (o.request && (step === "seen" || step === "start" || step === "signin")) await countSystem(db, step, o.request, o.brand);
+  if (o.request && (step === "person" || step === "start" || step === "signin")) await countSystem(db, step, o.request, o.brand);
   await db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
     .bind(new Date().toISOString().slice(0, 10), step, o.detail ?? "", o.brand.id, o.lang ?? DEFAULT_LANG)
@@ -286,6 +287,29 @@ export function countLanding(request: Request, env: Env, ctx: Pick<ExecutionCont
   const from = request.headers.get("referer");
   if (from && URL.canParse(from) && new URL(from).host === url.host) return;
   ctx.waitUntil(countStart(env.DB, "seen", { detail: sourceOfView(request, url), brand: brandOfHost(url.hostname), lang, request }));
+}
+
+/** The landing page seen by a person: its script (pages/join.ts
+ *  PERSON_SCRIPT) says so once per page load, at the first mouse move, touch,
+ *  scroll or key. "seen" above is every page load with a browser's headers,
+ *  and most of those are scripts. Kept as there: the kind of site they came
+ *  from, the language and the system; no address, nothing of what they did. */
+export const PERSON_PATH = "/api/start/person";
+/** The first whole day it counts */
+export const PEOPLE_FROM = "2026-12-19";
+const PEOPLE_PER_DAY = 20_000;
+async function countPerson(request: Request, env: Env, url: URL): Promise<void> {
+  if (!humanAgent(request)) return;
+  const body = await cappedText(request, 2000).catch(() => null);
+  if (body === null || !(await reserveDailyLimit(env.DB, "person_seen", PEOPLE_PER_DAY).catch(() => false))) return;
+  const f = new URLSearchParams(body);
+  const lang = (f.get("lang") ?? "").toLowerCase();
+  await countStart(env.DB, "person", {
+    detail: sourceName(referrerParts(f.get("from"), url.hostname).r, f.get("utm_source")),
+    brand: brandOfHost(url.hostname),
+    lang: isLang(lang) ? lang : DEFAULT_LANG,
+    request
+  });
 }
 
 /** Start pressed on the home page, signed out: its sign-in window opens in
@@ -341,6 +365,12 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (p === START_PRESSED_PATH) {
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
     if (fromOurPage(request)) ctx.waitUntil(countPressed(env.DB, request, brandOfHost(url.hostname)));
+    return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+  }
+  if (p === PERSON_PATH) {
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    // (the body is read before the answer: after it, the request may be gone)
+    if (fromOurPage(request)) await countPerson(request, env, url).catch((e) => console.error("person not counted", String(e).slice(0, 120)));
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   }
   const api = p === START_STATUS_PATH || p === START_INSTALL_PATH;

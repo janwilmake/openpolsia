@@ -7,6 +7,8 @@
 //     └ Plan emailed (or pasted)
 //
 // Before sign-up: totals per day and brand (start_count: views and clicks).
+// Page seen: by a person (step 'person', start-flow.ts countPerson; from
+// PEOPLE_FROM on). Every page load, scripts too (step 'seen'), is next to it.
 // From Signed up on: people, each once. The accounts made on the website in
 // the period (not on the sign-in page an AI opened, not by an invite: the
 // "home" way of ways-in.ts), by the day of their account, at each step they
@@ -22,7 +24,7 @@
 import { brandOf, perBrand, type PerBrand } from "./brand";
 import { notEvalUser } from "./evals";
 import type { Milestones } from "./founder-step";
-import { SYSTEMS, SYSTEM_STEP, periodOf, systemOf, type System, type SystemStep } from "./start-flow";
+import { PEOPLE_FROM, SYSTEMS, SYSTEM_STEP, periodOf, systemOf, type System, type SystemStep } from "./start-flow";
 
 const DAY = 86400_000;
 
@@ -62,6 +64,10 @@ export interface SignupFunnelReport {
   /** Not people: the /add button clicked signed out, and /add seen */
   connectSignedOut: number;
   addSeen: number;
+  /** Every page load with a browser's headers: people and the scripts that look like one */
+  loads: number;
+  /** The first day people were counted, when that is inside the period (Page seen then misses the days before it) */
+  peopleFrom: string | null;
   /** The same steps per system (iPhone, Android ...): page seen, Start and
    *  the sign-in chosen are counts of the visit; from Signed up on the same
    *  people as above, by the first sign-in still kept ("other" also when
@@ -70,10 +76,10 @@ export interface SignupFunnelReport {
   /** The first day the visits were counted per system, when that is inside the period */
   systemsFrom: string | null;
   /** Every day of the period, newest first (from Signed up on: by the day of the account) */
-  perDay: ({ day: string; connectSignedOut: number } & Counts)[];
+  perDay: ({ day: string; connectSignedOut: number; loads: number } & Counts)[];
 }
 
-export type SystemRow = { system: System } & Record<SystemStep | "signedUp" | "claude" | "grokBot" | "otherAi" | "connected" | "firstCall", number>;
+export type SystemRow = { system: System } & Record<"seen" | Exclude<SystemStep, "person"> | "signedUp" | "claude" | "grokBot" | "otherAi" | "connected" | "firstCall", number>;
 
 const zero = (): Counts => Object.fromEntries(SIGNUP_STEPS.map((s) => [s, 0])) as Counts;
 
@@ -84,7 +90,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
   const notUs = leaveOut.length ? ` AND LOWER(u.email) NOT IN (${leaveOut.map((_, i) => `?${i + 3}`).join(", ")})` : "";
   const [counts, people, viaAi, bySystem, agents] = await Promise.all([
     db
-      .prepare(`SELECT day, step, detail, brand, SUM(n) AS n FROM start_count WHERE day >= ?1 AND day < ?2 AND step IN ('seen', 'start', 'connector') GROUP BY day, step, detail, brand`)
+      .prepare(`SELECT day, step, detail, brand, SUM(n) AS n FROM start_count WHERE day >= ?1 AND day < ?2 AND step IN ('seen', 'person', 'start', 'connector') GROUP BY day, step, detail, brand`)
       .bind(since.slice(0, 10), until.slice(0, 10))
       .all<{ day: string; step: string; detail: string; brand: string | null; n: number }>(),
     db
@@ -129,15 +135,15 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
   for (const c of bySystem.results ?? []) {
     const row = systems.get(c.device as System);
     const step = c.step.slice(SYSTEM_STEP.length);
-    if (!row || (step !== "seen" && step !== "start" && step !== "signin")) continue;
-    row[step] += Number(c.n) || 0;
+    if (!row || (step !== "person" && step !== "start" && step !== "signin")) continue;
+    row[step === "person" ? "seen" : step] += Number(c.n) || 0;
     if (!firstDay || c.day < firstDay) firstDay = c.day;
   }
   const systemById = new Map((agents.results ?? []).map((a) => [a.id, systemOf(a.ua)]));
 
   const steps = Object.fromEntries(SIGNUP_STEPS.map((s) => [s, perBrand()])) as Record<SignupStep, PerBrand>;
-  const perDay = new Map<string, Counts & { connectSignedOut: number }>();
-  for (let t = Date.parse(until) - DAY; t >= Date.parse(since); t -= DAY) perDay.set(new Date(t).toISOString().slice(0, 10), { ...zero(), connectSignedOut: 0 });
+  const perDay = new Map<string, Counts & { connectSignedOut: number; loads: number }>();
+  for (let t = Date.parse(until) - DAY; t >= Date.parse(since); t -= DAY) perDay.set(new Date(t).toISOString().slice(0, 10), { ...zero(), connectSignedOut: 0, loads: 0 });
   const add = (day: string, step: SignupStep, brand: string | null, n = 1) => {
     steps[step][brandOf(brand).id] += n;
     const d = perDay.get(day);
@@ -145,9 +151,16 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
   };
   let connectSignedOut = 0;
   let addSeen = 0;
+  let loads = 0;
   for (const c of counts.results ?? []) {
     const n = Number(c.n) || 0;
-    if (c.step === "seen" || c.step === "start") add(c.day, c.step, c.brand, n);
+    if (c.step === "person") add(c.day, "seen", c.brand, n);
+    else if (c.step === "start") add(c.day, "start", c.brand, n);
+    else if (c.step === "seen") {
+      loads += n;
+      const d = perDay.get(c.day);
+      if (d) d.loads += n;
+    }
     else if (c.detail === "claude") {
       connectSignedOut += n;
       const d = perDay.get(c.day);
@@ -198,6 +211,8 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
     planBy,
     connectSignedOut,
     addSeen,
+    loads,
+    peopleFrom: PEOPLE_FROM > since.slice(0, 10) ? PEOPLE_FROM : null,
     bySystem: [...systems.values()],
     systemsFrom: firstDay > since.slice(0, 10) ? firstDay : null,
     perDay: [...perDay].map(([day, c]) => ({ day, ...c }))
