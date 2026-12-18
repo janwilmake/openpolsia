@@ -36,12 +36,13 @@ import type { Auth } from "./auth";
 import { cappedText } from "./capped-body";
 import { brandOfHost, brandText, type Brand } from "./brand";
 import { recordFunnel } from "./paywall";
+import { classifyAgent } from "../capabilities/analytics/analytics";
 import { signInRedirect } from "./sign-in";
 import { inNoCompany } from "./onboarding";
 import { notEvalUser } from "./evals";
 import { readStanding, seenWaiting, WAITLIST_CALL_PATH } from "./waitlist";
 import { BY_NAME, LINKS } from "./pages/routines-button";
-import { claudeAddUrl } from "./pages/site-kit";
+import { IN_BROWSER, claudeAddUrl, urlFor } from "./pages/site-kit";
 import { firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
 import { DEFAULT_LANG, browserLang, chosenLang, fill, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
@@ -55,6 +56,8 @@ export const FIRST_PLAN_FILE = "plans/first-7-days.md";
 export const INTERVIEW_AIS = ["claude", "grok-bot"] as const;
 export type InterviewAi = (typeof INTERVIEW_AIS)[number];
 const GO = /^\/start\/interview\/go\/(claude|grok-bot)$/;
+/** start.md's link to add the connector in Claude: counted, no sign-in, then Claude's own form */
+export const ADD_CLAUDE_PATH = "/start/add/claude";
 export const SUMMARY_MAX = 2000;
 export const PLAN_MAX = 8000;
 /** /start/plan's body at most, in bytes: both boxes full, form-encoded (a 4-byte character is 12) */
@@ -114,8 +117,8 @@ Ask: "Does this fit? Anything to change?"
 ## 5. Save it and build day 1
 
 Ask: "Shall I save this plan and build day 1 with you? For that, add the OpenPolsia connector (free to start)." With their yes:
-- Claude (web, desktop or phone): ${claudeAddUrl("interview")} then Add, Connect and sign in. Turn it on in this chat (the + or tools menu), or start a new chat and paste the plan.
-- Grok Bot: ${site}/grok-bot
+- You are Claude (web, desktop or phone): give them ${site}${ADD_CLAUDE_PATH}. It opens Claude's Add connector form, filled in: Add, then Connect and sign in. Turn it on in this chat (the + or tools menu), or start a new chat and paste the plan.
+- You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. You show them a card: they tap Connect and sign in, within about 10 minutes.
 - Any other AI: ${site}/start/ai
 
 Once it's connected: make their company with the start-my-business skill (readSkill "start-my-business" if your app doesn't show it), from the summary. Then, with their OK, save the plan as ${FIRST_PLAN_FILE} (writeFile) and the summary in FIRM.md, and build day 1 together.
@@ -210,13 +213,39 @@ async function elsewhere(env: Env, userId: string): Promise<boolean> {
   return s === null || s === "invited";
 }
 
+/** start.md's Claude link (ADD_CLAUDE_PATH): straight on to Claude's Add
+ *  connector form, filled in, with no sign-in (it opens in Claude's own
+ *  browser, often signed out here). Counted once per click: per account
+ *  when signed in here (funnel_event interview_connect), else per day
+ *  (start_count "connector"). A link preview or a crawler counts nothing. */
+async function addClaude(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth, brand: Brand): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
+  const ua = request.headers.get("user-agent") || "";
+  const counted = request.method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "") && classifyAgent(ua).agent === "human";
+  if (counted) {
+    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    ctx.waitUntil(
+      session
+        ? recordFunnel(env.DB, session.user.id, "interview_connect", { feature: "claude" })
+        : env.DB.prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, 'connector', 'claude', ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
+            .bind(new Date().toISOString().slice(0, 10), brand.id, DEFAULT_LANG)
+            .run()
+            .then(() => {}, (e) => console.error("connector click not counted", String(e).slice(0, 120)))
+    );
+  }
+  // (an Android phone opens the app from this address only without the ending)
+  const to = brandText(claudeAddUrl("interview"), brand).replace(/Android/i.test(ua) ? IN_BROWSER : "", "");
+  return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+}
+
 /** /start.md, /start/interview (and its two buttons), /start/plan; null for any other path */
 export async function handleFirstRun(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
   const p = url.pathname;
   const go = p.match(GO);
-  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && !go) return null;
+  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && !go) return null;
   const method = request.method;
   const brand = brandOfHost(url.hostname);
+  if (p === ADD_CLAUDE_PATH) return addClaude(request, env, ctx, auth, brand);
   if (p === START_SKILL_PATH) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
     return new Response(method === "HEAD" ? null : startSkill(brand), {
@@ -272,7 +301,11 @@ export interface FirstRunDay {
   opened: number;
   pasted: number;
   saved: number;
+  /** Clicked start.md's Claude link signed in here */
+  connectClicked: number;
   connected: number;
+  /** Connected by the interview's address (?ref=interview: Claude's link or Grok Bot) */
+  connectedByInterview: number;
 }
 
 /** Per UTC day of sign-up, the last `days` days (newest first): new
@@ -287,12 +320,24 @@ export async function firstRunCounts(db: D1Database, days = 30, now = Date.now()
               SUM(EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind = 'interview_ai')) AS opened,
               SUM(EXISTS (SELECT 1 FROM first_plan p WHERE p.user_id = u.id)) AS pasted,
               SUM(EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind = 'first_plan' AND f.feature = 'company')) AS saved,
-              SUM(EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id)) AS connected
+              SUM(EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind = 'interview_connect')) AS connectClicked,
+              SUM(EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id)) AS connected,
+              SUM(EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id AND g.ref = 'interview')) AS connectedByInterview
          FROM "user" u
         WHERE u."createdAt" >= ? AND ${notEvalUser("u.id")}${leaveOut.length ? ` AND lower(u.email) NOT IN (${leaveOut.map(() => "?").join(", ")})` : ""}
         GROUP BY day ORDER BY day DESC`
     )
     .bind(since, ...leaveOut)
     .all<Record<string, number | string>>();
-  return (results ?? []).map((r) => ({ day: String(r.day), signedUp: Number(r.signedUp), opened: Number(r.opened), pasted: Number(r.pasted), saved: Number(r.saved), connected: Number(r.connected) }));
+  return (results ?? []).map((r) => ({ day: String(r.day), signedUp: Number(r.signedUp), opened: Number(r.opened), pasted: Number(r.pasted), saved: Number(r.saved), connectClicked: Number(r.connectClicked), connected: Number(r.connected), connectedByInterview: Number(r.connectedByInterview) }));
+}
+
+/** Clicks on start.md's Claude link by someone not signed in here, per UTC day (newest first) */
+export async function connectorClicks(db: D1Database, days = 30, now = Date.now()): Promise<{ day: string; n: number }[]> {
+  const since = new Date(now - days * 86400_000).toISOString().slice(0, 10);
+  const { results } = await db
+    .prepare(`SELECT day, SUM(n) AS n FROM start_count WHERE step = 'connector' AND day >= ? GROUP BY day ORDER BY day DESC`)
+    .bind(since)
+    .all<{ day: string; n: number }>();
+  return (results ?? []).map((r) => ({ day: r.day, n: Number(r.n) }));
 }

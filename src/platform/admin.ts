@@ -76,7 +76,7 @@ import { backfillSocialData } from "../capabilities/social/social-retention";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { fieldCounts, waitlistForAdmin } from "./waitlist";
-import { firstRunCounts } from "./first-run";
+import { connectorClicks, firstRunCounts } from "./first-run";
 import { adminOnboardingResponse, onboardingRows, profileChange, saveProfile, type OnboardingRow } from "./pages/admin-onboarding";
 import { oldFormsDryRun } from "./old-forms-gate";
 import type { SaveOldForms } from "../capabilities/hosting/static-signups";
@@ -633,7 +633,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/first-run" && method === "GET") {
     await audit(env, actor, request);
     const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days")) || 30));
-    return json({ days, perDay: await firstRunCounts(env.DB, days, Date.now(), adminEmails(env)).catch(() => null) });
+    return json({ days, perDay: await firstRunCounts(env.DB, days, Date.now(), adminEmails(env)).catch(() => null), claudeLinkSignedOut: await connectorClicks(env.DB, days).catch(() => null) });
   }
   // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   if (path === "/admin/api/signup-sources" && method === "GET") {
