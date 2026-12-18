@@ -185,7 +185,7 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     "Their own mail connector (Gmail, Fastmail)? Offer to send it, after asking.",
     "Shall I save this plan and build day 1 with you?",
     "You are Claude (web, desktop or phone): give them https://openpolsia.com/add/claude: sign in to claude.ai, a button",
-    "You are Grok Bot: add the MCP server https://openpolsia.com/mcp?ref=interview yourself. On your card they tap Connect, sign in and Allow",
+    "You are Grok Bot: add the MCP server https://openpolsia.com/mcp?ref=interview yourself. On your card they tap Authorize, sign in and Allow",
     "Stuck: https://openpolsia.com/add/grok-bot",
     "- Any other AI: https://openpolsia.com/add\n",
     'they come back to this chat and say "I connected": then check it (whoami)',
@@ -291,6 +291,8 @@ await test("the two buttons: the AI's own link with the message filled in, count
       assert.ok(shown(html, fill(s.addBack, { ai: name })) && shown(html, fill(s.addTitle, { brand: "Firmkit", ai: name })), `${lang} ${ai} back`);
       assert.equal((html.match(/<li>/g) || []).length, 4, `${lang} ${ai}: 4 steps`);
       assert.equal(html.includes('href="/start/add/claude"'), ai === "claude", `${lang} ${ai}: Claude's button on Claude's page only`);
+      // Grok Bot's card says Authorize (the app's own label, in English in every language), not Connect
+      if (ai === "grok-bot") assert.ok(s.addGrokBot2.includes("Authorize") && !s.addGrokBot2.includes("Connect"), `${lang} Grok Bot's button`);
       if (ai === "grok-bot") assert.ok(shown(html, fill(s.addGrokBotAsk, { link: "https://firmkit.ai/mcp?ref=interview" })), `${lang} the message to copy`);
       assert.ok(!html.includes("/start/plan") && html.includes('href="/add?choose=1"') && !html.includes("<iframe"), lang);
       assert.ok(!/open ?polsia/i.test(html), lang);

@@ -309,7 +309,7 @@ Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique
     addClaude2: "Toque em {button} abaixo. O formulário do Claude abre, já preenchido: toque em Adicionar.",
     addClaude3: "Toque em Conectar se pedir, depois em Allow, para o Claude poder se conectar ao {brand}.",
     addGrokBot1: "Na mesma conversa, o Grok Bot oferece adicionar o {brand}. Se não, mande a ele a mensagem abaixo.",
-    addGrokBot2: "Toque em Connect no cartão que ele mostra, em uns 10 minutos.",
+    addGrokBot2: "Toque em Authorize no cartão que ele mostra, em uns 10 minutos.",
     addGrokBot3: "Entre no {brand} se pedir e toque em Allow.",
     addGrokBotAsk: "Adicione este servidor MCP: {link}",
     addBack: "Volte para a mesma conversa com o {ai} e diga: Já conectei",

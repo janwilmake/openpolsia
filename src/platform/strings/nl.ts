@@ -309,7 +309,7 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     addClaude2: "Tik hieronder op {button}. Claudes formulier opent, ingevuld: tik op Toevoegen.",
     addClaude3: "Tik op Verbinden als het erom vraagt, dan op Allow, zodat Claude met {brand} mag verbinden.",
     addGrokBot1: "In dezelfde chat biedt Grok Bot aan om {brand} toe te voegen. Zo niet, stuur hem het bericht hieronder.",
-    addGrokBot2: "Tik binnen ongeveer 10 minuten op Connect op de kaart die hij laat zien.",
+    addGrokBot2: "Tik binnen ongeveer 10 minuten op Authorize op de kaart die hij laat zien.",
     addGrokBot3: "Log in bij {brand} als het erom vraagt, en tik op Allow.",
     addGrokBotAsk: "Voeg deze MCP-server toe: {link}",
     addBack: "Ga terug naar dezelfde chat met {ai} en zeg: Ik heb gekoppeld",

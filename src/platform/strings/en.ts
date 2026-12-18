@@ -332,7 +332,7 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     addClaude2: "Tap {button} below. Claude's form opens, filled in: tap Add.",
     addClaude3: "Tap Connect if it asks, then Allow, so Claude may connect with {brand}.",
     addGrokBot1: "In the same chat, Grok Bot offers to add {brand}. If not, send it the message below.",
-    addGrokBot2: "Tap Connect on the card it shows, within about 10 minutes.",
+    addGrokBot2: "Tap Authorize on the card it shows, within about 10 minutes.",
     addGrokBot3: "Sign in to {brand} if it asks, then tap Allow.",
     addGrokBotAsk: "Add this MCP server: {link}",
     addBack: "Go back to the same chat with {ai} and say: I connected",

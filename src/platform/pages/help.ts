@@ -97,7 +97,7 @@ export const HELP_STOPS: HelpStop[] = [
         "<strong>Connect</strong>, sign in, <strong>Allow</strong>.",
         'On Claude\'s Free plan there is room for one. At work, <a href="#admin">your admin adds it</a>.'
       ],
-      "grok-bot": [`Send this to your Bot:${copy(`Add this MCP server: ${urlFor("help")}`)}`, "Tap <strong>Connect</strong> on its card within 10 minutes.", "Sign in, <strong>Allow</strong>."],
+      "grok-bot": [`Send this to your Bot:${copy(`Add this MCP server: ${urlFor("help")}`)}`, "Tap <strong>Authorize</strong> on its card within 10 minutes.", "Sign in, <strong>Allow</strong>."],
       chatgpt: [
         `On a computer: ${out("https://chatgpt.com/plugins", "ChatGPT's plugins")}, <strong>+</strong>, <strong>Add custom MCP server</strong>.`,
         `Choose <strong>OAuth</strong> and paste:${copy(urlFor("help"))}`,
