@@ -541,7 +541,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     // A handover asked for: the owner hears of it by email too (an AI may have been talked into it)
     if ((kind === "owner" || kind === "transfer") && !cf.existing) waitUntil(handoverNotice(env, sendPlatformEmail, { to: me.email, company: c.name, companyId: c.id, newOwner: email, client: state.grant.client_name, url: confirmUrl(state.origin, cf.id) }));
     waitUntil(teamNote(env, c.id, `${state.grant.client_name || "An agent"} asked to ${kind === "admin" ? `invite ${email} as an admin` : kind === "role" ? `make ${email} an admin` : kind === "remove" ? `take ${email} (an admin) out` : kind === "demote" ? `make ${email} (an admin) a member` : `hand the company over to ${email}`}: it waits for the owner's confirmation.`));
-    const inbox = await inboxLine(db, userId, state.origin, state.grant.id);
+    const inbox = await inboxLine(db, userId, state.origin, state.grant.id, !!state.chatgpt);
     return answer({
       waiting: true,
       confirmationId: cf.id,
@@ -872,7 +872,7 @@ async function autoConnectAction(env: Env, waitUntil: (p: Promise<unknown>) => v
     confirmationId: ask.id,
     confirmUrl: url,
     expiresAt: new Date(ask.code.at + CODE_MS).toISOString(),
-    approvals: await inboxLine(db, me.id, state.origin, state.grant.id),
+    approvals: await inboxLine(db, me.id, state.origin, state.grant.id, !!state.chatgpt),
     ...(ask.code.ours ? { dns: `Done: its DNS is here, so we added the record that shows ${ask.domain} is theirs.` } : { dns: { add: codeRecord(ask.domain, ask.code), where: `At the DNS of ${ask.domain}, before they confirm; it stays there. If that DNS is at Cloudflare, the page adds it with one click.` } }),
     note: `Nothing is on yet: only the founder confirms this, in their browser with their passkey. Give them this link and say what it does: everyone in that Claude organisation with an address at ${ask.domain} joins ${c.name} as a member by themselves, and sees its documents, email and app data; admins and the founder themselves keep an admin's rights through it. ${url} You can't confirm it yourself (decideApproval can't), and a yes in the chat doesn't.`
   });
