@@ -185,7 +185,6 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     "Their own mail connector (Gmail, Fastmail)? Offer to send it, after asking.",
     "Shall I save this plan and build day 1 with you?",
     "You are Claude (web, desktop or phone): give them https://openpolsia.com/add/claude: sign in to claude.ai, a button",
-    "Smallest, last: \"Or paste it here: https://openpolsia.com/start/plan\".",
     "You are Grok Bot: add the MCP server https://openpolsia.com/mcp?ref=interview yourself. On your card they tap Connect, sign in and Allow",
     "Stuck: https://openpolsia.com/add/grok-bot",
     "- Any other AI: https://openpolsia.com/add\n",
@@ -193,15 +192,16 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     "start-my-business",
     FIRST_PLAN_FILE,
     "FIRM.md",
-    "https://openpolsia.com/start/plan",
     "Never put the plan or anything personal in a web link (a mail to the plan address is fine).",
     "https://openpolsia.com/call",
     "https://openpolsia.com/waitlist/call"
   ])
     assert.ok(text.includes(must), must);
+  // No paste page any more (18 Dec): the plan comes by email; /start/plan only for old links
+  assert.ok(!text.includes("/start/plan") && !/paste it here/i.test(text), "no paste offer");
   assert.ok(!/Time a day/.test(text) && !/15 minutes/.test(text), "no time asked of them: the AI does the work");
   const fk = await (await new Browser(FIRMKIT).get("/start.md")).text();
-  assert.ok(fk.includes("Firmkit's interview") && fk.includes("https://firmkit.ai/start/plan") && fk.includes("https://firmkit.ai/add/claude:") && fk.includes("https://firmkit.ai/mcp?ref=interview") && fk.includes("else plan@firmkit.ai, with Open in Mail") && !fk.includes("{planAddress}"));
+  assert.ok(fk.includes("Firmkit's interview") && !fk.includes("/start/plan") &&fk.includes("https://firmkit.ai/add/claude:") && fk.includes("https://firmkit.ai/mcp?ref=interview") && fk.includes("else plan@firmkit.ai, with Open in Mail") && !fk.includes("{planAddress}"));
   assert.doesNotMatch(fk, /open ?polsia/i);
   assert.equal((await new Browser().req("/start.md", { method: "POST" })).status, 405);
   const robots = await (await new Browser().get("/robots.txt")).text();
@@ -231,7 +231,7 @@ await test("the message the buttons fill in: only start.md's address, in every l
 
 // ---------- /start/interview ----------
 
-await test("/start/interview: signed out, sign in first and back; a new account's first stop: Claude and Grok Bot, a person right under them, the message and the interview to copy, the paste page; noindex, a strict CSP", async () => {
+await test("/start/interview: signed out, sign in first and back; a new account's first stop: Claude and Grok Bot, a person right under them, the message and the interview to copy, no paste page; noindex, a strict CSP", async () => {
   const out = await new Browser().get("/start/interview");
   assert.equal(new URL(out.headers.get("location")!, ORIGIN).search, "?next=%2Fstart%2Finterview");
   const { to, b } = await signIn("first@example.com");
@@ -250,7 +250,7 @@ await test("/start/interview: signed out, sign in first and back; a new account'
   assert.ok(claude > 0 && claude < grok && grok < person, "the two AIs first, a person right under them");
   assert.ok(html.includes(`${s.person} <a href="/call">${s.call}</a> · <a href="/waitlist/call">${s.number}</a>`));
   assert.ok(html.includes(interviewMessage(BRANDS.openpolsia, "en")) && html.includes("# OpenPolsia: the 5-minute interview"), "both to copy");
-  assert.ok(html.includes('<a href="/start/plan">'));
+  assert.ok(!html.includes("/start/plan"), "no paste offer: the plan comes by email");
   // The admins' list and Jan's welcome, as the waiting list's page did
   assert.ok(q(`SELECT 1 FROM waitlist_contact WHERE user_id = ?`, idOf("first@example.com")).length === 1);
   // Dutch
@@ -292,7 +292,7 @@ await test("the two buttons: the AI's own link with the message filled in, count
       assert.equal((html.match(/<li>/g) || []).length, 4, `${lang} ${ai}: 4 steps`);
       assert.equal(html.includes('href="/start/add/claude"'), ai === "claude", `${lang} ${ai}: Claude's button on Claude's page only`);
       if (ai === "grok-bot") assert.ok(shown(html, fill(s.addGrokBotAsk, { link: "https://firmkit.ai/mcp?ref=interview" })), `${lang} the message to copy`);
-      assert.ok(html.includes('href="/start/plan"') && html.includes('href="/add?choose=1"') && !html.includes("<iframe"), lang);
+      assert.ok(!html.includes("/start/plan") && html.includes('href="/add?choose=1"') && !html.includes("<iframe"), lang);
       assert.ok(!/open ?polsia/i.test(html), lang);
       assert.match(pg.headers.get("content-security-policy")!, /script-src 'nonce-/);
       assert.doesNotMatch(pg.headers.get("content-security-policy")!, /frame-src/, "no video yet: nothing to embed");
@@ -500,11 +500,11 @@ await test("plan by email: by the code from any address, or from the account's o
   // A long line is kept whole (a summary may be 2,000 characters)
   await planMail({ from: "mailer@example.com", to: `plan+${code}@openpolsia.com`, body: `Summary: ${"r".repeat(1900)}\r\n\r\nDay 1: menu` });
   assert.deepEqual([planOf("mailer@example.com").summary.length, planOf("mailer@example.com").source], [1900, "email"], "the code, from their own proven address: verified");
-  // The code alone again: never over a plan they have; said, with the paste page
+  // The code alone again: never over a plan they have; said, with the connect page (no paste page any more)
   const kept = await planMail({ from: "ann@work.example", to: `plan+${code}@openpolsia.com`, body: "Evil Corp\r\n\r\nDay 1: wire money", auth: "Authentication-Results: mx.cloudflare.net; dmarc=fail header.from=work.example" });
   assert.equal(planOf("mailer@example.com").summary.length, 1900);
   assert.deepEqual(kept.answers.map((a) => [a.to, a.subject]), [["mailer@example.com", "Your plan wasn't replaced"]]);
-  assert.ok(kept.answers[0].text.includes("https://openpolsia.com/start/plan"));
+  assert.ok(kept.answers[0].text.includes("https://openpolsia.com/add") && !kept.answers[0].text.includes("/start/plan"));
   // From their own address, without a code, on the other brand; the last one wins
   const nl = await planCodeFor(DB, idOf("mailer@example.com"), "nl");
   assert.equal(nl, code);
@@ -544,15 +544,15 @@ await test("plan by email: never trusted without the code or a DMARC pass for th
   for (const ours of ["jan@firmkit.ai", "jan@openpolsia.com", "plan@firmkit.ai"]) assert.deepEqual((await planMail({ from: ours, to: `plan+${code}@openpolsia.com`, body: "x\r\n\r\ny" })).answers, [], `from ${ours}: no loop`);
   assert.deepEqual((await planMail({ from: "mailer@example.com", to: `plan+${code}@openpolsia.com`, body: "x\r\n\r\ny", rawSize: 2_000_000 })).answers, [], "over 1 MB: not read");
   assert.deepEqual(planOf("mailer@example.com"), before);
-  // Too long, empty: said, with the paste page; nothing changed
+  // Too long, empty: said, with the connect page; nothing changed
   const long = await planMail({ from: "mailer@example.com", to: `plan+${code}@openpolsia.com`, body: "Rose\r\n\r\n" + "Day 1: make the page\r\n".repeat(400) });
   assert.deepEqual(long.answers.map((a) => a.subject), [LANGS.nl.interview.mailNotSavedSubject]);
-  assert.ok(long.answers[0].text.includes("https://openpolsia.com/start/plan"));
+  assert.ok(long.answers[0].text.includes("https://openpolsia.com/add") && !long.answers[0].text.includes("/start/plan"));
   assert.deepEqual(planOf("mailer@example.com"), before);
   // A stranger: "sign in first", once a day per address, only when the mail really comes from that address
   const s1 = await planMail({ from: "stranger@example.com", to: "plan@openpolsia.com", body: "Hi\r\n\r\nDay 1: x" });
   assert.deepEqual(s1.answers.map((a) => [a.to, a.subject]), [["stranger@example.com", "Sign in first"]]);
-  assert.ok(s1.answers[0].text.includes("https://openpolsia.com/start/plan"));
+  assert.ok(s1.answers[0].text.includes("https://openpolsia.com/sign-in") && !s1.answers[0].text.includes("/start/plan"));
   assert.deepEqual((await planMail({ from: "stranger@example.com", to: "plan@openpolsia.com", body: "Hi again" })).answers, [], "once a day");
   const s2 = await planMail({ from: "other@example.net", to: "plan@openpolsia.com", body: "Hi\r\n\r\nDay 1: x" });
   assert.deepEqual(s2.answers.map((a) => [a.to, a.subject]), [["other@example.net", "Sign in first"]], "another stranger is answered too (its own key)");
@@ -580,7 +580,7 @@ await test("plan by email: the answers in every language, each with its link and
   for (const lang of LANG_CODES) {
     for (const kind of ["saved", "kept", "notSaved", "signIn"] as const) {
       const m = planMailAnswer(BRANDS.firmkit, lang, kind);
-      assert.ok(m.subject && m.personal && m.text.endsWith("\n\nJan\n") && m.text.includes(kind === "saved" ? "https://firmkit.ai/add" : "https://firmkit.ai/start/plan"), `${lang} ${kind}`);
+      assert.ok(m.subject && m.personal && m.text.endsWith("\n\nJan\n") && m.text.includes(kind === "signIn" ? "https://firmkit.ai/sign-in" : "https://firmkit.ai/add") && !m.text.includes("/start/plan"), `${lang} ${kind}`);
       if (kind === "saved") assert.ok(m.text.includes("Firmkit") && !m.text.includes("OpenPolsia"), lang);
       if (lang !== "en") assert.notEqual(m.subject, planMailAnswer(BRANDS.firmkit, "en", kind).subject, `${lang} ${kind}: translated`);
     }

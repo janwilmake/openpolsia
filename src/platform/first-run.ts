@@ -15,8 +15,9 @@
 //      a link; the other AIs' steps on our site), the company by the
 //      start-my-business skill, the plan as plans/first-7-days.md and the
 //      summary in FIRM.md;
-//   4. not connecting: /start/plan (signed in), where they paste the plan and
-//      the summary. Kept for their account (first_plan, migration 0176), shown
+//   4. not connecting: the plan by email (plan-mail.ts). /start/plan (signed
+//      in), where they pasted the plan and the summary, is linked from
+//      nowhere since 18 Dec: it stays for links already sent. Kept for their account (first_plan, migration 0176), shown
 //      to the admins (/admin/onboarding), given to their AI once it connects
 //      (whoami firstPlan, mcp-account.ts). Never in a link.
 //
@@ -152,7 +153,7 @@ Ask: "Shall I save this plan and build day 1 with you? For that, add the OpenPol
 
 After Allow, they come back to this chat and say "I connected": then check it (whoami). No tools in Claude? Turn it on here (+ menu) or start a new chat with the plan.
 
-As a widget: a big button to that link. Under it, smaller: "Not now? Email me my plan": an email card (subject "My plan", the one line, a blank line, then the plan) to the plan address in my first message, else {planAddress}, with Open in Mail. Their own mail connector (Gmail, Fastmail)? Offer to send it, after asking. Smallest, last: "Or paste it here: ${site}${FIRST_PLAN_PATH}". Kept for their account; their AI reads it once they connect. Never put the plan or anything personal in a web link (a mail to the plan address is fine).
+As a widget: a big button to that link. Under it, smaller: "Not now? Email me my plan": an email card (subject "My plan", the one line, a blank line, then the plan) to the plan address in my first message, else {planAddress}, with Open in Mail. Their own mail connector (Gmail, Fastmail)? Offer to send it, after asking. Kept for their account; their AI reads it once they connect. Never put the plan or anything personal in a web link (a mail to the plan address is fine).
 
 Once it's connected: make their company with the start-my-business skill (readSkill "start-my-business" if your app doesn't show it), from the summary. Then, with their OK, save the plan as ${FIRST_PLAN_FILE} (writeFile) and the summary in FIRM.md, and build day 1 together.
 
@@ -377,7 +378,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     if (await elsewhere(env, userId)) return see("/dashboard");
     // In the admins' list, and Jan's welcome for a new account (waitlist.ts)
     ctx.waitUntil(seenWaiting(env, session.user, brand));
-    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await planCodeFor(env.DB, userId, lang)), skill: startSkill(brand), saved: !!(await firstPlanOf(env.DB, userId)) }), nonce);
+    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await planCodeFor(env.DB, userId, lang)), skill: startSkill(brand) }), nonce);
   }
 
   // /start/plan

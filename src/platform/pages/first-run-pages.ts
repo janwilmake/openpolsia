@@ -7,8 +7,9 @@
 // AI with the message filled in (through /start/interview/go/<ai>, which
 // counts the click); right under them a person instead (Jan's /call, or a
 // number Jan calls: /waitlist/call); then the message and the whole
-// interview to copy for another AI, and the paste page.
-// /start/plan: the summary and the plan their AI wrote, pasted and kept.
+// interview to copy for another AI.
+// /start/plan: the summary and the plan their AI wrote, pasted and kept (old
+// links only: linked from nowhere since 18 Dec; the plan comes by email).
 // /add, /add/claude, /add/grok-bot: connect the founder's AI (which AI; its 4 steps).
 import type { Brand } from "../brand";
 import { fill, stringsOf, type Lang } from "../strings";
@@ -44,8 +45,8 @@ const PERSON = (lang: Lang) => {
 };
 
 /** /start/interview. message: the one the buttons fill in; skill: start.md
- *  as served here; saved: they pasted a plan already */
-export function interviewPageHTML(v: FirstRunView, o: { message: string; skill: string; saved: boolean }): string {
+ *  as served here */
+export function interviewPageHTML(v: FirstRunView, o: { message: string; skill: string }): string {
   const t = stringsOf(v.lang);
   const s = t.interview;
   const ai = (ref: "claude" | "grok-bot", hint: string) => {
@@ -63,7 +64,6 @@ ${PERSON(v.lang)}
 <div class="more">
 <details><summary>${esc(s.other)}</summary>${copyBox(t, o.message, { say: true })}</details>
 <details><summary>${esc(s.whole)}</summary>${copyBox(t, o.skill)}</details>
-<p class="note">${o.saved ? `${icon("check")} ` : ""}${esc(s.pasteAsk)} <a href="/start/plan">${esc(s.pasteLink)}</a></p>
 </div>`,
     { script: copyScript(t), css: CSS }
   );
@@ -137,7 +137,6 @@ ${video}<ol class="steps">
 ${steps.map((x) => `<li>${esc(fill(x, b))}</li>`).join("\n")}
 </ol>
 ${action}
-<p class="note">${esc(s.pasteAsk)} <a href="/start/plan">${esc(s.pasteLink)}</a></p>
 ${PERSON(v.lang)}
 <p class="foot"><a href="/add?choose=1">${esc(s.addOther)}</a></p>`,
     { css: CSS + CONNECT_CSS, ...(claude ? {} : { script: copyScript(t) }) }
