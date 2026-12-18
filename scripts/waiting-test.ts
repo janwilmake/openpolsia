@@ -4,7 +4,7 @@
 // Node's SQLite; Google, Microsoft and Resend faked. Covered: the first
 // sign-in of a new account lands on the waiting list's page, every later one
 // where it was going; places of their own aren't touched; /dashboard shows
-// the same block to who waits, /start sends them there; with a company, a
+// the same block to who waits, /start still has its steps; with a company, a
 // team or an AI both as before; the links (add, several at once, remove, the
 // limit, duplicates, escaping, two tabs); the welcome and the notes, once.
 // (The home page's form, the phone number and the old flow: start-test.ts.)
@@ -341,7 +341,7 @@ await test("an admin's or the owner's invite is never accepted from the dashboar
 
 // ---------- The dashboard and /start ----------
 
-await test("who waits: /dashboard has the same block as the waiting list's page, Use another account and no Get started; /start and its steps go there", async () => {
+await test("who waits: /dashboard has the same block as the waiting list's page, Use another account and no Get started; /start and its steps are theirs anyway", async () => {
   const { b } = await signIn("back@example.com", "google");
   await b.get("/waitlist/thanks");
   await b.post("/waitlist/links", { links: "rose.example" });
@@ -350,10 +350,12 @@ await test("who waits: /dashboard has the same block as the waiting list's page,
   assert.ok(dash.includes(block), "the component as it is");
   assert.ok(plain(await (await b.get("/waitlist/thanks")).text()).includes(plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null }))));
   assert.ok(dash.includes("Use another account") && dash.includes("back@example.com") && !dash.includes("Get started") && !dash.includes('href="/start"'));
-  for (const p of ["/start", "/start/ai", "/start/connect/claude", "/start/done"]) assert.equal(at(await b.get(p)), "/dashboard", p);
-  // The questions' old addresses: /start, and so the dashboard
+  // Who comes to /start asks for its steps: never the waiting list
+  assert.equal(at(await b.get("/start")), "/start/ai");
+  assert.ok(plain(await (await b.get("/start/ai")).text()).includes("Which AI do you use?"));
   for (const p of ["/start/new", "/start/grow"]) assert.equal(at(await b.get(p)), "/start", p);
-  assert.equal(at(await b.post("/start/ai", { ai: "claude" })), "/dashboard");
+  assert.equal(at(await b.post("/start/ai", { ai: "claude" })), "/start/connect/claude");
+  assert.ok(!plain(await (await b.get("/start/connect/claude")).text()).includes(LIST));
   // Its forms come back to the page they are on
   assert.equal(at(await b.post("/waitlist/links", { links: "shop.example", from: "dashboard" })), "/dashboard");
   assert.equal(at(await b.post("/waitlist/phone", { phone: "0612345678", record: "1", from: "dashboard" })), "/dashboard");
@@ -363,11 +365,11 @@ await test("who waits: /dashboard has the same block as the waiting list's page,
   assert.ok(nl.includes('<div class="wl" lang="nl">') && nl.includes(LANGS.nl.landing.linksAsk));
 });
 
-await test("an old page's line, sent before they signed in (until 16 December 2026): nothing kept; they land on the dashboard's block", async () => {
+await test("an old page's line, sent before they signed in (until 16 December 2026): nothing kept; /start has its steps, the dashboard the block", async () => {
   const b = new Browser();
   assert.equal(at(await b.post("/start/new", { onboarding: "idea", onboarding_text: "Zebra yoga" })), "/start");
   assert.equal((await signIn("typed@example.com", "google", "/start", b)).to, "/start");
-  assert.equal(at(await b.get("/start")), "/dashboard");
+  assert.equal(at(await b.get("/start")), "/start/ai");
   assert.equal(q(`SELECT onboarding FROM "user" WHERE email = 'typed@example.com'`)[0].onboarding, null);
   assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST));
 });
