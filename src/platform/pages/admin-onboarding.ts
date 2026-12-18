@@ -258,7 +258,7 @@ ${p?.headline ? `<p class="head">${esc(p.headline)}</p>` : ""}
 ${p?.business ? `<p>${esc(p.business)}</p>` : ""}
 ${p?.finding ? `<p><b>Found:</b> ${esc(p.finding)}</p>` : ""}
 ${p?.next ? `<p><b>Next:</b> ${esc(p.next)}</p>` : ""}
-${r.firstPlan ? `<details class="fp"><summary>Interview plan${r.firstPlan.source === "email" ? " (by email)" : ""} · ${esc(day(r.firstPlan.at))}</summary><p>${esc(r.firstPlan.summary)}</p><pre>${esc(r.firstPlan.plan)}</pre></details>` : ""}
+${r.firstPlan ? `<details class="fp"><summary>Interview plan${r.firstPlan.source === "email" ? " (by email)" : r.firstPlan.source === "email-unverified" ? " (by email, sender not verified)" : ""} · ${esc(day(r.firstPlan.at))}</summary><p>${esc(r.firstPlan.summary)}</p><pre>${esc(r.firstPlan.plan)}</pre></details>` : ""}
 <p class="st"><b>${esc(step)}</b>${r.stuck ? " · stuck" : ""}${r.reason ? ` <small>${esc(r.reason)}</small>` : ""}</p>
 <p class="facts">${[r.ai ? `AI: ${r.ai}` : "no AI", r.companies ? `Companies: ${r.companies}` : null, r.phone ? "left a number" : null, r.plan ? `plan: ${r.plan}` : null]
       .filter(Boolean)

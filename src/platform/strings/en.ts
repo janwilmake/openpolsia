@@ -335,6 +335,8 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     mailSaved: "Got it, your plan is saved. Connect {brand} to your AI and it builds day 1 with you: {link}",
     mailNotSavedSubject: "Your plan wasn't saved",
     mailNotSaved: "I couldn't save the plan from your email (empty or too long). Paste it here instead: {link}",
+    mailKeptSubject: "Your plan wasn't replaced",
+    mailKept: "You already have a saved plan, and this one came from another address than the one you signed up with, so I kept the one you had. Send it from that address, or paste it here: {link}",
     mailSignInSubject: "Sign in first",
     mailSignIn: "Sign in at {link} first, then send your plan again from the address you signed up with.",
     addTitle: "Add {brand} to Claude",

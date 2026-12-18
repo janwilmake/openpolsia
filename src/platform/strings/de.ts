@@ -314,6 +314,8 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     mailSaved: "Angekommen, dein Plan ist gespeichert. Verbinde {brand} mit deiner KI, dann baut sie Tag 1 mit dir: {link}",
     mailNotSavedSubject: "Dein Plan wurde nicht gespeichert",
     mailNotSaved: "Ich konnte den Plan aus deiner Mail nicht speichern (leer oder zu lang). Füge ihn hier ein: {link}",
+    mailKeptSubject: "Dein Plan wurde nicht ersetzt",
+    mailKept: "Du hast schon einen gespeicherten Plan, und dieser kam von einer anderen Adresse als der, mit der du dich angemeldet hast, also habe ich den alten behalten. Schick ihn von dieser Adresse oder füge ihn hier ein: {link}",
     mailSignInSubject: "Erst anmelden",
     mailSignIn: "Melde dich zuerst auf {link} an und schick deinen Plan dann noch einmal von der Adresse, mit der du dich angemeldet hast.",
     addTitle: "{brand} zu Claude hinzufügen",

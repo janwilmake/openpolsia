@@ -314,6 +314,8 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     mailSaved: "Recibido, tu plan está guardado. Conecta {brand} a tu IA y construirá el día 1 contigo: {link}",
     mailNotSavedSubject: "Tu plan no se guardó",
     mailNotSaved: "No pude guardar el plan de tu correo (vacío o demasiado largo). Pégalo aquí: {link}",
+    mailKeptSubject: "Tu plan no se reemplazó",
+    mailKept: "Ya tienes un plan guardado, y este llegó desde otra dirección distinta a la de tu registro, así que guardé el que tenías. Envíalo desde esa dirección o pégalo aquí: {link}",
     mailSignInSubject: "Inicia sesión primero",
     mailSignIn: "Inicia sesión primero en {link} y vuelve a enviar tu plan desde la dirección con la que te registraste.",
     addTitle: "Añade {brand} a Claude",

@@ -314,6 +314,8 @@ Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique
     mailSaved: "Recebido, seu plano está salvo. Conecte o {brand} à sua IA e ela constrói o dia 1 com você: {link}",
     mailNotSavedSubject: "Seu plano não foi salvo",
     mailNotSaved: "Não consegui salvar o plano do seu e-mail (vazio ou longo demais). Cole aqui: {link}",
+    mailKeptSubject: "Seu plano não foi substituído",
+    mailKept: "Você já tem um plano salvo, e este veio de outro endereço que não o do seu cadastro, então mantive o que você tinha. Mande do endereço do cadastro ou cole aqui: {link}",
     mailSignInSubject: "Entre primeiro",
     mailSignIn: "Entre primeiro em {link} e depois mande seu plano de novo do endereço com que você se cadastrou.",
     addTitle: "Adicione o {brand} ao Claude",

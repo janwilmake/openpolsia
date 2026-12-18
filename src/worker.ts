@@ -1460,7 +1460,8 @@ const worker = {
     }
     // plan@ / plan+<code>@ a brand's site: the interview's plan by email (plan-mail.ts)
     if (planAddressOf(message.to)) {
-      console.log("plan mail", await handlePlanMail(message, env));
+      // (a database error never makes the mail bounce back with our error)
+      console.log("plan mail", await handlePlanMail(message, env).catch((e) => `failed: ${String(e).slice(0, 120)}`));
       return;
     }
     // ideas@ a brand's site: answers to the daily ideas (ideas/replies.ts)

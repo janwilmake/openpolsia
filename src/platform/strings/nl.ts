@@ -314,6 +314,8 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     mailSaved: "Binnen, je plan is bewaard. Koppel {brand} aan je AI en die bouwt dag 1 met je: {link}",
     mailNotSavedSubject: "Je plan is niet bewaard",
     mailNotSaved: "Ik kon het plan uit je mail niet bewaren (leeg of te lang). Plak het hier: {link}",
+    mailKeptSubject: "Je plan is niet vervangen",
+    mailKept: "Je hebt al een bewaard plan, en dit kwam van een ander adres dan waarmee je je aanmeldde, dus ik heb het oude gehouden. Stuur het vanaf dat adres, of plak het hier: {link}",
     mailSignInSubject: "Eerst inloggen",
     mailSignIn: "Log eerst in op {link} en stuur je plan dan opnieuw vanaf het adres waarmee je je aanmeldde.",
     addTitle: "Voeg {brand} toe aan Claude",

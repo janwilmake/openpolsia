@@ -160,9 +160,15 @@ export const START_SKILL_MAX = 4500;
 
 // ---------- The pasted plan ----------
 
+/** Where a first plan came from: pasted on /start/plan, emailed from their
+ *  own proven address, or emailed with only their code (plan-mail.ts) */
+export type FirstPlanSource = "paste" | "email" | "email-unverified";
+
 export interface FirstPlan {
   summary: string;
   plan: string;
+  /** null: pasted before the column (migration 0177) */
+  source: FirstPlanSource | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -170,11 +176,12 @@ export interface FirstPlan {
 /** Theirs, or null (none, or not read) */
 export async function firstPlanOf(db: D1Database, userId: string): Promise<FirstPlan | null> {
   const r = await db
-    .prepare(`SELECT summary, plan, created_at, updated_at FROM first_plan WHERE user_id = ?`)
+    .prepare(`SELECT summary, plan, source, created_at, updated_at FROM first_plan WHERE user_id = ?`)
     .bind(userId)
-    .first<{ summary: string; plan: string; created_at: string; updated_at: string }>()
+    .first<{ summary: string; plan: string; source: string | null; created_at: string; updated_at: string }>()
     .catch(() => null);
-  return r ? { summary: r.summary, plan: r.plan, createdAt: r.created_at, updatedAt: r.updated_at } : null;
+  const source = r?.source === "paste" || r?.source === "email" || r?.source === "email-unverified" ? r.source : null;
+  return r ? { summary: r.summary, plan: r.plan, source, createdAt: r.created_at, updatedAt: r.updated_at } : null;
 }
 
 /** Their text as typed, with control characters (but new lines and tabs) out */
@@ -208,6 +215,23 @@ export async function saveFirstPlan(db: D1Database, userId: string, summary: str
   } catch (e) {
     console.error("first plan not stored", String((e as Error)?.message || e).slice(0, 120));
     return false;
+  }
+}
+
+/** A plan by email (plan-mail.ts): from their own proven address it wins
+ *  like a paste; with only their code it is kept only when they have none yet */
+export async function addFirstPlan(db: D1Database, userId: string, summary: string, plan: string, source: "email" | "email-unverified"): Promise<"saved" | "kept" | "failed"> {
+  if (source === "email") return (await saveFirstPlan(db, userId, summary, plan, "email")) ? "saved" : "failed";
+  const now = new Date().toISOString();
+  try {
+    const row = await db
+      .prepare(`INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at, source) VALUES (?1, ?2, ?3, ?4, ?4, ?5) ON CONFLICT(user_id) DO NOTHING RETURNING user_id`)
+      .bind(userId, summary, plan, now, source)
+      .first<{ user_id: string }>();
+    return row ? "saved" : "kept";
+  } catch (e) {
+    console.error("first plan not stored", String((e as Error)?.message || e).slice(0, 120));
+    return "failed";
   }
 }
 

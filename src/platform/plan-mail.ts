@@ -11,7 +11,9 @@
 // wins; else the From address, only when it is an account's verified
 // address and the mail really comes from it (isFromOwner: DMARC pass).
 // A code only lets a mail save a plan for that account, nothing else; the
-// answer goes to the account's own address, never to the sender.
+// answer goes to the account's own address, never to the sender. Not from
+// their own proven address (only the code): kept as 'email-unverified',
+// never over a plan they already have, and their AI is told so (whoami).
 //
 // Never answered: bounces, auto-replies, mailing lists, our own addresses.
 // Limits a day: PER_ACCOUNT mails per account, ALL_A_DAY in all; an unknown
@@ -20,7 +22,7 @@ import { ALL_BRANDS, type Brand } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { isAutomatedEmail } from "./cards";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
-import { checkPlan, CONNECT_PATH, FIRST_PLAN_PATH, PLAN_MAX, saveFirstPlan, SUMMARY_MAX } from "./first-run";
+import { addFirstPlan, checkPlan, CONNECT_PATH, FIRST_PLAN_PATH, PLAN_MAX, SUMMARY_MAX } from "./first-run";
 import { mailBody } from "./ideas/mime";
 import { recordFunnel } from "./paywall";
 import { DEFAULT_LANG, fill, isLang, langTag, stringsOf, type Lang } from "./strings";
@@ -79,24 +81,43 @@ export async function planCodeFor(db: D1Database, userId: string, lang: Lang): P
 
 // ---------- Reading the plan ----------
 
-const SUMMARY = /^(summary|samenvatting|zusammenfassung|résumé|resume|resumen|resumo)\s*[*_]*\s*:\s*[*_]*\s*|^(summary|samenvatting|zusammenfassung|résumé|resume|resumen|resumo)\s*$/i;
+const SUMMARY_WORD = /^(summary|samenvatting|zusammenfassung|résumé|resume|resumen|resumo)/i;
 const QUOTE = /^(>|-- ?$|_{5,}|-{2,}\s*(original|forwarded|oorspronkelijk|ursprüngliche|message d'origine|mensaje original|mensagem original))/i;
 const WROTE = /(wrote|schreef|schrieb|a écrit|escribió|escreveu)\s*:\s*$/i;
-const label = (line: string) => line.replace(/^[#*_\s]+/, "").replace(/[*_]+(?=\s*:?\s*$)/, "").trim();
+/** A mail app's own last line ("Sent from my iPhone"): the end of what they wrote */
+const SENT_FROM =
+  /^(sent from my|sent with|sent from mail for|get outlook for|download outlook|verzonden (vanaf|met|vanuit|via) mijn|verstuurd (vanaf|met|vanuit|via) mijn|gesendet (von|mit|vom|aus) mein|envoyé (de|depuis|avec) mon|enviado (desde|con|de) mi|enviado (do|de|pelo) meu)/i;
+/** A line is read up to this many characters (each pattern is one pass over it) */
+const LINE_READ = 2500;
+
+/** "Summary: text", "**Samenvatting:** text" or "## Summary" on its own:
+ *  the text after it ("" for a heading); null: not a summary line. Linear */
+function summaryLine(line: string): string | null {
+  const l = line.slice(0, LINE_READ).replace(/^[#*_\s]+/, "");
+  const m = SUMMARY_WORD.exec(l);
+  if (!m) return null;
+  const rest = l.slice(m[0].length).replace(/^[*_\s]+/, "");
+  if (!rest) return "";
+  return rest[0] === ":" ? rest.slice(1).replace(/^[*_\s]+/, "").trim() : null;
+}
 
 /** The summary and the plan in a mail's text: a "Summary:" part when there
  *  is one, else the first paragraph; the plan is the rest. Up to the quoted
  *  mail or a signature. Empty strings when there is too little */
 export function planFromText(text: string, subject = ""): { summary: string; plan: string } {
   const all = String(text || "").replace(/\r\n?/g, "\n").split("\n");
-  const end = all.findIndex((l) => QUOTE.test(l.trim()) || WROTE.test(l.trim()));
-  const lines = (end < 0 ? all : all.slice(0, end)).map((l) => l.replace(/\s+$/, ""));
+  const end = all.findIndex((l) => {
+    const t = l.slice(0, LINE_READ).trim();
+    return QUOTE.test(t) || WROTE.test(t) || SENT_FROM.test(t);
+  });
+  const lines = (end < 0 ? all : all.slice(0, end)).map((l) => l.trimEnd());
   while (lines.length && !lines[lines.length - 1]) lines.pop();
-  const at = lines.findIndex((l) => SUMMARY.test(label(l)));
+  // (the first summary line only: a later one stays in the plan)
+  const at = lines.findIndex((l) => summaryLine(l) !== null);
   let summary: string[] = [];
   let plan: string[] = [];
   if (at >= 0) {
-    const first = label(lines[at]).replace(SUMMARY, "");
+    const first = summaryLine(lines[at]) ?? "";
     // (a heading on its own line: the paragraph under it)
     let from = at + 1;
     if (!first) while (from < lines.length && !lines[from].trim()) from++;
@@ -126,7 +147,9 @@ export function planFromText(text: string, subject = ""): { summary: string; pla
 
 // ---------- The mail ----------
 
-export type PlanMail = "saved" | "unread" | "signIn" | "dropped" | "limited";
+export type PlanMail = "saved" | "kept" | "unread" | "signIn" | "dropped" | "limited";
+/** Larger mail isn't read */
+const RAW_MAX = 1_000_000;
 
 /** The account this mail really comes from (its verified address, DMARC pass), or null */
 async function senderOf(db: D1Database, mail: InboundMail): Promise<string | null> {
@@ -141,15 +164,20 @@ const hashOf = async (v: string): Promise<string> =>
     .join("")
     .slice(0, 24);
 
+/** Our own addresses: never answered (no loops between us) */
+const own = () => [...ALL_BRANDS.flatMap((b) => [planAddress(b), `jan@${b.mailDomain}`, `ideas@${b.siteDomain}`]), WELCOME_REPLY_TO];
+
 /** Mail to plan@ or plan+<code>@ a brand's site (worker.ts email()) */
 export async function handlePlanMail(message: ForwardableEmailMessage, env: Env): Promise<PlanMail> {
   const to = planAddressOf(message.to);
   if (!to) return "dropped";
   const { brand } = to;
+  if (typeof message.rawSize === "number" && message.rawSize > RAW_MAX) return "dropped";
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
+  if (raw.length > RAW_MAX) return "dropped";
   const mail = await fromCloudflare({ from: message.from, to: message.to, headers: message.headers, raw: new Response(raw).body } as ForwardableEmailMessage);
-  if (isAutomatedEmail(message.headers, message.from, ALL_BRANDS.map((b) => planAddress(b)), mail.subject)) return "dropped";
-  if (!(await reserveDailyLimit(env.DB, "plan_mail", ALL_A_DAY))) return "limited";
+  if (isAutomatedEmail(message.headers, message.from, own(), mail.subject)) return "dropped";
+  const day = new Date().toISOString().slice(0, 10);
 
   const byCode = to.code
     ? await env.DB.prepare(`SELECT user_id FROM plan_mail_code WHERE code = ?`).bind(to.code).first<{ user_id: string }>().catch(() => null)
@@ -160,33 +188,51 @@ export async function handlePlanMail(message: ForwardableEmailMessage, env: Env)
     // Someone without an account here (or another address): "sign in first", once a day, only to an address that really sent it
     const from = strictFromAddress(mail.fromHeaders[0]);
     if (!from || !isFromOwner(mail, from)) return "dropped";
-    if (!(await reserveDailyLimit(env.DB, `plan_mail_unknown:${await hashOf(from)}`, 1)) || !(await reserveDailyLimit(env.DB, "plan_mail_unknown", UNKNOWN_A_DAY))) return "limited";
-    await answer(env, brand, DEFAULT_LANG, from, "signIn", "plan-mail-signin");
+    const who = await hashOf(from);
+    if (!(await reserveDailyLimit(env.DB, `plan_mail_unknown:${who}`, 1)) || !(await reserveDailyLimit(env.DB, "plan_mail_unknown", UNKNOWN_A_DAY))) return "limited";
+    await answer(env, brand, DEFAULT_LANG, from, "signIn", `plan-mail-signin:${who}:${day}`);
     return "signIn";
   }
 
-  if (!(await reserveDailyLimit(env.DB, `plan_mail:${userId}`, PER_ACCOUNT))) return "limited";
-  const u = await env.DB.prepare(`SELECT u.email, c.lang FROM "user" u LEFT JOIN plan_mail_code c ON c.user_id = u.id WHERE u.id = ?`).bind(userId).first<{ email: string; lang: string | null }>();
-  if (!u?.email) return "dropped";
+  // Only an account whose address is verified is written to or answered (as owner-mail)
+  const u = await env.DB.prepare(`SELECT u.email, u.emailVerified AS verified, c.lang FROM "user" u LEFT JOIN plan_mail_code c ON c.user_id = u.id WHERE u.id = ?`)
+    .bind(userId)
+    .first<{ email: string; verified: number | null; lang: string | null }>();
+  if (!u?.email || !u.verified) return "dropped";
+  // (the limits count only mail for a real account: junk can't use them up)
+  if (!(await reserveDailyLimit(env.DB, `plan_mail:${userId}`, PER_ACCOUNT)) || !(await reserveDailyLimit(env.DB, "plan_mail", ALL_A_DAY))) return "limited";
   const lang: Lang = isLang(u.lang) ? u.lang : DEFAULT_LANG;
+  // Their own address, proven: else only the code said whose it is
+  const fromThem = isFromOwner(mail, u.email.toLowerCase());
   // All of it (mailText cuts lines at 600 characters); far more than a plan may be is too long anyway
   const read = mailBody(raw)?.text.slice(0, 4 * (SUMMARY_MAX + PLAN_MAX)) ?? null;
   const found = planFromText(read ?? "", mail.subject.slice(0, 300));
   const got = checkPlan(found.summary, found.plan);
-  const key = `${userId}:${await hashOf(`${mail.subject}\n${read ?? ""}`)}`;
-  if (got.error || !(await saveFirstPlan(env.DB, userId, got.summary, got.plan, "email"))) {
+  const key = `${userId}:${day}:${await hashOf(`${mail.subject}\n${read ?? ""}`)}`;
+  const saved = got.error ? "failed" : await addFirstPlan(env.DB, userId, got.summary, got.plan, fromThem ? "email" : "email-unverified");
+  if (saved === "failed") {
     await answer(env, brand, lang, u.email, "notSaved", `plan-mail-unread:${key}`);
     return "unread";
+  }
+  if (saved === "kept") {
+    await answer(env, brand, lang, u.email, "kept", `plan-mail-kept:${key}`);
+    return "kept";
   }
   await recordFunnel(env.DB, userId, "first_plan", { feature: "email" });
   await answer(env, brand, lang, u.email, "saved", `plan-mail-saved:${key}`);
   return "saved";
 }
 
-/** The one short email back; never throws */
-async function answer(env: Env, brand: Brand, lang: Lang, to: string, kind: "saved" | "notSaved" | "signIn", idempotencyKey: string): Promise<void> {
+type Answer = "saved" | "kept" | "notSaved" | "signIn";
+
+/** The one short email back, marked as automatic (no auto-reply comes back); never throws */
+async function answer(env: Env, brand: Brand, lang: Lang, to: string, kind: Answer, idempotencyKey: string): Promise<void> {
   const mail = planMailAnswer(brand, lang, kind);
-  await sendPlatformEmail(env.RESEND_API_KEY, { to, ...mail, brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, textIsData: true }, idempotencyKey).catch((e) => {
+  await sendPlatformEmail(
+    env.RESEND_API_KEY,
+    { to, ...mail, brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, headers: { "Auto-Submitted": "auto-replied" }, textIsData: true },
+    idempotencyKey
+  ).catch((e) => {
     console.error("plan mail answer not sent", String(e).slice(0, 120));
     return false;
   });
@@ -194,15 +240,17 @@ async function answer(env: Env, brand: Brand, lang: Lang, to: string, kind: "sav
 
 /** The answer, in their language: a short plain letter from Jan, like his
  *  welcome (waitlist.ts janWelcome), with one link */
-export function planMailAnswer(brand: Brand, lang: Lang, kind: "saved" | "notSaved" | "signIn"): { subject: string; text: string; personal: true; look: Look } {
+export function planMailAnswer(brand: Brand, lang: Lang, kind: Answer): { subject: string; text: string; personal: true; look: Look } {
   const t = stringsOf(lang).interview;
   const site = `https://${brand.siteDomain}`;
   const [subject, body, url] =
     kind === "saved"
       ? [t.mailSavedSubject, t.mailSaved, `${site}${CONNECT_PATH}`]
-      : kind === "notSaved"
-        ? [t.mailNotSavedSubject, t.mailNotSaved, `${site}${FIRST_PLAN_PATH}`]
-        : [t.mailSignInSubject, t.mailSignIn, `${site}${FIRST_PLAN_PATH}`];
+      : kind === "kept"
+        ? [t.mailKeptSubject, t.mailKept, `${site}${FIRST_PLAN_PATH}`]
+        : kind === "notSaved"
+          ? [t.mailNotSavedSubject, t.mailNotSaved, `${site}${FIRST_PLAN_PATH}`]
+          : [t.mailSignInSubject, t.mailSignIn, `${site}${FIRST_PLAN_PATH}`];
   return {
     subject,
     personal: true,
