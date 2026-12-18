@@ -31,7 +31,7 @@ export const FIRST_QUESTION = "What's your website or LinkedIn (or another socia
 export function firstCompanyStep(): string {
   return (
     `The founder has no company yet. Ask them this one question, in their language, and nothing else first: "${FIRST_QUESTION}" ` +
-    `Not when they come from OpenPolsia's interview (this chat has their 7-day plan and business summary, or whoami's firstPlan has the ones they saved): then make the company from the summary as below, with their OK save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and build day 1 with them. ${DAILY_IDEAS_LAST} ` +
+    `Not when they come from OpenPolsia's interview (this chat has their plan and business summary, or whoami's firstPlan has the ones they saved): then make the company from the summary as below, with their OK save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and do the plan's first piece of work with them. ${DAILY_IDEAS_LAST} ` +
     `A link: look at that public page only. Their business: createCompany {"method": "existing", "text": "<the business in a line>", "link": "<the link>"} (the link is kept with their profile, so we can look at it too). A page about them, not a business: ask in one line what they want to start. ` +
     `An idea: createCompany {"method": "idea", "text": "<their sentence>"}. ` +
     `Then at once the start-my-business skill, step "Live in minutes": name and address, the founder's one yes to put the page live there, then the landing page with a working sign-up form, live; give them the address.`
@@ -40,15 +40,18 @@ export function firstCompanyStep(): string {
 
 /** What the agent does first for a founder with no company who saved a plan
  *  after OpenPolsia's interview (whoami firstPlan): go on with that plan,
- *  not the first question. "I connected", "Read my plan and build day 1"
+ *  not the first question. "I connected", "Read my plan and start on it"
  *  (connect-welcome.ts) and "say I connected" (the /add pages) lead here.
+ *  Nothing here assumes the plan's shape (days, a "day 1"): what they saved
+ *  is their context, whatever it holds (Jan, 18 Dec 2026). The file it is
+ *  saved as is the interview's own (first-run.ts FIRST_PLAN_FILE).
  *  unverified: emailed with only their code (plan-mail.ts): ask first. */
 export function firstPlanStep(unverified = false): string {
   return (
-    `The founder saved their 7-day plan and business summary after OpenPolsia's interview: whoami's firstPlan. Don't ask the first question; go on with that plan. ` +
+    `The founder saved their plan and business summary after OpenPolsia's interview: whoami's firstPlan. Don't ask the first question; go on with that plan. ` +
     (unverified ? `It was emailed from an address that wasn't verified: show them the summary in one line and ask if it is theirs before you use it. ` : "") +
     `Make their company from firstPlan.summary now (createCompany {"method": "existing", "text": "<the business in a line>"} for a business they run, else {"method": "idea", "text": "<the idea in a line>"}), then the start-my-business skill's step "Live in minutes". ` +
-    `With their OK, save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and build day 1 of the plan with them. ` +
+    `With their OK, save the plan as plans/first-7-days.md (writeFile) and the summary in FIRM.md, and do the plan's first piece of work with them. ` +
     DAILY_IDEAS_LAST
   );
 }

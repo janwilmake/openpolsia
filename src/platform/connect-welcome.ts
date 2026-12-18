@@ -11,8 +11,9 @@
 // A founder with a plan from the interview (first_plan: emailed or pasted,
 // first-run.ts) gets their plan's first message instead, in the language
 // they did the interview in (plan_mail_code.lang, else start_flow.lang): "I connected <brand>.
-// Read my plan and build day 1." Their AI finds the plan in whoami
-// (firstPlan, doNow: onboarding.ts firstPlanStep).
+// Read my plan and start on it." Their AI finds the plan in whoami
+// (firstPlan, doNow: onboarding.ts firstPlanStep). Nothing in these emails
+// assumes the plan's shape (days, a "day 1": Jan, 18 Dec 2026).
 import { brandOf } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { sendPlatformEmail } from "../capabilities/email/mail";

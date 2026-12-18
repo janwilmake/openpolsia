@@ -498,7 +498,7 @@ async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallA
           workingOn: "No company yet: make it now from onboarding (doNow)."
         }
       : first
-        ? { doNow: firstPlanStep(first.source === "email-unverified"), workingOn: "No company yet: make it now from firstPlan (doNow), then build day 1 of the plan." }
+        ? { doNow: firstPlanStep(first.source === "email-unverified"), workingOn: "No company yet: make it now from firstPlan (doNow), then start on the plan with them." }
         : { doNow: firstCompanyStep(), workingOn: "No company yet: ask the one question in doNow, then createCompany. listCompanies shows companies made elsewhere." }),
     nextSkill: nextSkill(null)
   });
