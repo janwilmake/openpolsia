@@ -18,8 +18,8 @@
 // list, backfills) are in admin_audit only. Access to the Cloudflare
 // account itself (its dashboard, wrangler) is not seen here.
 
+import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import { cappedText } from "./capped-body";
-import { v3Subscribers } from "../capabilities/payments/v3-subscribers";
 import { forgetAudit, recordAudit } from "./audit";
 import { fileTotalsBackfill, fileTotalsCheck } from "../capabilities/files/file-index-cold";
 import { reconcileFilesPages } from "../capabilities/files/files-cron";
@@ -50,15 +50,13 @@ import { signupSources } from "./signup-source";
 import { sourceFunnel } from "./source-funnel";
 import { startFunnel } from "./start-flow";
 import { signupFunnel } from "./signup-funnel";
-import { backfillTrialFunnel, trialFunnel } from "./trial-funnel";
+import { trialFunnel } from "./trial-funnel";
 import { retentionReport, rollupFounderActivity } from "./retention";
 import { countryReport } from "./founder-country";
 import { gapReport } from "./business-fit";
-import { companyPlanSubscriptions, subscriptionStats } from "../capabilities/payments/stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilities/payments/stripe-connect";
 import { adminRebateMonth } from "../capabilities/payments/stripe-fee-rebates";
 import { companyFeeBps, feeText, percentText, validFeeBps, FEE_BPS } from "../capabilities/payments/fee";
-import { planMove } from "../capabilities/payments/plan-move";
 import { sampleReminders, sendOnboardingReminders } from "../capabilities/payments/stripe-onboarding-reminder";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { BRANDS, brandOf } from "./brand";
@@ -268,8 +266,8 @@ async function emailOfUser(env: Env, userId: string): Promise<string | null> {
 
 async function companyStub(env: Env, id: string) {
   const company = await env.DB.prepare(
-    `SELECT c.*, u.email AS owner_email, u.name AS owner_name, b.subscription_status, b.task_credits, b.tasks_used
-       FROM company c JOIN "user" u ON u.id = c.user_id LEFT JOIN user_billing b ON b.user_id = c.user_id
+    `SELECT c.*, u.email AS owner_email, u.name AS owner_name
+       FROM company c JOIN "user" u ON u.id = c.user_id
       WHERE c.id = ? OR c.slug = ?`
   )
     .bind(id, id)
@@ -699,52 +697,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 3650);
     return json(await trialFunnel(env, { days }));
   }
-  // POST: fill the trial funnel from revenue_event, Stripe's subscriptions
-  // and the company DOs (only earlier first times; safe to run again)
-  if (path === "/admin/api/trial-funnel/backfill" && method === "POST") {
-    await audit(env, actor, request);
-    // {after?}: go on from the answer's next (the company DOs, 300 a run)
-    const b = jsonObject(await request.text());
-    const after = typeof b?.after === "string" && b.after.length <= 200 ? b.after : null;
-    const subscriptions = env.STRIPE_SECRET_KEY ? await companyPlanSubscriptions(env).catch((e) => (console.error("trial funnel backfill: stripe failed", String(e).slice(0, 200)), null)) : null;
-    return json({ stripeRead: !!subscriptions, ...(await backfillTrialFunnel(env, { subscriptions, after })) });
-  }
-  // POST /admin/api/billing/plan-move {apply?: true, includePastDue?: true}:
-  // existing Company plan subscriptions onto the $20 price with at least 2
-  // companies (plan-move.ts). A dry run by default: per subscription the
-  // customer, current price and quantity, new price and quantity, and the
-  // monthly change; past-due ones flagged. apply: true moves active and
-  // trialing ones (and past-due ones with includePastDue), proration none,
-  // and our records follow at once. Refused while STRIPE_PRICE_COMPANY isn't
-  // the $20 price.
-  if (path === "/admin/api/billing/plan-move" && method === "POST") {
-    await audit(env, actor, request);
-    const b = jsonObject(await request.text());
-    if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return json({ error: "Stripe isn't set up here" }, 400);
-    try {
-      const out = await planMove(env, { apply: b?.apply === true, includePastDue: b?.includePastDue === true });
-      return json(out, out.error && out.apply ? 409 : 200);
-    } catch (e) {
-      return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);
-    }
-  }
-  // POST /admin/api/billing/v3-subscribers: the old Company plans and what
-  // each becomes (v3-subscribers.ts); {subscription, cents} makes that one a
-  // monthly top-up. A change to what a customer pays is a person's click on
-  // /admin, so never with a bearer token.
-  if (path === "/admin/api/billing/v3-subscribers" && method === "POST") {
-    await audit(env, actor, request);
-    const b = jsonObject(await request.text());
-    if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return json({ error: "Stripe isn't set up here" }, 400);
-    try {
-      const subscription = typeof b?.subscription === "string" ? b.subscription : undefined;
-      if (subscription && !actor.label.startsWith("web:")) return json({ error: "Only from the table on /admin, signed in" }, 403);
-      const out = await v3Subscribers(env, { subscription, action: typeof b?.action === "string" ? b.action : undefined, cents: typeof b?.cents === "number" ? b.cents : undefined });
-      return json(out, out.error ? 409 : 200);
-    } catch (e) {
-      return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);
-    }
-  }
   // Weekly active founders, cohorts and this week's founders (retention.ts)
   if (path === "/admin/api/retention" && method === "GET") {
     await audit(env, actor, request);
@@ -953,10 +905,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     }
     return json({ companies: ids.length, versions, moved, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
   }
-  if ((path === "/admin/stripe-stats" || path === "/admin/api/stripe-stats") && method === "GET") {
-    await audit(env, actor, request);
-    return json(await subscriptionStats(env));
-  }
   // Apps' cost against Cloudflare's own numbers (usage-reconcile.ts): POST
   // runs it now ({from?: "YYYY-MM-DD"} redoes days from then), GET shows the
   // last runs and this month's drift
@@ -1086,19 +1034,20 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/companies" && method === "GET") {
     await audit(env, actor, request);
     const q = `%${url.searchParams.get("q") || ""}%`;
-    const status = url.searchParams.get("status");
+    // ?card=1: owners who pass the card gate (pricing.ts); ?card=0: the others
+    const card = url.searchParams.get("card");
     const limit = Math.min(Number(url.searchParams.get("limit") || 50), 500);
     const offset = Number(url.searchParams.get("offset") || 0);
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.name, c.slug, c.description, c.method, c.created_at, u.email AS owner_email,
-              COALESCE(b.subscription_status, 'none') AS subscription_status,
+              ${AUTO_CHARGE_READY_SQL("c.user_id")} AS card,
               EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id) AS eval
-         FROM company c JOIN "user" u ON u.id = c.user_id LEFT JOIN user_billing b ON b.user_id = c.user_id
+         FROM company c JOIN "user" u ON u.id = c.user_id
         WHERE (c.name LIKE ?1 OR c.slug LIKE ?1 OR u.email LIKE ?1 OR COALESCE(c.description, '') LIKE ?1)
-          AND (?2 IS NULL OR COALESCE(b.subscription_status, 'none') = ?2)
+          AND (?2 IS NULL OR ${AUTO_CHARGE_READY_SQL("c.user_id")} = ?2)
         ORDER BY c.created_at DESC LIMIT ?3 OFFSET ?4`
     )
-      .bind(q, status, limit, offset)
+      .bind(q, card === null ? null : card === "1" ? 1 : 0, limit, offset)
       .all();
     return json({ companies: results ?? [], limit, offset });
   }
@@ -1238,7 +1187,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
         return json(await meterPhoneUsage(env, Date.now(), { companyId: company.id, today: true }));
       }
       // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
-      // monthly budget (founders have no field for it). Lower than the plan's
+      // monthly budget (founders have no field for it). Lower than the
       // default, or up to $500 for a paid company while raising is allowed
       // (RECONCILE_OK and a recent reconciliation, usage.ts raiseAllowed);
       // force: true sets it up to $500 whatever the gate says (an override)

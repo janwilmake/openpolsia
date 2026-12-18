@@ -202,7 +202,7 @@ await test("one that hasn't paid keeps 1,000 on every path, and deployApp says s
   Date.now = () => real() + skew;
   try {
     const out = await t.deploy("demo", { "index.js": WORKER, "wrangler.json": wrangler({ cpu_ms: 5000 }) });
-    assert.match(out.config.cpu, /but 1,000 for now: .*Paying \(a wallet top-up or the plan\) lifts this limit\./);
+    assert.match(out.config.cpu, /but 1,000 for now: .*Paying \(a wallet top-up\) lifts this limit\./);
     await t.deploy("klass", { "index.js": CLASS_APP, "openpolsia.json": '{"limits":{"cpu_ms":5000}}' });
     await everyPath(t);
     assert.deepEqual(asked(t), { code: [1000], runs: [1000], ids: ["default"] });

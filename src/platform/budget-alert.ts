@@ -1,13 +1,12 @@
 // The text of the budget's card and email to the owner (CompanyDO
 // budgetAlert): 80% of the included amount used, or the apps stopped.
 // Companies are free: an account gets FREE_ALLOWANCE_USD of usage a month
-// for all its companies together, then its wallet pays (pricing.ts). An
-// older subscription still has its own included amount per company.
+// for all its companies together, then its wallet pays (pricing.ts).
 import { FREE_ALLOWANCE_USD } from "./pricing";
 import { usageAppLabel, usd, type UsageStatus } from "./usage";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
-/** Used under a plan that ended this month (or before who pays changed) */
+/** Used under an old plan that ended this month (or before who pays changed) */
 const notCharged = (s: UsageStatus) => (s.free && s.free >= 0.005 ? ` ${usd(s.free)} of it isn't charged.` : "");
 const PAUSED_PAGE = 'visitors see a "paused for this month" page';
 

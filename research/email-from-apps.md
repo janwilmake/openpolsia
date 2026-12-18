@@ -133,7 +133,7 @@ src/capabilities/email/newsletter.ts (and newsletter-tools.ts), migration 0059 (
    - Sending: the AI drafts (`draftBroadcast`: list, subject, html), the founder approves a card on the dashboard. App code can't broadcast.
    - Every mail gets an unsubscribe link (link text "Unsubscribe") and `List-Unsubscribe` + `List-Unsubscribe-Post` headers; the endpoint on openpolsia.com (worker.ts, `/unsubscribe/<token>`, token = HMAC of company, list, address), GET shows a confirm button, POST unsubscribes.
    - Sent from a DO alarm in waves through the batch API: 10% first, then the rest only if that wave stays under 2% bounces and 0.05% complaints after 1 hour.
-   - Own verified domain required (src/mail-domain.ts, Company plan), so a newsletter's reputation is the company's, not openpolsia.app's.
+   - Own verified domain required (src/capabilities/email/mail-domain.ts, the card gate), so a newsletter's reputation is the company's, not openpolsia.app's.
    - Tools: `emailLists`, `draftBroadcast`, `broadcastStatus`.
 4. **Later:** attachments, `/emails/batch` for apps, sending firmkit.cloud addresses (brand.ts), Resend Scale (1,000 domains) once own domains pass 8.
 

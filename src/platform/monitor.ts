@@ -1,5 +1,4 @@
 import { escapeHtml, type Env } from "./types";
-import { subscriptionStats } from "../capabilities/payments/stripe";
 import { notEvalCompany, notEvalUser } from "./evals";
 import { sendOwnerEmail } from "./owner-alert";
 import { FORWARDS_PER_DAY, ideasMailLeft } from "./ideas/mail-limit";
@@ -56,18 +55,22 @@ export function wafEmailHTML(r: RetentionReport | null): string {
   if (!r) return "";
   const d = r.waf.last7 - r.waf.prior7;
   return `<p style="color:#111"><strong>Weekly active founders:</strong> ${r.waf.last7} made a change in the last 7 days (${d >= 0 ? "+" : ""}${d} vs ${r.waf.prior7} the 7 days before); ${r.waf.readOnly7} only read.${
-    r.paid ? ` Paid companies: ${r.paid.companies} (${r.paid.onTrial} on trial).` : ""
+    r.paid ? ` Paid companies: ${r.paid.companies}.` : ""
   }</p>`;
 }
 
 export async function sendDailyReport(env: Env): Promise<void> {
   const now = Date.now();
-  const [d1, d7, active] = await Promise.all([
+  const [d1, d7, monthly] = await Promise.all([
     windowStats(env, new Date(now - DAY).toISOString()),
     windowStats(env, new Date(now - 7 * DAY).toISOString()),
-    env.DB.prepare(`SELECT COUNT(*) n FROM user_billing WHERE subscription_status = 'active' AND ${notEvalUser("user_id")}`).first<any>()
+    // The monthly top-ups (monthly-topup.ts) that charge now
+    env.DB.prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) / 100.0 AS usd, COALESCE(SUM(status = 'past_due'), 0) AS failed FROM monthly_topup WHERE status IN ('trialing', 'active', 'past_due') AND ${notEvalUser("user_id")}`
+    )
+      .first<{ n: number; usd: number; failed: number }>()
+      .catch(() => null)
   ]);
-  const subs = await subscriptionStats(env).catch(() => null);
   const mail = await mailDomainCount(env).catch(() => null);
   const sources = await signupSources(env.DB, 7, now).catch(() => null);
   const funnel = await sourceFunnel(env, { now }).catch((e) => {
@@ -96,11 +99,11 @@ ${row("Sign-ups", String(d1.signups), String(d7.signups))}
 ${wafEmailHTML(retention)}
 ${funnelEmailHTML(funnel)}
 ${sources && sources.total ? `<p style="color:#111"><strong>Sign-ups by source, 7 days:</strong> ${sources.bySource.map((x) => `${escapeHtml(x.source)} ${x.signups}`).join(", ")}.</p>` : ""}
-<p style="color:#111"><strong>Subscriptions now:</strong> ${subs ? `${subs.paying} paying (${usd(subs.mrr)} MRR), ${subs.trialing} on trial, ${subs.pastDue + subs.unpaid} payment failed. Renewing in 7 days: ${subs.renewNext7Days}; trials ending in 3 days: ${subs.trialsEndNext3Days}.` : "Stripe could not be reached."}</p>
+<p style="color:#111"><strong>Monthly top-ups now:</strong> ${monthly ? `${monthly.n} (${usd(monthly.usd)} a month), ${monthly.failed} payment failed.` : "could not be read."}</p>
 ${ideasLeft ? `<p style="color:#b00020"><strong>Mail to ideas@:</strong> ${ideasLeft} more yesterday, over the ${FORWARDS_PER_DAY} a day that are forwarded: not read by anyone.</p>` : ""}
 ${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.used} of ${mail.limit} in use (${mail.atResend} of companies, ${mail.verified} verified; openpolsia.com, openpolsia.app, firmkit.cc and firmkit.cloud included).${mailFull ? " Close to the plan's domain limit: upgrade Resend or add the domains add-on, then raise RESEND_DOMAIN_LIMIT." : ""}</p>` : ""}
-<p style="color:#555">Active subscriptions in the app (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
+<p style="color:#555">Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
 </div>`;
-  const subject = `${mailFull ? "⚠️ " : ""}OpenPolsia: ${retention ? `${retention.waf.last7} WAF, ` : ""}${subs ?`${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.cost)} cost in 24 h`;
+  const subject = `${mailFull ? "⚠️ " : ""}OpenPolsia: ${retention ? `${retention.waf.last7} WAF, ` : ""}${monthly ? `${usd(monthly.usd)} monthly top-ups, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.cost)} cost in 24 h`;
   await sendOwnerEmail(env, subject, html);
 }

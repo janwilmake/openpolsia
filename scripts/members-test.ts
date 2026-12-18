@@ -55,6 +55,7 @@ import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, with
 import { OWNER_CARD_ACTIONS, cardApprover, cardView } from "../src/mcp/mcp-apps";
 import { handleInboundMail, memberSender } from "../src/capabilities/email/inbound-mail";
 import { AUDIT_DAYS, pruneAudit, recordAudit } from "../src/platform/audit";
+import { setPaid } from "./paid-fixture";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -138,8 +139,8 @@ for (const [id, email, name] of USERS) main.prepare(`INSERT INTO "user" (id, nam
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?, 1)`).run(nowIso);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u1', 'Beta', 'beta', 'describe', ?)`).run(nowIso);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c3', 'u4', 'Dave Co', 'dave-co', 'describe', ?)`).run(nowIso);
-// The owner's old Company plan subscription: two companies
-main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u1', 'active', 2)`).run();
+// The owner passes the card gate
+setPaid(main, "u1");
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
 const ORIGIN = "https://openpolsia.com";
@@ -1187,7 +1188,7 @@ await test("transfer page: only the proposed person; another site's post moves n
 });
 
 await test("transfer: the click moves it: owner, roles, wallet, Stripe onboarding, the DO, the emails", async () => {
-  main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`).run();
+  setPaid(main, "u2");
   const path = new URL(transferUrl).pathname;
   const cookie = await sessionCookie("u2");
   const page = await (await call(ORIGIN + path, { headers: { cookie } })).text();

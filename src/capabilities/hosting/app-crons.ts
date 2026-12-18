@@ -42,7 +42,7 @@
 // next alarm; one with no result long after its deadline (graceMs) counts
 // as failed too. Runs are metered as the app's usage (requests and CPU for
 // a stateless app, its object's for class App), at cost + 10% like all of
-// it. Gating (an active trial or subscription, an active company) and the
+// it. Gating (the company has the paid limits, plan.ts) and the
 // daily cap pause the crons (app_cron_state, CronPause): no alarm for them
 // while paused. Preview crons never run on schedule: runAppCron runs one by
 // hand (preview to test, production for a small fix); its answer waits
@@ -186,8 +186,8 @@ export const APP_CRON_SQL = `
 `;
 
 /** Why the crons of a company don't run now (app_cron_state "pause"):
- *  "plan" (no active trial or subscription, or the company is inactive:
- *  until /wake, a promote or the plan seen paid again) or "limit" (the
+ *  "plan" (the company has no paid limits, plan.ts COMPANY_PAID_SQL:
+ *  until a promote or they are seen again) or "limit" (the
  *  day's runs are used up: until the next UTC day). While paused no alarm
  *  is set for crons. */
 export interface CronPause {

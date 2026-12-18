@@ -11,14 +11,9 @@
 // PRICING_V3_BILLING_FROM (an ISO time, UTC; unset, empty or not a time:
 // off; the combined notice's date, Jan approves it): what charges existing
 // customers differently: usage at cost + 10%, the shared allowance for every
-// account without a subscription, the billing lifecycle (grace and
-// overdraft, the monthly limit's pauses, statements and notices), renewals
-// from the wallet for every domain, the subscribers' route (cancel at period
-// end + 2 months' credit), /terms.
-//
-// Existing subscribers keep what they pay for until their subscription
-// ends (tier "paid", their plan's included usage); the gate decides only
-// for accounts without an active subscription.
+// account without a card, the billing lifecycle (grace and overdraft, the
+// monthly limit's pauses, statements and notices), renewals from the wallet
+// for every domain, /terms.
 import type { Env } from "./types";
 
 /** The free allowance per account and month (USD), shared by all the
@@ -32,7 +27,6 @@ export const BUILDER_SHARE_MONTHS = 12;
 
 /** When v3 went live (ms): builder shares count from here (builder-share.ts). */
 export const PRICING_V3_START = Date.parse("2026-12-08T11:00:00Z");
-
 
 /** When v3's billing part starts (ms), or Infinity: PRICING_V3_BILLING_FROM. */
 export function pricingV3BillingStart(env: { PRICING_V3_BILLING_FROM?: string }): number {
@@ -53,10 +47,6 @@ export const AUTO_CHARGE_READY_SQL = (u: string) =>
  *  wallet ran empty) before it is let go: phone numbers released
  *  (phone.ts), email on own domains removed (mail-domain.ts). */
 export const GATE_GRACE_DAYS = 14;
-/** SQL: user ?u has an active subscription (trial or paid, as before). */
-export const SUBSCRIBED_SQL = (u: string) => `EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = ${u} AND b.subscription_status = 'active')`;
-/** SQL: user ?u passes the v3 gate: a subscription still running, or auto-charge ready. */
-export const GATE_SQL = (u: string) => `(${SUBSCRIBED_SQL(u)} OR ${AUTO_CHARGE_READY_SQL(u)})`;
 
 /** The founder's card and auto-recharge: whether the agent may charge. */
 export interface AutoCharge {
@@ -83,10 +73,10 @@ export async function autoChargeOf(db: D1Database, userId: string): Promise<Auto
   }
 }
 
-/** The owner passes the v3 gate: subscribed (until it ends) or auto-charge ready. */
+/** The owner passes the gate: auto-charge ready. */
 export async function ownerGate(db: D1Database, userId: string): Promise<boolean> {
   try {
-    const r = await db.prepare(`SELECT ${GATE_SQL("?1")} AS ok`).bind(userId).first<{ ok: number }>();
+    const r = await db.prepare(`SELECT ${AUTO_CHARGE_READY_SQL("?1")} AS ok`).bind(userId).first<{ ok: number }>();
     return r?.ok === 1;
   } catch {
     return false;

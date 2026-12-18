@@ -166,7 +166,7 @@ import {
   storageBillingStart,
   usageAppLabel
 } from "../../platform/usage";
-import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
+import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance, holdStep } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
 import { aliasesIn } from "./app-ai-catalog";
@@ -397,7 +397,7 @@ export const MAX_APP_FILES = 300;
 /** Total stored size of one version (images count as their base64 text);
  *  also keeps every app_file row far below the ~2 MB row limit. */
 export const MAX_APP_BYTES = 2 * 1024 * 1024;
-/** With the trial or subscription (worker apps): the monthly budget governs
+/** A paid company (worker apps): the monthly budget governs
  *  what they cost (usage.ts). Each file stays under MAX_SAVED_DOC_BYTES. */
 export const MAX_APP_BYTES_PAID = 10 * 1024 * 1024;
 /** The website on the free plan (it holds its images): the one free app
@@ -1785,15 +1785,11 @@ export interface AppsHostOptions {
   /** The company is deleted, and for 7 days it can come back (company-trash.ts) */
   inTrash?: () => boolean;
   companyId: () => Promise<string>;
-  /** The owner has an active trial or paid subscription */
+  /** The company has the paid limits (plan.ts COMPANY_PAID_SQL) */
   isPaid: () => Promise<boolean>;
-  /** A paid company's included usage (USD) by its plan's price (usage.ts
-   *  includedForPrice); without it the current plan's */
-  planIncluded?: () => Promise<number>;
-  /** Pricing v3 (pricing.ts) and the owner has no running subscription:
-   *  the included amount is drawn from the account's free allowance.
-   *  subscribed: one runs */
-  allowanceMode?: () => Promise<{ allowance: boolean; subscribed: boolean }>;
+  /** Pricing v3 (pricing.ts): the included amount is drawn from the
+   *  account's free allowance */
+  allowanceMode?: () => Promise<boolean>;
   /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
    *  apps never go live (liveLocked) */
   agentTrial?: () => Promise<boolean>;
@@ -1890,8 +1886,8 @@ export interface CronView {
   schedule: string;
   /** null while paused */
   nextRunAt: string | null;
-  /** Why it doesn't run now: "off" (the app is turned off), "plan" (no
-   *  active trial or subscription, or the company is inactive), "limit"
+  /** Why it doesn't run now: "off" (the app is turned off), "plan" (the
+   *  company has no paid limits, isPaid), "limit"
    *  (today's runs are used up) */
   paused: "off" | "plan" | "limit" | null;
   lastRun: { status: string; startedAt: string; ms: number | null; manual: boolean; env: string } | null;
@@ -2245,7 +2241,7 @@ export class CompanyApps {
     this.usage.expireHolds(now);
     this.usage.markupFrom = usageMarkupStart(this.o.env);
     this.seedStorage(now);
-    await Promise.all([this.refreshReconciled(fresh === true), this.refreshPlanIncluded(tier), this.refreshAllowanceMode()]);
+    await Promise.all([this.refreshReconciled(fresh === true), this.refreshAllowanceMode()]);
     const raise = this.raiseAllowed(tier);
     const enforce = cloudEnforced(this.o.env);
     const month = monthOf(now);
@@ -2258,34 +2254,36 @@ export class CompanyApps {
     const costOf = (m: string, inc: number) => this.usage.costOf(m, enforce, now, inc);
     const settle = () => this.wallet.settle(month, now, included(), costOf);
     if (this.wallet.payerDue(now)) await settle();
-    // A plan that ended in the month: what was used under it stays free
+    // An old plan that ended in the month: what was used under it stays free
     // (not on a guess: only what D1 really said about the account; nor for a
     // budget an admin set: lowering that stops the apps)
     const adminSet = !this.usage.allowanceMode && this.usage.capSetting() !== null;
-    if (!adminSet && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), costOf);
+    if (!adminSet && !this.accountUnknown()) this.wallet.keepIncluded(month, included(), costOf);
     const look = () => this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
     let status = look();
     // Pricing v3: the account's free allowance first, in small draws
-    if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
+    if (this.usage.allowanceMode) {
+      // (D1 failed on the draw this check waited for: not asked again by each, they would wait one by one)
+      await this.oneDraw(async () => now - this.allowanceFailedAt >= WALLET.retryMs && (await this.drawAllowanceFor(look(), month, now)));
       status = look();
     }
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
-      status = look();
-      if (this.wallet.wants(status, now)) {
-        let drew = await this.wallet.draw(status, now);
+      await this.oneDraw(async () => {
+        const st = look();
+        if (!this.wallet.wants(st, now)) return false;
+        const drew = await this.wallet.draw(st, now);
         // Who pays changed unseen: first settled, then their draw
-        if (!drew && this.wallet.payerDue(now) && (await settle())) {
-          status = look();
-          drew = this.wallet.wants(status, now) && (await this.wallet.draw(status, now));
-        }
-        if (drew) status = look();
-      }
+        if (drew || !this.wallet.payerDue(now) || !(await settle())) return drew;
+        const again = look();
+        return this.wallet.wants(again, now) && (await this.wallet.draw(again, now));
+      });
+      status = look();
     }
     const unsure = this.unsureBudget(tier, status, now);
     const ceiling = unsure && this.pastUndecided(tier, status, now);
     if (ceiling) {
-      status = { ...status, warn: false, reached: true, stop: "unchecked", ...(this.accountUnknown(tier) ? { unsure: true as const } : {}) };
+      status = { ...status, warn: false, reached: true, stop: "unchecked", ...(this.accountUnknown() ? { unsure: true as const } : {}) };
     } else if (unsure) {
       const s = this.usage.stopState();
       const reached = s.reached && s.month === month;
@@ -2318,8 +2316,8 @@ export class CompanyApps {
 
   /** The owner's account was never read: not what it includes, nor
    *  whether it is paid. */
-  private accountUnknown(tier: Tier): boolean {
-    return this.paidCache?.known === false || (tier === "paid" && !!this.o.planIncluded && !this.planFact.known) || (!!this.o.allowanceMode && !this.modeFact.known);
+  private accountUnknown(): boolean {
+    return this.paidCache?.known === false || (!!this.o.allowanceMode && !this.modeFact.known);
   }
 
   /** Whether the budget can't be decided now: the owner's account was never
@@ -2327,7 +2325,7 @@ export class CompanyApps {
    *  more. What is used meanwhile counts: the first draw that works covers
    *  it. */
   private unsureBudget(tier: Tier, st: UsageStatus, now: number): boolean {
-    if (this.accountUnknown(tier)) return true;
+    if (this.accountUnknown()) return true;
     if (!st.reached) return false;
     const allowanceFailed = this.usage.allowanceMode && now - this.allowanceFailedAt < WALLET.retryMs;
     const reconcileUnknown = st.stop === "paused" && this.reconciled.failed && !this.reconciled.at;
@@ -2347,7 +2345,7 @@ export class CompanyApps {
       since = now;
       this.usage.setStorageValue("undecided", `${st.month}|${now}`);
     }
-    return st.reached && (now - since >= WALLET.undecidedMs || (!this.accountUnknown(tier) && st.cost - st.cap >= WALLET.undecidedUsd));
+    return st.reached && (now - since >= WALLET.undecidedMs || (!this.accountUnknown() && st.cost - st.cap >= WALLET.undecidedUsd));
   }
 
   /** The mark-up on what calls running now may still cost, at most. */
@@ -2383,13 +2381,15 @@ export class CompanyApps {
   /** A call's most (`amount` of its metric) held in the monthly budget next
    *  to every other call running now (AI's, Google Places'), or why not.
    *  Checked and held in one synchronous step, so calls at once can't pass
-   *  the budget together. */
+   *  the budget together. One draw at a time (oneDraw): the others wait for it
+   *  and look again. */
   private async holdInBudget(name: string, id: string, metric: "ai_neurons" | "places_micros", amount: number, refused: (tier: Tier) => string | null, less: string): Promise<string | null> {
     const most = amount * USAGE_PRICES[metric];
     this.usage.expireHolds();
     await this.usageStatus();
     for (let tries = 0; ; tries++) {
       const tier = await this.tier();
+      while (this.drawing) await this.drawing;
       const now = Date.now();
       const month = monthOf(now);
       const raise = this.raiseAllowed(tier);
@@ -2404,13 +2404,30 @@ export class CompanyApps {
       }
       // Not yet: more of the account's allowance, then of its wallet
       const asked = { ...st, cost };
-      const more = tries < 3 && ((this.usage.allowanceMode && (await this.drawAllowanceFor(asked, month, now))) || (!!st.wallet?.drawable && raise && (await this.wallet.draw(asked, now))));
+      // (D1 failed on the draw this call waited for: not asked again by each)
+      const allowance = this.usage.allowanceMode && now - this.allowanceFailedAt >= WALLET.retryMs;
+      const wallet = !!st.wallet?.drawable && raise && !this.wallet.unsure(now);
+      // (many tries: a call that waited may find its room taken by others. A draw that gives nothing ends it)
+      const more = tries < 100 && (await this.oneDraw(async () => (allowance && (await this.drawAllowanceFor(asked, month, now))) || (wallet && (await this.wallet.draw(asked, now)))));
       if (!more) {
         if (this.unsureBudget(tier, { ...st, cost: st.cap, reached: true }, now)) return "The company's monthly budget couldn't be checked just now: try again in a minute.";
         const left = Math.max(0, st.cap - st.cost - this.heldCost(st, 0));
         return `The company's monthly budget can't cover this call: it could cost up to $${most.toFixed(most < 0.01 ? 4 : 2)}, and $${left.toFixed(left < 0.01 ? 4 : 2)} is left${this.usage.heldUsd() > 0 ? " next to the calls running now" : ""}. ${less}, or the founder tops up the wallet or raises its cap on the billing page.`;
       }
     }
+  }
+
+  /** The draw (allowance or wallet) under way */
+  private drawing: Promise<void> | null = null;
+  /** Draw one at a time: `draw` starts after the draws before it, and looks
+   *  for itself whether more is still needed. Calls at once would else each
+   *  draw a hold of their own, and together hold the whole wallet for a few
+   *  cents of use. */
+  private async oneDraw(draw: () => Promise<boolean>): Promise<boolean> {
+    while (this.drawing) await this.drawing;
+    const now = draw().finally(() => (this.drawing = null));
+    this.drawing = now.then(() => {}, () => {});
+    return now;
   }
 
   /** Google Places calls of each app in the last minute (PLACES_LIMITS.perMinute) */
@@ -2482,7 +2499,6 @@ export class CompanyApps {
   async setBudget(value: unknown, force = false): Promise<{ status: UsageStatus } | { error: string }> {
     const tier = await this.tier();
     await this.refreshReconciled(true);
-    await this.refreshPlanIncluded(tier);
     const out = this.usage.setCap(value, tier, this.raiseAllowed(tier), force);
     if ("error" in out) return out;
     return { status: await this.usageStatus(true) };
@@ -2503,7 +2519,6 @@ export class CompanyApps {
   async payerChanged(): Promise<UsageStatus> {
     if (this.paidCache) this.paidCache.at = 0;
     this.modeFact.at = 0;
-    this.planFact.at = 0;
     this.wallet.askPayer();
     return this.walletChanged();
   }
@@ -2543,7 +2558,7 @@ export class CompanyApps {
     this.reconciled = { at, checked: Date.now() };
   }
 
-  /** Whether the budget may be raised above the plan's default
+  /** Whether the budget may be raised above the default
    *  (usage.ts raiseAllowed: RECONCILE_OK and a successful reconciliation in
    *  the last 3 days, by D1's run record). */
   raiseAllowed(tier: Tier): boolean {
@@ -2651,7 +2666,7 @@ export class CompanyApps {
         const credit = this.wallet.available();
         return Math.max(0, Math.min(w.cap, w.held + Math.max(0, credit ?? 0)));
       };
-      // Pricing v3 without a subscription: the included amount grows by
+      // Pricing v3: the included amount grows by
       // draws from the account's free allowance until it is used up
       const included = this.usage.allowanceMode && !this.usage.allowanceEmpty(st.month) ? Math.max(st.included, FREE_ALLOWANCE_USD) : st.included;
       // Past the included amount: the wallet's numbers as D1 has them
@@ -3660,23 +3675,13 @@ export class CompanyApps {
   }
 
   private modeFact: AccountFact = { at: 0, known: false, busy: null };
-  /** Pricing v3 without a subscription (allowanceMode), and whether one runs:
-   *  one answer, kept as one ("plan": it runs). */
+  /** Whether the included amount is the account's allowance (allowanceMode).
+   *  An answer kept from before 18 Dec 2026 may be "plan" (an old plan ran):
+   *  the allowance since then. */
   private refreshAllowanceMode(): Promise<void> {
     const read = this.o.allowanceMode;
     if (!read) return Promise.resolve();
-    return this.refreshFact(
-      this.modeFact,
-      "allowance",
-      async () => {
-        const r = await read();
-        return r.subscribed ? "plan" : r.allowance ? "1" : "0";
-      },
-      (v) => {
-        this.usage.allowanceMode = v === "1";
-        this.usage.subscribed = v === "plan";
-      }
-    );
+    return this.refreshFact(this.modeFact, "allowance", async () => ((await read()) ? "1" : "0"), (v) => (this.usage.allowanceMode = v !== "0"));
   }
 
   /** One fact about the owner's account, read from D1 at most every
@@ -3741,19 +3746,8 @@ export class CompanyApps {
     return false;
   }
 
-  private planFact: AccountFact = { at: 0, known: false, busy: null };
-  /** A paid company's included usage by its plan's price (usage.ts
-   *  includedForPrice: $50 while still on the old price), read with the
-   *  budget (not with the tier: requests that only need the tier never wait
-   *  on it). */
-  private refreshPlanIncluded(tier: Tier): Promise<void> {
-    const read = this.o.planIncluded;
-    if (tier !== "paid" || !read) return Promise.resolve();
-    return this.refreshFact(this.planFact, "included", async () => String(await read()), (v) => (this.usage.paidIncluded = Number(v)));
-  }
-
   private paidRead: Promise<void> | null = null;
-  /** Trial or paid (isTrialOrPaid), cached for 5 minutes. A read that
+  /** Paid or free (isPaid), cached for 5 minutes. A read that
    *  failed isn't a no: the last answer stays (also the one from before a
    *  restart), and it is asked again soon. Without any answer yet: free, so
    *  nothing runs for an account that may not have paid, but the budget
@@ -3772,13 +3766,13 @@ export class CompanyApps {
       const value = await this.o.isPaid();
       this.paidCache = { value, at: Date.now(), known: true };
       this.usage.noteKnown("tier", value ? "paid" : "free");
-      // Seen on a trial or subscription: crons paused for the plan resume
+      // Seen paid: crons paused for it resume
       // (app-crons.ts), and the DO schedules them again
       // (also on a new instance: a pause from before it ends here, once)
       if (value && was !== true && this.resumeCrons()) this.o.onCronsChanged?.();
       if (was !== undefined && was !== value) this.near.changed();
     } catch (e) {
-      console.error("apps: subscription check failed", String(e).slice(0, 200));
+      console.error("apps: paid check failed", String(e).slice(0, 200));
       const kept = this.paidCache && this.paidCache.known !== false ? (was ? "paid" : "free") : this.usage.knownValue("tier") || this.paidThisMonth();
       this.paidCache = { value: kept === "paid", at: Date.now() - ACCOUNT_CHECK_MS + ACCOUNT_RETRY_MS, known: kept !== "" };
     }
@@ -6244,9 +6238,9 @@ export class CompanyApps {
     const c = this.usageCache?.status;
     // (with the mark-up, cost + 10% above the included amount)
     const next = c ? c.cost + (c.markup > 0 || c.cost + extra > c.included ? extra * (1 + USAGE_MARKUP_BPS / 10_000) : extra) : 0;
-    // ... or may need a new hold from the wallet (within WALLET.lowWater of the limit)
+    // ... or may need a new hold from the wallet (close to the limit: wallet.ts holdStep)
     const crosses =
-      !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
+      !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - holdStep(next).lowWater));
     const st = await this.usageStatus(crosses ? true : metered.length > 0 || grew ? "report" : false);
     this.mirrorLater();
     const overLimit = n >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver());
@@ -7612,8 +7606,8 @@ export class CompanyApps {
     } catch {}
   }
 
-  /** End a pause for the plan (the DO's /wake, a changed schedule, the
-   *  plan seen paid again; the daily limit stays until the next UTC day):
+  /** End a pause for the plan (a changed schedule, the plan
+   *  seen paid again; the daily limit stays until the next UTC day):
    *  every cron starts at its next time from now, so runs missed while
    *  paused don't catch up. False when nothing was paused for the plan. */
   resumeCrons(now = Date.now()): boolean {
@@ -7649,8 +7643,8 @@ export class CompanyApps {
   /**
    * The company DO's alarm (alarmWithCrons): run the live crons that are
    * due, one look at a time (a second call while one runs gets its
-   * result). `allowed` (an active trial or subscription, and an active
-   * company: the gating of routines) is asked first:
+   * result). `allowed` (the company has the paid limits, isPaid) is
+   * asked first:
    * - no: the crons pause ("plan": no alarm and no look at them until
    *   resumeCrons);
    * - it failed (D1): "retry", nothing changes (the alarm comes back in

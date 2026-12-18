@@ -479,7 +479,7 @@ await test("gating: a company that may not run crons pauses them: no run, no ala
     const view = c.apps.list("acme").find((a) => a.name === "news")!.crons[0];
     assert.equal(view.paused, "plan");
     assert.equal(view.nextRunAt, null);
-    // /wake (the DO) resumes: from now, no catch-up of what was missed
+    // The plan is seen again: it resumes: from now, no catch-up of what was missed
     assert.equal(c.apps.resumeCrons(now), true);
     assert.equal(c.apps.cronPause(now), null);
     assert.ok(c.cronRow().next_at > now);

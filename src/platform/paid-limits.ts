@@ -14,12 +14,10 @@
 // domain purchases, the platform-wide DAILY_CAPS, and the totals per company (apps, secrets). Repos per
 // company: 2 below the card gate, no limit past it (repos.ts repoLimit).
 //
-// Paid: an active subscription past its trial with a paid plan invoice, or
-// a wallet payment (top-up, auto-recharge, monthly top-up) not refunded
-// and not disputed (a disputed one counts again once the dispute is won). Plan invoices'
-// refunds aren't recorded here, so a plan invoice counts only while its
-// subscription is active. A company is paid when its owner is, or who pays
-// for it now (payer-of.ts). Kept a minute per isolate.
+// Paid: a wallet payment (top-up, auto-recharge, monthly top-up) not
+// refunded and not disputed (a disputed one counts again once the dispute is
+// won). A company is paid when its owner is, or who pays for it now
+// (payer-of.ts). Kept a minute per isolate.
 import { billingUrl } from "./billing-urls";
 import { ARRANGEMENT_SQL } from "../capabilities/payments/payer-of";
 
@@ -50,19 +48,16 @@ export const paidCeiling = (limit: number, paid: boolean): number => (paid ? lim
 export const payLifts = (origin?: string | null, chatgpt = false, raises: boolean | number = false): string => {
   if (chatgpt) return "";
   const does = raises ? `raises this limit ${raises === true ? PAID_CEILING : raises}×` : "lifts this limit";
-  return origin ? ` Paying ${does} (a wallet top-up, walletSettings topUp, or the billing page: ${billingUrl(origin)}).` : ` Paying (a wallet top-up or the plan) ${does}.`;
+  return origin ? ` Paying ${does} (a wallet top-up, walletSettings topUp, or the billing page: ${billingUrl(origin)}).` : ` Paying (a wallet top-up) ${does}.`;
 };
 /** Any payLifts line, for a refusal made where the client isn't known:
  *  withoutPayLines takes them out of a ChatGPT connection's answer (mcp.ts) */
-const PAY_LINE = / Paying (?:\(a wallet top-up or the plan\) )?(?:lifts this limit|raises this limit \d+(?:\.\d+)?×)(?: \(a wallet top-up, walletSettings topUp, or the billing page: [^)\s"\\]*\))?\./g;
+const PAY_LINE = / Paying (?:\(a wallet top-up\) )?(?:lifts this limit|raises this limit \d+(?:\.\d+)?×)(?: \(a wallet top-up, walletSettings topUp, or the billing page: [^)\s"\\]*\))?\./g;
 export function withoutPayLines<T>(answer: T): T {
   const text = JSON.stringify(answer);
   return text.includes(" Paying ") ? (JSON.parse(text.replace(PAY_LINE, "")) as T) : answer;
 }
 
-const PAID_SUBSCRIPTION = `SELECT 1 FROM user_billing b WHERE b.user_id = ?1 AND b.subscription_status = 'active'
-  AND (b.trial_ends_at IS NULL OR b.trial_ends_at <= ?2)
-  AND EXISTS (SELECT 1 FROM revenue_event r WHERE r.user_id = ?1 AND r.kind = 'subscription' AND r.amount_usd > 0)`;
 const PAID_WALLET = `SELECT 1 FROM wallet_ledger p WHERE p.user_id = ?1 AND p.kind IN ('topup', 'recharge', 'monthly') AND p.amount_micros > 0
   AND NOT EXISTS (SELECT 1 FROM wallet_ledger r WHERE r.stripe_id = p.stripe_id AND r.kind = 'refund')
   AND NOT EXISTS (SELECT 1 FROM wallet_ledger d WHERE d.stripe_id = p.stripe_id AND d.kind = 'dispute'
@@ -100,10 +95,8 @@ async function firstRow<T>(db: D1Database, sql: string, ...args: unknown[]): Pro
   }
 }
 
-/** Both at once: D1 is far from most visitors. who: the user, or as SQL the
- *  one that ?1 leads to. */
-const readPaid = async (db: D1Database, id: string, who = "?1"): Promise<boolean> =>
-  (await Promise.all([firstRow(db, PAID_SUBSCRIPTION.replaceAll("?1", who), id, new Date().toISOString()), firstRow(db, PAID_WALLET.replaceAll("?1", who), id)])).some(Boolean);
+/** who: the user, or as SQL the one that ?1 leads to. */
+const readPaid = async (db: D1Database, id: string, who = "?1"): Promise<boolean> => !!(await firstRow(db, PAID_WALLET.replaceAll("?1", who), id));
 
 const accountPaid = (db: D1Database, userId: string): Promise<boolean> => kept("u:" + userId, () => readPaid(db, userId));
 

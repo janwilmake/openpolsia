@@ -19,6 +19,7 @@ import { activeOwnDomains, isActiveDomain } from "../src/capabilities/hosting/ap
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/capabilities/domains/domain-cloudflare";
 import { assignSubdomain, checkWildcard, getWildcard } from "../src/capabilities/domains/domain-wildcard";
 import { ownZones } from "../src/capabilities/hosting/app-address";
+import { setPaid } from "./paid-fixture";
 
 let failures = 0;
 function ok(cond: unknown, msg: string) {
@@ -299,10 +300,10 @@ async function main() {
   const cols = sqlite.prepare(`PRAGMA table_info("company")`).all().map((c: any) => c.name);
   console.log("company columns:", cols.join(","));
   sqlite.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Secret Bakery Co', 'secretbakery', 'idea', '${now()}', 1)`);
-  sqlite.exec(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u1', 'active', 1)`);
+  setPaid(sqlite, "u1");
   // Company B (another founder) and another company of the first founder (active = 0: an old slot flag, no effect)
   sqlite.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c2', 'u2', 'Other Co', 'otherco', 'idea', '${now()}', 1), ('c3', 'u1', 'Paused Co', 'pausedco', 'idea', '${now()}', 0)`);
-  sqlite.exec(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`);
+  setPaid(sqlite, "u2");
   const liveNs = (await findZone("example.com")).nameservers;
   console.log("example.com nameservers (live):", liveNs.join(", "));
   cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: liveNs }];
@@ -978,7 +979,7 @@ async function ticksAndWildcard() {
     ownRecordNames.clear();
     txtAnswers.clear();
   };
-  sqlite.exec(`UPDATE user_billing SET subscription_status = 'active'`);
+  for (const u of ["u1", "u2"]) setPaid(sqlite, u);
   sqlite.exec(`UPDATE "company" SET active = 1 WHERE id IN ('c1', 'c2')`);
   cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: (await findZone("example.com")).nameservers }];
   tokenExpired = false;

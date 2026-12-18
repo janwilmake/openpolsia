@@ -355,7 +355,6 @@ await test("Checkout done: the subscription mirrored, the card saved, the bonus,
   assert.equal(q(db, `SELECT amount_micros FROM wallet_ledger WHERE kind = 'card_bonus'`)[0].amount_micros, 5 * M);
   assert.equal(await ownerGate(d1, "u1"), true, "a monthly top-up with a card passes the gate, auto-recharge off");
   assert.deepEqual(await autoChargeOf(d1, "u1"), { ready: true, card: "visa 4242", autoRecharge: false, monthly: true });
-  assert.equal(q(db, `SELECT subscription_status FROM user_billing WHERE user_id = 'u1'`)[0].subscription_status, null, "not the Company plan");
   assert.ok(!calls.some((c) => c.op === "update"), "the bonus came: the trial runs");
   // Its updates and invoices are the wallet's too (by metadata or by its id)
   assert.equal(await handleWalletEvent(env, event("customer.subscription.updated", { id: "sub_m1", metadata: {} })), true);

@@ -195,7 +195,7 @@ async function world(o: { on?: boolean; migrated?: boolean } = {}) {
   };
   const card = (user: string, usd: number, label: string) => {
     db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, created_at, updated_at) VALUES (?, 1, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET auto_on = 1, payment_method_id = excluded.payment_method_id, card_label = excluded.card_label, recharge_failed_at = NULL`).run(user, "pm_" + user, label, at, at);
-    db.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES (?, ?, 'none') ON CONFLICT(user_id) DO UPDATE SET stripe_customer_id = excluded.stripe_customer_id`).run(user, "cus_" + user);
+    db.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET stripe_customer_id = excluded.stripe_customer_id`).run(user, "cus_" + user);
     return usd ? creditPayment(DB, { userId: user, kind: "topup", cents: usd * 100, paymentIntent: "pi_" + crypto.randomUUID() }) : null;
   };
   const q = (sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
@@ -595,22 +595,26 @@ await test("a booking that fails halfway and runs again, and two at once: booked
   near(w.spent("pete"), 4, "once");
 });
 
-await test("the owner's old plan ends in the month: what was used under it costs the payer nothing, nor their free $2; after that they pay as usual", async () => {
-  for (const when of ["after", "before the first look"]) {
+/** The old plans went on 18 Dec 2026. Acme used `usd` this month under
+ *  Olive's, $50 included, as the company noted it then; not looked at since */
+function underPlan(w: World, usd: number, month = monthOf(Date.now())) {
+  const { usage } = w.company("c1").apps;
+  if (usd) usage.add("shop", { rows_written: Math.round(usd * 1e6) }, Date.now());
+  usage.setWalletValue(`included:${month}`, "50");
+  usage.setWalletValue(`included_plan:${month}`, "1");
+}
+
+await test("the owner's old plan ended in the month: what was used under it costs the payer nothing, nor their free $2; after that they pay as usual", async () => {
+  for (const when of ["after the first look", "before it"]) {
     const w = await fresh();
     await w.card("olive", 50, "visa OWNERCARD");
     await w.card("pete", 50, "visa PAYERCARD");
-    w.db.exec(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'olive'`);
-    w.restart("c1");
-    const s0 = await w.use("c1", 40);
-    assert.equal(s0.included, 50, "the old plan");
+    underPlan(w, 40);
+    if (when === "after the first look") await w.company("c1").apps.usageStatus(true);
     await w.give("pete");
     await w.accept("pete", "50");
-    if (when === "after") await w.use("c1", 0.25);
-    w.db.exec(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'olive'`);
-    w.restart("c1");
     let s = await w.use("c1", 0.25);
-    assert.equal(s.included < 3, true, "the plan is over");
+    assert.equal(s.included < 3, true, "no plan");
     assert.equal(s.reached, false);
     await w.book("c1");
     near(w.spent("pete"), 0, "the payer's wallet");
@@ -619,66 +623,56 @@ await test("the owner's old plan ends in the month: what was used under it costs
     s = await w.use("c1", 5);
     w.company("c1").apps.usage.setWalletValue("booked_day", null);
     await w.book("c1");
-    near(w.spent("pete") + w.free("pete"), 5, "from then on (what was used before the first look after the plan's end is still the plan's)");
+    near(w.spent("pete") + w.free("pete"), 5, "from then on", 0.26);
+    const paid = w.spent("pete") + w.free("pete");
     w.restart("c1");
     await w.company("c1").appPayerChanged();
     w.company("c1").apps.usage.setWalletValue("booked_day", null);
     await w.book("c1");
-    near(w.spent("pete") + w.free("pete"), 5, "once");
+    near(w.spent("pete") + w.free("pete"), paid, "once");
   }
 });
 
-await test("what was used under a plan is set aside only while one ran: falls, comes back, falls again; without one never", async () => {
+await test("what was used under a plan is set aside once, only where one was noted", async () => {
   const w = await paying();
   const { wallet, usage } = w.company("c1").apps;
   let cost = 50;
-  const look = (included: number, plan: boolean) => {
-    usage.subscribed = plan;
+  const look = (included: number) => {
     wallet.keepIncluded(m, included, () => cost);
     wallet.noteIncluded(m, included);
     return wallet.skipUsd(m);
   };
   let m = "2020-01";
-  look(60, true);
-  assert.equal(look(10, true), 40, "a cheaper plan");
-  assert.equal(look(60, true), 0, "back");
-  assert.equal(look(0, false), 50, "it ends");
+  underPlan(w, 0, m);
+  usage.setWalletValue(`included:${m}`, "60");
+  assert.equal(look(0), 50, "it ended");
   cost = 51;
-  assert.equal(look(1, false), 50, "a draw of the free amount");
-  assert.equal(look(0, false), 50, "no plan to end");
+  assert.equal(look(1), 50, "a draw of the free amount");
+  assert.equal(look(0), 50, "no plan to end");
   m = "2020-02";
-  look(60, false);
-  assert.equal(look(0, false), 0, "never had one");
-  // The plan's end seen before the rest of the account is read again
-  m = "2020-03";
-  look(60, true);
-  look(60, false);
-  assert.equal(look(0, false), 51);
+  look(60);
+  assert.equal(look(0), 0, "never had one");
 });
 
-// ---------- The owner's own plan ends; nobody else pays (TEAM_PAYER off) ----------
+// ---------- The owner's own old plan ended; nobody else pays (TEAM_PAYER off) ----------
 
-/** Olive on the old plan ($50 a month included), Acme used `usd` of it */
-async function onPlan(usd: number, o: { card?: boolean } = {}) {
+/** Acme used `usd` under Olive's old plan (underPlan), then is looked at */
+async function planEnded(usd: number, o: { card?: boolean; before?: (w: World) => unknown } = {}) {
   const w = await fresh({ on: false });
   if (o.card !== false) await w.card("olive", 50, "visa OWNERCARD");
-  const plan = async (status: string, cents: number | null = null) => {
-    w.db.prepare(`INSERT INTO user_billing (user_id, subscription_status, plan_unit_cents) VALUES ('olive', ?1, ?2) ON CONFLICT(user_id) DO UPDATE SET subscription_status = ?1, plan_unit_cents = ?2`).run(status, cents);
-    w.restart("c1");
-    return w.company("c1").apps.usageStatus(true);
-  };
+  else w.db.exec(`INSERT INTO v3_grandfather (company_id, at) VALUES ('c1', '${w.at}')`);
+  await o.before?.(w);
+  underPlan(w, usd);
   const book = async () => {
     w.company("c1").apps.usage.setWalletValue("booked_day", null);
     await w.book("c1");
   };
-  await plan("active");
-  if (usd) assert.equal((await w.use("c1", usd)).included, 50);
-  return { ...w, plan, book };
+  return { ...w, book, first: (await w.company("c1").apps.usageStatus(true)) as any };
 }
 
 await test("the owner's plan ends mid-month: charged only for use after it, the free $2 first; the numbers say so", async () => {
-  const w = await onPlan(40);
-  let s = await w.plan("cancelled");
+  const w = await planEnded(40);
+  let s = w.first;
   assert.equal(s.reached, false);
   await w.book();
   assert.equal(w.spent("olive"), 0, "nothing more is charged");
@@ -702,10 +696,9 @@ await test("the owner's plan ends mid-month: charged only for use after it, the 
 });
 
 await test("... above what the plan included: that part was the wallet's and stays so, once", async () => {
-  const w = await onPlan(53);
+  const w = await planEnded(53);
   await w.book();
-  near(w.spent("olive"), 3, "above the $50");
-  await w.plan("cancelled");
+  near(w.spent("olive") + w.free("olive"), 3, "above the $50", 0.26);
   await w.use("c1", 6);
   await w.book();
   near(w.spent("olive"), 7, "the $3, and $6 less the free $2");
@@ -719,9 +712,8 @@ await test("... above what the plan included: that part was the wallet's and sta
 });
 
 await test("... without a card: the free $2 stays too", async () => {
-  const w = await onPlan(40, { card: false });
-  w.db.exec(`INSERT INTO v3_grandfather (company_id, at) VALUES ('c1', '${w.at}')`);
-  assert.equal((await w.plan("cancelled")).reached, false);
+  const w = await planEnded(40, { card: false });
+  assert.equal(w.first.reached, false);
   assert.equal((await w.use("c1", 1.5)).reached, false);
   assert.equal((await w.use("c1", 1)).reached, true, "then it stops: no wallet");
   near(w.free("olive"), 2, "the free $2");
@@ -729,16 +721,13 @@ await test("... without a card: the free $2 stays too", async () => {
 });
 
 await test("... exactly at the month's change: the old month all under the plan, the new one charged from its first cent above the free $2", async () => {
-  const w = await onPlan(0);
   const n = new Date(realNow());
   const first = Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1);
-  shift = first - 60_000 - realNow();
-  await w.use("c1", 40);
+  const w = await planEnded(40, { before: () => void (shift = first - 60_000 - realNow()) });
   shift = first + 1000 - realNow();
-  await w.plan("cancelled");
   const s = await w.use("c1", 5);
   await w.book();
-  near(w.free("olive"), 2, "the new month's free $2");
+  near(w.free("olive"), 2, "the new month's free $2 (and a first small draw in the old one)", 0.26);
   near(w.spent("olive"), 3, "the new month above it");
   assert.equal(s.free, undefined, "nothing carried over");
   shift = first + 10 * DAY - realNow();
@@ -747,61 +736,22 @@ await test("... exactly at the month's change: the old month all under the plan,
   near(w.spent("olive"), 4, "the old month closed without a charge");
 });
 
-await test("... paused and resumed in the month: the pause is charged as use without a plan, the plan's $50 counts once", async () => {
-  const w = await onPlan(40);
-  await w.plan("past_due");
-  await w.use("c1", 5);
-  await w.book();
-  near(w.spent("olive"), 3, "in the pause, above the free $2");
-  let s = await w.plan("active");
-  assert.deepEqual([s.included, s.free, s.reached], [50, undefined, false]);
-  await w.use("c1", 5);
-  await w.book();
-  near(w.spent("olive"), 3, "within the $50 again");
-  // On and off again: never a second $50
-  await w.plan("past_due");
-  await w.plan("active");
-  s = await w.use("c1", 10);
-  await w.book();
-  near(s.cost, 60, "used");
-  near(w.spent("olive"), 10, "all above the $50, the $3 in it");
-});
-
-await test("the plan moves from $50 to $10: what was used under the $50 stays free, then the wallet pays", async () => {
-  const w = await onPlan(40);
-  const s = await w.plan("active", 2000);
-  assert.deepEqual([s.included, s.reached], [10, false]);
-  near(s.free!, 30, "above the $10, used under the $50");
-  await w.use("c1", 4);
-  await w.book();
-  near(w.spent("olive"), 4, "from then on");
-  // Used less than the new amount: the rest of it is still there
-  const x = await onPlan(4);
-  assert.equal((await x.plan("active", 2000)).free, undefined);
-  await x.use("c1", 8);
-  await x.book();
-  near(x.spent("olive"), 2, "above the $10");
-});
-
 await test("... billed before the plan began, then it ends: that is no credit for later use", async () => {
-  const w = await onPlan(0);
-  await w.plan("none");
-  await w.use("c1", 30); // $2 free, $28
-  await w.book();
-  near(w.spent("olive"), 28, "before the plan");
-  await w.plan("active");
-  await w.use("c1", 10);
-  await w.plan("cancelled");
+  const w = await planEnded(10, {
+    before: async (b) => {
+      await b.use("c1", 30); // $2 free, $28
+      await b.book("c1");
+      near(b.spent("olive"), 28, "before the plan");
+      b.company("c1").apps.usage.setWalletValue(`billed:${monthOf(Date.now())}`, String(28 * M));
+    }
+  });
   await w.use("c1", 5);
   await w.book();
   near(w.spent("olive"), 33, "and after it, not the $10 in between");
 });
 
 await test("... with the 10%: on what is charged only; the email and the share used leave the rest out", async () => {
-  const w = await onPlan(0);
-  w.env.USAGE_MARKUP_FROM = "2026-01-01T00:00:00Z";
-  await w.use("c1", 40);
-  await w.plan("cancelled");
+  const w = await planEnded(40, { before: (b) => void (b.env.USAGE_MARKUP_FROM = "2026-01-01T00:00:00Z") });
   const s = await w.use("c1", 5);
   await w.book();
   near(w.spent("olive"), 3.3, "$3 + 10%");
@@ -843,14 +793,14 @@ await test("no plan, auto-recharge off and on again and again: everything above 
   assert.equal(w.company("c1").apps.wallet.skipUsd(monthOf(Date.now())), 0);
 });
 
-await test("no plan, the card seen while the subscription can't be read: what is used meanwhile is charged after all", async () => {
+await test("no plan, the card seen while the allowance can't be read: what is used meanwhile is charged after all", async () => {
   const w = await fresh({ on: false });
   await w.card("olive", 100, "visa OWNERCARD");
   for (let i = 0; i < 4; i++) {
     auto(w, "olive", false);
     await again(w);
     auto(w, "olive", true);
-    w.fail.when = /AS sub/;
+    w.fail.when = /AS ready/;
     await again(w);
     await w.use("c1", 13);
     w.fail.when = null;
@@ -862,7 +812,7 @@ await test("no plan, the card seen while the subscription can't be read: what is
   const x = await fresh({ on: false });
   await again(x);
   await x.card("olive", 50, "visa OWNERCARD");
-  x.fail.when = /AS sub/;
+  x.fail.when = /AS ready/;
   await again(x);
   await x.use("c1", 30);
   x.fail.when = null;
@@ -879,7 +829,7 @@ await test("no plan, someone in the team pays and turns auto-recharge off and on
     for (let i = 0; i < 5; i++) {
       auto(w, "pete", false);
       if (swept) assert.equal((await payerSweep(w.env)).ended, 1);
-      w.fail.when = i % 2 ? /AS sub/ : null;
+      w.fail.when = i % 2 ? /AS ready/ : null;
       await again(w);
       auto(w, "pete", true);
       if (swept) assert.equal((await w.accept("pete", "100")).location, "/pay/c1?done=on");
@@ -914,43 +864,34 @@ await test("no plan, the owner pays again after someone in the team did, and tur
 });
 
 await test("a budget an admin lowers below what was used stops the apps: no plan ended", async () => {
-  const w = await onPlan(20);
+  const w = await fresh({ on: false });
+  await w.card("olive", 50, "visa OWNERCARD");
+  await w.use("c1", 20);
   const { apps } = w.company("c1");
   const s = (await apps.setBudget(10)).status;
-  assert.deepEqual([s.included, s.free], [10, undefined]);
+  assert.equal(s.free, undefined);
   w.db.exec(`UPDATE wallet_ledger SET amount_micros = 0; UPDATE wallet SET auto_on = 0`);
   await w.use("c1", 45);
   assert.equal((await apps.usageStatus(true)).reached, true);
 });
 
-await test("D1 down when the plan is read: nothing is given away, and nothing charged on a guess", async () => {
-  const w = await onPlan(40);
-  await w.use("c1", 12); // $2 above the $50
-  // A new instance that can't read the account, then only a part of it
-  for (const [broken, forgot] of [[/./], [/plan_unit_cents/], [/AS sub/], [/user_billing/], [/plan_unit_cents/, true], [/user_billing/, true]] as [RegExp, boolean?][]) {
-    // (also when the company kept nothing of the last answer)
-    if (forgot) for (const k of ["tier", "included", "allowance"] as const) w.company("c1").apps.usage.noteKnown(k, "");
-    w.restart("c1");
+await test("the old plan's end met while D1 is down: nothing is given away or charged on a guess; settled when D1 answers", async () => {
+  for (const broken of [/./, /AS ready/]) {
+    const w = await fresh({ on: false });
+    await w.card("olive", 50, "visa OWNERCARD");
+    underPlan(w, 52); // $2 above the $50
     w.fail.when = broken;
-    await w.company("c1").apps.usageStatus(true);
-    await w.company("c1").apps.usageStatus(true);
+    for (let i = 0; i < 2; i++) {
+      await w.company("c1").apps.usageStatus(true);
+      assert.equal(w.company("c1").apps.wallet.skipUsd(monthOf(Date.now())), 0, String(broken));
+      w.restart("c1");
+    }
     w.fail.when = null;
-    assert.equal(w.company("c1").apps.wallet.skipUsd(monthOf(Date.now())), 0, String(broken));
+    await w.use("c1", 5);
+    w.company("c1").apps.usage.setWalletValue("booked_day", null);
+    await w.book("c1");
+    near(w.spent("olive") + w.free("olive"), 7, `the $2, and the $5 (${broken})`, 0.26);
   }
-  w.restart("c1");
-  await w.company("c1").apps.usageStatus(true);
-  await w.book();
-  near(w.spent("olive"), 2, "above the $50, as without the failures");
-  // It ends while D1 is down: settled when D1 answers
-  w.db.exec(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'olive'`);
-  w.restart("c1");
-  w.fail.when = /./;
-  await w.company("c1").apps.usageStatus(true);
-  w.fail.when = null;
-  w.restart("c1");
-  await w.use("c1", 5);
-  await w.book();
-  near(w.spent("olive"), 5, "the $2, and $5 less the free $2");
 });
 
 await test("at a month's end: last month is closed on whoever paid then, the new month on who pays now", async () => {
@@ -1166,24 +1107,24 @@ await test("an owner without a card: the company gets what a card opens while so
   const w = await fresh();
   await w.card("pete", 50, "visa PAYERCARD");
   await w.give("pete");
-  assert.equal(await w.company("c1").isTrialOrPaid(), false);
+  assert.equal(await w.company("c1").isPaid(), false);
   assert.equal(await isPaidCompany(w.DB, "c1"), false);
   await w.accept("pete");
   forgetPaidAccounts();
-  assert.equal(await w.company("c1").isTrialOrPaid(), true);
+  assert.equal(await w.company("c1").isPaid(), true);
   assert.equal(await isPaidCompany(w.DB, "c1"), true);
   assert.equal((await w.use("c1", 5)).reached, false);
   mails.length = 0;
   await w.post("pete", "/pay/c1", { op: "stop" });
   assert.match(mails.find((m) => m.to === "olive@owner.example")!.text, /You have no card with auto-recharge yet/);
-  assert.equal(await w.company("c1").isTrialOrPaid(), true);
+  assert.equal(await w.company("c1").isPaid(), true);
   const s = await w.use("c1", 4); // Olive's free $2, no wallet
   assert.equal(s.reached, true);
   await w.book("c1");
   assert.equal(w.spent("olive"), 0);
   near(w.spent("pete"), 3, "Pete's part");
   w.db.exec(`UPDATE company_payer_grace SET ends_at = '2020-01-01T00:00:00.000Z'`);
-  assert.equal(await w.company("c1").isTrialOrPaid(), false);
+  assert.equal(await w.company("c1").isPaid(), false);
 });
 
 await test("handed to a new owner: the payer and the right end; a payer who becomes the owner pays as one", async () => {

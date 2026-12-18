@@ -31,7 +31,7 @@
 // switchCompany, createCompany (no setup tasks or routines: the founder's
 // own agent does that work), activateCompany (kept for older chats: no
 // slots, plan.ts NO_SLOTS), billing (a link to Stripe's billing portal:
-// invoices, an old subscription still running), the usage wallet (wallet,
+// invoices), the usage wallet (wallet,
 // topUpLink, setWalletCap, autoRecharge: wallet-tools.ts), listConnections and revokeConnection
 // (the user's grants), and deleteCompany: two calls, the founder's yes in
 // the chat between them (delete-company.ts; the dashboard's bin hands the
@@ -42,10 +42,8 @@
 // /billing (handleBillingPage): the founder's stable billing address, the
 // one the agent gives when the founder asks about billing (the billing
 // tool's settings, createCompany's plan, listCompanies, whoami). Signed in:
-// a subscriber goes on to Stripe's billing portal (a fresh session each
-// time); on the free plan a page with the plan and a Subscribe button (a
-// same-origin POST: Checkout, one company). Signed out: Google sign-in,
-// then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
+// the card, the monthly top-up, auto-recharge and limits (billingV3).
+// Signed out: Google sign-in, then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
 import { payersOn } from "../capabilities/payments/payer-of";
 import { paidByOthers, paysFor } from "../capabilities/payments/payer";
 import { withBilling } from "./mcp-members";
@@ -63,7 +61,7 @@ import { autoConnectForUser } from "../platform/claude-org";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
-import { NO_SLOTS, getPlan } from "../platform/plan";
+import { NO_SLOTS } from "../platform/plan";
 import { CARD_HOW, autoChargeOf } from "../platform/pricing";
 import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
@@ -107,9 +105,8 @@ import { COMPANY_TRASH_PREFIX, restoreCompany, trashedCompanies } from "../platf
 import { TRASH_DAYS } from "../platform/trash";
 import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
-import type { Company, Env } from "../platform/types";
+import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
-import { planState } from "../platform/paywall";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 /** New sessions per grant and day (more: answered without a session) */
@@ -539,14 +536,13 @@ async function founder(env: Env, userId: string): Promise<{ id: string; email: s
 }
 
 /** The plan line (listCompanies, createCompany; pricing.ts): companies are
- *  free; the card gate, the allowance, and a subscription still running. */
-async function v3Plan(env: Env, userId: string, subscribed: boolean): Promise<Record<string, unknown>> {
+ *  free; the card gate and the allowance. */
+async function v3Plan(env: Env, userId: string): Promise<Record<string, unknown>> {
   const [auto, allowance] = await Promise.all([autoChargeOf(env.DB, userId), allowanceOf(env.DB, userId)]);
   return {
     name: "free",
     means: `Companies are free and unlimited. Apps' use: $${allowance.usd} a month free for the whole account, then from the usage wallet at cost + 10%.`,
     autoCharge: { ready: auto.ready, card: auto.card },
-    ...(subscribed ? { subscription: "An old Company plan subscription still runs. It becomes a monthly top-up of the same amount: what they pay goes into the wallet." } : {}),
     ...(auto.ready ? {} : { next: `Worker apps, phone, ads and email on an own domain need a card: ask the founder once, early. ${CARD_HOW}` })
   };
 }
@@ -607,7 +603,6 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
 
   switch (name) {
     case "listCompanies": {
-      const plan = await getPlan(env, userId);
       // Each with the caller's role; their own first
       const all = await companiesOf(db, userId);
       const trash = isBoundGrant(state.grant) ? [] : await trashedCompanies(db, userId).catch(() => []);
@@ -638,7 +633,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
           parents
         ),
         // (the person's own card and allowance: not by auto-connect)
-        ...(isAutoGrant(state.grant) ? {} : { plan: await v3Plan(env, userId, plan.subscribed) }),
+        ...(isAutoGrant(state.grant) ? {} : { plan: await v3Plan(env, userId) }),
         workingOn: current ? current.slug : null,
         // Their own deleted ones: restoreFromTrash {id} brings one back
         ...(trash.length ? { deleted: trash } : {}),
@@ -715,7 +710,6 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       else if (!state.company) await setConnectionCompany(db, state.grant, c.id);
       const stays = state.sessionHash ? null : state.company;
       if (!stays) state.company = c;
-      const plan = await getPlan(env, userId);
       return answer({
         company: companyView(c),
         ...(placed?.parent ? (under && "error" in under ? { parentError: `Not put under "${placed.parent.name}": ${under.error}` } : { parent: { id: placed.parent.id, name: placed.parent.name, slug: placed.parent.slug } }) : {}),
@@ -725,7 +719,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
             ? sessionlessNote(c)
             : "Calls without company from this connection work on it now (it is the founder's only company). With a second one, every call names its company.",
         next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), the founder's one yes to put the page live at its address, then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
-        plan: await v3Plan(env, userId, plan.subscribed)
+        plan: await v3Plan(env, userId)
       });
     }
 
@@ -766,9 +760,9 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       if (!user) return no("The founder's account couldn't be read. Try again in a minute.");
       const returnUrl = state.origin + "/dashboard";
       // No plan to subscribe to or resize (pricing v3); the portal stays
-      // (invoices, a subscription still running)
+      // (invoices)
       if (action !== "portal") {
-        return no(`There is no plan any more: companies are free. ${CARD_HOW} The portal (billing portal) has invoices and a subscription that is still running.`);
+        return no(`There is no plan any more: companies are free. ${CARD_HOW} The portal (billing portal) has their invoices.`);
       }
       const customer = await billingApi.customer(env, userId, user.email);
       const url = await billingApi.portal(env, customer, returnUrl);
@@ -890,10 +884,8 @@ const billingPage = (title: string, message: string, status: number) => new Resp
 /** On to Stripe (a 303: the POST becomes a GET there), nothing cached, no referrer. */
 const toStripe = (url: string) => new Response(null, { status: 303, headers: { Location: url, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 
-/** GET and POST /billing (the same-origin check for the POST: worker.ts).
- *  GET: a subscriber goes on to Stripe's billing portal, the free plan
- *  gets its page; POST (Subscribe): Checkout for one company, or the
- *  portal for a founder who subscribed meanwhile. */
+/** GET and POST /billing (the same-origin check for the POST: worker.ts),
+ *  signed in: billingV3. */
 export async function handleBillingPage(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return billingPage("Not here", "Open the page in your browser.", 405);
   const session = await auth.api.getSession({ headers: request.headers });
@@ -916,7 +908,7 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
  *  POST (same-origin only, worker.ts; the founder's own click, signed in):
  *  op topup (Stripe's page; the card saved; auto: auto-recharge on with
  *  its defaults), auto (on/off), limits (both limits, up or down: this is
- *  the founder's confirmation), portal (an old subscription's invoices). */
+ *  the founder's confirmation), portal (the old plan's invoices). */
 async function billingV3(request: Request, env: Env, url: URL, user: { id: string; email: string }): Promise<Response> {
   const db = env.DB;
   const brand = brandOfHost(url.hostname);
@@ -1025,7 +1017,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
     } else return billingPage("Billing", "Unknown action.", 400);
   }
-  const [w, nums, allowance, limits, state, now, last, sub, monthly, expiring, fin] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1033,7 +1025,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     billingState(env, user.id),
     statementOf(db, user.id, new Date().toISOString().slice(0, 7)),
     statementOf(db, user.id, prevMonth()),
-    planState(db, user.id, null).catch(() => null),
+    // Had the old plan (ended): its invoices are in Stripe's portal
+    db.prepare(`SELECT 1 AS x FROM user_billing WHERE user_id = ? AND COALESCE(subscription_status, 'none') NOT IN ('none', '')`).bind(user.id).first().catch(() => null),
     monthlyOf(db, user.id),
     expiringView(db, user.id, env),
     financesOf(db, user.id, { companies, paidFor: [...paidFor] })
@@ -1059,7 +1052,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       paused: state?.paused ? state.why : null,
       companies: now.companies,
       statement: last.companies.length || last.earnedUsd ? { month: prevMonth(), costUsd: last.costUsd, earnedUsd: last.earnedUsd, netUsd: last.netUsd } : null,
-      subscribed: !!sub && sub.status !== "none" && !!sub.status,
+      oldInvoices: !!hadPlan,
       monthly:
         monthly && ["trialing", "active", "paused", "past_due"].includes(monthly.status)
           ? { amountUsd: monthly.amount_cents / 100, status: monthly.status, nextChargeOn: monthly.next_charge_at ? monthly.next_charge_at.slice(0, 10) : null }

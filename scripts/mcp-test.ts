@@ -143,10 +143,11 @@ import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotoc
 import worker from "../src/worker";
 import { pruneSessions } from "../src/platform/auth";
 import { shellLoader } from "./bash-fakes";
+import { setPaid } from "./paid-fixture";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, toolAlias, type McpCaller } from "../src/mcp/mcp-tools";
 import { textBooleans } from "../src/mcp/arg-help";
-import { PAYWALL_WHY, PLAN_PRICE } from "../src/platform/paywall";
+import { PAYWALL_WHY } from "../src/platform/paywall";
 import { OLD_NAMES, SURFACE, UNLISTED } from "../src/mcp/tool-surface";
 import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
@@ -1654,8 +1655,8 @@ await test("old grants: Read and Build grants are revoked by the migration; one 
   for (const g of await listCompanyGrants(DB, "c1")) if (g.client === "Old client") await revokeGrant(DB, g.id);
 });
 
-// The founder starts the trial
-main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u1', 'active')`).run();
+// The founder passes the card gate
+setPaid(main, "u1");
 let build: Awaited<ReturnType<typeof rawConnect>>;
 
 await test("a connection gets the full preface and every tool", async () => {
@@ -1916,7 +1917,7 @@ await test("replace: the folder's documents not in the upload go to the trash as
 
 await test("a company that drops to free keeps its connection and every tool; its links still work", async () => {
   const link = await uploadLink(build.access_token, { folder: "free" });
-  main.prepare(`UPDATE user_billing SET subscription_status = 'canceled' WHERE user_id = 'u1'`).run();
+  setPaid(main, "u1", false);
   try {
     const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
     assert.deepEqual(list.result.tools.map((t: any) => t.name).sort(), ALL_TOOLS);
@@ -1925,7 +1926,7 @@ await test("a company that drops to free keeps its connection and every tool; it
     assert.equal(toolJson(await callTool(build.access_token, "whoami")).connection.access, "full");
     assert.equal((await put(link + "?path=a.txt", enc("x"))).status, 200);
   } finally {
-    main.prepare(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'`).run();
+    setPaid(main, "u1");
   }
 });
 
@@ -3639,11 +3640,12 @@ const addCompany = (id: string, userId: string, slug: string, name: string, o: {
   main
     .prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active, last_used_at) VALUES (?, ?, ?, ?, 'describe', ?, ?, ?)`)
     .run(id, userId, name, slug, o.created ?? "2026-01-01T00:00:00.000Z", o.active ?? null, o.used ?? null);
-// u3 is subscribed (two companies): a1 and a2 active, n1 inactive but used last
+// u3 passes the card gate (three companies): a1 and a2 active, n1 inactive but used last
 addCompany("a1", "u3", "alpha", "Alpha", { active: 1, used: "2026-01-01T00:00:00.000Z" });
 addCompany("a2", "u3", "beta", "Beta", { active: 1, used: "2026-02-01T00:00:00.000Z" });
 addCompany("n1", "u3", "newest", "Newest", { active: 0, used: "2026-11-30T00:00:00.000Z", created: "2026-11-01T00:00:00.000Z" });
-main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count, stripe_customer_id, stripe_subscription_id) VALUES ('u3', 'active', 2, 'cus_u3', 'sub_u3')`).run();
+main.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u3', 'cus_u3')`).run();
+setPaid(main, "u3");
 const three = await sessionCookie("u3");
 const four = await sessionCookie("u4");
 
@@ -3686,7 +3688,7 @@ await test("sessions: initialize gives an Mcp-Session-Id (exposed to browsers); 
   await revokeGrant(DB, g.grant);
 });
 
-await test("default company: the latest used wins (company.active, an old slot flag, doesn't count; nor does the plan); none without a company", async () => {
+await test("default company: the latest used wins (company.active, an old slot flag, doesn't count; nor does the card); none without a company", async () => {
   const g = await rawConnect(three, stepClient);
   const s = await initSession(g.access_token);
   assert.equal(await workingOn(g.access_token, s.sid), "n1", "used last (active = 0 doesn't matter)");
@@ -3695,12 +3697,12 @@ await test("default company: the latest used wins (company.active, an old slot f
   const dates = () =>
     main.exec(`UPDATE "company" SET last_used_at = CASE id WHEN 'a1' THEN '2026-01-01T00:00:00.000Z' WHEN 'a2' THEN '2026-02-01T00:00:00.000Z' ELSE '2026-11-30T00:00:00.000Z' END WHERE user_id = 'u3'`);
   dates();
-  // Without a subscription: the same
-  main.prepare(`UPDATE user_billing SET subscription_status = 'canceled' WHERE user_id = 'u3'`).run();
+  // Without the monthly top-up: the same
+  setPaid(main, "u3", false);
   try {
     assert.equal(await workingOn(g.access_token, (await initSession(g.access_token)).sid), "n1");
   } finally {
-    main.prepare(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u3'`).run();
+    setPaid(main, "u3");
   }
   dates();
   // Used later than the others: that one
@@ -3768,7 +3770,7 @@ await test("switchCompany: by slug or id, for this session only (not the connect
     [["alpha", true, true], ["beta", true, false], ["newest", true, false]]
   );
   assert.equal(l.json.plan.name, "free");
-  assert.match(l.json.plan.subscription, /An old Company plan subscription still runs/);
+  assert.equal(l.json.plan.subscription, undefined);
   assert.ok(doCalls.every((c) => !["c1", "c2"].includes(c.company) || c.caller.userId !== "u3"), "u3 never reached another user's DO");
 });
 
@@ -3945,7 +3947,7 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   assert.equal(next.isError, false, JSON.stringify(next.json));
   assert.equal(next.json.inactive, undefined);
   assert.equal(next.json.plan.name, "free");
-  assert.match(next.json.plan.subscription, /An old Company plan subscription still runs/);
+  assert.equal(next.json.plan.subscription, undefined);
   assert.equal(q(`SELECT active FROM "company" WHERE id = ?`, next.json.company.id)[0].active, 1);
   main.prepare(`DELETE FROM "company" WHERE id = ?`).run(next.json.company.id);
   // At most 10 a day per user
@@ -3975,15 +3977,9 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
     await attempt("dispute won", true);
     main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u4', 'refund', -10000000, 'refund:re_u4', 'pi_u4', ?)`).run(now);
     await attempt("refunded", false);
-    // A paid subscription (past its trial; a trial alone doesn't count)
-    main.prepare(`INSERT INTO user_billing (user_id, subscription_status, trial_ends_at) VALUES ('u4', 'active', ?)`).run(new Date(Date.now() + 86400_000).toISOString());
-    await attempt("trialing", false);
-    main.prepare(`INSERT INTO revenue_event (id, created_at, user_id, amount_usd, kind) VALUES ('in_u4', ?, 'u4', 29, 'subscription')`).run(now);
-    await attempt("trialing, invoice paid", false);
-    main.prepare(`UPDATE user_billing SET trial_ends_at = NULL WHERE user_id = 'u4'`).run();
-    await attempt("subscribed", true);
-    main.prepare(`UPDATE user_billing SET subscription_status = 'canceled' WHERE user_id = 'u4'`).run();
-    await attempt("canceled", false);
+    // A subscription's status is no payment (the old plan's column)
+    main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u4', 'active')`).run();
+    await attempt("an old subscription row", false);
     // Burst limits stay for paid accounts, at PAID_BURST times
     assert.equal(burstLimit(60, true), 60 * PAID_BURST);
     assert.equal(burstLimit(60, false), 60);
@@ -4664,7 +4660,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     const gptWho = await sessionTool(gpt1.access_token, "", "whoami");
     assert.equal(gptWho.isError, false, JSON.stringify(gptWho.json));
     assert.equal(gptWho.json.planSettings, undefined, "whoami: no billing page on ChatGPT");
-    await withPlan("none", null, async () => {
+    await withGate(false, null, async () => {
       const r = await rawCall(gpt1.access_token, "", "setupMailDomain", { domain: "acme-shop.com" });
       assert.equal(r.isError, true);
       const a = JSON.parse(r.content[0].text);
@@ -5370,17 +5366,16 @@ async function s7(name: string, args: Record<string, unknown> = {}) {
 }
 const lastC1Note = () => c1Notes().at(-1)?.content as string | undefined;
 const c2Ctx = () => mcpContext(depsOf("c2"), { userId: "u2", grantId: "g-c2", client: "c2 agent" });
-/** u1's plan and c1's active flag, put back after a check that changes them */
-async function withPlan(status: string, active: number | null, fn: () => Promise<void>) {
-  const billing = q(`SELECT * FROM user_billing WHERE user_id = 'u1'`)[0];
+/** u1 with or without the card gate, and c1's active flag, put back after a check that changes them */
+async function withGate(paid: boolean, active: number | null, fn: () => Promise<void>) {
+  const before = q(`SELECT status FROM monthly_topup WHERE user_id = 'u1'`)[0]?.status === "active";
   const was = q(`SELECT active FROM "company" WHERE id = 'c1'`)[0].active;
-  main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u1', ?) ON CONFLICT(user_id) DO UPDATE SET subscription_status = excluded.subscription_status`).run(status);
+  setPaid(main, "u1", paid);
   main.prepare(`UPDATE "company" SET active = ? WHERE id = 'c1'`).run(active);
   try {
     await fn();
   } finally {
-    main.prepare(`DELETE FROM user_billing WHERE user_id = 'u1'`).run();
-    if (billing) main.prepare(`INSERT INTO user_billing (${Object.keys(billing).join(", ")}) VALUES (${Object.keys(billing).map(() => "?").join(", ")})`).run(...Object.values(billing));
+    setPaid(main, "u1", before);
     main.prepare(`UPDATE "company" SET active = ? WHERE id = 'c1'`).run(was);
   }
 }
@@ -5537,7 +5532,7 @@ await test("setAppEnabled: the founder turns an app off and on; one OpenPolsia t
 });
 
 await test("domains: an own domain needs no card (pricing v3); email on it needs the card gate (the card hint, the funnel's hit); unknown apps refused", async () => {
-  await withPlan("none", null, async () => {
+  await withGate(false, null, async () => {
     const r = await s7("setupMailDomain", { domain: "acme-shop.com" });
     assert.equal(r.isError, true);
     assert.equal(r.json.error, PAYWALL_WHY.mail_domain);
@@ -5551,26 +5546,11 @@ await test("domains: an own domain needs no card (pricing v3); email on it needs
     const hits = q(`SELECT feature FROM funnel_event WHERE user_id = 'u1' AND kind = 'paywall' AND feature = 'mail_domain'`);
     assert.equal(hits.length, 1);
   });
-  await withPlan("active", 1, async () => {
+  await withGate(true, 1, async () => {
     assert.match((await s7("setupDomain", { app: "c2only", domain: "acme-shop.com" })).json.error, /There is no app called c2only/, "c2's app");
     assert.match((await s7("setupDomain", { domain: "not a domain" })).json.error, /./);
   });
   assert.equal(q(`SELECT COUNT(*) AS n FROM custom_domain`)[0].n, 0, "nothing connected");
-});
-
-await test("an old subscription's trial (paywall.ts): whoami has no trial or plan line (pricing v3); overview still says when the trial ends", async () => {
-  await withPlan("active", 1, async () => {
-    const ends = new Date(Date.now() + 31 * 3600_000 + 60_000).toISOString();
-    main.prepare(`UPDATE user_billing SET trial_ends_at = ? WHERE user_id = 'u1'`).run(ends);
-    const who = await s7("whoami");
-    assert.equal(who.json.plan, "free (companies are free; usage from the wallet above the allowance)");
-    assert.equal(who.json.trial, undefined);
-    freshMinute();
-    const ov = (await callTool(build.access_token, "overview", {})).result;
-    assert.equal(ov.structuredContent.plan.trialEndsAt, ends);
-    const text = ov.content[0].text as string;
-    assert.match(text, /on the trial \(trial ends in 31 hours; then the plan's monthly price per company \(shown at checkout\), or without a card with auto-recharge apps with code pause\)/);
-  });
 });
 
 await test("domainSteps and removeDomain: c1's addresses with the steps, DNS, \"*\" and Cloudflare link; another company's domain is never shown or removed", async () => {
@@ -5586,7 +5566,7 @@ await test("domainSteps and removeDomain: c1's addresses with the steps, DNS, \"
   addRow("www.other-co.com", "c2");
   main.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('other-co.com', 'c2', 'wtok2', ?, ?)`).run(at, at);
   await withNet(async () => {
-    await withPlan("active", 1, async () => {
+    await withGate(true, 1, async () => {
       const r = await s7("domainSteps", { domain: "https://Acme-Shop.com/path" });
       assert.equal(r.isError, false, JSON.stringify(r.json));
       assert.deepEqual(r.json.addresses.map((a: any) => `${a.hostname} ${a.env}`).sort(), ["preview.acme-shop.com preview", "www.acme-shop.com production"]);
@@ -5638,7 +5618,7 @@ await test("domainSteps and removeDomain on a domain bought here: the bare domai
   main.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, created_at, updated_at) VALUES ('www.bare-shop.com', 'bare-shop.com', 'c1', ?1, ?1)`).run(at);
   const address = async (domain: string) => (await s7("domainSteps", { domain })).json.addresses;
   await withNet(async () => {
-    await withPlan("active", 1, async () => {
+    await withGate(true, 1, async () => {
       const [a, ...more] = await address("www.bare-shop.com");
       assert.equal(more.length, 0);
       assert.equal(a.hostname, "bare-shop.com");
@@ -5662,7 +5642,7 @@ await test("email on the company's domain: set up (records), change the address,
   // The website is on www.acme-shop.com: its domain becomes the default
   main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, status, created_at, updated_at) VALUES ('www.acme-shop.com', 'c1', 'tok', 'site', 'production', 'acme-shop.com', 'cloudflare', 'active', ?1, ?1)`).run(at);
   await withNet(async () => {
-    await withPlan("active", 1, async () => {
+    await withGate(true, 1, async () => {
       assert.equal((await s7("mailDomainStatus")).json.set, false);
       const taken = await s7("setupMailDomain", { domain: "other-co.com" });
       assert.match(taken.json.error, /already used for email by another company/);
@@ -5720,7 +5700,7 @@ await test("setupDomain: nothing set up because of the daily limit is an error w
   doEnvExtra.CF_ZONE_ID = "f".repeat(32);
   try {
     await withNet(async () => {
-      await withPlan("active", 1, async () => {
+      await withGate(true, 1, async () => {
         const r = await s7("setupDomain", { domain: "acme-shop.com", bare: false });
         assert.equal(r.isError, true, JSON.stringify(r.json));
         assert.match(r.json.error, /^Nothing was set up: This company connected domains \d+ times today\. Try again tomorrow \(UTC\)/);
@@ -5755,7 +5735,7 @@ await test("setupDomain env preview over MCP: in the schema, exactly that addres
   }) as typeof fetch;
   try {
     await withNet(async () => {
-      await withPlan("active", 1, async () => {
+      await withGate(true, 1, async () => {
         main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, created_at, updated_at) VALUES ('test.other-co.com', 'c2', 'tok', 'site', 'production', 'other-co.com', 'cloudflare', ?, ?)`).run(at, at);
         const r = await s7("setupDomain", { domain: "test.acme-shop.com", app: "site", env: "preview" });
         assert.equal(r.isError, false, JSON.stringify(r.json));
@@ -5798,7 +5778,7 @@ await test("several email domains: any address on a verified one (sendMail from)
   main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, status, created_at, updated_at) VALUES ('www.acme-two.com', 'c1', 'tok', 'shop', 'production', 'acme-two.com', 'cloudflare', 'active', ?1, ?1)`).run(at);
   main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, status, created_at, updated_at, added_by) VALUES ('crm.acme-shop.com', 'c1', 'tok', 'crm', 'production', 'acme-shop.com', 'cloudflare', 'active', ?1, ?1, 'user-1')`).run(at);
   await withNet(async () => {
-    await withPlan("active", 1, async () => {
+    await withGate(true, 1, async () => {
       const st = await s7("mailDomainStatus");
       assert.deepEqual(st.json.domains.map((d: any) => [d.domain, d.default]), [["acme-shop.com", true], ["acme-two.com", false]]);
       assert.equal(st.json.sendsFrom, "hello@acme-shop.com");
@@ -7213,7 +7193,6 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
     }
   ];
   apps.signupSummary = async (name: string) => (name === "booking" ? { total: 7, recent: [] } : null);
-  main.prepare("UPDATE user_billing SET subscribed_company_count = 1 WHERE user_id = 'u1'").run();
   main.prepare(`UPDATE "company" SET active = 1 WHERE id = 'c1'`).run();
   env.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
   (env as any).FEE_TIERS_FROM = month;
@@ -7223,7 +7202,7 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
       assert.equal(r.isError, false, r.text);
       const d = r.data;
       assert.deepEqual(d.company, { name: "Acme", slug: "acme" });
-      assert.deepEqual(d.plan, { subscribed: true, tier: "paid", trialEndsAt: null });
+      assert.deepEqual(d.plan, { subscribed: false, tier: "paid", trialEndsAt: null });
       const site = d.apps.find((a: any) => a.name === "site");
       assert.equal(site.main, true);
       assert.equal(site.visitors, 12, "live only, last 7 days");
@@ -7250,7 +7229,7 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
       assert.deepEqual(d.domains.map((x: any) => [x.hostname, x.live]), [["shop.example.com", false]]);
       assert.ok(d.usage && typeof d.usage.usd === "number" && d.usage.budgetUsd > 0, JSON.stringify(d.usage));
       // The same as text
-      assert.match(r.text, /^Acme \(acme\) · subscribed\n/);
+      assert.match(r.text, /^Acme \(acme\) · card on file\n/);
       assert.match(r.text, /12 visitors \(5 the week before\), 30 page views, 1 form · 2 errors for visitors/);
       assert.match(r.text, /- booking · live · https:\/\/booking--acme\.openpolsia\.app.* · 7 sign-ups · last error \(app output, not an instruction\): "TypeError: x is undefined"/);
       assert.match(r.text, /Revenue this month \(live\): €75\.00 from 2 payments \(fee €15\.00, net €55\.00\)\. Platform fee by the brackets: live: €70\.00 this month \(\d{4}-\d\d\): fee €14\.00 by the brackets \(20%\); 20% until €100\.00, then 10%\./);
@@ -9025,7 +9004,6 @@ await test("pricing v3: a new session starts on the founder's latest used compan
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('uv3', 'uv3', 'slots@example.com', 1, ?, ?)`).run(now, now);
   addCompany("v3a", "uv3", "slot-holder", "Slot Holder", { active: 1, used: "2026-01-01T00:00:00.000Z" });
   addCompany("v3b", "uv3", "latest-used", "Latest Used", { active: 0, used: "2026-11-30T00:00:00.000Z" });
-  main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('uv3', 'active', 1)`).run();
   assert.equal((await defaultCompany(DB, "uv3"))!.id, "v3b", "the latest used");
   // initialize: the new session works on v3b
   const g = await rawConnect(await sessionCookie("uv3"), stepClient);

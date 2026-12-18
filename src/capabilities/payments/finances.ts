@@ -10,8 +10,7 @@
 // - Prices are the code's that charges them, never worked out here: a
 //   domain's nextRenewalPriceCents (Cloudflare's + the margin it was bought
 //   with), a number's phone_number.monthly_micros (Twilio's + PHONE_MARKUP_BPS,
-//   fixed at purchase, charged monthly by phoneTick). The old Company plan's
-//   price isn't stored with its discounts: "—".
+//   fixed at purchase, charged monthly by phoneTick).
 // - All from D1, a few queries per view: no company DO. Wallet use is the
 //   ledger's spend kinds (SPEND_KINDS_SQL, as the statement and the monthly
 //   limit count it), by the month it was booked.
@@ -35,7 +34,7 @@ export interface FinCompany {
 /** Something charged again and again. usdMicros null: not known ("—"). */
 export interface Recurring {
   companyId: string | null;
-  kind: "domain" | "phone" | "social" | "monthly" | "plan";
+  kind: "domain" | "phone" | "social" | "monthly";
   what: string;
   usdMicros: number | null;
   per: "month" | "year";
@@ -133,11 +132,10 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
   const companies = o.companies ?? (await ownedCompanies(db, userId));
   const company = o.company ?? null;
   const only = company?.id ?? null;
-  const [domains, phones, monthly, plan, payments, uses, sales, stripe, ads, social] = await Promise.all([
+  const [domains, phones, monthly, payments, uses, sales, stripe, ads, social] = await Promise.all([
     ownedDomains(db, userId, only),
     ownedNumbers(db, userId, only),
     only ? null : db.prepare(`SELECT amount_cents, status, next_charge_at FROM monthly_topup WHERE user_id = ?`).bind(userId).first<{ amount_cents: number; status: string; next_charge_at: string | null }>().catch(failed("monthly", null)),
-    only ? null : db.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(userId).first<{ subscription_status: string | null }>().catch(failed("plan", null)),
     paymentsOf(db, userId, { companyId: only, limit: o.payments ?? 20 }),
     walletUses(db, userId, { companyId: only, since: monthsBack(now, (o.months ?? 6) - 1) }),
     salesOf(db, userId, { companyId: only, since: monthsBack(now, 0) }),
@@ -233,9 +231,6 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
       state: monthly.status === "paused" ? "paused" : monthly.status === "past_due" ? "failed" : "on",
       counted: false
     });
-  }
-  if (plan && ["active", "trialing", "past_due", "unpaid"].includes(String(plan.subscription_status))) {
-    recurring.push({ companyId: null, kind: "plan", what: "Company plan (old)", usdMicros: null, per: "month", next: null, state: plan.subscription_status === "active" || plan.subscription_status === "trialing" ? "on" : "failed", counted: false });
   }
   for (const s of stripe) alerts.push({ companyId: s.company_id, text: "Stripe paused live payments" });
   return {

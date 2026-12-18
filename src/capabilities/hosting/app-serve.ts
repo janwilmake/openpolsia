@@ -861,7 +861,7 @@ export function isNoindex(rec: AppRecord, noindex?: boolean): boolean {
  *  whether this request counts toward the daily limit. Visits to the
  *  website's pages don't count (the website never had a limit) when they
  *  are served from its files: a static website, its images, or the files
- *  of a worker website without the subscription. Requests that run worker
+ *  of a worker website without the paid limits. Requests that run worker
  *  code count. */
 export function visitGate(
   rec: AppRecord,
