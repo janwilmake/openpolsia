@@ -28,6 +28,7 @@ export const FULL_LINK: { mail: RegExp; why: string }[] = [
   { mail: /^(Sign in to|Inloggen bij|Anmelden bei|Connexion à|Inicia sesión en|Entrar em) /, why: "signs in: they see it is our site, and can open it in another browser" },
   { mail: /^Confirm: delete your .* account$/, why: "deletes the account: they see it is our site" },
   { mail: /^Confirm forwarding of email for /, why: "to someone who may not know us: they see where it goes" },
+  { mail: /^Confirm your email address for /, why: "to someone who may not know us (a domain's registrant): they see where it goes" },
   { mail: /^We received your report/, why: "to someone who may not know us: they see where it goes" },
   { mail: / invites you to connect your social accounts$/, why: "confirms their address, to someone who may not know us" },
   { mail: /^Hand .* over to .*\?$/, why: "gives a company away: they see it is our site" }

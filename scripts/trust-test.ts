@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { SECURITY_CONTACTS, SECURITY_TXT_EXPIRES } from "../src/platform/pages/guides";
+import { REGISTRANT_CONFIRM_PATH } from "../src/capabilities/domains/registrant-email";
+import { sha256Hex } from "../src/platform/encode";
 import { forgetStatus } from "../src/platform/status";
 import { INCIDENTS } from "../src/platform/incidents";
 import { dashboardHTML } from "../src/platform/pages/account-pages";
@@ -40,6 +42,9 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
+// (for /domain-confirm: the link's table, the company's name)
+main.exec(readFileSync(join(ROOT, "migrations/0181_registrant_email.sql"), "utf8").split("-- The proof kept")[0]);
+main.exec(`CREATE TABLE IF NOT EXISTS "company" (id TEXT PRIMARY KEY, name TEXT); INSERT INTO "company" (id, name) VALUES ('c1', 'Acme')`);
 let queries = 0;
 let dbDown = false;
 const stmt = (q: string, args: unknown[] = []): any => ({
@@ -183,10 +188,27 @@ await test("/domain-data on both brands: what the law wants public (what we keep
     const html = (await res.text()).replace(/\s+/g, " ");
     for (const id of ["keep", "check", "public", "request"]) assert.ok(html.includes(`id="${id}"`), `${host}: #${id}`);
     assert.ok(html.includes("at the latest within 72 hours") && html.includes('href="mailto:support@firmkit.ai"'), host);
-    assert.ok(html.includes("Not clicked within 15 days") && html.includes("At least two years after the domain ends"), host);
+    assert.ok(html.includes("Not clicked within 15 days") && html.includes("Not confirmed: nothing is bought") && html.includes("At least two years after the domain ends"), host);
     assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
     if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
     assert.ok((await (await call(`https://${host}/security`)).text()).includes('href="/domain-data"'), `${host}: linked from /security`);
+  }
+});
+
+await test("/domain-confirm/<token> on both brands, signed out: a button, only its same-site POST confirms; not for search engines", async () => {
+  for (const [i, host] of SITES.entries()) {
+    const token = "opdc_" + String(i).repeat(43);
+    main.prepare(`INSERT INTO registrant_email_link (token_hash, email, user_id, company_id, domain, created_at, expires_at) VALUES (?, 'kim@klant.example', 'u1', 'c1', 'klant.nl', '', ?)`).run(await sha256Hex("domain-confirm:" + token), Date.now() + 60_000);
+    const url = `https://${host}${REGISTRANT_CONFIRM_PATH}${token}`;
+    const post = (site: string) => worker.fetch(new Request(url, { method: "POST", headers: { "sec-fetch-site": site } }), env, ctx);
+    const confirmed = () => main.prepare(`SELECT COUNT(*) AS n FROM registrant_email_link WHERE confirmed_at IS NOT NULL`).get()!.n;
+    const html = await (await call(url)).text();
+    assert.ok(html.includes("kim@klant.example") && html.includes(`klant.nl through ${host === "firmkit.ai" ? "Firmkit" : "OpenPolsia"}`) && html.includes('method="post"') && html.includes("noindex"), host);
+    if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
+    assert.equal((await post("cross-site")).status, 403, host);
+    assert.equal(confirmed(), i, `${host}: not yet`);
+    assert.equal((await post("same-origin")).status, 200, host);
+    assert.equal(confirmed(), i + 1, host);
   }
 });
 
