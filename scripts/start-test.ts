@@ -254,7 +254,9 @@ const count = (step: string, detail = "") => Number(q(`SELECT COALESCE(SUM(n), 0
 
 await test("landing: one promise, the AIs, Start (then the interview), Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
   const html = await (await new Browser().get("/")).text();
-  assert.equal((html.match(/class="cta[ "]/g) || []).length, 1);
+  // One Start, and the same in the bar a phone keeps at the bottom once it scrolled out of view (Matt, 18 Dec 2026)
+  assert.equal((html.match(/class="cta[ "]/g) || []).length, 2);
+  assert.ok(html.includes('<div class="sticky-start" id="sticky-start"><a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">Start<svg'));
   // Start (18 Dec 2026): sign in, then the interview by their own AI (first-run.ts); no website field on the home page
   assert.ok(html.includes('<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">Start<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>'));
   assert.ok(!html.includes('action="/waitlist"') && !html.includes('id="w-url"'), "no field");
@@ -273,35 +275,33 @@ await test("landing: one promise, the AIs, Start (then the interview), Sign in; 
   const line = "Website, email, payments and customers, from the AI you already use.";
   assert.ok(html.includes(`<meta name="description" content="${line}" />`) && html.includes(`<meta property="og:description" content="${line}" />`));
   // The chat: Claude, the ask, the brand, the steps, networks it really posts to
-  assert.ok(html.includes("Using OpenPolsia") && html.includes("rosebakery.com</a>") && html.includes("Scheduled Friday 9:00") && ["Cloudflare", "Stripe", "Email", "Instagram", "TikTok", "Snapchat", "LinkedIn", "X", "Threads"].every((n) => html.includes(`aria-label="${n}"`)) && html.includes('class="call"'));
+  assert.ok(html.includes("Using OpenPolsia") && html.includes('<span class="site">rosebakery.com</span>') && html.includes("Scheduled Friday 9:00") && ["Cloudflare", "Stripe", "Email", "Instagram", "TikTok", "Snapchat", "LinkedIn", "X", "Threads"].every((n) => html.includes(`aria-label="${n}"`)) && html.includes('class="call"'));
   assert.ok(html.includes("prefers-reduced-motion"));
   assert.doesNotMatch(html, /\{\{|\{brand\}|\{grok\}|\{claude\}|<script[^>]+src=|<!--lp:/);
   const fk = await (await new Browser(CHROME, FIRMKIT).get("/")).text();
   assert.doesNotMatch(fk, /\{\{|\{brand\}/);
   assert.ok(fk.includes("Using Firmkit") && !fk.includes("Using OpenPolsia"));
-  // Three scenes, a carousel: only the first shown without script; arrows and dots with names
-  assert.equal((html.match(/<section class="scene/g) || []).length, 3);
-  assert.ok(html.includes('<section class="scene on" aria-roledescription="slide" aria-label="Example 1 of 3">') && (html.match(/aria-label="Example [23] of 3"[^>]*hidden>/g) || []).length === 2);
-  assert.ok(html.includes('aria-live="polite"') && (html.match(/<button type="button" class="seg" aria-label="Example [123] of 3"/g) || []).length === 3 && !html.includes('class="prev"'));
-  assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Schedule this") && html.includes('<img class="photo" src="/landing/bread.webp" width="320" height="320" alt="A photo of fresh bread">'));
-  // The three bars above the phone, under the caption, not in it; no other dots (a swipe moves the scene)
-  const cap = html.indexOf('<p class="cap"'), nav = html.indexOf('<div class="nav">'), dev = html.indexOf('<div class="device">');
-  assert.ok(cap > 0 && cap < nav && nav < dev, "caption, bars, phone");
+  // Four scenes, a carousel: only the first shown without script (Jan, 18 Dec 2026: four, conversion added)
+  assert.equal((html.match(/<section class="scene/g) || []).length, 4);
+  assert.ok(html.includes('<section class="scene on" aria-roledescription="slide" aria-label="Example 1 of 4">') && (html.match(/aria-label="Example [234] of 4"[^>]*hidden>/g) || []).length === 3);
+  // Each bar has its header, and is a button to its scene
+  const tabs = ["Websites &amp; payments", "Send newsletters", "Optimise conversion", "Manage socials"];
+  tabs.forEach((t, i) => assert.ok(new RegExp(`<button type="button" class="seg" aria-label="${t}, Example ${i + 1} of 4"[^>]*><span>${t}</span><i></i></button>`).test(html), t));
+  assert.ok(html.includes('aria-live="polite"') && (html.match(/class="seg"/g) || []).length === 4 && !html.includes('class="prev"'));
+  assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Post this on our socials, Friday 9:00") && html.includes('<img class="photo" src="/landing/bread.webp" width="320" height="320" alt="A photo of fresh bread">'));
+  // Scene 3: why people don't order, what changed, the example's number
+  assert.ok(html.includes("Why aren't people ordering?") && html.includes("Most visitors leave at the menu") && html.includes("Order button now sticks at the top") && html.includes("Testing both versions") && html.includes("<span>Orders this week</span><b>↑ 18%</b>"));
+  // The bars (with their headers) above the phone, not in it; no other caption or dots (a swipe moves the scene)
+  const nav = html.indexOf('<div class="nav">'), dev = html.indexOf('<div class="device">');
+  assert.ok(nav > 0 && nav < dev && !html.includes('class="cap"') && !html.includes("Your website in minutes"), "bars, phone");
   assert.ok(html.includes('root.addEventListener("pointermove"') && html.includes("function swipeTo(dir)"));
-  // A caption per scene, the first shown without script
-  assert.ok(html.includes('<p class="cap" aria-hidden="true"><span class="on">Your website in minutes</span><span>Your story, in everyone&#39;s inbox</span>') || html.includes("<span>Your story, in everyone's inbox</span>"));
-  // The newsletter's draft, and the demo site's link that goes nowhere yet
-  assert.ok(html.includes('<div class="mailc seq">') && html.includes("To: 5,233 subscribers") && html.includes('data-wait=".b1"') && html.includes('Live on <a class="site" href="#">rosebakery.com</a>'));
-  // The modal: the demo site and the newsletter, their photos only inside templates (fetched when it opens)
-  assert.ok(html.includes('<div class="modal" id="lpm" role="dialog" aria-modal="true" aria-labelledby="lpm-t" hidden>') && html.includes('<template id="t-site"') && html.includes('<template id="t-mail"'));
-  const outside = html.replace(/<template[\s\S]*?<\/template>/g, "");
-  assert.deepEqual([...outside.matchAll(/<img[^>]+src="([^"]+)"/g)].map((m) => m[1]), ["/landing/bread.webp"], "the page loads one photo");
-  assert.ok(html.includes("€6.50") && html.includes("Pre-order for Saturday") && html.includes('data-thanks="Thanks! See you in your inbox."'));
-  for (const f of ["site-hero", "croissant", "cinnamon", "buns", "mail-hero"]) {
-    const r = await new Browser().get(`/landing/${f}.webp`);
-    assert.equal(r.headers.get("content-type"), "image/webp", f);
-    assert.ok((await r.arrayBuffer()).byteLength < 40_000, f);
-  }
+  // The newsletter's draft, and the demo site's address (not a link)
+  assert.ok(html.includes('<div class="mailc seq">') && html.includes("To: 5,233 subscribers") && html.includes('data-wait=".b1"') && html.includes('Live on <span class="site">rosebakery.com</span>'));
+  // The demo taps Send itself (Jan, 18 Dec 2026: almost no one taps it); nothing in the phone opens an overlay
+  assert.ok(html.includes("later(1400, function () { if (waiting) waiting(); });") && html.includes(".mailc .b1.tap::after"));
+  assert.ok(!/id="lpm"|<template id="t-(site|mail)"|class="modal"|openModal|Pre-order for Saturday|€6\.50/.test(html), "no overlay");
+  assert.deepEqual([...html.matchAll(/<img[^>]+src="([^"]+)"/g)].map((m) => m[1]), ["/landing/bread.webp"], "the page loads one photo");
+  for (const f of ["site-hero", "croissant", "cinnamon", "buns", "mail-hero"]) assert.equal((await new Browser().get(`/landing/${f}.webp`)).headers.get("content-type") === "image/webp", false, f);
   const photo = await new Browser().get("/landing/bread.webp");
   assert.equal(photo.status, 200);
   assert.equal(photo.headers.get("content-type"), "image/webp");
@@ -1183,7 +1183,7 @@ await test("landing: an address per language with canonical and hreflang; the ro
     assert.ok(html.includes(`<html lang="${langTag(lang)}">`) && html.includes(`<link rel="canonical" href="${ORIGIN}${landingPath(lang)}" />`), lang);
     for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `${lang} > ${l}`);
     assert.ok(html.includes(`hreflang="x-default" href="${ORIGIN}/" />`));
-    assert.equal((html.match(/class="cta[ "]/g) || []).length, 1);
+    assert.equal((html.match(/class="cta[ "]/g) || []).length, 2);
     // The line names the two AIs (chips), the description says what it does
     const { sub, description, start } = LANGS[lang].landing;
     assert.ok(sub.includes("{grokBot}") && sub.includes("{claude}"), lang);

@@ -57,9 +57,15 @@ export function joinForm(lang: Lang, v: JoinField): string {
  *  AI (first-run.ts), and the line under it */
 export function startButton(lang: Lang): string {
   const s = stringsOf(lang).landing;
-  return `<div class="joins"><div class="join"><a class="cta start" href="${FIRST_RUN}" data-sign-in data-next="${FIRST_RUN}">${esc(s.start)}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a></div>
+  return `<div class="joins"><div class="join">${startLink(lang)}</div>
     <p class="snote">${esc(s.startNote)}</p></div>`;
 }
+const startLink = (lang: Lang): string =>
+  `<a class="cta start" href="${FIRST_RUN}" data-sign-in data-next="${FIRST_RUN}">${esc(stringsOf(lang).landing.start)}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>`;
+/** The same Start, in a bar at the bottom of a phone's screen once the
+ *  hero's Start has scrolled out of view (Matt, 18 Dec 2026: watching the
+ *  demo, you lose the button). Its look and its script: public/mcp.html */
+export const stickyStart = (lang: Lang): string => `<div class="sticky-start" id="sticky-start">${startLink(lang)}</div>`;
 /** (first-run.ts FIRST_RUN_PATH: not imported, so this page's code stays small) */
 const FIRST_RUN = "/start/interview";
 
