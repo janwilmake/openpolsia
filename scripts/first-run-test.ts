@@ -143,7 +143,7 @@ const idOf = (email: string) => q(`SELECT id FROM "user" WHERE email = ?`, email
 
 // ---------- /start.md ----------
 
-await test("/start.md: public on both brands, markdown, each brand's words only; short enough to paste whole; the rules it must say (one top challenge, the AI does the work, a running site stays where it is, both links); robots.txt lets AIs read it", async () => {
+await test("/start.md: public on both brands, markdown, each brand's words only; short enough to paste whole; the rules it must say (one top challenge, the AI does the work, a running site stays where it is, both links, widgets with a text fallback); robots.txt lets AIs read it", async () => {
   const op = await new Browser().get("/start.md");
   assert.equal(op.status, 200);
   assert.equal(op.headers.get("content-type"), "text/markdown; charset=utf-8");
@@ -169,6 +169,11 @@ await test("/start.md: public on both brands, markdown, each brand's words only;
     "about 8 lines",
     "\"I do\" (you, their AI) and \"You do\"",
     "don't dare to post or reach out",
+    "Visual when you can: your app's widgets (Claude's inline visuals). Plain text without them or by voice.",
+    "A widget can't save or send: what they tap or type comes back as their next message.",
+    "option buttons that send the answer as their next message; as text, numbered options",
+    "a card with the top challenge, the table, the 7 days as a timeline or step cards, at most one chart and only with real numbers",
+    "As a widget: a big button to that link, a smaller one to the paste page.",
     "Shall I save this plan and build day 1 with you?",
     "You are Claude (web, desktop or phone): give them https://openpolsia.com/add: 3 steps and a button",
     "Always give a second, smaller line under it: \"Not now? Save the plan here: https://openpolsia.com/start/plan\"",
