@@ -14,7 +14,7 @@ import { sitePage } from "../site-seo";
 import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { JOIN_FORM_CSS, JOIN_SCRIPT, SIGN_IN_WINDOW_CSS, joinForm, signInWindow, startButton } from "./join";
+import { JOIN_FORM_CSS, JOIN_SCRIPT, SIGN_IN_WINDOW_CSS, joinForm, signInWindow, startButton, stickyStart } from "./join";
 import { withMicrosoft } from "./sign-in-choices";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
@@ -149,6 +149,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   // comes back here to fix what a POST to /waitlist sent (form)
   const phs = [`linkedin.com/in/${s.phName}`, DEMO_SITE.label, `instagram.com/${s.phName}`];
   parts.joinForm = form ? joinForm(lang, { placeholder: phs[0], examples: phs, value: form.url, error: form.error }) : startButton(lang);
+  parts.stickyStart = form ? "" : stickyStart(lang);
   parts.joinCss = JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS;
   parts.signInWindow = signInWindow(lang);
   parts.joinScript = JOIN_SCRIPT;

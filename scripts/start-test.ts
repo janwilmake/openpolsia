@@ -254,7 +254,9 @@ const count = (step: string, detail = "") => Number(q(`SELECT COALESCE(SUM(n), 0
 
 await test("landing: one promise, the AIs, Start (then the interview), Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
   const html = await (await new Browser().get("/")).text();
-  assert.equal((html.match(/class="cta[ "]/g) || []).length, 1);
+  // One Start, and the same in the bar a phone keeps at the bottom once it scrolled out of view (Matt, 18 Dec 2026)
+  assert.equal((html.match(/class="cta[ "]/g) || []).length, 2);
+  assert.ok(html.includes('<div class="sticky-start" id="sticky-start"><a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">Start<svg'));
   // Start (18 Dec 2026): sign in, then the interview by their own AI (first-run.ts); no website field on the home page
   assert.ok(html.includes('<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">Start<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>'));
   assert.ok(!html.includes('action="/waitlist"') && !html.includes('id="w-url"'), "no field");
@@ -1183,7 +1185,7 @@ await test("landing: an address per language with canonical and hreflang; the ro
     assert.ok(html.includes(`<html lang="${langTag(lang)}">`) && html.includes(`<link rel="canonical" href="${ORIGIN}${landingPath(lang)}" />`), lang);
     for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `${lang} > ${l}`);
     assert.ok(html.includes(`hreflang="x-default" href="${ORIGIN}/" />`));
-    assert.equal((html.match(/class="cta[ "]/g) || []).length, 1);
+    assert.equal((html.match(/class="cta[ "]/g) || []).length, 2);
     // The line names the two AIs (chips), the description says what it does
     const { sub, description, start } = LANGS[lang].landing;
     assert.ok(sub.includes("{grokBot}") && sub.includes("{claude}"), lang);

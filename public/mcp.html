@@ -20,6 +20,9 @@
       --card: #fff;
       --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
       --serif: Georgia, 'Times New Roman', serif;
+      /* One spacing scale for the page: 4 8 12 16 24 32 48 64 */
+      --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px; --s8: 64px;
+      --gutter: 28px;
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -42,13 +45,15 @@
       flex-direction: column;
     }
     a { color: inherit; }
-    .wrap { width: 100%; max-width: 1040px; margin: 0 auto; padding: 0 28px; }
+    .wrap { width: 100%; max-width: 1040px; margin: 0 auto; padding: 0 max(var(--gutter), env(safe-area-inset-right, 0px)) 0 max(var(--gutter), env(safe-area-inset-left, 0px)); }
+    @media (min-width: 1280px) { .wrap { max-width: 1180px; } }
+    @media (max-width: 480px) { :root { --gutter: 20px; } }
 
     nav {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding-top: 28px;
+      padding-top: var(--s5);
     }
     .brand {
       display: flex;
@@ -61,13 +66,18 @@
     }
     .brand svg { width: 26px; height: 26px; }
     .links { display: flex; align-items: center; gap: 24px; font-family: var(--sans); font-size: 15px; }
-    .links a { text-decoration: none; color: var(--muted); white-space: nowrap; }
+    .links a { text-decoration: none; color: var(--muted); white-space: nowrap; display: inline-flex; align-items: center; min-height: 44px; }
     .links a:hover { color: var(--ink); }
 
-    main.wrap { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 48px; padding-top: clamp(40px, 8vh, 110px); padding-bottom: 40px; }
+    main.wrap { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--s7); padding-top: clamp(var(--s5), 4vh, var(--s8)); padding-bottom: var(--s7); }
     @media (min-width: 960px) {
-      main.wrap { grid-template-columns: minmax(0, 1fr) 340px; align-items: center; gap: 56px; padding-top: 4px; padding-bottom: 8px; }
-      h1 { font-size: clamp(40px, 4.7vw, 62px); }
+      main.wrap { grid-template-columns: minmax(0, 1fr) 340px; align-items: center; gap: clamp(var(--s8), 6vw, 112px); padding-top: var(--s6); padding-bottom: var(--s7); }
+      h1 { font-size: clamp(40px, 4.4vw, 64px); }
+    }
+    /* A big screen: the phone a little larger, still beside the text */
+    @media (min-width: 1600px) and (min-height: 960px) {
+      main.wrap { grid-template-columns: minmax(0, 1fr) 380px; }
+      .demo-col { zoom: 1.12; }
     }
     h1 {
       font-size: clamp(38px, 5.4vw, 66px);
@@ -75,6 +85,7 @@
       letter-spacing: -1.5px;
       font-weight: 700;
       max-width: 18ch;
+      text-wrap: balance;
     }
     h1 em { font-style: italic; color: var(--forest); }
     .sub {
@@ -83,7 +94,7 @@
       line-height: 1.6;
       color: var(--muted);
       max-width: 36em;
-      margin-top: 22px;
+      margin-top: var(--s4);
     }
     .app { display: inline-flex; align-items: center; gap: 7px; color: var(--ink); font-weight: 600; white-space: nowrap; vertical-align: middle; margin-top: -0.2em; }
     .app .ic { display: inline-grid; place-items: center; width: 1.6em; height: 1.6em; border-radius: 22%; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.22); }
@@ -91,7 +102,7 @@
 
     .hero { --j-text: var(--ink); --j-bg: var(--card); --j-ink: var(--ink); --j-ph: var(--muted); --j-line: var(--rule); --j-ring: var(--leaf-line); }
     {{joinCss}}
-    .joins { margin-top: 30px; }
+    .joins { margin-top: var(--s6); }
     .cta {
       flex: none;
       font-family: var(--sans);
@@ -112,12 +123,12 @@
     .cta:hover { transform: translateY(-1px); }
     .cta:hover svg { transform: translateX(2px); }
     .cta:focus-visible, a:focus-visible { outline: 3px solid var(--forest); outline-offset: 3px; }
-    .nobiz { margin-top: 10px; max-width: 560px; font-family: var(--sans); font-size: 14px; line-height: 1.45; color: var(--muted); }
+    .nobiz { margin-top: var(--s2); max-width: 560px; font-family: var(--sans); font-size: 14px; line-height: 1.45; color: var(--muted); }
     .err { color: #b3261e; }
     @media (prefers-color-scheme: dark) { .err { color: #f2b8b5; } }
 
     /* The demo: what the scene shows, then the Claude app on a phone */
-    .demo-col { justify-self: center; display: flex; flex-direction: column; align-items: center; gap: 10px; width: 340px; max-width: 100%; }
+    .demo-col { justify-self: center; display: flex; flex-direction: column; align-items: center; gap: var(--s3); width: 340px; max-width: 100%; }
     .cap { display: grid; text-align: center; font-size: 19px; line-height: 1.25; letter-spacing: -0.2px; }
     .cap span { grid-area: 1 / 1; opacity: 0; transition: opacity 0.5s ease; }
     .cap span.on { opacity: 1; }
@@ -261,8 +272,35 @@
     }
     footer a { color: var(--muted); text-underline-offset: 2px; }
 
+    /* Start, kept in reach on a phone: a bar at the bottom once the hero's
+       Start is out of view, gone when it's back (the script below). Fixed,
+       so nothing moves; under the modal and the sign-in window */
+    .sticky-start { display: none; }
+    @media (max-width: 720px) {
+      .sticky-start {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+        display: flex;
+        padding: var(--s3) max(var(--gutter), env(safe-area-inset-right, 0px)) max(var(--s3), env(safe-area-inset-bottom, 0px)) max(var(--gutter), env(safe-area-inset-left, 0px));
+        background: var(--paper);
+        border-top: 1px solid var(--rule);
+        transform: translateY(100%);
+        visibility: hidden;
+        transition: transform 0.22s ease, visibility 0s linear 0.22s;
+      }
+      .sticky-start.on { transform: none; visibility: visible; transition: transform 0.22s ease; }
+      .sticky-start .cta { flex: 1; justify-content: center; height: 52px; font-size: 18px; text-decoration: none; }
+      /* room under the footer, so the bar never covers its last links */
+      footer { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+    }
+
     @media (max-width: 640px) {
       .links { gap: 18px; }
+    }
+    /* A phone: Start across the column, as wide as the bar it becomes */
+    @media (max-width: 480px) {
+      .hero .join .start { flex: 1 1 100%; justify-content: center; }
+      footer { gap: 0 var(--s5); }
+      footer a, footer span { display: inline-flex; align-items: center; min-height: 40px; }
     }
     @media (max-width: 420px) {
       .brand { font-size: 19px; gap: 8px; white-space: nowrap; }
@@ -270,7 +308,7 @@
       .links { gap: 14px; font-size: 14px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .scene li, .scene.slide { transition: none; }
+      .scene li, .scene.slide, .sticky-start, .sticky-start.on { transition: none; }
       .play li.seq.now i { animation: none; }
     }
     /* The modal: the demo bakery's site, or the newsletter as an email */
@@ -430,6 +468,7 @@
       <a href="mailto:support@firmkit.ai">support@firmkit.ai</a>
     </footer>
   </div>
+  {{stickyStart}}
   {{signInWindow}}
   <script>{{joinScript}}</script>
   <script>
@@ -439,6 +478,17 @@
     (function () {
       var input = document.getElementById("w-url");
       if (input && !location.hash && window.matchMedia("(pointer: fine)").matches && (!document.activeElement || document.activeElement === document.body)) input.focus({ preventScroll: true });
+    })();
+    // The sticky Start (phones, see its CSS): on while the hero's Start is
+    // above the screen, off when it's back in view
+    (function () {
+      var bar = document.getElementById("sticky-start"), start = document.querySelector(".hero .start");
+      if (!bar || !start || !window.IntersectionObserver) return;
+      var seen = new IntersectionObserver(function (es) {
+        var e = es[es.length - 1];
+        bar.classList.toggle("on", !e.isIntersecting && e.boundingClientRect.top < 0);
+      });
+      seen.observe(start);
     })();
     // The demo: three scenes, each its own chat played in order: a prompt is
     // typed in the compose bar and sent, then the steps, one at a time (the
