@@ -306,7 +306,7 @@ To change it or put it live:
 
 Jan is still a member of your company, to help. To end that, click "Remove Jan": {site}/dashboard`
   },
-  // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number
+  // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number; {ai}: Claude or Grok Bot
   interview: {
     title: "Let your AI interview you",
     sub: "5 minutes. It looks at your business or idea, asks a few questions and makes a 7-day plan. Your AI does the work; you say yes.",
@@ -315,6 +315,7 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     message: "Read {url} and follow it: interview me about my business and make my 7-day plan. If you can't open links, tell me and I'll paste it.",
     connectLink: "At the end, to save the plan and build day 1, give me this link to connect {brand}: {link}",
     connectSelf: "At the end, to save the plan and build day 1, add the {brand} MCP server for me: {link}",
+    connectSelfElse: "If that doesn't work, give me this link: {link}",
     emailPlan: "If I'd rather not connect now, help me email the plan to {address}.",
     mailSavedSubject: "Your plan is saved",
     mailSaved: "Got it, your plan is saved. Connect {brand} to your AI and it builds day 1 with you: {link}",
@@ -324,10 +325,17 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     mailKept: "You already have a saved plan, and this one came from another address than the one you signed up with, so I kept the one you had. Send it from that address, or paste it here: {link}",
     mailSignInSubject: "Sign in first",
     mailSignIn: "Sign in at {link} first, then send your plan again from the address you signed up with.",
-    addTitle: "Add {brand} to Claude",
-    addStep1: "Tap the button. Claude's Add connector form opens, filled in: tap Add.",
-    addStep2: "Tap Connect and sign in to {brand}.",
-    addStep3: "Back in your chat, turn {brand} on (the + or tools menu) and say: save the plan.",
+    addTitle: "Add {brand} to {ai}",
+    addChoose: "Add {brand} to your AI",
+    addOther: "Another AI",
+    addClaude1: "Sign in to Claude in your browser: claude.ai",
+    addClaude2: "Tap {button} below. Claude's form opens, filled in: tap Add.",
+    addClaude3: "Tap Connect if it asks, then Allow, so Claude may connect with {brand}.",
+    addGrokBot1: "In the same chat, Grok Bot offers to add {brand}. If not, send it the message below.",
+    addGrokBot2: "Tap Connect on the card it shows, within about 10 minutes.",
+    addGrokBot3: "Sign in to {brand} if it asks, then tap Allow.",
+    addGrokBotAsk: "Add this MCP server: {link}",
+    addBack: "Go back to the same chat with {ai} and say: I connected",
     addButton: "Add to Claude",
     send: "It opens with the first message filled in. Press send.",
     other: "Another AI? Copy this message",
