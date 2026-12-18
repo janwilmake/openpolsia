@@ -1,4 +1,4 @@
-// The first run's two pages (first-run.ts), in the start flow's look
+// The first run's pages (first-run.ts), in the start flow's look
 // (start-pages.ts shell), light and dark, every text in strings/
 // (interview). Links and plain forms: they work without script; the one
 // small script only copies.
@@ -7,8 +7,10 @@
 // AI with the message filled in (through /start/interview/go/<ai>, which
 // counts the click); right under them a person instead (Jan's /call, or a
 // number Jan calls: /waitlist/call); then the message and the whole
-// interview to copy for another AI, and the paste page.
-// /start/plan: the summary and the plan their AI wrote, pasted and kept.
+// interview to copy for another AI.
+// /start/plan: the summary and the plan their AI wrote, pasted and kept (old
+// links only: linked from nowhere since 18 Dec; the plan comes by email).
+// /add, /add/claude, /add/grok-bot: connect the founder's AI (which AI; its 4 steps).
 import type { Brand } from "../brand";
 import { fill, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
@@ -43,8 +45,8 @@ const PERSON = (lang: Lang) => {
 };
 
 /** /start/interview. message: the one the buttons fill in; skill: start.md
- *  as served here; saved: they pasted a plan already */
-export function interviewPageHTML(v: FirstRunView, o: { message: string; skill: string; saved: boolean }): string {
+ *  as served here */
+export function interviewPageHTML(v: FirstRunView, o: { message: string; skill: string }): string {
   const t = stringsOf(v.lang);
   const s = t.interview;
   const ai = (ref: "claude" | "grok-bot", hint: string) => {
@@ -62,7 +64,6 @@ ${PERSON(v.lang)}
 <div class="more">
 <details><summary>${esc(s.other)}</summary>${copyBox(t, o.message, { say: true })}</details>
 <details><summary>${esc(s.whole)}</summary>${copyBox(t, o.skill)}</details>
-<p class="note">${o.saved ? `${icon("check")} ` : ""}${esc(s.pasteAsk)} <a href="/start/plan">${esc(s.pasteLink)}</a></p>
 </div>`,
     { script: copyScript(t), css: CSS }
   );
@@ -93,25 +94,52 @@ ${PERSON(v.lang)}
   );
 }
 
-/** The short connect link (first-run.ts CONNECT_PATH): the 3 steps, Jan's
- *  video when there is one, and the button to Claude's form (counted) */
-export function connectPageHTML(v: FirstRunView, o: { video: string }): string {
+/** The short connect link with no AI (first-run.ts CONNECT_PATH): which AI.
+ *  Claude and Grok Bot have their own steps; another AI: the guide (/start/ai) */
+export function connectChooserHTML(v: FirstRunView): string {
   const s = stringsOf(v.lang).interview;
-  const b = { brand: v.brand.name };
-  const video = /^https:\/\//.test(o.video) ? `<div class="video"><iframe src="${esc(o.video)}" title="${esc(fill(s.addTitle, b))}" allow="fullscreen; picture-in-picture" loading="lazy"></iframe></div>` : "";
+  const title = fill(s.addChoose, { brand: v.brand.name });
+  const ai = (ref: "claude" | "grok-bot", hint: string) => {
+    const c = CLIENTS.find((x) => x.ref === ref)!;
+    return `<li><a class="opt" href="/add/${ref}"><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}<small>${esc(hint)}</small></span>${icon("arrow")}</a></li>`;
+  };
   return shell(
     { ...v, inApp: false },
-    fill(s.addTitle, b),
-    `<h1>${esc(fill(s.addTitle, b))}</h1>
-${video}<ol class="steps">
-<li>${esc(fill(s.addStep1, b))}</li>
-<li>${esc(fill(s.addStep2, b))}</li>
-<li>${esc(fill(s.addStep3, b))}</li>
-</ol>
-<p><a class="btn full" href="/start/add/claude" rel="noopener">${esc(s.addButton)}</a></p>
-<p class="note">${esc(s.pasteAsk)} <a href="/start/plan">${esc(s.pasteLink)}</a></p>
+    title,
+    `<h1>${esc(title)}</h1>
+<ul class="opts big">${ai("claude", s.claudeHint)}${ai("grok-bot", s.grokBotHint)}<li><a class="opt" href="/start/ai">${esc(s.addOther)}${icon("arrow")}</a></li></ul>
 ${PERSON(v.lang)}`,
-    { css: CSS + CONNECT_CSS }
+    { css: CSS }
+  );
+}
+
+/** One AI's connect page (first-run.ts ADD_PATHS): 4 steps, the last one
+ *  back to the same chat to say "I connected" (start.md then checks it).
+ *  Claude: Jan's video when there is one, and the button to Claude's form
+ *  (counted). Grok Bot adds it itself; the message to ask it, to copy. */
+export function connectPageHTML(v: FirstRunView, o: { ai: "claude" | "grok-bot"; video: string; mcpUrl: string }): string {
+  const t = stringsOf(v.lang);
+  const s = t.interview;
+  const name = CLIENTS.find((x) => x.ref === o.ai)!.name;
+  const b = { brand: v.brand.name, ai: name, button: s.addButton };
+  const title = fill(s.addTitle, b);
+  const claude = o.ai === "claude";
+  const video = claude && /^https:\/\//.test(o.video) ? `<div class="video"><iframe src="${esc(o.video)}" title="${esc(title)}" allow="fullscreen; picture-in-picture" loading="lazy"></iframe></div>` : "";
+  const steps = claude ? [s.addClaude1, s.addClaude2, s.addClaude3, s.addBack] : [s.addGrokBot1, s.addGrokBot2, s.addGrokBot3, s.addBack];
+  const action = claude
+    ? `<p><a class="btn full" href="/start/add/claude" rel="noopener">${esc(s.addButton)}</a></p>`
+    : copyBox(t, fill(s.addGrokBotAsk, { link: o.mcpUrl }), { say: true });
+  return shell(
+    { ...v, inApp: false },
+    title,
+    `<h1>${esc(title)}</h1>
+${video}<ol class="steps">
+${steps.map((x) => `<li>${esc(fill(x, b))}</li>`).join("\n")}
+</ol>
+${action}
+${PERSON(v.lang)}
+<p class="foot"><a href="/add?choose=1">${esc(s.addOther)}</a></p>`,
+    { css: CSS + CONNECT_CSS, ...(claude ? {} : { script: copyScript(t) }) }
   );
 }
 const CONNECT_CSS = `

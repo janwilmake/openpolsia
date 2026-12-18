@@ -15,8 +15,9 @@
 //      a link; the other AIs' steps on our site), the company by the
 //      start-my-business skill, the plan as plans/first-7-days.md and the
 //      summary in FIRM.md;
-//   4. not connecting: /start/plan (signed in), where they paste the plan and
-//      the summary. Kept for their account (first_plan, migration 0176), shown
+//   4. not connecting: the plan by email (plan-mail.ts). /start/plan (signed
+//      in), where they pasted the plan and the summary, is linked from
+//      nowhere since 18 Dec: it stays for links already sent. Kept for their account (first_plan, migration 0176), shown
 //      to the admins (/admin/onboarding), given to their AI once it connects
 //      (whoami firstPlan, mcp-account.ts). Never in a link.
 //
@@ -43,7 +44,7 @@ import { notEvalUser } from "./evals";
 import { readStanding, seenWaiting, WAITLIST_CALL_PATH } from "./waitlist";
 import { BY_NAME, LINKS } from "./pages/routines-button";
 import { IN_BROWSER, claudeAddUrl, urlFor } from "./pages/site-kit";
-import { connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
+import { connectChooserHTML, connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
 import { DEFAULT_LANG, browserLang, chosenLang, fill, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
 import { planAddress, planCodeFor } from "./plan-mail";
@@ -57,11 +58,16 @@ export const FIRST_PLAN_FILE = "plans/first-7-days.md";
 export const INTERVIEW_AIS = ["claude", "grok-bot"] as const;
 export type InterviewAi = (typeof INTERVIEW_AIS)[number];
 const GO = /^\/start\/interview\/go\/(claude|grok-bot)$/;
-/** The short link to add the connector in Claude: a page with the 3 steps and the button (no sign-in) */
+/** The short link to connect the founder's AI (no sign-in): which AI, or
+ *  signed in with a known one (connectAiOf), straight on to its page. Old
+ *  links to it (emails, chats) keep working. ?choose: always the choice. */
 export const CONNECT_PATH = "/add";
-/** That button: counted, then Claude's own Add connector form, filled in */
+/** Each AI's page: 4 steps, the last one back to the same chat to say "I connected" */
+export const addPath = (ai: InterviewAi): string => `${CONNECT_PATH}/${ai}`;
+const ADD_AI = /^\/add\/(claude|grok-bot)$/;
+/** Claude's page's button: counted, then Claude's own Add connector form, filled in */
 export const ADD_CLAUDE_PATH = "/start/add/claude";
-/** Jan's short video of the 3 steps (an embeddable https address); empty: none shown */
+/** Jan's short video of Claude's steps (an embeddable https address); empty: none shown */
 export const CONNECT_VIDEO_URL = "";
 export const SUMMARY_MAX = 2000;
 export const PLAN_MAX = 8000;
@@ -82,10 +88,11 @@ export const openIn = (ai: InterviewAi, message: string): string => (ai === "cla
 export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, planCode?: string | null): string => {
   const t = stringsOf(lang).interview;
   const site = `https://${brand.siteDomain}`;
+  // Grok Bot adds it itself, with its own page if that doesn't work; Claude its page; another AI: which AI
   const connect =
     ai === "grok-bot"
-      ? fill(t.connectSelf, { brand: brand.name, link: `${site}/mcp?ref=interview` })
-      : fill(t.connectLink, { brand: brand.name, link: ai === "claude" ? `${site}${CONNECT_PATH}` : `${site}/start/ai` });
+      ? `${fill(t.connectSelf, { brand: brand.name, link: `${site}/mcp?ref=interview` })} ${fill(t.connectSelfElse, { link: `${site}${addPath("grok-bot")}` })}`
+      : fill(t.connectLink, { brand: brand.name, link: `${site}${ai ? addPath(ai) : CONNECT_PATH}` });
   // The account's own address for the plan by email (plan-mail.ts): only for a signed-in founder
   const mail = planCode ? ` ${fill(t.emailPlan, { address: planAddress(brand, planCode) })}` : "";
   return `${fill(t.message, { url: `${site}${START_SKILL_PATH}` })} ${connect}${mail}`;
@@ -140,11 +147,13 @@ Ask: "Does this fit? Anything to change?"
 ## 5. Save it and build day 1
 
 Ask: "Shall I save this plan and build day 1 with you? For that, add the OpenPolsia connector (free to start)." With their yes:
-- You are Claude (web, desktop or phone): give them ${site}${CONNECT_PATH}: 3 steps and a button to Claude's Add connector form, filled in. Then turn it on in this chat (the + or tools menu), or start a new chat and paste the plan.
-- You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. You show them a card: they tap Connect and sign in, within about 10 minutes.
-- Any other AI: ${site}/start/ai
+- You are Claude (web, desktop or phone): give them ${site}${addPath("claude")}: sign in to claude.ai, a button to Claude's form, then Allow.
+- You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. On your card they tap Connect, sign in and Allow (within 10 minutes). Stuck: ${site}${addPath("grok-bot")}
+- Any other AI: ${site}${CONNECT_PATH}
 
-As a widget: a big button to that link. Under it, smaller: "Not now? Email me my plan": an email card (subject "My plan", the one line, a blank line, then the plan) to the plan address in my first message, else {planAddress}, with Open in Mail. Their own mail connector (Gmail, Fastmail)? Offer to send it, after asking. Smallest, last: "Or paste it here: ${site}${FIRST_PLAN_PATH}". Kept for their account; their AI reads it once they connect. Never put the plan or anything personal in a web link (a mail to the plan address is fine).
+After Allow, they come back to this chat and say "I connected": then check it (whoami). No tools in Claude? Turn it on here (+ menu) or start a new chat with the plan.
+
+As a widget: a big button to that link. Under it, smaller: "Not now? Email me my plan": an email card (subject "My plan", the one line, a blank line, then the plan) to the plan address in my first message, else {planAddress}, with Open in Mail. Their own mail connector (Gmail, Fastmail)? Offer to send it, after asking. Kept for their account; their AI reads it once they connect. Never put the plan or anything personal in a web link (a mail to the plan address is fine).
 
 Once it's connected: make their company with the start-my-business skill (readSkill "start-my-business" if your app doesn't show it), from the summary. Then, with their OK, save the plan as ${FIRST_PLAN_FILE} (writeFile) and the summary in FIRM.md, and build day 1 together.
 
@@ -262,8 +271,11 @@ async function elsewhere(env: Env, userId: string): Promise<boolean> {
 /** A person's own GET (no link preview, prefetch or crawler) */
 const counts = (request: Request): boolean =>
   request.method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "") && classifyAgent(request.headers.get("user-agent") || "").agent === "human";
-/** One more per day: the connect page seen ("page"), or its button clicked signed out ("claude") */
-const countConnector = (db: D1Database, brand: Brand, detail: "page" | "claude"): Promise<void> =>
+/** One more per day: Claude's connect page seen ("page"), Grok Bot's
+ *  ("page-grok-bot"), the choice of AI ("page-choose"), or Claude's button
+ *  clicked signed out ("claude") */
+type ConnectorDetail = "page" | "page-grok-bot" | "page-choose" | "claude";
+const countConnector = (db: D1Database, brand: Brand, detail: ConnectorDetail): Promise<void> =>
   db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, 'connector', ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
     .bind(new Date().toISOString().slice(0, 10), detail, brand.id, DEFAULT_LANG)
@@ -273,7 +285,23 @@ const countConnector = (db: D1Database, brand: Brand, detail: "page" | "claude")
       (e) => console.error("connector not counted", String(e).slice(0, 120))
     );
 
-/** The connect page's button (ADD_CLAUDE_PATH): straight on to Claude's Add
+/** The AI a signed-in founder opened the interview in last (interview_ai),
+ *  else the one they picked in the start flow (start_flow.ai), if it has a
+ *  connect page of its own; null: ask (no new column: what's already kept) */
+export async function connectAiOf(db: D1Database, userId: string): Promise<InterviewAi | null> {
+  const row = await db
+    .prepare(
+      `SELECT ai FROM (SELECT feature AS ai, last_at AS at FROM funnel_event WHERE user_id = ?1 AND kind = 'interview_ai'
+                       UNION ALL SELECT ai, ai_at AS at FROM start_flow WHERE user_id = ?1)
+        WHERE ai IN ('claude', 'grok-bot') ORDER BY at DESC LIMIT 1`
+    )
+    .bind(userId)
+    .first<{ ai: InterviewAi }>()
+    .catch(() => null);
+  return row?.ai ?? null;
+}
+
+/** Claude's connect page's button (ADD_CLAUDE_PATH): straight on to Claude's Add
  *  connector form, filled in, with no sign-in (it opens in Claude's own
  *  browser, often signed out here). Counted once per click: per account
  *  when signed in here (funnel_event interview_connect), else per day
@@ -298,17 +326,30 @@ async function addClaude(request: Request, env: Env, ctx: Pick<ExecutionContext,
 export async function handleFirstRun(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
   const p = url.pathname;
   const go = p.match(GO);
-  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && !go) return null;
+  const addAi = p.match(ADD_AI);
+  if (p !== START_SKILL_PATH && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && !go && !addAi) return null;
   const method = request.method;
   const brand = brandOfHost(url.hostname);
   if (p === ADD_CLAUDE_PATH) return addClaude(request, env, ctx, auth, brand);
-  if (p === CONNECT_PATH) {
+  if (p === CONNECT_PATH || addAi) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
     const switched = langSwitch(request, url);
     if (switched) return switched;
-    const nonce = newNonce();
-    if (counts(request)) ctx.waitUntil(countConnector(env.DB, brand, "page"));
-    return page(connectPageHTML({ brand, lang: langFor(request), nonce, phone: isPhone(request), path: p }, { video: CONNECT_VIDEO_URL }), nonce, 200, CONNECT_VIDEO_URL ? new URL(CONNECT_VIDEO_URL).origin : "");
+    const view = { brand, lang: langFor(request), nonce: newNonce(), phone: isPhone(request), path: p };
+    if (!addAi) {
+      // Signed in with a known AI: its page; else (or ?choose) which AI
+      if (!url.searchParams.has("choose")) {
+        const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+        const ai = session ? await connectAiOf(env.DB, session.user.id) : null;
+        if (ai) return new Response(null, { status: 302, headers: { Location: addPath(ai), "Cache-Control": "no-store" } });
+      }
+      if (counts(request)) ctx.waitUntil(countConnector(env.DB, brand, "page-choose"));
+      return page(connectChooserHTML(view), view.nonce);
+    }
+    const ai = addAi[1] as InterviewAi;
+    if (counts(request)) ctx.waitUntil(countConnector(env.DB, brand, ai === "claude" ? "page" : "page-grok-bot"));
+    const video = ai === "claude" ? CONNECT_VIDEO_URL : "";
+    return page(connectPageHTML(view, { ai, video, mcpUrl: `https://${brand.siteDomain}/mcp?ref=interview` }), view.nonce, 200, video ? new URL(video).origin : "");
   }
   if (p === START_SKILL_PATH) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
@@ -337,7 +378,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     if (await elsewhere(env, userId)) return see("/dashboard");
     // In the admins' list, and Jan's welcome for a new account (waitlist.ts)
     ctx.waitUntil(seenWaiting(env, session.user, brand));
-    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await planCodeFor(env.DB, userId, lang)), skill: startSkill(brand), saved: !!(await firstPlanOf(env.DB, userId)) }), nonce);
+    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await planCodeFor(env.DB, userId, lang)), skill: startSkill(brand) }), nonce);
   }
 
   // /start/plan
@@ -396,16 +437,18 @@ export async function firstRunCounts(db: D1Database, days = 30, now = Date.now()
   return (results ?? []).map((r) => ({ day: String(r.day), signedUp: Number(r.signedUp), opened: Number(r.opened), pasted: Number(r.pasted), saved: Number(r.saved), connectClicked: Number(r.connectClicked), connected: Number(r.connected), connectedByInterview: Number(r.connectedByInterview) }));
 }
 
-/** Per UTC day (newest first): the connect page seen (CONNECT_PATH), and its
- *  Claude button clicked by someone not signed in here */
-export async function connectorClicks(db: D1Database, days = 30, now = Date.now()): Promise<{ day: string; n: number; seen: number }[]> {
+/** Per UTC day (newest first): Claude's connect page seen (addPath("claude");
+ *  the plain CONNECT_PATH before the choice), its button clicked by someone
+ *  not signed in here, Grok Bot's page seen, and the choice of AI seen */
+export async function connectorClicks(db: D1Database, days = 30, now = Date.now()): Promise<{ day: string; n: number; seen: number; seenGrokBot: number; seenChoose: number }[]> {
   const since = new Date(now - days * 86400_000).toISOString().slice(0, 10);
   const { results } = await db
     .prepare(
-      `SELECT day, SUM(CASE WHEN detail = 'claude' THEN n ELSE 0 END) AS n, SUM(CASE WHEN detail = 'page' THEN n ELSE 0 END) AS seen
+      `SELECT day, SUM(CASE WHEN detail = 'claude' THEN n ELSE 0 END) AS n, SUM(CASE WHEN detail = 'page' THEN n ELSE 0 END) AS seen,
+              SUM(CASE WHEN detail = 'page-grok-bot' THEN n ELSE 0 END) AS seenGrokBot, SUM(CASE WHEN detail = 'page-choose' THEN n ELSE 0 END) AS seenChoose
          FROM start_count WHERE step = 'connector' AND day >= ? GROUP BY day ORDER BY day DESC`
     )
     .bind(since)
-    .all<{ day: string; n: number; seen: number }>();
-  return (results ?? []).map((r) => ({ day: r.day, n: Number(r.n), seen: Number(r.seen) }));
+    .all<{ day: string; n: number; seen: number; seenGrokBot: number; seenChoose: number }>();
+  return (results ?? []).map((r) => ({ day: r.day, n: Number(r.n), seen: Number(r.seen), seenGrokBot: Number(r.seenGrokBot), seenChoose: Number(r.seenChoose) }));
 }

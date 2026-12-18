@@ -22,7 +22,8 @@ import { ALL_BRANDS, type Brand } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { isAutomatedEmail } from "./cards";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
-import { addFirstPlan, checkPlan, CONNECT_PATH, FIRST_PLAN_PATH, PLAN_MAX, SUMMARY_MAX } from "./first-run";
+import { addFirstPlan, checkPlan, CONNECT_PATH, PLAN_MAX, SUMMARY_MAX } from "./first-run";
+import { SIGN_IN_PATH } from "./sign-in";
 import { mailBody } from "./ideas/mime";
 import { recordFunnel } from "./paywall";
 import { DEFAULT_LANG, fill, isLang, langTag, stringsOf, type Lang } from "./strings";
@@ -247,10 +248,10 @@ export function planMailAnswer(brand: Brand, lang: Lang, kind: Answer): { subjec
     kind === "saved"
       ? [t.mailSavedSubject, t.mailSaved, `${site}${CONNECT_PATH}`]
       : kind === "kept"
-        ? [t.mailKeptSubject, t.mailKept, `${site}${FIRST_PLAN_PATH}`]
+        ? [t.mailKeptSubject, t.mailKept, `${site}${CONNECT_PATH}`]
         : kind === "notSaved"
-          ? [t.mailNotSavedSubject, t.mailNotSaved, `${site}${FIRST_PLAN_PATH}`]
-          : [t.mailSignInSubject, t.mailSignIn, `${site}${FIRST_PLAN_PATH}`];
+          ? [t.mailNotSavedSubject, t.mailNotSaved, `${site}${CONNECT_PATH}`]
+          : [t.mailSignInSubject, t.mailSignIn, `${site}${SIGN_IN_PATH}`];
   return {
     subject,
     personal: true,
