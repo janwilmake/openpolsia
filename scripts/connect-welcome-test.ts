@@ -265,7 +265,7 @@ Stop these reminders: https://firmkit.ai/weekly-review/stop/u.sig
   assert.doesNotMatch(started.text, /saved|is done|is in your chat/);
   const nl = reminderEmail(b, "nl", { ai: "Grok Bot", link: "https://firmkit.ai/add/grok-bot", stage: "plan", stop: "https://x.example/s" });
   assert.equal(nl.subject, "Je plan staat klaar");
-  assert.match(nl.text, /^Je plan is bewaard\. Koppel Firmkit en begin eraan met Grok Bot\.\n\nKoppel Firmkit: https:\/\/firmkit\.ai\/add\/grok-bot\n\nZeg daarna "Ik heb gekoppeld" in dezelfde chat\.\n\nJan\n\nStop deze herinneringen: /);
+  assert.match(nl.text, /^Je plan is bewaard\. Koppel Firmkit en begin er met Grok Bot aan\.\n\nKoppel Firmkit: https:\/\/firmkit\.ai\/add\/grok-bot\n\nZeg daarna "Ik heb gekoppeld" in dezelfde chat\.\n\nJan\n\nStop deze herinneringen: /);
   for (const lang of LANG_CODES) for (const stage of ["plan", "chat", "started"] as const) {
     const r = reminderEmail(b, lang, { ai: null, link: "https://firmkit.ai/add", stage, stop: "https://x.example/s" });
     assert.doesNotMatch(r.text + r.subject + r.look.button!.label, /\{\w+\}/, lang);
