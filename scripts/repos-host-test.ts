@@ -35,7 +35,8 @@ import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, highlightAsset, highlightLang, HIGHLIGHT_MAX, type ReposPageCtx } from "../src/capabilities/git/pages/repos-host";
 import vm from "node:vm";
 import { renderRepoMarkdown, renderRepoMarkdownCached, mdHref, mdImageSrc, MD_RENDER_MAX, MD_TABLE_COLS, MD_TABLE_ROWS, MD_OUTPUT_MAX } from "../src/capabilities/git/pages/repo-markdown";
-import { repoUrlPath, rawFileResponse, RAW_LIMITS } from "../src/capabilities/git/repos-host";
+import { repoUrlPath, rawFileResponse, RAW_LIMITS, SVG_IMAGE_CSP } from "../src/capabilities/git/repos-host";
+import { SVG_IMAGE_MAX } from "../src/capabilities/git/pages/repo-markdown";
 import { adminWriteRefusal } from "../src/platform/admin-guard";
 import { fileObjects, withFileIndex } from "./file-index-fakes";
 
@@ -875,9 +876,12 @@ await test("folders and files: listing, redirects, text with line numbers, image
   assert.ok(text.includes('<td class="ln" data-n="1"></td><td class="lc">&lt;script&gt;alert(5)&lt;/script&gt;</td>'), "escaped code");
   assert.ok(!text.includes("<script>alert(5)"));
   assert.ok(text.includes(`href="${RAW}/open/raw/apps/site/index.html"`), "Raw button, on the raw host");
-  // SVG is shown as its source
+  // SVG: a picture, only as an <img> from the raw host (?as=image), never in the page; its source with Code
   const svgPage = await (await get("/open/blob/apps/site/icon.svg")).text();
-  assert.ok(svgPage.includes("&lt;svg") && !svgPage.includes(`<img src="${RAW}/open/raw/apps/site/icon.svg"`));
+  assert.ok(svgPage.includes(`<img src="${RAW}/open/raw/apps/site/icon.svg?as=image" alt="icon.svg">`) && !svgPage.includes("<svg xmlns") && !svgPage.includes("&lt;svg"), "the picture, not the source");
+  assert.ok(svgPage.includes('href="/repo/acme/open/blob/apps/site/icon.svg?plain=1">Code</a>'), "a way to the source");
+  const svgCode = await (await get("/open/blob/apps/site/icon.svg?plain=1")).text();
+  assert.ok(svgCode.includes("&lt;svg") && svgCode.includes('onload=&quot;alert(6)&quot;') && !svgCode.includes("<img src=") && !svgCode.includes("<svg xmlns"), "Code: the source, escaped");
   // An image, a binary file, a large file
   assert.ok((await (await get("/open/blob/apps/site/logo.png")).text()).includes(`<img src="${RAW}/open/raw/apps/site/logo.png"`));
   assert.ok((await (await get("/open/blob/data.bin")).text()).includes("Binary file, 4 Bytes"));
@@ -990,6 +994,40 @@ await test("raw: never HTML, SVG or script as active content", async () => {
   assert.equal((await old(env, "/open/raw/Mission", { method: "POST" })).status, 405);
 });
 
+await test("raw: an SVG is an image only at its image address (?as=image), sandboxed, never framed, nosniff; its script stays inert", async () => {
+  const { env } = setup();
+  const img = await old(env, "/open/raw/apps/site/icon.svg?as=image");
+  assert.equal(img.status, 200);
+  assert.equal(img.headers.get("content-type"), "image/svg+xml");
+  assert.equal(img.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; sandbox", "no script, nothing loaded; opened directly: sandboxed");
+  assert.equal(SVG_IMAGE_CSP, "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  assert.equal(img.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(img.headers.get("x-frame-options"), "DENY");
+  assert.equal(img.headers.get("cross-origin-resource-policy"), "cross-origin", "the site's pages show it");
+  assert.equal(await img.text(), '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(6)"/>', "the bytes as they are (inert in an <img>)");
+  // Without the image address, or for anything but an SVG: as before
+  for (const p of ["/open/raw/apps/site/icon.svg", "/open/raw/apps/site/icon.svg?as=img", "/open/raw/apps/site/index.html?as=image", "/open/raw/apps/site/app.js?as=image"]) {
+    const res = await old(env, p);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8", p);
+    assert.equal(res.headers.get("content-security-policy"), "sandbox; default-src 'none'", p);
+  }
+  // Too large, a range of it, or not text: never an image
+  const big = new TextEncoder().encode("<svg/>");
+  assert.equal(rawFileResponse("a.svg", big, true, { size: SVG_IMAGE_MAX + 1, svgImage: true }).headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(rawFileResponse("a.svg", big, true, { size: 100, range: { start: 0, end: 5 }, svgImage: true }).headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(rawFileResponse("a.svg", big, false, { size: 6, svgImage: true }).headers.get("content-type"), "application/octet-stream");
+  assert.equal(rawFileResponse("a.svg", big, true, { svgImage: true }).headers.get("content-type"), "text/plain; charset=utf-8", "size unknown");
+  assert.equal(rawFileResponse("a.SVG", big, true, { size: 6, svgImage: true }).headers.get("content-type"), "image/svg+xml");
+  // A private repo's SVG: its token still needed
+  assert.equal((await old(env, "/secret/raw/icon.svg?as=image")).status, 404);
+  // The site's /raw/ keeps the image address on its way to the raw host
+  const to = await site(env, "/repo/acme/open/raw/apps/site/icon.svg?as=image");
+  assert.equal(to.headers.get("location"), `${RAW}/open/raw/apps/site/icon.svg?as=image`);
+  assert.equal((await site(env, "/repo/acme/open/raw/apps/site/index.html?as=image")).headers.get("location"), `${RAW}/open/raw/apps/site/index.html`, "only for an SVG");
+  const own = await site(env, "/repo/acme/secret/raw/icon.svg?as=image", "member");
+  assert.ok(/\/secret\/raw\/icon\.svg\?t=[^&]+&as=image$/.test(own.headers.get("location") || ""), "after a private repo's token");
+});
+
 await test("paths: .., encoded slashes and dots are refused", async () => {
   const { env, ctx } = setup();
   for (const r of ["..", "a/../b", "a/./b", "a//b", "..%2Fsecret", "a%2Fb", "%2e%2e", ".git/config", "a%00b", "%E0%A4%A"]) assert.equal(repoUrlPath(r), null, r);
@@ -1037,7 +1075,11 @@ await test("README: Markdown rendered safely (no HTML, no script links, images o
   assert.ok(html.includes('<a href="#md-booking-app"'), "anchors");
   assert.ok(html.includes("</a> up <a") && !html.includes('">up</a>'), "a link above the repo is text");
   assert.ok(html.includes('<img src="/open/raw/apps/site/logo.png" alt="logo" loading="lazy">'), "images via raw");
-  assert.ok(html.includes('<a href="/open/blob/apps/site/icon.svg"') && !html.includes('src="/open/raw/apps/site/icon.svg"'), "an SVG is a link, not an image");
+  assert.ok(html.includes('<a href="/open/blob/apps/site/logo.png" class="md-img"><img src="/open/raw/apps/site/logo.png" alt="logo" loading="lazy"></a>'), "an image opens full size on its file page");
+  assert.ok(html.includes('<a href="/open/blob/apps/site/icon.svg" class="md-img"><img src="/open/raw/apps/site/icon.svg?as=image"'), "an SVG too");
+  const inLink = renderRepoMarkdown("[![a](a.png)](https://example.com/x) [![b](b.svg)](../../x)", { repo: "r", dir: "" });
+  assert.ok(!inLink.includes("md-img") && inLink.includes('<a href="https://example.com/x" rel="nofollow noopener noreferrer"><img src="/r/raw/a.png"') && inLink.includes("b.svg?as=image"), "an image inside a link: that link's, one link only; " + inLink);
+  assert.ok(html.includes('<img src="/open/raw/apps/site/icon.svg?as=image" alt="svg" loading="lazy">') && !html.includes('src="/open/raw/apps/site/icon.svg"'), "an SVG of the repo: an image, from its image address only");
   assert.ok(html.includes('<a href="https://tracker.example/p.png"') && !html.includes('src="https://'), "outside images are links");
   assert.ok(html.includes('alt="x&quot; onerror=&quot;alert(1)"'), "alt escaped");
   assert.ok(html.includes("<table>") && html.includes('<th align="center">b</th>') && html.includes("<code>&lt;i&gt;</code>") && html.includes("<strong>x</strong>"), "table");
@@ -1051,7 +1093,8 @@ await test("README: Markdown rendered safely (no HTML, no script links, images o
   assert.equal(mdHref("../c.md", L), "/r/blob/a/c.md");
   assert.equal(mdHref("../../", L), "/r");
   assert.equal(mdHref("x y.md?q=1#Top", L), "/r/blob/a/b/x%20y.md#md-top");
-  assert.equal(mdImageSrc("pic.svg", L), null);
+  assert.equal(mdImageSrc("pic.svg", L), "/r/raw/a/b/pic.svg?as=image");
+  for (const out of ["https://x.example/a.svg", "//x.example/a.svg", "data:image/svg+xml,<svg/>", "../../../a.svg", "javascript:a.svg"]) assert.equal(mdImageSrc(out, L), null, out);
   assert.equal(mdImageSrc("https://x.example/a.png", L), null);
   assert.equal(mdImageSrc("pic.PNG", L), "/r/raw/a/b/pic.PNG");
   // On the site: pages under /repo/<slug>, images from the raw host (with a private repo's token)
@@ -1059,6 +1102,7 @@ await test("README: Markdown rendered safely (no HTML, no script links, images o
   assert.equal(mdHref("../c.md", S), "/repo/acme/r/blob/c.md");
   assert.equal(mdHref("../", S), "/repo/acme/r");
   assert.equal(mdImageSrc("p.png", S), `${RAW}/r/raw/a/p.png?t=T`);
+  assert.equal(mdImageSrc("p.svg", S), `${RAW}/r/raw/a/p.svg?t=T&as=image`);
   assert.equal(mdImageSrc("../../x.png", S), null);
   // Long or odd input stays fast and closed
   const t = Date.now();

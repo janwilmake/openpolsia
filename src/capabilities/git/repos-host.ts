@@ -13,6 +13,8 @@
 //                                              PUBLIC repos (git clone https://<site>/repo/<slug>/<repo>.git)
 //   /repo/-/sign-in?r=<page>                   sign in with Google, back to the page
 //   /repo/-/highlight.js?v=<hash>              the code view's colours (pages/repos-host.ts)
+//   /repo/-/mermaid-<version>.min.js,          Mermaid (static/mermaid/, the ASSETS binding) and
+//   /repo/-/diagrams.js?v=<hash>               what draws ```mermaid blocks with it, on pages that have one
 //   POST /api/repo/<slug>/<repo>/(public|clone-link|share-link|revoke-links|delete)
 //                                              the team's actions on a repo page
 //
@@ -78,8 +80,8 @@ import { ALL_BRANDS, brandOf, brandOfHost, faviconResponse } from "../../platfor
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "../../platform/hosts";
 import { isValidSlug } from "../../platform/slugs";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, highlightAsset, HIGHLIGHT_PATH, type ReposPageCtx } from "./pages/repos-host";
-import { encodePath, inlineFile, isRasterImage } from "./pages/repo-markdown";
+import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, highlightAsset, mermaidRunAsset, HIGHLIGHT_PATH, MERMAID_ASSET, MERMAID_PATH, MERMAID_RUN_PATH, type ReposPageCtx } from "./pages/repos-host";
+import { SVG_IMAGE_MAX, SVG_IMAGE_PARAM, encodePath, hasMermaid, inlineFile, isRasterImage, isSvg } from "./pages/repo-markdown";
 import { FILES_REPO, REPO_PATH, type HostBlobPage, type HostCommit, type HostRedirect, type HostRepo, type HostRepoPage } from "./repos";
 import { renamedTo } from "../../platform/slug-hold";
 
@@ -181,8 +183,13 @@ const RAW_IMAGE_TYPES: Record<string, string> = {
  *  file (HTML, SVG and JavaScript included) is text/plain; anything else is
  *  a download. SVG is text, not an image: as image/svg+xml a browser runs
  *  its scripts when the file is opened directly, and the sandbox CSP below
- *  is a second line, not the only one. Always: nosniff, a sandbox CSP that
- *  allows nothing, never framed. Loadable from other sites (CORP
+ *  is a second line, not the only one. The one exception, `svgImage`: the
+ *  address an <img> of the pages uses (?as=image, SVG_IMAGE_PARAM) gets an
+ *  SVG of at most SVG_IMAGE_MAX bytes as image/svg+xml, under a CSP that
+ *  sandboxes it and allows nothing but its own inline styles: in an <img>
+ *  it runs no script and loads nothing; opened directly, the sandbox stops
+ *  its scripts. Always: nosniff, a sandbox CSP that allows nothing, never
+ *  framed. Loadable from other sites (CORP
  *  cross-origin): the site's pages show images from here.
  *  Audio and video (INLINE_TYPES) keep their type, inline, for the file
  *  page's player (and the browser's own when opened directly: media-src
@@ -196,12 +203,14 @@ export function rawFileResponse(
   path: string,
   body: Uint8Array | ReadableStream | null,
   text: boolean,
-  opts: { size?: number; range?: { start: number; end: number }; frameAncestors?: string[] } = {}
+  opts: { size?: number; range?: { start: number; end: number }; frameAncestors?: string[]; svgImage?: boolean } = {}
 ): Response {
   const name = path.split("/").pop() || "file";
   const ext = (name.match(/\.([A-Za-z0-9]+)$/)?.[1] || "").toLowerCase();
   const inline = inlineFile(name);
-  let type = RAW_IMAGE_TYPES[ext] || inline?.type;
+  // An SVG as a picture: only asked for so, text, its whole size known and small enough
+  const svgImage = !!opts.svgImage && isSvg(name) && text && !opts.range && opts.size !== undefined && opts.size <= SVG_IMAGE_MAX;
+  let type = svgImage ? "image/svg+xml" : RAW_IMAGE_TYPES[ext] || inline?.type;
   let disposition = "inline";
   if (!type) {
     if (text) type = "text/plain; charset=utf-8";
@@ -221,6 +230,7 @@ export function rawFileResponse(
   // file itself, which a plain sandbox (an opaque origin) and media-src
   // 'none' stop; still no scripts
   if (inline && inline.kind !== "pdf") headers["Content-Security-Policy"] = "sandbox allow-same-origin; default-src 'none'; media-src 'self'";
+  if (svgImage) headers["Content-Security-Policy"] = SVG_IMAGE_CSP;
   const r = opts.range;
   if (opts.size !== undefined) headers["Accept-Ranges"] = "bytes";
   if (r && opts.size !== undefined) {
@@ -229,6 +239,11 @@ export function rawFileResponse(
   }
   return new Response(body as Uint8Array<ArrayBuffer> | ReadableStream | null, { status: r && opts.size !== undefined ? 206 : 200, headers });
 }
+
+/** An SVG served as an image (rawFileResponse svgImage): its own inline
+ *  styles and nothing else; sandboxed (no script, an opaque origin) when
+ *  opened directly */
+export const SVG_IMAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 /** Headers of every /raw/ answer, errors included. */
 const RAW_HEADERS: Record<string, string> = {
@@ -470,6 +485,14 @@ export async function proxyGit(request: Request, route: GitRoute, deps: GitProxy
 
 // ---------- Shared by the site and the old host ----------
 
+/** Our scripts on the site (the highlighter's are its own, the same) */
+const SCRIPT_HEADERS = (immutable: boolean): Record<string, string> => ({
+  "Content-Type": "text/javascript;charset=utf-8",
+  "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "public, max-age=300",
+  "X-Content-Type-Options": "nosniff",
+  "Cross-Origin-Resource-Policy": "same-origin"
+});
+
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -480,18 +503,26 @@ const SECURITY_HEADERS = {
 /** A page. `imgSrc`: where its images may come from (the raw host);
  *  `inline`: a file page's PDF frame or player, from there too. */
 function html(status: number, body: string, nonce?: string, imgSrc?: string, inline?: { kind: "pdf" | "audio" | "video"; src: string }): Response {
-  const csp = [
+  return new Response(body, { status, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Security-Policy": repoPageCsp(body, nonce, imgSrc, inline), ...SECURITY_HEADERS } });
+}
+
+/** A page's CSP: scripts only with this response's nonce (Mermaid and the
+ *  highlighter too: from the site, with it); images from the site and the
+ *  raw host, and on a page with a diagram (hasMermaid) from blob: as well,
+ *  the drawn diagrams (public/repo-mermaid.js.txt: an SVG as an <img>,
+ *  made by the page's own script; nothing else makes blob: addresses). */
+export function repoPageCsp(body: string, nonce?: string, imgSrc?: string, inline?: { kind: "pdf" | "audio" | "video"; src: string }): string {
+  return [
     "default-src 'none'",
     nonce ? `script-src 'nonce-${nonce}'` : "script-src 'none'",
     "style-src 'unsafe-inline'",
-    `img-src 'self'${imgSrc ? " " + imgSrc : ""}`,
+    `img-src 'self'${imgSrc ? " " + imgSrc : ""}${nonce && hasMermaid(body) ? " blob:" : ""}`,
     ...(inline ? [`${inline.kind === "pdf" ? "frame-src" : "media-src"} ${inline.src}`] : []),
     "connect-src 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",
     "base-uri 'none'"
   ].join("; ");
-  return new Response(body, { status, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Security-Policy": csp, ...SECURITY_HEADERS } });
 }
 
 interface HostCompany {
@@ -622,9 +653,16 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
     const res = await companyDO(env, company)(`raw?name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}${range ? `&range=${encodeURIComponent(range)}` : ""}`, member);
     const size = Number(res.headers.get("x-raw-size"));
     const known = res.headers.has("x-raw-size") && Number.isSafeInteger(size) && size >= 0;
+    // An SVG for an <img> (?as=image): too large is no picture, not the text
+    const svgImage = url.searchParams.get("as") === "image" && isSvg(path);
+    if (res.ok && svgImage && (!known || size > SVG_IMAGE_MAX)) {
+      await res.body?.cancel().catch(() => {});
+      return rawError(413, "This picture is too large to show. Use the Raw link to get the file.");
+    }
     if (res.ok) {
       const part = /^(\d+)-(\d+)$/.exec(res.headers.get("x-raw-range") || "");
       return rawFileResponse(path, res.body, res.headers.get("x-raw-text") === "1", {
+        svgImage,
         ...(known ? { size } : {}),
         ...(known && part ? { range: { start: Number(part[1]), end: Number(part[2]) } } : {}),
         frameAncestors: host.local ? [`${url.protocol}//localhost${url.port ? ":" + url.port : ""}`] : ALL_BRANDS.map((b) => `https://${b.siteDomain}`)
@@ -707,6 +745,23 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
     });
   }
 
+  // Mermaid, for pages with a diagram: a static asset (static/mermaid/), the
+  // version in its name, so cached for good; the page checks its integrity
+  if (p === MERMAID_PATH && (request.method === "GET" || request.method === "HEAD")) {
+    const res = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL(MERMAID_ASSET, url.origin))) : null;
+    if (!res || !res.ok) {
+      await res?.body?.cancel().catch(() => {});
+      return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain;charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+    }
+    if (request.method === "HEAD") await res.body?.cancel().catch(() => {});
+    return new Response(request.method === "HEAD" ? null : res.body, { headers: SCRIPT_HEADERS(true) });
+  }
+  // What draws the diagrams: like the highlighter
+  if (p === MERMAID_RUN_PATH && (request.method === "GET" || request.method === "HEAD")) {
+    const run = mermaidRunAsset();
+    return new Response(request.method === "HEAD" ? null : run.body, { headers: SCRIPT_HEADERS(url.searchParams.get("v") === run.version) });
+  }
+
   if (p === REPO_SIGN_IN_PATH) {
     const r = safeRepoPath(url.searchParams.get("r"));
     if (await deps.viewer()) return Response.redirect(url.origin + r, 302);
@@ -787,7 +842,9 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
   if (kind === "raw") {
     if (!path) return html(404, reposMessagePageHTML("Not found", "There is no repository at this address."));
     const t = member && viewer ? `?t=${encodeURIComponent(await rawTokenFor(env, company.id, name, viewer.userId, path))}` : "";
-    return new Response(null, { status: 302, headers: { Location: `${rawOrigin}/${name}/raw/${encodePath(path)}${t}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+    // An SVG's <img> (?as=image) stays one on the raw host
+    const img = url.searchParams.get("as") === "image" && isSvg(path) ? `${t ? "&" : "?"}${SVG_IMAGE_PARAM}` : "";
+    return new Response(null, { status: 302, headers: { Location: `${rawOrigin}/${name}/raw/${encodePath(path)}${t}${img}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   }
 
   if (name && path !== null && !(kind !== "tree" && kind !== "commits" && !path)) {

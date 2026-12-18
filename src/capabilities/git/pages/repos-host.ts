@@ -15,11 +15,18 @@
 // /repo/-/highlight.js, with the nonce): it colours the cells' text with
 // text nodes and spans, in the browser; the server sends the same escaped
 // lines either way.
+// A page whose Markdown has a ```mermaid block (repo-markdown.ts
+// MERMAID_MARK) also loads Mermaid (static/mermaid/, a Workers static asset
+// served from /repo/-/ with its integrity and the nonce: never from a CDN)
+// and public/repo-mermaid.js.txt, which draws each block as an <img> of
+// its SVG. An .svg file is shown as an <img> too, from the raw host with
+// ?as=image (rawFileResponse); never in the page itself.
 import { FILES_REPO, REPO_PATH, type HostCommit, type HostRepo, type HostRepoPage, type HostBlobPage, type HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
-import { MD_RENDER_MAX, decodeText, encodePath, inlineFile, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
+import { MD_RENDER_MAX, SVG_IMAGE_MAX, decodeText, encodePath, hasMermaid, inlineFile, isRasterImage, isSvg, renderRepoMarkdownCached, svgImageQuery } from "./repo-markdown";
 import { escapeHtml } from "../../../platform/types";
 import HIGHLIGHT_JS from "../../../../public/repo-highlight.js.txt";
+import MERMAID_RUN_JS from "../../../../public/repo-mermaid.js.txt";
 
 const esc = escapeHtml;
 
@@ -82,6 +89,8 @@ const repoHref = (c: Links, name: string) => `${c.base}/${encodeURIComponent(nam
 const treeHref = (c: Links, repo: string, path: string) => (path ? `${repoHref(c, repo)}/tree/${encodePath(path)}` : repoHref(c, repo));
 const blobHref = (c: Links, repo: string, path: string) => `${repoHref(c, repo)}/blob/${encodePath(path)}`;
 const rawHref = (c: Links, repo: string, path: string) => `${c.raw.origin}/${encodeURIComponent(repo)}/raw/${encodePath(path)}${c.raw.query}`;
+/** An SVG as a picture: the raw address with ?as=image (repo-markdown.ts) */
+const svgImageHref = (c: Links, repo: string, path: string) => `${c.raw.origin}/${encodeURIComponent(repo)}/raw/${encodePath(path)}${svgImageQuery(c.raw.query)}`;
 /** Where a repo's Markdown links and images go (repo-markdown.ts) */
 const mdLinks = (c: Links, repo: string, dir: string) => ({ repo, dir, base: c.base, raw: c.raw.origin, rawQuery: c.raw.query });
 const initial = (s: string) => esc((String(s || "?").trim()[0] || "?").toUpperCase());
@@ -214,7 +223,8 @@ const CSS = `
   .md td code, .md th code { white-space: nowrap; }
   .md th { font-weight: 600; }
   .md tr:nth-child(2n) td { background: var(--subtle); }
-  .md img { max-width: 100%; }
+  .md img { max-width: 100%; max-height: 480px; width: auto; height: auto; vertical-align: middle; }
+  .md a.md-img { display: inline-block; }
   .md a:hover { text-decoration: underline; }
   .plain-readme { padding: 16px; white-space: pre-wrap; font-size: 12px; }
   .side-sec { padding-bottom: 24px; }
@@ -253,6 +263,12 @@ const CSS = `
   .code-view td.lc { padding: 0 16px 0 10px; white-space: pre; vertical-align: top; }
   .img-view { padding: 24px; text-align: center; background: repeating-conic-gradient(#f6f8fa 0% 25%, #fff 0% 50%) 50% / 16px 16px; border-radius: 0 0 6px 6px; }
   .img-view img { max-width: 100%; }
+  .mermaid-figure { margin: 0 0 16px; text-align: center; }
+  .mermaid-open { display: inline-block; max-width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+  .mermaid-open img { display: block; max-width: 100%; max-height: 480px; width: auto; height: auto; }
+  .mermaid-note { margin: -8px 0 16px; font-size: 12px; color: var(--muted); }
+  .mermaid-overlay { position: fixed; inset: 0; z-index: 100; overflow: auto; padding: 24px; background: rgba(255,255,255,.97); cursor: zoom-out; }
+  .mermaid-overlay img { display: block; margin: auto; max-width: none; }
   .pdf-view iframe { display: block; width: 100%; height: 80vh; border: 0; }
   .media-view { padding: 24px; text-align: center; }
   .media-view video { max-width: 100%; max-height: 80vh; }
@@ -461,7 +477,7 @@ function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOp
       : `<nav class="tabs container" aria-label="Company"><a class="tab active" href="${esc(ctx.base)}" aria-current="page">${ICON.repo}Repositories</a></nav>`;
   const hl = ctx && o.highlight ? highlightAsset() : null;
   const scripts = ctx
-    ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.member && ctx.api && r && !r.virtual ? TEAM_SCRIPT : ""}</script>${hl ? `<script src="${hl.path}?v=${hl.version}" nonce="${esc(ctx.nonce)}" defer></script>` : ""}`
+    ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.member && ctx.api && r && !r.virtual ? TEAM_SCRIPT : ""}</script>${hl ? `<script src="${hl.path}?v=${hl.version}" nonce="${esc(ctx.nonce)}" defer></script>` : ""}${hasMermaid(body) ? mermaidScripts(ctx.nonce) : ""}`
     : "";
   const hosted = ctx ? `Hosted on <a href="https://${esc(ctx.site.host)}">${esc(ctx.site.name)}</a>. ` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}</style></head>
@@ -668,15 +684,38 @@ export function highlightLang(name: string, text: string): string | null {
   return text.length <= HIGHLIGHT_MAX && Object.hasOwn(HIGHLIGHT_LANGS, ext) ? HIGHLIGHT_LANGS[ext] : null;
 }
 export const HIGHLIGHT_PATH = "/repo/-/highlight.js";
+/** A short hash of a script, for its ?v= */
+function versionOf(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(36);
+}
 let highlightVersion = "";
 /** The highlighter as served on the site: /repo/-/highlight.js?v=<its hash> */
 export function highlightAsset(): { path: string; version: string; body: string } {
-  if (!highlightVersion) {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < HIGHLIGHT_JS.length; i++) h = Math.imul(h ^ HIGHLIGHT_JS.charCodeAt(i), 0x01000193);
-    highlightVersion = (h >>> 0).toString(36);
-  }
+  if (!highlightVersion) highlightVersion = versionOf(HIGHLIGHT_JS);
   return { path: HIGHLIGHT_PATH, version: highlightVersion, body: HIGHLIGHT_JS };
+}
+
+/** Mermaid's browser build, as vendored in static/mermaid/ (node
+ *  scripts/vendor-mermaid.mjs <version>; check repo-diagrams compares the
+ *  file with this integrity): a Workers static asset (wrangler.json
+ *  "assets", the ASSETS binding), not in the Worker's code */
+export const MERMAID = { version: "12.4.1", integrity: "sha384-z0cuOi4jvuyyFKlaE/uufTDT1IuX+FasUgwIYWcQpTQbzihEruzZs4waB7YMxREO" };
+/** Where the site serves it (immutable: the version is in the name), and its file in the assets */
+export const MERMAID_PATH = `/repo/-/mermaid-${MERMAID.version}.min.js`;
+export const MERMAID_ASSET = `/mermaid/mermaid-${MERMAID.version}.min.js`;
+/** What draws the diagrams with it (public/repo-mermaid.js.txt) */
+export const MERMAID_RUN_PATH = "/repo/-/diagrams.js";
+let mermaidRunVersion = "";
+export function mermaidRunAsset(): { path: string; version: string; body: string } {
+  if (!mermaidRunVersion) mermaidRunVersion = versionOf(MERMAID_RUN_JS);
+  return { path: MERMAID_RUN_PATH, version: mermaidRunVersion, body: MERMAID_RUN_JS };
+}
+/** Mermaid, then what draws with it: both with the nonce, deferred (in this order) */
+function mermaidScripts(nonce: string): string {
+  const run = mermaidRunAsset();
+  return `<script src="${MERMAID_PATH}" integrity="${MERMAID.integrity}" nonce="${esc(nonce)}" defer></script><script src="${run.path}?v=${run.version}" nonce="${esc(nonce)}" defer></script>`;
 }
 
 /** Lines shown on a file page; the rest is behind "Raw". */
@@ -716,6 +755,13 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
   let lang: string | null = null;
   if (page.unavailable) view = `<div class="empty"><p>This file can&#39;t be read right now. Please try again in a moment.</p></div>`;
   else if (isRasterImage(name)) view = `<div class="img-view"><img src="${esc(raw)}" alt="${esc(name)}"></div>`;
+  else if (isSvg(name) && !opts.plain && page.size <= SVG_IMAGE_MAX) {
+    // A picture, only ever as an <img> from the raw host (rawFileResponse:
+    // image/svg+xml with ?as=image, under a sandbox CSP); Code shows its source
+    const self = blobHref(ctx, r.name, page.path);
+    seg = `<span class="seg"><a href="${esc(self)}" class="on" aria-current="true">Preview</a><a href="${esc(self)}?plain=1">Code</a></span>`;
+    view = `<div class="img-view"><img src="${esc(svgImageHref(ctx, r.name, page.path))}" alt="${esc(name)}"></div>`;
+  }
   else if (inlineFile(name)) {
     // A PDF in a frame, audio and video in the browser's player; the link
     // below for phones that show no PDF in a page
@@ -737,7 +783,10 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
       meta = `${n} ${n === 1 ? "line" : "lines"} &middot; ${esc(kb(page.size))}`;
       // Markdown is rendered up to MD_RENDER_MAX; longer files are shown as code
       const renders = isMd && text.length <= MD_RENDER_MAX;
-      if (renders) {
+      if (isSvg(name) && page.size <= SVG_IMAGE_MAX) {
+        const self = blobHref(ctx, r.name, page.path);
+        seg = `<span class="seg"><a href="${esc(self)}">Preview</a><a href="${esc(self)}?plain=1" class="on" aria-current="true">Code</a></span>`;
+      } else if (renders) {
         const self = blobHref(ctx, r.name, page.path);
         seg = `<span class="seg"><a href="${esc(self)}"${opts.plain ? "" : ' class="on" aria-current="true"'}>Preview</a><a href="${esc(self)}?plain=1"${opts.plain ? ' class="on" aria-current="true"' : ""}>Code</a></span>`;
       }

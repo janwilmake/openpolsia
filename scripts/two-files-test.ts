@@ -25,6 +25,19 @@ const DIR = mkdtempSync(join(ROOT, "node_modules/.cache/op-two-files-"));
 const WRANGLER = join(ROOT, "node_modules/wrangler/wrangler-dist/cli.js");
 const ENV = { ...process.env, CLOUDFLARE_API_TOKEN: "none", CLOUDFLARE_ACCOUNT_ID: "none", WRANGLER_SEND_METRICS: "false", CI: "1" };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The static assets (static/: Mermaid for the repo pages, the ASSETS binding) */
+const MERMAID_FILE = readdirSync(join(ROOT, "static/mermaid")).find((f) => /^mermaid-[\d.]+\.min\.js$/.test(f))!;
+async function assetsServed(label: string) {
+  const js = await req(OURS, "/repo/-/" + MERMAID_FILE);
+  assert.equal(js.status, 200, label + ": Mermaid from the assets");
+  assert.match(String(js.headers["content-type"]), /^text\/javascript/);
+  assert.equal(js.text, readFileSync(join(ROOT, "static/mermaid", MERMAID_FILE), "utf8"));
+  // The Worker answers first: no file of static/ is served by itself
+  for (const path of ["/mermaid/LICENSE", "/mermaid/" + MERMAID_FILE]) {
+    const t = (await req(OURS, path)).text;
+    assert.ok(!t.includes("Permission is hereby granted") && !t.startsWith(js.text.slice(0, 80)), label + ": " + path);
+  }
+}
 
 // ---------- The builds ----------
 
@@ -52,7 +65,7 @@ execFileSync(process.execPath, [WRANGLER, "deploy", "--env", "prod", "--dry-run"
 {
   // As npm run deploy:one-file uploads it
   const c = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8"));
-  writeFileSync(join(DIR, "one/wrangler.json"), JSON.stringify({ ...c, main: "entry.js", minify: undefined, no_bundle: true, find_additional_modules: true, base_dir: ".", rules: [{ type: "Text", globs: ["**/*.html"], fallthrough: true }, ...c.rules] }));
+  writeFileSync(join(DIR, "one/wrangler.json"), JSON.stringify({ ...c, main: "entry.js", minify: undefined, no_bundle: true, find_additional_modules: true, base_dir: ".", rules: [{ type: "Text", globs: ["**/*.html"], fallthrough: true }, ...c.rules], assets: { ...c.assets, directory: join(ROOT, c.assets.directory) } }));
   localConfig(join(DIR, "one"));
 }
 // Both builds have the frozen runtimes, and not the source of the current one
@@ -221,6 +234,7 @@ try {
     sql(`INSERT INTO v3_grandfather (${cols.join(",")}) VALUES (${cols.map((c: string) => (c === "company_id" ? `'${id}'` : `'${at}'`)).join(",")}); UPDATE agent_trial SET claimed_at='${at}', claimed_by='x', grant_id='x' WHERE company_id='${id}'; UPDATE mcp_token SET client_id='test' WHERE grant_id IN (SELECT id FROM mcp_grant WHERE company_id='${id}'); UPDATE mcp_grant SET client_id='test', client_name='Test' WHERE company_id='${id}'`);
     assert.ok((await rpc("tools/list", {})).tools.length > 50);
     for (const path of ["/", "/pricing", "/sign-in", "/blog"]) assert.equal((await req(OURS, path)).status, 200, path);
+    await assetsServed("two parts");
     assert.ok([302, 303].includes((await req(OURS, "/dashboard")).status));
     assert.equal((await req(OURS, "/mcp", { method: "POST", headers: JSON_HEADERS, body: "{}" })).status, 401);
   });
@@ -330,6 +344,7 @@ try {
   await test("back to one file: /mcp and our site", async () => {
     assert.ok((await rpc("tools/list", {})).tools.length > 50);
     assert.equal((await req(OURS, "/")).status, 200);
+    await assetsServed("one file");
   });
 } finally {
   await stop();
