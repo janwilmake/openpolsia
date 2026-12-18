@@ -32,7 +32,7 @@ Cloud console, the project above:
 2. Credentials → Create credentials → OAuth client ID → Web application, named e.g. "Firmkit Business Profile". Authorized redirect URIs:
    - `https://openpolsia.com/connect/gbp/callback`
    - `https://firmkit.cc/connect/gbp/callback`
-   - later `https://firmkit.ai/connect/gbp/callback`, once firmkit.ai is in `SOCIAL_SITES`
+   - `https://firmkit.ai/connect/gbp/callback`
 3. Set the two secrets without seeing them (the /passwords skill: copy in the console, then `pbpaste | npx wrangler secret put GBP_CLIENT_ID --env prod`, and the same for `GBP_CLIENT_SECRET`). Clear the clipboard after.
 4. Test: `connectSocial gbp` on Firmkit, then sign in with a Google account that manages a verified location. Check that its reviews show in the inbox, then approve one reply and one update.
 

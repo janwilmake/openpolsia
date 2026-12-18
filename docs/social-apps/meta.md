@@ -6,13 +6,13 @@ The scopes come from the code: `META_SCOPES` always, and with `META_INBOX=1` als
 
 ## Jan only
 
-1. **Business Verification** of Wilmake B.V. (business.facebook.com → the portfolio "Wilmake B.V." → Security Center → Start verification: KvK extract, a document with the address), if it isn't verified yet. Advanced Access needs it.
+1. **Business Verification** of Wilmake B.V.: done 18 December 2026 (Advanced Access needs it).
 2. **Test accounts and the screencast** (below): Meta's dialogs need Jan's login.
 3. **Submit.**
 
 ## 1. The app (15 min)
 
-Use the Meta app that holds the Threads use case (its Threads app ID is `THREADS_APP_ID` on prod). In App settings → Basic, link it to the portfolio "Wilmake B.V.". Add the use cases it misses:
+Use the Meta app that holds the Threads use case (its Threads app ID is `THREADS_APP_ID` on prod). The portfolio "Wilmake B.V." owns it since 19 December 2026. Add the use cases it misses:
 
 - **Manage messaging & content on Instagram** (Instagram API with **Unified Login**: new apps can't use the older Instagram Login). It signs in with the Meta app's own ID and secret and a configuration, whose ID becomes `INSTAGRAM_LOGIN_CONFIG_ID`.
 - **Manage everything on your Page** (Facebook Login for Business). The app's ID and secret become `META_APP_ID`, `META_APP_SECRET` (Pages and Instagram).
@@ -20,7 +20,7 @@ Use the Meta app that holds the Threads use case (its Threads app ID is `THREADS
 
 Under each use case → Permissions and features, add every permission of section 3 ("Ready for testing"); Instagram's come with the configuration below.
 
-**The Instagram configuration** (Use cases → Manage messaging & content on Instagram → Customize → API setup with Unified login → Configure your app → Create new configuration; the tab only shows when a business portfolio owns the app, so move the app to the portfolio "Wilmake B.V." first). Edit permissions: exactly `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `instagram_manage_messages`, `instagram_manage_insights`; take out `ads_management`, `ads_read` and the ad account. Token: System-user access token that never expires (we don't renew it). Use this configuration, then as Redirect URL `https://firmkit.cc/connect/instagram/callback` (where Firmkit's links go until `SOCIAL_SITES` has firmkit.ai); all three hosts are in the list below, which must match exactly.
+**The Instagram configuration** (made 19 December 2026, ID `1861433915102343`; to make it again: Use cases → Manage messaging & content on Instagram → Customize → API setup with Unified login → Configure your app → Create new configuration; the tab only shows when a business portfolio owns the app, so move the app to the portfolio "Wilmake B.V." first). Edit permissions: exactly `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `instagram_manage_messages`, `instagram_manage_insights`; take out `ads_management`, `ads_read` and the ad account. Token: System-user access token that never expires (we don't renew it). Use this configuration, then as Redirect URL `https://firmkit.cc/connect/instagram/callback` (any of the three; the configuration was made with this one); all three hosts are in the list below, which must match exactly.
 
 If the dashboard won't add these to the Threads app, make one Business app "Firmkit" in the BV's portfolio with the Instagram and Page use cases, and submit the Threads permissions from the Threads app the same day, with the same texts and video.
 
@@ -143,5 +143,5 @@ If Meta writes that the Google sign-in asked for a code, reply with a fresh code
 ## After approval
 
 1. Jan: App Mode → **Live**.
-2. Claude: keys stay as set; `META_LOGIN_CONFIG_ID` only if a Facebook Login for Business configuration is used (then its permissions must include all the Page permissions above: they replace our scope). `firmkit.ai` into `SOCIAL_SITES` once its callbacks are registered everywhere.
+2. Claude: keys stay as set; `META_LOGIN_CONFIG_ID` only if a Facebook Login for Business configuration is used (then its permissions must include all the Page permissions above: they replace our scope).
 3. Claude: one approved post and one reply per network from Firmkit's own accounts; founders connected before get a hint to connect again (`socialMedia accounts` shows it).

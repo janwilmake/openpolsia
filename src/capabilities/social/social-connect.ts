@@ -34,10 +34,9 @@
 //                                     account stored (social.ts saveAccount)
 //
 // The redirect URI is https://<brand site>/connect/<network>/callback, on
-// the host the founder opened the link on: openpolsia.com and firmkit.cc
-// (the URIs registered with each network's app; social.ts SOCIAL_SITES:
-// a link opened on firmkit.ai moves to firmkit.cc until firmkit.ai's are
-// registered too). TikTok has only
+// the host the founder opened the link on: openpolsia.com, firmkit.ai and
+// the former firmkit.cc (the URIs registered with each network's app;
+// social.ts SOCIAL_SITES). TikTok has only
 // firmkit.cc's registered (social.ts TIKTOK_SITE), so its links are made
 // there for every brand, and one opened on another brand's site is sent
 // there: the whole sign-in (the link, the state, the callback) is on
@@ -336,7 +335,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const origin = connectOrigin(env, url);
   if (!origin) return state("Not allowed", "Open this link on the address your agent gave.", 400);
   // Only a site registered with the network (TikTok: firmkit.cc only;
-  // the others: not firmkit.ai yet, social.ts SOCIAL_SITES): the link moves there
+  // the others: social.ts SOCIAL_SITES): the link moves there
   if (socialLinkOrigin(origin, network) !== origin) {
     drop();
     return redirect(`${socialLinkOrigin(origin, network)}${url.pathname}`);
