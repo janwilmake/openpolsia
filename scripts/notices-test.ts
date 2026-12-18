@@ -421,7 +421,8 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
     const old = words(entityBlocks(raw(f), bvSignsUp(E, from - 1))).replace(/the director of Wilmake B\.V\./g, "the director");
     assert.doesNotMatch(old, /Wilmake B\.V\.|\{\{BV|\{\{W_|16 December|16 January/, `${f}: nothing of the BV before BV_FROM`);
     const now = words(fillMarkers(entityBlocks(raw(f), bvSignsUp(E, from)), entityTexts(E)));
-    assert.match(now, /Last updated: 16 December 2026/, f);
+    // (the DPA has a later change of its own: Unipile taken out, 18 Dec 2026)
+    assert.ok(now.includes(`Last updated: ${f === "dpa" ? "18" : "16"} December 2026`), f);
     assert.doesNotMatch(now, /\{\{BV|\{\{W_|if:(bv|w)-->/, f);
     if (f === "security") {
       // (the W and BV rows are in the one sub-processor table: price-pages.ts)
