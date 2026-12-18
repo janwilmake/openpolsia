@@ -59,6 +59,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0077_connect_welcome.sql"), "utf8"));
+main.exec(`CREATE TABLE company_invite (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, company_id TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, invited_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at INTEGER NOT NULL, accepted_at INTEGER, accepted_by TEXT, revoked_at INTEGER);`);
 main.exec(`CREATE TABLE funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', company_id TEXT, first_at TEXT NOT NULL, last_at TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, kind, feature));`);
 for (const m of ["0118_start_flow", "0176_first_plan", "0177_plan_mail", "0178_connect_reminder"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
@@ -238,7 +239,7 @@ await test("the hourly run: a founder with a plan gets it in the language of the
 
 await test("the reminder's text: what they get, one step (their AI's page), then \"I connected\"; signed Jan, a stop link", () => {
   const b = brandOf("firmkit");
-  const m = reminderEmail(b, "en", { ai: "Claude", link: "https://firmkit.ai/add/claude", hasPlan: true, stop: "https://firmkit.ai/weekly-review/stop/u.sig" });
+  const m = reminderEmail(b, "en", { ai: "Claude", link: "https://firmkit.ai/add/claude", stage: "plan", stop: "https://firmkit.ai/weekly-review/stop/u.sig" });
   assert.equal(m.subject, "Your plan is ready");
   assert.equal(
     m.text,
@@ -254,14 +255,19 @@ Stop these reminders: https://firmkit.ai/weekly-review/stop/u.sig
 `
   );
   assert.deepEqual(m.look.button, { label: "Connect Firmkit", url: "https://firmkit.ai/add/claude" });
-  const none = reminderEmail(b, "en", { ai: null, link: "https://firmkit.ai/add", hasPlan: false, stop: "https://x.example/s" });
+  const none = reminderEmail(b, "en", { ai: null, link: "https://firmkit.ai/add", stage: "chat", stop: "https://x.example/s" });
   assert.equal(none.subject, "Build day 1 of your plan");
-  assert.match(none.text, /^Your interview is done; your plan is in your chat with your AI\. Connect Firmkit and build day 1 with your AI\./);
-  const nl = reminderEmail(b, "nl", { ai: "Grok Bot", link: "https://firmkit.ai/add/grok-bot", hasPlan: true, stop: "https://x.example/s" });
+  assert.match(none.text, /^Your plan is in your chat with your AI\. Connect Firmkit and build day 1 with your AI\.\n\nConnect Firmkit: https:\/\/firmkit\.ai\/add\n/);
+  // Only the interview opened (counted on the button's click): it may not be finished, so nothing claims it is
+  const started = reminderEmail(b, "en", { ai: "Claude", link: "https://firmkit.ai/add/claude", stage: "started", stop: "https://x.example/s" });
+  assert.equal(started.subject, "Your plan is one step away");
+  assert.match(started.text, /^Finish your interview with Claude, then connect Firmkit and build day 1\.\n\nConnect Firmkit: https:\/\/firmkit\.ai\/add\/claude\n\nThen say "I connected" in the same chat\.\n/);
+  assert.doesNotMatch(started.text, /saved|is done|is in your chat/);
+  const nl = reminderEmail(b, "nl", { ai: "Grok Bot", link: "https://firmkit.ai/add/grok-bot", stage: "plan", stop: "https://x.example/s" });
   assert.equal(nl.subject, "Je plan staat klaar");
   assert.match(nl.text, /^Je 7-dagenplan is bewaard\. Koppel Firmkit en bouw dag 1 met Grok Bot\.\n\nKoppel Firmkit: https:\/\/firmkit\.ai\/add\/grok-bot\n\nZeg daarna "Ik heb gekoppeld" in dezelfde chat\.\n\nJan\n\nStop deze herinneringen: /);
-  for (const lang of LANG_CODES) for (const hasPlan of [true, false]) {
-    const r = reminderEmail(b, lang, { ai: null, link: "https://firmkit.ai/add", hasPlan, stop: "https://x.example/s" });
+  for (const lang of LANG_CODES) for (const stage of ["plan", "chat", "started"] as const) {
+    const r = reminderEmail(b, lang, { ai: null, link: "https://firmkit.ai/add", stage, stop: "https://x.example/s" });
     assert.doesNotMatch(r.text + r.subject + r.look.button!.label, /\{\w+\}/, lang);
   }
 });
@@ -304,14 +310,18 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
   founder("r-member"); event("r-member", "interview_ai", "claude", T - 2 * DAY);
   main.prepare(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c-rco', 'r-member', 'member')`).run();
   founder("r-nl"); event("r-nl", "interview_ai", "grok-bot", T - 2 * DAY); plan("r-nl", T - 2 * DAY); code("r-nl", "nl");
+  founder("r-inv"); event("r-inv", "interview_ai", "claude", T - 2 * DAY);
+  main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_1', 'h1', 'c-rco', 'R-INV@example.com', 'member', 'r-co', ?, ?)`).run(iso(T - DAY), T + 30 * DAY);
+  founder("r-invold"); event("r-invold", "interview_ai", "claude", T - 2 * DAY);
+  main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_2', 'h2', 'c-rco', 'r-invold@example.com', 'member', 'r-co', ?, ?)`).run(iso(T - 9 * DAY), T - DAY);
   founder("r-de"); event("r-de", "interview_ai", "claude", T - 2 * DAY);
   main.prepare(`INSERT INTO start_flow (user_id, started_at, lang, updated_at) VALUES ('r-de', ?, 'de', ?)`).run(iso(T), iso(T));
 
   resend = [];
   const sent = await sendConnectReminders(env, T);
   const to = resend.map((r) => r.body.to[0]).sort();
-  assert.deepEqual(to, ["r-back", "r-claude", "r-de", "r-grok", "r-mailed", "r-nl", "r-token"].map((id) => `${id}@example.com`));
-  assert.equal(sent, 7);
+  assert.deepEqual(to, ["r-back", "r-claude", "r-de", "r-grok", "r-invold", "r-mailed", "r-nl", "r-token"].map((id) => `${id}@example.com`), "an open invite: not this; an expired one: as anyone");
+  assert.equal(sent, 8);
   const of = (id: string) => resend.find((r) => r.body.to[0] === `${id}@example.com`)!;
 
   const c = of("r-claude");
@@ -328,14 +338,15 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
 
   const g = of("r-grok");
   assert.equal(g.body.subject, "Build day 1 of your plan", "no saved plan");
-  assert.match(g.body.text, /^Your interview is done; your plan is in your chat with Grok Bot\. Connect OpenPolsia and build day 1 with Grok Bot\.\n\nConnect OpenPolsia: https:\/\/openpolsia\.com\/add\/grok-bot\n/);
+  assert.match(g.body.text, /^Your plan is in your chat with Grok Bot\. Connect OpenPolsia and build day 1 with Grok Bot\.\n\nConnect OpenPolsia: https:\/\/openpolsia\.com\/add\/grok-bot\n/);
   assert.match(of("r-mailed").body.text, /\nConnect OpenPolsia: https:\/\/openpolsia\.com\/add\n/, "no AI known: the choice");
   assert.match(of("r-mailed").body.text, /with your AI\./);
   assert.match(of("r-token").body.text, /\/add\/claude\n/, "a connection token isn't a connection");
   assert.equal(of("r-nl").body.subject, "Je plan staat klaar");
   assert.match(of("r-nl").body.text, /Koppel OpenPolsia: https:\/\/openpolsia\.com\/add\/grok-bot\n\nZeg daarna "Ik heb gekoppeld" in dezelfde chat\./);
   assert.match(of("r-nl").body.html, /<html lang="nl"/);
-  assert.equal(of("r-de").body.subject, "Bau Tag 1 deines Plans", "the start flow's language");
+  assert.equal(of("r-de").body.subject, "Dein Plan ist nur einen Schritt entfernt", "the start flow's language; only opened");
+  assert.match(of("r-de").body.text, /^Beende dein Interview mit Claude, verbinde dann OpenPolsia und baue Tag 1\./);
   assert.deepEqual(main.prepare(`SELECT ai FROM connect_reminder WHERE user_id IN ('r-claude', 'r-grok', 'r-mailed') ORDER BY user_id`).all().map((r: any) => r.ai), ["claude", "grok-bot", null]);
 
   // The next hour: the early one's day has passed; nobody twice
@@ -361,6 +372,38 @@ await test("a failed send is tried again next hour (the claim is released); no s
   assert.equal(resend[0].key, "connect-reminder:r-retry");
 });
 
+await test("refused by the mail service (a bad address): kept, never tried again", async () => {
+  const T2 = T + 10 * DAY;
+  founder("r-bad"); event("r-bad", "interview_ai", "claude", T2 - 2 * DAY);
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ message: "invalid to" }, { status: 422 })) as typeof fetch;
+  assert.equal(await sendConnectReminders(env, T2), 0);
+  globalThis.fetch = real;
+  assert.equal(main.prepare(`SELECT COUNT(*) AS n FROM connect_reminder WHERE user_id = 'r-bad'`).get()!.n, 1, "the claim stays");
+  resend = [];
+  assert.equal(await sendConnectReminders(env, T2 + HOUR), 0);
+  assert.equal(resend.length, 0);
+});
+
+await test("at most 50 a run and 300 a day; past the day's cap nobody is claimed", async () => {
+  const T3 = T + 20 * DAY;
+  for (let i = 0; i < 55; i++) {
+    founder(`cap-${i}`);
+    event(`cap-${i}`, "interview_ai", "claude", T3 - 2 * DAY + i * MIN);
+  }
+  resend = [];
+  assert.equal(await sendConnectReminders(env, T3), 50, "a run");
+  const today = new Date().toISOString().slice(0, 10);
+  main.prepare(`UPDATE daily_cap SET n = 299 WHERE day = ? AND kind = 'connect_reminder_email'`).run(today);
+  assert.equal(await sendConnectReminders(env, T3 + HOUR), 1, "the day's last one");
+  const claimed = () => main.prepare(`SELECT COUNT(*) AS n FROM connect_reminder WHERE user_id LIKE 'cap-%'`).get()!.n;
+  assert.equal(claimed(), 51, "the rest not claimed: they get it another day");
+  assert.equal(await sendConnectReminders(env, T3 + 2 * HOUR), 0);
+  assert.equal(claimed(), 51);
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'connect_reminder_email'`).run();
+  assert.equal(await sendConnectReminders(env, T3 + 3 * HOUR), 4, "the next day");
+});
+
 // ---------- addLinkFor: which AI's page ----------
 
 await test("addLinkFor: the AI of the last interview, else the start flow's, else a connection's app; unknown: /add", async () => {
@@ -384,6 +427,8 @@ await test("addLinkFor: the AI of the last interview, else the start flow's, els
   assert.equal(await addLinkFor(env, "l-pally", fk), "https://firmkit.ai/add");
   founder("l-trial"); grant("g-lt", "l-trial", 100 * 24 * 60, "Claude", "agent-trial");
   assert.equal(await addLinkFor(env, "l-trial", fk), "https://firmkit.ai/add", "a trial's grant says nothing");
+  founder("l-connect"); event("l-connect", "interview_connect", "claude", OLD);
+  assert.equal(await addLinkFor(env, "l-connect", fk), "https://firmkit.ai/add/claude", "Claude's Add button clicked: Claude");
   founder("l-none");
   assert.equal(await addLinkFor(env, "l-none", op), "https://openpolsia.com/add");
 });
