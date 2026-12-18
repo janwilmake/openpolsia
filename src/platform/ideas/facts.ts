@@ -215,35 +215,45 @@ export async function unfinishedOf(db: D1Database, userId: string, ids: string[]
   return out;
 }
 
+/** Apps shown with their own visitors, per company */
+const APPS_SHOWN = 10;
+
 /** What only the company's object knows. Null when it doesn't answer in time */
 export async function doFacts(
   env: Pick<Env, "COMPANY_DO">,
   company: { id: string; name: string; slug: string },
   origin: string,
   ms = 8000
-): Promise<{ site: string; off: string[]; apps: Record<string, string>; unfinished: string[]; waits: string[]; log: LogEntry[]; contextDocs: string[] } | null> {
+): Promise<{ site: string; quiet: string[]; apps: Record<string, string>; unfinished: string[]; waits: string[]; log: LogEntry[]; contextDocs: string[] } | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { mcpAppData(c: { id: string; name: string; slug: string }, what: "overview", origin: string): Promise<DoOverview> };
     const o = await Promise.race([stub.mcpAppData({ id: company.id, name: company.name, slug: company.slug }, "overview", origin), new Promise<null>((r) => (timer = setTimeout(() => r(null), ms)))]);
     if (!o) return null;
     const site = o.apps.find((a) => a.main);
-    // Turned off on purpose: no outage, and nothing of it is unfinished
-    const off = o.apps.filter((a) => a.state === "off");
-    const offWords = (a: AppLine) => (a.offBy === "founder" ? "turned off by the founder, on purpose" : "turned off by us, not by the founder");
-    const unfinished = o.apps.filter((a) => a.state !== "off").flatMap((a) => [
-      ...(a.state === "preview" ? [`${a.name} has a preview that never went live`] : a.previewNewer ? [`${a.name} has a newer preview that isn't live`] : []),
-      ...(a.errors ? [`${a.name} fails: ${times(a.errors, "1 error", "# errors")} for visitors in 7 days`] : [])
-    ]);
+    // Turned off by the founder (or moving here): no outage, and nothing of
+    // it is unfinished. Turned off by us: the founder has to know
+    const quiet = (a: AppLine) => a.state === "off" && (a.offBy === "founder" || a.offBy === "move");
+    const offWords = (a: AppLine) => (a.offBy === "founder" ? "turned off by the founder, on purpose" : a.offBy === "move" ? "moving here from another company" : "turned off by us, not by the founder");
+    // Nothing before can also be "not measured yet": then it isn't said
+    const seen = (a: AppLine) => (a.visitors === null || a.visitors === undefined ? "" : `, ${times(a.visitors, "1 visitor", "# visitors")} in 7 days${a.visitorsBefore ? `, ${a.visitorsBefore} in the 7 before` : ""}`);
+    const own = o.apps.filter((a) => a.state === "live" || a.state === "off").sort((x, y) => Number(y.main) - Number(x.main) || (y.visitors ?? 0) - (x.visitors ?? 0));
+    const unfinished = o.apps.flatMap((a) =>
+      quiet(a)
+        ? []
+        : [
+            ...(a.state === "off" ? [`${a.name} was turned off by us: the founder asks support why`] : a.state === "preview" ? [`${a.name} has a preview that never went live`] : a.previewNewer ? [`${a.name} has a newer preview that isn't live`] : []),
+            ...(a.errors ? [`${a.name} fails: ${times(a.errors, "1 error", "# errors")} for visitors in 7 days`] : [])
+          ]
+    );
     return {
       site: site?.state === "live" ? `live${site.address ? `: ${site.address}` : ""}` : site?.state === "preview" ? "a preview only" : site?.state === "off" ? offWords(site) : "none yet",
-      off: off.map((a) => a.name),
-      // Each app's own visitors: the company's numbers are all its apps together
-      apps: Object.fromEntries(
-        o.apps
-          .filter((a) => a.state === "live" || a.state === "off")
-          .map((a) => [a.name, a.state === "off" ? offWords(a) : a.visitors === null ? "live" : `live, ${times(a.visitors, "1 visitor", "# visitors")} in 7 days${a.visitorsBefore === null ? "" : `, ${a.visitorsBefore} in the 7 before`}`])
-      ),
+      quiet: o.apps.filter(quiet).map((a) => a.name),
+      // Each app's own visitors (the company's numbers are all its apps together), the busiest
+      apps: {
+        ...Object.fromEntries(own.slice(0, APPS_SHOWN).map((a) => [a.name, (a.state === "off" ? offWords(a) : "live") + seen(a)])),
+        ...(own.length > APPS_SHOWN ? { more: `${own.length - APPS_SHOWN} quieter ones: listApps` } : {})
+      },
       unfinished,
       waits: [...(o.mailWaiting ? [times(o.mailWaiting, "1 email waits for a reply", "# emails wait for a reply")] : []), ...(o.cards ? [times(o.cards, "1 card waits for the founder", "# cards wait for the founder")] : [])],
       // What the founder, the team and routines meant and did (company-log.ts)

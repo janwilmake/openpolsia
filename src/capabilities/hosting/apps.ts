@@ -3852,7 +3852,7 @@ export class CompanyApps {
         ...(p && !l ? { notLive: NOT_LIVE_NOTE } : {}),
         canRollback: earlier,
         databaseBytes: { preview: a.db_bytes_preview || 0, production: a.db_bytes_production || 0 },
-        disabled: a.disabled_at ? { at: a.disabled_at, reason: a.disabled_reason, by: a.disabled_by === "founder" ? "founder" : "openpolsia" } : null,
+        disabled: a.disabled_at ? { at: a.disabled_at, reason: a.disabled_reason, by: a.disabled_by === "founder" || a.disabled_by === "move" ? a.disabled_by : "openpolsia" } : null,
         lastError: a.last_error ? { env: a.last_error_env, at: a.last_error_at, message: a.last_error } : null,
         scriptRuns: this.recentRuns(a.name),
         crons: this.cronViews(a),

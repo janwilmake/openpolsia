@@ -519,8 +519,8 @@ export interface AppLine {
   name: string;
   main: boolean;
   state: "live" | "preview" | "off" | "empty";
-  /** state "off": who turned it off */
-  offBy?: "founder" | "openpolsia";
+  /** state "off": who turned it off, or "move": it is moving here from another company */
+  offBy?: "founder" | "openpolsia" | "move";
   address: string | null;
   previewAddress: string | null;
   previewNewer: boolean;
