@@ -114,7 +114,9 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
       const number = cleanE164(b?.number);
       const displayName = String(b?.name ?? "").trim().replace(/\s+/g, " ");
       if (!number || !live.some((n) => n.number === number)) return json({ ok: false, error: "Pick one of the company's numbers." }, 400);
-      if (!live.some((n) => n.number === number && n.app)) return json({ ok: false, error: NO_APP }, 409);
+      // (With WhatsApp on already, startSignup says so)
+      const on = (await whatsappSender(env.DB, companyId))?.status.startsWith("ONLINE");
+      if (!on && !live.some((n) => n.number === number && n.app)) return json({ ok: false, error: NO_APP }, 409);
       if (displayName.length < 3 || displayName.length > 100 || /[<>]/.test(displayName)) return json({ ok: false, error: "The display name: your business's own name, 3 to 100 characters." }, 400);
       const s = await startSignup(wenv, companyId, session.user.id, number, displayName);
       return "error" in s ? json({ ok: false, error: s.error }, 409) : json({ ok: true, state: s.state });
@@ -170,14 +172,14 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
     drop();
     return state(`WhatsApp for ${name}`, "The company needs a phone number first. Ask your AI: “buy a phone number for WhatsApp”. Then open this link again.", 409);
   }
-  if (!numbers.length) {
-    drop();
-    return state(`WhatsApp for ${name}`, NO_APP, 409);
-  }
   const row = await whatsappSender(env.DB, companyId);
   if (row && (row.status === "ONLINE" || row.status === "ONLINE:UPDATING")) {
     drop();
     return state(`WhatsApp for ${name}`, `WhatsApp is on: ${row.number}${row.display_name ? ` (${row.display_name})` : ""}.`, 200);
+  }
+  if (!numbers.length) {
+    drop();
+    return state(`WhatsApp for ${name}`, NO_APP, 409);
   }
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
   return html(

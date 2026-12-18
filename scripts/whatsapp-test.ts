@@ -489,6 +489,12 @@ await test("Meta's code to the Twilio number during the sign-up: we read and kee
   assert.equal(none.page.status, 409);
   assert.match(none.html, /no app passes its texts on/);
   assert.equal(none.r.status, 409);
+  // Connected already: it says so, not to put an app live
+  db.exec(`UPDATE whatsapp_sender SET status = 'ONLINE'`);
+  const on = await startPage(env);
+  assert.equal(on.page.status, 200);
+  assert.match(on.html, /WhatsApp is on/);
+  assert.match(((await on.r.json()) as any).error, /on already/);
   db.exec(`DELETE FROM whatsapp_sender`);
   assert.match((await whatsappView(env, "c1") as any).how, /put the phone app live on the number/);
 });

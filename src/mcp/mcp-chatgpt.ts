@@ -134,9 +134,10 @@ export function withHiddenNote<T>(answer: T, origin: string): T {
   return { ...answer, content: [...content, { type: "text", text: `Not available in ChatGPT: ${named.join(", ")}. The founder can do that with another AI app connected to their account: ${origin}/agents.` }] };
 }
 
-/** readSkill as ChatGPT sees it: without the ads' skill (mcp-skills.ts
- *  serves it none). Every other tool as it is. */
+/** readSkill and adsStatus as ChatGPT sees them: without the ads' skill
+ *  (mcp-skills.ts serves it none). Every other tool as it is. */
 export function withoutAdsSkill<T extends { name: string; description?: string; inputSchema?: any }>(tool: T): T {
+  if (tool.name === "adsStatus") return { ...tool, description: tool.description?.replace(" Skill run-ads.", "") };
   const skill = tool.name === "readSkill" ? tool.inputSchema?.properties?.skill : null;
   if (!skill) return tool;
   return {
