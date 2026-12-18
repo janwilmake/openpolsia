@@ -18,7 +18,7 @@ import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
 import { LINKS_MAX } from "../src/platform/founder-intro";
 import { SETTLE_MS, WELCOME_FROM, janWelcome, linkKey, parseLinks, waitlistForAdmin, waitlistTick } from "../src/platform/waitlist";
 import { waitlistBlock } from "../src/platform/pages/landing";
-import { interviewCard } from "../src/platform/pages/first-run-pages";
+import { interviewCard } from "../src/platform/pages/interview-card";
 import { BRANDS } from "../src/platform/brand";
 import { LANGS, LANG_CODES } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";

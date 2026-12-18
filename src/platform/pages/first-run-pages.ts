@@ -92,13 +92,3 @@ ${PERSON(v.lang)}
     { css: CSS }
   );
 }
-
-/** The dashboard of someone without a company, a team or an AI
- *  (account-pages.ts): the interview first, a person under it. In the
- *  dashboard's own look (.empty, .cta) */
-export function interviewCard(lang: Lang): string {
-  const t = stringsOf(lang);
-  const s = t.interview;
-  return `<h1>${esc(s.title)}</h1>
-<div class="empty" lang="${lang}"><span class="muted">${esc(s.sub)}</span><a class="cta big" href="/start/interview">${esc(t.landing.start)}</a><span class="muted">${esc(s.person)} <a href="/call">${esc(s.call)}</a> · <a href="/waitlist/call">${esc(s.number)}</a></span></div>`;
-}

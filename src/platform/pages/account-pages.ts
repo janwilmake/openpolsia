@@ -47,7 +47,7 @@ import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { MAIL_STEPS_LABEL, mailStepsHint } from "../mail-steps";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn, type WaitlistView } from "./landing";
-import { interviewCard } from "./first-run-pages";
+import { interviewCard } from "./interview-card";
 import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { forCompany, stepOfId, type StepId } from "../founder-step";
