@@ -72,6 +72,8 @@ import type { InboxMessage, SocialMessage } from "./inbox";
 export interface InboxPoll {
   messages: InboxMessage[];
   cursor?: string | null;
+  /** Run once the inbox has the messages and the cursor is stored (X DMs: each chat's place) */
+  done?: () => Promise<void>;
 }
 
 /** What a send gets besides the text */

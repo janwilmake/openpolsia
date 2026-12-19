@@ -155,14 +155,15 @@ export const xInbox: InboxProvider = {
     let dms: Awaited<ReturnType<typeof readXDms>> | null = null;
     try {
       dms = await readXDms(env, row, chat, dmSince);
-      await setInboxNote(env, row, skipped || dms.note);
+      // As many whole notes as fit (setInboxNote cuts at 300)
+      await setInboxNote(env, row, [...dms.notes, ...(skipped ? [skipped] : [])].reduce((a, n) => (!a ? n : a.length + n.length < 300 ? `${a} ${n}` : a), "") || null);
     } catch (e) {
       // The connection's own trouble is said by the account (reconnect) already
       console.log("x dms failed", e instanceof InboxError ? "connection" : String((e as Error)?.name || "error").slice(0, 60));
       if (!(e instanceof InboxError)) await setInboxNote(env, row, X_DM_WAITS);
     }
     const cursor = dms?.cursor ?? dmSince;
-    return { messages: [...out, ...(dms?.messages ?? [])], cursor: cursor ? JSON.stringify({ n: mentions, ...cursor }) : mentions };
+    return { messages: [...out, ...(dms?.messages ?? [])], cursor: cursor ? JSON.stringify({ n: mentions, ...cursor }) : mentions, ...(dms?.done ? { done: dms.done } : {}) };
   },
   canReply(msg: SocialMessage) {
     const m = metaOf(msg);

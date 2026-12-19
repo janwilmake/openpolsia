@@ -688,6 +688,7 @@ export async function saveAccount(
   if (old && old.account_id !== a.profile.id) {
     if (isMetaNetwork(network)) await forgetMetaInbox(env.DB, { companyId, network, accountId: old.account_id });
     await env.DB.prepare(`UPDATE social_inbox SET cursor = NULL, polled_at = NULL, note = NULL WHERE company_id = ? AND account_key = ?`).bind(companyId, key).run().catch(() => {});
+    await env.DB.prepare(`DELETE FROM social_x_chat WHERE company_id = ? AND account_key = ?`).bind(companyId, key).run().catch(() => {});
     await forgetSocialAccountData(env, companyId, { accountKey: key, network });
   }
   // again: this account was connected to the company already (its sign-in renewed)
@@ -904,6 +905,7 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
   // The social inbox's rows and our Telegram webhooks (the DO goes with the company)
   await forgetInbox(env, companyId, (rows.results || []) as unknown as AccountRow[], true);
   await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  await env.DB.prepare(`DELETE FROM social_x_chat WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
   await pruneLinkedInPageChoices(env, companyId).catch(() => {});
   await forgetMetaInbox(env.DB, { companyId });
@@ -1111,11 +1113,15 @@ export async function accessToken(env: Env, row: AccountRow, force = false): Pro
   }
   const t = await refreshTokens(env, row.network, refresh);
   if ("error" in t) {
-    // Another post may have renewed it a moment ago (X's refresh tokens work once)
-    const now = await accountByKey(env.DB, row.company_id, row.account_key);
-    if (now && now.account_id === row.account_id && now.updated_at !== row.updated_at && now.token_enc !== row.token_enc) {
-      Object.assign(row, { token_enc: now.token_enc, refresh_enc: now.refresh_enc, expires_at: now.expires_at, refresh_expires_at: now.refresh_expires_at, updated_at: now.updated_at });
-      return accessToken(env, row);
+    // Another run may have renewed it a moment ago (X's refresh tokens work
+    // once), or be storing the new ones right now: looked at again before giving up
+    for (let n = 0; n < (t.reconnect ? 4 : 1); n++) {
+      if (n) await new Promise((r) => setTimeout(r, 250));
+      const now = await accountByKey(env.DB, row.company_id, row.account_key);
+      if (now && now.account_id === row.account_id && now.token_enc !== row.token_enc) {
+        Object.assign(row, { token_enc: now.token_enc, refresh_enc: now.refresh_enc, expires_at: now.expires_at, refresh_expires_at: now.refresh_expires_at, updated_at: now.updated_at });
+        return accessToken(env, row);
+      }
     }
     if (t.reconnect) await markReconnect(env.DB, row);
     return { error: t.reconnect ? reconnectLine(row.network) : t.error };
@@ -2220,6 +2226,7 @@ export async function forgetInbox(env: Env, companyId: string, rows: AccountRow[
       .bind(companyId, r.account_key)
       .first<{ hook_id: string | null }>()
       .catch(() => null);
+    if (r.network === "x") await env.DB.prepare(`DELETE FROM social_x_chat WHERE company_id = ? AND account_key = ?`).bind(companyId, r.account_key).run().catch(() => {});
     if (r.network === "telegram") await telegramDropWebhook(env, r, st?.hook_id).catch(() => {});
     if (!keepMessages) await forgetSocialAccountData(env, companyId, { accountKey: r.account_key, network: r.network });
   }

@@ -22,11 +22,11 @@ import { Chat, initSync } from "../src/vendor/chat-xdk/chat_xdk_wasm.js";
 import { INBOX_PROVIDERS, InboxError } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { cleanInboxMessage } from "../src/capabilities/social/inbox";
-import { X_DM_BACK_MS, X_DM_CAPPED, X_DM_CHATS, X_DM_CLOSED, X_DM_LIST, X_DM_ONE_WAITS, X_DM_PAGES, X_DM_READS_PER_DAY, X_DM_RECONNECT, X_DM_REQUESTS, X_DM_RETRY_CHATS, X_DM_SKIPPED, X_DM_WAITS, xIdAt, xPeer, xTimeOf } from "../src/capabilities/social/inbox-x-dm";
+import { X_DM_BACK_MS, X_DM_CAPPED, X_DM_CHATS, X_DM_CLOSED, X_DM_LIST, X_DM_LIST_PAGES, X_DM_LOST, X_DM_MESSAGES, X_DM_ONE_WAITS, X_DM_PAGES, X_DM_READS_PER_DAY, X_DM_RECONNECT, X_DM_REQUESTS, X_DM_SKIPPED, X_DM_WAITS, xIdAt, xPeer, xTimeOf } from "../src/capabilities/social/inbox-x-dm";
 import { replyTextProblem } from "../src/capabilities/social/inbox";
 import { xCursor } from "../src/capabilities/social/inbox-x";
 import { xchatConfig } from "../src/capabilities/social/xchat-config";
-import { accessToken, saveAccount, xScopes } from "../src/capabilities/social/social";
+import { accessToken, forgetSocialAccounts, saveAccount, xScopes } from "../src/capabilities/social/social";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 const VENDOR = join(ROOT, "src/vendor/chat-xdk");
@@ -61,7 +61,7 @@ function d1(db: DatabaseSync): D1Database {
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0141_social_inbox"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0038_mcp", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0141_social_inbox", "0183_social_x_chat"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 
 // ---------- People with X Chat keys ----------
@@ -119,7 +119,12 @@ interface Convo {
 }
 const convos = new Map<string, Convo>();
 let seq = BigInt(xIdAt(Date.now() - 3600_000));
-const nextId = () => String((seq += 4194304n));
+/** The next id in X's order; during polls(), not before the test's clock */
+const nextId = () => {
+  const at = clock ? BigInt(xIdAt(Date.now() - 1000)) : 0n;
+  seq = seq + 4194304n > at ? seq + 4194304n : at;
+  return String(seq);
+};
 /** The person starts the 1:1 with a new key; withApp false: before the founder connected */
 function start(p: Person, withApp = true): Convo {
   p.chat.addPublicKeys(withApp ? records : { ...records, [ME]: [founder.record] });
@@ -200,13 +205,47 @@ const note = () => q("SELECT note FROM social_inbox WHERE company_id = 'c1' AND 
 const taken = (kind: string) => Number(q("SELECT n FROM daily_cap WHERE kind = ?", kind)[0]?.n ?? 0);
 loadInboxProviders();
 const X = INBOX_PROVIDERS.x!;
-const poll = async (cursor: string | null = null, e = env) => {
+/** One poll, as inbox.ts pollOne does it: the messages taken, then done. saved false: the inbox didn't take them */
+const poll = async (cursor: string | null = null, e = env, saved = true) => {
   seen = [];
-  return (await X.poll!(e, account(), cursor)) as { messages: any[]; cursor: string | null };
+  const r = (await X.poll!(e, account(), cursor)) as { messages: any[]; cursor: string | null; done?: () => Promise<void> };
+  if (saved) await r.done?.();
+  return { messages: r.messages, cursor: r.cursor };
 };
+/** Polls in a row from a cursor, an hour apart: each message once, as the inbox keeps them */
+async function polls(times: number, cursor: string | null, before?: (n: number) => void) {
+  const got = new Map<string, any>();
+  const on = Date.now;
+  const t0 = on();
+  try {
+    for (let n = 0; n < times; n++) {
+      clock = n * 3600_000;
+      Date.now = () => t0 + clock;
+      before?.(n);
+      const r = await poll(cursor);
+      assert.ok(r.messages.length <= X_DM_MESSAGES - 1 + 110, "what the inbox takes at once");
+      for (const m of r.messages) got.set(m.externalId, m);
+      cursor = r.cursor;
+    }
+  } finally {
+    Date.now = on;
+    clock = 0;
+  }
+  return { got: [...got.values()], cursor };
+}
+let clock = 0;
+const waiting = () => q("SELECT * FROM social_x_chat");
+/** n people with a chat and one message each */
+function crowd(n: number, from: number): Person[] {
+  const all = Array.from({ length: n }, (_, i) => person(String(from + i)));
+  for (const p of all) records[p.id] = [p.record], start(p), writes(p, `from ${p.id}`);
+  return all;
+}
+const leave = (all: Person[]) => all.forEach((p) => delete records[p.id]);
 const reset = () => {
   convos.clear();
   main.exec("DELETE FROM daily_cap");
+  main.exec("DELETE FROM social_x_chat");
   main.exec("UPDATE social_inbox SET note = NULL");
   posted.length = 0;
   requests = false;
@@ -380,24 +419,15 @@ await test("one chat X doesn't give: the others go on, it is tried again with a 
     assert.equal(note(), X_DM_ONE_WAITS);
     mentions = { data: [] };
     // Days of it: Ann's news still come, and it costs no reads
-    let cursor = r.cursor;
-    for (let i = 0; i < 30; i++) cursor = (await poll(cursor)).cursor;
-    writes(ann, "one more");
-    const on = await poll(cursor);
-    assert.deepEqual(on.messages.map((m) => m.body), ["one more"]);
-    assert.ok(on.cursor!.length < 500);
+    const days = await polls(30, r.cursor, (n) => void (n === 29 && writes(ann, "one more")));
+    assert.deepEqual(days.got.map((m) => m.body), ["one more"]);
     assert.ok(taken("x_dm_read:c1") <= 3, "an answer without events takes none");
-    // X gives it again: within a day of polls it is there
+    // X gives it again: there at the next poll, with who wrote it
     odd = null;
-    const later: string[] = [];
-    cursor = on.cursor;
-    for (let i = 0; i < 24; i++) {
-      const p = await poll(cursor);
-      later.push(...p.messages.map((m) => m.body));
-      cursor = p.cursor;
-    }
-    assert.deepEqual(later, ["two"]);
+    const later = await poll(days.cursor);
+    assert.deepEqual(later.messages.map((m) => [m.body, m.authorHandle]), [["two", "user500"]]);
     assert.equal(note(), null);
+    assert.equal(waiting().length, 0);
   }
 });
 
@@ -430,35 +460,88 @@ await test("X gives nothing at all (no credits, too many requests, no answer), a
   }
 });
 
-await test("more broken chats than are kept to try again: first all wait, then the one tried longest makes room, and others are read", async () => {
-  reset();
-  const many = Array.from({ length: X_DM_RETRY_CHATS + 1 }, (_, i) => person(String(4000 + i)));
-  for (const p of many) records[p.id] = [p.record], start(p), writes(p, "x");
-  start(ann), writes(ann, "fine");
-  odd = (s) => (many.some((p) => s.url.pathname === eventsOf(p)) ? new Response("{}", { status: 500 }) : undefined);
-  let cursor: string | null = null;
-  const got: string[] = [];
-  for (let i = 0; i < 8; i++) {
-    const r: any = await poll(cursor);
-    got.push(...r.messages.map((m: any) => m.body));
-    cursor = r.cursor;
-    assert.ok(cursor!.length < 500, String(cursor!.length));
-    assert.equal(note(), X_DM_ONE_WAITS);
+await test("an outage of any length and kind, with 12 people waiting: everyone is read after it, in two polls", async () => {
+  const kinds: [string, RegExp, () => Response][] = [
+    ["events 500", /\/events$/, () => new Response("{}", { status: 500 })],
+    ["spend cap", /\/events$/, () => trouble("spend-cap-reached", 403)],
+    ["the founder's own keys", new RegExp(`/users/${ME}/public_keys$`), () => new Response("{}", { status: 500 })],
+    ["the list", /\/chat\/conversations$/, () => new Response("{}", { status: 503 })]
+  ];
+  for (const [name, path, answer] of kinds) {
+    for (const hours of [3, 24, 72]) {
+      reset();
+      const all = crowd(12, 4000);
+      odd = (s) => (path.test(s.url.pathname) ? answer() : undefined);
+      // (the first poll of a connection looks a day back: it was polled before)
+      const out = await polls(hours, JSON.stringify({ n: null, d: xIdAt(Date.now() - 7200_000) }));
+      assert.equal(out.got.length, 0);
+      assert.ok([X_DM_WAITS, X_DM_ONE_WAITS].includes(note()), `${name} ${hours}: ${note()}`);
+      odd = null;
+      const back = await polls(2, out.cursor);
+      assert.equal(new Set(back.got.map((m) => m.authorId)).size, 12, `${name} ${hours}`);
+      assert.equal(note(), null);
+      leave(all);
+    }
   }
-  assert.deepEqual(got, ["fine"]);
-  for (const p of many) delete records[p.id];
 });
 
-await test("a sender X doesn't name: not left out, tried again", async () => {
+await test("a chat X doesn't give for two weeks: one line in it that says so, then it is let go; its next message is read", async () => {
   reset();
-  start(ann), writes(ann, "who am I");
-  const e = convos.get(rest(ann))!.events[0] as any;
-  delete e.sender_id;
-  const r = await poll();
-  assert.equal(r.messages.length, 0);
-  assert.equal(note(), X_DM_ONE_WAITS);
-  e.sender_id = ann.id;
-  assert.deepEqual((await poll(r.cursor)).messages.map((m) => m.body), ["who am I"]);
+  start(ann), writes(ann, "never given");
+  odd = (s) => (s.url.pathname === eventsOf(ann) ? new Response("{}", { status: 500 }) : undefined);
+  const r = await polls(24 * 14 + 3, null);
+  assert.deepEqual(r.got.map((m) => [m.body, m.authorId, m.meta]), [[X_DM_LOST, ann.id, { closed: true }]]);
+  assert.equal(waiting().length, 0);
+  assert.equal(note(), null);
+  odd = null;
+  const b = await polls(1, r.cursor, () => void writes(ann, "hello again"));
+  assert.ok(b.got.some((m) => m.body === "hello again"));
+});
+
+await test("a message the inbox didn't take (it failed after the read) is read again", async () => {
+  reset();
+  start(ann), writes(ann, "keep me");
+  assert.equal((await poll(null, env, false)).messages.length, 1);
+  // The cursor wasn't stored either
+  assert.deepEqual((await poll()).messages.map((m) => m.body), ["keep me"]);
+  // ... or it was, and only the chat's place wasn't
+  writes(ann, "and me");
+  const c = await poll(JSON.stringify({ n: null, d: xIdAt(Date.now() - 7200_000) }), env, false);
+  assert.ok((await poll(c.cursor)).messages.some((m) => m.body === "and me"));
+});
+
+await test("an event without a sender: who signed it counts; it stops no chat, and ours are never shown as theirs", async () => {
+  reset();
+  const c = start(ann);
+  writes(ann, "who am I");
+  founder.chat.addPublicKeys(records);
+  founder.chat.decryptEvents({ events: c.keyEvents });
+  const id = nextId();
+  c.events.push({ id, sender_id: ME, encoded_event: delivered(founder.chat.encryptMessage({ conversationId: pair(ann), text: "mine" }).eventB64, id), conversation_key_version: c.version });
+  c.events.push({ id: nextId(), sender_id: "", encoded_event: c.keyEvents[0] });
+  for (const e of c.events as any[]) delete e.sender_id;
+  const r = await polls(48, null, (n) => void (n && writes(ann, `m${n}`)));
+  assert.equal(r.got.length, 48);
+  assert.ok(!r.got.some((m) => m.body === "mine" || m.body === X_DM_CLOSED));
+  assert.equal(note(), null);
+});
+
+await test("busy chats don't starve others: each is read in its turn", async () => {
+  reset();
+  start(ann), start(bob);
+  for (let i = 0; i < 35; i++) writes(ann, `a${i}`);
+  for (let i = 0; i < 35; i++) writes(bob, `b${i}`);
+  const r = await polls(3, null, (n) => void (n && (writes(ann, `a+${n}`), writes(bob, `b+${n}`))));
+  for (const p of [ann, bob]) assert.ok(r.got.filter((m) => m.authorId === p.id).length >= 35, p.id);
+  // Twelve of them, for five days: all read, and little is read twice
+  reset();
+  const all = crowd(12, 4000);
+  const days = await polls(24 * 5, null, (n) => {
+    if (n % 24 === 0) main.exec("DELETE FROM daily_cap");
+    if (n % 8 === 0) for (const p of all) writes(p, `n${n}`);
+  });
+  for (const p of all) assert.ok(days.got.filter((m) => m.authorId === p.id).length >= 15, p.id);
+  leave(all);
 });
 
 await test("a chat that is gone or whose events are broken stops no other", async () => {
@@ -469,8 +552,10 @@ await test("a chat that is gone or whose events are broken stops no other", asyn
   const r = await poll();
   assert.ok(r.messages.some((m) => m.body === "fine"));
   assert.ok(!r.messages.some((m) => m.authorId === ann.id && m.body !== X_DM_CLOSED));
+  main.exec("DELETE FROM social_x_chat");
   odd = (s) => (s.url.pathname === eventsOf(ann) ? new Response("{}", { status: 404 }) : undefined);
   assert.deepEqual((await poll()).messages.map((m) => m.body), ["fine"]);
+  assert.equal(waiting().length, 0);
   assert.equal(note(), null, "a chat that is gone isn't tried again");
 });
 
@@ -498,27 +583,77 @@ await test("a chat list whose first page is empty, and an empty page of events, 
   assert.deepEqual((await poll()).messages.map((m) => m.body), ["behind"]);
 });
 
-await test("more than the pages read, in one chat or of chats: the note says the oldest weren't read", async () => {
+await test("a chat longer than a read takes: the rest comes at the next ones, also what came in meanwhile; nothing is left out", async () => {
   reset();
   start(ann);
   const most = X_DM_PAGES.reduce((a, b) => a + b, 0);
-  for (let i = 0; i < most + 5; i++) writes(ann, `m${i}`);
+  for (let i = 0; i < most + 25; i++) writes(ann, `m${i}`);
+  const day = () => main.exec("DELETE FROM daily_cap");
   const r = await poll();
   assert.equal(r.messages.length, most);
-  assert.equal(note(), X_DM_SKIPPED);
-  assert.equal((await poll(r.cursor)).messages.length, 0);
-  assert.equal(note(), null);
-  reset();
-  start(ann), start(bob), writes(bob, "b");
-  for (const p of [ann]) writes(p, "a");
-  for (let i = 0; i < 4; i++) {
-    const p = person(String(5000 + i));
-    records[p.id] = [p.record], start(p), writes(p, "x");
+  assert.equal(waiting().length, 1);
+  day();
+  writes(ann, "meanwhile");
+  const all = new Set(r.messages.map((m) => m.body));
+  let cursor = r.cursor;
+  for (let i = 0; i < 3; i++) {
+    const p = await poll(cursor);
+    p.messages.forEach((m) => all.add(m.body));
+    cursor = p.cursor;
+    day();
   }
+  assert.equal(all.size, most + 26);
+  assert.equal(waiting().length, 0);
+  assert.equal(note(), null);
+});
+
+await test("more pages of chats than a poll follows, or a stop of more than two weeks: the note says some weren't read", async () => {
+  reset();
+  const all = crowd(X_DM_LIST_PAGES + 1, 5000);
   listSize = 1;
   await poll();
+  assert.match(note(), new RegExp(X_DM_SKIPPED.slice(0, 30)));
+  leave(all);
+  reset();
+  await poll(JSON.stringify({ n: null, d: xIdAt(Date.now() - X_DM_BACK_MS - 86400_000) }));
   assert.equal(note(), X_DM_SKIPPED);
-  for (let i = 0; i < 4; i++) delete records[String(5000 + i)];
+  requests = true;
+  odd = (s) => (s.url.pathname.endsWith("/events") ? new Response("{}", { status: 500 }) : undefined);
+  start(ann), writes(ann, "x");
+  await poll(JSON.stringify({ n: null, d: xIdAt(Date.now() - 7200_000) }));
+  assert.ok(note().includes(X_DM_ONE_WAITS) && note().includes(X_DM_REQUESTS), "one note hides no other");
+});
+
+await test("the day's last reads are used: what was read is kept, a short chat behind a long one is read too", async () => {
+  reset();
+  start(ann), start(bob);
+  for (let i = 0; i < 60; i++) writes(ann, `m${i}`);
+  writes(bob, "short");
+  main.prepare("INSERT INTO daily_cap (kind, day, n) VALUES ('x_dm_read:c1', ?, ?)").run(new Date().toISOString().slice(0, 10), X_DM_READS_PER_DAY - 45);
+  const got = new Map<string, string>();
+  let cursor: string | null = null;
+  for (let i = 0; i < 3; i++) {
+    const r: any = await poll(cursor);
+    r.messages.forEach((m: any) => got.set(m.externalId, m.body));
+    cursor = r.cursor;
+  }
+  assert.equal(taken("x_dm_read:c1"), X_DM_READS_PER_DAY, "none is thrown away");
+  assert.ok(got.size >= 35, String(got.size));
+  assert.equal(note(), X_DM_CAPPED);
+  main.exec("DELETE FROM daily_cap");
+  for (let i = 0; i < 3; i++) {
+    const r: any = await poll(cursor);
+    r.messages.forEach((m: any) => got.set(m.externalId, m.body));
+    cursor = r.cursor;
+  }
+  assert.equal(got.size, 61);
+  assert.equal(note(), null);
+});
+
+await test("X's list is asked for 100 chats a page at most, as X advises", async () => {
+  reset();
+  await poll();
+  assert.equal(seen.find((s) => s.url.pathname === "/2/chat/conversations")!.url.searchParams.get("max_results"), "100");
 });
 
 await test("both people have our app, or only the customer: the answer is signed for this account, never for the customer", async () => {
@@ -563,7 +698,7 @@ await test("connected again after a long time: the last day first, not the month
   await connect();
   start(ann), writes(ann, "now");
   const old = xIdAt(Date.now() - 90 * 86400_000);
-  const r = await poll(JSON.stringify({ n: "55", d: old, f: old }));
+  const r = await poll(JSON.stringify({ n: "55", d: old }));
   assert.equal(r.messages.length, 1);
   const from = Date.parse(seen.find((s) => s.url.pathname === "/2/chat/conversations")!.url.searchParams.get("start_time")!);
   assert.ok(Math.abs(Date.now() - X_DM_BACK_MS - from) < 60_000);
@@ -677,7 +812,7 @@ await test("two runs renew at the same moment: one wins, the account stays conne
   await connect(DM_SCOPES, Date.now() - 1000);
   const rows = [account(), account(), account()];
   const got = await Promise.all(rows.map((r) => accessToken(env, r)));
-  assert.ok(got.includes(`xat-${tokens.n}`));
+  assert.deepEqual(got, rows.map(() => `xat-${tokens.n}`), "each gets the one new token, none a false error");
   const a = account();
   assert.equal(a.last_error ?? null, null);
   assert.equal(await accessToken(env, a), `xat-${tokens.n}`);
@@ -686,10 +821,25 @@ await test("two runs renew at the same moment: one wins, the account stays conne
 await test("cursors: the old plain id, the new one, and nonsense", () => {
   assert.deepEqual(xCursor("123"), { n: "123", dm: null });
   assert.deepEqual(xCursor(null), { n: null, dm: null });
-  assert.deepEqual(xCursor('{"n":"1","d":"2","f":"3"}'), { n: "1", dm: { d: "2", f: "3" } });
-  assert.deepEqual(xCursor('{"n":"1","d":"2","f":"3","r":[["1000-2000","9",2],["bad","9",1],["1-2","x",1]]}').dm!.r, [["1000-2000", "9", 2]]);
-  assert.deepEqual(xCursor('{"n":"x","d":"2"}'), { n: null, dm: null });
+  assert.deepEqual(xCursor('{"n":"1","d":"2"}'), { n: "1", dm: { d: "2" } });
+  assert.deepEqual(xCursor('{"n":"x","d":"y"}'), { n: null, dm: null });
   assert.deepEqual(xCursor("{broken"), { n: null, dm: null });
+});
+
+await test("the company goes, or another X account comes in its place: the waiting chats go", async () => {
+  reset();
+  odd = (s) => (s.url.pathname.endsWith("/events") ? new Response("{}", { status: 500 }) : undefined);
+  start(ann), writes(ann, "x");
+  await poll();
+  assert.equal(waiting().length, 1);
+  odd = (s) => (s.url.pathname.includes("revoke") ? new Response("{}") : undefined);
+  await saveAccount(env, "c1", "x", { profile: { id: "1001", handle: "other" }, tokens: { access: "a", refresh: "r", expiresAt: Date.now() + 7200_000, scopes: DM_SCOPES } } as any);
+  assert.equal(waiting().length, 0);
+  main.exec("INSERT INTO social_x_chat (company_id, account_key, chat, newest, read_to, since, turn_at) VALUES ('c1', 'k', '1-2', '9', '1', 1, 1), ('c2', 'k', '1-2', '9', '1', 1, 1)");
+  await forgetSocialAccounts(env, "c1").catch(() => {});
+  assert.deepEqual(waiting().map((w) => w.company_id), ["c2"]);
+  main.exec("DELETE FROM social_x_chat");
+  await connect();
 });
 
 await test("the log has no text, id, name or key", () => {
