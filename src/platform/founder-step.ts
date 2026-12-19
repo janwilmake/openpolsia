@@ -109,7 +109,7 @@ export interface Step {
   button?: { label: string; say: string } | { label: string; href: string };
   /** A quiet answer beside it, kept as theirs (STEP_SAID_PATH): what, and its words */
   said?: { what: string; label: string };
-  /** Only for the founder's AI, where the dashboard has a button of its own (daily ideas): its line and their yes */
+  /** Only for the founder's AI, where it isn't the dashboard's line (daily ideas, the first post): its line and their yes */
   ai?: { next: string; yes: string };
   /** On it longer than this: stuck */
   after: number;
@@ -132,9 +132,22 @@ export const STEPS = {
   // Get paid: straight to Stripe's form, or back into it (get-paid.ts); the dashboard's own "Get paid" then hides
   payForm: { name: "Finish Stripe's form", track: "paid", next: "Stripe still needs a few details.", button: { label: "Finish it", href: GET_PAID_PATH }, after: DAY },
   offer: { name: "Make something to buy", track: "paid", next: "You can take payments. Make something to buy.", button: ask("Make it", "make something people can buy on my website."), after: 3 * DAY },
-  // The first step once the page is live (Jan, 16 Dec 2026): the accounts first, then the first posts
-  social: { name: "Connect a social", track: "seen", next: "Connect your social accounts so people can find your business.", button: ask("Connect", "show me which social accounts I can connect or create, so people can find my business."), after: 3 * DAY },
-  post: { name: "First post", track: "seen", next: "Your socials are connected. Draft your first 3 launch posts.", button: ask("Draft them", "draft 3 launch posts about my business as post cards for me to approve, one at a time."), after: 3 * DAY },
+  // Get seen, from the first day (Jan, 19 Dec 2026: of 24 founders with an AI
+  // connected none had a link to connect an account): their AI shows a finished
+  // first post, and connecting one account is how it goes out. Its ai line
+  // holds the post itself; the recipe: start-my-business, "The first post"
+  social: {
+    name: "First post: connect an account",
+    track: "seen",
+    next: "Put out your first post.",
+    button: ask("Write it", "write my first post and show it to me, then help me connect the one account it should go out from."),
+    ai: {
+      next: 'Their first post, finished: write it now from what you know of the business (their words, no invented facts, no website needed), show it whole, then ask "Shall we put this on your LinkedIn?" (on X instead, only when their customers are there; no other network for the first one).',
+      yes: "connect that one account, then make this post a card for me to approve."
+    },
+    after: 3 * DAY
+  },
+  post: { name: "First post", track: "seen", next: "Your social account is connected. Draft your first launch post.", button: ask("Draft it", "draft my first launch post about my business as a post card for me to approve."), after: 3 * DAY },
   // Offered once the page is live and the form tested (and nothing begun is half done), for a week, so
   // never "stuck" there; at once when they said "it asks every time"
   voice: { name: "Ready for voice", track: "voice", next: "Want to do this by voice, from your phone? Two settings, one minute.", button: { label: "Show me", href: "/help#voice" }, said: { what: "allow", label: "Always allow is on" }, after: 7 * DAY },
@@ -156,6 +169,8 @@ export interface Now {
   /** A company of their own, and one with an app live */
   company: boolean;
   live: boolean;
+  /** A business they had already, with its own site or socials (createCompany "existing") */
+  existing?: boolean;
   /** On the waiting list's page, so in Jan's list (waitlist.ts) */
   listed: boolean;
   /** In someone else's company */
@@ -203,10 +218,18 @@ export const IDEAS_FIRST_DAYS = 3;
 
 const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing: "nothing happens", asks: "it asks every time", admin: "the admin has to allow it", live: "the page isn't live", form: "the form saves nothing", pay: "can't pay or buy", voice: "wants to use it by voice" };
 
-/** The one step: online first (daily ideas for a few days once the page is
- *  live), then get seen (the accounts, the first posts), the form, then get
- *  paid when they began it; then daily ideas, then payments. Pure: the
- *  checks and the callers share it. */
+/** The first post comes first for this long after the company was made or
+ *  their AI connected (whichever came last), also before a page is live; then
+ *  at its old place, after daily ideas */
+export const FIRST_POST_DAYS = 1;
+/** A new idea's page goes live in minutes and gives the post its link: the
+ *  post waits this long for it. A business they had already doesn't wait */
+const PAGE_FIRST_MS = HOUR;
+
+/** The one step: the first post on the first day, else online first (daily
+ *  ideas for a few days once the page is live), then get seen (an account,
+ *  the first post), the form, then get paid when they began it; then daily
+ *  ideas, then payments. Pure: the checks and the callers share it. */
 /** How long the first posts are the step once an account is connected; then the next one */
 export const POST_DAYS = 7;
 
@@ -224,10 +247,19 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     // "It asks me every time": Always allow is the fix, and with it voice
     if (talks && asks && !allowed) return ["voice", n.help!.at];
     if (!n.company) return n.member ? [null] : ["company", m.used];
+    const needsCard = n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY;
+    const halfPaid = paying && !m.payDone && !m.payReady;
+    // The first post on the first day (Jan, 19 Dec 2026), once: a link to
+    // connect an account made and not used, the next step comes
+    const firstDay = [m.company, n.since].filter((d): d is string => !!d).sort().at(-1);
+    if (!m.posted && firstDay && now - Date.parse(firstDay) < FIRST_POST_DAYS * DAY && !needsCard && !halfPaid && (n.live || n.existing || now - Date.parse(m.company ?? firstDay) >= PAGE_FIRST_MS)) {
+      if (m.social) return ["post", m.social, m.postProposed];
+      if (!m.socialAsked) return ["social", m.company, m.live];
+    }
     if (!n.live) return ["live", m.company];
-    if (n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY) return ["card", n.paywall];
+    if (needsCard) return ["card", n.paywall];
     // Halfway through Stripe's form: that first
-    if (paying && !m.payDone && !m.payReady) return ["payForm", m.payForm, m.payAsked];
+    if (halfPaid) return ["payForm", m.payForm, m.payAsked];
     // Daily ideas, early (Jan, 18 Dec 2026): connected, active, a page live
     // and nothing half done, for IDEAS_FIRST_DAYS from its first offer or
     // the first sign of the page (live, a form, visitors: as below), while
@@ -268,7 +300,7 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     : step === "wait" && !n.listed ? "never saw the waiting list: not in Jan's list"
     : n.error ? `the same error again and again: ${n.error}`
     : step === "live" && n.did ? "their AI works on it, nothing live"
-    : (step === "social" || step === "post") && !n.visitors ? "nobody has seen the page"
+    : (step === "social" || step === "post") && n.live && !n.visitors ? "nobody has seen the page"
     : null;
   return { step, since, stuck, reason };
 }
@@ -309,6 +341,7 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'company' AS k, MIN(c.created_at) AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1, 2`,
     // (v: when their AI last used it, for the step of the one they work on)
     `SELECT c.user_id AS u, c.id AS co, '=company' AS k, COALESCE(c.last_used_at, c.created_at) AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, '=existing' AS k, 1 AS v FROM "company" c ${w("c.user_id", "c.method = 'existing' AND c.id NOT IN (SELECT id FROM eval_company)")}`,
     // (2: a live redirect, live too: repo-index.ts)
     `SELECT c.user_id AS u, c.id AS co, '=live' AS k, 1 AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live IN (1, 2)")} GROUP BY 1, 2`,
     `SELECT l.user_id AS u, '=listed' AS k, 1 AS v FROM waitlist_contact l ${w("l.user_id")}`,
@@ -465,6 +498,7 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     else if (r.k === "=seen") n.seen = iso(r.v);
     else if (r.k === "=company") n.company = true;
     else if (r.k === "=live") n.live = true;
+    else if (r.k === "=existing") n.existing = true;
     else if (r.k === "=paying") n.paying = true;
     else if (r.k === "=listed") n.listed = true;
     else if (r.k === "=member") n.member = true;
@@ -536,7 +570,7 @@ export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: 
       if (!company) kept = { step: row.step, m: JSON.parse(row.milestones), company: row.company_id };
       else if (row.companies) { const c = JSON.parse(row.companies)[company]; if (c) kept = { step: c.step ?? null, m: c.m ?? {}, company }; }
     } catch {}
-    const f = kept ? null : await founderNow(env, userId);
+    const f = kept ? null : await founderNow(env, userId, now);
     const fresh = company ? f?.companies.get(company) : f;
     const step = kept ? kept.step : fresh?.place.step ?? null;
     const shown = step && stepOfId(step) && !(row?.later_step === step && row.later_until && Date.parse(row.later_until) > now) ? (step as StepId) : null;
@@ -622,8 +656,8 @@ const keptJson = (m: Milestones, leaveOut: readonly Milestone[] = []) => Object.
 const companiesJson = (f: Founder) => JSON.stringify(Object.fromEntries([...f.companies].map(([id, c]) => [id, { step: c.place.step, m: keptJson(c.milestones, OWN) }])));
 
 /** One person, now: their step and milestones; null: it can't be read */
-export const founderNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Founder | null> =>
-  (await founders(env, { user: userId }).catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)))?.get(userId) ?? null;
+export const founderNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<Founder | null> =>
+  (await founders(env, { user: userId, now }).catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)))?.get(userId) ?? null;
 export const placeNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Place | null> => (await founderNow(env, userId))?.place ?? null;
 
 /** Steps whose button is Get paid's: the dashboard shows no second one */

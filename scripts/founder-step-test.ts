@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardPlace, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardPlace, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { connectPage, connectPost } from "../src/platform/connect-setup";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
 import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
@@ -111,6 +111,35 @@ await test("the one step: online first, then get seen (the accounts, the first p
   // An open invite and nothing of their own: accept it first
   assert.equal(go({}, { connected: false, company: false, live: false, invited: at(1) }), "invite");
   assert.equal(go({}, { invited: at(1) }), "social");
+});
+
+await test("the first post on the first day (Jan, 19 Dec 2026): before the page for a business they had already, an hour after the company for an idea; once; then the old order", () => {
+  const H = 1 / 24;
+  // A company made and an AI connected today
+  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ signedUp: at(0.3), connected: at(0.25), used: at(0.2), company: at(0.2), ...m }, { ...none, live: false, since: at(0.25), called: at(0.01), ...n }, { now: NOW, waitlist: true }).step;
+  assert.equal(go({}), "social", "an idea whose page isn't up after an hour");
+  assert.equal(go({ company: at(0.5 * H) }), "live", "an idea in its first hour: the page first");
+  assert.equal(go({ company: at(0.5 * H) }, { existing: true }), "social", "a business they had already: at once");
+  assert.equal(go({ company: at(0.5 * H), live: at(0.1 * H) }, { live: true }), "social", "the page is up: before daily ideas");
+  // Connected: the post itself; out: the old order
+  assert.equal(go({ social: at(0.1) }), "post");
+  assert.equal(go({ social: at(0.1), posted: at(0.05) }), "live");
+  assert.equal(go({ live: at(0.1), social: at(0.1), posted: at(0.05) }, { live: true }), "ideas");
+  // Asked, not connected: it never holds up the rest
+  assert.equal(go({ socialAsked: at(0.1) }), "live");
+  assert.equal(go({ live: at(0.1), socialAsked: at(0.1) }, { live: true }), "ideas");
+  // A day on, the old order; an AI connected today to an older company: its first day
+  assert.equal(go({ company: at(2) }, { since: at(1.5) }), "live");
+  assert.equal(go({ company: at(200) }), "social");
+  // Not before a card they need or Stripe's form half done
+  assert.equal(go({ live: at(0.1) }, { live: true, paywall: at(0.1) }), "card");
+  assert.equal(go({ live: at(0.1), payForm: at(0.1) }, { live: true }), "payForm");
+  assert.equal(go({}, { company: false }), "company");
+  // Their AI shows the post and asks; the dashboard has its own short line
+  const ai = aiStepOf("social", { origin: "https://openpolsia.com" })!;
+  assert.match(ai.next, /show it whole, then ask "Shall we put this on your LinkedIn\?"/);
+  assert.match(ai.yes!, /^connect that one account, then make this post a card/);
+  assert.equal(stepOfId("social")!.next, "Put out your first post.");
 });
 
 await test("daily ideas early (Jan, 18 Dec 2026): for 3 days once the page is live (or first offered), before the accounts; never once tried, on or said no; nothing half done waits for it", () => {
