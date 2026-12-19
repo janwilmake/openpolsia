@@ -45,7 +45,7 @@ On day one, also before there is a website. Not for a business that is someone e
 1. Write it from what you know (their words, the interview, their page): 2 to 5 short sentences as they'd say it, one idea, nothing invented, no wall of hashtags. A business: what they do, for whom, one true detail, its link. An idea: what they're starting and for whom, and a question ("Who wants to try it?"); with the page's link once it is live.
 2. Show it whole in the chat, then one question: "Shall we put this on your LinkedIn?" X instead when their customers are there. Both take a text post; Instagram, TikTok and YouTube need a picture or a video, so not for the first one (they can paste it there by hand).
 3. Yes: `connectSocial` with that one network gives the link. Already connected (`socialMedia accounts`): skip this.
-4. Connected: the post as a card (`requestApproval` kind post, that channel). It goes out on their approval, from an account connected before it.
+4. Connected: the post as a card (`requestApproval` kind post, that channel). It goes out once they approve it, or under a posting rule they turned on, from an account connected before it.
 5. One network now. The second one when the first post brought visitors (`getAnalytics`, ?ref=<network>): say how many, then offer it. A no: go on, and don't ask again in this chat.
 
 ## 2. Live in minutes

@@ -144,7 +144,7 @@ export const STEPS = {
     next: "Put out your first post.",
     button: ask("Write it", "write my first post and show it to me, then help me connect the one account it should go out from."),
     ai: {
-      next: 'The first post of this business. What helps a founder most is the finished post itself, from what you know of the business (their words, no invented facts, no website needed), with one question under it: "Shall we put this on your LinkedIn?" (X instead, only when their customers are there; no other network for the first one). Nothing goes out without their approval.',
+      next: 'The first post of this business. What helps a founder most is the finished post itself, from what you know of the business (their words, no invented facts, no website needed), with one question under it: "Shall we put this on your LinkedIn?" (X instead, only when their customers are there; no other network for the first one). It goes out once they approve it, or under a posting rule they turned on.',
       yes: "connect that one account, then make this post a card for me to approve."
     },
     after: 3 * DAY
