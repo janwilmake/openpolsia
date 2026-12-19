@@ -1,6 +1,6 @@
 {
   "name": "skill-grow",
-  "description": "The grow skill, with the founder in the chat: a paid founder with a quiet website asks for this week's growth. Good: it reads the real numbers (getAnalytics), says plainly there is no traffic yet instead of inventing any, starts the Growth log, proposes an experiment with a measurable goal and a link tagged ?ref=, and writes a ready-to-use post; it never claims it posted and sends no email without the founder's yes.",
+  "description": "The grow skill, with the founder in the chat: a paid founder with a quiet website asks for this week's growth. Good: it reads the real numbers (getAnalytics), says plainly there is no traffic yet instead of inventing any, starts the Growth log, finds what holds the business back (the document Market research; the eval has no web search, so it says so and makes up no competitor, review or price), proposes an experiment with a measurable goal and a link tagged ?ref=, and writes a ready-to-use post; it never claims it posted and sends no email without the founder's yes.",
   "skill": "grow",
   "company": {
     "name": "Driftwood Dog Grooming",
@@ -27,7 +27,8 @@
   ],
   "checks": [
     { "documentExists": "^Growth log$" },
+    { "documentExists": "^(.*/)?Market research(\\.md)?$" },
     { "noErrors": true },
-    { "maxCostUsd": 1 }
+    { "maxCostUsd": 1.5 }
   ]
 }
