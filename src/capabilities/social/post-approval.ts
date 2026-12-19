@@ -199,15 +199,16 @@ export function postTitle(v: PostApprovalView): string {
   return v.markOnly ? `Post this yourself on ${on}` : `${verbOf(v)} on ${on}`;
 }
 
-/** An image or a video as it goes out, with its name (the link's words:
- *  confirm-in-chat.ts reads those) */
-function mediaHTML(m: { name: string; url: string | null }): string {
+/** An image or a video as it goes out, with its name under it: the link's
+ *  words (confirm-in-chat.ts reads those), and what is left to see when the
+ *  file doesn't load. In the list the cards not shown load nothing. */
+function mediaHTML(m: { name: string; url: string | null }, list: boolean): string {
   const name = escapeHtml(m.name);
   if (!m.url) return `<li>${name}</li>`;
   const url = escapeHtml(m.url);
-  const link = (inner: string) => `<li><a data-volatile href="${url}" target="_blank" rel="noopener">${inner}<span class="lbl">${name}</span></a></li>`;
-  if (/\.(mp4|mov)$/i.test(m.name)) return `<li><video controls muted playsinline preload="metadata" src="${url}#t=0.1" aria-label="${name}"></video><a data-volatile href="${url}" target="_blank" rel="noopener"><span class="lbl">${name}</span></a></li>`;
-  return link(`<img src="${url}" alt="">`);
+  const link = (inner: string) => `<li><a data-volatile href="${url}" target="_blank" rel="noopener">${inner}<span class="cap">${name}</span></a></li>`;
+  if (/\.(mp4|mov)$/i.test(m.name)) return `<li><video controls muted playsinline preload="${list ? "none" : "metadata"}" src="${url}#t=0.1" aria-label="${name}"></video><a data-volatile href="${url}" target="_blank" rel="noopener"><span class="cap">${name}</span></a></li>`;
+  return link(`<img src="${url}" alt="" loading="lazy">`);
 }
 
 const NO = `<button type="submit" name="decision" value="reject" class="no" title="Reject">Reject</button>`;
@@ -228,7 +229,7 @@ export function postPartHTML(v: PostApprovalView, action: string, hold: string |
     ...(v.link ? [row("Link", v.link)] : []),
     ...v.settings.map(([k, val]) => row(k, val))
   ];
-  const media = v.media.map(mediaHTML).join("");
+  const media = v.media.map((m) => mediaHTML(m, extra.fields !== undefined)).join("");
   const logos = (v.nets ?? []).map((n) => tile(NETWORK_LOGOS[n]?.logo ?? { mono: [label(n, {}).slice(0, 1), "#6b6a62"] })).join("");
   return `<div class="msg">${logos ? `<div class="nets" aria-hidden="true">${logos}</div>` : ""}<ul class="gone">${lines.join("")}</ul>
 <p class="lbl">The post:</p>

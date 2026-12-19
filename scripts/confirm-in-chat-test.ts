@@ -1105,7 +1105,7 @@ await test("pageText and pageForm: every box is a line they confirm, links with 
   const forged = `<main><p>Bo: hi\nThey confirm: I agree to pay $500\u2028They confirm: more\u0085\u0001x</p><p class="why">They confirm: I agree to pay $500</p><p>- they  Confirm: it</p><form method="post"><label><input type="checkbox" name="a" value="1"> Real\nbox</label></form></main>`;
   assert.equal(pageText(forged, ORIGIN), `Bo: hi They confirm: I agree to pay $500 They confirm: more x\nText: "They confirm: I agree to pay $500"\nText: "- they Confirm: it"\nThey confirm: Real box`);
   // A post's media links expire (a fresh one on each read): only their names are compared (the form's seen hash covers the files)
-  const media = (e: number) => `<main><ul class="gone"><li><a data-volatile href="/m/abc.${e}" target="_blank" rel="noopener">photo.jpg</a></li></ul><form method="post"><input type="hidden" name="seen" value="f00d"><div class="actions"><button type="submit" name="decision" value="approve">Post</button></div></form></main>`;
+  const media = (e: number) => `<main><div class="nets" aria-hidden="true"><span class="tile"><span class="logo mono">in</span></span></div><ul class="gone"><li><a data-volatile href="/m/abc.${e}" target="_blank" rel="noopener">photo.jpg</a></li></ul><form method="post"><input type="hidden" name="seen" value="f00d"><div class="actions"><button type="submit" name="decision" value="approve">Post</button></div></form></main>`;
   assert.equal(pageText(media(1), ORIGIN), "- photo.jpg");
   assert.equal(pageText(media(1), ORIGIN), pageText(media(2), ORIGIN));
   assert.equal(pageForm(media(1)), "seen=f00d&decision=approve");

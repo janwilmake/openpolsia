@@ -130,6 +130,8 @@ export function pageText(html: string, origin: string): string {
   return decode(
     flat(mainOf(html))
       .replace(/<div class="actions">[^]*?<\/div>/g, "")
+      // The networks' logos (one is the letters "in"): "Posts on" names them
+      .replace(/<div class="nets"[^>]*>[^]*?<\/div>/g, "")
       .replace(/<p class="can"><a href="\/dashboard">[^]*?<\/p>/g, "")
       .replace(/<input type="checkbox"[^>]*>/g, "\n" + BOX)
       // A link that changes on each read (a signed media link): only its words

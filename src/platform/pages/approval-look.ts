@@ -1,5 +1,6 @@
 // The look of everything the founder approves on our site: /approvals (one
-// card at a time) and each confirm page. Style only: the pages' words,
+// card at a time) and the confirm pages under it and /mcp/approve (not yet
+// wallet, invite, transfer and secret links). Style only: the pages' words,
 // fields and buttons stay as their files make them (confirm-in-chat.ts reads
 // those), and no script. The panel in the AI's chat (mcp/mcp-apps/
 // approvals.html) has the same look.
@@ -42,11 +43,14 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 .ap .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .ap .said{padding:12px 0 0;margin:10px 0 0;border-top:1px solid var(--rule);font-size:16px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .ap .msg img,.ap .msg video{display:block;width:100%;max-height:420px;object-fit:contain;border-radius:14px;background:var(--leaf)}
+.ap .cap{display:block;margin:5px 2px 0;font-size:12.5px;color:var(--muted)}
 .ap .fine{color:var(--muted);font-size:13px;margin:0 0 12px}
 /* The deck: one card, the rest behind it. Later goes on to the next
    (#its id), See all shows every one (#all) */
 .ap .c{scroll-margin-top:200px;margin:0 0 40px}
 @supports selector(:has(a)){
+/* One card: go to the very top, with the last one's result in view */
+.ap .c{scroll-margin-top:100vh}
 .ap .c{display:none}
 .ap .deck-in:not(:has(.c:target)) .c:first-of-type,.ap .c:target,.ap #all:target .c{display:block}
 .ap #all:target :is(.later,.c+.c .top,.top a){display:none}
@@ -64,8 +68,8 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 .ap .deck .actions{margin:18px 0 0}
 .ap .deck :is(button.no,a.later){order:-1;position:relative;flex:none;width:58px;height:58px;padding:0;border-radius:50%;background:var(--round);color:var(--ink);font-size:0;text-decoration:none;box-shadow:0 1px 2px rgba(20,19,15,.1)}
 .ap .deck a.later{order:2}
-.ap .deck :is(button.no,a.later)::before{position:absolute;inset:0;display:grid;place-items:center;font:400 21px/1 var(--sans);content:"\\2715"/""}
-.ap .deck a.later::before{content:"\\2192"/""}
+.ap .deck :is(button.no,a.later)::before{position:absolute;inset:0;display:grid;place-items:center;font:400 21px/1 var(--sans);content:"\\2715";content:"\\2715"/""}
+.ap .deck a.later::before{content:"\\2192";content:"\\2192"/""}
 .ap .deck button.primary{min-height:58px}
 .ap .more .sheet .box:last-child{margin-bottom:6px}
 .ap .done{margin:0 4px 18px;padding:11px 16px;border-radius:16px;background:var(--round);font-size:14px;overflow-wrap:anywhere}
@@ -83,8 +87,8 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 .ap main:not(.deck){margin:12px;padding:22px 16px 16px;border-radius:26px}
 .ap main.deck{padding:0 12px;margin-top:10px}
 .ap .sheet{padding:20px 12px 8px}
-/* The buttons stay in reach of the thumb (not on the confirm pages: money and ads are read first) */
-.ap .deck .actions{position:sticky;bottom:max(12px,env(safe-area-inset-bottom));z-index:2}
+/* The buttons stay in reach of the thumb, when the card is one text: files, a thread, a first comment or a consent are scrolled past first (as on the confirm pages) */
+.ap .deck .sheet:not(:has(.with,.fine,.said~.said)) .actions{position:sticky;bottom:max(12px,env(safe-area-inset-bottom));z-index:2}
 .ap .deck :is(button.no,a.later){background:var(--sheet);box-shadow:var(--shadow)}
 .ap .deck button.primary{box-shadow:var(--shadow)}
 }
