@@ -707,5 +707,46 @@ await test("/connect with Claude as the connection used last: no Bluesky button,
   assert.match(JSON.stringify(await post("mastodon")), /"to":"\/connect\/mastodon\//, "the others stay");
 });
 
+await test("where Stripe takes no businesses: orders another way instead of Get paid, until that is live; payments aren't open setup there", async () => {
+  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, social: at(16), posted: at(15), ideasOn: at(1), ...m }, { ...none, ...n }, { now: NOW, waitlist: true }).step;
+  assert.equal(go({}), "pay");
+  assert.equal(go({}, { noStripe: true }), "order");
+  assert.equal(go({ order: at(0.5) }, { noStripe: true }), null);
+  // A business registered elsewhere: Stripe's form as for anyone
+  assert.equal(go({ payForm: at(1) }, { noStripe: true }), "payForm");
+  assert.equal(go({ payForm: at(1), payDone: at(1), payReady: at(1) }, { noStripe: true }), "offer");
+  const ai = aiStepOf("order", { origin: "https://openpolsia.com", chatgpt: true })!;
+  assert.match(ai.yes!, /without Stripe.*local-orders\.md/);
+  assert.ok(!ai.link, "never Stripe's form");
+
+  // From the tables: the country they signed up from, and the recipe read before a page was put live
+  for (const [id, country] of [["zim", "ZW"], ["ned", "NL"], ["nix", null]] as const) {
+    user(id, 30), company(id, 29), live(id, 28);
+    grant(id, 29, { last_used_at: at(0.1) });
+    main.prepare(`UPDATE "user" SET country = ? WHERE id = ?`).run(country, id);
+    call(id, "testAppWrite", 20);
+    put("social_account", { company_id: `c-${id}`, network: "x", connected_at: at(15) });
+    put("ideas_run", { user_id: id, at: at(5), day: at(5).slice(0, 10), asked: 0 });
+    put("ideas_run", { user_id: id, at: at(4), day: at(4).slice(0, 10), asked: 0 });
+  }
+  const stepNow = async (id: string) => (await step(id)).companies.get(`c-${id}`)!.place.step;
+  assert.deepEqual([await stepNow("zim"), await stepNow("ned"), await stepNow("nix")], ["order", "pay", "pay"], "no country known: as before");
+  const o = { origin: "https://openpolsia.com", voice: false, pay: true };
+  assert.deepEqual([(await setupOf(env, "zim", { ...o, company: "c-zim" }))?.open, (await setupOf(env, "ned", { ...o, company: "c-ned" }))?.open], [[], ["pay"]]);
+  // Another page put live, or the recipe only read: still open
+  call("zim", "promoteApp", 3, { args: '{"app":"site"}' });
+  call("zim", "readSkill", 1.5, { company_id: "", args: '{"skill":"launch","file":"local-orders.md"}' });
+  call("zim", "promoteApp", 0.3, { args: '{"app":"site"}' });
+  assert.equal(await stepNow("zim"), "order", "put live more than a day after reading it: something else");
+  call("zim", "deployApp", 1.4, { args: '{"name":"site"}' });
+  assert.equal(await stepNow("zim"), "order", "a preview isn't live");
+  call("zim", "deployApp", 1.3, { args: '{"name":"site","goLive":true}' });
+  assert.equal(await stepNow("zim"), null);
+  // Kept when the calls are forgotten
+  await founderStepTick(env, NOW);
+  main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-zim'`);
+  assert.equal((await step("zim")).companies.get("c-zim")!.milestones.order, at(1.3));
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

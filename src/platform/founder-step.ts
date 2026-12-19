@@ -27,6 +27,7 @@ import { CLAUDE_APP_IDS } from "../mcp/client-ids";
 import { TOOL_META } from "../mcp/mcp-tool-meta";
 import { notEvalUser } from "./evals";
 import { recordFunnel } from "./paywall";
+import { noStripeIn } from "../capabilities/payments/stripe-countries";
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
@@ -58,6 +59,7 @@ export const TRACKS = {
   paid: {
     name: "Get paid",
     steps: {
+      order: "Orders without Stripe, live",
       payAsked: "Asked for payments",
       payForm: "Stripe's form started",
       payDone: "Form finished",
@@ -159,7 +161,17 @@ export const STEPS = {
   // gets it as nextStep, Jan 18 Dec 2026: of 8 founders who connected that
   // week none turned it on)
   ideas: { name: "Daily ideas on", track: "online", ai: { next: "Every morning, your next step by email.", yes: "turn on my daily ideas." }, after: 7 * DAY },
-  pay: { name: "Take payments", track: "paid", next: "Ready to get paid?", button: { label: "Get paid", href: GET_PAID_PATH }, after: 7 * DAY }
+  pay: { name: "Take payments", track: "paid", next: "Ready to get paid?", button: { label: "Get paid", href: GET_PAID_PATH }, after: 7 * DAY },
+  // Instead of "pay" where Stripe takes no businesses (19 Dec 2026: 7 of the
+  // 29 founders with a company and a country we know were sent to a form that
+  // can't take them). The recipe: launch, local-orders.md
+  order: {
+    name: "Take orders without Stripe",
+    track: "paid",
+    next: "Stripe isn't in your country yet: take orders another way.",
+    button: ask("Set it up", "make it easy to order from me on my website without Stripe, with the launch skill's local-orders.md. Ask me first how my customers order or pay today."),
+    after: 7 * DAY
+  }
 } satisfies Record<string, Step>;
 export type StepId = keyof typeof STEPS;
 export const stepOfId = (id: string | null | undefined): Step | null => (id && Object.hasOwn(STEPS, id) ? STEPS[id as StepId] : null);
@@ -189,6 +201,8 @@ export interface Now {
   confirmOn?: boolean;
   /** Payments were asked for with setupPayments (stripeStatus alone only looks) */
   paying: boolean;
+  /** They signed up from a country where Stripe takes no businesses (stripe-countries.ts): orders another way */
+  noStripe?: boolean;
   /** Their AI's last change in a company, in the last week, ISO */
   did?: string;
   /** Their AI's last contact, ISO, and when its connection was made */
@@ -302,6 +316,8 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     // (after what they began: never in the middle of Stripe's form)
     if (talks && now - Date.parse(m.form) < VOICE_OFFER_DAYS * DAY) return allowed ? ["voiceConfirm", m.form, allowed] : ["voice", m.form];
     if (!m.ideasOn && !n.ideasStopped) return ["ideas", m.form, m.posted, m.offer];
+    // (where Stripe takes no businesses: orders another way, until that is live; a business elsewhere still has Get paid)
+    if (!paying && n.noStripe) return m.order ? [null] : ["order", m.ideasOn, m.posted];
     if (!paying) return ["pay", m.ideasOn, m.posted];
     return [null];
   };
@@ -390,6 +406,9 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT s.user_id AS u, '=ideasStopped' AS k, 1 AS v FROM ideas_state s ${w("s.user_id", "s.stopped_at IS NOT NULL")}`,
     `SELECT r.user_id AS u, 'ideasTried' AS k, MIN(r.at) AS v FROM ideas_run r ${w("r.user_id")} GROUP BY 1`,
     `SELECT r.user_id AS u, 'ideasOn' AS k, MIN(r.at) AS v FROM ideas_run r ${w("r.user_id", "r.asked = 0 AND r.day > (SELECT MIN(x.day) FROM ideas_run x WHERE x.user_id = r.user_id AND x.asked = 0)")} GROUP BY 1`,
+    // Orders without Stripe: a page put live within a day of their AI reading how (launch, local-orders.md)
+    `SELECT c.user_id AS u, c.id AS co, 'order' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", `m.ok = 1 AND (${called("promoteApp")} OR (${called("deployApp")} AND m.args LIKE '%"goLive":true%')) AND EXISTS (SELECT 1 FROM mcp_call r WHERE r.grant_id = m.grant_id AND r.tool = 'readSkill' AND r.ok = 1 AND r.args LIKE '%local-orders.md%' AND r.at <= m.at AND julianday(m.at) - julianday(r.at) <= 1)`)} GROUP BY 1, 2`,
+    `SELECT u.id AS u, '=country' AS k, u.country AS v FROM "user" u ${w("u.id", "u.country IS NOT NULL")}`,
     // Get paid: the company's own account, or the founder's shared one (stripe-owner.ts)
     `SELECT c.user_id AS u, c.id AS co, 'payAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("setupPayments", "stripeStatus"))} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, '=paying' AS k, 1 AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", `m.ok = 1 AND ${called("setupPayments")}`)} GROUP BY 1, 2`,
@@ -535,6 +554,7 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     else if (r.k === "=existing") n.existing = true;
     else if (r.k === "=client") n.client = true;
     else if (r.k === "=paying") n.paying = true;
+    else if (r.k === "=country") n.noStripe = noStripeIn(String(r.v));
     else if (r.k === "=listed") n.listed = true;
     else if (r.k === "=member") n.member = true;
     else if (r.k === "=invited") n.invited = iso(r.v);
@@ -818,11 +838,12 @@ export async function setupOf(env: Pick<Env, "DB" | "WAITLIST">, userId: string,
     if (!id) return null;
     const co = await env.DB.prepare(
       `SELECT c.id, c.slug, c.name, EXISTS (SELECT 1 FROM confirm_in_chat s WHERE s.user_id = ?2 AND s.off_at IS NULL) AS confirm_on,
-         EXISTS (SELECT 1 FROM ideas_state s WHERE s.user_id = ?2 AND s.stopped_at IS NOT NULL) AS stopped
+         EXISTS (SELECT 1 FROM ideas_state s WHERE s.user_id = ?2 AND s.stopped_at IS NOT NULL) AS stopped,
+         (SELECT u.country FROM "user" u WHERE u.id = ?2) AS country
        FROM "company" c WHERE c.id = ?1 AND c.user_id = ?2`
     )
       .bind(id, userId)
-      .first<{ id: string; slug: string; name: string; confirm_on: number; stopped: number }>();
+      .first<{ id: string; slug: string; name: string; confirm_on: number; stopped: number; country: string | null }>();
     if (!co?.slug) return null;
     let facts: SetupFacts | null = null;
     try {
@@ -834,7 +855,9 @@ export async function setupOf(env: Pick<Env, "DB" | "WAITLIST">, userId: string,
       const f = await founderNow(env, userId);
       facts = f ? setupFactsOf(f, co.id) : null;
     }
-    return facts ? { company: { id: co.id, slug: co.slug, name: co.name }, open: setupOpen(facts, o), link: setupLink(o.origin, co.slug) } : null;
+    // Where Stripe takes no businesses, payments aren't open setup, unless they began Stripe's form for another country
+    const pay = o.pay && (!noStripeIn(co.country) || !!facts?.m.payForm);
+    return facts ? { company: { id: co.id, slug: co.slug, name: co.name }, open: setupOpen(facts, { voice: o.voice, pay }), link: setupLink(o.origin, co.slug) } : null;
   };
   return inTime(read, o.waitMs);
 }

@@ -28,6 +28,17 @@ const SET = new Set<string>(STRIPE_COUNTRIES);
 
 export const stripeTakes = (cc: string | null | undefined): boolean => SET.has(String(cc || "").trim().toUpperCase());
 
+/** A country we know, where nobody can have a Stripe account of ours: the
+ *  step and the setup list then offer orders without Stripe (founder-step.ts
+ *  "order"; the launch skill's local-orders.md). Not known, or a US
+ *  territory (United States there): false */
+export const noStripeIn = (cc: string | null | undefined): boolean => {
+  const c = String(cc || "").trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(c) && c !== "XX" && !SET.has(c) && !US_TERRITORIES.has(c);
+};
+/** For the founder's AI, after a refusal */
+export const NO_STRIPE_HINT = "They can still take orders on the website without Stripe: the launch skill's local-orders.md.";
+
 /** "Cameroon"; the code itself when it isn't a country */
 export function countryName(cc: string): string {
   const c = String(cc || "").trim().toUpperCase();

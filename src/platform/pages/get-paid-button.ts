@@ -5,8 +5,10 @@ export type { PayCountry };
 import { GET_PAID_PATH } from "../founder-step";
 import { escapeHtml } from "../types";
 
-/** "Stripe account in Netherlands · change": the list only on that click */
+/** "Stripe account in Netherlands · change": the list only on that click.
+ *  Where Stripe takes no businesses it says that, and the same list */
 export function countryLine(c: PayCountry, pickHref = `${GET_PAID_PATH}?pick=1`): string {
+  if (!c.taken) return `<span class="gpc">Stripe isn't in ${escapeHtml(countryName(c.country))} yet · <a href="${escapeHtml(pickHref)}">business in another country?</a></span>`;
   return `<span class="gpc">Stripe account in ${escapeHtml(countryName(c.country))} · <a href="${escapeHtml(pickHref)}">change</a></span>`;
 }
 

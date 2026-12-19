@@ -107,6 +107,7 @@ const FILES = {
   ],
   "launch/invoices.md": [],
   "launch/launch-day.md": [],
+  "launch/local-orders.md": [],
   "setup-routines/SKILL.md": [["(after a first version is deployed or goes live, or in `whoami`) or `nextStep` \"ideas\", and as", "(after a first version is deployed or goes live, or in `whoami`), and as"]],
   "setup-routines/clients.md": [],
   "answer-email/SKILL.md": [],
