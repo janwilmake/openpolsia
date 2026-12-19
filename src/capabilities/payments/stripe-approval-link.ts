@@ -75,7 +75,7 @@ import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, amountShown, refundedId, heldParams, oneLine } from "./stripe-tools";
 import { sellsOnly } from "./stripe-sell";
 import { POST_RULE_ACTION, ruleText } from "../social/post-rule";
-import { postApprovalPageHTML, postRejectPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
+import { postApprovalPageHTML, postRejectPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, timePassed, type postSeenOf } from "../social/post-approval";
 import { othersTiktok } from "../social/social";
 import { companyWithRole } from "../../platform/members";
 import type { Env } from "../../platform/types";
@@ -387,6 +387,9 @@ async function approvalPageOf(request: Request, env: Env, url: URL, src: Approva
   if (targets && form.get("to") !== targets.to) {
     return pageOf("It changed", "Since you opened this page, where this post goes changed (an account was connected or disconnected), or it was tried already. Nothing was posted now: open it again and look.", 409);
   }
+  // Its planned time passed while the page was open: said without using up the link
+  const late = targets && current ? timePassed(current.card.payload, targets.postsTo) : null;
+  if (late) return cantApprove("Its time has passed", `${late} Nothing was posted.`);
   // An ad campaign: the boxes ticked, stored with the approval before it is decided (the link stays unused when they aren't)
   const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), ipCountry, ipRegion: String((request as any).cf?.regionCode || ""), userAgent: request.headers.get("user-agent") } : null;
   if (adsApproval) {
