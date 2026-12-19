@@ -224,6 +224,11 @@ export interface CardEdits {
   payload?: Record<string, unknown>;
 }
 
+/** A post's text, each post of a thread and the first comment: the longest any
+ *  network takes (X with Premium); the network's own limit is checked before
+ *  it is posted. Longer is refused, never cut. */
+export const MAX_POST_TEXT = 25_000;
+const postTextLong = (v: unknown, what: string) => (typeof v === "string" && v.trim().length > MAX_POST_TEXT ? `post payload.${what}: at most ${MAX_POST_TEXT.toLocaleString("en-US")} characters.` : null);
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
 /** The company website as cards see it: its slug, its own domain when that
@@ -365,7 +370,9 @@ function normalizePayload(
   }
 
   if (kind === "post") {
-    const text = str(p.text, 5000);
+    const tooLong = postTextLong(p.text, "text") || (Array.isArray(p.thread) ? p.thread.map((t) => postTextLong(t, "thread")).find(Boolean) : null) || postTextLong(p.firstComment, "firstComment");
+    if (tooLong) return { error: tooLong };
+    const text = str(p.text, MAX_POST_TEXT);
     if (!text) return { error: "post needs payload.text: the exact text to post." };
     let link = str(p.link, 500);
     if (link && !/^https?:\/\//i.test(link)) link = "https://" + link;
@@ -409,10 +416,10 @@ function normalizePayload(
     const more = morePostSettings(p, nets, { video, media });
     if ("error" in more) return more;
     // A thread (the posts after the first) and a first comment (postParts)
-    const thread = p.thread === undefined || p.thread === null ? [] : Array.isArray(p.thread) ? p.thread.map((t) => str(t, 5000)).filter(Boolean) : null;
+    const thread = p.thread === undefined || p.thread === null ? [] : Array.isArray(p.thread) ? p.thread.map((t) => str(t, MAX_POST_TEXT)).filter(Boolean) : null;
     if (!thread) return { error: 'post payload.thread: a list of texts, the posts after the first, e.g. ["2/ more", "3/ the end"].' };
     if (thread.length > MAX_THREAD_PARTS) return { error: `post payload.thread: at most ${MAX_THREAD_PARTS} more posts.` };
-    const firstComment = str(p.firstComment, 5000);
+    const firstComment = str(p.firstComment, MAX_POST_TEXT);
     // When it goes out (checked when it is set: scheduleOf)
     const when = scheduleOf(sql, p, keepPosted ? storedAt : undefined);
     if ("error" in when) return when;
