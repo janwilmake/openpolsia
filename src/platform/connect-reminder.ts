@@ -71,7 +71,10 @@ export async function addLinkFor(env: Pick<Env, "DB"> | D1Database, userId: stri
 
 /** How far they got: a saved plan (first_plan), the plan in their chat
  *  (they clicked Claude's Add button: interview_connect), the interview
- *  read by their AI (start_fetched; it may not be finished), or only the
+ *  read by their AI (start_fetched; it may not be finished. An unnamed
+ *  fetch, "other", counts only when they opened Grok Bot: Grok often
+ *  doesn't name itself, Claude always does, so else it may be the founder
+ *  opening the link), or only the
  *  AI's button clicked (interview_ai) with no read we saw: not begun, as
  *  far as we know (a cached copy or a pasted interview isn't seen, so the
  *  email also says what to do with a plan they already have) */
@@ -123,7 +126,8 @@ export async function sendConnectReminders(env: Pick<Env, "DB" | "RESEND_API_KEY
          )
          SELECT l.user_id, u.email, u.brand, COALESCE(pc.lang, sf.lang) AS lang, EXISTS (SELECT 1 FROM first_plan p WHERE p.user_id = l.user_id) AS has_plan,
                 EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'interview_connect') AS in_chat,
-                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'start_fetched') AS was_read
+                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'start_fetched' AND (f.feature != 'other'
+                  OR EXISTS (SELECT 1 FROM funnel_event g WHERE g.user_id = l.user_id AND g.kind = 'interview_ai' AND g.feature = 'grok-bot'))) AS was_read
            FROM last l JOIN "user" u ON u.id = l.user_id LEFT JOIN plan_mail_code pc ON pc.user_id = l.user_id LEFT JOIN start_flow sf ON sf.user_id = l.user_id
           WHERE l.at <= ?1 AND l.at >= ?2
             AND u.emailVerified = 1 AND u.email IS NOT NULL AND u.email NOT LIKE '%@trial.invalid' AND ${notEvalUser("l.user_id")}
