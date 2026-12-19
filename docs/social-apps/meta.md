@@ -45,7 +45,7 @@ If the dashboard won't add these to the Threads app, make one Business app "Firm
 
 Each callback checks Meta's `signed_request` with that app's secret, deletes every stored account of that user on that network (tokens, ids, names, a Page choice in progress; its inbox messages and numbers within 24 hours), and answers with a status page `https://firmkit.ai/connect/meta/deletion/<code>`.
 
-**To check with the first real connection:** Instagram's token belongs to the founder's business portfolio, not to a person, and Meta doesn't document which user id its callbacks then name. We match the token's own id (`/me`, kept as `owner_id`) and the Instagram account's id. Connect the test account, remove the app in Business settings → Integrations → Connected apps, and see that the account goes here; if not, fix it before submitting.
+**To check with the first real connection:** Instagram's token belongs to the founder's business portfolio, not to a person, and Meta doesn't document which user id its callbacks then name. We match the token's own id (`/me`, else `debug_token`'s user, kept as `owner_id`) and the Instagram account's id. (The first real sign-in, 19 December 2026, got no number as `/me`'s id; the log line "instagram sign-in: /me has no number as id" says what kind of answer came, without its values.) Connect the test account, remove the app in Business settings → Integrations → Connected apps, and see that the account goes here; if not, fix it before submitting.
 
 **Webhooks** (App Dashboard → Webhooks). Callback URL `https://firmkit.ai/connect/meta/webhook`, Verify token = `META_WEBHOOK_VERIFY_TOKEN` (Claude makes it and copies it to the clipboard).
 
@@ -54,6 +54,8 @@ Each callback checks Meta's `signed_request` with that app's secret, deletes eve
 | Facebook Page | Page | `feed`, `mention`, `messages` |
 | Instagram (Unified Login) | Instagram | `comments`, `mentions`, `messages` |
 | Threads | Threads | `replies`, `mentions` |
+
+All of it set on 19 December 2026 (Threads: the objects Moderate and Interaction, with also `delete` and `publish`, which we ignore). **Meta sends real events only once the app is published**, also for testers; before that only the dashboard's test events.
 
 Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Threads needs nothing per account. Each event is checked against its own app's secret (`X-Hub-Signature-256`; Pages and Instagram: the Meta app's, Threads: its own) before it is read.
 

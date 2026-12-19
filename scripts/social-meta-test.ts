@@ -44,7 +44,7 @@ import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
 import { forgetSocialAccounts, saveAccount, socialPublisher } from "../src/capabilities/social/social";
-import { docImage, mediaLink, metaCron, metaTiming, metaTooLong, threadsLength, verifySignedRequest } from "../src/capabilities/social/social-meta";
+import { docImage, mediaLink, metaCron, metaTiming, metaTooLong, metaUserGone, threadsLength, verifySignedRequest } from "../src/capabilities/social/social-meta";
 import { open } from "../src/platform/secrets";
 import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInChrome, viewInNode } from "./mcp-app-view";
@@ -357,6 +357,12 @@ await test("Threads callback: the code for a short-lived token, that for a 60-da
   assert.ok(!JSON.stringify(q("SELECT * FROM mcp_call")).includes("th-"), "no token in the call log");
 });
 
+/** Meta's signed_request, as its callbacks send it */
+const signed = (secret: string, payload: Record<string, unknown>) => {
+  const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return createHmac("sha256", secret).update(p).digest("base64url") + "." + p;
+};
+
 // ---------- Instagram ----------
 
 const IG_USER = "17841400000000099";
@@ -367,6 +373,8 @@ let igToken = "ig-bisu-1";
 let igPerms = ["instagram_basic"];
 let igExpires = 0;
 let igDebug = true;
+let igMe: Record<string, unknown> = { id: IG_SYSTEM };
+let igTokenUser: string | undefined;
 let igAccounts: { id: string; username?: string }[] = [{ id: IG_USER, username: "acme_shop" }];
 /** Instagram's sign-in on graph.facebook.com (null: not one of its calls) */
 const igSignIn = (s: Seen): Response | null => {
@@ -374,8 +382,8 @@ const igSignIn = (s: Seen): Response | null => {
   const a = params(s);
   if (p === "/v27.0/oauth/access_token" && a.redirect_uri?.endsWith("/connect/instagram/callback")) return Response.json({ access_token: igToken, token_type: "bearer" });
   if (p === "/v27.0/debug_token" && !igDebug) return Response.json({ error: { code: 2 } }, { status: 500 });
-  if (p === "/v27.0/debug_token") return Response.json({ data: { app_id: "fb-app", is_valid: true, scopes: igPerms, expires_at: igExpires } });
-  if (p === "/v27.0/me" && a.access_token === igToken) return Response.json({ id: IG_SYSTEM });
+  if (p === "/v27.0/debug_token") return Response.json({ data: { app_id: "fb-app", is_valid: true, scopes: igPerms, expires_at: igExpires, user_id: igTokenUser } });
+  if (p === "/v27.0/me" && a.access_token === igToken) return Response.json(igMe);
   if (p === "/v27.0/me/assigned_instagram_accounts") return Response.json({ data: igAccounts });
   return null;
 };
@@ -456,6 +464,42 @@ await test("Instagram: several accounts shared: the founder picks one (no token 
   assert.equal(list.renews, false);
   igAccounts = [{ id: IG_USER, username: "acme_shop" }];
   igExpires = 0;
+});
+
+await test("Instagram: /me without a number as id: connected all the same, the owner from debug_token or none; the log says only the fields' kinds; the deletion callback still finds it", async () => {
+  const logs: string[] = [];
+  const log = console.log;
+  console.log = (...x: unknown[]) => void logs.push(x.join(" "));
+  try {
+    for (const [me, user, owner] of [
+      [{ client_business_id: "900000000000001", id: "AbC-secret_id" }, "26000000000000002", "26000000000000002"],
+      [{ client_business_id: "900000000000001" }, undefined, null],
+      [{}, "not a number", null]
+    ] as const) {
+      igMe = me;
+      igTokenUser = user;
+      const r = await callback("instagram", (await go("instagram")).to.searchParams.get("state")!);
+      assert.equal(r.status, 200, await r.clone().text());
+      assert.equal(acct("instagram").account_id, IG_USER);
+      assert.equal(acct("instagram").owner_id, owner);
+    }
+  } finally {
+    console.log = log;
+  }
+  const said = logs.filter((l) => l.startsWith("instagram sign-in"));
+  assert.equal(said.length, 3);
+  assert.match(said[0], /me: client_business_id=digits\(15\) id=text\(13\) token: .*scopes=list\(2\)/);
+  assert.ok(!/AbC|90000|26000|17841|ig-bisu|acme/.test(said.join()), "no values");
+  // Without an owner: Meta's deletion callback finds it by the account's id
+  const gone = await metaUserGone(env, signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: IG_USER }));
+  assert.deepEqual(gone!.networks, ["instagram"]);
+  assert.equal(acct("instagram"), undefined);
+  igMe = { id: IG_SYSTEM };
+  igTokenUser = undefined;
+  assert.equal((await callback("instagram", (await go("instagram")).to.searchParams.get("state")!)).status, 200);
+  assert.equal(acct("instagram").owner_id, IG_SYSTEM);
+  // (the links a founder may ask for in an hour are counted: these four don't count for the tests below)
+  main.exec("DELETE FROM social_connect_link WHERE network = 'instagram'");
 });
 
 // ---------- Facebook: the Pages ----------
@@ -942,10 +986,6 @@ await test("a token Meta refuses (190) while posting asks to connect again", asy
 
 // ---------- Meta's callbacks ----------
 
-const signed = (secret: string, payload: Record<string, unknown>) => {
-  const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  return createHmac("sha256", secret).update(p).digest("base64url") + "." + p;
-};
 const metaPost = (path: string, sr: string, headers: Record<string, string> = {}) =>
   call(`${ORIGIN}/connect/meta/${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: `signed_request=${encodeURIComponent(sr)}` });
 

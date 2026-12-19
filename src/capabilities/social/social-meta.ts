@@ -212,6 +212,18 @@ export const UNSAFE_CHARS = /[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029\u202a
 export const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(UNSAFE_CHARS, " ").trim().slice(0, 100) : "") || undefined;
 export const idOf = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" ? v : "");
 
+/** The names and kinds of an answer's fields, never a value: for the log,
+ *  where Meta answers something else than its docs say */
+export const shapeOf = (v: unknown): string =>
+  v && typeof v === "object" && !Array.isArray(v)
+    ? Object.entries(v)
+        .slice(0, 20)
+        .map(([k, x]) => `${/^[a-z_]{1,40}$/.test(k) ? k : "?"}=${Array.isArray(x) ? `list(${x.length})` : typeof x === "string" ? `${/^\d+$/.test(x) ? "digits" : "text"}(${x.length})` : x === null ? "null" : typeof x}`)
+        .join(" ")
+    : Array.isArray(v)
+      ? `list(${v.length})`
+      : typeof v;
+
 function longLived(json: any): Tokens | null {
   const access = json?.access_token;
   if (typeof access !== "string" || !access || access.length > 4096) return null;
@@ -270,10 +282,12 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
     const t = r.status === 200 ? longLived(r.json) : null;
     if (!t) return noToken(r);
     const auth = await metaAuth(env, n, t.access);
-    // Who the token is (not the Instagram account), as ownerId
-    const me = await get(`${g}/me`, { fields: "id", ...auth });
-    const ownerId = idOf(me.json?.id);
-    if (me.status !== 200 || !ID.test(ownerId)) return noProfile(me);
+    // Who the token is (not the Instagram account), as ownerId. Meta doesn't say
+    // it is a number, and on 19 Dec 2026 it answered without one: then
+    // debug_token's user, or none. Only Meta's deletion callback uses it, which
+    // matches on the account's id too
+    const me = await get(`${g}/me`, { fields: "id,client_business_id", ...auth });
+    if (me.status !== 200) return noProfile(me);
     // What was allowed and until when: Meta says it of the token
     const app = `${k.id}|${k.secret}`;
     const about = await get(`${g}/debug_token`, { input_token: t.access, access_token: app, appsecret_proof: await proof(k.secret, app) });
@@ -282,6 +296,8 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
       console.log("meta debug_token failed", n, about.status);
       return { error: `Instagram didn't say what was allowed (${about.status || "no answer"}): try again.` };
     }
+    const ownerId = [idOf(me.json?.id), idOf(d.user_id)].find((v) => ID.test(v)) ?? "";
+    if (!ID.test(idOf(me.json?.id))) console.log("instagram sign-in: /me has no number as id", `me: ${shapeOf(me.json)}`, `token: ${shapeOf(d)}`);
     const granted: string[] = d.scopes.map(String);
     if (!granted.includes("instagram_content_publish")) return { error: "Instagram didn't allow posting: connect again and allow it." };
     const ends = Number(d.expires_at);
@@ -296,7 +312,10 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
       const handle = typeof a.username === "string" && USERNAME.test(a.username) ? a.username : undefined;
       pages.push({ id, name: handle ? `@${handle}` : `Instagram ${id}`, handle, token: t.access, scopes, expiresAt });
     }
-    if (!pages.length) return { error: "No Instagram account was shared. It must be a professional (business or creator) account: connect again and pick it." };
+    if (!pages.length) {
+      console.log("instagram sign-in: no account", `${acc.json.data.length} listed`, shapeOf(acc.json.data[0]));
+      return { error: "No Instagram account was shared. It must be a professional (business or creator) account: connect again and pick it." };
+    }
     return { pages: pages.slice(0, 50), ownerId };
   }
 
