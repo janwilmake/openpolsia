@@ -919,13 +919,13 @@ export async function refundWallet(env: Env, userId: string): Promise<number> {
   let total = 0;
   let plan = await walletRefundPlan(env.DB, userId, env);
   const pays = new Map<string, Awaited<ReturnType<typeof accountStripe.walletPayment>>>();
-  let booked = false;
   for (const p of plan.payments) {
     const pay = await accountStripe.walletPayment(env, p.stripe_id);
     pays.set(p.stripe_id, pay);
-    if (pay.charge && pay.refunded > 0 && (await debitRefund(env.DB, { paymentIntent: p.stripe_id, charge: pay.charge, refundedCents: pay.refunded, paidCents: pay.received }))) booked = true;
+    if (pay.charge && pay.refunded > 0) await debitRefund(env.DB, { paymentIntent: p.stripe_id, charge: pay.charge, refundedCents: pay.refunded, paidCents: pay.received });
   }
-  if (booked) plan = await walletRefundPlan(env.DB, userId, env);
+  // Read again, also when nothing was booked here: the webhook may have booked it meanwhile
+  plan = await walletRefundPlan(env.DB, userId, env);
   for (const p of plan.payments) {
     const wantCents = Math.floor(p.micros / CENT);
     if (wantCents < 1) continue;

@@ -21,6 +21,7 @@ import { handleMetaMedia } from "../src/capabilities/social/social-meta";
 import { balanceCleared } from "../src/capabilities/ads/ads-balance";
 import { debitDispute } from "../src/capabilities/payments/wallet";
 import { accountStripe, refundClosedWallets, walletRefundPlan } from "../src/platform/account";
+import { getStripe } from "../src/capabilities/payments/stripe";
 import { WALLET_REFUND_DELAY_MS } from "../src/capabilities/payments/credit-lots";
 import { creditDisputeWon, debitRefund } from "../src/capabilities/payments/wallet";
 import { moneyByWeek } from "../src/platform/pages/admin-metrics";
@@ -2522,6 +2523,21 @@ await test("the fraud rules' review cases: a refused card's refund that failed i
   assert.deepEqual([(await getCampaign(e.DB, "c1", r.id))!.status, (await getCampaign(e.DB, "c1", r.id))!.pause_reason], ["paused", "banned"]);
 });
 
+await test("a wallet payment as Stripe has it: its charge's id comes along (without it a refund the ledger lacks is never booked)", async () => {
+  // (Stripe's library asks over node:https here, not fetch)
+  const intents = Object.getPrototypeOf(getStripe({ STRIPE_SECRET_KEY: "sk_test_w" } as any).paymentIntents);
+  const had = intents.retrieve;
+  intents.retrieve = async (id: string, o: any) => {
+    assert.deepEqual([id, o], ["pi_w0", { expand: ["latest_charge"] }]);
+    return { id, amount_received: 12100, latest_charge: { id: "ch_w0", amount_refunded: 6050 } };
+  };
+  try {
+    assert.deepEqual(await accountStripe.walletPayment({ STRIPE_SECRET_KEY: "sk_test_w" } as any, "pi_w0"), { received: 12100, refunded: 6050, charge: "ch_w0" });
+  } finally {
+    intents.retrieve = had;
+  }
+});
+
 await test("Microsoft's review: Disapproved is rejected", async () => {
   reset();
   const d = fresh(0);
@@ -3217,7 +3233,8 @@ await test("usage credit back from ads after the account was deleted and its wal
 });
 
 await test("the same, while Stripe's webhook for the first refund never came: what was refunded isn't refunded again", async () => {
-  for (const cents of [10000, 12100]) {
+  // (and the webhook landing while the second run reads Stripe)
+  for (const [cents, midway] of [[10000, false], [12100, false], [10000, true]] as const) {
     const d = fresh(0);
     const e = { ...bvEnv(d), STRIPE_SECRET_KEY: "sk_test_w" } as any;
     credit(d, [["topup", 100, 10]]);
@@ -3231,7 +3248,10 @@ await test("the same, while Stripe's webhook for the first refund never came: wh
     const had = { pay: accountStripe.walletPayment, refund: accountStripe.refund };
     const out: number[] = [];
     const sum = () => out.reduce((n, c) => n + c, 0);
-    accountStripe.walletPayment = async () => ({ received: cents, refunded: sum(), charge: "ch_w0" });
+    accountStripe.walletPayment = async () => {
+      if (midway && out.length) await debitRefund(d.d1, { paymentIntent: "pi_w0", charge: "ch_w0", refundedCents: sum(), paidCents: cents });
+      return { received: cents, refunded: sum(), charge: "ch_w0" };
+    };
     accountStripe.refund = async (_env: any, _pi: string, c: number) => void out.push(c) as any;
     try {
       await refundClosedWallets(e, t0 + WALLET_REFUND_DELAY_MS + 1);
