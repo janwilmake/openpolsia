@@ -139,7 +139,7 @@ import {
   type MoreNetwork
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
-import { forgetSocialAccountData, queueSocialForget } from "./social-retention";
+import { forgetSocialAccountData, queueSocialForget, queueSocialForgets } from "./social-retention";
 import type { AccountsGone } from "./account-cards";
 import { forgetPostRule } from "./post-rule";
 import { USABLE_SCOPES, companiesOf, companiesUsing, personalScope, recordPersonalPost, usedIn, userOfScope, whose } from "./personal";
@@ -2420,11 +2420,12 @@ const cardsStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPAN
  *  that one, or on the bare network, stays. How many. */
 async function stopPersonalIn(env: Env, companyId: string, rows: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">[], why: AccountsGone): Promise<number> {
   if (!rows.length) return 0;
-  const still = new Set((await usableAccounts(env.DB, companyId)).map((r) => `${r.network}:${r.account_id}`));
+  // (not the person's own row: connected again while this still runs, it doesn't keep what the disconnect cancels)
+  const still = new Set((await everyAccount(env.DB, companyId)).filter((r) => r.company_id !== rows[0].company_id).map((r) => `${r.network}:${r.account_id}`));
   const user = await env.DB.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userOfScope(rows[0].company_id) ?? "").first<{ name: string | null; email: string }>().catch(() => null);
   const who = cleanLabel(user?.name) || cleanLabel(String(user?.email || "").split("@")[0]) || "Someone";
   const gone = rows.map((r) => ({ network: r.network, key: r.account_key, accountId: still.has(`${r.network}:${r.account_id}`) ? "" : r.account_id }));
-  // (a failure here cancels nothing, and posts nothing either: each post reads the rule at its time)
+  // (a failure here cancels nothing; a post that names the account's key still can't go out: it reads the account at its time)
   await cardsStub(env, companyId).socialAccountsLeft(gone, who, why).catch((e) => console.error("scheduled posts not cancelled", companyId, String((e as Error)?.name || "error").slice(0, 60)));
   for (const r of rows) await forgetSocialAccountData(env, companyId, { accountKey: r.account_key, network: r.network });
   return rows.length;
@@ -2432,11 +2433,22 @@ async function stopPersonalIn(env: Env, companyId: string, rows: Pick<AccountRow
 /** Somebody left the company: their personal accounts stop there */
 const personalLeft = async (env: Env, companyId: string, userId: string): Promise<number> => stopPersonalIn(env, companyId, await companyAccounts(env.DB, personalScope(userId)), "left");
 
+/** Companies asked at once when a personal account goes: one person can be in dozens */
+const GONE_AT_ONCE = 6;
 /** A personal account's row is gone: what its companies keep of it goes
- *  (row: its network, key and account id) */
-export async function personalAccountGone(env: Env, userId: string, row: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">): Promise<void> {
+ *  (row: its network, key and account id). First what to forget is written
+ *  down for all of them, so the cron does that for one the round doesn't reach
+ *  (social-retention.ts; the cron doesn't cancel cards). waitUntil: only that
+ *  is waited for, the round past the companies goes on after it. */
+export async function personalAccountGone(env: Env, userId: string, row: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">, waitUntil?: (p: Promise<unknown>) => void): Promise<void> {
   await env.DB.prepare(`DELETE FROM social_personal_post WHERE user_id = ? AND account_key = ?`).bind(userId, row.account_key).run().catch(() => {});
-  for (const id of await companiesOf(env.DB, userId)) await stopPersonalIn(env, id, [row], "disconnected").catch(() => 0);
+  const ids = await companiesOf(env.DB, userId);
+  await queueSocialForgets(env.DB, ids, { accountKey: row.account_key, network: row.network });
+  const round = async () => {
+    for (let i = 0; i < ids.length; i += GONE_AT_ONCE) await Promise.all(ids.slice(i, i + GONE_AT_ONCE).map((id) => stopPersonalIn(env, id, [row], "disconnected").catch(() => 0)));
+  };
+  if (waitUntil) waitUntil(round());
+  else await round();
 }
 
 /** A user's account deleted (account.ts): their personal accounts go
@@ -2456,7 +2468,7 @@ export async function forgetPersonalAccounts(env: Env, userId: string): Promise<
 /** One account deleted (only the row as read: a reconnect of it at the
  *  same moment stays) and its tokens revoked; false: gone already.
  *  companyId: its row's (a personal account's scope: gone from every company). */
-export async function disconnectAccount(env: Env | undefined, db: D1Database, companyId: string, row: AccountRow): Promise<boolean> {
+export async function disconnectAccount(env: Env | undefined, db: D1Database, companyId: string, row: AccountRow, waitUntil?: (p: Promise<unknown>) => void): Promise<boolean> {
   const user = userOfScope(companyId);
   if (user && row.network === "linkedin") await dropOldProfiles(env, db, user, row.account_id);
   const gone = await db
@@ -2468,7 +2480,11 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
   // The inbox's private-reply claims of a Meta account go with it (migration 0142)
   if (!user && isMetaNetwork(row.network)) await forgetMetaInbox(db, { companyId, network: row.network, accountId: row.account_id });
   if (env) {
-    if (user) await personalAccountGone(env, user, row);
+    if (user) {
+      const round = personalAccountGone(env, user, row, waitUntil);
+      // (the page's: its tokens are revoked below, also when this fails)
+      await (waitUntil ? round.catch((e) => console.error("personal account not gone everywhere", String((e as Error)?.name || "error").slice(0, 60))) : round);
+    }
     // Before the token is revoked: the social inbox (social/inbox.ts): its
     // state (migration 0141), a Telegram bot's webhook when it is ours, and
     // the account's messages in the company's DO
