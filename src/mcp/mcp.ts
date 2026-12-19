@@ -99,7 +99,7 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { aiStepOf, dashboardStep, inTime, refreshStep, setupOf, SETUP_WORDS, type Setup } from "../platform/founder-step";
+import { aiStepOf, dashboardStep, firstPostWaits, inTime, refreshStep, setupOf, SETUP_WORDS, SOCIAL_ASKS, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
 import { claudeHides, claudeRefusal, forClaude, isClaudeClient } from "./mcp-claude";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
@@ -320,7 +320,7 @@ export function mcpInstructions(
     HELP_LINE,
     // OpenAI: a plugin's instructions send the AI to no other plugin or connector
     chatgpt ? "What OpenPolsia covers: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and what it doesn't: tell the founder in 2-3 lines. Never say OpenPolsia covers a gap, or when it will." : "Other tools: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and which other MCP servers to add next to it for the rest: tell the founder in 2-3 lines. For something OpenPolsia can't do, businessFit with hit (the gap's id) names the companion to offer. To add one, give the founder its directory link for their AI (claude or grok, one click), its URL as a custom connector only when there is none. Never say OpenPolsia covers a gap, or when it will.",
-    "Daily ideas: a message with a code in brackets, such as (K7F2), comes from the button in the founder's daily ideas email. Call startIdea with that code first: it has the whole idea and its company. dailyIdeas with offer true in an answer, or nextStep \"ideas\": they don't have this email yet. Once what they asked for is done, or you show them a first version, offer it in one line (every morning you look at what happened in their companies and email them the next step; you change nothing but each company's numbers) and on a yes make the scheduled task now, the way the setup-routines skill says. Not now: offer one such email for tomorrow morning (sendIdeas with when). No: don't ask again in this chat; saveProfile dailyIdeas with on false only when they say they never want these emails. Otherwise don't bring it up (the setup line's one mention aside, and the last question of OpenPolsia's interview, start.md)."
+    "Daily ideas: a message with a code in brackets, such as (K7F2), comes from the button in the founder's daily ideas email. Call startIdea with that code first: it has the whole idea and its company. dailyIdeas with offer true in an answer, or nextStep \"ideas\": they don't have this email yet. Once what they asked for is done, or you show them a first version (their first post, when nextStep is about it, goes first), offer it in one line (every morning you look at what happened in their companies and email them the next step; you change nothing but each company's numbers) and on a yes make the scheduled task now, the way the setup-routines skill says. Not now: offer one such email for tomorrow morning (sendIdeas with when). No: don't ask again in this chat; saveProfile dailyIdeas with on false only when they say they never want these emails. Otherwise don't bring it up (the setup line's one mention aside, and the last question of OpenPolsia's interview, start.md)."
   ].join("\n\n");
 }
 
@@ -1054,13 +1054,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (worked && !badRef && !lostRefused && (companyTool || name === "members")) answer = namedAnswer(answer, worked);
       const ok = !("unknownTool" in answer) && !answer.isError;
       // Daily ideas (platform/ideas/state.ts), for the owner's own AI: whoami
-      // says whether they are on; offer, from the first deploy on
+      // says whether they are on; offer, from the first deploy on, on the
+      // first day after their first post (founder-step.ts firstPostWaits)
       const wentLive = name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true);
       const ownAI = ok && worked?.role === "owner" && !trial && !isBoundGrant(grant);
       let offered = false;
       if (ownAI && (wentLive || name === "deployApp" || name === "whoami")) {
         try {
-          const ideas = await ideasForAnswer(env.DB, grant.user_id, name !== "whoami" || (await somethingBuilt(env.DB, grant.user_id)));
+          const ideas = await ideasForAnswer(env.DB, grant.user_id, name !== "whoami" || (await somethingBuilt(env.DB, grant.user_id)), Date.now(), () => firstPostWaits(env, grant.user_id, companyId));
           if (ideas.offer || name === "whoami") answer = withFields(answer, {}, { dailyIdeas: ideas });
           offered = !!ideas.offer;
         } catch (e) {
@@ -1126,6 +1127,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         error: ok ? null : errorSummary(answer, asked, thrown, (askedArgs as Record<string, unknown> | null)?.value)
       });
       ctx.waitUntil(logged);
+      // A link to connect an account asked for: the step moves on now, also
+      // when the link is never used (founder-step.ts socialAsked)
+      if (ownAI && SOCIAL_ASKS.includes(asked)) ctx.waitUntil(logged.then(() => refreshStep(env, grant.user_id)).catch((e) => console.error("step not refreshed", String(e).slice(0, 120))));
       // The founder's one next step in the company the call names
       // (founder-step.ts, the dashboard's Next line), for the owner's own AI
       // in a chat: with whoami and the overview the hourly row; after a page

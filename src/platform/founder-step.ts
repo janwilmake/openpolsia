@@ -26,6 +26,7 @@
 import { CLAUDE_APP_IDS } from "../mcp/client-ids";
 import { TOOL_META } from "../mcp/mcp-tool-meta";
 import { notEvalUser } from "./evals";
+import { recordFunnel } from "./paywall";
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
@@ -171,6 +172,10 @@ export interface Now {
   live: boolean;
   /** A business they had already, with its own site or socials (createCompany "existing") */
   existing?: boolean;
+  /** Under another company of theirs (an agency's client): no first-day post from their own accounts */
+  client?: boolean;
+  /** "Later" on the dashboard, still on: the step and until when */
+  later?: { step: string; until: string };
   /** On the waiting list's page, so in Jan's list (waitlist.ts) */
   listed: boolean;
   /** In someone else's company */
@@ -233,6 +238,18 @@ const PAGE_FIRST_MS = HOUR;
 /** How long the first posts are the step once an account is connected; then the next one */
 export const POST_DAYS = 7;
 
+/** The first day's post, still open: "social" (nothing connected, not asked
+ *  yet) or "post" (connected, none out); null: out, asked once and not
+ *  connected, "later" said to it, made for someone else, or the day is over.
+ *  The day: from the later of the company made and an AI connected for the
+ *  first time (connected again: not a new first day). */
+function firstPostOpen(m: Milestones, n: Now, now: number): "social" | "post" | null {
+  const from = [m.company, m.connected ?? n.since].filter((d): d is string => !!d).sort().at(-1);
+  if (m.posted || n.client || !from || now - Date.parse(from) >= FIRST_POST_DAYS * DAY) return null;
+  const step = m.social ? "post" : m.socialAsked ? null : "social";
+  return step && n.later?.step === step && Date.parse(n.later.until) > now ? null : step;
+}
+
 export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boolean } = {}): Place {
   const now = o.now ?? Date.now();
   const paying = !!(n.paying || m.payForm || m.payReady || m.offer);
@@ -251,11 +268,8 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     const halfPaid = paying && !m.payDone && !m.payReady;
     // The first post on the first day (Jan, 19 Dec 2026), once: a link to
     // connect an account made and not used, the next step comes
-    const firstDay = [m.company, n.since].filter((d): d is string => !!d).sort().at(-1);
-    if (!m.posted && firstDay && now - Date.parse(firstDay) < FIRST_POST_DAYS * DAY && !needsCard && !halfPaid && (n.live || n.existing || now - Date.parse(m.company ?? firstDay) >= PAGE_FIRST_MS)) {
-      if (m.social) return ["post", m.social, m.postProposed];
-      if (!m.socialAsked) return ["social", m.company, m.live];
-    }
+    const first = needsCard || halfPaid ? null : firstPostOpen(m, n, now);
+    if (first && (n.live || n.existing || !m.company || now - Date.parse(m.company) >= PAGE_FIRST_MS)) return first === "post" ? ["post", m.social, m.postProposed] : ["social", m.company, m.live];
     if (!n.live) return ["live", m.company];
     if (needsCard) return ["card", n.paywall];
     // Halfway through Stripe's form: that first
@@ -320,6 +334,9 @@ const WRITES = Object.entries(TOOL_META).filter(([, t]) => !t.annotations.readOn
 const CLAUDE_IDS = CLAUDE_APP_IDS.map((id) => `'${id}'`).join(", ");
 const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
 
+/** The tools that make a link to connect a social account */
+export const SOCIAL_ASKS: readonly string[] = ["connectSocial", "socialAccountsApp", "connectUnipile", "inviteSocial"];
+
 /** Each gives rows (u: the founder, co: the company, for what is one
  *  company's; k: what, v: when or how many). mine(x): the part of WHERE that
  *  keeps it to one person. Milestones are k = their name; what can change
@@ -344,6 +361,8 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, '=existing' AS k, 1 AS v FROM "company" c ${w("c.user_id", "c.method = 'existing' AND c.id NOT IN (SELECT id FROM eval_company)")}`,
     // (2: a live redirect, live too: repo-index.ts)
     `SELECT c.user_id AS u, c.id AS co, '=live' AS k, 1 AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live IN (1, 2)")} GROUP BY 1, 2`,
+    // Under another company of theirs (an agency's client: company-tree.ts)
+    `SELECT c.user_id AS u, c.id AS co, '=client' AS k, 1 AS v FROM company_parent cp ${of("cp")} AND c.user_id = cp.user_id ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT l.user_id AS u, '=listed' AS k, 1 AS v FROM waitlist_contact l ${w("l.user_id")}`,
     `SELECT cm.user_id AS u, '=member' AS k, 1 AS v FROM company_member cm ${w("cm.user_id")} GROUP BY 1`,
     // An open invite to their verified address (waitlist.ts INVITES_SQL)
@@ -377,7 +396,7 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_charge s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.captured > 0")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_shared_charge s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
     // Get seen
-    `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("connectSocial", "socialAccountsApp", "connectUnipile", "inviteSocial"))} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called(...SOCIAL_ASKS))} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(l.created_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'socialOpened' AS k, MIN(l.used_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id", "l.used_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
@@ -386,6 +405,8 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, m.created_at)) AS v FROM "company" c JOIN company_member m ON m.company_id = c.id JOIN social_account s ON s.company_id = 'user:' || m.user_id ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1, 2`,
+    // The first post out, the moment it was (firstPostOut); one from before: the company's own database, hourly
+    `SELECT e.user_id AS u, COALESCE(e.company_id, '') AS co, 'posted' AS k, MIN(e.first_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'first_post'")} GROUP BY 1, 2`,
     // Voice: Always allow, said (STEP_SAID_PATH) or seen: 3 calls of one connection within 10 seconds
     `SELECT e.user_id AS u, 'allowSaid' AS k, e.first_at AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'voice' AND e.feature = 'allow'")}`,
     // (Claude only, by proof: mcp-clients.ts; at least one of the three a change, as reads may run unasked; only this person's calls when one)
@@ -451,6 +472,11 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     .all<{ u: string; v: string; c: string | null }>()
     .then((r) => r.results ?? [])
     .catch(() => []);
+  // "Later" on the dashboard: the first day's post then makes way
+  const laters = await (o.user ? db.prepare(`SELECT user_id AS u, later_step AS step, later_until AS until FROM founder_step WHERE later_until > ?2 AND user_id = ?1`).bind(o.user, at) : db.prepare(`SELECT user_id AS u, later_step AS step, later_until AS until FROM founder_step WHERE later_until > ?1`).bind(at))
+    .all<{ u: string; step: string; until: string }>()
+    .then((r) => new Map((r.results ?? []).map((x) => [x.u, { step: x.step, until: x.until }])))
+    .catch(() => new Map<string, { step: string; until: string }>());
   type Who = { m: Milestones; n: Now };
   const blank = (): Who => ({ m: {}, n: { connected: false, company: false, live: false, listed: false, member: false, paying: false, card: false, visitors: 0, ideasStopped: false } });
   const people = new Map<string, Who & { cos: Map<string, Who & { used?: string; made?: string }> }>();
@@ -499,6 +525,7 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     else if (r.k === "=company") n.company = true;
     else if (r.k === "=live") n.live = true;
     else if (r.k === "=existing") n.existing = true;
+    else if (r.k === "=client") n.client = true;
     else if (r.k === "=paying") n.paying = true;
     else if (r.k === "=listed") n.listed = true;
     else if (r.k === "=member") n.member = true;
@@ -537,6 +564,8 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
   for (const [id, p] of people) {
     // The founder's own, also what only the kept row still has (mcp_call forgets after 30 days)
     for (const c of p.cos.values()) for (const k of OWN) first(c.m, k, p.m[k]);
+    const later = laters.get(id);
+    if (later) for (const w of [p, ...p.cos.values()]) w.n.later = later;
     const companies = new Map<string, CompanyPlace>([...p.cos].map(([co, c]) => [co, { milestones: c.m, now: c.n, place: place(c, [o.posts?.get(co)]) }]));
     const founderPlace = place(p, [...p.cos.keys()].map((co) => o.posts?.get(co)));
     // The company they work on: the one used last (company.last_used_at, which any member's call or a dashboard visit sets too)
@@ -638,6 +667,39 @@ export async function stepLater(db: D1Database, userId: string, step: string, no
 export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<void> {
   const f = (await founders(env, { user: userId, now }))?.get(userId);
   if (f) await keepStep(env.DB, f, now);
+}
+
+/** Is the first day's post still open in this company (without: the one used
+ *  last)? Then nothing else is offered beside it: the daily ideas' offer
+ *  (mcp.ts) waits for it. One small query for everyone past their first day.
+ *  Never throws; false when it can't be read in time. */
+export async function firstPostWaits(env: Pick<Env, "DB" | "WAITLIST">, userId: string, company?: string | null, now = Date.now()): Promise<boolean> {
+  const read = async () => {
+    const day = new Date(now - FIRST_POST_DAYS * DAY).toISOString();
+    const r = await env.DB.prepare(
+      `SELECT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?1 AND created_at > ?2) OR COALESCE((SELECT MIN(created_at) FROM mcp_grant WHERE user_id = ?1 AND client_id <> 'agent-trial'), '') > ?2 AS early`
+    )
+      .bind(userId, day)
+      .first<{ early: number }>();
+    if (!r?.early) return false;
+    const f = await founderNow(env, userId, now);
+    const c = f?.companies.get(company || f.company || "");
+    return !!c && !!firstPostOpen(c.milestones, c.now, now);
+  };
+  return (await inTime(read)) ?? false;
+}
+
+/** A post just went out from the company (social.ts publishPost): its first
+ *  one is kept with the owner and their step made again, so the dashboard
+ *  and their AI move on now, not at the next hourly run. Never throws. */
+export async function firstPostOut(env: Pick<Env, "DB" | "WAITLIST">, companyId: string, now = Date.now()): Promise<void> {
+  const c = await env.DB.prepare(`SELECT c.user_id AS u FROM "company" c WHERE c.id = ?1 AND NOT EXISTS (SELECT 1 FROM funnel_event e WHERE e.user_id = c.user_id AND e.kind = 'first_post' AND e.feature = ?1)`)
+    .bind(companyId)
+    .first<{ u: string }>()
+    .catch(() => null);
+  if (!c?.u) return;
+  await recordFunnel(env.DB, c.u, "first_post", { feature: companyId, companyId, at: new Date(now).toISOString() });
+  await inTime(() => refreshStep(env, c.u, now));
 }
 
 /** One person's place and milestones, as worked out now, over their kept
@@ -764,7 +826,7 @@ export interface PostFacts {
   proposedAt?: string | null;
   postedAt?: string | null;
 }
-/** Companies asked in a run */
+/** Companies asked in a run: the ones used last */
 const ASK_COMPANIES = 50;
 
 /** The first post proposed and the first one out, per company: asked of the
@@ -773,7 +835,8 @@ const ASK_COMPANIES = 50;
 async function readPostFacts(env: Pick<Env, "DB" | "COMPANY_DO">): Promise<Map<string, PostFacts>> {
   const { results } = await env.DB.prepare(
     `SELECT c.id FROM "company" c WHERE c.id NOT IN (SELECT id FROM eval_company) AND (c.id IN (SELECT company_id FROM social_account) OR c.id IN (SELECT company_id FROM unipile_account)
-       OR c.id IN (SELECT m.company_id FROM mcp_call m WHERE ${called("requestApproval", "proposeCard")})) LIMIT ${ASK_COMPANIES}`
+       OR c.id IN (SELECT m.company_id FROM mcp_call m WHERE ${called("requestApproval", "proposeCard")}))
+     ORDER BY COALESCE(c.last_used_at, c.created_at) DESC LIMIT ${ASK_COMPANIES}`
   ).all<{ id: string }>();
   const out = new Map<string, PostFacts>();
   await Promise.all(

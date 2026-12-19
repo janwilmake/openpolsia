@@ -533,7 +533,10 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   assert.equal(post.nextStep?.id, "social", JSON.stringify(post));
   assert.match(post.nextStep.next, /show it whole/);
   // The link to connect an account asked for: then daily ideas, for a few days (Jan, 18 Dec 2026)
-  run(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, ok, ms) VALUES (?, 'c1', ?, 'Claude', 'connectSocial', 1, 5)`, new Date().toISOString(), ada.grant);
+  // (the step moves on at that call, not at the hourly run)
+  await tool(ada.token, "connectSocial", { network: "linkedin" });
+  for (let i = 0; i < 50 && q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step === "social"; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "ideas", "the link asked for");
   const p0 = (await tool(ada.token, "promoteApp", { app: "site" })).data;
   assert.deepEqual(p0.nextStep, { id: "ideas", next: "Every morning, your next step by email.", yes: "turn on my daily ideas." }, JSON.stringify(p0));
   // A no to daily ideas: the social accounts

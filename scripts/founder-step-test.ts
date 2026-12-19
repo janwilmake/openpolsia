@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardPlace, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, founders, placeNow, placeOf, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { connectPage, connectPost } from "../src/platform/connect-setup";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
 import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
@@ -129,7 +129,19 @@ await test("the first post on the first day (Jan, 19 Dec 2026): before the page 
   assert.equal(go({ socialAsked: at(0.1) }), "live");
   assert.equal(go({ live: at(0.1), socialAsked: at(0.1) }, { live: true }), "ideas");
   // A day on, the old order; an AI connected today to an older company: its first day
-  assert.equal(go({ company: at(2) }, { since: at(1.5) }), "live");
+  assert.equal(go({ company: at(2), connected: at(1.5) }), "live");
+  // The AI connected again (or another one): not a new first day
+  assert.equal(go({ company: at(200), connected: at(199) }, { since: at(0.1) }), "live");
+  assert.equal(go({ company: at(200), connected: at(199), live: at(190), form: at(180), social: at(150), payReady: at(2) }, { since: at(0.1), live: true }), "offer");
+  // "Later" on the dashboard: the step after it, until the later is over
+  const later = (step: string, until = at(-20)) => ({ later: { step, until } });
+  assert.equal(go({}, later("social")), "live");
+  assert.equal(go({ live: at(0.1) }, { live: true, ...later("social") }), "ideas");
+  assert.equal(go({ social: at(0.1) }, later("social")), "post", "connected after all: the post");
+  assert.equal(go({ social: at(0.1) }, later("post")), "live");
+  assert.equal(go({}, later("social", at(0.01))), "social");
+  // A client's company: never a post from the maker's own accounts first
+  assert.equal(go({}, { client: true }), "live");
   assert.equal(go({ company: at(200) }), "social");
   // Not before a card they need or Stripe's form half done
   assert.equal(go({ live: at(0.1) }, { live: true, paywall: at(0.1) }), "card");
@@ -403,6 +415,47 @@ await test("steps per company: a second company starts at its own first step; no
   assert.ok(page.includes("<b>Next:</b> Your website") && page.includes("for%20Grokmake%2C%20show%20me") && page.includes('id="copied"'));
   assert.ok(!companyPageHTML({ email: "max@example.com", company: co("c-max2", "Grokmake"), approvals: 0, step: null, routines }).includes('class="next"'));
   main.exec(`DELETE FROM founder_step WHERE user_id = 'max'; DELETE FROM social_account WHERE company_id = 'c-max2'; DELETE FROM funnel_event WHERE user_id = 'max'; DELETE FROM company_app WHERE company_id IN ('c-max', 'c-max2'); DELETE FROM mcp_grant WHERE user_id = 'max'; DELETE FROM "company" WHERE user_id = 'max'; DELETE FROM "user" WHERE id = 'max'`);
+});
+
+await test("the first day, kept rows: a post that went out moves the step at once (firstPostOut), later too; a client's company; what waits for the post (firstPostWaits); posts read of the companies used last", async () => {
+  user("rob", 1), grant("rob", 0.3), company("rob", 0.2), call("rob", "whoami", 0.25);
+  main.exec(`UPDATE "company" SET method = 'existing' WHERE id = 'c-rob'`);
+  await founderStepTick(env, NOW);
+  const on = () => dashboardStep(env, "rob", NOW, "c-rob");
+  assert.equal(await on(), "social");
+  assert.equal(await firstPostWaits(env, "rob", "c-rob", NOW), true);
+  assert.equal(await firstPostWaits(env, "rob", null, NOW), true, "no company named: the one used last");
+  // Later: the step after it, not nothing; the offer of daily ideas waits no more
+  await stepLater(DB, "rob", "social", NOW), await refreshStep(env, "rob", NOW);
+  assert.equal(await on(), "live");
+  assert.equal(await firstPostWaits(env, "rob", "c-rob", NOW), false);
+  main.exec(`UPDATE founder_step SET later_step = NULL, later_until = NULL WHERE user_id = 'rob'`);
+  // Connected, then out: known at once, not at the hourly run, also when that run didn't ask this company
+  put("social_account", { company_id: "c-rob", network: "linkedin", account_id: "r1", token_enc: "x", connected_at: at(0.1), updated_at: at(0.1) });
+  await refreshStep(env, "rob", NOW);
+  assert.equal(await on(), "post");
+  await firstPostOut(env, "c-rob", NOW);
+  assert.equal(await on(), "live");
+  assert.equal((await step("rob")).companies.get("c-rob")!.milestones.posted, at(0));
+  await firstPostOut(env, "c-rob", NOW + D);
+  assert.equal((main.prepare(`SELECT hits FROM funnel_event WHERE user_id = 'rob' AND kind = 'first_post'`).get() as any).hits, 1, "the first one only");
+  assert.equal((await step("rob")).companies.get("c-rob")!.milestones.posted, at(0));
+  await firstPostOut(env, "no-such-company", NOW);
+  // Under an agency of theirs: a client's
+  put("company", { id: "c-rob2", user_id: "rob", name: "Client", method: "existing", slug: "client", created_at: at(0.1) });
+  assert.equal((await step("rob")).companies.get("c-rob2")!.place.step, "social");
+  put("company_parent", { user_id: "rob", company_id: "c-rob2", parent_id: "c-rob", updated_at: at(0.1) });
+  assert.equal((await step("rob")).companies.get("c-rob2")!.place.step, "live");
+  assert.equal(await firstPostWaits(env, "rob", "c-rob2", NOW), false);
+  // Past the first day: one small query, nothing waits
+  assert.equal(await firstPostWaits(env, "ann", "c-ann", NOW), false);
+  // More than a run asks (50): the ones used last are asked
+  const asked: string[] = [];
+  const many = { ...env, COMPANY_DO: { idFromName: (id: string) => id, get: (id: string) => ({ funnelFacts: async () => (asked.push(id), { live: false, signup: false }) }) } };
+  for (let i = 0; i < 60; i++) put("company", { id: `c-m${i}`, user_id: "rob", name: `M${i}`, method: "describe", slug: `m${i}`, created_at: at(100), last_used_at: at(60 - i) }), put("social_account", { company_id: `c-m${i}`, network: "x", account_id: `m${i}`, token_enc: "x", connected_at: at(90), updated_at: at(90) });
+  await founderStepTick(many, NOW);
+  assert.ok(asked.length === 50 && asked.includes("c-m59") && !asked.includes("c-m0"), asked.join());
+  main.exec(`DELETE FROM social_account WHERE company_id LIKE 'c-m%' OR company_id = 'c-rob'; DELETE FROM company_parent WHERE user_id = 'rob'; DELETE FROM funnel_event WHERE user_id = 'rob'; DELETE FROM mcp_call WHERE grant_id = 'g-rob'; DELETE FROM mcp_grant WHERE user_id = 'rob'; DELETE FROM founder_step WHERE user_id = 'rob'; DELETE FROM "company" WHERE user_id = 'rob'; DELETE FROM "user" WHERE id = 'rob'`);
 });
 
 await test("their own social accounts (social/personal.ts) count in every company of theirs, also a new one, from the day it was made; a member's too, not after they left", async () => {

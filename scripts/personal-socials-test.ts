@@ -557,7 +557,9 @@ await test("... Ann can, on the post's confirm link from her own AI: at once, an
   const r = await ai("ann", "gamma", "decideCard", { id, decision: "approve" });
   assert.match(r.data.approvalUrl, /\/mcp\/approve\/opap_/, r.text);
   const from = seen.length;
+  main.exec(`CREATE TABLE IF NOT EXISTS funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', company_id TEXT, first_at TEXT NOT NULL, last_at TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, kind, feature))`);
   const { html, text } = await click("ann", r.data.approvalUrl);
+  assert.deepEqual(q("SELECT user_id, company_id, hits FROM funnel_event WHERE kind = 'first_post'"), [{ user_id: "bob", company_id: "gamma", hits: 1 }], "the company's first post out: its owner's step moves on (founder-step.ts firstPostOut)");
   assert.match(html, /Music Usage Confirmation/, "TikTok's consent line before the click");
   assert.match(text, /Posted/);
   assert.equal(status(id), "done", card("gamma", id).result);

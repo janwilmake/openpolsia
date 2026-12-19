@@ -40,7 +40,7 @@ A business they already run (method "existing"): the first post now (below), the
 
 ## The first post
 
-On day one, also before there is a website. Never ask the founder to "connect their socials": show them their post; connecting is how it goes out.
+On day one, also before there is a website. Not for a business that is someone else's (a client's): skip it. Never ask the founder to "connect their socials": show them their post; connecting is how it goes out.
 
 1. Write it from what you know (their words, the interview, their page): 2 to 5 short sentences as they'd say it, one idea, nothing invented, no wall of hashtags. A business: what they do, for whom, one true detail, its link. An idea: what they're starting and for whom, and a question ("Who wants to try it?"); with the page's link once it is live.
 2. Show it whole in the chat, then one question: "Shall we put this on your LinkedIn?" X instead when their customers are there. Both take a text post; Instagram, TikTok and YouTube need a picture or a video, so not for the first one (they can paste it there by hand).
@@ -144,5 +144,5 @@ What each tool takes and does, beyond its short description: apps.md (deploy, te
 End every session the same way, in a few lines:
 
 1. What is live, with the links. Only a preview (`whoami` stage previewOnly)? Say so: putting it live is the next step (`promoteApp` on their yes).
-2. The one next step, as one question. No post out yet and not asked in this chat: the first post (above), shown whole. Then, in the first session, daily ideas not on (`whoami`): daily ideas (3). Otherwise the newest `nextStep` in this chat's answers (`whoami`, `companyOverview`, `promoteApp` and `testAppWrite` carry it), asked as something you can do now; its yes is `nextStep.yes` (do it) or `nextStep.link` (they open it). No `nextStep`: no sign-ups yet, a post or outreach email (grow skill); nothing to buy, a pre-order offer (launch skill); live payments unfinished (`stripeStatus`), `setupPayments` again; else this week's actions (weekly-review skill).
-3. Daily ideas, in place of the next step: once the post is out or refused, in the first session, with `dailyIdeas` offer true or `nextStep` "ideas". One line: "Shall I check in every morning and email you the next step?" Yes: set it up now (setup-routines skill). No: not again in this chat; give a line to paste next time: "How is <company> doing, and what do I do now?"
+2. The one next step, as one question: the newest `nextStep` in this chat's answers (`whoami`, `companyOverview`, `promoteApp` and `testAppWrite` carry it), asked as something you can do now; its yes is `nextStep.yes` (do it) or `nextStep.link` (they open it). "social": the first post (above), shown whole. No `nextStep`: no sign-ups yet, a post or outreach email (grow skill); nothing to buy, a pre-order offer (launch skill); live payments unfinished (`stripeStatus`), `setupPayments` again; else this week's actions (weekly-review skill).
+3. Daily ideas, in place of the next step: in the first session, with `dailyIdeas` offer true, `nextStep` "ideas", or their no to the post. One line: "Shall I check in every morning and email you the next step?" Yes: set it up now (setup-routines skill). No: not again in this chat; give a line to paste next time: "How is <company> doing, and what do I do now?"

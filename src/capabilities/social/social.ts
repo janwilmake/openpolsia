@@ -97,6 +97,7 @@ import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf,
 import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
 import { companyTier } from "../../platform/plan";
 import { siteBrandOf } from "../../platform/brand";
+import { firstPostOut } from "../../platform/founder-step";
 import { b64url, fromB64url, sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
@@ -1829,6 +1830,13 @@ async function postTikTok(env: Env, row: AccountRow, text: string, payload: Reco
  *  post card calls this (cards.ts decideCard). payload: the card's (TikTok's
  *  video and settings; Meta's media). docs: the company's image documents. */
 export async function publishPost(env: Env, companyId: string, channel: string, text: string, payload: Record<string, unknown> = {}, docs?: DocLookup, card?: PostedCard): Promise<Posted> {
+  const out = await publishTo(env, companyId, channel, text, payload, docs, card);
+  // The company's first post: the founder's next step moves on (founder-step.ts)
+  if ("url" in out) await firstPostOut(env, companyId);
+  return out;
+}
+
+async function publishTo(env: Env, companyId: string, channel: string, text: string, payload: Record<string, unknown>, docs?: DocLookup, card?: PostedCard): Promise<Posted> {
   const network = channelNetwork(channel);
   if (!network || !isSocialNetwork(network)) return { error: "No account here." };
   // An account through Unipile (unipile.ts): its own caps and route
