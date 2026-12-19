@@ -143,6 +143,10 @@ await test("the first post on the first day (Jan, 19 Dec 2026): before the page 
   // Then "later" to the step after it, the same day: the post doesn't come back (only the last "later" is kept)
   assert.equal(go({}, later("live", at(-20.95))), "live");
   assert.equal(go({ social: at(0.1) }, later("live", at(-20.95))), "live");
+  // An idea's page is asked before the post, in the first hour: "later" to it then, and the post still comes; a business they had already was past the post
+  const early = { company: at(2 * H), used: at(2 * H) };
+  assert.equal(go(early, { ...later("live", at(-21 + 1.5 * H)), since: at(2 * H) }), "social");
+  assert.equal(go(early, { ...later("live", at(-21 + 1.5 * H)), since: at(2 * H), existing: true }), "live");
   // One said before the first day, or to the card before it: the post is still there
   assert.equal(go({}, later("live", at(-5))), "social");
   assert.equal(go({}, later("card", at(-20.95))), "social");

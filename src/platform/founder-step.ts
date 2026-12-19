@@ -250,7 +250,10 @@ function firstPostOpen(m: Milestones, n: Now, now: number): "social" | "post" | 
   const later = n.later && Date.parse(n.later.until) > now ? n.later : null;
   if (!step || later?.step === step) return null;
   // "Later" to a step after it, that day: past the post already (only the last "later" is kept)
-  const past = later && !["card", "payForm", "social"].includes(later.step) && Date.parse(later.until) - LATER_DAYS * DAY >= Date.parse(from);
+  const said = later ? Date.parse(later.until) - LATER_DAYS * DAY : 0;
+  // (an idea's page comes before its post in the first hour: "later" to the page then says nothing about the post)
+  const pageFirst = later?.step === "live" && !n.existing && !!m.company && said < Date.parse(m.company) + PAGE_FIRST_MS;
+  const past = later && !pageFirst && !["card", "payForm", "social"].includes(later.step) && said >= Date.parse(from);
   return past ? null : step;
 }
 
