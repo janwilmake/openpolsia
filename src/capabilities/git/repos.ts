@@ -34,7 +34,7 @@
 // short-lived write URL for `git push` straight to Artifacts. What comes in
 // by git moves the branch without touching the documents, so the row keeps
 // two commits: last_commit (the branch head the pages show, read again
-// after pushes: syncRow) and docs_commit (what the documents match).
+// after pushes: syncHead) and docs_commit (what the documents match).
 // commitFolder only builds on docs_commit, so it never undoes pushed work:
 // when the branch moved, it first writes what git changed since docs_commit
 // into the documents (mergePush, a three-way merge that refuses when a file
@@ -829,7 +829,7 @@ export interface PushLink {
 }
 
 /** A write URL for `git push` (the token in it, Basic auth), valid
- *  `hours`. The pages and commitFolder follow what is pushed (syncRow). */
+ *  `hours`. The pages and commitFolder follow what is pushed (syncHead). */
 export async function pushLink(ctx: RepoCtx, input: { repo: string; hours?: number }): Promise<PushLink | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const found = getRow(ctx.sql, input.repo);
