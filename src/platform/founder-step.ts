@@ -197,6 +197,8 @@ export interface Now {
   /** A company of their own, and one with an app live */
   company: boolean;
   live: boolean;
+  /** The website is built, and only a preview (company_app.live 0: repo-index.ts) */
+  preview?: boolean;
   /** A business they had already, with its own site or socials (createCompany "existing") */
   existing?: boolean;
   /** Under another company of theirs (an agency's client): no first-day post from their own accounts */
@@ -257,7 +259,8 @@ const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing
  *  at its old place, after daily ideas */
 export const FIRST_POST_DAYS = 1;
 /** A new idea's page goes live in minutes and gives the post its link: the
- *  post waits this long for it. A business they had already doesn't wait */
+ *  post waits this long for it. A business they had already doesn't wait,
+ *  unless its page here is built already: putting that live is one yes */
 const PAGE_FIRST_MS = HOUR;
 
 /** The one step: the first post on the first day, else online first (daily
@@ -305,7 +308,12 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     // The first post on the first day (Jan, 19 Dec 2026), once: a link to
     // connect an account made and not used, the next step comes
     const first = needsCard || halfPaid || o.posts === false ? null : firstPostOpen(m, n, now);
-    if (first && (n.live || n.existing || !m.company || now - Date.parse(m.company) >= PAGE_FIRST_MS)) return first === "post" ? ["post", m.social, m.postProposed] : ["social", m.company, m.live];
+    // A page built and still a preview: live first, one yes, and the post has
+    // its link. "Later" to it: past the post too (firstPostOpen), or the two
+    // would take turns, as only the last "later" is kept. (m.live: put live
+    // just now, and company_app not written yet)
+    const built = !n.live && !m.live && !!n.preview && !(n.later?.step === "live" && Date.parse(n.later.until) > now);
+    if (first && !built && (n.live || n.existing || !m.company || now - Date.parse(m.company) >= PAGE_FIRST_MS)) return first === "post" ? ["post", m.social, m.postProposed] : ["social", m.company, m.live];
     if (!n.live) return ["live", m.company];
     if (needsCard) return ["card", n.paywall];
     // Halfway through Stripe's form: that first
@@ -400,6 +408,8 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, '=existing' AS k, 1 AS v FROM "company" c ${w("c.user_id", "c.method = 'existing' AND c.id NOT IN (SELECT id FROM eval_company)")}`,
     // (2: a live redirect, live too: repo-index.ts)
     `SELECT c.user_id AS u, c.id AS co, '=live' AS k, 1 AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live IN (1, 2)")} GROUP BY 1, 2`,
+    // (0: only a preview)
+    `SELECT c.user_id AS u, c.id AS co, '=preview' AS k, 1 AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.name = 'site' AND a.live = 0")} GROUP BY 1, 2`,
     // Under another company of theirs (an agency's client: company-tree.ts)
     `SELECT c.user_id AS u, c.id AS co, '=client' AS k, 1 AS v FROM company_parent cp ${of("cp")} AND c.user_id = cp.user_id ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT l.user_id AS u, '=listed' AS k, 1 AS v FROM waitlist_contact l ${w("l.user_id")}`,
@@ -569,6 +579,7 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     else if (r.k === "=seen") n.seen = iso(r.v);
     else if (r.k === "=company") n.company = true;
     else if (r.k === "=live") n.live = true;
+    else if (r.k === "=preview") n.preview = true;
     else if (r.k === "=existing") n.existing = true;
     else if (r.k === "=client") n.client = true;
     else if (r.k === "=paying") n.paying = true;
