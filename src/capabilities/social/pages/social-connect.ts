@@ -45,7 +45,7 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <input type="password" name="password" aria-label="App password" placeholder="App password: xxxx-xxxx-xxxx-xxxx" autocomplete="off" autocapitalize="off" spellcheck="false" required>
 <button type="submit">Connect</button>
 </form>
-<p class="can">An app password, never your own: Bluesky → Settings → Privacy and security → App passwords. Works once, for ${left} more minute${left === 1 ? "" : "s"}.</p>`
+<p class="can">An app password, never your own: Bluesky → Settings → Privacy and security → App passwords. To get DMs in the inbox, turn on "Allow access to your direct messages" there. Works once, for ${left} more minute${left === 1 ? "" : "s"}.</p>`
   );
 }
 
