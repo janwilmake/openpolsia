@@ -563,6 +563,30 @@ await test("pollSocialInboxes: each account due is read once (its turn and curso
   await updateInboxState(DB, "c1", "*", "", { enabled: 1 });
 });
 
+await test("pollSocialInboxes: the company's store fails: tried twice, the place stays, and the next turn brings the messages; a webhook's ingest doesn't throw", async () => {
+  main.exec("DELETE FROM social_inbox WHERE account_key NOT IN ('" + K.telegram + "')");
+  co.sql.exec("DELETE FROM social_message WHERE network != 'telegram'");
+  resetDay();
+  const t0 = Date.now();
+  let tries = 0;
+  const failing = (times: number) => ({ ...env, COMPANY_DO: { ...env.COMPANY_DO, get: () => ({ ...env.COMPANY_DO.get(), socialInboxIngest: async (m: InboxMessage[]) => { if (tries++ < times) throw new Error("reset"); return storeInboxMessages(co.sql, m); } }) } });
+  const count = () => Number(([...co.sql.exec("SELECT COUNT(*) AS n FROM social_message WHERE network = 'x'")][0] as any).n);
+  await pollSocialInboxes(failing(Infinity), t0);
+  assert.ok(tries >= 2);
+  assert.equal(count(), 0);
+  assert.equal(q("SELECT cursor FROM social_inbox WHERE account_key = ?", K.x)[0].cursor, null, "not moved past what isn't stored");
+  await pollSocialInboxes(env, t0 + 2 * 3600_000);
+  assert.ok(count() > 0, "read again");
+  assert.equal(q("SELECT cursor FROM social_inbox WHERE account_key = ?", K.x)[0].cursor, "503");
+  // One hiccup (a deploy) is tried again at once, also for a webhook; a store that stays down is 0, not a throw
+  tries = 0;
+  assert.equal(await ingestSocialMessages(failing(1), "c1", [base({ externalId: "hiccup-1" })]), 1);
+  tries = 0;
+  assert.equal(await ingestSocialMessages(failing(Infinity), "c1", [base({ externalId: "down-1" })]), 0);
+  co.sql.exec("DELETE FROM social_message WHERE external_id = 'hiccup-1'");
+  resetDay();
+});
+
 await test("pollSocialInboxes: a day's reads per account reached reads nothing more", async () => {
   resetDay();
   main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, 100)`).run(new Date().toISOString().slice(0, 10), `social_inbox_read:c1:mastodon:${K.mastodon}`);
