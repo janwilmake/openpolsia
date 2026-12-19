@@ -4,7 +4,7 @@
 // company per domain. The company sends from any address on a verified one
 // (resolveFrom in mail.ts); one domain is the default, and its local_part
 // (hello by default) is the address used when no other is asked for.
-// Inbound routing on them (inbox, forward, drop): mail-routes.ts.
+// Inbound routing on them (inbox, forward, an app, drop): mail-routes.ts.
 //
 // 1. Set up (domain page, mail-domain-routes.ts, setupMailDomain): the
 //    founder picks the domain itself (example.com; www. is dropped, other
@@ -134,6 +134,8 @@ export interface MailDomainRow {
   /** Mail to an address without a rule (mail-routes.ts) */
   catch_all: string;
   catch_all_forward: string | null;
+  /** With catch_all app: its name (migration 0182) */
+  catch_all_app: string | null;
   /** When we wrote its DMARC policy, once (mail-dns.ts) */
   dmarc_set_at?: string | null;
   /** The DMARC value meant while the old host's is gone and ours not in yet (mail-dns.ts) */

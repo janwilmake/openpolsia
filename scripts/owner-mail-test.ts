@@ -25,7 +25,9 @@
 //   mailbox goes to who wrote, from the company's address, in their thread,
 //   only their own words; only with DMARC for the owner's address and the
 //   forward's proof; otherwise nothing is sent and the owner is told how to
-//   answer (a few a day); an auto-reply is dropped.
+//   answer (a few a day); an auto-reply is dropped;
+// - a second try of an email the inbox has already (its first answer was
+//   lost): the copy goes out then, once, and the routine starts once.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -40,6 +42,9 @@ import { recordContact } from "../src/capabilities/email/outreach";
 import { BRANDS } from "../src/platform/brand";
 import { toolRole } from "../src/platform/tool-roles";
 import { stringsOf } from "../src/platform/strings";
+import { CompanyDO } from "../src/platform/company-do";
+import { createHmac } from "node:crypto";
+import { fakeStorage } from "./app-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -244,6 +249,87 @@ await test("a customer's email goes to the owner's own address: their subject, o
   assert.match(b.html, />Stop forwarding these<\/a>/);
   assert.equal(m.key, `owner-mail-${stored[0].id}`, "once per email");
   assert.equal(stored.length, 1, "in the inbox too");
+});
+
+await test("Resend sends an email again after the inbox stored it and its answer was lost (no rule, no app): nothing stored twice, the owner's copy and the routine once", async () => {
+  // After this test, what the one above left is needed again
+  const kept = { mails, stored };
+  mails = [];
+  // The company's real object, whose answer can get lost on the way back
+  const st = fakeStorage() as any;
+  const d: any = new (class extends (CompanyDO as any) {} as any)();
+  d.ctx = { storage: st, waitUntil: () => {}, id: { toString: () => "danco" }, facets: {} };
+  d.env = {};
+  await st.put({ companyId: "danco", companySlug: "danco", companyName: "dan co" });
+  await d.ensureInit();
+  let lose = 0;
+  const key = Buffer.from("owner-mail-webhook-secret");
+  const its: any = {
+    ...env,
+    RESEND_WEBHOOK_SECRET: "whsec_" + key.toString("base64"),
+    COMPANY_DO: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (req: Request) => {
+          const res = await d.fetch(req);
+          if (lose-- > 0) throw new Error("Network connection lost.");
+          return res;
+        }
+      })
+    }
+  };
+  // (an id that isn't a UUID: nothing depends on its form)
+  const id = "rcv-Danco1";
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any) =>
+    String(input?.url ?? input) === `https://api.resend.com/emails/receiving/${id}`
+      ? Response.json({
+          id, object: "email", from: "ann@shop.example", to: ["hello@danco.example"], subject: "Do you deliver?", text: "On Saturday?", html: null, message_id: "<danco1@mail.example>",
+          authentication: { spf: "pass", dkim: "pass", dmarc: "pass" }, headers: { from: "Ann <ann@shop.example>", "return-path": "<ann@shop.example>", to: "hello@danco.example" }
+        })
+      : real(input, init)) as typeof fetch;
+  try {
+    run(`INSERT INTO mail_domain (domain, company_id, local_part, status, receiving, created_at) VALUES ('danco.example', 'danco', 'hello', 'verified', 1, ?)`, NOW);
+    // A routine for customer email, in its window: each start is counted as waiting
+    run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at, last_fired_at) VALUES ('danco', 'email', 't', 'x', ?, ?, ?)`, NOW, NOW, new Date().toISOString());
+    const send = async () => {
+      const body = JSON.stringify({ type: "email.received", data: { email_id: id, from: "ann@shop.example", to: ["hello@danco.example"], cc: [] } });
+      const ts = Math.floor(Date.now() / 1000);
+      const res = await worker.fetch(
+        new Request(`${ORIGIN}/webhooks/resend-inbound`, { method: "POST", headers: { "svix-id": "msg_1", "svix-timestamp": String(ts), "svix-signature": "v1," + createHmac("sha256", key).update(`msg_1.${ts}.${body}`).digest("base64") }, body }),
+        its,
+        ctx
+      );
+      while (pending.length) await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+      return res;
+    };
+    const now = () => ({ stored: st.db.prepare("SELECT COUNT(*) AS n FROM email").get().n, copies: mails.length, routine: q(`SELECT pending FROM routine_trigger WHERE company_id = 'danco'`)[0].pending });
+    lose = 1;
+    assert.equal((await send()).status, 500);
+    assert.deepEqual(now(), { stored: 1, copies: 0, routine: 0 }, "stored, and nobody knows");
+    assert.equal((await send()).status, 200);
+    assert.deepEqual(now(), { stored: 1, copies: 1, routine: 1 }, "the second try tells them");
+    const row = st.db.prepare("SELECT id FROM email").get().id as string;
+    assert.equal(mails[0].key, `owner-mail-${row}`, "its key is the stored email's id");
+    assert.equal(replyTagOf(mails[0].body.reply_to ?? "")?.code, emailCode(row), "and the owner's reply finds it");
+    assert.deepEqual(await (await send()).json(), { duplicate: true });
+    // Once more after all of it was done (its claim went): nothing again
+    const again = () => run(`DELETE FROM mail_inbound_seen WHERE email_id = ?`, `${id}:danco`);
+    again();
+    assert.equal((await send()).status, 200);
+    assert.deepEqual(now(), { stored: 1, copies: 1, routine: 1 });
+    // Cut short while the copy went out: sent again under the same key, which goes out once
+    again();
+    run(`DELETE FROM mail_inbound_seen WHERE email_id = ?`, `${id}:danco:owner`);
+    assert.equal((await send()).status, 200);
+    assert.deepEqual([now(), new Set(mails.map((m) => m.key)).size], [{ stored: 1, copies: 2, routine: 1 }, 1]);
+  } finally {
+    globalThis.fetch = real;
+    ({ mails, stored } = kept);
+    run(`DELETE FROM mail_domain WHERE domain = 'danco.example'`);
+    run(`DELETE FROM routine_trigger`);
+    main.exec(`DELETE FROM daily_cap`);
+  }
 });
 
 await test("the follow link names the email by its code only, and opens the owner's own AI; no AI: the page to connect one", async () => {

@@ -112,8 +112,12 @@ async function connectDomain(request, env) {
 
 ## Where mail to each address goes (`setupEmail address`, `emailSetupStatus addresses`)
 
-- Like Cloudflare Email Routing. Per address: inbox (the company inbox), forward (to one outside address) or drop (not kept, no bounce). address "*" is the catch-all for every address without a rule (the inbox by default).
+- Like Cloudflare Email Routing. Per address: inbox (the company inbox), forward (to one outside address), app (to a live app's code) or drop (not kept, no bounce). address "*" is the catch-all for every address without a rule (the inbox by default).
 - forward: the outside address first gets an email with a link its owner must click to confirm; until then the mail goes to the inbox. At most 5 outside addresses per company. Forwarded mail is plain text, sent only for mail that passed the sender checks, at most 100 a day (the rest goes to the inbox).
+- app (default "site"): a live worker app's `email(message, env, ctx)` handler gets the mail, as on Cloudflare: in `export default`, or a method of class App. message has from (the envelope sender), to, headers, raw (the original MIME; the npm package postal-mime reads it), its size and setReject(reason): not kept, no bounce. Not forward() and reply(): set the address to forward, or send with env.RESEND_KEY.
+  - A From address is proven only when `message.headers.get("authentication-results")` (ours; the sender's are removed) matches `/; dmarc=pass header\.from=([a-z0-9.-]+)$/` and group 1 equals its domain. Never match a part.
+  - The inbox gets it instead when the app can't: no handler, an error, over 25 seconds, turned off, a limit (1,000 emails to apps a day per company, 25 MB each). `appLogs` says why.
+  - It counts as a request. An app from before this: deploy it again. Previews get no mail.
 - Replies from the inbox go out from the address the mail was sent to.
 - Mail arrives only on domains that are receiving (`emailSetupStatus domains`).
 - `setupEmail removeAddress`: the address's rule goes; its mail follows the catch-all again. "*" sets the catch-all back to the inbox.

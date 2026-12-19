@@ -142,6 +142,15 @@ export function plainStop(e: unknown, c?: SandboxCpu): unknown {
   return out;
 }
 
+/** Mail to an app (email/app-email.ts): the largest message (Cloudflare
+ *  Email Routing's 25 MiB) and header block, how long the handler may run
+ *  with its waitUntil work, and how much longer its answer is waited for.
+ *  The webhook that brings the mail lives 30 s after its answer, so a run
+ *  has to end well within that. atOnceBytes: the messages one app has in
+ *  hand together (a sandbox has 128 MB for all its requests; one of unknown
+ *  size counts as maxBytes); the next waits up to queueMs for room. */
+export const APP_EMAIL = { maxBytes: 25 * 1024 * 1024, headBytes: 256 * 1024, runMs: 25_000, graceMs: 2_000, atOnceBytes: 50 * 1024 * 1024, queueMs: 5_000 } as const;
+
 /** Per company per day (UTC), all apps together. App requests are counted
  *  in the company DO: at the edge in batches (a few seconds late, see
  *  app-edge.ts), on the DO path one by one. Outgoing fetches are counted in

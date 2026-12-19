@@ -46,7 +46,7 @@ export function cloudflarePage(footer: FooterLinks): string {
   const compare: [string, string, string][] = [
     ["Setup", "An account, API tokens, wrangler, DNS by hand", "One connector in your AI: no account, no keys"],
     ["Around the code", "Domain, email, payments and repo: each set up by you", "One company: domain, email, Stripe, a repo with history, previews, rollback, a 7-day trash"],
-    ["Runs", "Everything Cloudflare has", "Workers with assets, KV, D1, R2, Durable Objects, queues, crons and vars, from your wrangler config as it is"],
+    ["Runs", "Everything Cloudflare has", "Workers with assets, KV, D1, R2, Durable Objects, queues, crons and vars, from your wrangler config as it is; email handlers, once you point an address at the app"],
     ["Not yet", "", "Service bindings, Node built-ins, .wasm, Containers, Workflows, Vectorize, Hyperdrive"],
     ["Size", "Cloudflare's limits", "10 MB and 300 files an app; 1 s of CPU a request (5 s for paying companies); 128 MB of memory"],
     ["Firewall", "WAF rules, rate limits and challenges per hostname", `A "block" list per app: header, user agent, country, path, IP. No challenges or rate limits per path yet`],

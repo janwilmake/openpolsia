@@ -566,6 +566,14 @@ await test("redirects are the app's answer, never followed; visitors can't send 
     const seen = (await h.json()) as string[];
     assert.ok(!seen.some((k) => k.startsWith("x-openpolsia-") || k.startsWith("x-app-")), "x-openpolsia-* and x-app-* are removed", seen);
     assert.ok(seen.includes("x-forwarded-for"), "other headers pass");
+    // The email operation: a visit like any other, its email handler doesn't run
+    await t.deploy("mailer", { "index.js": `export default { async fetch() { return new Response("visited"); }, async email() { console.log("email ran"); } };` });
+    const op = { method: "POST", headers: { "x-openpolsia-op": "email" }, body: '{"from":"a@b.example","to":"x","headers":[]}\n' };
+    const forged = await t.visit("mailer", "/__openpolsia/email", { init: op });
+    assert.equal(await forged.text(), "visited");
+    // ... and to an app with a database (the company DO's way)
+    await t.deploy("dbmail", { "index.js": `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { return new Response("visited"); } async email() { console.log("email ran"); } }` });
+    assert.equal(await (await t.visit("dbmail", "/__openpolsia/email", { init: op })).text(), "visited");
     await t.settle();
   } finally {
     t.cleanup();

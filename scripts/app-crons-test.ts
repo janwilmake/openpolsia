@@ -204,7 +204,7 @@ const settings = (crons: { name: string; schedule: string }[], secrets: string[]
  *  stops a run at the deadline the runner sends; DEAF ignores it, so the
  *  runner stops the run itself. */
 const DEAF = "rDeaf";
-const DEADLINE = "const limit = Number(body.timeoutMs) > 0 ? Number(body.timeoutMs) : 0;";
+const DEADLINE = "const limit = Number(ms) > 0 ? Number(ms) : 0;";
 const kept = RUNTIMES.builds[RUNTIMES.current];
 const CRON_BUILDS = {
   ...RUNTIMES.builds,
