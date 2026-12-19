@@ -7,6 +7,7 @@
 // company. Behind a connected icon, what was posted from it: per company,
 // with who asked and approved (pages/personal-socials.ts).
 import type { Env } from "../../platform/types";
+import { brandSiteHost } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
 import { personalPosts, personalScope, whose } from "./personal";
 import {
@@ -29,8 +30,12 @@ export const ACCOUNT_SOCIALS_API = "/api/account/socials";
 export const SOCIALS_HOME = "/dashboard#socials";
 /** ... or on the step after an invite (start-flow.ts) */
 export const SOCIALS_START = "/start/socials";
-/** The page a sign-in started on: its link's back (migration 0184) */
-export const socialsPlace = (back: string | null | undefined) => (back === "start" ? SOCIALS_START : SOCIALS_HOME);
+/** The page a sign-in started on: its link's back and back_site (migration
+ *  0184), on that site only when it is one of ours (brand.ts) */
+export function socialsPlace(back: string | null | undefined, site?: string | null): string {
+  const host = site ? brandSiteHost(site) : null;
+  return `${host ? `https://${host}` : ""}${back === "start" ? SOCIALS_START : SOCIALS_HOME}`;
+}
 
 export interface PersonalAccount {
   key: string;
@@ -94,7 +99,8 @@ export async function changeAccountSocials(env: Env, userId: string, origin: str
   if (!(await reserveDailyLimit(env.DB, `social_connect_links:${personalScope(userId)}`, CONNECT_LINKS_PER_DAY))) return { error: "Too many tries today. Try again tomorrow.", status: 429 };
   // add: the same account again renews it, another one comes next to it
   // (never in its place). TikTok's sign-in has one site of ours: there the
-  // same person signs in again.
-  const link = await createConnectLink(env.DB, socialLinkOrigin(origin, network), { grantId: "", companyId: personalScope(userId), network, ...(form.get("from") === "start" ? { back: "start" as const } : {}), add: true, personal: true });
+  // same person signs in again, and comes back to this one.
+  const at = socialLinkOrigin(origin, network);
+  const link = await createConnectLink(env.DB, at, { grantId: "", companyId: personalScope(userId), network, ...(form.get("from") === "start" ? { back: "start" as const } : {}), ...(at === origin ? {} : { backSite: brandSiteHost(new URL(origin).hostname) }), add: true, personal: true });
   return { to: link.url };
 }

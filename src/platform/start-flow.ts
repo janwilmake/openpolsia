@@ -640,10 +640,11 @@ async function socialsToAdd(env: Env, userId: string, here = false): Promise<Per
  *  the AI offers it, once: the onboarding's step to connect a social, as
  *  nextStep. Null: not for them. */
 export async function socialsInChat(env: Env, userId: string, origin: string): Promise<AiStep | null> {
-  const step = (await socialsToAdd(env, userId)) && aiStepOf("social", { origin });
+  const socials = await socialsToAdd(env, userId);
+  const step = socials && aiStepOf("social", { origin });
   if (!step) return null;
   await recordFunnel(env.DB, userId, "start_socials", { feature: "chat" });
-  return { ...step, next: "Connect your own social accounts, so the company you joined can post from them too.", yes: "connect my own social accounts, one at a time." };
+  return { ...step, next: "Connect your own social accounts, so the company you joined can post from them too.", yes: `connect my own social accounts. First ask me which one (${socials.filter((n) => n.connectable).map((n) => n.label).join(", ")}), then connect that network with personal true; one at a time.` };
 }
 
 const aiStep = async (db: D1Database, userId: string) => ((await liveGrants(db, userId).catch(() => [])).length ? "/start/done" : "/start/ai");

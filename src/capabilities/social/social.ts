@@ -607,7 +607,7 @@ export async function saveAccount(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean; /** The user who signed in themselves (not an invite's or a social link's contributor) */ connectedBy?: string; /** The key a new row gets (takeOverProfile) */ key?: string }
+  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean; /** The user who signed in themselves (not an invite's or a social link's contributor) */ connectedBy?: string; /** The key a new row gets (takeOverProfiles) */ key?: string }
 ): Promise<{ key: string; replaced: boolean; again: boolean } | { error: string; keep?: string[] }> {
   const owner: AccountOwner = a.owner || { kind: "founder" };
   const secret = env.BETTER_AUTH_SECRET;
@@ -2106,15 +2106,15 @@ export async function postImagesAtProposal(env: Env | undefined, companyId: stri
 export async function createConnectLink(
   db: D1Database,
   origin: string,
-  l: { grantId: string; companyId: string; network: SocialNetwork; add?: boolean; inviteId?: string; browserHash?: string; socialLinkId?: string; /** Whose the account is: the person's own (true), the company's (false); undefined: the link's page asks */ personal?: boolean; /** Where the sign-in ends (account-socials.ts socialsPlace) */ back?: "start" }
+  l: { grantId: string; companyId: string; network: SocialNetwork; add?: boolean; inviteId?: string; browserHash?: string; socialLinkId?: string; /** Whose the account is: the person's own (true), the company's (false); undefined: the link's page asks */ personal?: boolean; /** Where the sign-in ends (account-socials.ts socialsPlace) */ back?: "start"; /** The site of ours they started on, when the link is on another (brand.ts brandSiteHost) */ backSite?: string | null }
 ): Promise<{ url: string; expiresAt: string; path: string }> {
   const token = "opsc_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + CONNECT_LINK_TTL_MS;
   // A social link's (social-link.ts) names it; the others leave the column out
-  const cols = ["token_hash", "grant_id", "company_id", "network", "created_at", "expires_at", "invite_id", "browser_hash", "add_account", ...(l.socialLinkId ? ["social_link_id"] : []), ...(l.personal === undefined ? [] : ["personal"]), ...(l.back ? ["back"] : [])];
+  const cols = ["token_hash", "grant_id", "company_id", "network", "created_at", "expires_at", "invite_id", "browser_hash", "add_account", ...(l.socialLinkId ? ["social_link_id"] : []), ...(l.personal === undefined ? [] : ["personal"]), ...(l.back ? ["back"] : []), ...(l.backSite ? ["back_site"] : [])];
   await db
     .prepare(`INSERT INTO social_connect_link (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`)
-    .bind(await connectLinkHash(token), l.grantId, l.companyId, l.network, new Date().toISOString(), expires, l.inviteId ?? null, l.browserHash ?? null, l.add ? 1 : null, ...(l.socialLinkId ? [l.socialLinkId] : []), ...(l.personal === undefined ? [] : [l.personal ? 1 : 0]), ...(l.back ? [l.back] : []))
+    .bind(await connectLinkHash(token), l.grantId, l.companyId, l.network, new Date().toISOString(), expires, l.inviteId ?? null, l.browserHash ?? null, l.add ? 1 : null, ...(l.socialLinkId ? [l.socialLinkId] : []), ...(l.personal === undefined ? [] : [l.personal ? 1 : 0]), ...(l.back ? [l.back] : []), ...(l.backSite ? [l.backSite] : []))
     .run();
   const path = `${SOCIAL_CONNECT_PATH}${l.network}/${token}`;
   return { url: `${origin}${path}`, path, expiresAt: new Date(expires).toISOString() };
@@ -2359,25 +2359,27 @@ export async function disconnectTheirAccounts(env: Env, companyId: string, userI
   return n + (await personalLeft(env, companyId, userId).catch(() => 0));
 }
 
-/** The company's object cancels what was scheduled on these accounts */
-interface LeftStub {
+/** The company's object: its post cards when an account goes, or gets another key */
+interface CardsStub {
   socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: "left" | "disconnected"): Promise<number>;
+  socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number>;
 }
-/** A personal account no longer used in this company: its scheduled posts
- *  there are cancelled, and the numbers read for its posts go
- *  (social-retention.ts). An account the company still has another
- *  connection of is left alone. How many. */
+const cardsStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as CardsStub;
+/** Personal accounts no longer used in this company: the scheduled posts
+ *  there that name them are cancelled, and the numbers read for their posts
+ *  go (social-retention.ts). Also when the company still has another
+ *  connection of the same account (another member's, its own): a post on
+ *  that one, or on the bare network, stays. How many. */
 async function stopPersonalIn(env: Env, companyId: string, rows: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">[], why: "left" | "disconnected"): Promise<number> {
+  if (!rows.length) return 0;
   const still = new Set((await usableAccounts(env.DB, companyId)).map((r) => `${r.network}:${r.account_id}`));
-  const gone = rows.filter((r) => !still.has(`${r.network}:${r.account_id}`));
-  if (!gone.length) return 0;
-  const user = await env.DB.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userOfScope(gone[0].company_id) ?? "").first<{ name: string | null; email: string }>().catch(() => null);
+  const user = await env.DB.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userOfScope(rows[0].company_id) ?? "").first<{ name: string | null; email: string }>().catch(() => null);
   const who = cleanLabel(user?.name) || cleanLabel(String(user?.email || "").split("@")[0]) || "Someone";
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as LeftStub;
+  const gone = rows.map((r) => ({ network: r.network, key: r.account_key, accountId: still.has(`${r.network}:${r.account_id}`) ? "" : r.account_id }));
   // (a failure here cancels nothing, and posts nothing either: each post reads the rule at its time)
-  await stub.socialAccountsLeft(gone.map((r) => ({ network: r.network, key: r.account_key, accountId: r.account_id })), who, why).catch((e) => console.error("scheduled posts not cancelled", companyId, String((e as Error)?.name || "error").slice(0, 60)));
-  for (const r of gone) await forgetSocialAccountData(env, companyId, { accountKey: r.account_key, network: r.network });
-  return gone.length;
+  await cardsStub(env, companyId).socialAccountsLeft(gone, who, why).catch((e) => console.error("scheduled posts not cancelled", companyId, String((e as Error)?.name || "error").slice(0, 60)));
+  for (const r of rows) await forgetSocialAccountData(env, companyId, { accountKey: r.account_key, network: r.network });
+  return rows.length;
 }
 /** Somebody left the company: their personal accounts stop there */
 const personalLeft = async (env: Env, companyId: string, userId: string): Promise<number> => stopPersonalIn(env, companyId, await companyAccounts(env.DB, personalScope(userId)), "left");
@@ -2390,12 +2392,16 @@ export async function personalAccountGone(env: Env, userId: string, row: Pick<Ac
 }
 
 /** A user's account deleted (account.ts): their personal accounts go
- *  everywhere, revoked at the networks, and what is kept of them. */
+ *  everywhere, revoked at the networks, and what is kept of them. Throws when
+ *  one is still there (reads and deletes above swallow errors): the
+ *  deletion's cron tries again, and no token of theirs stays behind. */
 export async function forgetPersonalAccounts(env: Env, userId: string): Promise<number> {
   let n = 0;
   for (const row of await companyAccounts(env.DB, personalScope(userId))) if (await disconnectAccount(env, env.DB, row.company_id, row)) n++;
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(personalScope(userId)).run();
   await env.DB.prepare(`DELETE FROM social_personal_post WHERE user_id = ?`).bind(userId).run().catch(() => {});
+  const still = await env.DB.prepare(`SELECT COUNT(*) AS n FROM social_account WHERE company_id = ?`).bind(personalScope(userId)).first<{ n: number }>();
+  if (Number(still?.n)) throw new Error(`${still!.n} personal social accounts not deleted`);
   return n;
 }
 
@@ -2423,23 +2429,36 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
   return true;
 }
 
-/** A LinkedIn profile connected to a company before profiles were personal
- *  (or the same again): now its person connected it as their own. Their
- *  row takes its key, so the company's cards still find it, and the
- *  company's row goes. Only their own, and only the same profile. */
-export async function profileToTakeOver(db: D1Database, companyId: string, userId: string, accountId: string): Promise<AccountRow | null> {
-  if (await founderAccount(db, personalScope(userId), "linkedin")) return null;
-  return db
-    .prepare(
-      `SELECT a.* FROM social_account a JOIN "company" c ON c.id = a.company_id
-        WHERE a.company_id = ? AND a.network = 'linkedin' AND a.account_id = ? AND a.owner_kind = 'founder' AND (a.connected_by = ? OR (a.connected_by IS NULL AND c.user_id = ?))`
-    )
-    .bind(companyId, accountId, userId, userId)
-    .first<AccountRow>();
+/** The rows of a LinkedIn profile connected to companies before profiles were
+ *  personal, in any company, whoever connected it there: its person just
+ *  signed in to it at LinkedIn. Colleagues' (connectSocial invite) aren't
+ *  read. */
+export async function profilesToTakeOver(db: D1Database, accountId: string): Promise<AccountRow[]> {
+  const { results } = await db.prepare(`SELECT * FROM social_account WHERE network = 'linkedin' AND account_id = ? AND owner_kind = 'founder' ORDER BY rowid`).bind(accountId).all<AccountRow>();
+  return results || [];
 }
-export async function tookOverProfile(env: Env, row: AccountRow, keep: Tokens): Promise<void> {
-  await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ?`).bind(row.company_id, row.account_key, row.account_id).run();
-  await revokeSealed(env, row.company_id, row.network, row, keep);
+/** ... now that it is stored as the person's own (key): each of those rows
+ *  goes, its old tokens revoked, so disconnecting theirs ends it everywhere.
+ *  In a company they are in (inNow) its cards go on with theirs; in another
+ *  the use ends, its scheduled posts cancelled. */
+export async function takeOverProfiles(env: Env, userId: string, rows: AccountRow[], inNow: string[], key: string, keep: Tokens): Promise<void> {
+  // (one that fails leaves the others: it goes at their next connect)
+  for (const row of rows) await takeOver(env, userId, row, inNow.includes(row.company_id), key, keep).catch((e) => console.error("profile not moved", row.company_id, String((e as Error)?.name || "error").slice(0, 60)));
+}
+async function takeOver(env: Env, userId: string, row: AccountRow, stays: boolean, key: string, keep: Tokens): Promise<void> {
+  const at = row.company_id;
+  if (stays) {
+    const bare = (await founderAccount(env.DB, at, row.network))?.account_key === row.account_key;
+    // The cards first: one due this moment finds the account by either name
+    await cardsStub(env, at)
+      .socialAccountRenamed({ network: row.network, from: row.account_key, to: key, accountId: row.account_id, bare })
+      .catch((e) => console.error("cards keep an old account", at, String((e as Error)?.name || "error").slice(0, 60)));
+  }
+  await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ?`).bind(at, row.account_key, row.account_id).run();
+  if (!stays) await stopPersonalIn(env, at, [{ ...row, company_id: personalScope(userId) }], "left");
+  // (its numbers under the old key: read again under the new one)
+  else if (row.account_key !== key) await forgetSocialAccountData(env, at, { accountKey: row.account_key, network: row.network });
+  await revokeSealed(env, at, row.network, row, keep);
 }
 
 /** connectSocial inbox: the founder's own account on a network read by the

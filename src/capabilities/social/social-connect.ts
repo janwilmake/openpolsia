@@ -185,13 +185,13 @@ import {
   networkList,
   notAvailable,
   personalAccountGone,
-  profileToTakeOver,
+  profilesToTakeOver,
   revokeUnstored,
   saveAccount,
   socialAvailable,
   socialLinkOrigin,
   tiktokWithoutPosting,
-  tookOverProfile,
+  takeOverProfiles,
   type AccountOwner,
   type AccountRow,
   type LinkedInChoice,
@@ -259,6 +259,8 @@ interface LinkRow {
   personal?: number | null;
   /** For no company: the page its sign-in ends on (account-socials.ts) */
   back?: string | null;
+  /** ... and the site of ours that page is on, when it isn't this one (TikTok's sign-in has one) */
+  back_site?: string | null;
 }
 interface Owner {
   grantId: string;
@@ -273,7 +275,7 @@ const isPersonal = (link: LinkRow) => !link.invite_id && !link.social_link_id &&
 
 /** For a link made on a page of ours, for no company: that page, where its
  *  sign-in ends */
-const homeOf = (link: Pick<LinkRow, "company_id" | "back">) => (userOfScope(link.company_id) ? socialsPlace(link.back) : null);
+const homeOf = (link: Pick<LinkRow, "company_id" | "back" | "back_site">) => (userOfScope(link.company_id) ? socialsPlace(link.back, link.back_site) : null);
 const ANEW = "Go back and click it again.";
 
 /** The grant behind a link, if it may still be used: live, and its user
@@ -753,10 +755,15 @@ async function storeAccount(
     return page(403, `Only an admin of ${still.companyName} connects its own accounts.`);
   }
   const scope = mine ? personalScope(still.ownerId) : link.company_id;
-  const profileRow = mine && network === "linkedin" && !userOfScope(link.company_id) ? await profileToTakeOver(env.DB, link.company_id, still.ownerId, profile.id) : null;
+  // A LinkedIn profile companies had as their own from before: theirs takes
+  // the key of one they are in (this one first), so its cards still find it
+  let old: AccountRow[] = [];
+  let inNow: string[] = [];
   let saved: Awaited<ReturnType<typeof saveAccount>>;
   try {
-    saved = await saveAccount(env, scope, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account, noReplace: !!link.social_link_id, ...(as.kind !== "colleague" && !link.social_link_id ? { connectedBy: still.ownerId } : {}), ...(profileRow ? { key: profileRow.account_key } : {}) });
+    if (mine && network === "linkedin") [old, inNow] = await Promise.all([profilesToTakeOver(env.DB, profile.id), companiesOf(env.DB, still.ownerId)]);
+    const same = old.find((r) => r.company_id === link.company_id) ?? old.find((r) => inNow.includes(r.company_id));
+    saved = await saveAccount(env, scope, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account, noReplace: !!link.social_link_id, ...(as.kind !== "colleague" && !link.social_link_id ? { connectedBy: still.ownerId } : {}), ...(same ? { key: same.account_key } : {}) });
   } catch (e) {
     console.error("social account save failed", network, String((e as Error)?.name || "error").slice(0, 60));
     await env.DB.prepare(`UPDATE social_connect_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(link.token_hash, now).run().catch(() => {});
@@ -770,7 +777,7 @@ async function storeAccount(
     if (!theirs) await revokeUnstored(env, network, tokens, pds);
     return page(409, saved.error);
   }
-  if (profileRow) await tookOverProfile(env, profileRow, tokens).catch((e) => console.error("profile not moved", String((e as Error)?.name || "error").slice(0, 60)));
+  if (old.length) await takeOverProfiles(env, still.ownerId, old, inNow, saved.key, tokens);
   const whoMine = profile.handle ? `@${profile.handle}` : profile.name || "";
   // From their dashboard: no company, no connection to log it with
   if (userOfScope(link.company_id)) return { companyName: null, who: whoMine, again: saved.again, rest: SHARED_ENDS, key: saved.key };

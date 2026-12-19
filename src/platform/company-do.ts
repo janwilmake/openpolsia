@@ -26,7 +26,7 @@ import {
   clearAnalytics,
   trafficDays
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, dropScheduledAccounts, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
@@ -1428,9 +1428,16 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return 0;
     await this.ensureInit();
     const name = String(who).slice(0, 40);
-    const n = dropScheduledAccounts(this.ctx.storage.sql, accounts, why === "left" ? `${name} left the company, and the account is theirs` : `${name} disconnected the account`);
+    const n = (await late()).dropScheduledAccounts(this.ctx.storage.sql, accounts, why === "left" ? `${name} left the company, and the account is theirs` : `${name} disconnected the account`);
     if (n) await this.teamNote(`${name} ${why === "left" ? "left" : "disconnected their own social account"}: ${n} scheduled post${n === 1 ? "" : "s"} from it ${n === 1 ? "was" : "were"} taken off.`);
     return n;
+  }
+
+  /** An account goes on here under another key (social.ts takeOverProfiles) */
+  async socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number> {
+    if (!this.hasApps()) return 0;
+    await this.ensureInit();
+    return (await late()).renameAccountOnCards(this.ctx.storage.sql, a);
   }
 
   async mcpAccountNote(what: string, actor?: string): Promise<void> {

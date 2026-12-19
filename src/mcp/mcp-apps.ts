@@ -447,7 +447,7 @@ const TOOLS: McpToolDef[] = [
     title: "Posting rule",
     description:
       "Whether you may approve your own post cards without asking the founder each time (listApprovals shows the rule).\n" +
-      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's) always wait for their own approval.\n" +
+      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI, from the accounts the owner connected and the members' own: TikTok and any other account (one a teammate connected for the company, an invited colleague's) still need their own approval.\n" +
       "[stopPostingRule] Stops it at once: every post waits for the founder again.",
     inputSchema: {
       type: "object",
@@ -1281,7 +1281,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const posts = card.kind === "post" && (postsTo.length > 0 || !!(card.payload as any)?._posted);
   // A post the model approves (decision of 15 December 2026, post-rule.ts),
   // also one only marked as posted: only under the owner's posting rule,
-  // for the owner's own AI, on accounts the owner connected. Otherwise its
+  // for the owner's own AI, from the accounts the owner connected and the
+  // members' own. Otherwise its
   // edits are saved and the founder gets the post's confirm link: their
   // click (or their yes in the chat: confirmInChat) posts it, as it is then
   let underRule = false;

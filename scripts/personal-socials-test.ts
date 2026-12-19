@@ -24,7 +24,8 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
-import { dropScheduledAccounts, postDueScheduled, withProposer } from "../src/platform/cards";
+import { dropScheduledAccounts, renameAccountOnCards } from "../src/capabilities/social/account-cards";
+import { postDueScheduled, withProposer } from "../src/platform/cards";
 import { toolRole } from "../src/platform/tool-roles";
 import { open } from "../src/platform/secrets";
 import { disconnectTheirAccounts, forgetPersonalAccounts, forgetSocialAccounts, POSTS_PER_DAY, saveAccount, socialPublisher, usableAccounts, type SocialNetwork } from "../src/capabilities/social/social";
@@ -128,7 +129,8 @@ const env: any = {
       socialAccountsLeft: async (accounts: { network: string; key: string; accountId: string }[], who: string, why: string) => {
         left.push(`${id}: ${who} ${why}`);
         return dropScheduledAccounts(cos[id].sql, accounts, `${who} ${why}`);
-      }
+      },
+      socialAccountRenamed: async (a: Parameters<typeof renameAccountOnCards>[1]) => renameAccountOnCards(cos[id].sql, a)
     })
   }
 };
@@ -447,6 +449,29 @@ await test("the rule is read again when the post goes out: somebody out of the c
   join_("gamma", "ann");
 });
 
+await test("the same account connected by two members: one leaves, and what was scheduled on theirs is cancelled, with the notice; what names the other's, or the company's own, stays", async () => {
+  main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, token_enc, grant_id, connected_at, updated_at, account_key, owner_kind) SELECT 'user:eve', network, account_id, handle, token_enc, grant_id, connected_at, updated_at, 'e0e0e0e0e0', owner_kind FROM social_account WHERE company_id = 'user:ann' AND network = 'x'`).run();
+  // (the account is listed once, by who came first: Eve's while Ann is out)
+  leave("gamma", "ann");
+  join_("gamma", "eve");
+  const eve = await scheduled("On Eve's", ["x:e0e0e0e0e0"]);
+  join_("gamma", "ann");
+  const ann = await scheduled("On Ann's", [`x:${key("ann", "x")}`]);
+  const own_ = await scheduled("On Gamma's", ["x"]);
+  leave("gamma", "ann");
+  left.splice(0);
+  await disconnectTheirAccounts(env, "gamma", "ann");
+  assert.deepEqual(left.splice(0), ["gamma: Ann left"]);
+  assert.equal(card("gamma", ann).status, "rejected");
+  assert.match(card("gamma", ann).result, /^Cancelled: Ann left/);
+  assert.deepEqual([card("gamma", eve).status, card("gamma", own_).status], ["scheduled", "scheduled"]);
+  assert.deepEqual(JSON.parse(card("gamma", own_).payload).channels, ["x"]);
+  for (const id of [eve, own_]) cos.gamma.sql.exec("DELETE FROM card WHERE id = ?", id);
+  main.prepare("DELETE FROM social_account WHERE company_id = 'user:eve'").run();
+  leave("gamma", "eve");
+  join_("gamma", "ann");
+});
+
 await test("a company deleted or handed over touches nobody's account", async () => {
   const before = own("ann");
   await forgetSocialAccounts(env, "beta");
@@ -497,6 +522,24 @@ await test("/dashboard: Connect opens the same page for their own account, with 
   assert.equal((await post("/api/account/socials", "ann", "network=facebook")).status, 400);
   assert.equal((await post("/api/account/socials", "ann", "network=discord")).status, 400);
   assert.equal((await call("/api/account/socials", { method: "POST", body: "network=x" })).status, 302, "signed out: to the sign-in");
+});
+
+await test("TikTok's sign-in has one site of ours: it ends on the site they started from, one of ours only, also cancelled", async () => {
+  const start = async (site: string, from = "") => (await call(`${site}/api/account/socials`, { method: "POST", headers: { cookie: cookies.ann, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, body: `${from}network=tiktok` })).headers.get("location")!;
+  const cancelled = async (url: string) => {
+    const go = url.includes("firmkit.cc") && (await post(url, "ann", "whose=mine"));
+    assert.ok(go, url);
+    return (await get(`https://firmkit.cc/connect/tiktok/callback?state=${stateOf(go)}&error=access_denied`, "ann")).headers.get("location");
+  };
+  assert.equal(await cancelled(await start(ORIGIN)), "https://openpolsia.com/dashboard#socials");
+  assert.equal(await cancelled(await start("https://firmkit.ai", "from=start&")), "https://firmkit.ai/start/socials");
+  assert.equal(await cancelled(await start("https://firmkit.cc")), "/dashboard#socials", "the same site");
+  // The page with "Go back", and a site that isn't ours
+  const url = await start(ORIGIN);
+  main.prepare("UPDATE social_connect_link SET used_at = 1 WHERE back_site IS NOT NULL").run();
+  assert.match(await (await get(url, "ann")).text(), /href="https:\/\/openpolsia\.com\/dashboard#socials"/);
+  main.prepare("UPDATE social_connect_link SET back_site = 'evil.example' WHERE back_site IS NOT NULL").run();
+  assert.match(await (await get(url, "ann")).text(), /href="\/dashboard#socials"/);
 });
 
 await test("a network with a form of ours (Bluesky's app password): whose first, then the form, which keeps the answer and who can use it on the page", async () => {
@@ -607,12 +650,86 @@ await test("skipped counts too; not for who has an account, nor with nothing to 
   assert.equal(await socialsInChat(off, "fay", ORIGIN), null, "no network to connect");
   const step = await socialsInChat(env, "fay", ORIGIN);
   assert.match(String(step?.next), /Connect your own social accounts/);
+  // Without a network connectSocial is an admin's (its button for the whole company): the AI asks which one first
+  assert.equal(toolRole("connectSocial", {}), "admin");
+  assert.match(String(step?.yes), /First ask me which one \(LinkedIn, X, .*TikTok.*\), then connect that network with personal true/);
+  assert.equal(toolRole("connectSocial", { network: "x", personal: true }), "member");
   assert.equal(await socialsInChat(env, "fay", ORIGIN), null, "once");
   assert.equal(await joins("fay"), "/start/ai", "and no page after it");
   main.prepare("DELETE FROM social_account WHERE company_id = 'user:dan'").run();
 });
 
+await test("a LinkedIn profile companies had from before, connected on /dashboard: theirs in all of them, whoever connected it there; disconnected, nothing of it posts anywhere", async () => {
+  main.prepare("DELETE FROM social_account WHERE network = 'linkedin'").run();
+  company("beta", "ann");
+  const profile = { id: "li-ann", name: "Ann" };
+  // Acme's and Beta's (Ann's own), Later's (she left it), a colleague's invite at Gamma
+  const keys: Record<string, string> = {};
+  for (const co of ["acme", "beta", "later"] as const) {
+    const s: any = await saveAccount(env, co, "linkedin", { profile, tokens: { access: `li-old-${co}` }, grantId: "g-bob" });
+    keys[co] = s.key;
+  }
+  await saveAccount(env, "gamma", "linkedin", { profile, tokens: { access: "li-colleague" }, grantId: "g-bob", owner: { kind: "colleague", label: "Ann", email: null, inviteId: "i1" } });
+  main.prepare("UPDATE social_account SET connected_by = NULL WHERE network = 'linkedin'").run();
+  const at = async (who: string, co: Co, text: string, channels: string[], when = true) => {
+    const r = await propose(who, co, text, channels, when ? { scheduledAt: soon() } : {});
+    assert.equal(r.isError, false, r.text);
+    if (when) await approve(who, co, r.json.card.id);
+    assert.equal(card(co, r.json.card.id).status, when ? "scheduled" : "pending");
+    return r.json.card.id as string;
+  };
+  const bare = await at("ann", "beta", "Bare", ["linkedin"]);
+  const named = await at("ann", "beta", "Named", [`linkedin:${keys.beta}`]);
+  const waits = await at("ann", "beta", "Waits", ["linkedin"], false);
+  leave("later", "ann");
+  const gone = await at("bob", "later", "Gone", ["linkedin"]);
+  // She has another profile already: theirs keeps its own key
+  await saveAccount(env, "user:ann", "linkedin", { owner: { kind: "user" }, add: true, profile: { id: "li-other", name: "Ann" }, tokens: { access: "li-other" }, grantId: "", connectedBy: "ann" } as any);
+  const connectAgain = async () => connect("ann", (await post("/api/account/socials", "ann", "network=linkedin")).headers.get("location")!, "linkedin", "mine");
+  assert.equal((await connectAgain()).status, 303);
+  const rows = () => q("SELECT company_id, owner_kind FROM social_account WHERE network = 'linkedin' AND account_id = 'li-ann' ORDER BY company_id");
+  assert.deepEqual(rows(), [{ company_id: "gamma", owner_kind: "colleague" }, { company_id: "user:ann", owner_kind: "user" }]);
+  const mine = String(q("SELECT account_key FROM social_account WHERE company_id = 'user:ann' AND account_id = 'li-ann'")[0].account_key);
+  assert.ok([keys.acme, keys.beta].includes(mine), "the key of one she is in");
+  for (const id of [bare, named, waits]) assert.deepEqual(JSON.parse(card("beta", id).payload).channels, [`linkedin:${mine}`]);
+  assert.deepEqual(JSON.parse(card("beta", bare).payload)._targets, { [`linkedin:${mine}`]: "li-ann" });
+  assert.match(card("later", gone).result, /^Cancelled: Ann left/);
+  // A card that waited goes out on hers; so would the scheduled ones
+  assert.equal((await approve("ann", "beta", waits)).status, 200);
+  assert.equal(liPosts.at(-1), "urn:li:person:li-ann");
+  // Disconnected: Beta has nothing of it, and what was approved doesn't go out
+  await post("/api/account/socials", "ann", `key=${mine}`);
+  assert.deepEqual(rows(), [{ company_id: "gamma", owner_kind: "colleague" }]);
+  assert.ok(!(await usableAccounts(DB, "beta")).some((r) => r.account_id === "li-ann"));
+  const before = liPosts.length;
+  for (const co of ["beta", "later"] as const) await due(co);
+  assert.equal(liPosts.length, before);
+  for (const id of [bare, named]) assert.equal(card("beta", id).status, "rejected");
+  main.prepare("DELETE FROM social_account WHERE network = 'linkedin' AND (owner_kind = 'colleague' OR account_id = 'li-other')").run();
+  assert.equal((await connectAgain()).status, 303);
+  main.prepare(`DELETE FROM "company" WHERE id = 'beta'`).run();
+});
+
+await test("a database error while the user is deleted: it throws, so the deletion is tried again, and then no token is left", async () => {
+  const prepare = DB.prepare;
+  (DB as any).prepare = (sql: string) => {
+    if (!/^DELETE FROM social_account/.test(sql)) return prepare(sql);
+    DB.prepare = prepare;
+    throw new Error("D1_ERROR");
+  };
+  const n = own("ann").length;
+  assert.ok(n > 1);
+  await assert.rejects(() => forgetPersonalAccounts(env, "ann"));
+  assert.ok(own("ann").length > 0);
+  assert.equal(DB.prepare, prepare, "one failed");
+  // Put back for the next check
+  await forgetPersonalAccounts(env, "ann");
+  assert.deepEqual(own("ann"), []);
+});
+
 await test("the user deleted: their accounts, tokens, links and record go, in every company", async () => {
+  await connect("ann", (await post("/api/account/socials", "ann", "network=linkedin")).headers.get("location")!, "linkedin", "mine");
+  await connect("ann", (await post("/api/account/socials", "ann", "network=x")).headers.get("location")!, "x", "mine");
   const id = await scheduled("Never", [`x:${key("ann", "x")}`]);
   const revoked = sent("https://www.linkedin.com/oauth/v2/revoke").length;
   assert.equal(await forgetPersonalAccounts(env, "ann"), 2);

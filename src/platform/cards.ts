@@ -1333,37 +1333,6 @@ export async function postDueScheduled(
   return failures;
 }
 
-/** Accounts this company can't use any more (their person left it, or
- *  disconnected them: social.ts stopPersonalIn): each scheduled post that
- *  would go out from one goes on without it, or, when nothing else is
- *  left to post from, is cancelled; why is on the card. A post still waiting
- *  for approval stays (its other channels, or the founder's own hand). How
- *  many changed. */
-export function dropScheduledAccounts(sql: any, accounts: { network: string; key: string; accountId: string }[], why: string): number {
-  let n = 0;
-  const rows = [...sql.exec("SELECT id, payload, result FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload)")] as { id: string; payload: string; result: string | null }[];
-  for (const row of rows) {
-    const p = JSON.parse(row.payload) as { channels?: unknown[]; _targets?: Record<string, string> };
-    const targets = p._targets || {};
-    // Named by its key, or a bare network that was approved for it
-    const goes = (ch: string) => accounts.some((a) => ch === `${a.network}:${a.key}` || (ch === a.network && targets[ch] === a.accountId));
-    const channels = (p.channels || []).map(String);
-    if (!channels.some(goes)) continue;
-    const left = Object.fromEntries(Object.entries(targets).filter(([ch]) => !goes(ch)));
-    const on = Object.keys(left).length > 0;
-    const payload = JSON.stringify(on ? { ...p, channels: channels.filter((ch) => !goes(ch)), _targets: left } : p);
-    const result = on ? `${String(row.result || "")}\n${why}: it no longer goes out there.` : `Cancelled: ${why}.`;
-    n += [...sql.exec(
-      `UPDATE card SET payload = ?, result = ?${on ? "" : ", status = 'rejected'"} WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id`,
-      payload,
-      result.trim().slice(0, 1000),
-      row.id,
-      row.payload
-    )].length;
-  }
-  return n;
-}
-
 /** When the next scheduled post is due (ms), or null. */
 export function nextScheduledPostAt(sql: any): number | null {
   try {

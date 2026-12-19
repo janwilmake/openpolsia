@@ -22,6 +22,9 @@ ALTER TABLE social_connect_link ADD COLUMN personal INTEGER;
 -- A link for no company: where its sign-in ends: 'start' the step after an
 -- invite (/start/socials), NULL the dashboard
 ALTER TABLE social_connect_link ADD COLUMN back TEXT;
+-- ... and on which site of ours, when the sign-in is on another (TikTok's is
+-- on one only); NULL: the same
+ALTER TABLE social_connect_link ADD COLUMN back_site TEXT;
 
 -- What went out from a personal account, for its owner's dashboard: the
 -- company, the post and its first words, whose AI asked and who approved (user ids: a deleted
