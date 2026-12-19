@@ -132,6 +132,7 @@ function setupDb() {
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0175_mail_test.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0182_mail_to_app.sql"), "utf8"));
   // The copy 0064 kept (mail_domain_v1) dropped: nothing here needs it
   db.exec(readFileSync(join(ROOT, "migrations/0135_drop_v1_tables.sql"), "utf8"));

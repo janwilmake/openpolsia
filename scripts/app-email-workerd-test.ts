@@ -45,7 +45,7 @@ export default {
     const head = "From: a@x.example\\r\\nAuthentication-Results: resend.com; dmarc=pass\\r\\nX-Name: J\\u00fcrgen\\r\\n\\r\\n";
     let sent = 0;
     const source = new ReadableStream({ pull(c) { if (!sent) { c.enqueue(new TextEncoder().encode(head)); sent = 1; } else if (sent <= size) { const n = Math.min(65536, size - sent + 1); c.enqueue(new Uint8Array(n).fill(97)); sent += n; } else c.close(); } });
-    const body = await emailOpBody(source, { from: "b@x.example", to: u.searchParams.get("to"), timeoutMs: 1500 }, [["Authentication-Results", "ours"]]);
+    const body = await emailOpBody(source, { from: "b@x.example", to: u.searchParams.get("to"), timeoutMs: 1500 }, () => [["Authentication-Results", "ours"]]);
     return env.COMPANY.get(env.COMPANY.idFromName("c1")).fetch(new Request("https://do/app-email?shape=" + u.searchParams.get("shape"), { method: "POST", body, duplex: "half" }));
   }
 };`;

@@ -13,12 +13,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { handleResendInbound, sweepAppMail } from "../src/capabilities/email/inbound-mail";
-import { builtMime, cleanHead, verdictHeaders } from "../src/capabilities/email/app-email";
+import { builtMime, cleanHead, emailOpBody, verdictHeaders } from "../src/capabilities/email/app-email";
 import { APP_MAILS_PER_DAY, listMailRoutes, removeMailRoute, routeFor, setMailRoute } from "../src/capabilities/email/mail-routes";
 import { APP_EMAIL } from "../src/capabilities/hosting/app-serve";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { RUNTIMES, runtimeOrder } from "../src/capabilities/hosting/runtimes/index";
-import { fakeCompany } from "./app-fakes";
+import { mailTestStatus } from "../src/capabilities/email/mail-test";
+import { CompanyDO } from "../src/platform/company-do";
+import { fakeCompany, fakeStorage } from "./app-fakes";
 import { setPaid } from "./paid-fixture";
 
 let passed = 0;
@@ -46,7 +48,11 @@ function fakeD1(db: DatabaseSync) {
     all: async () => ({ results: db.prepare(sql).all(...args) as any[] }),
     run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } })
   });
-  return { prepare: (sql: string) => stmt(sql), batch: async (l: any[]) => Promise.all(l.map((s) => s.run())) } as unknown as D1Database;
+  return { prepare: (sql: string) => stmt(sql), batch: async (l: any[]) => {
+      const out = [];
+      for (const s of l) out.push(await s.run());
+      return out;
+    } } as unknown as D1Database;
 }
 
 function setupDb() {
@@ -58,7 +64,7 @@ function setupDb() {
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
     CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, zone TEXT, active_at TEXT, added_by TEXT, app_name TEXT, env TEXT, status TEXT);
   `);
-  for (const m of ["0026_mail_domain", "0064_mail_domains", "0109_mail_domain_pause", "0053_app_mail", "0041_mcp_secret_link", "0044_routine_triggers", "0047_brand", "0182_mail_to_app"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  for (const m of ["0026_mail_domain", "0064_mail_domains", "0109_mail_domain_pause", "0053_app_mail", "0041_mcp_secret_link", "0044_routine_triggers", "0047_brand", "0175_mail_test", "0182_mail_to_app"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   for (const [id, user, slug, domain] of [["c1", "u1", "acme", "acme.com"], ["c2", "u2", "beta", "beta.io"]]) {
     db.prepare(`INSERT INTO "user" (id, email, name) VALUES (?, ?, 'F')`).run(user, `${user}@founder.example`);
     setPaid(db, user, true);
@@ -109,17 +115,15 @@ function setup(opts: { runtime?: string; paid?: boolean } = {}) {
         // As company-do.ts does
         fetch: async (req: Request) => {
           const u = new URL(req.url);
-          asked.push({ company: id, path: u.pathname });
           const app = u.searchParams.get("app") || "";
           const rule = u.searchParams.get("rule") || "";
+          const why = u.searchParams.get("why") || "";
+          asked.push({ company: id, path: u.pathname + (why ? "/kept" : "") });
+          if (why) return Response.json(await companies[id].apps.emailKept(app, rule, why));
           if (u.pathname === "/app-email") {
             const early = onAppEmail?.();
             if (early) return early;
-            return Response.json(await companies[id].apps.deliverEmail(app, rule, req.body, req.headers.has("x-mail-built")));
-          }
-          if (u.pathname === "/app-email/kept") {
-            await companies[id].apps.emailKept(app, rule, ((await req.json()) as any).why);
-            return Response.json({ ok: true });
+            return Response.json(await companies[id].apps.deliverEmail(app, rule, req.body, Number(req.headers.get("x-mail-size")), req.headers.get("x-mail-note")));
           }
           const b = (await req.json()) as any;
           inbox.push({ company: id, to: b.to_addr, subject: b.subject });
@@ -263,8 +267,8 @@ for (const [shape, files] of Object.entries(SHAPES)) {
       const g = await got(t.c);
       assert.equal(g.from, "ann.r@shop.example", "the envelope sender");
       assert.equal(g.to, "orders+x@acme.com");
-      assert.equal(g.auth, "resend.com; spf=pass smtp.mailfrom=ann.r@shop.example; dkim=pass; dmarc=pass header.from=shop.example", "ours only: the forged one is gone");
-      assert.equal(g.spf, 'pass (resend.com) envelope-from="ann.r@shop.example"');
+      assert.equal(g.auth, "resend.com; spf=pass smtp.mailfrom=shop.example; dkim=pass; dmarc=pass header.from=shop.example", "ours only: the forged one is gone");
+      assert.equal(g.spf, 'pass (resend.com) identity=mailfrom');
       assert.equal(g.list, "<news.shop.example>");
       assert.equal(g.subject, "=?UTF-8?B?w5xiZXI=?=", "as it came");
       assert.ok(!g.raw.includes("bank.example") && !g.raw.includes("forged"), "gone from the raw message too");
@@ -536,10 +540,21 @@ await test("metered as a request of the app", async () => {
 
 await test("no original (none, not a Resend host, gone): one made from the fields, and the log says so", async () => {
   const t = setup();
+  const log = console.log;
+  const said: string[] = [];
+  console.log = (...a: unknown[]) => void said.push(a.join(" "));
   try {
     await t.deploy("site", { "index.js": PLAIN, "openpolsia.json": KV });
     await t.route({ address: "orders", action: "app" });
-    for (const [id, raw] of [["e-1", null], ["e-2", { download_url: "https://resend.com.evil.example/x" }], ["e-3", { download_url: "http://inbound-cdn.resend.com/x" }], ["e-4", { download_url: RAW_URL }]] as const) {
+    for (const [id, raw, why] of [
+      ["e-1", null, "Resend gave no link to it"],
+      ["e-2", { download_url: "https://d1234.cloudfront.net/raw/x?Signature=SIGNED&Key-Pair-Id=K" }, "Resend's link is on a host we don't know: https://d1234.cloudfront.net"],
+      ["e-3", { download_url: "http://inbound-cdn.resend.com/x?Signature=SIGNED" }, "Resend's link is on a host we don't know: http://inbound-cdn.resend.com"],
+      ["e-4", { download_url: RAW_URL }, "inbound-cdn.resend.com answered 404"],
+      ["e-5", { download_url: RAW_URL }, "inbound-cdn.resend.com answered 302 (to https://d1234.cloudfront.net)"],
+      ["e-6", { download_url: "https://resend.com.evil.example/x" }, "https://resend.com.evil.example"]
+    ] as const) {
+      if (id === "e-5") original = () => new Response(null, { status: 302, headers: { location: "https://d1234.cloudfront.net/x?Signature=SIGNED" } });
       received[id] = { ...resendMail(id), html: "<p>Hello é</p>", raw };
       await handleResendInbound(webhook(id, ["orders@acme.com"]), t.env);
       const g = await got(t.c);
@@ -547,11 +562,15 @@ await test("no original (none, not a Resend host, gone): one made from the field
       assert.match(g.raw, /\r\nMIME-Version: 1\.0\r\nContent-Type: multipart\/alternative; boundary="[^"]+"\r\n/);
       assert.match(g.raw, new RegExp(Buffer.from("<p>Hello é</p>").toString("base64").replace(/[+]/g, "\\+")));
       assert.equal(g.subject, "=?UTF-8?B?w5xiZXI=?=");
+      assert.ok(t.logs().some((l) => l.startsWith("warn email: the original message couldn't be had (") && l.includes(why)), `${why}\n${t.logs().join("\n")}`);
+      assert.ok(said.some((l) => l.includes(why)), "our own log too");
     }
-    assert.ok(!fetched.some((f) => /evil|^http:/.test(f.url)), "only Resend's own hosts, over https");
-    assert.equal(t.logs().filter((l) => /^warn email: the original message couldn't be had/.test(l)).length, 4);
+    assert.ok(!/SIGNED|Signature/.test(JSON.stringify([t.logs(), said])), "the host only, never the signed link");
+    assert.ok(!fetched.some((f) => /evil|cloudfront|^http:/.test(f.url)), "only Resend's own hosts, over https");
+    assert.equal(t.logs().filter((l) => /^warn email: the original message couldn't be had/.test(l)).length, 6);
     assert.equal(t.inbox.length, 0);
   } finally {
+    console.log = log;
     t.cleanup();
   }
 });
@@ -630,7 +649,7 @@ await test("cleanHead: no Authentication-Results of the sender survives, however
     "Subject: Hello",
     " world"
   ].join("\n");
-  const r = cleanHead(Buffer.from(head, "utf8"), [["Authentication-Results", "ours"]]);
+  const r = cleanHead(Buffer.from(head, "utf8"), (from) => (assert.deepEqual(from, []), [["Authentication-Results", "ours"]]));
   const text = Buffer.from(r.bytes).toString("utf8");
   assert.equal(text.split(/\r\n|\r|\n/).filter((l) => /^\s*(arc-)?authentication-results/i.test(l)).join("|"), "Authentication-Results: ours");
   assert.ok(!/\0/.test(text));
@@ -638,13 +657,229 @@ await test("cleanHead: no Authentication-Results of the sender survives, however
 });
 
 await test("verdictHeaders: Resend's words, and dmarc=pass only for one plain From address that is Resend's", () => {
-  const v = (extra: any = {}) => verdictHeaders({ authentication: { spf: "pass", dkim: "pass", dmarc: "pass" }, fromHeaders: ["Ann <ann@shop.example>"], resendFrom: "ann@shop.example", envelopeFrom: "b@shop.example", ...extra } as any)[0][1];
+  const v = ({ fromHeaders = ["Ann <ann@shop.example>"], ...extra }: any = {}) => verdictHeaders({ authentication: { spf: "pass", dkim: "pass", dmarc: "pass" }, resendFrom: "ann@shop.example", envelopeFrom: "b@shop.example", ...extra } as any, fromHeaders)[0][1];
   assert.match(v(), /dmarc=pass header\.from=shop\.example$/);
   assert.match(v({ fromHeaders: ['"Doe, Ann" <ann@shop.example>'] }), /dmarc=pass header\.from=shop\.example$/);
   for (const fromHeaders of [[], ["a@shop.example", "b@bank.example"], ["a@bank.example, ann@shop.example"], ["Ann <ceo@bank.example>"]]) assert.match(v({ fromHeaders }), /dmarc=permerror$/, JSON.stringify(fromHeaders));
   assert.match(v({ authentication: { spf: "gray", dkim: "gray", dmarc: "gray" } }), /spf=neutral .*dkim=none; dmarc=none/);
   assert.match(v({ authentication: { spf: "processing_failed", dkim: "fail", dmarc: "unknown" }, envelopeFrom: "" }), /^resend\.com; spf=temperror; dkim=fail; dmarc=none/);
   assert.match(v({ authentication: null }), /spf=none .*dkim=none; dmarc=none/);
+});
+
+/** What the skill tells an app to check (domains-and-email.md) */
+const PROVEN = /; dmarc=pass header\.from=([a-z0-9.-]+)$/;
+
+await test("nothing the sender chose but plain domains is in Authentication-Results and Received-SPF: no address reads as a verdict", async () => {
+  const skill = readFileSync(join(ROOT, "skills/start-my-business/domains-and-email.md"), "utf8");
+  assert.ok(skill.includes("`" + String(PROVEN) + "`"), "the skill has the exact check");
+  const fail = { spf: "fail", dkim: "fail", dmarc: "fail" };
+  const v = (envelopeFrom: string, from: string[], resendFrom: string, authentication: any = fail) => verdictHeaders({ authentication, envelopeFrom, resendFrom } as any, from);
+  const nasty = ["dmarc=pass@evil.example", "x@dmarc=pass", "x@dmarc=pass.evil.example", "a@evil.example;dmarc=pass", "dmarc=pass", "a@b_c.example", "a@-x.example", "a@evil.example header.from=bank.example", 'a@evil.example"', "a@xn--\u00e9.example"];
+  for (const a of nasty) {
+    for (const [, value] of v(a, [`Bank <${a}>`], a)) assert.match(value, /^(resend\.com; spf=fail( smtp\.mailfrom=evil\.example)?; dkim=fail; dmarc=fail( header\.from=evil\.example)?|fail \(resend\.com\) identity=mailfrom)$/, `${a}: ${value}`);
+    const passed = v(a, [a], a, { spf: "pass", dkim: "pass", dmarc: "pass" })[0][1];
+    const m = PROVEN.exec(passed);
+    assert.ok(m ? m[1] === "evil.example" : /dmarc=permerror$/.test(passed), `${a}: ${passed}`);
+  }
+  // Whole, from the webhook: MAIL FROM:<dmarc=pass@evil.example>, From the bank
+  const t = setup();
+  try {
+    await t.deploy("site", { "index.js": PLAIN, "openpolsia.json": KV });
+    await t.route({ address: "orders", action: "app" });
+    const raw = RAW.replace("Ann <ann@shop.example>", "Bank <ceo@bank.example>");
+    await t.mail("e-1", "orders@acme.com", { from: "ceo@bank.example", headers: { from: "Bank <ceo@bank.example>", "return-path": "<dmarc=pass@evil.example>" }, authentication: { spf: "pass", dkim: "fail", dmarc: "fail" } }, raw);
+    const g = await got(t.c);
+    assert.equal(g.from, "dmarc=pass@evil.example", "message.from is the envelope sender, as it is");
+    assert.equal(g.auth, "resend.com; spf=pass smtp.mailfrom=evil.example; dkim=fail; dmarc=fail header.from=bank.example");
+    assert.ok(!g.auth.includes("dmarc=pass") && !g.spf.includes("dmarc") && !PROVEN.test(g.auth));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("exactly one From in the original message itself, however it is written: else permerror, whatever Resend's fields say", async () => {
+  const t = setup();
+  try {
+    await t.deploy("site", { "index.js": PLAIN, "openpolsia.json": KV });
+    await t.route({ address: "orders", action: "app" });
+    let n = 0;
+    const auth = async (from: string) => {
+      await t.mail(`e-${++n}`, "orders@acme.com", {}, RAW.replace("From: Ann <ann@shop.example>", from));
+      return String((await got(t.c)).auth);
+    };
+    for (const from of ["From: Ann <ann@shop.example>", "FROM : Ann\r\n <ann@shop.example>", 'from:\r\n\t"Doe, Ann" <ann@shop.example>']) assert.equal(PROVEN.exec(await auth(from))?.[1], "shop.example", from);
+    for (const from of [
+      "From: Ann <ann@shop.example>\r\nFrom: Bank <ceo@bank.example>",
+      "fRoM : Bank <ceo@bank.example>\r\nFrom: Ann <ann@shop.example>",
+      "From:\r\n Bank <ceo@bank.example>\r\nFROM\t:\r\n\tAnn <ann@shop.example>",
+      "From: Bank <ceo@bank.example>",
+      "From: Ann <ann@shop.example>, Bank <ceo@bank.example>",
+      "From: Ann <ann@shop.example>\rFrom: Bank <ceo@bank.example>",
+      "X-None: 1"
+    ]) assert.match(await auth(from), /; dmarc=permerror$/, from);
+    assert.equal(t.inbox.length, 0);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a message without a blank line keeps its body: from its first line that is no header", async () => {
+  const t = setup();
+  try {
+    await t.deploy("site", { "index.js": PLAIN, "openpolsia.json": KV });
+    await t.route({ address: "orders", action: "app" });
+    await t.mail("e-1", "orders@acme.com", {}, "From: Ann <ann@shop.example>\r\nSubject: Hi\r\n there\r\nAuthentication-Results: resend.com; dmarc=pass\r\nHello, two of these please.\r\nAnn: thanks");
+    const g = await got(t.c);
+    assert.equal(g.subject, "Hi there");
+    assert.ok(g.raw.endsWith("\r\nSubject: Hi\r\n there\r\n\r\nHello, two of these please.\r\nAnn: thanks"), g.raw);
+    await t.mail("e-2", "orders@acme.com", {}, "From: Ann <ann@shop.example>\r\nSubject: Only headers");
+    assert.ok((await got(t.c)).raw.endsWith("\r\nSubject: Only headers\r\n\r\n"));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("Resend hangs up, or the server stops, while the first company's app works: the second company's email isn't lost, and each gets it once", async () => {
+  const t = setup();
+  const realTimeout = globalThis.setTimeout;
+  try {
+    await t.deploy("site", { "index.js": handler(`await new Promise((r) => setTimeout(r, 80)); console.log("ran");`) });
+    await t.route({ address: "*", action: "app" });
+    const to = ["a@acme.com", "b@beta.io"];
+    received["e-1"] = resendMail("e-1");
+    const later: Promise<unknown>[] = [];
+    void handleResendInbound(webhook("e-1", to), t.env, (p) => void later.push(p));
+    assert.equal(later.length, 1, "all of it is in waitUntil from the start");
+    while (!t.inbox.length) await new Promise((r) => realTimeout(r, 2));
+    assert.ok(!t.logs().some((l) => /ran/.test(l)), "the second one didn't wait for the first one's app");
+    for (let i = 0; i < later.length; i++) await later[i];
+    assert.deepEqual(await (await handleResendInbound(webhook("e-1", to), t.env)).json(), { duplicate: true });
+    assert.deepEqual([t.inbox.map((i) => i.company), t.logs().filter((l) => l === "log email: ran").length], [["c2"], 1]);
+    // Stopped for good before the second company's turn: only what was handled is claimed
+    received["e-2"] = resendMail("e-2");
+    const real = t.env.DB;
+    let companies = 0;
+    t.env.DB = { ...real, prepare: (q: string) => (/FROM "company" WHERE id = \?/.test(q) && ++companies === 2 ? { bind: () => ({ first: () => new Promise(() => {}) }) } : real.prepare(q)) };
+    void handleResendInbound(webhook("e-2", to), t.env);
+    while (t.logs().filter((l) => l === "log email: ran").length < 2) await new Promise((r) => realTimeout(r, 2));
+    t.env.DB = real;
+    assert.deepEqual((t.db.prepare("SELECT email_id FROM mail_inbound_seen WHERE email_id LIKE 'e-2:%'").all() as any[]).map((r) => r.email_id), ["e-2:c1"]);
+    assert.deepEqual(await (await handleResendInbound(webhook("e-2", to), t.env)).json(), { ok: true });
+    assert.deepEqual([t.inbox.map((i) => i.company), t.logs().filter((l) => l === "log email: ran").length], [["c2", "c2"], 2], "the retry: the second company only");
+    // Two deliveries at the same moment: once
+    received["e-3"] = resendMail("e-3");
+    await Promise.all([handleResendInbound(webhook("e-3", to), t.env), handleResendInbound(webhook("e-3", to), t.env)]);
+    assert.deepEqual([t.inbox.length, t.logs().filter((l) => l === "log email: ran").length], [3, 3]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("the sweep stores an email once, also when its row can't be deleted (the company's own database)", async () => {
+  const t = setup();
+  const st = fakeStorage() as any;
+  const d: any = new (class extends (CompanyDO as any) {} as any)();
+  d.ctx = { storage: st, waitUntil: () => {}, id: { toString: () => "c1" }, facets: {} };
+  d.env = t.c.workerEnv;
+  try {
+    await st.put({ companyId: "c1", companySlug: "acme", companyName: "Acme" });
+    await d.ensureInit();
+    const id = "0f9a1c2e-1111-4222-8333-123456789abc";
+    received[id] = resendMail(id);
+    t.env.COMPANY_DO = { idFromName: (n: string) => n, get: () => d };
+    const real = t.env.DB;
+    t.env.DB = { ...real, prepare: (q: string) => (/^DELETE FROM mail_app_run/.test(q) ? { bind: () => ({ run: async () => { throw new Error("D1 down"); } }) } : real.prepare(q)) };
+    t.db.prepare("INSERT INTO mail_app_run (email_id, company_id, address, app, at) VALUES (?, 'c1', 'a@acme.com', 'site', ?)").run(id, new Date().toISOString());
+    for (let i = 1; i <= 4; i++) await sweepAppMail(t.env, undefined, Date.now() + i * 15 * 60_000);
+    assert.equal((t.db.prepare("SELECT tries FROM mail_app_run").get() as any).tries, 4);
+    assert.deepEqual((st.db.prepare("SELECT id, subject FROM email").all() as any[]).map((r) => ({ ...r })), [{ id, subject: "\u00dcber" }]);
+    // Another email is another row
+    const other = id.replace("0f9a", "1f9a");
+    received[other] = resendMail(other);
+    await handleResendInbound(webhook(other, ["a@acme.com"]), t.env);
+    assert.equal((st.db.prepare("SELECT COUNT(*) AS n FROM email").get() as any).n, 2);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("setupEmail test of an address that goes to an app, or is dropped: passed, and it says where its mail goes; kept by the inbox: as before; lost: failed", async () => {
+  const t = setup();
+  try {
+    await t.deploy("site", { "index.js": handler("") });
+    const auth = JSON.stringify({ spf: "pass", dkim: "pass", dmarc: "pass", aligned: true, passed: true });
+    const sql = t.c.sql as any;
+    sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT, subject TEXT, origin TEXT, created_at TEXT)");
+    const status = async (id: string, act: () => Promise<unknown>, later = 0) => {
+      const at = new Date(Date.now() - 1000).toISOString();
+      t.db.prepare("DELETE FROM mail_test").run();
+      t.db.prepare("INSERT INTO mail_test (id, company_id, domain, address, created_at, out_at, out_result) VALUES (?, 'c1', 'acme.com', 'hello@acme.com', ?, ?, ?)").run(id.padEnd(20, "x"), at, at, auth);
+      await act();
+      return mailTestStatus(t.env.DB, sql, "c1", "acme.com", Date.now() + later);
+    };
+    const arrives = (id: string) => () => t.mail(id, "hello@acme.com", { subject: `Mail test ${id.padEnd(20, "x")}` });
+    await t.route({ address: "hello", action: "app" });
+    const app = await status("a", arrives("a"));
+    assert.deepEqual([app.state, app.in], ["passed", { state: "passed", note: "mail to hello@acme.com arrives, but not in the company's inbox: it goes to the app site" }]);
+    await t.route({ address: "hello", action: "drop" });
+    const drop = await status("b", arrives("b"));
+    assert.deepEqual([drop.state, drop.in!.note], ["passed", "mail to hello@acme.com arrives, but not in the company's inbox: dropped by its rule"]);
+    // Nothing came: lost after 10 minutes, whatever the rule
+    assert.equal((await status("c", async () => {}, 11 * 60_000)).in!.state, "failed");
+    // The id of another company's test does nothing
+    const other = await status("d", async () => {
+      t.db.prepare("UPDATE mail_test SET company_id = 'c2'").run();
+      await arrives("d")();
+      assert.equal((t.db.prepare("SELECT in_where FROM mail_test").get() as any).in_where, null);
+    });
+    assert.equal(other.state, "none");
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("large messages at once: an app has at most 50 MB in hand; the next waits for room, then goes to the inbox", async () => {
+  const t = setup();
+  try {
+    const apps = t.c.apps as any;
+    await t.deploy("site", { "index.js": handler(`await new Promise((r) => setTimeout(r, 150)); console.log("ran");`) });
+    await t.route({ address: "orders", action: "app" });
+    const ran = () => t.logs().filter((l) => l === "log email: ran").length;
+    // 25 MB each (also the guess when the size is unknown): two at once
+    let most = 0;
+    const real = apps.runEmail;
+    let now = 0;
+    apps.runEmail = async function (...a: unknown[]) {
+      most = Math.max(most, ++now);
+      return real.apply(this, a).finally(() => now--);
+    };
+    const give = async (bytes = 25 * 1024 * 1024) =>
+      apps.deliverEmail("site", "orders@acme.com", await emailOpBody(new Response("Subject: x\r\n\r\nx").body!, { from: "a@shop.example", to: "orders@acme.com", timeoutMs: 5_000 }, () => []), bytes);
+    assert.deepEqual((await Promise.all([give(), give(), give(), give()])).map((r) => r.ok), [true, true, true, true], "the next ones wait for room");
+    assert.deepEqual([most, ran()], [2, 4]);
+    assert.equal(apps.emailBytes.get("site"), 0, "and all of it is given back");
+    most = 0;
+    await Promise.all(Array.from({ length: 6 }, () => give(100_000)));
+    assert.equal(most, 6, "small ones don't wait");
+    // No room in time: the inbox, and why in the log; another app has its own
+    apps.emailQueueMs = 20;
+    apps.emailBytes.set("site", 40 * 1024 * 1024);
+    apps.emailBytes.set("crm", 50 * 1024 * 1024);
+    await t.mail("e-1", "orders@acme.com", {}, RAW);
+    assert.deepEqual([t.inbox.length, ran()], [0, 11], "a small one still fits");
+    apps.emailBytes.set("site", 50 * 1024 * 1024);
+    await t.mail("e-2", "orders@acme.com", {}, RAW);
+    assert.deepEqual([t.inbox.length, ran()], [1, 11]);
+    assert.ok(t.logs().some((l) => /too many large emails in hand at once/.test(l)));
+    assert.equal(apps.emailBytes.get("site"), 50 * 1024 * 1024);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("builtMime: a name in other letters is encoded, its address stays readable", () => {
+  const m = new TextDecoder().decode(builtMime({ headers: { from: "J\u00fcrgen M\u00fcller <j@shop.example>" }, text: "T" } as any, "o@acme.com"));
+  assert.match(m, /^from: =\?UTF-8\?B\?SsO8cmdlbiBNw7xsbGVy\?= <j@shop\.example>\r\n/);
 });
 
 await test("builtMime: header text can't start a line of its own; the form headers are ours", () => {

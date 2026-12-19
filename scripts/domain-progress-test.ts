@@ -404,6 +404,13 @@ await test("the email round trip: the test inbox's address, our MX's SPF, DKIM a
   assert.equal(showLatest("passed", 60 * 60_000, false), true);
   assert.equal(showLatest("failed", 60 * 60_000, true), false, "again: true after a result runs a new one");
   assert.equal(showLatest("failed", 60_000, true), true, "but never twice within 3 minutes");
+  // A rule of the address kept it from the inbox: it arrived, and the answer says where it went
+  const sent = { ...row, out_at: "2026-12-18T00:01:00Z", out_result: JSON.stringify(readAuth(ar, "example.com")) };
+  for (const [where, says] of [["the app site", "it goes to the app site"], ["dropped by its rule", "dropped by its rule"]]) {
+    const ruled = judgeTest({ ...sent, in_where: where }, false, at(11), "example.com");
+    assert.deepEqual([ruled.state, ruled.in!.note], ["passed", `mail to hello@example.com arrives, but not in the company's inbox: ${says}`]);
+  }
+  assert.equal(judgeTest({ ...sent, in_where: null }, false, at(11), "example.com").state, "failed", "no rule took it: lost");
   const dmarc = judgeTest({ ...row, out_result: JSON.stringify(bad) }, true, at(2), "example.com");
   assert.deepEqual([dmarc.state, dmarc.out!.why], ["failed", "arrived, but DMARC fail"]);
 });

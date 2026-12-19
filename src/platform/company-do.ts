@@ -1991,15 +1991,11 @@ export class CompanyDO extends DurableObject<Env> {
       );
     }
     // --- Mail to an app (internal: email/app-email.ts): the email for its
-    // handler (EMAIL_OP's body, streamed on), and a line in its log when the
-    // company inbox has it instead ---
+    // handler (EMAIL_OP's body, streamed on), or, with `why`, a line in its
+    // log: the company inbox has it instead ---
     if (url.pathname === "/app-email" && request.method === "POST") {
-      return Response.json(await this.apps.deliverEmail(url.searchParams.get("app") || "", url.searchParams.get("rule") || "", request.body, request.headers.has("x-mail-built")));
-    }
-    if (url.pathname === "/app-email/kept" && request.method === "POST") {
-      const b = await request.json<{ why?: unknown }>().catch(() => ({}) as { why?: unknown });
-      await this.apps.emailKept(url.searchParams.get("app") || "", url.searchParams.get("rule") || "", String(b.why || ""));
-      return Response.json({ ok: true });
+      const [app, rule, why] = ["app", "rule", "why"].map((k) => url.searchParams.get(k) || "");
+      return Response.json(why ? await this.apps.emailKept(app, rule, why) : await this.apps.deliverEmail(app, rule, request.body, Number(request.headers.get("x-mail-size")), request.headers.get("x-mail-note")));
     }
     if (url.pathname === "/phone/changed" && request.method === "POST") {
       // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts)
@@ -2166,8 +2162,12 @@ export class CompanyDO extends DurableObject<Env> {
         /** A copy of someone's own mailbox (inbound-mail.ts copiedFrom) */
         copy?: { of?: unknown; sent?: unknown };
         message_id?: string;
+        /** Resend's id of it (a UUID): its id here, so a second try of the
+         *  same email (inbound-mail.ts) finds it and stores nothing */
+        received_id?: string;
       }>();
-      const id = crypto.randomUUID();
+      const id = body.received_id || crypto.randomUUID();
+      if (body.received_id && [...sql.exec("SELECT 1 FROM email WHERE id = ?", id)].length) return Response.json({ id, before: true });
       const now = new Date().toISOString();
       const copyAddr = typeof body.copy?.of === "string" ? addressIn(body.copy.of) : "";
       const copy = copyAddr ? { of: copyAddr, sent: body.copy?.sent === true } : null;

@@ -4,7 +4,7 @@
 // company per domain. The company sends from any address on a verified one
 // (resolveFrom in mail.ts); one domain is the default, and its local_part
 // (hello by default) is the address used when no other is asked for.
-// Inbound routing on them (inbox, forward, drop): mail-routes.ts.
+// Inbound routing on them (inbox, forward, an app, drop): mail-routes.ts.
 //
 // 1. Set up (domain page, mail-domain-routes.ts, setupMailDomain): the
 //    founder picks the domain itself (example.com; www. is dropped, other

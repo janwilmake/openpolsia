@@ -6599,9 +6599,9 @@ export class CompanyApps {
   /** The line in an app's log about an email that the company inbox has
    *  instead. `rule`: the address or catch-all that sent it here, never the
    *  sender's text. */
-  async emailKept(name: string, rule: string, why: string, level: "warn" | "error" = "warn"): Promise<void> {
-    if (!validAppName(name) || !this.app(name)) return;
-    await this.recordLogs(name, "production", [{ at: Date.now(), level, text: `email for ${rule}: in the company inbox instead: ${why}`, status: null }]);
+  async emailKept(name: string, rule: string, why: string, level: "warn" | "error" = "warn"): Promise<{ ok: false }> {
+    if (this.app(name)) await this.recordLogs(name, "production", [{ at: Date.now(), level, text: `email for ${rule}: in the company inbox instead: ${why}`, status: null }]);
+    return { ok: false };
   }
 
   /**
@@ -6612,18 +6612,29 @@ export class CompanyApps {
    * starting with "email: ". It counts as a request of the app (the free
    * plan's day, the budget, the metering). ok: the app took it (rejected:
    * setReject). Not ok, for whatever reason: the company inbox gets it, and
-   * the app's log says why. `built`: not the original message.
+   * the app's log says why. bytes: about its size; note: a warning for the
+   * app's log (it isn't the original message).
    */
-  async deliverEmail(name: string, rule: string, body: ReadableStream<Uint8Array> | null, built = false): Promise<{ ok: boolean; rejected?: true }> {
-    const env: AppEnv = "production";
+  async deliverEmail(name: string, rule: string, body: ReadableStream<Uint8Array> | null, bytes: number, note?: string | null): Promise<{ ok: boolean; rejected?: true }> {
     const kept = async (why: string, level: "warn" | "error" = "warn") => {
       await body?.cancel().catch(() => {}); // (already read: nothing)
-      await this.emailKept(name, rule, why, level);
-      return { ok: false };
+      return this.emailKept(name, rule, why, level);
     };
     const target = this.mailTarget(name);
     if ("error" in target) return kept(target.error);
     if (target.note) return kept(target.note);
+    // Room for it (APP_EMAIL.atOnceBytes); one alone always fits
+    const inHand = () => this.emailBytes.get(name) || 0;
+    for (const until = Date.now() + this.emailQueueMs; inHand() && inHand() + bytes > APP_EMAIL.atOnceBytes; await new Promise((r) => setTimeout(r, 100)))
+      if (Date.now() >= until) return kept("the app has too many large emails in hand at once.");
+    this.emailBytes.set(name, inHand() + bytes);
+    return this.runEmail(name, rule, body, note, kept).finally(() => this.emailBytes.set(name, inHand() - bytes));
+  }
+  private emailBytes = new Map<string, number>();
+  private emailQueueMs: number = APP_EMAIL.queueMs;
+
+  private async runEmail(name: string, rule: string, body: ReadableStream<Uint8Array> | null, note: string | null | undefined, kept: (why: string, level?: "warn" | "error") => Promise<{ ok: boolean }>): Promise<{ ok: boolean; rejected?: true }> {
+    const env: AppEnv = "production";
     const rec = await this.record(name, env);
     const a = this.app(name);
     const v = rec.version ? this.version(rec.version.id) : undefined;
@@ -6664,7 +6675,7 @@ export class CompanyApps {
     clearTimeout(timer);
     const ms = Date.now() - started;
     for (const l of lines) l.text = `email: ${l.text}`;
-    if (built) lines.unshift({ at: started, level: "warn", text: "email: the original message couldn't be had: the app got its text and HTML, without attachments", status: null });
+    if (note) lines.unshift({ at: started, level: "warn", text: `email: ${note}`, status: null });
     await this.recordLogs(name, env, lines);
     // Metered as a cron's run: a class App's on its AppHost
     if (!facet) this.usage.add(name, { requests: 1, cpu_ms: tracedCpu(this.state.exports) ? EDGE_CPU_MS : Math.min(Math.max(ms, 1), CPU_CHARGE_MAX_MS) });

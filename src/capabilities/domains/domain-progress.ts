@@ -181,7 +181,7 @@ export interface MailFacts {
   /** Where its mail goes now, when not here */
   mx?: string[];
   /** Its latest round trip (mail-test.ts): done only after one passed */
-  test?: { state: "none" | "pending" | "passed" | "failed"; at?: string; why?: string };
+  test?: { state: "none" | "pending" | "passed" | "failed"; at?: string; why?: string; note?: string };
 }
 
 /** Whether email can start on a domain without one (mailStartOf) */

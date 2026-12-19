@@ -314,7 +314,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   const mx = m && m.status === "verified" && !mail?.receiving && !receivingPlanned(m) ? await mxHosts(m.domain).catch(() => null) : null;
   // Its latest round trip (mail-test.ts): what both test mails did
   const test = m && m.status === "verified" ? await mailTestStatus(ctx.db, ctx.sql, ctx.companyId, m.domain, Date.now(), mail?.receiving ? null : mx, m.verified_at).catch(() => null) : null;
-  const mailFacts = mail ? { ...mailFactsOf(m!, mail, cf && origin, mailDns), ...(mx?.length ? { mx } : {}), ...(test ? { test: { state: test.state, ...(test.at ? { at: test.at } : {}), ...(test.state === "failed" ? { why: [test.out?.why, test.in?.why].filter(Boolean).join("; ") } : {}) } } : {}) } : null;
+  const mailFacts = mail ? { ...mailFactsOf(m!, mail, cf && origin, mailDns), ...(mx?.length ? { mx } : {}), ...(test ? { test: { state: test.state, ...(test.at ? { at: test.at } : {}), ...(test.state === "failed" ? { why: [test.out?.why, test.in?.why].filter(Boolean).join("; ") } : {}), ...(test.in?.note ? { note: test.in.note } : {}) } } : {}) } : null;
   const progress = await progressOf(ctx, { host, zone: zoneName, facts, mailRow: m ?? null, mailFacts, dnsMove: moveRow && moveRow.company_id === ctx.companyId ? moveRow : null });
   // Its DNS is ours (bought or moved here): we make the records, nobody goes to a provider
   const ours = progress.path === "bought" || progress.path === "moved";

@@ -3,6 +3,10 @@
 ALTER TABLE mail_route ADD COLUMN app TEXT;
 ALTER TABLE mail_domain ADD COLUMN catch_all_app TEXT;
 
+-- An email test's mail to the company (0175, mail-test.ts) that a rule kept
+-- from the inbox: where it went ("the app site", "dropped by its rule").
+ALTER TABLE mail_test ADD COLUMN in_where TEXT;
+
 -- An email an app is handling now: written before its handler runs, gone
 -- once the app took it or the company inbox has it. One left over (a server
 -- restarted midway) goes to the inbox within 20 minutes (sweepAppMail),

@@ -12,7 +12,10 @@
 // - In: one mail from us to the company's address, "Mail test <id>" in the
 //   subject, with Auto-Submitted (automated: no routine, no reply waits);
 //   the test passes once the company's inbox has it (mailTestStatus reads
-//   the inbox). When it doesn't come, the answer says where MX points.
+//   the inbox), or once a rule of the address kept it from the inbox: an
+//   app took it, or it was dropped (in_where, inbound-mail.ts; the answer
+//   says which). A forward rule never takes it: automated mail goes to
+//   the inbox. When it doesn't come, the answer says where MX points.
 //
 // Idempotent (a test in its first 3 minutes is shown, not sent again), at
 // most 5 a day per company, one place of the company's daily email budget
@@ -48,7 +51,7 @@ export interface MailTestStatus {
   /** When it started */
   at?: string;
   out?: { state: "pending" | "passed" | "failed"; why?: string; auth?: AuthVerdict };
-  in?: { state: "pending" | "passed" | "failed"; why?: string };
+  in?: { state: "pending" | "passed" | "failed"; why?: string; /** It arrived, but not in the inbox */ note?: string };
 }
 
 /** The test inbox's id, when an address is one: mailtest.<id>@ a company mail domain of ours */
@@ -97,7 +100,7 @@ export async function recordMailTest(env: Env, message: ForwardableEmailMessage)
   return auth?.passed ? "passed" : "failed";
 }
 
-type Row = { id: string; domain: string; address: string; created_at: string; out_error: string | null; out_at: string | null; out_result: string | null; in_error: string | null };
+type Row = { id: string; domain: string; address: string; created_at: string; out_error: string | null; out_at: string | null; out_result: string | null; in_error: string | null; /** Where its rule sent the mail (0182) */ in_where?: string | null };
 
 const subjectOf = (id: string) => `Mail test ${id}`;
 
@@ -141,7 +144,9 @@ export function judgeTest(row: Row, arrived: boolean, now: number, domain: strin
     ? { state: "failed", why: `not sent: ${row.in_error}` }
     : arrived
       ? { state: "passed" }
-      : lost
+      : row.in_where
+        ? { state: "passed", note: `mail to ${row.address} arrives, but not in the company's inbox: ${/^the app /.test(row.in_where) ? `it goes to ${row.in_where}` : row.in_where}` }
+        : lost
         ? { state: "failed", why: `mail to ${row.address} didn't reach the company's inbox${mx?.length ? `: its MX points to ${mx.slice(0, 2).join(", ")}` : ""}` }
         : { state: "pending" };
   const state = out.state === "failed" || inn.state === "failed" ? "failed" : out.state === "passed" && inn.state === "passed" ? "passed" : "pending";

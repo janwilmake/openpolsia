@@ -76,7 +76,7 @@ import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, ve
 import { companiesForRecipients, listMailDomains } from "./mail-domain";
 import { FORWARD_KIND } from "./mail-forward";
 import { APP_MAILS_PER_DAY, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
-import { deliverToApp, emailKept, endAppMail, startAppMail } from "./app-email";
+import { claimAppMail, deliverToApp, emailKept, endAppMail, mailTestArrived } from "./app-email";
 import { companyAddresses } from "../../platform/hosts";
 import { companyBrand, type Brand } from "../../platform/brand";
 import { mailBody } from "../../platform/ideas/mime";
@@ -122,6 +122,8 @@ export interface InboundMail {
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
   /** Resend: its own top-level from (must be the founder too) */
   resendFrom?: string;
+  /** Resend's id of it: the inbox keeps it once (company-do.ts /emails) */
+  receivedId?: string;
 }
 
 /** The authserv-id of Cloudflare Email Routing's MX in its authentication
@@ -608,16 +610,19 @@ export async function handleInboundMail(
         // Whose mailbox it is a copy of (email.copy_of)
         ...(copy ? { copy } : {}),
         // An answer to it stays in its thread (owner-reply.ts)
-        ...(mail.messageId ? { message_id: mail.messageId.trim() } : {})
+        ...(mail.messageId ? { message_id: mail.messageId.trim() } : {}),
+        ...(mail.receivedId ? { received_id: mail.receivedId } : {})
       })
     })
   );
   if (!stored.ok) throw new Error(`storing inbound email failed: ${stored.status}`);
-  const emailId = await stored
+  const answer = await stored
     .clone()
-    .json<{ id?: unknown }>()
-    .then((j) => (typeof j?.id === "string" ? j.id : ""))
-    .catch(() => "");
+    .json<{ id?: unknown; before?: unknown }>()
+    .catch(() => null);
+  const emailId = typeof answer?.id === "string" ? answer.id : "";
+  // In the inbox since an earlier try: no second routine, no second copy
+  if (answer?.before === true) return { fromFounder, automated };
 
   // The founder's Claude routine for this kind of mail, when one is set
   // (routine-triggers.ts): the email's id and, for a customer, the sender's
@@ -773,7 +778,7 @@ export interface ResendReceivedEmail {
   headers?: Record<string, string | string[] | null | undefined> | null;
   message_id?: string | null;
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
-  attachments?: { filename?: string | null; content_id?: string | null; content_disposition?: string | null }[] | null;
+  attachments?: { filename?: string | null; content_id?: string | null; content_disposition?: string | null; size?: number | null }[] | null;
   /** Where the original message is, for an hour (app-email.ts) */
   raw?: { download_url?: string | null } | null;
 }
@@ -806,7 +811,8 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
     messageId: String(e.message_id || headers.get("message-id") || ""),
     references: headers.get("references") || "",
     authentication: e.authentication && typeof e.authentication === "object" ? e.authentication : { spf: null, dkim: null, dmarc: null },
-    resendFrom: String(e.from || "")
+    resendFrom: String(e.from || ""),
+    ...(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(String(e.id || "")) ? { receivedId: String(e.id).toLowerCase() } : {})
   };
 }
 
@@ -821,11 +827,11 @@ async function receivedEmail(env: Pick<Env, "RESEND_API_KEY">, id: string): Prom
   return (await res.json()) as ResendReceivedEmail;
 }
 
-/** How long the webhook waits for an app's handler before it answers Resend
- *  (which gives it about 15 s); the rest goes on in waitUntil */
+/** How long the webhook waits for the apps' handlers before it answers
+ *  Resend (which gives it about 15 s); the rest goes on in waitUntil */
 const APP_ANSWER_MS = 10_000;
 
-/** An email whose rule sends it to an app, written down by startAppMail:
+/** An email whose rule sends it to an app, written down by claimAppMail:
  *  the app takes it, or the inbox gets it. Never throws: what fails here
  *  leaves its row, and sweepAppMail puts the email in the inbox. */
 async function mailToApp(env: Env, company: Company, email: ResendReceivedEmail, mail: InboundMail, to: { id: string; app: string; rule: string }, waitUntil?: (p: Promise<unknown>) => void): Promise<void> {
@@ -844,6 +850,7 @@ async function mailToApp(env: Env, company: Company, email: ResendReceivedEmail,
     if (!out.taken) await handleInboundMail(env, company, mail, { background: true, waitUntil });
     await endAppMail(env.DB, to.id, company.id);
     if (!out.taken) return;
+    await mailTestArrived(env.DB, company.id, mail.subject, `the app ${to.app}`);
     await heardOutside(env, company, mail);
     // As for a forward: its sender wrote to the company (not an automated mail, not the team)
     const who = out.rejected ? "" : fromAuthenticated(mail);
@@ -898,8 +905,15 @@ async function heardOutside(env: Pick<Env, "DB" | "COMPANY_DO">, company: Pick<C
   }
 }
 
-/** POST /webhooks/resend-inbound (no session: the signature is the proof). */
-export async function handleResendInbound(request: Request, env: Env, waitUntil?: (p: Promise<unknown>) => void): Promise<Response> {
+/** POST /webhooks/resend-inbound (no session: the signature is the proof).
+ *  In waitUntil as a whole: Resend hanging up stops nothing halfway. */
+export function handleResendInbound(request: Request, env: Env, waitUntil?: (p: Promise<unknown>) => void): Promise<Response> {
+  const done = resendInbound(request, env, waitUntil);
+  waitUntil?.(done.catch(() => null));
+  return done;
+}
+
+async function resendInbound(request: Request, env: Env, waitUntil?: (p: Promise<unknown>) => void): Promise<Response> {
   const json = (data: unknown, status = 200) => Response.json(data, { status });
   if (!env.RESEND_WEBHOOK_SECRET || !env.RESEND_API_KEY) return json({ error: "not configured" }, 503);
   const body = await request.text();
@@ -925,17 +939,16 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
   // Not (or no longer) a receiving domain of a company: nothing to do
   if (!targets.length) return json({ ignored: true });
 
-  // Once per email and company, however often Resend sends it
-  const now = new Date().toISOString();
+  // Once per email and company, however often Resend sends it. Each company
+  // is claimed right before it is handled: what wasn't is there for a retry
   const key = (companyId: string) => `${id}:${companyId}`;
-  const mine: typeof targets = [];
-  for (const t of targets) {
-    const claimed = await env.DB.prepare(`INSERT INTO mail_inbound_seen (email_id, created_at) VALUES (?, ?) ON CONFLICT(email_id) DO NOTHING RETURNING email_id`)
-      .bind(key(t.company_id), now)
-      .first();
-    if (claimed) mine.push(t);
-  }
-  if (!mine.length) return json({ duplicate: true });
+  const { results: seen } = await env.DB.prepare(`SELECT email_id FROM mail_inbound_seen WHERE email_id IN (${targets.map(() => "?").join(", ")})`)
+    .bind(...targets.map((t) => key(t.company_id)))
+    .all<{ email_id: string }>();
+  const left = targets.filter((t) => !seen.some((s) => s.email_id === key(t.company_id)));
+  if (!left.length) return json({ duplicate: true });
+  const claim = async (companyId: string) =>
+    !!(await env.DB.prepare(`INSERT INTO mail_inbound_seen (email_id, created_at) VALUES (?, ?) ON CONFLICT(email_id) DO NOTHING RETURNING email_id`).bind(key(companyId), new Date().toISOString()).first());
   const unclaim = (companyId: string) => env.DB.prepare(`DELETE FROM mail_inbound_seen WHERE email_id = ?`).bind(key(companyId)).run().catch(() => null);
 
   let email: ResendReceivedEmail;
@@ -943,30 +956,37 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
     email = await receivedEmail(env, id);
   } catch (e) {
     console.log("resend received email fetch failed", String(e).slice(0, 120));
-    for (const t of mine) await unclaim(t.company_id);
     return json({ error: "fetch failed" }, 502);
   }
   let failed = 0;
-  for (const t of mine) {
+  /** Apps at work: they hold up no other company */
+  const apps: Promise<unknown>[] = [];
+  for (const t of left) {
+    let claimed = false;
     try {
       const company = await env.DB.prepare(`SELECT id, slug, user_id FROM "company" WHERE id = ?`).bind(t.company_id).first<Company>();
       if (!company) continue;
       const mail = fromResend(email, t.address);
-      // The company's routing rules: drop, forward, or the inbox
+      // The company's routing rules: drop, forward, an app, or the inbox
       const route = await routeFor(env.DB, company.id, t.address).catch((e) => {
         console.log("mail route lookup failed, to the inbox", String(e).slice(0, 120));
         return null;
       });
-      if (route?.action === "drop") {
-        await heardOutside(env, company, mail);
-        continue;
+      if (route?.action === "app" && route.app) {
+        const mine = await claimAppMail(env.DB, key(company.id), id, company.id, t.address, route.app);
+        if (mine === "before") continue;
+        if (mine) {
+          const work = mailToApp(env, company, email, mail, { id, app: route.app, rule: route.rule }, waitUntil);
+          waitUntil?.(work);
+          apps.push(work);
+          continue;
+        }
       }
-      if (route?.action === "app" && route.app && (await startAppMail(env.DB, id, company.id, t.address, route.app))) {
-        const work = mailToApp(env, company, email, mail, { id, app: route.app, rule: route.rule }, waitUntil);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        waitUntil?.(work);
-        await (waitUntil ? Promise.race([work, new Promise((r) => (timer = setTimeout(r, APP_ANSWER_MS)))]) : work);
-        clearTimeout(timer);
+      claimed = await claim(company.id);
+      if (!claimed) continue;
+      if (route?.action === "drop") {
+        await mailTestArrived(env.DB, company.id, mail.subject, "dropped by its rule");
+        await heardOutside(env, company, mail);
         continue;
       }
       if (route?.action === "forward" && route.forwardTo && route.confirmed) {
@@ -985,9 +1005,15 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
       await handleInboundMail(env, company, mail, { background: true, waitUntil, ruled: route?.action === "forward" });
     } catch (e) {
       console.log("resend inbound failed", String(e).slice(0, 120));
-      await unclaim(t.company_id);
+      if (claimed) await unclaim(t.company_id);
       failed++;
     }
+  }
+  if (apps.length) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const all = Promise.all(apps);
+    await (waitUntil ? Promise.race([all, new Promise((r) => (timer = setTimeout(r, APP_ANSWER_MS)))]) : all);
+    clearTimeout(timer);
   }
   // Resend tries again; the companies that have it already are skipped
   return failed ? json({ error: "failed" }, 500) : json({ ok: true });
