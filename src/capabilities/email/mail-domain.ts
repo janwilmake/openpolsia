@@ -529,7 +529,8 @@ async function createAtResend(
   if (!(registered || status === 0 || status >= 500)) return { ok: false, status, message };
   const after = await clearAtResend(env, domain);
   if (!after.ok) return after;
-  if (!after.deleted) return { ok: false, status, message };
+  // Deleted just now, and Resend may still call the name taken: one more try
+  if (!before.deleted && !after.deleted) return { ok: false, status, message };
   const again = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
   if (again.ok && again.data?.id) return { ok: true, data: again.data };
   return { ok: false, status: again.ok ? 502 : again.status, message: again.ok ? "no domain id" : again.message };
