@@ -366,7 +366,7 @@ const TOOLS: McpToolDef[] = [
     title: "Decide a card",
     description:
       "One card from the founder's approvals.\n" +
-      "[approve] Does what the card says, as the founder's own click would: sends the email, restores the database. A post: posts it only when the founder's posting rule covers it (decideApproval postingRule); otherwise it gets the post's confirm link for the founder (one use, 15 minutes): their click posts it. A live Stripe request or rule, an ad campaign, a posting rule, and a handover, admin or delete waiting for the founder (an id cf_...) only get a confirm link for the founder: only their click, with their passkey, runs it.\n" +
+      "[approve] Does what the card says, as the founder's own click would: sends the email, restores the database. A post: posts it only when the founder's posting rule covers it (decideApproval postingRule); otherwise it gets the post's confirm link for the founder (one use, 15 minutes): their click posts it. A live Stripe request or an ad campaign only gets a confirm link for the founder: it runs once they confirm it. A live Stripe rule, a posting rule, and a handover, admin or delete waiting for the founder (an id cf_...) get one too: only their click, with their passkey, runs those.\n" +
       "[reject] Closes the card.\n" +
       "[edit] Saves text without deciding.\n" +
       "[rules] Approving can email customers, post publicly or move real money: only on the founder's clear word for this card. A post: show the founder the text and where it goes and ask first; approve it without asking only when their posting rule covers it. tiktok, youtube, reddit: the founder's own choices, asked, never assumed.",

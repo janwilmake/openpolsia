@@ -30,7 +30,7 @@ export const whoOf = (ctx: ToolContext): string => (isOwner(ctx) ? ctx.userEmail
 export function companyLogTool(ctx: ToolContext) {
   return tool({
     description:
-      "The company's log: what we decided or meant to do, what was done, how it turned out, and who (a person or a routine). add: once at the end of every chat that decided or changed something (none for reads), facts only. resolve: a pending one is done, failed or dropped. list: the latest.",
+      "The company's log: what we decided or meant to do, what was done, how it turned out, and who (a person or a routine). add: one line on what a chat decided or changed, facts only (not for a chat that only read). resolve: a pending one is done, failed or dropped. list: the latest.",
     inputSchema: z.object({
       action: z.enum(["add", "resolve", "list"]).optional().describe("Default list"),
       intention: z.string().optional().describe("add: what it was for, as the founder or the task said it"),
