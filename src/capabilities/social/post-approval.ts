@@ -16,6 +16,7 @@ import { mediaLink } from "./social-meta";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { escapeHtml, type Env } from "../../platform/types";
 import { consentPage } from "../../mcp/pages/mcp-consent";
+import { NETWORK_LOGOS, tile } from "../../platform/pages/site-kit";
 
 export interface PostApprovalView {
   companyName: string;
@@ -43,6 +44,8 @@ export interface PostApprovalView {
   to: string;
   /** What the card says of an earlier try (it failed, was interrupted) */
   note: string | null;
+  /** The networks of postsOn (all of the card's when nothing posts from here), for their logos */
+  nets?: string[];
 }
 
 const label = (ch: string, labels: Record<string, string>) => {
@@ -182,16 +185,38 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
     consent: tiktok ? tiktokConsent(tiktok) : null,
     seen,
     to,
-    note: card.result || null
+    note: card.result || null,
+    nets: networksOf(postsTo.length ? postsTo : channels)
   };
 }
 
 const verbOf = (v: PostApprovalView) => (v.markOnly ? "Mark as posted" : v.when ? "Schedule" : "Post");
 
+/** "Post on X and Bluesky": the card's title in the list on /approvals */
+export function postTitle(v: PostApprovalView): string {
+  const on = [...new Set((v.nets ?? []).map((n) => label(n, {})))].join(", ").replace(/, ([^,]*)$/, " and $1");
+  if (!on) return v.markOnly ? "Post this yourself" : "Post";
+  return v.markOnly ? `Post this yourself on ${on}` : `${verbOf(v)} on ${on}`;
+}
+
+/** An image or a video as it goes out, with its name (the link's words:
+ *  confirm-in-chat.ts reads those) */
+function mediaHTML(m: { name: string; url: string | null }): string {
+  const name = escapeHtml(m.name);
+  if (!m.url) return `<li>${name}</li>`;
+  const url = escapeHtml(m.url);
+  const link = (inner: string) => `<li><a data-volatile href="${url}" target="_blank" rel="noopener">${inner}<span class="lbl">${name}</span></a></li>`;
+  if (/\.(mp4|mov)$/i.test(m.name)) return `<li><video controls muted playsinline preload="metadata" src="${url}#t=0.1" aria-label="${name}"></video><a data-volatile href="${url}" target="_blank" rel="noopener"><span class="lbl">${name}</span></a></li>`;
+  return link(`<img src="${url}" alt="">`);
+}
+
+const NO = `<button type="submit" name="decision" value="reject" class="no" title="Reject">Reject</button>`;
+
 /** The post exactly as it goes out, Post (or Schedule) and Reject: on its
  *  confirm page and in the list on /approvals. seen goes back with the
- *  click. hold: why it can't be approved by this person (no Post then). */
-export function postPartHTML(v: PostApprovalView, action: string, hold: string | null = null): string {
+ *  click. hold: why it can't be approved by this person (no Post then).
+ *  extra: what the list adds to the form (approvals.ts). */
+export function postPartHTML(v: PostApprovalView, action: string, hold: string | null = null, extra: { fields?: string; later?: string } = {}): string {
   const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
   const verb = verbOf(v);
   const lines = [
@@ -203,26 +228,27 @@ export function postPartHTML(v: PostApprovalView, action: string, hold: string |
     ...(v.link ? [row("Link", v.link)] : []),
     ...v.settings.map(([k, val]) => row(k, val))
   ];
-  const media = v.media.map((m) => (m.url ? `<li><a data-volatile href="${escapeHtml(m.url)}" target="_blank" rel="noopener">${escapeHtml(m.name)}</a></li>` : `<li>${escapeHtml(m.name)}</li>`)).join("");
-  return `<ul class="gone">${lines.join("")}</ul>
-<p class="can">The post:</p>
-<div class="box" style="white-space:pre-wrap">${escapeHtml(v.text)}</div>
-${v.thread.map((t, i) => `<p class="can">${i + 2}/</p>\n<div class="box" style="white-space:pre-wrap">${escapeHtml(t)}</div>`).join("\n")}
-${v.firstComment ? `<p class="can">First comment:</p>\n<div class="box" style="white-space:pre-wrap">${escapeHtml(v.firstComment)}</div>` : ""}
-${media ? `<p class="can">With:</p>\n<ul class="gone">${media}</ul>` : ""}
-${v.consent ? `<p class="muted">${escapeHtml(v.consent)}</p>` : ""}
+  const media = v.media.map(mediaHTML).join("");
+  const logos = (v.nets ?? []).map((n) => tile(NETWORK_LOGOS[n]?.logo ?? { mono: [label(n, {}).slice(0, 1), "#6b6a62"] })).join("");
+  return `<div class="msg">${logos ? `<div class="nets" aria-hidden="true">${logos}</div>` : ""}<ul class="gone">${lines.join("")}</ul>
+<p class="lbl">The post:</p>
+<div class="said">${escapeHtml(v.text)}</div>
+${v.thread.map((t, i) => `<p class="lbl">${i + 2}/</p>\n<div class="said">${escapeHtml(t)}</div>`).join("\n")}
+${v.firstComment ? `<p class="fine" style="margin:12px 0 0">First comment:</p>\n<div class="said" style="border:0;margin:0;padding:2px 0 0">${escapeHtml(v.firstComment)}</div>` : ""}
+${media ? `<p class="lbl">With:</p>\n<ul class="gone with">${media}</ul>` : ""}</div>
+${v.consent ? `<p class="fine">${escapeHtml(v.consent)}</p>` : ""}
 ${hold ? `<p class="can">${escapeHtml(hold)}</p>` : ""}
 <form method="post" action="${escapeHtml(action)}">
 <input type="hidden" name="seen" value="${escapeHtml(v.seen)}">
-<input type="hidden" name="to" value="${escapeHtml(v.to)}">
-<div class="actions">${hold ? "" : `<button type="submit" name="decision" value="approve" class="primary">${verb}</button>`}<button type="submit" name="decision" value="reject">Reject</button></div>
+<input type="hidden" name="to" value="${escapeHtml(v.to)}">${extra.fields ?? ""}
+<div class="actions">${hold ? "" : `<button type="submit" name="decision" value="approve" class="primary">${verb}</button>`}${NO}${extra.later ?? ""}</div>
 </form>`;
 }
 
 /** A post this person can't approve now, and why: Reject only */
-export const postRejectHTML = (why: string, action: string): string =>
+export const postRejectHTML = (why: string, action: string, extra: { fields?: string; later?: string } = {}): string =>
   `<p class="can">${escapeHtml(why)}</p>
-<form method="post" action="${escapeHtml(action)}"><div class="actions"><button type="submit" name="decision" value="reject">Reject</button></div></form>`;
+<form method="post" action="${escapeHtml(action)}">${extra.fields ?? ""}<div class="actions">${NO}${extra.later ?? ""}</div></form>`;
 
 /** ... as its own page */
 export const postRejectPageHTML = (title: string, why: string, action: string): string => consentPage(title, `<h1>${escapeHtml(title)}</h1>${postRejectHTML(why, action)}`);
