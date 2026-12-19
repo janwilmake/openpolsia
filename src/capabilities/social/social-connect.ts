@@ -619,7 +619,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     // Facebook's Pages, Instagram's accounts: one is the one; several: the founder picks
     if (r.pages.length === 1) {
       const p = r.pages[0];
-      return store(env, ctx, link, owner, network, { id: p.id, handle: p.handle, name: p.name, ownerId: r.ownerId }, { access: p.token, scopes: p.scopes, expiresAt: p.expiresAt });
+      return store(env, ctx, link, owner, network, { id: p.id, handle: p.handle, name: p.name, ownerId: r.ownerId || undefined }, { access: p.token, scopes: p.scopes, expiresAt: p.expiresAt });
     }
     return pagePicker(env, network, link, owner, row.user_id, r.pages, JSON.stringify(r.pages), r.ownerId);
   }
