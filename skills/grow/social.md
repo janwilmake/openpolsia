@@ -1,14 +1,14 @@
 # Social media: accounts, posts and colleagues
 
-The details behind "Posting" in SKILL.md. Nothing is ever posted without an approval: the founder's, or for a colleague's account that colleague's (or the founder's).
+The details behind "Posting" in SKILL.md. A post goes out once it is approved: by the founder, or for a colleague's account by that colleague (or the founder). With a posting rule the founder turned on (`decideApproval` postingRule), you may approve the posts it covers.
 
 ## Connecting
 
-`connectSocial` with nothing else: the panel of SKILL.md's Posting (a tile per network, a button each). The first thing once the website is live.
+`connectSocial` with nothing else: the panel of SKILL.md's Posting (a tile per network). First time: start-my-business, "The first post".
 
-`connectSocial` with a network gives a one-time link (15 minutes). The founder opens it in a browser, signed in to OpenPolsia, and signs in at the network. Tokens are never shown, also not to you.
+`connectSocial` with a network gives a one-time link (15 minutes). The founder opens it, signed in to OpenPolsia, and signs in at the network. Tokens are never shown, also not to you.
 
-- Whose it is: a person's own account is connected once, to their OpenPolsia account, and works in every company they are in, now or later, in full, also for the other people there. A company's account works only in that company. linkedin is always the person's own; linkedin_page, facebook, gbp, telegram and discord always the company's; the others can be either, and the link's page asks (`personal` true or false when the founder already said). It ends when its person disconnects it or leaves the company: posts scheduled from it there are then cancelled. They see their own accounts, and what was posted from them, on openpolsia.com/dashboard.
+- Whose it is: a person's own account is connected once, to their OpenPolsia account, and works in every company they are in, now or later, also for the other people there (a post on their TikTok: only they approve it). A company's account works only in that company. linkedin is always the person's own; linkedin_page, facebook, gbp, telegram and discord always the company's; the others can be either, and the link's page asks (`personal` true or false when the founder already said). It ends when its person disconnects it or leaves: posts scheduled from it there are cancelled. They see their own accounts, and what was posted from them, on openpolsia.com/dashboard.
 - linkedin: the founder's own profile. linkedin_page: a LinkedIn company page they administer (they sign in as its admin and pick the page).
 - x, threads, tiktok: their account. bluesky: their handle and an app password (Bluesky: Settings, Privacy and security, App passwords); a new one can't be connected from Claude or ChatGPT for now, one connected before works there. mastodon: they type their server (e.g. mastodon.social), then sign in there.
 - instagram: a professional account; the founder signs in with Instagram or Facebook and picks their business portfolio and the account; its posts always need an image or video. facebook: a Page they manage (they pick it).
@@ -18,7 +18,7 @@ The details behind "Posting" in SKILL.md. Nothing is ever posted without an appr
 
 ## What a post takes per network
 
-- X 280 characters (a link counts 23), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each), no video.
+- X 280 characters (a link counts 23; with X Premium 25,000), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each), no video.
 - Bluesky 300, up to 4 images (JPEG, PNG, WebP; 1 MB each), no video.
 - LinkedIn (profile or page) 3,000, JPEG, PNG or GIF images, no video.
 - Threads 500, JPEG or PNG images, MP4 or MOV videos.

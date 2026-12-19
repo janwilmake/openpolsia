@@ -80,7 +80,8 @@ export const nl: Strings = {
     skip: "Overslaan",
     go: "Verder",
     connect: "{network} koppelen",
-    connected: "{network}: {who}, gekoppeld"
+    connected: "{network}: {who}, gekoppeld",
+    soon: "binnenkort"
   },
   ai: {
     title: "Welke AI gebruik je?",

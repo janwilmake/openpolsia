@@ -163,6 +163,8 @@ interface ForgetStub {
 const missing = (e: unknown) => /no such table: (main\.)?social_forget/i.test(String((e as Error)?.message ?? e));
 const targetOf = (t: ForgetTarget) => ({ key: String(t.accountKey || ""), network: String(t.network || "") });
 
+const QUEUE_SQL = `INSERT INTO social_forget (company_id, network, account_key, queued_at, next_at, tries) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(company_id, network, account_key) DO NOTHING`;
+
 /** Write down that this account's data must go (before the object is
  *  asked: a worker cut off midway leaves the row for the cron). Never
  *  throws; false when it couldn't be written (migration 0158 missing). */
@@ -171,7 +173,7 @@ export async function queueSocialForget(db: D1Database | undefined, companyId: s
   if (!db || !companyId || (!key && !network)) return false;
   try {
     await db
-      .prepare(`INSERT INTO social_forget (company_id, network, account_key, queued_at, next_at, tries) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(company_id, network, account_key) DO NOTHING`)
+      .prepare(QUEUE_SQL)
       .bind(companyId, network, key, now, now + forgetBackoffMs(1))
       .run();
     return true;
@@ -179,6 +181,16 @@ export async function queueSocialForget(db: D1Database | undefined, companyId: s
     if (!missing(e)) console.error("social forget not queued", companyId, String((e as Error)?.message ?? e).slice(0, 160));
     return false;
   }
+}
+
+/** The same for an account used in many companies, in one go */
+export async function queueSocialForgets(db: D1Database, companyIds: string[], t: ForgetTarget, now = Date.now()): Promise<void> {
+  const { key, network } = targetOf(t);
+  if (!companyIds.length || (!key && !network)) return;
+  const add = db.prepare(QUEUE_SQL);
+  await db.batch(companyIds.map((id) => add.bind(id, network, key, now, now + forgetBackoffMs(1)))).catch((e) => {
+    if (!missing(e)) console.error("social forgets not queued", companyIds.length, String((e as Error)?.message ?? e).slice(0, 160));
+  });
 }
 
 async function companyLive(db: D1Database, companyId: string): Promise<boolean> {

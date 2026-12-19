@@ -751,9 +751,48 @@ await test("too long for X: nothing is posted anywhere, the card waits", async (
   const r = await app("decideCard", { id, decision: "approve" });
   assert.equal(r.isError, true);
   assert.match(r.text, /Too long for X: 349 of 280 characters/);
-  assert.equal(seen.length, before);
+  assert.deepEqual(seen.slice(before).map((c) => `${c.method} ${c.url}`), ["GET https://api.x.com/2/users/me?user.fields=subscription_type"], "only the account's plan asked");
   assert.equal(card(id).status, "pending");
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
+});
+
+await test("X Premium: a post over 280 characters goes out whole, up to 25,000; X is asked only for a long one", async () => {
+  const me = routes["https://api.x.com/2/users/me"];
+  const post = routes["https://api.x.com/2/tweets"];
+  const asked = () => sent("https://api.x.com/2/users/me").length;
+  const texts: string[] = [];
+  routes["https://api.x.com/2/tweets"] = (c) => (texts.push(JSON.parse(c.body).text), Response.json({ data: { id: "9100" } }, { status: 201 }));
+  const go = async (text: string, plan: unknown) => {
+    routes["https://api.x.com/2/users/me"] = (c) => (assert.match(c.url, /user\.fields=subscription_type/), Response.json({ data: { id: "1234567", subscription_type: plan } }));
+    const id = (await tool("proposeCard", { kind: "post", title: "Long", payload: { text, channels: ["x"] } })).json.card.id;
+    const out = await app("decideCard", { id, decision: "approve" });
+    co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ? AND status = 'pending'", id);
+    return out;
+  };
+  const long = "word ".repeat(200).trim();
+  const before = asked();
+  for (const plan of ["None", "", undefined]) assert.match((await go(long, plan)).text, /Too long for X: 999 of 280 characters/);
+  assert.equal(texts.length, 0);
+  for (const plan of ["Basic", "Premium", "PremiumPlus"]) assert.equal((await go(`${long} ${plan}`, plan)).isError, false);
+  assert.deepEqual(texts, ["Basic", "Premium", "PremiumPlus"].map((p) => `${long} ${p}`));
+  assert.equal((await go("a".repeat(25_000), "Premium")).isError, false);
+  assert.equal(texts.at(-1)!.length, 25_000, "whole, not cut");
+  assert.match((await go("日".repeat(12_501), "Premium")).text, /Too long for X: 25002 of 25000/);
+  const over = await tool("proposeCard", { kind: "post", title: "Long", payload: { text: "a".repeat(25_001), channels: ["x"] } });
+  assert.equal(over.isError, true);
+  assert.match(over.text, /at most 25,000 characters/);
+  const edited = (await tool("proposeCard", { kind: "post", title: "Edited", payload: { text: "Short", channels: ["x"] } })).json.card.id;
+  assert.equal((await app("decideCard", { id: edited, decision: "edit", text: "b".repeat(24_000) })).isError, false);
+  assert.equal(JSON.parse(card(edited).payload).text.length, 24_000);
+  assert.match((await app("decideCard", { id: edited, decision: "edit", text: "b".repeat(25_001) })).text, /at most 25,000 characters/);
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", edited);
+  const n = asked();
+  assert.ok(n > before);
+  assert.equal((await go("Short", "None")).isError, false);
+  assert.equal(asked(), n, "not for a short one");
+  main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'social_posts:c1:x%'").run();
+  routes["https://api.x.com/2/users/me"] = me;
+  routes["https://api.x.com/2/tweets"] = post;
 });
 
 await test("X's token renewed when it ran out (Basic auth, the stored refresh token); a refused renewal asks to connect again", async () => {

@@ -76,10 +76,12 @@ export const justOn = (s: IdeasStatus): boolean => s.state === "tried" && s.fres
 /** The status for an answer to the founder's AI; built: something of theirs
  *  is there to look at, so it may be time to offer. Of two calls at once one offers.
  *  (lang, skip_at: a run left them; the runs themselves are kept for half a year) */
-export async function ideasForAnswer(db: D1Database, userId: string, built: boolean, now = Date.now()): Promise<{ state: IdeasOn; lastRun?: string; offer?: true }> {
+export async function ideasForAnswer(db: D1Database, userId: string, built: boolean, now = Date.now(), waits?: () => Promise<boolean>): Promise<{ state: IdeasOn; lastRun?: string; offer?: true }> {
   const s = await ideasStatus(db, userId, now);
   const out = { state: s.state, ...(s.lastRun ? { lastRun: s.lastRun } : {}) };
   if (!built || s.state !== "never") return out;
+  // (something that goes first: the first day's post, founder-step.ts firstPostWaits)
+  if (waits && (await waits())) return out;
   const mine = await db
     .prepare(
       `INSERT INTO ideas_state (user_id, first_offered_at, offered_at) SELECT ?1, ?2, ?2 WHERE NOT EXISTS (SELECT 1 FROM ideas_run WHERE user_id = ?1)

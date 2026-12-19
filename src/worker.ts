@@ -1193,6 +1193,8 @@ const worker = {
       if (request.method === "POST") {
         const fields = new URLSearchParams(await request.text().catch(() => ""));
         const out = await connectPost(env, { userId: session.user.id, fields, origin: connectOrigin(env, url) });
+        // The link asked for: their next step moves on now
+        if ("to" in out) ctx.waitUntil(refreshStep(env, session.user.id).catch((e) => console.error("step not refreshed", String(e).slice(0, 120))));
         if ("to" in out) return new Response(null, { status: 303, headers: { Location: out.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
         error = out.error;
         if (out.company) url.searchParams.set("company", out.company);
@@ -1336,6 +1338,8 @@ const worker = {
       if (!session) return signInRedirect(request, "/dashboard");
       const step = String((await request.formData().catch(() => null))?.get("step") || "");
       await stepLater(env.DB, session.user.id, step).catch((e) => console.error("step later not kept", String(e).slice(0, 120)));
+      // (the first day's post makes way for the step after it)
+      await refreshStep(env, session.user.id).catch((e) => console.error("step not refreshed", String(e).slice(0, 120)));
       // Back to the page it was on (a company's has its own Next line)
       const from = URL.canParse(request.headers.get("referer") || "") ? new URL(request.headers.get("referer")!) : null;
       return new Response(null, { status: 303, headers: { Location: from?.origin === url.origin && /^\/dashboard(\/[^/]+)?$/.test(from.pathname) ? from.pathname : "/dashboard", "Cache-Control": "no-store" } });

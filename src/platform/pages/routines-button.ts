@@ -135,7 +135,7 @@ function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string,
 /** The AI a next step opens: the one they used last, but a chat app before
  *  a coding tool (Claude Code, Cursor). A founder whose agent at the
  *  terminal calls us all day still posts and talks to customers in Claude,
- *  ChatGPT or Grok: "draft 3 launch posts" shouldn't open a terminal.
+ *  ChatGPT or Grok: "draft my first post" shouldn't open a terminal.
  *  Only coding tools: the last one. */
 export const stepClient = (clients: NamedClient[]): NamedClient | undefined =>
   clients.find((c) => !(c.ref && LINKS[c.ref]?.computer)) ?? clients[0];

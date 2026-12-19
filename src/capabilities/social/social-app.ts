@@ -103,8 +103,8 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   const connected = rows.filter((r) => r.state === "connected").length;
   const unipile = unipileConnectOn(env) ? { networks: UNIPILE_OFFERED.map((n) => UNIPILE_LABEL[n]), price: `${unipileMonthly()} a month per account` } : null;
   const next = connected
-    ? "Next, once the founder says they're done here: draft 3 launch posts about the business as post cards (requestApproval kind post), one per message, each with the website's link (it gets ?ref=<network> by itself)."
-    : "Once one is connected: draft 3 launch posts as post cards (requestApproval kind post), one per message.";
+    ? "Next, once the founder says they're done here: their first post as a post card (requestApproval kind post), the one you showed them if you did, with the website's link if it is live (it gets ?ref=<network> by itself). One network is enough to start: offer a second one once a post brought visitors."
+    : "Once one is connected (one is enough to start): their first post as a post card (requestApproval kind post), the one you showed them if you did.";
   const text = [
     `Social accounts of ${x.company.name}:`,
     ...rows.map((r) => `- ${rowText(r)}`),

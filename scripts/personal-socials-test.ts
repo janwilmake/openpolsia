@@ -16,11 +16,17 @@
 //   and deleting the user end it everywhere; a company deleted or handed
 //   over touches nobody's account.
 // - The posting rule covers them, never TikTok; the inbox doesn't read them.
+// - A post on somebody's own TikTok: only they approve it, on every path, and
+//   checked again on the account it goes out on (social.ts tiktokOwnYes).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
+import { CompanyDO } from "../src/platform/company-do";
+import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
+import { makeApprovalLink } from "../src/capabilities/payments/stripe-approval-link";
+import { whoseHTML } from "../src/capabilities/social/pages/social-connect";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
@@ -28,7 +34,7 @@ import { accountsLeft, renameAccountOnCards } from "../src/capabilities/social/a
 import { postDueScheduled, withProposer } from "../src/platform/cards";
 import { toolRole } from "../src/platform/tool-roles";
 import { open } from "../src/platform/secrets";
-import { disconnectTheirAccounts, forgetPersonalAccounts, forgetSocialAccounts, POSTS_PER_DAY, saveAccount, socialPublisher, usableAccounts, type SocialNetwork } from "../src/capabilities/social/social";
+import { disconnectTheirAccounts, forgetPersonalAccounts, forgetSocialAccounts, personalAccountGone, POSTS_PER_DAY, saveAccount, socialPublisher, tiktokTiming, usableAccounts, type SocialNetwork } from "../src/capabilities/social/social";
 import { personalPostApproved, personalPosts, whose } from "../src/capabilities/social/personal";
 import { ruleChannels, ruleGap } from "../src/capabilities/social/post-rule";
 import { inboxReads } from "../src/capabilities/social/inbox";
@@ -36,8 +42,14 @@ import { pollSocialInboxes } from "../src/capabilities/social/inbox";
 import { socialRows } from "../src/capabilities/social/social-app";
 import { socialsInChat, startForMember } from "../src/platform/start-flow";
 import { brandOfHost } from "../src/platform/brand";
+import { GAPS } from "../src/platform/business-fit";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+// TikTok as it will be once its app review passes (business-fit.ts says no today): its sign-in stays tested
+const tiktokStatus = GAPS["social-networks"].networks!.find((n) => n.ids.includes("tiktok"))!;
+const tiktokOpen = tiktokStatus.everyone;
+tiktokStatus.everyone = true;
+
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -70,7 +82,7 @@ const migrate = (m: string) => main.exec(readFileSync(join(ROOT, `migrations/${m
 migrate("0001_auth");
 migrate("0105_session_sign_in");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, brand TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0141_social_inbox", "0160_post_rule"]) migrate(m);
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0141_social_inbox", "0158_social_forget", "0160_post_rule"]) migrate(m);
 // (/dashboard's)
 for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0096_company_repo", "0106_company_app", "0110_domain_hostnames", "0080_phone"]) migrate(m);
 main.exec(`ALTER TABLE company_repo ADD COLUMN app TEXT; ALTER TABLE company_app ADD COLUMN live INTEGER NOT NULL DEFAULT 1`);
@@ -131,14 +143,16 @@ const env: any = {
         if (note) notes.push(`${id}: ${note}`);
         return n;
       },
-      socialAccountRenamed: async (a: Parameters<typeof renameAccountOnCards>[1]) => renameAccountOnCards(cos[id].sql, a)
+      socialAccountRenamed: async (a: Parameters<typeof renameAccountOnCards>[1]) => renameAccountOnCards(cos[id].sql, a),
+      socialInboxForget: async () => {}
     })
   }
 };
-const caller = (who: string): McpCaller => ({ userId: who, grantId: `g-${who}`, client: "Claude", origin: ORIGIN });
+const roleIn = (who: string, co: Co) => (q(`SELECT 1 FROM "company" WHERE id = ? AND user_id = ?`, co, who).length ? "owner" : q("SELECT role FROM company_member WHERE company_id = ? AND user_id = ?", co, who)[0]?.role);
+const caller = (who: string, co: Co): McpCaller => ({ userId: who, grantId: `g-${who}`, client: "Claude", origin: ORIGIN, role: roleIn(who, co) });
 async function tool(who: string, co: Co, name: string, args: Record<string, unknown> = {}) {
   const deps = { sql: cos[co].sql, db: DB, env, apps: cos[co].apps, companyId: co, companySlug: co, companyName: co, paid: true, mailDryRun: false };
-  const r: any = await withProposer(PEOPLE[who], () => mcpRunTool(mcpContext(deps, caller(who)), name, args));
+  const r: any = await withProposer(PEOPLE[who], () => mcpRunTool(mcpContext(deps, caller(who, co)), name, args));
   const text = r.content[0].text as string;
   let json: any = null;
   try {
@@ -421,6 +435,308 @@ async function scheduled(text: string, channels: string[]) {
   return r.json.card.id as string;
 }
 
+// ---------- TikTok: only the person whose account it is approves ----------
+
+for (const m of ["0045_stripe_approval_link", "0085_company_audit", "0133_confirm_in_chat", "0161_confirmations"]) migrate(m);
+const recorded = q("SELECT MAX(rowid) AS n FROM social_personal_post")[0].n || 0;
+const VIDEO = new Uint8Array(1000);
+env.FILES = {
+  head: async (k: string) => (k.endsWith("/files/videos/launch.mp4") ? { key: k, size: VIDEO.length, uploaded: new Date(0), httpEtag: '"v1"', httpMetadata: { contentType: "video/mp4" } } : null),
+  get: async (k: string, o?: any) => ({ key: k, size: VIDEO.length, uploaded: new Date(0), httpEtag: '"v1"', httpMetadata: { contentType: "video/mp4" }, range: o?.range, body: new Response(VIDEO).body! })
+};
+tiktokTiming.pollMs = [0];
+const TT = "https://open.tiktokapis.com/";
+const ttOk = (data: unknown) => Response.json({ data, error: { code: "ok", message: "", log_id: "l" } });
+const ttPosts: string[] = [];
+routes[`${TT}v2/post/publish/creator_info/query/`] = () => ttOk({ creator_username: "ann", privacy_level_options: ["SELF_ONLY"], max_video_post_duration_sec: 600 });
+routes[`${TT}v2/post/publish/video/init/`] = (s) => {
+  ttPosts.push(`${JSON.parse(s.body).post_info.title} (${s.headers.authorization})`);
+  return ttOk({ publish_id: `v_pub~${ttPosts.length}`, upload_url: "https://open-upload.tiktokapis.com/upload/?upload_id=1" });
+};
+routes["https://open-upload.tiktokapis.com/"] = () => new Response(null, { status: 201 });
+routes[`${TT}v2/post/publish/status/fetch/`] = () => ttOk({ status: "PUBLISH_COMPLETE" });
+
+/** The real object's own methods (company-do.ts) on a company's storage */
+const real = (co: Co) => {
+  const self = {
+    ctx: { storage: { sql: cos[co].sql } },
+    env,
+    ensureInit: async () => {},
+    ensureAlarm: async () => {},
+    onTaskData: () => {},
+    personalApproved: async () => {},
+    founderCardDeps: async () => ({ sender: { sql: cos[co].sql, resendApiKey: "", companySlug: co, companyName: co, mailDryRun: true, db: DB, companyId: co }, site: async () => site(co), actions: () => ({}), publisher: publisher(co) })
+  };
+  const on = (m: string) => (...a: unknown[]) => (CompanyDO.prototype as any)[m].apply(self, a);
+  return {
+    mcpFounderCard: on("mcpFounderCard"),
+    mcpLinkCardDecision: on("mcpLinkCardDecision"),
+    mcpPostSeen: on("mcpPostSeen"),
+    mcpAppData: async (_c: unknown, what: "cards") => appDataInDo({ sql: cos[co].sql, apps: cos[co].apps, slug: co, site: site(co) }, what),
+    mcpAccountNote: async (what: string) => void notes.push(`${co}: ${what}`)
+  };
+};
+const bare = env.COMPANY_DO;
+env.COMPANY_DO = { ...bare, get: (id: Co) => ({ ...bare.get(id), ...real(id) }) };
+/** decideApproval and listApprovals, as this person's own AI calls them */
+async function ai(who: string, co: Co, name: string, args: Record<string, unknown> = {}) {
+  const role = roleIn(who, co);
+  const r: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: who, grantId: `g-${who}`, origin: ORIGIN, company: { id: co, slug: co, name: co, active: 1, role } as any, stub: real(co) as any, who: role === "owner" ? undefined : PEOPLE[who] }, name, args);
+  await Promise.all(pending.splice(0));
+  return { isError: r.isError as boolean, text: r.content[0].text as string, data: r.structuredContent as any };
+}
+const tt = { video: "videos/launch.mp4", tiktok: { privacy_level: "SELF_ONLY" } };
+const THEIRS = /Only Ann can approve a post on Ann's own TikTok account\./;
+const annTt = () => `tiktok:${key("ann", "tiktok")}`;
+const status = (id: string) => card("gamma", id).status as string;
+async function ask(who: string, text: string, channels: string[], more: Record<string, unknown> = {}) {
+  // (its 5 posts a day aren't what this is about)
+  main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'social_posts:%'").run();
+  const r = await propose(who, "gamma", text, channels, { ...tt, ...more });
+  assert.equal(r.isError, false, r.text);
+  return { id: r.json.card.id as string, json: r.json };
+}
+/** The decision in the company's object itself, as each route of the worker asks for it */
+const direct = (id: string, approver?: string, via: "mcp" | "link" | "chat" = "mcp") =>
+  via === "mcp"
+    ? real("gamma").mcpFounderCard({ id: "gamma", slug: "gamma", name: "Gamma" }, id, "decide", { action: "approve" }, approver && PEOPLE[approver], approver)
+    : real("gamma")
+        .mcpPostSeen({ id: "gamma", slug: "gamma", name: "Gamma" }, id)
+        .then((s: any) => real("gamma").mcpLinkCardDecision({ id: "gamma", slug: "gamma", name: "Gamma" }, id, "approve", approver && PEOPLE[approver], via, s.shown.seen, false, approver));
+const nothingSent = (from: number) => assert.deepEqual(seen.slice(from).map((s) => s.url), [], "no request to any network");
+const annTiktok = () => saveAccount(env, "user:ann", "tiktok", { owner: { kind: "user" }, profile: { id: "tt-ann", handle: "ann", name: "Ann" }, tokens: { access: "tt-ann", refresh: "ttr", expiresAt: Date.now() + 9 * 86400_000 }, grantId: "", connectedBy: "ann" });
+/** This person opens a confirm link and clicks Post (or Schedule) */
+async function click(who: string, url: string) {
+  const html = await (await get(url, who)).text();
+  const seenHash = html.match(/name="seen" value="([^"]+)"/)?.[1] || "";
+  const done = await post(url, who, `decision=approve&seen=${seenHash}`);
+  return { html, status: done.status, text: await done.text() };
+}
+
+await test("TikTok of Ann: Bob, the owner, can't approve a post on it by any path, now or scheduled; he hears whose OK it needs, nothing is sent and the card keeps waiting", async () => {
+  await annTiktok();
+  join_("gamma", "ann", "admin");
+  for (const more of [{}, { scheduledAt: new Date(Date.now() + 2 * 3600_000).toISOString() }]) {
+    const { id, json } = await ask("bob", "Bob's idea", [annTt()], more);
+    assert.match(json.approvalNote, THEIRS, "said when it is proposed");
+    const from = seen.length;
+    // His AI (he also has a posting rule for every network), the list, the view
+    const r = await ai("bob", "gamma", "decideCard", { id, decision: "approve" });
+    assert.ok(r.isError && THEIRS.test(r.text) && /their own AI \(listApprovals\)/.test(r.text), r.text);
+    const list = await ai("bob", "gamma", "pendingApprovals");
+    assert.match(list.text, THEIRS);
+    assert.equal(list.data.cards.find((c: any) => c.id === id).post.hold, "Only Ann can approve this: it goes out on their own TikTok.");
+    // A confirm link of his (from before she connected it, say): its page, and the click
+    const link = await makeApprovalLink(DB, { grantId: "g-bob", userId: "bob", origin: ORIGIN, companyId: "gamma", cardId: id, post: true });
+    assert.ok("url" in link);
+    const page = await get(link.url, "bob");
+    assert.equal(page.status, 409);
+    const html = await page.text();
+    assert.ok(/Only Ann can approve/.test(html) && !/value="approve"/.test(html), html);
+    assert.equal((await click("bob", link.url)).status, 409);
+    // The object itself: him, nobody known, a name that isn't hers; by the AI, the link and the chat
+    for (const via of ["mcp", "link", "chat"] as const)
+      for (const who of ["bob", undefined, "eve"]) {
+        const out: any = await direct(id, who, via);
+        assert.equal(out.status, 400, `${via} ${who}`);
+        assert.match(out.body.error, THEIRS);
+      }
+    assert.match(String((await founderCard({ ...(await (async () => ({ sender: { sql: cos.gamma.sql, companySlug: "gamma" }, site: async () => site("gamma"), actions: () => ({}), publisher: publisher("gamma") }))()) } as any, id, "decide", { action: "approve" })).body.error), THEIRS);
+    nothingSent(from);
+    assert.equal(status(id), "pending");
+    // He may edit and reject it
+    const edited = await ai("bob", "gamma", "decideCard", { id, decision: "edit", text: "Bob's better idea" });
+    assert.equal(edited.isError, false, edited.text);
+    assert.match(edited.data.card.post.hold, /^Only Ann/);
+    assert.equal((await ai("bob", "gamma", "decideCard", { id, decision: "reject" })).isError, false);
+    assert.equal(status(id), "rejected");
+  }
+});
+
+await test("... Ann can, on the post's confirm link from her own AI: at once, and scheduled", async () => {
+  const { id } = await ask("bob", "Yes from Ann", [annTt()]);
+  const r = await ai("ann", "gamma", "decideCard", { id, decision: "approve" });
+  assert.match(r.data.approvalUrl, /\/mcp\/approve\/opap_/, r.text);
+  const from = seen.length;
+  main.exec(`CREATE TABLE IF NOT EXISTS funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', company_id TEXT, first_at TEXT NOT NULL, last_at TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, kind, feature))`);
+  // D1 doesn't answer "is it the first post?": the post must not wait for it, the card is kept first (a restart in between would post it twice)
+  let answer: (v: { u: string }) => void = () => {};
+  const slow = new Promise<{ u: string }>((ok) => (answer = ok));
+  let asked = 0;
+  env.DB = { ...DB, batch: DB.batch?.bind(DB), prepare: (sql: string) => (/NOT EXISTS .*'first_post'/.test(sql) ? (asked++, { bind: () => ({ first: () => slow }) }) : DB.prepare(sql)) };
+  const clicked = await Promise.race([click("ann", r.data.approvalUrl), new Promise<null>((ok) => setTimeout(() => ok(null), 3000))]);
+  env.DB = DB;
+  assert.equal(asked, 1);
+  assert.ok(clicked, "the post waits for D1");
+  const { html, text } = clicked;
+  assert.equal(status(id), "done", "kept before D1 answered");
+  assert.deepEqual(q("SELECT user_id FROM funnel_event WHERE kind = 'first_post'"), []);
+  answer({ u: "bob" });
+  await new Promise((ok) => setTimeout(ok, 50));
+  assert.deepEqual(q("SELECT user_id, company_id, hits FROM funnel_event WHERE kind = 'first_post'"), [{ user_id: "bob", company_id: "gamma", hits: 1 }], "the company's first post out: its owner's step moves on (founder-step.ts firstPostOut)");
+  assert.match(html, /Music Usage Confirmation/, "TikTok's consent line before the click");
+  assert.match(text, /Posted/);
+  assert.equal(status(id), "done", card("gamma", id).result);
+  assert.deepEqual(ttPosts, ["Yes from Ann (Bearer tt-ann)"]);
+  assert.ok(seen.length > from);
+  const s = await ask("bob", "Later from Ann", [annTt()], { scheduledAt: soon() });
+  await click("ann", (await ai("ann", "gamma", "decideCard", { id: s.id, decision: "approve" })).data.approvalUrl);
+  assert.equal(status(s.id), "scheduled", card("gamma", s.id).result);
+  assert.deepEqual(await due("gamma"), []);
+  assert.equal(ttPosts.at(-1), "Later from Ann (Bearer tt-ann)");
+  assert.equal(status(s.id), "done");
+});
+
+await test("... a scheduled one somebody else approved before this rule (only a decided_by on it), or nobody known: the alarm sends nothing to TikTok, and it waits for Ann again", async () => {
+  for (const by of ["bob@example.com", null, "ann@example.com"]) {
+    const { id } = await ask("bob", "Old row", [annTt()], { scheduledAt: soon() });
+    const p = JSON.parse(card("gamma", id).payload);
+    const media = await publisher("gamma").mediaFingerprint!(p);
+    cos.gamma.sql.exec("UPDATE card SET status = 'scheduled', decided_at = ?, decided_by = ?, decided_via = 'mcp', payload = ? WHERE id = ?", now, by, JSON.stringify({ ...p, _targets: { [annTt()]: "tt-ann" }, _mediaHash: media }), id);
+    const from = seen.length;
+    const failures = await due("gamma");
+    nothingSent(from);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0].error, THEIRS);
+    assert.equal(status(id), "pending");
+    assert.match(card("gamma", id).result, THEIRS);
+    // The retry: his is refused, hers posts
+    assert.equal((await direct(id, "bob")).status, 400);
+    nothingSent(from);
+    const n = ttPosts.length;
+    assert.equal((await direct(id, "ann", "link")).status, 200);
+    assert.equal(ttPosts.length, n + 1);
+  }
+});
+
+await test("... a scheduled one: moved by Bob it waits for her again, moved by her it stays, and by her after Bob's unscheduling only her own OK counts", async () => {
+  const { id } = await ask("bob", "Moving", [annTt()], { scheduledAt: soon() });
+  assert.equal((await direct(id, "ann", "link")).status, 200);
+  const at = new Date(Date.now() + 2.5 * 3600_000).toISOString();
+  const hers = await tool("ann", "gamma", "reschedulePost", { card: id, scheduledAt: at });
+  assert.ok(hers.json.scheduled, hers.text);
+  const his = await tool("bob", "gamma", "reschedulePost", { card: id, scheduledAt: soon() });
+  assert.equal(his.json.waitsForApproval, true, his.text);
+  assert.match(his.json.note, THEIRS);
+  assert.equal(status(id), "pending");
+  assert.match(card("gamma", id).result, /it waits for Ann's approval again\.$/);
+  assert.equal(JSON.parse(card("gamma", id).payload)._approver, undefined);
+  assert.equal((await direct(id, "bob")).status, 400);
+  assert.equal((await direct(id, "ann", "link")).status, 200);
+  assert.equal((await tool("bob", "gamma", "reschedulePost", { card: id, scheduledAt: "" })).json.unscheduled, true);
+  const from = seen.length;
+  assert.equal((await direct(id, "bob")).status, 400);
+  await due("gamma");
+  nothingSent(from);
+  assert.equal((await tool("bob", "gamma", "deletePost", { card: id })).isError, true, "nothing of it is out");
+  assert.equal((await ai("bob", "gamma", "decideCard", { id, decision: "reject" })).isError, false);
+});
+
+await test("... her OK is hers alone: the account is somebody else's when the post goes out, or the company's own stopped and hers stands in", async () => {
+  const { id } = await ask("bob", "Changed hands", [annTt()], { scheduledAt: soon() });
+  assert.equal((await direct(id, "ann", "link")).status, 200);
+  join_("gamma", "eve");
+  main.prepare("UPDATE social_account SET company_id = 'user:eve' WHERE company_id = 'user:ann' AND network = 'tiktok'").run();
+  let from = seen.length;
+  assert.match((await due("gamma"))[0].error, /^Only Eve can approve a post on Eve's own TikTok account\. Eve is a member here, and members can't approve posts: the owner makes them an admin first\.$/);
+  nothingSent(from);
+  main.prepare("UPDATE social_account SET company_id = 'user:ann' WHERE company_id = 'user:eve' AND network = 'tiktok'").run();
+  leave("gamma", "eve");
+  // The company's own connection of the same account: anybody who approves cards, until it stops
+  await saveAccount(env, "gamma", "tiktok", { profile: { id: "tt-ann", handle: "ann", name: "Ann" }, tokens: { access: "tt-gamma", refresh: "r", expiresAt: Date.now() + 9 * 86400_000 }, grantId: "g-bob", connectedBy: "bob" });
+  const s = await ask("bob", "Company's, then hers", ["tiktok"], { scheduledAt: soon() });
+  assert.equal((await direct(s.id, "bob")).status, 200);
+  main.prepare("UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'gamma' AND network = 'tiktok'").run();
+  from = seen.length;
+  assert.match((await due("gamma"))[0].error, THEIRS);
+  nothingSent(from);
+  main.prepare("DELETE FROM social_account WHERE company_id = 'gamma' AND network = 'tiktok'").run();
+  for (const x of [id, s.id]) cos.gamma.sql.exec("DELETE FROM card WHERE id = ?", x);
+});
+
+await test("... checked on the very account that posts: a publish without the check before it is refused too", async () => {
+  const from = seen.length;
+  const _mediaHash = await publisher("gamma").mediaFingerprint!(tt);
+  for (const approver of [undefined, "bob"]) {
+    const out = await publisher("gamma").for!({ id: "x", proposed_by: null, approver }).publish(annTt(), "Straight", { ...tt, _mediaHash });
+    assert.ok("error" in out && THEIRS.test(out.error), JSON.stringify(out));
+  }
+  nothingSent(from);
+});
+
+await test("... a bare tiktok on her card means hers: the same; with more networks the whole post waits for her, and LinkedIn and X of Ann alone can still be approved by Bob", async () => {
+  // (a card from before its channels were named at once)
+  const b = await ask("ann", "Bare", [annTt()]);
+  cos.gamma.sql.exec("UPDATE card SET payload = json_set(payload, '$.channels', json('[\"tiktok\"]')) WHERE id = ?", b.id);
+  const from = seen.length;
+  assert.match((await ai("bob", "gamma", "decideCard", { id: b.id, decision: "approve" })).text, THEIRS);
+  assert.equal((await direct(b.id, "bob")).status, 400);
+  nothingSent(from);
+  const r = await ai("ann", "gamma", "decideCard", { id: b.id, decision: "approve" });
+  await click("ann", r.data.approvalUrl);
+  assert.equal(ttPosts.at(-1), "Bare (Bearer tt-ann)");
+  const [x, li] = [`x:${key("ann", "x")}`, `linkedin:${key("ann", "linkedin")}`];
+  const all = await ask("bob", "Everywhere", [x, annTt()]);
+  const t = tweets.length;
+  const no: any = await direct(all.id, "bob");
+  assert.match(no.body.error, /Only Ann can approve .* Its other networks wait with it: to post those now, propose a card without TikTok\.$/);
+  assert.equal(tweets.length, t);
+  assert.equal(status(all.id), "pending");
+  assert.equal((await direct(all.id, "ann", "link")).status, 200);
+  assert.deepEqual([tweets.length, ttPosts.at(-1)], [t + 1, "Everywhere (Bearer tt-ann)"]);
+  for (const ch of [x, li]) {
+    const c = await propose("bob", "gamma", `On ${ch}`, [ch]);
+    assert.equal(c.json.approvalNote, undefined);
+    const out: any = await direct(c.json.card.id, "bob");
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(status(c.json.card.id), "done");
+  }
+});
+
+await test("... Ann is a member, who approves no cards: refused for everybody, said when it is proposed and why; as an admin she can", async () => {
+  join_("gamma", "ann", "member");
+  const { id, json } = await ask("ann", "A member's", [annTt()]);
+  const why = /Only Ann can approve a post on Ann's own TikTok account\. Ann is a member here, and members can't approve posts: the owner makes them an admin first\./;
+  assert.match(json.approvalNote, why);
+  assert.match((await ai("bob", "gamma", "decideCard", { id, decision: "approve" })).text, why);
+  assert.equal(toolRole("decideCard", { id, decision: "approve" }), "admin");
+  assert.match((await ai("ann", "gamma", "pendingApprovals")).text, why);
+  join_("gamma", "ann", "admin");
+  await click("ann", (await ai("ann", "gamma", "decideCard", { id, decision: "approve" })).data.approvalUrl);
+  assert.equal(ttPosts.at(-1), "A member's (Bearer tt-ann)");
+});
+
+await test("... a company's own TikTok is as before: Bob approves it on its confirm link, now and scheduled", async () => {
+  await saveAccount(env, "gamma", "tiktok", { profile: { id: "tt-gamma", handle: "gamma_co", name: "Gamma" }, tokens: { access: "tt-gamma", refresh: "r", expiresAt: Date.now() + 9 * 86400_000 }, grantId: "g-ann", connectedBy: "ann" });
+  for (const more of [{}, { scheduledAt: soon() }]) {
+    const { id, json } = await ask("ann", "Gamma's", ["tiktok"], more);
+    assert.equal(json.approvalNote, undefined);
+    await click("bob", (await ai("bob", "gamma", "decideCard", { id, decision: "approve" })).data.approvalUrl);
+    if ("scheduledAt" in more) {
+      // Moved by another admin: it stays scheduled
+      assert.ok((await tool("ann", "gamma", "reschedulePost", { card: id, scheduledAt: new Date(Date.now() + 2.5 * 3600_000).toISOString() })).json.scheduled);
+      assert.deepEqual(await due("gamma"), []);
+    }
+    assert.equal(status(id), "done", card("gamma", id).result);
+    assert.equal(ttPosts.at(-1), "Gamma's (Bearer tt-gamma)");
+  }
+});
+
+await test("TikTok's connect page says it too", async () => {
+  const html = whoseHTML({ label: "TikTok", companyName: "Gamma" });
+  assert.match(html, /But a post goes out on it only when you approve it yourself\./);
+  assert.doesNotMatch(whoseHTML({ label: "X", companyName: "Gamma" }), /only when you approve it yourself/);
+});
+
+// (as it was, for the tests after this)
+join_("gamma", "ann");
+main.prepare("DELETE FROM social_account WHERE network = 'tiktok'").run();
+main.prepare("DELETE FROM daily_cap").run();
+main.prepare("DELETE FROM social_personal_post WHERE rowid > ?").run(recorded);
+cos.gamma.sql.exec("DELETE FROM card");
+
+// ---------- Leaving ----------
+
 await test("somebody leaves: their scheduled posts there are cancelled, a card for more accounts goes on without it; the account stays theirs", async () => {
   const ann = `x:${key("ann", "x")}`;
   await saveAccount(env, "gamma", "x", { profile: { id: "2002", handle: "gamma_co", name: "Gamma" }, tokens: { access: "xat-gamma", refresh: "xrt-gamma", expiresAt: later + 3600_000 }, grantId: "g-bob", connectedBy: "bob" });
@@ -490,10 +806,41 @@ await test("only its own person disconnects it, from any company or on /dashboar
   assert.equal(own("ann").length, 2);
   const id = await scheduled("Going", [ch]);
   const revoked = sent("https://api.x.com/2/oauth2/revoke").length;
-  const out = await post("/api/account/socials", "ann", `key=${key("ann", "x")}`);
+  const gone = key("ann", "x");
+  // A post approved for her account on the bare network, and her account as it was
+  const before = q("SELECT * FROM social_account WHERE company_id = 'user:ann' AND network = 'x'")[0];
+  const one = card("gamma", id);
+  const bare = { ...one, id: "bare-x", payload: JSON.stringify({ ...JSON.parse(one.payload), channels: ["x"], _targets: { x: before.account_id } }) };
+  cos.gamma.sql.exec(`INSERT INTO card (${Object.keys(bare).join(", ")}) VALUES (${Object.keys(bare).map(() => "?").join(", ")})`, ...Object.values(bare));
+  // The page doesn't wait for her companies (one person can be in dozens):
+  // here none answers before it. The account is gone and revoked by then, and
+  // what each company must forget is written down.
+  const answers = env.COMPANY_DO;
+  let answer = () => {};
+  const late = new Promise<void>((r) => (answer = r));
+  env.COMPANY_DO = { ...answers, get: (id: Co) => ({ ...answers.get(id), socialAccountsLeft: async (...a: unknown[]) => (await late, answers.get(id).socialAccountsLeft(...a)) }) };
+  const request = new Request(`${ORIGIN}/api/account/socials`, { method: "POST", redirect: "manual", headers: { cookie: cookies.ann, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin", "cf-connecting-ip": "203.0.113.9" }, body: `key=${key("ann", "x")}` });
+  const out = await Promise.race([worker.fetch(request, env, ctx), new Promise<Response>((_, no) => setTimeout(() => no(new Error("the page waited for the companies")), 5000))]);
   assert.deepEqual([out.status, out.headers.get("location")], [303, "/dashboard#socials"]);
   assert.deepEqual(own("ann").map((r) => r.network), ["linkedin"]);
   assert.equal(sent("https://api.x.com/2/oauth2/revoke").length, revoked + 2);
+  assert.equal(card("gamma", id).status, "scheduled", "not asked yet");
+  const hers = q(`SELECT id FROM "company" WHERE user_id = 'ann' UNION SELECT company_id FROM company_member WHERE user_id = 'ann' ORDER BY 1`).map((r) => r.id);
+  assert.ok(hers.length > 1);
+  assert.deepEqual(q("SELECT company_id FROM social_forget WHERE network = 'x' AND account_key = ? ORDER BY 1", gone).map((r) => r.company_id), hers);
+  answer();
+  await Promise.all(pending.splice(0));
+  env.COMPANY_DO = answers;
+  assert.equal(card("gamma", "bare-x").status, "rejected", "also on the bare network");
+  // Connected again before the round came to a company: what she disconnected is cancelled all the same
+  cos.gamma.sql.exec("UPDATE card SET status = 'scheduled' WHERE id = 'bare-x'");
+  const again = { ...before, account_key: "again" };
+  main.prepare(`INSERT INTO social_account (${Object.keys(again).join(", ")}) VALUES (${Object.keys(again).map(() => "?").join(", ")})`).run(...(Object.values(again) as any[]));
+  await personalAccountGone(env, "ann", before as any);
+  assert.equal(card("gamma", "bare-x").status, "rejected");
+  assert.equal(key("ann", "x"), "again", "the new connection stays");
+  main.exec("DELETE FROM social_account WHERE account_key = 'again'");
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_forget")[0].n, 0, "each company did");
   assert.equal(card("gamma", id).status, "rejected");
   assert.deepEqual(await listed("ann", "acme", "x"), []);
   assert.ok(!(await personalPosts(DB, "ann")).some((p) => p.network === "x"));
@@ -568,7 +915,7 @@ for (const m of ["0118_start_flow", "0119_start_flow_company"]) migrate(m);
 
 // ---------- The icons: /dashboard, and the step after an invite ----------
 
-const icons = (html: string) => [...html.matchAll(/class="si( on)?( again)?"[^>]*? aria-label="([^"]+)"/g)].map((m) => m[3]);
+const icons = (html: string) => [...html.replace(/<li class="soon">[\s\S]*?<\/li>/g, "").matchAll(/class="si( on)?( again)?"[^>]*? aria-label="([^"]+)"/g)].map((m) => m[3]);
 const section = (html: string) => html.match(/<section class="card" id="socials"[\s\S]*?<\/section>/)?.[0] ?? "";
 
 await test("/dashboard: above the companies, an icon per network that can be connected now, said in words too; several accounts behind one; Reconnect on it", async () => {
@@ -591,6 +938,26 @@ await test("/dashboard: above the companies, an icon per network that can be con
   assert.match(html, /<span>Reconnect<\/span>/);
   main.prepare("UPDATE social_account SET last_error = NULL WHERE account_id = '1003'").run();
   main.prepare("DELETE FROM social_account WHERE account_id = '1004'").run();
+});
+
+await test("coming soon: the networks that wait for an approval come last, named, in no button and no colour; one connected there shows as connected; a company's networks never", async () => {
+  tiktokStatus.everyone = tiktokOpen;
+  const soon = (html: string) => [...html.matchAll(/<li class="soon">([\s\S]*?)<\/li>/g)].map((m) => m[1]);
+  const html = section(await (await get("/dashboard", "bob")).text());
+  assert.deepEqual(soon(html).map((li) => li.match(/aria-label="([^"]+)"/)?.[1]), ["TikTok: coming soon", "Threads: coming soon", "Instagram: coming soon", "Pinterest: coming soon"]);
+  assert.ok(soon(html).every((li) => li.includes(">coming soon</small>") && !/<button|<form|class="mk"|--c:/.test(li)), "nothing to click, no plus, no brand colour");
+  assert.ok(html.indexOf('class="soon"') > html.lastIndexOf('class="mk"'), "after the ones that work");
+  for (const n of ["instagram", "tiktok"]) assert.equal((await post("/api/account/socials", "bob", `network=${n}`)).status, 400, "nor by hand");
+  await saveAccount(env, "user:bob", "pinterest", { owner: { kind: "user" }, profile: { id: "pin-bob", handle: "bob", name: "Bob" }, tokens: { access: "a", refresh: "r" }, grantId: "", connectedBy: "bob" } as any);
+  const some = section(await (await get("/dashboard", "bob")).text());
+  assert.equal(soon(some).length, 3);
+  main.prepare("UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'user:bob'").run();
+  const again = section(await (await get("/dashboard", "bob")).text());
+  assert.match(again, /can't be connected again until Pinterest approves our app/);
+  assert.doesNotMatch(again, /through Claude for now/);
+  assert.ok(icons(some).some((n) => /^Pinterest: .*(connected|reconnect)$/.test(n)));
+  main.prepare("DELETE FROM social_account WHERE company_id = 'user:bob'").run();
+  tiktokStatus.everyone = true;
 });
 
 await test("no new Bluesky while the AI they used last is Claude (mcp-claude.ts): no icon and no link, on the dashboard and after an invite; one connected before stays, without a way to sign in again", async () => {

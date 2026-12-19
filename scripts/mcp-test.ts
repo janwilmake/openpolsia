@@ -7336,7 +7336,7 @@ await test("connectSocial alone: a row per network (connected with its handle, o
     const withX = (await callTool(T, "connectSocial", {})) as any;
     assert.deepEqual(withX.result.structuredContent.open, ["x"]);
     assert.match(withX.result.content[0].text, /This client shows no panel: .*connectSocial network gives its link, one at a time/);
-    assert.match(text, /draft 3 launch posts .*as post cards/);
+    assert.match(text, /their first post as a post card .*offer a second one once a post brought visitors/);
     // The same with action show; a network still gives its one-time link
     freshMinute();
     assert.deepEqual(((await callTool(T, "connectSocial", { action: "show" })) as any).result.structuredContent.networks.length, 7);
@@ -7808,7 +7808,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 118_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 120_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -8426,7 +8426,7 @@ await test("skills first: the rule in the instructions' first 350 characters, be
     return { isError: r.isError, json: JSON.parse(r.content[0].text), text: r.content.map((c: any) => c.text).join("\n") };
   };
   const read = (await modern(g.access_token, 2, "tools/list")).body.result.tools.find((t: any) => t.name === "readSkill");
-  assert.match(read.description, /^Read the matching skill before starting a task/);
+  assert.match(read.description, /^The step-by-step know-how for a task/);
   assert.doesNotMatch(read.description, /clients that don't load/);
   // No whoami: the chat's first company call says so, once
   const NUDGE = WHOAMI_LINE;

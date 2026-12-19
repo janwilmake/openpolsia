@@ -97,6 +97,7 @@ import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf,
 import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
 import { companyTier } from "../../platform/plan";
 import { siteBrandOf } from "../../platform/brand";
+import { firstPostOut } from "../../platform/founder-step";
 import { b64url, fromB64url, sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
@@ -139,7 +140,7 @@ import {
   type MoreNetwork
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
-import { forgetSocialAccountData, queueSocialForget } from "./social-retention";
+import { forgetSocialAccountData, queueSocialForget, queueSocialForgets } from "./social-retention";
 import type { AccountsGone } from "./account-cards";
 import { forgetPostRule } from "./post-rule";
 import { USABLE_SCOPES, companiesOf, companiesUsing, personalScope, recordPersonalPost, usedIn, userOfScope, whose } from "./personal";
@@ -883,6 +884,34 @@ export const accountChannel = (row: Pick<AccountRow, "network" | "account_key">)
 export const accountPerson = (row: AccountRow): string | null =>
   row.owner_kind === "colleague" ? cleanLabel(row.label) || "colleague" : row.owner_kind === "user" ? cleanLabel(row.user_name) || cleanLabel(String(row.user_email || "").split("@")[0]) || "a member" : null;
 
+/** A post on somebody's own TikTok is theirs alone to approve: TikTok wants
+ *  the person whose account it is to agree to each post. row: the account
+ *  it goes out on; approver: the id of the user who approved it. Null: go
+ *  ahead (they did, or it isn't a person's own TikTok). Checked before
+ *  anything is posted or scheduled (socialPublisher cantPost) and again on
+ *  the very account right before it posts (publishPost), so every way to
+ *  approve passes it; an unknown approver is never the person. */
+export async function tiktokOwnYes(db: D1Database, companyId: string, row: AccountRow | null, approver: string | null | undefined): Promise<{ name: string; line: string } | null> {
+  const person = row?.network === "tiktok" ? userOfScope(row.company_id) : null;
+  if (!row || !person || person === approver) return null;
+  const name = accountPerson(row) || "a member";
+  const role = (await db.prepare(`SELECT role FROM company_member WHERE company_id = ? AND user_id = ?`).bind(companyId, person).first<{ role: string }>().catch(() => null))?.role;
+  const how =
+    role === "member"
+      ? `${name} is a member here, and members can't approve posts: the owner makes them an admin first.`
+      : `${name} does it with their own AI (listApprovals), which gives them the post's confirm link.`;
+  return { name, line: `Only ${name} can approve a post on ${name}'s own TikTok account. ${how}` };
+}
+/** The same for the channels a card posts on. by: who proposed it; more: it goes to other networks too */
+export async function othersTiktok(db: D1Database, companyId: string, channels: string[], by: string | null | undefined, approver: string | null | undefined, more = channels.length > 1): Promise<{ name: string; line: string } | null> {
+  for (const ch of channels) {
+    if (channelNetwork(ch) !== "tiktok") continue;
+    const theirs = await tiktokOwnYes(db, companyId, await channelAccount(db, companyId, ch, by), approver);
+    if (theirs) return more ? { ...theirs, line: `${theirs.line} Its other networks wait with it: to post those now, propose a card without TikTok.` } : theirs;
+  }
+  return null;
+}
+
 /** How a channel reads (on cards and in results): the company's own
  *  account its network ("LinkedIn"); another of its own with its handle (or
  *  key); a colleague's or a member's with their name ("LinkedIn (Anna)");
@@ -1185,14 +1214,17 @@ function graphemes(text: string): number {
     return [...text].length;
   }
 }
-/** Why a text can't be posted on a network as it is, or null. */
-export function postTooLong(network: SocialNetwork, text: string): string | null {
+/** X's length for everyone, and for an account with X Premium (any paid plan) */
+const X_MAX = 280;
+const X_PREMIUM_MAX = 25_000;
+/** Why a text can't be posted on a network as it is, or null. xMax: this X account's own limit (xMaxOf). */
+export function postTooLong(network: SocialNetwork, text: string, xMax = X_MAX): string | null {
   if (isMetaNetwork(network)) return metaTooLong(network, text);
   // Mastodon's default (500); the server's own limit: mastodonPostProblem
   if (network === "mastodon") return mastodonTooLong(text);
   const [n, max, unit] =
     network === "x"
-      ? [xLength(text), 280, "characters (a link counts 23)"]
+      ? [xLength(text), xMax, "characters (a link counts 23)"]
       : network === "bluesky"
         ? [graphemes(text), 300, "characters"]
         : // TikTok's caption: 2,200 UTF-16 units
@@ -1400,6 +1432,18 @@ async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = f
 /** X knows the connection may upload media (media.write); a connection
  *  whose grant wasn't stored: tried */
 const xMediaAllowed = (row: Pick<AccountRow, "scopes">) => !row.scopes || hasScope(row, "media.write");
+
+/** How long a post this X account may write: asked at X (subscription_type of
+ *  the signed-in account) only for a text over 280, each time, so a plan that
+ *  ended counts at once. No answer: 280. */
+async function xMaxOf(env: Env, row: AccountRow, retried = false): Promise<number> {
+  const token = await accessToken(env, row, retried);
+  if (typeof token !== "string") return X_MAX;
+  const r = await call(`${X_API.me}?user.fields=subscription_type`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (r.status === 401 && !retried) return xMaxOf(env, row, true);
+  const plan = r.status === 200 ? r.json?.data?.subscription_type : null;
+  return typeof plan === "string" && plan && plan.toLowerCase() !== "none" ? X_PREMIUM_MAX : X_MAX;
+}
 
 async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string, media?: PostImages): Promise<Posted> {
   if (media?.paths.length && !xMediaAllowed(row)) return { error: X_MEDIA_RECONNECT };
@@ -1801,6 +1845,15 @@ async function postTikTok(env: Env, row: AccountRow, text: string, payload: Reco
  *  post card calls this (cards.ts decideCard). payload: the card's (TikTok's
  *  video and settings; Meta's media). docs: the company's image documents. */
 export async function publishPost(env: Env, companyId: string, channel: string, text: string, payload: Record<string, unknown> = {}, docs?: DocLookup, card?: PostedCard): Promise<Posted> {
+  const out = await publishTo(env, companyId, channel, text, payload, docs, card);
+  // The company's first post: the founder's next step moves on (founder-step.ts).
+  // Never awaited: the card keeps the post's URL right after this (cards.ts),
+  // and a restart before it would post it a second time
+  if ("url" in out) firstPostOut(env, companyId).catch((e) => console.error("first post not kept", String(e).slice(0, 120)));
+  return out;
+}
+
+async function publishTo(env: Env, companyId: string, channel: string, text: string, payload: Record<string, unknown>, docs?: DocLookup, card?: PostedCard): Promise<Posted> {
   const network = channelNetwork(channel);
   if (!network || !isSocialNetwork(network)) return { error: "No account here." };
   // An account through Unipile (unipile.ts): its own caps and route
@@ -1810,6 +1863,9 @@ export async function publishPost(env: Env, companyId: string, channel: string, 
   const row = await channelAccount(env.DB, companyId, channel, card?.proposed_by);
   if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected${isAccountChannel(channel) ? ` as ${channel} (socialMedia accounts)` : " (connectSocial)"}.` };
   if (row.last_error === "reconnect") return { error: reconnectLine(network) };
+  // The account as it is now, whoever it was when the post was approved
+  const theirs = await tiktokOwnYes(env.DB, companyId, row, card?.approver);
+  if (theirs) return { error: theirs.line };
   if (network === "tiktok") {
     const missing = tiktokMissing(payload);
     if (missing) return { error: missing };
@@ -1823,8 +1879,9 @@ export async function publishPost(env: Env, companyId: string, channel: string, 
   return out;
 }
 
-/** The card a post is from (cards.ts): its id, who proposed it, and who approved it when that is known already */
-export type PostedCard = { id?: string; proposed_by?: string | null; decided_by?: string | null };
+/** The card a post is from (cards.ts): its id, who proposed it, and who approved it when that is known already
+ *  (approver: their user id, what tiktokOwnYes goes by: an email can change) */
+export type PostedCard = { id?: string; proposed_by?: string | null; decided_by?: string | null; approver?: string | null };
 
 /** One text from this account, by its network's own API. */
 async function postFrom(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted> {
@@ -1976,6 +2033,14 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
   };
   /** A Mastodon channel's server (its account's), for the server's own limits */
   const serverOf = async (id: string, ch: string) => (await channelAccount(env.DB, id, ch, by).catch(() => null))?.pds ?? null;
+  /** postTooLong, with an X account's own limit */
+  const tooLong = async (network: SocialNetwork, channel: string, text: string): Promise<string | null> => {
+    const long = postTooLong(network, text);
+    if (!long || network !== "x") return long;
+    const id = await companyId();
+    const row = id && (await channelAccount(env.DB, id, channel, by).catch(() => null));
+    return row ? postTooLong(network, text, await xMaxOf(env, row)) : long;
+  };
   return {
     for: (c) => socialPublisher(env, companyId, docs, c),
     connected: async (channels) => {
@@ -1999,6 +2064,11 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     cantPost: async (channel, text, payload) => {
       const network = netOf(channel);
       if (!network) return null;
+      if (network === "tiktok") {
+        const id = await companyId();
+        const theirs = id && (await othersTiktok(env.DB, id, [channel], by, card?.approver, Array.isArray(payload.channels) && payload.channels.length > 1));
+        if (theirs) return theirs.line;
+      }
       // Through Unipile: text only, checked before anything posts
       if (isAccountChannel(channel) && (mediaOf(payload).length || payload.video)) {
         const id = await companyId();
@@ -2009,7 +2079,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
         return id ? morePostProblem(env, id, network, text, payload, docs) : null;
       }
       if (isImageNetwork(network)) {
-        const long = postTooLong(network, text);
+        const long = await tooLong(network, channel, text);
         const media = mediaOf(payload);
         if (long || !media.length) return long;
         const id = await companyId();
@@ -2067,7 +2137,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
         if (!id) return null;
         return network === "mastodon" ? mastodonPostProblem(env, id, text, [], docs, await serverOf(id, channel)) : metaTooLong(network, text);
       }
-      return postTooLong(network, text);
+      return tooLong(network, channel, text);
     },
     accountOf: async (channel) => {
       const id = await companyId();
@@ -2257,7 +2327,9 @@ export function socialTools(ctx: ToolContext) {
                   : row.owner_email
                     ? `the founder; ${who} once they confirm their email (the invite email we sent)`
                     : `the founder (no email for ${who})`
-                : "the founder",
+                : person && network === "tiktok"
+                  ? `only ${person}`
+                  : "the founder",
               ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
               ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {}),
               ...(status === "connected" && !person && metaInboxHint(ctx.env, row) ? { inbox: metaInboxHint(ctx.env, row) } : {}),
@@ -2274,7 +2346,7 @@ export function socialTools(ctx: ToolContext) {
           accounts,
           ...(unipile ? { unipile } : {}),
           ...(invites.length ? { invites } : {}),
-          note: `A post card (requestApproval kind post) names its channels: a network (the company's own account there, else the personal one of the person you work for) or an account (its id). personal: a member's own account, in every company they are in; their daily limit counts over all of them. It is posted from connected accounts only when approved: by the founder, or for a colleague's account by that colleague (their email link); the rest stay links the founder posts by hand. A company posts at most ${COMPANY_POSTS_FACTOR} times an account's daily limit per network, over all its accounts.`
+          note: `A post card (requestApproval kind post) names its channels: a network (the company's own account there, else the personal one of the person you work for) or an account (its id). personal: a member's own account, in every company they are in; their daily limit counts over all of them. It is posted from connected accounts only when approved: by the founder, or for a colleague's account by that colleague (their email link), and on a member's own TikTok only by that member; the rest stay links the founder posts by hand. A company posts at most ${COMPANY_POSTS_FACTOR} times an account's daily limit per network, over all its accounts.`
         };
       }
     }),
@@ -2381,11 +2453,12 @@ const cardsStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPAN
  *  that one, or on the bare network, stays. How many. */
 async function stopPersonalIn(env: Env, companyId: string, rows: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">[], why: AccountsGone): Promise<number> {
   if (!rows.length) return 0;
-  const still = new Set((await usableAccounts(env.DB, companyId)).map((r) => `${r.network}:${r.account_id}`));
+  // (not the person's own row: connected again while this still runs, it doesn't keep what the disconnect cancels)
+  const still = new Set((await everyAccount(env.DB, companyId)).filter((r) => r.company_id !== rows[0].company_id).map((r) => `${r.network}:${r.account_id}`));
   const user = await env.DB.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userOfScope(rows[0].company_id) ?? "").first<{ name: string | null; email: string }>().catch(() => null);
   const who = cleanLabel(user?.name) || cleanLabel(String(user?.email || "").split("@")[0]) || "Someone";
   const gone = rows.map((r) => ({ network: r.network, key: r.account_key, accountId: still.has(`${r.network}:${r.account_id}`) ? "" : r.account_id }));
-  // (a failure here cancels nothing, and posts nothing either: each post reads the rule at its time)
+  // (a failure here cancels nothing; a post that names the account's key still can't go out: it reads the account at its time)
   await cardsStub(env, companyId).socialAccountsLeft(gone, who, why).catch((e) => console.error("scheduled posts not cancelled", companyId, String((e as Error)?.name || "error").slice(0, 60)));
   for (const r of rows) await forgetSocialAccountData(env, companyId, { accountKey: r.account_key, network: r.network });
   return rows.length;
@@ -2393,11 +2466,22 @@ async function stopPersonalIn(env: Env, companyId: string, rows: Pick<AccountRow
 /** Somebody left the company: their personal accounts stop there */
 const personalLeft = async (env: Env, companyId: string, userId: string): Promise<number> => stopPersonalIn(env, companyId, await companyAccounts(env.DB, personalScope(userId)), "left");
 
+/** Companies asked at once when a personal account goes: one person can be in dozens */
+const GONE_AT_ONCE = 6;
 /** A personal account's row is gone: what its companies keep of it goes
- *  (row: its network, key and account id) */
-export async function personalAccountGone(env: Env, userId: string, row: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">): Promise<void> {
+ *  (row: its network, key and account id). First what to forget is written
+ *  down for all of them, so the cron does that for one the round doesn't reach
+ *  (social-retention.ts; the cron doesn't cancel cards). waitUntil: only that
+ *  is waited for, the round past the companies goes on after it. */
+export async function personalAccountGone(env: Env, userId: string, row: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">, waitUntil?: (p: Promise<unknown>) => void): Promise<void> {
   await env.DB.prepare(`DELETE FROM social_personal_post WHERE user_id = ? AND account_key = ?`).bind(userId, row.account_key).run().catch(() => {});
-  for (const id of await companiesOf(env.DB, userId)) await stopPersonalIn(env, id, [row], "disconnected").catch(() => 0);
+  const ids = await companiesOf(env.DB, userId);
+  await queueSocialForgets(env.DB, ids, { accountKey: row.account_key, network: row.network });
+  const round = async () => {
+    for (let i = 0; i < ids.length; i += GONE_AT_ONCE) await Promise.all(ids.slice(i, i + GONE_AT_ONCE).map((id) => stopPersonalIn(env, id, [row], "disconnected").catch(() => 0)));
+  };
+  if (waitUntil) waitUntil(round());
+  else await round();
 }
 
 /** A user's account deleted (account.ts): their personal accounts go
@@ -2417,7 +2501,7 @@ export async function forgetPersonalAccounts(env: Env, userId: string): Promise<
 /** One account deleted (only the row as read: a reconnect of it at the
  *  same moment stays) and its tokens revoked; false: gone already.
  *  companyId: its row's (a personal account's scope: gone from every company). */
-export async function disconnectAccount(env: Env | undefined, db: D1Database, companyId: string, row: AccountRow): Promise<boolean> {
+export async function disconnectAccount(env: Env | undefined, db: D1Database, companyId: string, row: AccountRow, waitUntil?: (p: Promise<unknown>) => void): Promise<boolean> {
   const user = userOfScope(companyId);
   if (user && row.network === "linkedin") await dropOldProfiles(env, db, user, row.account_id);
   const gone = await db
@@ -2429,7 +2513,11 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
   // The inbox's private-reply claims of a Meta account go with it (migration 0142)
   if (!user && isMetaNetwork(row.network)) await forgetMetaInbox(db, { companyId, network: row.network, accountId: row.account_id });
   if (env) {
-    if (user) await personalAccountGone(env, user, row);
+    if (user) {
+      const round = personalAccountGone(env, user, row, waitUntil);
+      // (the page's: its tokens are revoked below, also when this fails)
+      await (waitUntil ? round.catch((e) => console.error("personal account not gone everywhere", String((e as Error)?.name || "error").slice(0, 60))) : round);
+    }
     // Before the token is revoked: the social inbox (social/inbox.ts): its
     // state (migration 0141), a Telegram bot's webhook when it is ours, and
     // the account's messages in the company's DO

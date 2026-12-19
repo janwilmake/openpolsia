@@ -240,6 +240,7 @@ const STEP_WORDS: Record<OnboardingStep, [name: string, title: string]> = {
   payDone: ["Stripe form filled in", "Stripe's form finished, for live payments"],
   paid: ["First payment", "A first real payment through our Stripe"],
   social: ["Social connected", "A first social account connected"],
+  posted: ["First post out", "A first post put out from a connected account"],
   voice: ["Ready for voice", "Always allow in their AI (said, or seen: 3 calls in 10 s) and Confirm in the chat on"]
 };
 const WAY_WORDS: Record<Way, [name: string, title: string]> = {

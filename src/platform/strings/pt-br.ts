@@ -80,7 +80,8 @@ export const ptBr: Strings = {
     skip: "Pular",
     go: "Continuar",
     connect: "Conectar {network}",
-    connected: "{network}: {who}, conectado"
+    connected: "{network}: {who}, conectado",
+    soon: "em breve"
   },
   ai: {
     title: "Qual IA você usa?",

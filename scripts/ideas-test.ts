@@ -1233,6 +1233,12 @@ await test("over MCP: a first version brings the offer, going live and whoami to
   promoteFails = false;
   assert.equal((await gus("promoteApp", { company: "f1", app: "site" })).dailyIdeas, undefined);
   assert.equal((await gus("whoami", { company: "f1" })).dailyIdeas, undefined);
+  // The first day's post first (founder-step.ts firstPostWaits): the offer comes once a link to connect an account was asked for, and isn't counted before
+  run(`UPDATE "company" SET created_at = ? WHERE id = 'f1'`, iso(Date.now() - HOUR));
+  assert.equal((await fay("deployApp", { company: "f1", app: "site" })).dailyIdeas, undefined);
+  assert.equal((await fay("promoteApp", { company: "f1", app: "site" })).dailyIdeas, undefined);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM ideas_state WHERE user_id = 'fay'`)[0].n, 0);
+  run(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, ok, ms) VALUES (?, 'f1', 'g_fay', 'Claude', 'connectSocial', 1, 5)`, iso(Date.now()));
   assert.deepEqual((await fay("promoteApp", { company: "f1", app: "site" })).dailyIdeas, { state: "never", offer: true });
   assert.equal((await fay("promoteApp", { company: "f1", app: "site" })).dailyIdeas, undefined, "offered already");
   run(`DELETE FROM ideas_state WHERE user_id = 'fay'`);

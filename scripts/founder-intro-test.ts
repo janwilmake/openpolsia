@@ -528,7 +528,15 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   run(`INSERT INTO founder_step (user_id, step, milestones, company_id, companies, updated_at) VALUES ('u1', 'live', '{}', 'c1', '{"c1":{"step":"live","m":{}}}', ?)`, new Date().toISOString());
   live("c1");
   assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "live", "at most an hour behind");
-  // A page put live makes it again: the answer and the dashboard move on at once (daily ideas first, for a few days: Jan, 18 Dec 2026)
+  // A page put live makes it again: the answer and the dashboard move on at once (on the first day the first post, shown finished: Jan, 19 Dec 2026)
+  const post = (await tool(ada.token, "promoteApp", { app: "site" })).data;
+  assert.equal(post.nextStep?.id, "social", JSON.stringify(post));
+  assert.match(post.nextStep.next, /show it whole/);
+  // The link to connect an account asked for: then daily ideas, for a few days (Jan, 18 Dec 2026)
+  // (the step moves on at that call, not at the hourly run)
+  await tool(ada.token, "connectSocial", { network: "linkedin" });
+  for (let i = 0; i < 50 && q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step === "social"; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "ideas", "the link asked for");
   const p0 = (await tool(ada.token, "promoteApp", { app: "site" })).data;
   assert.deepEqual(p0.nextStep, { id: "ideas", next: "Every morning, your next step by email.", yes: "turn on my daily ideas." }, JSON.stringify(p0));
   // A no to daily ideas: the social accounts

@@ -36,9 +36,21 @@ Only when this business has no company yet. A project that grew inside another c
 
 The business is for someone else (a client, a friend, the person they are meeting): also follow for-someone-else.md (in this skill). It says what to leave out and how to hand it over.
 
+A business they already run (method "existing"): the first post now (below), then step 2. An idea: step 2 at once, then the post.
+
+## The first post
+
+On day one, also before there is a website. Not for a business that is someone else's (a client's): skip it. Never ask the founder to "connect their socials": show them their post; connecting is how it goes out.
+
+1. Write it from what you know (their words, the interview, their page): 2 to 5 short sentences as they'd say it, one idea, nothing invented, no wall of hashtags. A business: what they do, for whom, one true detail, its link. An idea: what they're starting and for whom, and a question ("Who wants to try it?"); with the page's link once it is live.
+2. Show it whole in the chat, then one question: "Shall we put this on your LinkedIn?" X instead when their customers are there. Both take a text post; Instagram, TikTok and YouTube need a picture or a video, so not for the first one (they can paste it there by hand).
+3. Yes: `connectSocial` with that one network gives the link. Already connected (`socialMedia accounts`): skip this.
+4. Connected: the post as a card (`requestApproval` kind post, that channel). It goes out on their approval, from an account connected before it.
+5. One network now. The second one when the first post brought visitors (`getAnalytics`, ?ref=<network>): say how many, then offer it. A no: go on, and don't ask again in this chat.
+
 ## 2. Live in minutes
 
-Only for a company you just made with `createCompany` in this conversation, straight after it, before any research or longer questions:
+Only for a company you just made with `createCompany` in this conversation, before any research or longer questions:
 
 1. `updateCompany`: a short name, a slug and a one-line description you pick from the founder's words. The slug is the address of the website and the email (slug.openpolsia.app, slug@openpolsia.app): lowercase letters and digits, words joined by hyphens, at most 15 characters. Set it now: changing it later breaks the old addresses. Then one line, and wait: "<Name>: your page goes live at <slug>.openpolsia.app in a few minutes, with a sign-up form. OK?" Their yes covers the rest of this step, going live included.
 2. The page: one complete apps/site/index.html from landing-page.md (in this skill): the design direction that fits the business (say it in one line), then its starting page. A clear headline, who it's for, what they get, and the sign-up form (an early-access sign-up for a new idea; contact or order for an existing business). Short is fine: it gets better in step 4.
@@ -67,7 +79,7 @@ Now work it out with the founder (at most two questions at a time: who pays, and
 - **KPIs**: by default visitors, sign-ups, paying customers, revenue; the founder may choose others.
 - For an existing business also: where customers come from now and what probably holds growth back.
 
-Every fact with its source and date ("founder, 14 Dec"); what isn't known stays "unknown", never a guess. Then save the short version with `updateCompany`: `oneLiner`, `stage` and `kpis` (real values only). Keep both up to date without being asked; a chat that only reads writes nothing. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
+Every fact with its source and date ("founder, 14 Dec"); what isn't known stays "unknown", never a guess. Then save the short version with `updateCompany`: `oneLiner`, `stage` and `kpis` (real values only). Keep both current when something in them changes; a chat that only reads writes nothing. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
 
 Then the document "30-Day Growth Plan": for each week, 3 concrete actions of about 15 minutes for the channels above, with ready-to-use texts. Specific to this business and its place. The grow skill picks it up later.
 
@@ -88,7 +100,7 @@ The company has its own address (`whoami`, addresses.email). Mail to it shows in
 
 Pick one channel from the growth plan and do its first action today, together:
 
-- **A post.** Write the exact text with the page's link, as a card (`requestApproval` kind post). The founder's approval posts it from the connected accounts (`connectSocial`), its link tagged per network (?ref=linkedin); other channels get links to post by hand; never say you posted before the card's result has the link. An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`.
+- **A post.** As "The first post" above, with the page's link, as a card (`requestApproval` kind post). The founder's approval posts it from the connected accounts (`connectSocial`), its link tagged per network (?ref=linkedin); other channels get links to post by hand; never say you posted before the card's result has the link. An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`.
 - **Personal outreach email.** Business contacts only. Each one personal and relevant to that recipient, never a mass mailing: say who you are, why you write to them and where you found their address. The law differs per country (some require consent even from businesses): the founder checks theirs first. OpenPolsia sends no cold email (`sendMail` with contactedVia is only for someone who contacted the founder first): show the founder the drafts, and after their yes they go from the founder's own mailbox, through their own Google or Microsoft connection in this chat, or copied by hand. The grow skill's Outreach section has the rest.
 
 The grow skill runs the weekly experiments from here.
@@ -132,5 +144,5 @@ What each tool takes and does, beyond its short description: apps.md (deploy, te
 End every session the same way, in a few lines:
 
 1. What is live, with the links. Only a preview (`whoami` stage previewOnly)? Say so: putting it live is the next step (`promoteApp` on their yes).
-2. The one next step, as one question. The first session, daily ideas not on (`whoami`): daily ideas (3). Else after the first live version: their social accounts (yes: `connectSocial` alone, one at a time; done if `socialMedia accounts` has any), then 3 launch post cards, one per message. Otherwise the newest `nextStep` in this chat's answers (`whoami`, `companyOverview`, `promoteApp` and `testAppWrite` carry it), asked as something you can do now; its yes is `nextStep.yes` (do it) or `nextStep.link` (they open it). No `nextStep`: no sign-ups yet, a post or outreach email (grow skill); nothing to buy, a pre-order offer (launch skill); live payments unfinished (`stripeStatus`), `setupPayments` again; else this week's actions (weekly-review skill).
-3. Daily ideas, in place of the next step: in the first session, with `dailyIdeas` offer true or `nextStep` "ideas". One line: "Shall I check in every morning and email you the next step?" Yes: set it up now (setup-routines skill). No: not again in this chat; give a line to paste next time: "How is <company> doing, and what do I do now?"
+2. The one next step, as one question: the newest `nextStep` in this chat's answers (`whoami`, `companyOverview`, `promoteApp` and `testAppWrite` carry it), asked as something you can do now; its yes is `nextStep.yes` (do it) or `nextStep.link` (they open it). "social": the first post (above), shown whole. No `nextStep`: no sign-ups yet, a post or outreach email (grow skill); nothing to buy, a pre-order offer (launch skill); live payments unfinished (`stripeStatus`), `setupPayments` again; else this week's actions (weekly-review skill).
+3. Daily ideas, in place of the next step: in the first session, with `dailyIdeas` offer true, `nextStep` "ideas", or their no to the post. One line: "Shall I check in every morning and email you the next step?" Yes: set it up now (setup-routines skill). No: not again in this chat; give a line to paste next time: "How is <company> doing, and what do I do now?"

@@ -26,6 +26,7 @@
 import { CLAUDE_APP_IDS } from "../mcp/client-ids";
 import { TOOL_META } from "../mcp/mcp-tool-meta";
 import { notEvalUser } from "./evals";
+import { recordFunnel } from "./paywall";
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
@@ -109,7 +110,7 @@ export interface Step {
   button?: { label: string; say: string } | { label: string; href: string };
   /** A quiet answer beside it, kept as theirs (STEP_SAID_PATH): what, and its words */
   said?: { what: string; label: string };
-  /** Only for the founder's AI, where the dashboard has a button of its own (daily ideas): its line and their yes */
+  /** Only for the founder's AI, where it isn't the dashboard's line (daily ideas, the first post): its line and their yes */
   ai?: { next: string; yes: string };
   /** On it longer than this: stuck */
   after: number;
@@ -132,9 +133,22 @@ export const STEPS = {
   // Get paid: straight to Stripe's form, or back into it (get-paid.ts); the dashboard's own "Get paid" then hides
   payForm: { name: "Finish Stripe's form", track: "paid", next: "Stripe still needs a few details.", button: { label: "Finish it", href: GET_PAID_PATH }, after: DAY },
   offer: { name: "Make something to buy", track: "paid", next: "You can take payments. Make something to buy.", button: ask("Make it", "make something people can buy on my website."), after: 3 * DAY },
-  // The first step once the page is live (Jan, 16 Dec 2026): the accounts first, then the first posts
-  social: { name: "Connect a social", track: "seen", next: "Connect your social accounts so people can find your business.", button: ask("Connect", "show me which social accounts I can connect or create, so people can find my business."), after: 3 * DAY },
-  post: { name: "First post", track: "seen", next: "Your socials are connected. Draft your first 3 launch posts.", button: ask("Draft them", "draft 3 launch posts about my business as post cards for me to approve, one at a time."), after: 3 * DAY },
+  // Get seen, from the first day (Jan, 19 Dec 2026: of 24 founders with an AI
+  // connected none had a link to connect an account): their AI shows a finished
+  // first post, and connecting one account is how it goes out. Its ai line
+  // holds the post itself; the recipe: start-my-business, "The first post"
+  social: {
+    name: "First post: connect an account",
+    track: "seen",
+    next: "Put out your first post.",
+    button: ask("Write it", "write my first post and show it to me, then help me connect the one account it should go out from."),
+    ai: {
+      next: 'Their first post, finished: write it now from what you know of the business (their words, no invented facts, no website needed), show it whole, then ask "Shall we put this on your LinkedIn?" (on X instead, only when their customers are there; no other network for the first one).',
+      yes: "connect that one account, then make this post a card for me to approve."
+    },
+    after: 3 * DAY
+  },
+  post: { name: "First post", track: "seen", next: "Your social account is connected. Draft your first launch post.", button: ask("Draft it", "draft my first launch post about my business as a post card for me to approve."), after: 3 * DAY },
   // Offered once the page is live and the form tested (and nothing begun is half done), for a week, so
   // never "stuck" there; at once when they said "it asks every time"
   voice: { name: "Ready for voice", track: "voice", next: "Want to do this by voice, from your phone? Two settings, one minute.", button: { label: "Show me", href: "/help#voice" }, said: { what: "allow", label: "Always allow is on" }, after: 7 * DAY },
@@ -156,6 +170,12 @@ export interface Now {
   /** A company of their own, and one with an app live */
   company: boolean;
   live: boolean;
+  /** A business they had already, with its own site or socials (createCompany "existing") */
+  existing?: boolean;
+  /** Under another company of theirs (an agency's client): no first-day post from their own accounts */
+  client?: boolean;
+  /** "Later" on the dashboard, still on: the step and until when */
+  later?: { step: string; until: string };
   /** On the waiting list's page, so in Jan's list (waitlist.ts) */
   listed: boolean;
   /** In someone else's company */
@@ -203,12 +223,39 @@ export const IDEAS_FIRST_DAYS = 3;
 
 const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing: "nothing happens", asks: "it asks every time", admin: "the admin has to allow it", live: "the page isn't live", form: "the form saves nothing", pay: "can't pay or buy", voice: "wants to use it by voice" };
 
-/** The one step: online first (daily ideas for a few days once the page is
- *  live), then get seen (the accounts, the first posts), the form, then get
- *  paid when they began it; then daily ideas, then payments. Pure: the
- *  checks and the callers share it. */
+/** The first post comes first for this long after the company was made or
+ *  their AI connected (whichever came last), also before a page is live; then
+ *  at its old place, after daily ideas */
+export const FIRST_POST_DAYS = 1;
+/** A new idea's page goes live in minutes and gives the post its link: the
+ *  post waits this long for it. A business they had already doesn't wait */
+const PAGE_FIRST_MS = HOUR;
+
+/** The one step: the first post on the first day, else online first (daily
+ *  ideas for a few days once the page is live), then get seen (an account,
+ *  the first post), the form, then get paid when they began it; then daily
+ *  ideas, then payments. Pure: the checks and the callers share it. */
 /** How long the first posts are the step once an account is connected; then the next one */
 export const POST_DAYS = 7;
+
+/** The first day's post, still open: "social" (nothing connected, not asked
+ *  yet) or "post" (connected, none out); null: out, asked once and not
+ *  connected, "later" said to it, made for someone else, or the day is over.
+ *  The day: from the later of the company made and an AI connected for the
+ *  first time (connected again: not a new first day). */
+function firstPostOpen(m: Milestones, n: Now, now: number): "social" | "post" | null {
+  const from = [m.company, m.connected ?? n.since].filter((d): d is string => !!d).sort().at(-1);
+  if (m.posted || n.client || !from || now - Date.parse(from) >= FIRST_POST_DAYS * DAY) return null;
+  const step = m.social ? "post" : m.socialAsked ? null : "social";
+  const later = n.later && Date.parse(n.later.until) > now ? n.later : null;
+  if (!step || later?.step === step) return null;
+  // "Later" to a step after it, that day: past the post already (only the last "later" is kept)
+  const said = later ? Date.parse(later.until) - LATER_DAYS * DAY : 0;
+  // (an idea's page comes before its post in the first hour: "later" to the page then says nothing about the post)
+  const pageFirst = later?.step === "live" && !n.existing && !!m.company && said < Date.parse(m.company) + PAGE_FIRST_MS;
+  const past = later && !pageFirst && !["card", "payForm", "social"].includes(later.step) && said >= Date.parse(from);
+  return past ? null : step;
+}
 
 export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boolean } = {}): Place {
   const now = o.now ?? Date.now();
@@ -224,10 +271,16 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     // "It asks me every time": Always allow is the fix, and with it voice
     if (talks && asks && !allowed) return ["voice", n.help!.at];
     if (!n.company) return n.member ? [null] : ["company", m.used];
+    const needsCard = n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY;
+    const halfPaid = paying && !m.payDone && !m.payReady;
+    // The first post on the first day (Jan, 19 Dec 2026), once: a link to
+    // connect an account made and not used, the next step comes
+    const first = needsCard || halfPaid ? null : firstPostOpen(m, n, now);
+    if (first && (n.live || n.existing || !m.company || now - Date.parse(m.company) >= PAGE_FIRST_MS)) return first === "post" ? ["post", m.social, m.postProposed] : ["social", m.company, m.live];
     if (!n.live) return ["live", m.company];
-    if (n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY) return ["card", n.paywall];
+    if (needsCard) return ["card", n.paywall];
     // Halfway through Stripe's form: that first
-    if (paying && !m.payDone && !m.payReady) return ["payForm", m.payForm, m.payAsked];
+    if (halfPaid) return ["payForm", m.payForm, m.payAsked];
     // Daily ideas, early (Jan, 18 Dec 2026): connected, active, a page live
     // and nothing half done, for IDEAS_FIRST_DAYS from its first offer or
     // the first sign of the page (live, a form, visitors: as below), while
@@ -268,7 +321,7 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     : step === "wait" && !n.listed ? "never saw the waiting list: not in Jan's list"
     : n.error ? `the same error again and again: ${n.error}`
     : step === "live" && n.did ? "their AI works on it, nothing live"
-    : (step === "social" || step === "post") && !n.visitors ? "nobody has seen the page"
+    : (step === "social" || step === "post") && n.live && !n.visitors ? "nobody has seen the page"
     : null;
   return { step, since, stuck, reason };
 }
@@ -287,6 +340,9 @@ const OFFER_PATHS = ["/v1/products", "/v1/prices", "/v1/payment_links", "/v1/che
 const WRITES = Object.entries(TOOL_META).filter(([, t]) => !t.annotations.readOnlyHint).map(([name]) => `'${name}'`).join(", ");
 const CLAUDE_IDS = CLAUDE_APP_IDS.map((id) => `'${id}'`).join(", ");
 const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
+
+/** The tools that make a link to connect a social account */
+export const SOCIAL_ASKS: readonly string[] = ["connectSocial", "socialAccountsApp", "connectUnipile", "inviteSocial"];
 
 /** Each gives rows (u: the founder, co: the company, for what is one
  *  company's; k: what, v: when or how many). mine(x): the part of WHERE that
@@ -309,8 +365,11 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'company' AS k, MIN(c.created_at) AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1, 2`,
     // (v: when their AI last used it, for the step of the one they work on)
     `SELECT c.user_id AS u, c.id AS co, '=company' AS k, COALESCE(c.last_used_at, c.created_at) AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, '=existing' AS k, 1 AS v FROM "company" c ${w("c.user_id", "c.method = 'existing' AND c.id NOT IN (SELECT id FROM eval_company)")}`,
     // (2: a live redirect, live too: repo-index.ts)
     `SELECT c.user_id AS u, c.id AS co, '=live' AS k, 1 AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live IN (1, 2)")} GROUP BY 1, 2`,
+    // Under another company of theirs (an agency's client: company-tree.ts)
+    `SELECT c.user_id AS u, c.id AS co, '=client' AS k, 1 AS v FROM company_parent cp ${of("cp")} AND c.user_id = cp.user_id ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT l.user_id AS u, '=listed' AS k, 1 AS v FROM waitlist_contact l ${w("l.user_id")}`,
     `SELECT cm.user_id AS u, '=member' AS k, 1 AS v FROM company_member cm ${w("cm.user_id")} GROUP BY 1`,
     // An open invite to their verified address (waitlist.ts INVITES_SQL)
@@ -344,7 +403,7 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_charge s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.captured > 0")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_shared_charge s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
     // Get seen
-    `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("connectSocial", "socialAccountsApp", "connectUnipile", "inviteSocial"))} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called(...SOCIAL_ASKS))} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(l.created_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'socialOpened' AS k, MIN(l.used_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id", "l.used_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
@@ -353,6 +412,8 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, m.created_at)) AS v FROM "company" c JOIN company_member m ON m.company_id = c.id JOIN social_account s ON s.company_id = 'user:' || m.user_id ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1, 2`,
+    // The first post out, the moment it was (firstPostOut); one from before: the company's own database, hourly
+    `SELECT e.user_id AS u, COALESCE(e.company_id, '') AS co, 'posted' AS k, MIN(e.first_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'first_post'")} GROUP BY 1, 2`,
     // Voice: Always allow, said (STEP_SAID_PATH) or seen: 3 calls of one connection within 10 seconds
     `SELECT e.user_id AS u, 'allowSaid' AS k, e.first_at AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'voice' AND e.feature = 'allow'")}`,
     // (Claude only, by proof: mcp-clients.ts; at least one of the three a change, as reads may run unasked; only this person's calls when one)
@@ -418,6 +479,11 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     .all<{ u: string; v: string; c: string | null }>()
     .then((r) => r.results ?? [])
     .catch(() => []);
+  // "Later" on the dashboard: the first day's post then makes way
+  const laters = await (o.user ? db.prepare(`SELECT user_id AS u, later_step AS step, later_until AS until FROM founder_step WHERE later_until > ?2 AND user_id = ?1`).bind(o.user, at) : db.prepare(`SELECT user_id AS u, later_step AS step, later_until AS until FROM founder_step WHERE later_until > ?1`).bind(at))
+    .all<{ u: string; step: string; until: string }>()
+    .then((r) => new Map((r.results ?? []).map((x) => [x.u, { step: x.step, until: x.until }])))
+    .catch(() => new Map<string, { step: string; until: string }>());
   type Who = { m: Milestones; n: Now };
   const blank = (): Who => ({ m: {}, n: { connected: false, company: false, live: false, listed: false, member: false, paying: false, card: false, visitors: 0, ideasStopped: false } });
   const people = new Map<string, Who & { cos: Map<string, Who & { used?: string; made?: string }> }>();
@@ -465,6 +531,8 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     else if (r.k === "=seen") n.seen = iso(r.v);
     else if (r.k === "=company") n.company = true;
     else if (r.k === "=live") n.live = true;
+    else if (r.k === "=existing") n.existing = true;
+    else if (r.k === "=client") n.client = true;
     else if (r.k === "=paying") n.paying = true;
     else if (r.k === "=listed") n.listed = true;
     else if (r.k === "=member") n.member = true;
@@ -503,6 +571,8 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
   for (const [id, p] of people) {
     // The founder's own, also what only the kept row still has (mcp_call forgets after 30 days)
     for (const c of p.cos.values()) for (const k of OWN) first(c.m, k, p.m[k]);
+    const later = laters.get(id);
+    if (later) for (const w of [p, ...p.cos.values()]) w.n.later = later;
     const companies = new Map<string, CompanyPlace>([...p.cos].map(([co, c]) => [co, { milestones: c.m, now: c.n, place: place(c, [o.posts?.get(co)]) }]));
     const founderPlace = place(p, [...p.cos.keys()].map((co) => o.posts?.get(co)));
     // The company they work on: the one used last (company.last_used_at, which any member's call or a dashboard visit sets too)
@@ -536,7 +606,7 @@ export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: 
       if (!company) kept = { step: row.step, m: JSON.parse(row.milestones), company: row.company_id };
       else if (row.companies) { const c = JSON.parse(row.companies)[company]; if (c) kept = { step: c.step ?? null, m: c.m ?? {}, company }; }
     } catch {}
-    const f = kept ? null : await founderNow(env, userId);
+    const f = kept ? null : await founderNow(env, userId, now);
     const fresh = company ? f?.companies.get(company) : f;
     const step = kept ? kept.step : fresh?.place.step ?? null;
     const shown = step && stepOfId(step) && !(row?.later_step === step && row.later_until && Date.parse(row.later_until) > now) ? (step as StepId) : null;
@@ -606,6 +676,50 @@ export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: str
   if (f) await keepStep(env.DB, f, now);
 }
 
+/** The same for a company's owner, whoever changed it (an admin who connected
+ *  its account), and for one more person. Never throws. */
+export async function refreshOwner(env: Pick<Env, "DB" | "WAITLIST">, companyId: string | null, also: string | null = null): Promise<void> {
+  try {
+    const c = companyId ? await env.DB.prepare(`SELECT user_id AS u FROM "company" WHERE id = ?`).bind(companyId).first<{ u: string }>() : null;
+    for (const u of new Set([c?.u, also])) if (u) await refreshStep(env, u);
+  } catch (e) {
+    console.error("step not refreshed", String(e).slice(0, 120));
+  }
+}
+
+/** Is the first day's post still open in this company (without: the one used
+ *  last)? Then nothing else is offered beside it: the daily ideas' offer
+ *  (mcp.ts) waits for it. One small query for everyone past their first day.
+ *  Never throws; false when it can't be read in time. */
+export async function firstPostWaits(env: Pick<Env, "DB" | "WAITLIST">, userId: string, company?: string | null, now = Date.now()): Promise<boolean> {
+  const read = async () => {
+    const day = new Date(now - FIRST_POST_DAYS * DAY).toISOString();
+    const r = await env.DB.prepare(
+      `SELECT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?1 AND created_at > ?2) OR COALESCE((SELECT MIN(created_at) FROM mcp_grant WHERE user_id = ?1 AND client_id <> 'agent-trial'), '') > ?2 AS early`
+    )
+      .bind(userId, day)
+      .first<{ early: number }>();
+    if (!r?.early) return false;
+    const f = await founderNow(env, userId, now);
+    const c = f?.companies.get(company || f.company || "");
+    return !!c && !!firstPostOpen(c.milestones, c.now, now);
+  };
+  return (await inTime(read)) ?? false;
+}
+
+/** A post just went out from the company (social.ts publishPost): its first
+ *  one is kept with the owner and their step made again, so the dashboard
+ *  and their AI move on now, not at the next hourly run. Never throws. */
+export async function firstPostOut(env: Pick<Env, "DB" | "WAITLIST">, companyId: string, now = Date.now()): Promise<void> {
+  const c = await env.DB.prepare(`SELECT c.user_id AS u FROM "company" c WHERE c.id = ?1 AND NOT EXISTS (SELECT 1 FROM funnel_event e WHERE e.user_id = c.user_id AND e.kind = 'first_post' AND e.feature = ?1)`)
+    .bind(companyId)
+    .first<{ u: string }>()
+    .catch(() => null);
+  if (!c?.u) return;
+  await recordFunnel(env.DB, c.u, "first_post", { feature: companyId, companyId, at: new Date(now).toISOString() });
+  await inTime(() => refreshStep(env, c.u, now));
+}
+
 /** One person's place and milestones, as worked out now, over their kept
  *  row (none yet: the hourly run makes it) */
 export async function keepStep(db: D1Database, f: Founder, now = Date.now()): Promise<void> {
@@ -622,8 +736,8 @@ const keptJson = (m: Milestones, leaveOut: readonly Milestone[] = []) => Object.
 const companiesJson = (f: Founder) => JSON.stringify(Object.fromEntries([...f.companies].map(([id, c]) => [id, { step: c.place.step, m: keptJson(c.milestones, OWN) }])));
 
 /** One person, now: their step and milestones; null: it can't be read */
-export const founderNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Founder | null> =>
-  (await founders(env, { user: userId }).catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)))?.get(userId) ?? null;
+export const founderNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<Founder | null> =>
+  (await founders(env, { user: userId, now }).catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)))?.get(userId) ?? null;
 export const placeNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Place | null> => (await founderNow(env, userId))?.place ?? null;
 
 /** Steps whose button is Get paid's: the dashboard shows no second one */
@@ -730,7 +844,7 @@ export interface PostFacts {
   proposedAt?: string | null;
   postedAt?: string | null;
 }
-/** Companies asked in a run */
+/** Companies asked in a run: the ones used last */
 const ASK_COMPANIES = 50;
 
 /** The first post proposed and the first one out, per company: asked of the
@@ -739,7 +853,8 @@ const ASK_COMPANIES = 50;
 async function readPostFacts(env: Pick<Env, "DB" | "COMPANY_DO">): Promise<Map<string, PostFacts>> {
   const { results } = await env.DB.prepare(
     `SELECT c.id FROM "company" c WHERE c.id NOT IN (SELECT id FROM eval_company) AND (c.id IN (SELECT company_id FROM social_account) OR c.id IN (SELECT company_id FROM unipile_account)
-       OR c.id IN (SELECT m.company_id FROM mcp_call m WHERE ${called("requestApproval", "proposeCard")})) LIMIT ${ASK_COMPANIES}`
+       OR c.id IN (SELECT m.company_id FROM mcp_call m WHERE ${called("requestApproval", "proposeCard")}))
+     ORDER BY COALESCE(c.last_used_at, c.created_at) DESC LIMIT ${ASK_COMPANIES}`
   ).all<{ id: string }>();
   const out = new Map<string, PostFacts>();
   await Promise.all(
