@@ -2434,11 +2434,23 @@ await test("/approvals: the signed-in founder's own confirmations across their c
   assert.equal((await decide(patCf, await stepCookie(cookie, "u1"))).status, 410, "once");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'cf1'`)[0].n, 1);
   assert.ok(q(`SELECT action FROM company_audit WHERE company_id = 'cf1' AND action = 'confirmation.approve'`).length === 1, "in the company's activity");
-  // Decline: no passkey needed, nothing made
-  assert.equal((await decide(quinnCf, cookie, "reject")).status, 303);
+  // Decline: no passkey needed, nothing made. Decided in the list (next, n): on to its next card, only ever one of ours
+  const listed = (id: string, next: string, n: string) => call(`${ORIGIN}/approvals/${id}`, { method: "POST", headers: { cookie, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ decision: "reject", next, n }).toString() });
+  const on = await listed(quinnCf, mikeCf, "1");
+  assert.equal(on.status, 303);
+  assert.equal(on.headers.get("location"), `/approvals?done=${quinnCf}&n=2#${mikeCf}`);
+  assert.equal((await listed(quinnCf, mikeCf, "1")).status, 410, "decided already: said so, not passed over");
+  for (const [next, n, to] of [["https://evil.example", "x", "&n=1"], ["", "99", "&n=99"], [`${mikeCf}\r\nX: y`, "-5", "&n=1"]]) {
+    main.prepare(`UPDATE confirmation SET status = 'pending' WHERE id = ?`).run(quinnCf);
+    assert.equal((await listed(quinnCf, next, n)).headers.get("location"), `/approvals?done=${quinnCf}${to}`);
+  }
   assert.equal(cfRow(quinnCf).status, "declined");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'cf1' AND email = 'quinn@example.com'`)[0].n, 0);
   assert.equal(await pendingCount(DB, "u1"), 0);
+  // Nothing left: confetti only after a decision
+  const end = async (q: string) => (await call(`${ORIGIN}/approvals${q}`, { headers: { cookie } })).text();
+  assert.match(await end(`?done=${quinnCf}&n=2`), /class="bits"[\s\S]*You're all caught up[\s\S]*2 decided just now\./);
+  assert.doesNotMatch(await end("?n=<b>"), /class="bits"|<b>/);
   // The dashboard's header: Approvals, with what waits
   await wait(owner, { action: "invite", email: "rae@example.com", role: "admin", company: "lima" });
   const dash = await (await call(`${ORIGIN}/dashboard`, { headers: { cookie } })).text();
@@ -2507,7 +2519,7 @@ await test("a link-only card waits in the inbox too, with its kind; once it no l
   assert.match(shown, /Live Stripe: Live: stripe_live_request/);
   const cf = q(`SELECT id FROM confirmation WHERE card_id = 'k_live'`)[0].id;
   // No one-click Approve without its details: Review, whose page has the amount, the currency, the customer and what it is
-  assert.match(shown, new RegExp(`<form method="get" action="/approvals/${cf}"><button type="submit" class="primary">Review</button></form>`));
+  assert.match(shown, new RegExp(`<form method="get" action="/approvals/${cf}"><button type="submit" class="primary">Review</button>(<a class="later"[^>]*>Later</a>)?</form>`));
   assert.doesNotMatch(shown, new RegExp(`<form method="post" action="/approvals/${cf}"`));
   cards.cf1[0].payload = { _action: "stripe_live_request", _req: { method: "POST", path: "/v1/invoiceitems", query: "", body: "customer=cus_9&amount=12500&currency=eur&description=Website+June" }, what: "Invoice item for cus_9\nDescription: Website June" };
   const page = await (await call(`${ORIGIN}/approvals/${cf}`, { headers: { cookie } })).text();
