@@ -1,4 +1,4 @@
-# Reddit: ask for access, then the app
+# Reddit: access asked, then the app
 
 A link or text post from the person's own Reddit account, in the one subreddit they named. Code: `src/capabilities/social/social-reddit.ts`, scopes `submit identity`, at most 5 posts a day per business or personal account (`MORE_POSTS_PER_DAY`). Off until `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` and `REDDIT_APP_OWNER` are set.
 
@@ -10,10 +10,7 @@ A link or text post from the person's own Reddit account, in the one subreddit t
 - Never: the same or nearly the same post in several subreddits, or automated posts that are spam.
 - Several blogs say the free API takes no new requests since 31 October 2026 and closes in March 2027. Reddit's pages above don't say so; the commercial form was open on 19 December.
 
-## Jan only
-
-1. A Reddit account for the developer name (an existing one is fine; an old one with some history looks better than a new one).
-2. Send the form below, once.
+**Sent on 19 December 2026.** The answer comes to jan@firmkit.ai. Never send a second one for the same use.
 
 ## The form
 

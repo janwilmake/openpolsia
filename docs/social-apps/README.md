@@ -12,7 +12,7 @@ The code is built for all of them. What's left is each network's approval. One f
 | [YouTube](youtube.md) | No "unverified app" screen or 100-user cap; public videos | Consent screen + scope texts + video (40); YouTube audit form (20) | 1–4 weeks each | Live; branding verified, scopes not yet; uploads private |
 | [Pinterest](pinterest.md) | Pins on a board | Create the app (10); Standard access + video (20) | Trial: days; Standard: 1–2 weeks | Trial access, keys and callbacks on prod (sandbox) since 18 Dec; Standard not asked |
 | [Google Business](google-business.md) | Reviews and replies in the inbox; updates | Quota check (5); after access: OAuth client (10) | Days to 2 weeks | Built; no sign that access was ever asked: check the quota, then send the form |
-| [Reddit](reddit.md) | A post in the subreddit the founder named | Send the form (10), once | Reddit answers only when it fits | Built, off; the form is ready to send |
+| [Reddit](reddit.md) | A post in the subreddit the founder named | None: sent | Reddit answers only when it fits | Built, off. Request sent 19 Dec; never send a second one |
 
 Not here: Unipile (off for now: plans/social-and-ads.md in the Firmkit company files).
 
