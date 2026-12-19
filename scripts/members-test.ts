@@ -23,6 +23,8 @@
 // which card (cardApprover: money and the live Stripe account the owner,
 // the rest an admin; members propose), a colleague's own email
 // (memberSender: internal, no reply needed, no routine).
+import { accountNav } from "../src/platform/pages/account-nav";
+import { APPROVAL_CSS } from "../src/platform/pages/approval-look";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, sign as signData } from "node:crypto";
@@ -2449,6 +2451,8 @@ await test("/approvals: the signed-in founder's own confirmations across their c
   assert.equal(await pendingCount(DB, "u1"), 0);
   // Nothing left: confetti only after a decision
   const end = async (q: string) => (await call(`${ORIGIN}/approvals${q}`, { headers: { cookie } })).text();
+  // The look styles the cards, not the menu: none of the menu's classes (with and without a number) is in it
+  for (const n of [0, 3, null]) for (const m of accountNav({ current: "approvals", email: "q@x.com", brand: null, approvals: n }).matchAll(/ class="([^"]+)"/g)) for (const c of m[1].split(" ")) if (c !== "opn") assert.ok(!new RegExp(`\\.${c}(?![\\w-])`).test(APPROVAL_CSS), `.${c} is the menu's`);
   assert.match(await end(`?done=${quinnCf}&n=2`), /class="bits"[\s\S]*You're all caught up[\s\S]*2 decided just now\./);
   assert.doesNotMatch(await end("?n=<b>"), /class="bits"|<b>/);
   // The dashboard's header: Approvals, with what waits
