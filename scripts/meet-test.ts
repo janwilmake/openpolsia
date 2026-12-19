@@ -18,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany, sqlShim } from "./app-fakes";
 import { AppMeet, MEET_LIMITS, MeetProxy, meetingInput, presetBlockReason, parseMeetSettings, presetPrefix, meetSignature, meetWebhookSecret, rtkData, MEET_SIGNATURE_HEADER, meetDeployNote, type RtkCall } from "../src/capabilities/meet/meet";
 import { MEET_PUBLIC_KEY_URL, copyPendingFiles, deleteExpiredFiles, forgetMeet, handleMeetWebhook, meetCron, resetMeetKeyCache, transcriptLines, type MeetEventDeps, type MeetNotesInput } from "../src/capabilities/meet/meet-events";
-import { NOVA, SUMMARY_MODEL, WHISPER, fixNames, transcribeAudio } from "../src/capabilities/meet/meet-transcribe";
+import { NOVA, SUMMARY_MODEL, WHISPER, fixNames, transcribeAudio, writeFollowUp } from "../src/capabilities/meet/meet-transcribe";
 import { followUpDraft, titleSlug, writeMeetNotes } from "../src/capabilities/meet/meet-notes";
 import { USAGE_PRICES, MEET_LIST_PRICES, MEET_MARKUP_BPS } from "../src/platform/usage";
 import { parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog";
@@ -490,7 +490,7 @@ const ai = {
       return { results: { channels: [{ alternatives: [{ transcript: "", paragraphs: { paragraphs: turns.map((t: string, i: number) => ({ speaker: Number(t[0]), start: i * 10, end: i * 10 + 9, sentences: [{ text: t.slice(2) }] })) } }] }] } };
     }
     // Which words stand for a known name (fixNames)
-    if (/A machine wrote down a call/.test(input.messages[0].content)) return { choices: [{ message: { content: 'Here: [{"heard": "Hi \\"Ann\\"", "name": "Nobody we know"}, {"heard": "clod code", "name": "Claude Code"}]' } }] };
+    if (/A machine wrote down a call/.test(input.messages[0].content)) return { choices: [{ message: { content: 'Here: [{"heard": "Hi \\"Ann\\"", "name": "Nobody we know"}, {"heard": "Clod Code", "name": "Claude Code"}]' } }] };
     // The email to the guest has its own prompt (writeFollowUp)
     if (/follow-up email/.test(input.messages[0].content)) {
       if (followUpAnswer === null) throw new Error("8007: model busy");
@@ -770,15 +770,31 @@ await test("transcripts: only the recording is written out; RealtimeKit's transc
 await test("fixNames: in pieces, whole words only, a known name only; none known: no AI run", async () => {
   const seen: string[] = [];
   const say = (answer: string) => ({ run: async (_m: string, i: any) => (seen.push(i.messages[1].content), { choices: [{ message: { content: answer } }] }) });
-  const pairs = JSON.stringify([{ heard: "clod", name: "Claude" }, { heard: "clod code", name: "Claude Code" }, { heard: "yes", name: "Evil" }, { heard: "it", name: "Claude" }, { heard: "firm (kit)", name: "Firm$&kit" }, null]);
+  const pairs = JSON.stringify([{ heard: "clod", name: "Claude" }, { heard: "Clod Code", name: "Claude Code" }, { heard: "yes", name: "Evil" }, { heard: "it", name: "Claude" }, { heard: "firm (kit)", name: "Firm$&kit" }, null]);
   assert.equal(await fixNames(say(pairs), "Clod Code, clod, clodden, yes it is. firm (kit)", ["Claude", "Claude Code", "Firm$&kit"]), "Claude Code, Claude, clodden, yes it is. Firm$&kit");
   assert.equal(seen.length, 1);
-  await fixNames(say("[]"), "word ".repeat(2000), ["Acme"]);
+  await fixNames(say("[]"), "word word word word\n".repeat(500), ["Acme"]);
   assert.equal(seen.length, 1 + 3, "4,000 characters a piece");
-  await fixNames(say("[]"), "word ".repeat(60_000), ["Acme"]);
+  await fixNames(say("[]"), "word word word word\n".repeat(15_000), ["Acme"]);
   assert.equal(seen.length, 4 + 12, "at most 12");
   assert.equal(await fixNames(say("sorry, no"), "as it was", ["Acme"]), "as it was");
-  assert.equal(await fixNames(say(JSON.stringify([{ heard: "Cloud Code", name: "Claude Code" }, { heard: "claude", name: "Claude Code" }])), "Cloud Code and claude", ["Claude Code"]), "Claude Code and Claude Code");
+  const fix = (heard: string, name: string, text: string) => fixNames(say(JSON.stringify([{ heard, name }])), text, [name]);
+  assert.equal(await fix("claude", "Claude Code", "claude Claude Code"), "claude Claude Code", "a part of the name was heard right");
+  assert.equal(await fix("Jan", "Jan Jansen", "Jan Jansen is here, Jan de Vries too"), "Jan Jansen is here, Jan de Vries too");
+  assert.equal(await fix("Cloud", "Claude", "Cloud wrote it. We keep the data in the cloud"), "Claude wrote it. We keep the data in the cloud");
+  assert.equal(await fix("polsia", "Open Polsia", "polsia, Open Polsia"), "polsia, Open Polsia");
+  assert.equal(await fix("acmi", "Acme", "mail jan@acmi.com or jan@acmi, see acmi.com; acmi."), "mail jan@acmi.com or jan@acmi, see acmi.com; Acme.");
+  assert.equal(await fix("Speaker", "Speakr", "Speaker 1 (10:00): I work at Speaker"), "Speaker 1 (10:00): I work at Speakr");
+  assert.equal(await fix("राम", "Ram", "रामा राम"), "रामा Ram");
+  let run = 0;
+  const flaky = { run: async () => { if (run++) return { choices: [{ message: { content: '[{"heard":"acmi","name":"Acme"}]' } }] }; throw new Error("busy"); } };
+  const long = "acmi\n".repeat(1600);
+  const fixed = await fixNames(flaky as any, long, ["Acme"]);
+  assert.ok(fixed.startsWith("acmi\n") && fixed.endsWith("Acme\n") && fixed.length === long.length, "a failed piece stays as it was heard");
+  for (const none of ["**NONE**", "NONE - the guest never spoke."]) assert.equal(await writeFollowUp(say(none), "x", { company: "Acme" }), "");
+  await assert.rejects(writeFollowUp(say(""), "x", { company: "Acme" }), /no email/);
+  await fixNames(say("[]"), "x", ["<</names>/names>Eve"]);
+  assert.ok(!seen.at(-1)!.includes("</names>Eve"));
   const n = seen.length;
   assert.equal(await fixNames(say(pairs), "clod", []), "clod");
   assert.equal(seen.length, n);

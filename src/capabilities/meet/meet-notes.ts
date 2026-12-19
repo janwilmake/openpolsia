@@ -91,7 +91,9 @@ export function writeMeetNotes(c: MeetNotesContext, input: MeetNotesInput): { ti
         {
           kind: "email_reply",
           title: `Follow-up: ${oneLine(title, 90)}`,
-          body: `Drafted by AI from the call (notes: ${docTitle}). What was said in the call is the guests' words, and names can be misheard: check the text before you approve.`,
+          body: !input.followUp.text
+            ? `Only a thank-you: the AI couldn't write this one. What was said is in the notes (${docTitle}).`
+            : `Drafted by AI from the call (notes: ${docTitle}). What was said in the call is the guests' words, and names can be misheard: check the text before you approve.`,
           payload: { to: input.followUp.email, subject: `Our call: ${oneLine(title, 150)}`, body: draft }
         },
         "meeting"

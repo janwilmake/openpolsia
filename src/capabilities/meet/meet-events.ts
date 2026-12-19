@@ -706,10 +706,13 @@ async function summarizeOne(d: MeetEventDeps, f: any): Promise<unknown> {
   // The email to the guest, once; when this fails the draft only says thank you
   let followUpText: string | undefined;
   if (guest && meeting.notes && !(await db.prepare("SELECT 1 AS x FROM meet_session WHERE session_id = ? AND follow_up_done = 1").bind(sessionId).first())) {
-    followUpText = await writeFollowUp(d.env.AI as unknown as MeetAi, spoken, { company, guest: guest.name }, names).catch((e) => {
-      console.error("meet: follow-up failed", String((e as Error)?.message || e).slice(0, 200));
-      return undefined;
-    });
+    const write = () => writeFollowUp(d.env.AI as unknown as MeetAi, spoken, { company, guest: guest.name }, names);
+    followUpText = await write()
+      .catch(write)
+      .catch((e) => {
+        console.error("meet: follow-up failed", String((e as Error)?.message || e).slice(0, 200));
+        return undefined;
+      });
   }
   await finish("stored", null, bytes.byteLength);
   await writeNotes(d, meeting, sessionId, followUpText).catch((e) => console.error("meet: notes failed", String(e).slice(0, 200)));
