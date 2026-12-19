@@ -52,7 +52,7 @@ import { attestAnswer, attestationMissing } from "../platform/customer-data";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
 import { microsoftOn } from "../platform/types";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
-import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere } from "./auto-connect";
+import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere, sharedLine, socialsShared } from "./auto-connect";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
 import { textBooleans } from "./arg-help";
@@ -1077,6 +1077,15 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const run = isRunCall(name, args, askedArgs);
       if (run) ctx.waitUntil(markRun(env.DB, grant.id));
       const fromView = msg.params?._meta?.[VIEW_CALL] === true;
+      // Joined through the company's Claude organisation, so without a page:
+      // what it may now do with the social accounts they had, once, to them
+      if (auto && ok && companyId && state.company && !files && !run && !fromView) {
+        const shared = await socialsShared(env.DB, grant.user_id, companyId);
+        if (shared.length && !(await inRun(env.DB, grant.id))) {
+          answer = withLine(answer, "yourSocials", sharedLine(state.company.name, shared, issuer));
+          await recordFunnel(env.DB, grant.user_id, "socials_shared", { feature: companyId, companyId });
+        }
+      }
       let introHint = false;
       if (ownAI && !run && !fromView && !offered && companyId && !files && !NO_INTRO_HINT.includes(name)) {
         const always = wentLive || name === "whoami" || name === "overview" || (name === "companyLog" && (args.action ?? "list") === "list");

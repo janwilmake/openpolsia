@@ -667,6 +667,29 @@ await test("an existing account: Ada (an admin here, with her own company) keeps
   assert.notEqual((await call(`${ORIGIN}/dashboard`, { headers: { authorization: `Bearer ${tok}` } })).status, 200);
 });
 
+await test("who joins by it with social accounts of their own connected before: their AI tells them once, with its first answer there; not who was in already or connects one later", async () => {
+  const before = new Date(Date.now() - 3600_000).toISOString();
+  const own = (user: string, key: string, network: string, at: string) =>
+    run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES (?, ?, ?, 't', ?, ?, ?, 'user')`, `user:${user}`, network, key, at, at, key);
+  addUser("u7", "kim@acme-care.com");
+  own("u7", "kim1", "linkedin", before);
+  const tok = await token("kim@acme-care.com");
+  // A scheduled run has nobody to tell: it waits
+  run(`UPDATE mcp_grant SET run_at = ? WHERE user_id = 'u7'`, new Date().toISOString());
+  assert.doesNotMatch((await tool(tok, "listApps")).text, /yourSocials/);
+  run(`UPDATE mcp_grant SET run_at = NULL WHERE user_id = 'u7'`);
+  const first = await tool(tok, "whoami");
+  assert.match(first.text, /yourSocials.*can use the social accounts they connected to their own account \(linkedin\) in full, and so can the other people there\. To stop: .*openpolsia\.com\/dashboard, or leave/);
+  assert.doesNotMatch((await tool(tok, "whoami")).text, /yourSocials/, "once");
+  // Connected after joining: that page said it
+  own("u7", "kim2", "x", new Date(Date.now() + 1000).toISOString());
+  assert.doesNotMatch((await tool(tok, "whoami")).text, /yourSocials/);
+  // In the team before it, by an invite
+  own("u3", "max1", "x", before);
+  assert.doesNotMatch((await tool(await token("max@acme-care.com"), "whoami")).text, /yourSocials/);
+  run(`DELETE FROM social_account WHERE company_id IN ('user:u7', 'user:u3')`);
+});
+
 await test("the owner by it: an admin's work at once, live money and the team's big steps still wait for their own confirm; nothing of their wallet; only this company's approvals are counted", async () => {
   const other = await addConfirmation(DB, { userId: "u1", companyId: "c2", kind: "act", key: "k", title: "Secret thing", askedBy: null, grantId: null, payload: {} });
   assert.ok("id" in other);

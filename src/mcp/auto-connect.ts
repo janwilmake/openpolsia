@@ -34,7 +34,7 @@ import { brandOfHost } from "../platform/brand";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestText, customerDataSince } from "../platform/customer-data";
 import { sha256Hex } from "../platform/encode";
-import { JOIN_SHARES } from "../capabilities/social/personal";
+import { JOIN_SHARES, personalScope } from "../capabilities/social/personal";
 import { companyMembersMax, roleOf } from "../platform/members";
 import { readCapped } from "../platform/net-guard";
 import type { Env } from "../platform/types";
@@ -462,3 +462,27 @@ export const autoRefusal = (companyName: string, origin: string): string =>
 /** For the AI, in the instructions. name: the company, as they name it */
 export const autoInstructions = (name: string): string =>
   `This connection came in through the team's Claude organisation: it works on the company "${name}" only. Every call works on it; there is no other company, account or wallet here. ${JOIN_SHARES(name)}`;
+
+/** Who joined this way saw no page. When they had social accounts of their own
+ *  connected before that, the company can use those at once
+ *  (social/personal.ts): the networks, for their AI to tell them with its
+ *  first answer here. Empty: nothing to tell, or told since they joined
+ *  (funnel_event socials_shared). Never throws. */
+export async function socialsShared(db: D1Database, userId: string, companyId: string): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT a.network FROM company_member m JOIN social_account a ON a.company_id = ?3 AND a.connected_at < m.created_at
+        WHERE m.company_id = ?2 AND m.user_id = ?1
+          AND EXISTS (SELECT 1 FROM claude_org_person p WHERE p.user_id = ?1 AND p.company_id = ?2 AND p.joined = 1)
+          AND NOT EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = ?1 AND f.kind = 'socials_shared' AND f.feature = ?2 AND f.last_at >= m.created_at)
+        ORDER BY a.network`
+    )
+    .bind(userId, companyId, personalScope(userId))
+    .all<{ network: string }>()
+    .catch(() => ({ results: [] }));
+  return (results ?? []).map((r) => r.network);
+}
+
+/** What their AI tells them then */
+export const sharedLine = (companyName: string, networks: string[], origin: string): string =>
+  `Tell the person this now, in one sentence: "${companyName}" can use the social accounts they connected to their own account (${networks.join(", ")}) in full, and so can the other people there. To stop: disconnect the account on ${origin}/dashboard, or leave the company.`;
