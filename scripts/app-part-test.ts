@@ -22,7 +22,11 @@ import { build, type Metafile } from "esbuild";
 // where every sandbox is built (apps.ts trusted), and what a version runs
 // without is said wherever it shows (never silent), 5 KB; judging the old
 // versions by the company's history went behind late() (app-trust.ts)
-const MAX_FIRST_KB = 1315;
+// 1316: credit moved to the ad balance and back (19 Dec 2026, #793): the walk
+// over a wallet's lots (credit-lots.ts) knows it, 1 KB. That walk is here
+// because wallet.ts and billing-cycle.ts are; the two that only a daily cron
+// and the wallet tool ask (expireCredits, expiringView) could go behind late()
+const MAX_FIRST_KB = 1316;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 const MAX_DOOR_KB = 380;
