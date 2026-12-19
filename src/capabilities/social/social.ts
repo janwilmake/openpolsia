@@ -240,6 +240,14 @@ export function socialAvailable(env: Partial<Env> | undefined, network: SocialNe
   if (isMoreNetwork(network)) return moreAvailable(env, network);
   return true;
 }
+/** Whether this company can connect it now. Meta's networks wait for its app
+ *  review: with META_TEST_COMPANIES set, only those companies (ours, for the
+ *  review's tests) get a connect link; Meta would refuse anyone else. */
+export function connectOpen(env: Partial<Env> | undefined, network: SocialNetwork, companyId: string): boolean {
+  if (!socialAvailable(env, network)) return false;
+  if (!isMetaNetwork(network) || env?.META_TEST_COMPANIES === undefined) return true;
+  return !!companyId && env.META_TEST_COMPANIES.split(",").some((id) => id.trim() === companyId);
+}
 export const notAvailable = (network: SocialNetwork) =>
   network === "gbp" ? GBP_NOT_AVAILABLE : `Not available yet: ${NETWORK_LABEL[network]} app pending approval.`;
 
@@ -1984,7 +1992,7 @@ export function socialTools(ctx: ToolContext) {
       execute: async ({ network, add, inbox }) => {
         if (inbox !== undefined) return inboxSwitch(ctx, network, inbox);
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
-        if (!socialAvailable(ctx.env, network)) {
+        if (!connectOpen(ctx.env, network, ctx.companyId)) {
           return {
             error: `${notAvailable(network)} Until then a post card gives the founder ${isMoreNetwork(network) ? MORE_MEANWHILE[network] : `a link that opens ${NETWORK_LABEL[network]}${network === "tiktok" ? "'s upload page" : " with the text filled in"}`}.`
           };
@@ -2025,7 +2033,7 @@ export function socialTools(ctx: ToolContext) {
           const available = socialAvailable(ctx.env, network);
           const mine = rows.filter((r) => r.network === network);
           if (!mine.length) {
-            accounts.push({ network, status: available ? "not connected" : notAvailable(network), postsToday: 0, postsPerDay: POSTS_PER_DAY[network] });
+            accounts.push({ network, status: connectOpen(ctx.env, network, ctx.companyId) ? "not connected" : notAvailable(network), postsToday: 0, postsPerDay: POSTS_PER_DAY[network] });
             continue;
           }
           const first = mine.find((r) => r.owner_kind === "founder") || null;

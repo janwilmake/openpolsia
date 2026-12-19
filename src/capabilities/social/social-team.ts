@@ -65,6 +65,7 @@ import {
   disconnectAccount,
   isSocialNetwork,
   networkList,
+  connectOpen,
   socialAvailable,
   socialLinkOrigin,
   type AccountRow,
@@ -670,7 +671,7 @@ export function teamTools(ctx: ToolContext) {
         // No page that asks for a password from ChatGPT or Claude (mcp-claude.ts networksFor)
         const allowed = networksFor(ctx.mcp, askedFor);
         if (askedFor.length && !allowed.length) return { error: ctx.mcp.chatgpt ? chatGptRefusal(ctx.mcp.origin, "inviteSocial") : claudeRefusal(ctx.mcp.origin) };
-        const offered = allowed.filter((n) => socialAvailable(ctx.env, n));
+        const offered = allowed.filter((n) => connectOpen(ctx.env, n, ctx.companyId));
         if (!offered.length) return { error: networks?.length === 1 && networks[0] === "tiktok" ? "TikTok isn't offered to colleagues: TikTok wants the creator to choose each post's audience themselves." : "None of these networks is available yet." };
         if (!(await reserveDailyLimit(ctx.db, `social_invites:${ctx.mcp.grantId}`, INVITES_PER_DAY))) return { error: `This connection made ${INVITES_PER_DAY} invites today, the most a day (UTC). Try again tomorrow.` };
         const token = "opsi_" + b64url(crypto.getRandomValues(new Uint8Array(32)));

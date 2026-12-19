@@ -174,6 +174,7 @@ import {
   notAvailable,
   revokeUnstored,
   saveAccount,
+  connectOpen,
   socialAvailable,
   socialLinkOrigin,
   tiktokWithoutPosting,
@@ -327,7 +328,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return expired();
   const owner = await linkOwner(env, link);
   if (!owner) return revoked();
-  if (!socialAvailable(env, network)) return state("Not available yet", notAvailable(network), 503);
+  if (!connectOpen(env, network, link.company_id)) return state("Not available yet", notAvailable(network), 503);
   const origin = connectOrigin(env, url);
   if (!origin) return state("Not allowed", "Open this link on the address your agent gave.", 400);
   // Only a site registered with the network (TikTok: firmkit.cc only;
@@ -517,6 +518,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env, link);
   if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  if (!connectOpen(env, network, link.company_id)) return state("Not available yet", notAvailable(network), 503);
   // From here on the page names the company the account was going to, and how to try again
   const retry = link.invite_id ? "Open the invite link again." : link.social_link_id ? "Open the social link again and click Connect." : again;
   const failed = (line: string, status: number) => state(`Not connected to ${owner.companyName}`, line, status);
@@ -759,7 +761,7 @@ async function invitePage(request: Request, env: Env, url: URL, token: string): 
   if (!origin) return state("Not allowed", "Open this link on the address you were given.", 400);
   const used = networkList(inv.used_networks);
   // TikTok isn't offered to colleagues (social-team.ts INVITE_NETWORKS)
-  const offered = networkList(inv.networks).filter((n) => n !== "tiktok" && socialAvailable(env, n));
+  const offered = networkList(inv.networks).filter((n) => n !== "tiktok" && connectOpen(env, n, inv.company_id));
   /** The code of the invite email we sent (only that email's link has it), when it is this invite's */
   const codeOf = async (v: string | null) => (v && inv.verify_hash && /^[A-Za-z0-9_-]{43}$/.test(v) && timingSafeEqual(await verifyHash(v), inv.verify_hash) ? v : "");
   const view = async (status: number, o: { error?: string; done?: string; code?: string } = {}) => {
@@ -891,6 +893,8 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     .bind(id, ...actors, network, Date.now())
     .first<ChoiceRow>();
   if (!row) return state("Not connected", `This choice expired, was used, or isn't yours. ${again}`, 400);
+  // Signed in before META_TEST_COMPANIES was set: nothing stored (the choice expires by itself)
+  if (isMetaNetwork(network) && !connectOpen(env, network, row.company_id)) return state("Not available yet", notAvailable(network), 503);
   let kept: unknown = null;
   try {
     kept = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, PAGES_NAME(network), row.pages_enc)) || "null");

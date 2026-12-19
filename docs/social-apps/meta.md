@@ -33,7 +33,7 @@ If the dashboard won't add these to the Threads app, make one Business app "Firm
 | Terms of service URL | `https://firmkit.ai/terms` |
 | User data deletion | Data deletion callback URL: `https://firmkit.ai/connect/meta/data-deletion` |
 | Category | Business and pages |
-| App icon | `public/logo-1024.png` |
+| App icon | `public/logo-1024.png` with the white made transparent (Meta refuses a white background); set on 19 Dec |
 | Website (Add platform) | `https://firmkit.ai` |
 
 **Callbacks.** Three hosts each: `firmkit.ai`, `firmkit.cc`, `openpolsia.com`.
@@ -57,7 +57,7 @@ Each callback checks Meta's `signed_request` with that app's secret, deletes eve
 
 Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Threads needs nothing per account. Each event is checked against its own app's secret (`X-Hub-Signature-256`; Pages and Instagram: the Meta app's, Threads: its own) before it is read.
 
-**Claude, before the recording:** `META_APP_ID`, `META_APP_SECRET`, `INSTAGRAM_LOGIN_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN` and `META_INBOX=1` on prod; migrations `0141_social_inbox.sql` and `0142_meta_inbox.sql` applied. From then on Instagram and Facebook show as connectable for everyone; until approval Meta refuses anyone without a role on the app. Accepted for the review's weeks.
+**Claude, before the recording:** `META_APP_ID`, `META_APP_SECRET`, `INSTAGRAM_LOGIN_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN` and `META_INBOX=1` on prod; migrations `0141_social_inbox.sql` and `0142_meta_inbox.sql` applied. **`META_TEST_COMPANIES` goes on first**: the ids (comma-separated) of "Firmkit Review" and "Firmkit". Until "Firmkit Review" exists (section 2) only Firmkit's; its id is added before Jan connects. Only those companies can then connect Instagram, Facebook and Threads; everyone else still reads "pending approval", since Meta would refuse them.
 
 ## 2. Test accounts (20 min)
 
@@ -72,7 +72,7 @@ Passwords go in 1Password and only into Meta's form, never in this repo.
 
 Context, the same first line for each: *"Firmkit lets a small business run its own social accounts from its AI assistant (such as Claude). The owner connects their own Instagram professional account, Facebook Page or Threads profile. The assistant drafts posts and replies; nothing is published or sent until the owner approves it."*
 
-Request Advanced Access for each. "Scene" is the screencast scene that shows it (upload the same video to each).
+Meta wants one successful API call per permission within 30 days before submitting, and logs it up to 2 days later (the request button stays grey until then): connect the test accounts and run every scene once, at least 2 days before submitting. Request Advanced Access for each. "Scene" is the screencast scene that shows it (upload the same video to each).
 
 **Instagram**
 - `instagram_basic` (scenes 1, 4): Read the professional account's id and username, to show the owner which account is connected and to publish to it.
@@ -143,5 +143,6 @@ If Meta writes that the Google sign-in asked for a code, reply with a fresh code
 ## After approval
 
 1. Jan: App Mode → **Live**.
-2. Claude: keys stay as set; `META_LOGIN_CONFIG_ID` only if a Facebook Login for Business configuration is used (then its permissions must include all the Page permissions above: they replace our scope).
-3. Claude: one approved post and one reply per network from Firmkit's own accounts; founders connected before get a hint to connect again (`socialMedia accounts` shows it).
+2. Claude: delete `META_TEST_COMPANIES` (every company can connect), and set the three networks to `everyone` in `src/platform/business-fit.ts`; then the public pages that still say "waiting for Meta" or "soon": `src/platform/pages/capabilities.ts`, `guides.ts` and `for-doors.ts`.
+3. Claude: keys stay as set; `META_LOGIN_CONFIG_ID` only if a Facebook Login for Business configuration is used (then its permissions must include all the Page permissions above: they replace our scope).
+4. Claude: one approved post and one reply per network from Firmkit's own accounts; founders connected before get a hint to connect again (`socialMedia accounts` shows it).
