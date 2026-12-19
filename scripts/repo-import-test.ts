@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, hostBlobPage, hostRawFile, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
@@ -1149,6 +1149,157 @@ await test("move: an empty repo moves as an empty repo", async () => {
   const copied = await copyRepoFrom(b.ctx, src);
   assert.ok(!isErr(copied), JSON.stringify(copied));
   assert.ok(rowOf(b.sql, "blank"));
+});
+
+// ---------- Large repos: the pages after a push ----------
+
+/** A repo of `files` (path -> text) pushed by git, its push link in use */
+async function pushedRepo(files: Record<string, string>) {
+  const c = company();
+  assert.ok(!isErr(await createRepo(c.ctx, { name: "big" })));
+  const work = join(ROOT, "big-" + c.companyId);
+  mkdirSync(work, { recursive: true });
+  git(work, ["init", "-q", "-b", "main"]);
+  const push = (change: Record<string, string>) => {
+    for (const [p, text] of Object.entries(change)) {
+      mkdirSync(join(work, p, ".."), { recursive: true });
+      writeFileSync(join(work, p), text);
+    }
+    git(work, ["add", "-A"]);
+    git(work, ["commit", "-q", "-m", "Push"]);
+    git(work, ["push", "-q", artDir(c.companyId, "big"), "main"]);
+  };
+  push(files);
+  c.sql.exec("UPDATE repo SET push_until = ? WHERE name = 'big'", Date.now() + 3600_000);
+  // Counts the folder reads; `hold` makes the ones of these folders wait
+  const reads: string[] = [];
+  const gets = { n: 0 };
+  let atOnce = 0;
+  const most = { n: 0 };
+  let hold: (hash: string) => Promise<void> = async () => {};
+  c.ctx.artifacts = {
+    ...(ART.artifacts as any),
+    get: async (name: string) => {
+      gets.n++;
+      const r = (await ART.artifacts.get(name)) as any;
+      return {
+        ...r,
+        readTree: async (hash: string) => {
+          reads.push(hash);
+          most.n = Math.max(most.n, ++atOnce);
+          try {
+            await hold(hash);
+            await new Promise((ok) => setTimeout(ok, 1));
+            return await r.readTree(hash);
+          } finally {
+            atOnce--;
+          }
+        }
+      };
+    }
+  } as any;
+  const treeOf = (path: string) => out(work, ["rev-parse", `HEAD:${path}`]);
+  return { ...c, work, push, reads, gets, most, treeOf, setHold: (f: typeof hold) => void (hold = f) };
+}
+const listed = async (sql: any) => {
+  for (let i = 0; i < 2000 && rowOf(sql, "big").files === null; i++) await new Promise((ok) => setTimeout(ok, 5));
+  return rowOf(sql, "big").files as string | null;
+};
+const namesOf = (p: any) => p.entries.map((e: any) => e.name + (e.dir ? "/" : "")).join(" ");
+
+await test("a page after a push doesn't wait for the whole file list: it reads the folder it shows; the count comes with the list", async () => {
+  const files: Record<string, string> = { "README.md": "# Big", "a/b/deep.txt": "deep" };
+  for (let i = 0; i < 60; i++) files[`lib/d${i}/x.js`] = "x" + i;
+  const r = await pushedRepo(files);
+  let go!: () => void;
+  const gate = new Promise<void>((ok) => (go = ok));
+  const top = new Set([r.treeOf(""), r.treeOf("a"), r.treeOf("a/b")]);
+  r.setHold((hash) => (top.has(hash) ? Promise.resolve() : gate));
+  const page = (await hostRepoPage(r.ctx, "big", true)) as any;
+  assert.equal(namesOf(page), "a/ lib/ README.md");
+  assert.equal(page.readme.text, "# Big");
+  assert.equal(page.commits.length, 1);
+  assert.equal(page.repo.files, null, "not counted yet");
+  assert.equal(rowOf(r.sql, "big").files, null);
+  assert.equal(namesOf(await hostRepoPage(r.ctx, "big", true, "a/b")), "deep.txt");
+  // A file, a folder asked for as a file, a path that isn't there
+  assert.equal(Buffer.from(((await hostBlobPage(r.ctx, "big", true, "a/b/deep.txt", true)) as any).content, "base64").toString(), "deep");
+  assert.deepEqual(await hostBlobPage(r.ctx, "big", true, "a/b", true), { redirect: "tree", repo: "big" });
+  assert.deepEqual(await hostRepoPage(r.ctx, "big", true, "README.md"), { redirect: "blob", repo: "big" });
+  for (const gone of ["nope", "a/nope", "README.md/x", "a/b/deep.txt/x"]) {
+    assert.equal(await hostRepoPage(r.ctx, "big", true, gone), null, gone);
+    assert.equal(await hostBlobPage(r.ctx, "big", true, gone, true), null, gone);
+    assert.equal(await hostRawFile(r.ctx, "big", true, gone), null, gone);
+  }
+  // A visitor sees nothing of a private repo
+  assert.equal(await hostRepoPage(r.ctx, "big", false), null);
+  go();
+  assert.equal(Object.keys(JSON.parse((await listed(r.sql))!)).length, 62);
+  assert.equal(((await hostRepoPage(r.ctx, "big", true)) as any).repo.files, 62);
+  assert.ok(r.most.n > 4 && r.most.n <= 18, "folders are read side by side: " + r.most.n);
+  // The next push: only the folders it changed
+  r.reads.length = 0;
+  r.push({ "lib/d7/x.js": "changed" });
+  const ctx2 = { ...r.ctx };
+  assert.ok(!isErr(await commitFolder(ctx2, { repo: "big", message: "Bring it in" })));
+  assert.deepEqual(new Set(r.reads), new Set([r.treeOf(""), r.treeOf("lib"), r.treeOf("lib/d7")]));
+});
+
+await test("a repo with more files than the list holds: every folder is there, its files open, the page says 5,000+; a folder seen before needs no read", async () => {
+  const files: Record<string, string> = { "zz/last.txt": "last", "zz/sub/more.txt": "more", "top.txt": "top" };
+  for (let i = 0; i < 5100; i++) files[`many/d${i % 50}/f${i}.txt`] = String(i);
+  const r = await pushedRepo(files);
+  assert.equal(namesOf(await hostRepoPage(r.ctx, "big", true)), "many/ zz/ top.txt");
+  assert.equal(Object.keys(JSON.parse((await listed(r.sql))!)).length, 5000);
+  const page = (await hostRepoPage(r.ctx, "big", true)) as any;
+  assert.equal(namesOf(page), "many/ zz/ top.txt");
+  assert.deepEqual([page.repo.files, page.repo.filesCut], [5000, true]);
+  assert.equal(namesOf(await hostRepoPage(r.ctx, "big", true, "zz")), "sub/ last.txt");
+  assert.equal(((await hostRawFile(r.ctx, "big", true, "zz/sub/more.txt")) as any).text, true);
+  r.gets.n = 0;
+  assert.equal(namesOf(await hostRepoPage(r.ctx, "big", true, "zz")), "sub/ last.txt");
+  assert.equal(r.gets.n, 0, "from memory");
+});
+
+await test("Artifacts down while a page reads a folder: an answer to try again, not \"not found\"; a visitor isn't told the repo exists", async () => {
+  const r = await pushedRepo({ "src/a.js": "a" });
+  r.setHold(async () => {
+    throw new Error("Artifacts is down");
+  });
+  const route = (path: string, owner: boolean) =>
+    handleRepoHostRoute(r.ctx, new Request("https://do/repos-host/" + path, { headers: { "x-repos-owner": owner ? "1" : "0" } }), new URL("https://do/repos-host/" + path));
+  assert.equal((await route("repo?name=big&path=src", true)).status, 503);
+  assert.equal((await route("repo?name=big&path=src", false)).status, 404);
+});
+
+await test("a page doesn't wait for a commit that is running", async () => {
+  const r = await pushedRepo({ "README.md": "# Big", "src/a.js": "a" });
+  let go!: () => void;
+  const gate = new Promise<void>((ok) => (go = ok));
+  await hostRepoPage(r.ctx, "big", true);
+  await listed(r.sql);
+  r.push({ "src/b.js": "b" });
+  const root = r.treeOf("");
+  r.setHold((hash) => (hash === root ? Promise.resolve() : gate));
+  const commit = commitFolder(r.ctx, { repo: "big", message: "Wait" });
+  await new Promise((ok) => setTimeout(ok, 50));
+  const page = await Promise.race([hostRepoPage(r.ctx, "big", true), new Promise((ok) => setTimeout(() => ok(null), 2000))]);
+  assert.ok(page, "it waited");
+  go();
+  await commit;
+});
+
+await test("the last commit's files can't be read: no commit (its executable files would lose their mode)", async () => {
+  const r = await pushedRepo({ "README.md": "# Big", "run.sh": "echo hi" });
+  assert.ok(!isErr(await commitFolder(r.ctx, { repo: "big", message: "Merge" })));
+  const head = rowOf(r.sql, "big").last_commit;
+  // As after a page saw a push that went back to the documents' commit
+  r.sql.exec("UPDATE repo SET files = NULL, exec = NULL WHERE name = 'big'");
+  r.sql.exec("UPDATE document SET content = 'edited' WHERE title = 'README.md'");
+  r.ctx.artifacts = { ...(r.ctx.artifacts as any), get: async () => { throw new Error("Artifacts is down"); } } as any;
+  const res = await commitFolder(r.ctx, { repo: "big", message: "No" });
+  assert.ok(isErr(res) && /try again/.test(res.error), JSON.stringify(res));
+  assert.equal(rowOf(r.sql, "big").last_commit, head);
 });
 
 globalThis.fetch = realFetch;
