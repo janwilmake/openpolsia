@@ -8,7 +8,7 @@ Until the env vars and the secret below are set, WhatsApp answers "Not available
 
 ## Jan: once
 
-1. **Meta Business Verification of the BV.** business.facebook.com → the BV's business portfolio → Security Center → Start verification (KvK extract, a document with the address). 1 to 5 working days.
+1. **Meta Business Verification of the BV**: done 18 December 2026 (portfolio "Wilmake B.V.").
 2. **A new Meta app** (developers.facebook.com → My Apps → Create app): use case "Other", type "Business", the BV's portfolio. No "WhatsApp" or "Meta" in its name: founders see it in the popup. Call it "Firmkit".
    - Add the WhatsApp product. WhatsApp → Quickstart → Become a Tech Provider → Start onboarding → **Independent Tech Provider**.
    - Settings → Basic: privacy policy URL `https://firmkit.ai/privacy`, terms `https://firmkit.ai/terms`, data deletion URL `https://firmkit.ai/privacy`, app icon, category Business.

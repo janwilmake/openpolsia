@@ -81,6 +81,7 @@ import { decideCard, postDueScheduled } from "../src/platform/cards";
 import { approvedMedia } from "../src/capabilities/social/approved-media";
 import { linkCardDecision } from "../src/capabilities/payments/stripe-approval-link";
 import { postSeen } from "../src/capabilities/social/post-approval";
+import { ALL_BRANDS } from "../src/platform/brand";
 import {
   accountProfile,
   blueskyFacets,
@@ -93,6 +94,7 @@ import {
   saveAccount,
   socialPublisher,
   tiktokChunks,
+  SOCIAL_SITES,
   socialLinkOrigin,
   tiktokTiming,
   xLength,
@@ -1374,12 +1376,13 @@ await test("TikTok: the link is on firmkit.cc for an openpolsia.com connection (
   assert.equal(socialLinkOrigin("https://firmkit.cc", "tiktok"), FK);
   assert.equal(socialLinkOrigin("https://firmkit.ai", "tiktok"), FK);
   assert.equal(socialLinkOrigin("http://localhost:8787", "tiktok"), "http://localhost:8787", "wrangler dev keeps its own origin");
-  // The other networks: on the site the connection used when its callbacks are
-  // registered there; firmkit.ai's aren't yet, so its links are on firmkit.cc
+  // The other networks: on the site the connection used, its callbacks are
+  // registered there (every brand's own site, and Firmkit's former one)
+  for (const b of ALL_BRANDS) assert.ok(SOCIAL_SITES.includes(b.siteDomain), b.siteDomain);
   assert.equal(socialLinkOrigin("https://openpolsia.com", "linkedin"), "https://openpolsia.com");
   assert.equal(socialLinkOrigin("https://firmkit.cc", "x"), "https://firmkit.cc");
-  assert.equal(socialLinkOrigin("https://firmkit.ai", "linkedin"), "https://firmkit.cc");
-  assert.equal(socialLinkOrigin("https://firmkit.ai"), "https://firmkit.cc", "a colleague's invite page");
+  assert.equal(socialLinkOrigin("https://firmkit.ai", "linkedin"), "https://firmkit.ai");
+  assert.equal(socialLinkOrigin("https://firmkit.ai"), "https://firmkit.ai", "a colleague's invite page");
   assert.equal(socialLinkOrigin("http://localhost:8787", "x"), "http://localhost:8787");
   const r = await tool("connectSocial", { network: "tiktok" });
   assert.equal(r.isError, false, r.text);
