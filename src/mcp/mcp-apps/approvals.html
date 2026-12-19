@@ -5,58 +5,81 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Approvals</title>
 <style>
+  /* The look of /approvals on the website (platform/pages/approval-look.ts): change both */
   :root {
     --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
     --forest: #2f5d46; --on-forest: #f7f5ef; --leaf: rgba(47, 93, 70, 0.08); --rust: #9a3b1d; --rust-bg: rgba(154, 59, 29, 0.08);
     --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    --sheet: #f7f5ef; --msg: #fff; --press: #1c1b17; --on-press: #f7f5ef; --round: rgba(255, 255, 255, .72); --shadow: 0 1px 2px rgba(20, 19, 15, .05), 0 8px 28px rgba(20, 19, 15, .07); --back: radial-gradient(120% 70% at 0 0, #e6eee4 0, transparent 60%), radial-gradient(110% 80% at 100% 8%, #a9c4b2 0, transparent 62%), linear-gradient(170deg, #c9dacd, #dfe7d9 55%, #b7cdbd);
     color-scheme: light dark;
   }
-  :root[data-theme="dark"] { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  :root[data-theme="dark"] { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); --sheet: #1b1f1a; --msg: #242923; --press: #ecebe5; --on-press: #14130f; --round: rgba(236, 235, 229, .12); --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .25); --back: radial-gradient(120% 70% at 0 0, #24372c 0, transparent 60%), radial-gradient(110% 80% at 100% 8%, #2f5d46 0, transparent 58%), linear-gradient(170deg, #16211a, #101510 60%, #1b2a20); }
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); --sheet: #1b1f1a; --msg: #242923; --press: #ecebe5; --on-press: #14130f; --round: rgba(236, 235, 229, .12); --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .25); --back: radial-gradient(120% 70% at 0 0, #24372c 0, transparent 60%), radial-gradient(110% 80% at 100% 8%, #2f5d46 0, transparent 58%), linear-gradient(170deg, #16211a, #101510 60%, #1b2a20); }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--sans); }
+  html, body { margin: 0; color: var(--ink); font: 15px/1.5 var(--sans); }
+  html { background: var(--back) fixed; }
   body { padding: 14px; overflow-x: hidden; }
-  .top { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
-  h1 { font: 400 20px/1.2 var(--serif); margin: 0; }
-  .count { color: var(--muted); font-size: 13px; }
-  .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--paper); touch-action: pan-y; user-select: none; transition: transform .2s ease, opacity .2s ease; position: relative; }
+  h1 { margin: 0; }
+  .top { display: flex; align-items: center; gap: 14px; margin: 0 4px 22px; font-size: 13.5px; }
+  .bar { flex: 1; height: 4px; border-radius: 4px; background: var(--round); overflow: hidden; }
+  .bar i { display: block; width: 0; height: 100%; border-radius: 4px; background: var(--press); transition: width .3s ease; }
+  .card { position: relative; border-radius: 26px; padding: 18px 16px 16px; background: var(--sheet); box-shadow: var(--shadow); touch-action: pan-y; user-select: none; transition: transform .2s ease, opacity .2s ease; }
   .card.dragging { transition: none; }
-  .card.money { border-color: var(--rust); }
+  /* The cards behind it */
+  .behind::before, .behind::after { content: ""; position: absolute; z-index: -1; left: 18px; right: 18px; top: -8px; height: 60px; border-radius: 24px 24px 0 0; background: var(--sheet); opacity: .75; }
+  .behind::after { left: 36px; right: 36px; top: -15px; opacity: .45; }
+  #main { position: relative; z-index: 0; }
   .tag { display: inline-block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--forest); background: var(--leaf); border-radius: 999px; padding: 2px 9px; }
   .money .tag { color: var(--rust); background: var(--rust-bg); }
   .from { color: var(--muted); font-size: 12px; margin-left: 6px; }
-  h2 { font: 400 22px/1.25 var(--serif); margin: 10px 0 6px; overflow-wrap: anywhere; }
+  h2 { font: 700 24px/1.18 var(--serif); letter-spacing: -.4px; margin: 10px 0 6px; overflow-wrap: anywhere; text-wrap: balance; }
   .body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; }
-  .rows { margin: 8px 0; font-size: 13px; }
-  .row { display: flex; gap: 8px; padding: 3px 0; border-top: 1px solid var(--line); }
+  .rows { margin: 10px 0; padding: 6px 14px; border-radius: 18px; background: var(--msg); font-size: 13.5px; }
+  .row { display: flex; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
   .row:first-child { border-top: 0; }
   .k { color: var(--muted); min-width: 64px; flex: none; }
   .v { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-  .text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--leaf); border-radius: 8px; padding: 10px 12px; margin: 8px 0; max-height: 260px; overflow-y: auto; user-select: text; }
-  textarea, input[type=text] { width: 100%; font: 14px/1.5 var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; margin: 8px 0; resize: vertical; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--msg); border-radius: 18px; padding: 13px 16px; margin: 10px 0; max-height: 260px; overflow-y: auto; user-select: text; }
+  textarea, input[type=text] { width: 100%; font: 14px/1.5 var(--sans); color: var(--ink); background: var(--msg); border: 1px solid var(--line); border-radius: 18px; padding: 12px 15px; margin: 8px 0; resize: vertical; }
   .does { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
   .does b { color: var(--ink); font-weight: 600; }
   .links { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
-  .btns { display: flex; gap: 8px; margin-top: 12px; }
-  button { font: 500 14px var(--sans); border-radius: 8px; padding: 10px 14px; min-height: 44px; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--ink); }
-  button.small { min-height: 32px; padding: 5px 10px; font-size: 13px; }
-  button.go { background: var(--forest); color: var(--on-forest); border-color: var(--forest); flex: 1; }
-  .money button.go { background: var(--rust); border-color: var(--rust); }
-  button.go.confirm { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .btns { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+  button { font: 600 15px/1.2 var(--sans); border: 0; border-radius: 999px; padding: 10px 18px; min-height: 52px; cursor: pointer; background: var(--leaf); color: var(--ink); }
+  button.small { min-height: 34px; padding: 6px 13px; font-size: 13px; }
+  button.go { background: var(--press); color: var(--on-press); font-size: 16px; flex: 1 1 84px; }
+  .money button.go { background: var(--rust); color: var(--on-forest); }
+  button.confirm { outline: 2px solid var(--ink); outline-offset: 2px; }
   button:disabled { opacity: .5; cursor: default; }
-  .skip { background: none; border: 0; color: var(--muted); font-size: 13px; min-height: 32px; padding: 4px 0; margin-top: 6px; }
+  button[aria-busy]:disabled { opacity: 1; }
+  /* Reject and Later: round, their words for screen readers and on hover */
+  button.round { position: relative; flex: none; width: 52px; height: 52px; padding: 0; border-radius: 50%; font-size: 0; }
+  button.round::before { position: absolute; inset: 0; display: grid; place-items: center; font: 400 19px/1 var(--sans); content: "\2715"; content: "\2715" / ""; }
+  button.round.later::before { content: "\2192"; content: "\2192" / ""; }
+  button.round[aria-busy]::before { content: none; }
+  button.round .spin { margin: 0; width: 17px; height: 17px; }
   .err { color: var(--rust); font-size: 13px; margin-top: 8px; white-space: pre-wrap; }
-  .note { font-size: 13px; margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--leaf); overflow-wrap: anywhere; user-select: text; }
+  .note { font-size: 13px; margin-top: 8px; padding: 8px 10px; border-radius: 16px; background: var(--leaf); overflow-wrap: anywhere; user-select: text; }
   .hint { position: absolute; top: 14px; font: 600 13px var(--sans); padding: 2px 8px; border-radius: 6px; opacity: 0; }
   .hint.yes { right: 14px; color: var(--forest); border: 2px solid var(--forest); }
   .hint.no { left: 14px; color: var(--rust); border: 2px solid var(--rust); }
-  .empty { text-align: center; padding: 28px 8px; }
-  .empty .big { font: 400 22px var(--serif); }
-  .empty .small { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .empty { position: relative; text-align: center; padding: 64px 8px 60px; }
+  .empty .face { display: grid; place-items: center; width: 92px; height: 92px; margin: 0 auto 18px; border-radius: 50%; background: var(--sheet); box-shadow: var(--shadow); }
+  .empty .face svg, .empty .face i { width: 52px; height: 52px; }
+  .empty .big { font: 700 30px/1.15 var(--serif); letter-spacing: -.5px; text-wrap: balance; }
+  .empty .small { color: var(--muted); font-size: 14px; margin-top: 6px; }
+  .bits { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  .bits i { position: absolute; left: 50%; top: 110px; transform: translate(var(--x), var(--y)) rotate(var(--r)); }
+  @media (prefers-reduced-motion: no-preference) {
+    .bits i { animation: pop .9s cubic-bezier(.12, .8, .25, 1) both; }
+    @keyframes pop { from { transform: translate(0, 0) rotate(0) scale(.2); opacity: 0; } 25% { opacity: 1; } }
+    .empty .face { animation: face .7s cubic-bezier(.3, 1.6, .5, 1); }
+    @keyframes face { from { transform: scale(.6) rotate(-14deg); } }
+  }
   .working { color: var(--muted); font-size: 13px; margin-top: 10px; }
-  button:focus-visible, .chip:focus-visible, video:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
+  button:focus-visible, .chip:focus-visible, video:focus-visible, textarea:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
   .spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } }
@@ -69,9 +92,14 @@
   .chip.done::after { content: "\2713"; color: var(--forest); font-weight: 700; }
   .ico { width: 20px; height: 20px; flex: none; border-radius: 50%; color: #fff; font: 700 11px/20px var(--sans); text-align: center; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .15); }
   .ico::before { content: attr(data-g); }
-  .caption { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.45; margin: 0 0 10px; max-height: 240px; overflow-y: auto; user-select: text; }
+  .ico.logo { display: grid; place-items: center; background: #fff; box-shadow: inset 0 0 0 1px rgba(20, 19, 15, .1); }
+  .ico.logo::before { content: none; }
+  .ico.logo svg { width: 12px; height: 12px; }
+  .msg { border-radius: 20px; background: var(--msg); padding: 14px 16px; }
+  .msg > :last-child { margin-bottom: 0; }
+  .caption { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.5; margin: 0 0 10px; max-height: 240px; overflow-y: auto; user-select: text; }
   .media { margin: 0 0 8px; }
-  .media video, .media > img { display: block; max-width: 100%; max-height: 360px; border-radius: 10px; background: #000; }
+  .media video, .media > img { display: block; max-width: 100%; max-height: 360px; border-radius: 14px; background: #000; }
   .media video + * { margin-top: 4px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 4px; }
   .grid img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--leaf); }
@@ -86,7 +114,8 @@
 </style>
 </head>
 <body>
-<div class="top"><h1>Needs you</h1><span class="count" id="count"></span></div>
+<h1 class="sr">Approvals</h1>
+<div class="top" id="top"><div class="bar" aria-hidden="true"><i id="bar"></i></div><span id="count"></span></div>
 <div id="main"><div class="empty"><div class="small">Loading…</div></div></div>
 <div class="sr" id="live" aria-live="polite"></div>
 <script>
@@ -223,6 +252,7 @@
     var b = el("button", cls, label);
     b.type = "button";
     b.disabled = !!busy;
+    if (/\bround\b/.test(cls || "")) b.setAttribute("title", label);
     b.addEventListener("click", fn);
     return b;
   }
@@ -230,6 +260,7 @@
   function busyButton(what, label, cls, fn) {
     if (!busy || busy.what !== what) return button(label, cls, fn);
     var b = button("", cls, fn);
+    if (/\bround\b/.test(cls || "")) b.setAttribute("title", label);
     b.setAttribute("aria-busy", "true");
     b.appendChild(el("span", "spin"));
     b.appendChild(document.createTextNode(busy.label || label));
@@ -237,6 +268,19 @@
   }
   function say(text) { var l = document.getElementById("live"); if (l) l.textContent = text || ""; }
   var NETS = { tiktok: ["♪", "#000"], x: ["X", "#000"], linkedin: ["in", "#0a66c2"], bluesky: ["b", "#1185fe"], threads: ["@", "#000"], instagram: ["IG", "#d62976"], facebook: ["f", "#1877f2"], reddit: ["r", "#ff4500"], youtube: ["▶", "#ff0000"], pinterest: ["P", "#e60023"], telegram: ["t", "#229ed9"], discord: ["d", "#5865f2"], gbp: ["G", "#4285f4"] };
+  // The networks' logos (Simple Icons, CC0), put in when served: social-app.ts withIcons
+  var ICONS = {}/*ICONS*/;
+  var SVG = "http://www.w3.org/2000/svg";
+  function svg(box, cls, paths) {
+    var s = document.createElementNS(SVG, "svg");
+    s.setAttribute("viewBox", box); s.setAttribute("class", cls); s.setAttribute("aria-hidden", "true");
+    paths.forEach(function (p) {
+      var n = document.createElementNS(SVG, p[0]);
+      Object.keys(p[1]).forEach(function (k) { n.setAttribute(k, p[1][k]); });
+      s.appendChild(n);
+    });
+    return s;
+  }
   function names(list) { return list.join(", ").replace(/, ([^,]*)$/, " and $1"); }
   function labelOf(c, id) { var n = (c.post.networks || []).filter(function (x) { return x.id === id; })[0]; return n ? n.label : id; }
   // A network: posts (approving posts it there), link (the founder posts it: opens the link), posted
@@ -245,9 +289,10 @@
     var link = n.state === "link" && n.url;
     var x = link ? button("", "chip", function () { openLink(n.url); }) : el("span", "chip" + (n.state === "posted" ? " done" : ""));
     // The glyph by CSS (attr): not part of the chip's name
-    var i = el("span", "ico");
-    i.setAttribute("data-g", g[0]);
-    i.style.background = g[1];
+    var logo = ICONS[n.id] && ICONS[n.id].path ? ICONS[n.id] : null;
+    var i = el("span", "ico" + (logo ? " logo" : ""));
+    if (logo) i.appendChild(svg("0 0 24 24", "", [["path", { d: logo.path, fill: "#" + String(logo.hex || "14130f").replace("#", "") }]]));
+    else { i.setAttribute("data-g", g[0]); i.style.background = g[1]; }
     i.setAttribute("aria-hidden", "true");
     x.appendChild(i);
     x.appendChild(document.createTextNode(n.label));
@@ -312,6 +357,7 @@
     (networks || c.post.networks || []).forEach(function (n) { head.appendChild(chip(n)); });
     if (c.from === "customer email" || c.from === "connected agent" || c.from === "a call") head.appendChild(el("span", "from", "from " + c.from));
     card.appendChild(head);
+    card = card.appendChild(el("div", "msg"));
     if (editing && !networks) textBox(card, c);
     else card.appendChild(el("div", "caption", texts[c.id] != null ? texts[c.id] : editable(c)));
     var m = mediaNode(c);
@@ -348,15 +394,46 @@
     }
     sendSize();
   }
+  function face() {
+    var f = el("div", "face");
+    f.setAttribute("aria-hidden", "true");
+    var line = { fill: "none", stroke: "currentColor", "stroke-width": "9", "stroke-linecap": "round", "stroke-linejoin": "round" };
+    function l(d) { return ["path", Object.assign({ d: d }, line)]; }
+    function eye(x) { return ["circle", { cx: x, cy: "45", r: "7", fill: "currentColor" }]; }
+    if (document.createElementNS) f.appendChild(svg("0 0 100 100", "", [l("M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"), l("M76 10 H90 V24"), eye("37"), eye("63"), l("M36 64 Q50 74 64 64")]));
+    return f;
+  }
+  // As confettiHTML (approval-look.ts): a ring, never over the face or the words
+  function confetti() {
+    var box = el("div", "bits"), k = ["#2f5d46", "#e0a63a", "#d9694a", "#5b8def", "#8fc3a5", "#b86fb0"], s = [[12, 5, "1px"], [6, 6, "50%"], [8, 8, "2px"], [5, 13, "3px"]];
+    var wide = Math.min(230, window.innerWidth / 2 - 24);
+    box.setAttribute("aria-hidden", "true");
+    for (var i = 0; i < 70; i++) {
+      var a = i * 2.39996, far = .5 + ((i * 37) % 50) / 100, x = Math.round(Math.cos(a) * far * wide), y = Math.round(Math.sin(a) * far * 150);
+      if ((Math.abs(x) < 165 && y > 45) || y < -100 || Math.sqrt(x * x + y * y) < 66) continue;
+      var b = el("i"), z = s[(i * 3 + (i >> 2)) % 4];
+      b.setAttribute("style", "--x:" + x + "px;--y:" + y + "px;--r:" + (i * 71) % 360 + "deg;background:" + k[i % 6] + ";width:" + z[0] + "px;height:" + z[1] + "px;border-radius:" + z[2]);
+      box.appendChild(b);
+    }
+    return box;
+  }
   function draw(main) {
     main.textContent = "";
     var c = current();
-    document.getElementById("count").textContent = cards && cards.length && !posted ? (at % cards.length + 1) + " of " + cards.length : "";
+    // How far along: the decided ones count (done), those waiting come after
+    var n = cards ? cards.length : 0, all = done.length + n, here = n && !posted ? done.length + at % n + 1 : done.length;
+    document.getElementById("top").style.display = n || posted ? "" : "none";
+    document.getElementById("count").textContent = n || posted ? here + " of " + all : "";
+    document.getElementById("bar").style.width = all ? Math.round(100 * here / all) + "%" : "0";
+    main.className = "";
     if (posted) return drawPosted(main);
     if (!c) {
       var empty = el("div", "empty");
-      empty.appendChild(el("div", "big", error === ASK_ONE ? error : cards ? "Nothing waits for you." : "Loading…"));
-      if (done.length) empty.appendChild(el("div", "small", done.length + " decided just now."));
+      var caught = cards && !error;
+      if (caught && done.length) empty.appendChild(confetti());
+      if (caught) empty.appendChild(face());
+      empty.appendChild(el("div", caught ? "big" : "small", error === ASK_ONE ? error : caught ? "You're all caught up" : cards ? "" : "Loading…"));
+      if (caught) empty.appendChild(el("div", "small", done.length ? done.length + " decided just now." : "Nothing waits for you."));
       if (error && error !== ASK_ONE) empty.appendChild(el("div", "err", error));
       if (note) empty.appendChild(noteNode());
       main.appendChild(empty);
@@ -425,7 +502,7 @@
       var btns = el("div", "btns");
       var confirming = confirmUntil > Date.now();
       var rejecting = rejectUntil > Date.now();
-      btns.appendChild(busyButton("reject", rejecting ? "Tap again: " + c.reject.label : c.reject.label, rejecting ? "confirm" : "", function () { reject(); }));
+      btns.appendChild(busyButton("reject", rejecting ? "Tap again: " + c.reject.label : c.reject.label, rejecting ? "confirm" : "round", function () { reject(); }));
       if (canEdit && !editing) btns.appendChild(button("Edit", "", function () { editing = true; render(); }));
       if (editing) {
         btns.appendChild(button("Cancel", "", function () { editing = false; delete texts[c.id]; render(); }));
@@ -435,6 +512,7 @@
       var go = busyButton("go", label, "go" + (confirming ? " confirm" : ""), function () { approve(); });
       if (c.post && c.post.hold) go.disabled = true;
       btns.appendChild(go);
+      if (cards.length > 1 && !busy && !editing) btns.appendChild(button("Later", "round later", function () { at++; reset(); render(); }));
       card.appendChild(btns);
       // One short line by the Post button: why it waits, or TikTok's consent line
       if (c.post) {
@@ -444,7 +522,9 @@
     }
     if (!c.post && error) card.appendChild(el("div", "err", error));
     if (note) card.appendChild(noteNode());
-    if (cards.length > 1 && c.status !== "sending" && !busy) card.appendChild(button("Later", "skip", function () { at++; reset(); render(); }));
+    // Being sent: nothing to decide on this one, the others can go on
+    if (cards.length > 1 && c.status === "sending" && !busy) { var on = el("div", "btns"); on.appendChild(button("Later", "", function () { at++; reset(); render(); })); card.appendChild(on); }
+    if (cards.length > 1) main.className = "behind";
     main.appendChild(card);
     swipe(card, c);
   }
