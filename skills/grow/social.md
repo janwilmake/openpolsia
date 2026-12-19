@@ -18,7 +18,7 @@ The details behind "Posting" in SKILL.md. Nothing is ever posted without an appr
 
 ## What a post takes per network
 
-- X 280 characters (a link counts 23), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each), no video.
+- X 280 characters (a link counts 23; with X Premium 25,000), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each), no video.
 - Bluesky 300, up to 4 images (JPEG, PNG, WebP; 1 MB each), no video.
 - LinkedIn (profile or page) 3,000, JPEG, PNG or GIF images, no video.
 - Threads 500, JPEG or PNG images, MP4 or MOV videos.

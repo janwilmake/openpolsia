@@ -1213,14 +1213,17 @@ function graphemes(text: string): number {
     return [...text].length;
   }
 }
-/** Why a text can't be posted on a network as it is, or null. */
-export function postTooLong(network: SocialNetwork, text: string): string | null {
+/** X's length for everyone, and for an account with X Premium (any paid plan) */
+const X_MAX = 280;
+const X_PREMIUM_MAX = 25_000;
+/** Why a text can't be posted on a network as it is, or null. xMax: this X account's own limit (xMaxOf). */
+export function postTooLong(network: SocialNetwork, text: string, xMax = X_MAX): string | null {
   if (isMetaNetwork(network)) return metaTooLong(network, text);
   // Mastodon's default (500); the server's own limit: mastodonPostProblem
   if (network === "mastodon") return mastodonTooLong(text);
   const [n, max, unit] =
     network === "x"
-      ? [xLength(text), 280, "characters (a link counts 23)"]
+      ? [xLength(text), xMax, "characters (a link counts 23)"]
       : network === "bluesky"
         ? [graphemes(text), 300, "characters"]
         : // TikTok's caption: 2,200 UTF-16 units
@@ -1428,6 +1431,18 @@ async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = f
 /** X knows the connection may upload media (media.write); a connection
  *  whose grant wasn't stored: tried */
 const xMediaAllowed = (row: Pick<AccountRow, "scopes">) => !row.scopes || hasScope(row, "media.write");
+
+/** How long a post this X account may write: asked at X (subscription_type of
+ *  the signed-in account) only for a text over 280, each time, so a plan that
+ *  ended counts at once. No answer: 280. */
+async function xMaxOf(env: Env, row: AccountRow, retried = false): Promise<number> {
+  const token = await accessToken(env, row, retried);
+  if (typeof token !== "string") return X_MAX;
+  const r = await call(`${X_API.me}?user.fields=subscription_type`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (r.status === 401 && !retried) return xMaxOf(env, row, true);
+  const plan = r.status === 200 ? r.json?.data?.subscription_type : null;
+  return typeof plan === "string" && plan && plan.toLowerCase() !== "none" ? X_PREMIUM_MAX : X_MAX;
+}
 
 async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string, media?: PostImages): Promise<Posted> {
   if (media?.paths.length && !xMediaAllowed(row)) return { error: X_MEDIA_RECONNECT };
@@ -2008,6 +2023,14 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
   };
   /** A Mastodon channel's server (its account's), for the server's own limits */
   const serverOf = async (id: string, ch: string) => (await channelAccount(env.DB, id, ch, by).catch(() => null))?.pds ?? null;
+  /** postTooLong, with an X account's own limit */
+  const tooLong = async (network: SocialNetwork, channel: string, text: string): Promise<string | null> => {
+    const long = postTooLong(network, text);
+    if (!long || network !== "x") return long;
+    const id = await companyId();
+    const row = id && (await channelAccount(env.DB, id, channel, by).catch(() => null));
+    return row ? postTooLong(network, text, await xMaxOf(env, row)) : long;
+  };
   return {
     for: (c) => socialPublisher(env, companyId, docs, c),
     connected: async (channels) => {
@@ -2046,7 +2069,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
         return id ? morePostProblem(env, id, network, text, payload, docs) : null;
       }
       if (isImageNetwork(network)) {
-        const long = postTooLong(network, text);
+        const long = await tooLong(network, channel, text);
         const media = mediaOf(payload);
         if (long || !media.length) return long;
         const id = await companyId();
@@ -2104,7 +2127,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
         if (!id) return null;
         return network === "mastodon" ? mastodonPostProblem(env, id, text, [], docs, await serverOf(id, channel)) : metaTooLong(network, text);
       }
-      return postTooLong(network, text);
+      return tooLong(network, channel, text);
     },
     accountOf: async (channel) => {
       const id = await companyId();

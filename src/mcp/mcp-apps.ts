@@ -67,6 +67,7 @@ import {
   TIKTOK_PRIVACY,
   TIKTOK_PRIVACY_LABEL,
   MAX_POST_MEDIA,
+  MAX_POST_TEXT,
   postSchedule,
   channelNetwork,
   networksOf,
@@ -1196,7 +1197,6 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     await settleConfirmation(x.env.DB, id, `Declined by ${(await byOf(x)) || "the founder's agent"}.`);
     return answer(`Declined: ${row.title}. Nothing was done.`, { confirmationId: id, declined: true, approvals: await inboxLine(x.env.DB, x.userId, x.origin, x.grantId, x.chatgpt) });
   }
-  if (text !== undefined && text.length > 10_000) return fail("text: at most 10,000 characters.");
   if ((text !== undefined && MARKER.test(text)) || (reply && MARKER.test(reply))) {
     return fail("text and answer can't contain the UNTRUSTED INPUT markers: give only the words themselves (the marker lines are for reading, not part of the text).");
   }
@@ -1205,6 +1205,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // company is never in this company's DO)
   const card = (await x.stub.mcpAppData(company, "cards")).cards.find((c) => c.id === id);
   if (!card) return fail("No card with this id waits for the founder (listApprovals lists them).");
+  const textMax = card.kind === "post" ? MAX_POST_TEXT : 10_000;
+  if (text !== undefined && text.length > textMax) return fail(`text: at most ${textMax.toLocaleString("en-US")} characters.`);
   const action = actionOf(card);
   // Who may approve or edit it (cardApprover): money and the live Stripe
   // account only the owner; anyone else who decides cards may reject it
