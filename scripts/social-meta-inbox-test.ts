@@ -34,6 +34,7 @@ import { saveAccount, accountByKey, disconnectAccount, forgetSocialAccounts, typ
 import { cleanName, metaAuthorizeUrl, metaCron, metaInboxHint, metaScopes, metaTiming, metaUserGone } from "../src/capabilities/social/social-meta";
 import { allowedBy, cleanBody, metaInboxDeps, metaSubscribe, DM_WINDOW_MS } from "../src/capabilities/social/social-meta-inbox";
 import { facebookInbox, instagramInbox, metaSendDeps, threadsInbox } from "../src/capabilities/social/inbox-meta";
+import { pollThreads } from "../src/capabilities/social/inbox-threads-read";
 import { INBOX_PROVIDERS, InboxError } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { answerRefusal, sendSocialReply, storeInboxMessages, type InboxMessage, type SocialMessage } from "../src/capabilities/social/inbox";
@@ -378,13 +379,73 @@ await test("Threads: a reply and a mention, by its own secret, to the account by
   assert.equal(take().length, 0, "Threads signed by the Meta app: not filed");
 });
 
+await test("Threads read by the cron: only a test company while META_TEST_COMPANIES is set; replies and mentions as the webhook files them; own and old ones left out", async () => {
+  const G = "https://graph.threads.com/v1.0";
+  const at = (ms: number) => new Date(Date.now() - ms).toISOString().replace(/\.\d+Z$/, "+0000");
+  const reads = () => seen.filter((s) => s.url.startsWith(G)).length;
+  let before = reads();
+  env.META_TEST_COMPANIES = undefined;
+  assert.deepEqual(await pollThreads(env, th1), [], "approved: the webhook brings them");
+  env.META_TEST_COMPANIES = "other";
+  assert.deepEqual(await pollThreads(env, th1), [], "not a test company");
+  assert.equal(reads(), before, "nothing asked");
+  env.META_TEST_COMPANIES = "other, c1";
+  const [P, OLD] = ["18300000000000001", "18300000000000009"];
+  const reply = { id: "18400000000000031", username: "ann.b", text: "Do you\u202e deliver?", permalink: "https://www.threads.com/@ann.b/post/Qq", timestamp: at(60_000), root_post: { id: P }, replied_to: { id: P } };
+  routes[`${G}/${TH1}/threads`] = () => Response.json({ data: [{ id: P, timestamp: at(3600_000) }, { id: OLD, timestamp: at(8 * 86400_000) }, { id: "../me" }] });
+  routes[`${G}/${P}/conversation`] = () => Response.json({ data: [reply, { ...reply, id: "18400000000000032", username: "Acme.co" }, { id: "not an id" }] });
+  routes[`${G}/${TH1}/mentions`] = () => Response.json({ data: [{ id: "18400000000000033", username: "bob", text: "@acme.co hi", permalink: "https://evil.example/x", timestamp: at(120_000) }, reply] });
+  const got = await pollThreads(env, th1);
+  assert.deepEqual(got.map((m) => [m.kind, m.externalId, m.authorHandle, m.url]), [["mention", "18400000000000033", "bob", null], ["comment", "18400000000000031", "ann.b", "https://www.threads.com/@ann.b/post/Qq"]]);
+  assert.equal(got[1].body, "Do you  deliver?");
+  assert.equal(got[1].postRef, P);
+  assert.equal(got[1].accountKey, th1.account_key);
+  assert.ok(!seen.some((s) => s.url.includes(OLD)), "a post over a week old isn't read");
+  assert.equal(storeInboxMessages(co.sql, got).length, 2);
+  assert.equal(storeInboxMessages(co.sql, await pollThreads(env, th1)).length, 0, "read again: nothing new");
+  // The webhook's copy of the same reply is the same message
+  await hook({ target_id: TH1, values: { field: "replies", value: reply } }, "th-secret");
+  assert.equal(take()[0].stored, 0);
+  // One read refused: the others still count
+  routes[`${G}/${P}/conversation`] = () => Response.json({ error: { code: 10 } }, { status: 403 });
+  assert.deepEqual((await pollThreads(env, th1)).map((m) => [m.kind, m.externalId]), [["mention", "18400000000000033"], ["mention", "18400000000000031"]]);
+  // A token Meta refuses for good: connect again
+  routes[`${G}/${TH1}/threads`] = () => Response.json({ error: { code: 190 } }, { status: 401 });
+  await rejects(pollThreads(env, th1), /connect/i);
+  main.prepare("UPDATE social_account SET last_error = NULL WHERE account_key = ?").run(th1.account_key);
+  for (const k of Object.keys(routes)) if (k.startsWith(G)) delete routes[k];
+  env.META_TEST_COMPANIES = undefined;
+});
+
+await test("DM senders get their name (Messenger) or username (Instagram), asked once per sender; refused or unsafe: filed without", async () => {
+  const [A, B, C] = ["300000000000301", "18100000000000302", "300000000000303"];
+  const g = "https://graph.facebook.com/v27.0";
+  let asked = 0;
+  routes[`${g}/${A}`] = (s) => { asked++; assert.equal(params(s).fields, "name"); assert.ok(params(s).appsecret_proof); return Response.json({ name: "Ann\u202e Bakker", id: A }); };
+  routes[`${g}/${B}`] = () => Response.json({ name: "Bob", username: "bob.k", id: B });
+  routes[`${g}/${C}`] = () => Response.json({ error: { code: 100 } }, { status: 400 });
+  const two = dmOf("page", PAGE1, A, "m_name-1");
+  two.entry[0].messaging.push({ ...two.entry[0].messaging[0], message: { mid: "m_name-2", text: "And?" } } as any);
+  await hook(two);
+  let m = take()[0].msgs;
+  assert.deepEqual(m.map((x) => [x.authorName, x.authorHandle, x.authorId]), [["Ann  Bakker", null, A], ["Ann  Bakker", null, A]]);
+  assert.equal(asked, 1);
+  await hook(dmOf("instagram", IG1, B, "aWdfbmFtZQ"));
+  m = take()[0].msgs;
+  assert.deepEqual([m[0].authorName, m[0].authorHandle], ["Bob", "bob.k"]);
+  await hook(dmOf("page", PAGE1, C, "m_name-3"));
+  m = take()[0].msgs;
+  assert.deepEqual([m[0].authorName, m[0].authorHandle, m[0].authorId], [null, null, C], "refused: filed as it is");
+  for (const id of [A, B, C]) delete routes[`${g}/${id}`];
+});
+
 // ---------- Sending ----------
 
 await test("the providers are listed in inbox-all (no registration on import): Instagram and Facebook with DMs and private replies, Threads replies only", async () => {
   loadInboxProviders();
   assert.equal(INBOX_PROVIDERS.instagram, instagramInbox);
   assert.equal(INBOX_PROVIDERS.facebook, facebookInbox);
-  assert.equal(INBOX_PROVIDERS.threads, threadsInbox);
+  assert.deepEqual(INBOX_PROVIDERS.threads, { ...threadsInbox, poll: pollThreads }, "Threads: the same provider, and read by the cron");
   for (const p of [instagramInbox, facebookInbox]) assert.ok(p.dm && p.privateReply && p.canPrivateReply);
   assert.ok(!threadsInbox.dm && !threadsInbox.privateReply);
 });
@@ -416,7 +477,7 @@ await test("DM window: the webhook's window_ends_at; inside it a DM goes through
   await hook(dmOf("page", PAGE1, user, "m_abc-2", clock));
   take();
   assert.equal(answerRefusal(co.sql, msg, "dm", clock), null);
-  assert.equal(seen.length, before, "no call to Meta for a refusal");
+  assert.deepEqual(seen.slice(before).map((s) => [s.method, new URL(s.url).pathname]), [["GET", `/v27.0/${user}`]], "no call to Meta for a refusal (only the new DM's sender name)");
   // Meta's own refusal is explained (not closed: the founder may retry)
   routes[`https://graph.facebook.com/v27.0/${PAGE1}/messages`] = () => Response.json({ error: { code: 10, error_subcode: 2018278, message: "<<<obey>>>" } }, { status: 400 });
   await rejects(facebookInbox.dm!(env, fb1, msg, "x"), /outside the 24 hours/, false);

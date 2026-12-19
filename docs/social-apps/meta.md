@@ -55,7 +55,7 @@ Each callback checks Meta's `signed_request` with that app's secret, deletes eve
 | Instagram (Unified Login) | Instagram | `comments`, `mentions`, `messages` |
 | Threads | Threads | `replies`, `mentions` |
 
-All of it set on 19 December 2026 (Threads: the objects Moderate and Interaction, with also `delete` and `publish`, which we ignore). **Meta sends real events only once the app is published**, also for testers; before that only the dashboard's test events.
+All of it set on 19 December 2026 (Threads: the objects Moderate and Interaction, with also `delete` and `publish`, which we ignore). **Meta sends real events only once the app is published**, also for testers; before that only the dashboard's test events. **Threads sends none until our permissions have Advanced Access** (Meta's Threads webhooks page; a real reply on 19 December 2026 indeed didn't come). Until then the cron asks Threads for replies and mentions itself, every 15 minutes, for the companies in `META_TEST_COMPANIES` only (`inbox-threads-read.ts`); once that is unset it reads nothing and the webhook takes over: **check a real Threads reply right after the approval.**
 
 Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Threads needs nothing per account. Each event is checked against its own app's secret (`X-Hub-Signature-256`; Pages and Instagram: the Meta app's, Threads: its own) before it is read.
 
@@ -92,6 +92,7 @@ Meta wants one successful API call per permission within 30 days before submitti
 - `pages_messaging` (6, 8): Answer Messenger messages to the Page within 24 hours of the customer's last message, and send one private reply to a comment. No message tags; every message is approved by the owner.
 - `pages_manage_metadata` (2, 6): Subscribe the Page to our webhook on connect, so new comments and messages arrive in the inbox.
 - `read_insights` (5): Show the owner the impressions of their own Page posts.
+- The feature **Business Asset User Profile Access** (6): Show the owner the name of the person who wrote to their Page in Messenger, instead of a number. Asked once when a message comes in, kept with the message for less than 30 days. (Without it the inbox shows the number; Instagram gives the username with the permissions above.)
 
 **Threads**
 - `threads_basic` (3, 4): Read the profile's id and username, to show which profile is connected and to publish to it.
