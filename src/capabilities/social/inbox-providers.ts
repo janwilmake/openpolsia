@@ -113,6 +113,8 @@ export interface InboxProvider {
   metaProblem?(meta: Record<string, unknown>, ctx: InboxMetaContext): string | null | Promise<string | null>;
   /** An answer with this meta may go after the DM's window_ends_at */
   afterWindow?(meta: Record<string, unknown>, ctx: InboxMetaContext): boolean;
+  /** false: the cron leaves this network's accounts out now (they take no place in its batch). Without it: always polled */
+  polls?(env: Env): boolean;
   /** How often the cron polls this network at most (default 15 minutes) */
   pollEveryMs?: number;
 }

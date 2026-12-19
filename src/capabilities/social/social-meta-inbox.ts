@@ -32,11 +32,11 @@
 //   before the inbox permissions were asked get a hint to connect again.
 import { MAX_INGEST, READ_SQL, ingestSocialMessages, type InboxMessage } from "./inbox";
 import { extId, metaId } from "./inbox-meta";
-import { ID, META_PATH, USERNAME, cleanName, fbGraph, idOf, metaAccessToken, metaAuth, metaInboxOn, post, type MetaNetwork } from "./social-meta";
+import { ID, META_PATH, USERNAME, cleanName, fbGraph, get, idOf, metaAccessToken, metaAuth, metaInboxOn, post, type MetaNetwork } from "./social-meta";
 import { readCapped } from "../../platform/net-guard";
 import { timingSafeEqual } from "../../platform/encode";
 import type { Env } from "../../platform/types";
-import type { AccountRow } from "./social";
+import { accountByKey, type AccountRow } from "./social";
 
 export const META_WEBHOOK_PATH = META_PATH + "webhook";
 /** Meta's standard messaging window: a DM only this long after their last message */
@@ -52,7 +52,9 @@ const TEXT_MAX = 4000;
 export const metaInboxDeps = {
   // Looked up when called, not when this module loads (no import-order trap with the core)
   ingest: (env: Env, companyId: string, msgs: InboxMessage[]) => ingestSocialMessages(env, companyId, msgs),
-  now: () => Date.now()
+  now: () => Date.now(),
+  /** How long a delivery waits for its senders' names, all together */
+  namesMs: 4000
 };
 
 // ---------- Outside text ----------
@@ -151,7 +153,12 @@ export async function handleMetaWebhook(request: Request, env: Env, ctx: Pick<Ex
   const kind: MetaNetwork = p?.object === "page" ? "facebook" : p?.object === "instagram" ? "instagram" : "threads";
   // Signed by one of our apps, but not the one for this network: not filed (logged, to see a misconfiguration)
   if (!allowed.has(kind)) console.log("meta webhook: an event for", kind, "signed by another app's secret: not filed");
-  ctx.waitUntil(fileMetaWebhook(env, payload, allowed).catch((e) => console.error("meta webhook filing failed", String((e as Error)?.name || "error").slice(0, 60))));
+  ctx.waitUntil(
+    fileMetaWebhook(env, payload, allowed)
+      // Which network and how many, never what: shows that Meta delivers (after the approval: Threads)
+      .then((r) => console.log("meta webhook: filed", kind, r.messages))
+      .catch((e) => console.error("meta webhook filing failed", String((e as Error)?.name || "error").slice(0, 60)))
+  );
   return plain(200, "EVENT_RECEIVED");
 }
 
@@ -163,6 +170,28 @@ interface Event {
   /** Who wrote it, to skip the account's own (an id, else a handle) */
   fromId: string | null;
   msg: Omit<InboxMessage, "accountKey" | "network">;
+}
+
+/** A Threads reply or mention as the inbox keeps it, from the webhook's value
+ *  or a read of the API (inbox-threads-read.ts): the same fields. null: no id. */
+export function threadsMessage(kind: "comment" | "mention", v: any, now: number, time?: unknown): Event["msg"] | null {
+  const id = metaId(v?.id);
+  if (!id) return null;
+  const handle = handleOf(v.username);
+  return {
+    kind,
+    externalId: id,
+    threadRef: metaId(v.root_post?.id) || id,
+    parentRef: metaId(v.replied_to?.id) || null,
+    postRef: metaId(v.root_post?.id) || null,
+    // Threads gives no id: the handle is who wrote it (no DMs on Threads)
+    authorId: handle || "unknown",
+    authorName: null,
+    authorHandle: handle,
+    body: cleanBody(v.text),
+    url: typeof v.permalink === "string" && /^https:\/\/(www\.)?threads\.(com|net)\/[^\s<>"]{1,300}$/.test(v.permalink) ? v.permalink : null,
+    receivedAt: iso(timeOf(v.timestamp ?? time, now))
+  };
 }
 
 /** The events of one delivery (what it may speak for only). */
@@ -180,29 +209,9 @@ export function metaEvents(payload: any, allowed: Set<MetaNetwork>, now: number)
       const v = d?.values?.value;
       if ((field !== "replies" && field !== "mentions") || !v || typeof v !== "object") continue;
       const to = metaId(d.target_id) || (field === "replies" ? metaId(v.root_post?.owner_id) : "");
-      const id = metaId(v.id);
-      if (!to || !id) continue;
-      const permalink = typeof v.permalink === "string" && /^https:\/\/(www\.)?threads\.(com|net)\/[^\s<>"]{1,300}$/.test(v.permalink) ? v.permalink : null;
-      const handle = handleOf(v.username);
-      push({
-        network: "threads",
-        to,
-        fromId: handle,
-        msg: {
-          kind: field === "replies" ? "comment" : "mention",
-          externalId: id,
-          threadRef: metaId(v.root_post?.id) || id,
-          parentRef: metaId(v.replied_to?.id) || null,
-          postRef: metaId(v.root_post?.id) || null,
-          // Threads gives no id: the handle is who wrote it (no DMs on Threads)
-          authorId: handle || "unknown",
-          authorName: null,
-          authorHandle: handle,
-          body: cleanBody(v.text),
-          url: permalink,
-          receivedAt: iso(timeOf(v.timestamp ?? d.time, now))
-        }
-      });
+      const msg = threadsMessage(field === "replies" ? "comment" : "mention", v, now, d.time);
+      if (!to || !msg) continue;
+      push({ network: "threads", to, fromId: msg.authorHandle ?? null, msg });
     }
   }
   const object = payload?.object;
@@ -367,6 +376,46 @@ async function accountsFor(db: D1Database, n: MetaNetwork, to: string): Promise<
   }
 }
 
+/** Senders looked up per company and delivery, at most */
+const MAX_NAMES = 5;
+/** The names for a whole delivery, all companies at once, within namesMs:
+ *  Meta got its 200 and sends nothing again, and what runs after it is cut
+ *  off at about 30 seconds, so filing never waits for a slow answer. */
+async function nameAll(env: Env, byCompany: Map<string, Map<string, InboxMessage>>): Promise<void> {
+  const wait = { over: false };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all([...byCompany].map(([companyId, msgs]) => nameSenders(env, companyId, [...msgs.values()], wait).catch(() => {}))),
+    new Promise<void>((done) => (timer = setTimeout(done, metaInboxDeps.namesMs)))
+  ]);
+  clearTimeout(timer);
+  wait.over = true;
+}
+/** Meta's DM events say who wrote only as a number: their name (Messenger)
+ *  or username and name (Instagram), asked once per sender and delivery, for
+ *  the inbox to show. Best effort: without it (not allowed, not public, no
+ *  answer) the message is filed as it is. */
+async function nameSenders(env: Env, companyId: string, list: InboxMessage[], wait: { over: boolean }): Promise<void> {
+  const unnamed = new Map<string, InboxMessage[]>();
+  for (const m of list) if (m.kind === "dm" && !m.authorName && !m.authorHandle && ID.test(m.authorId)) unnamed.set(`${m.accountKey}:${m.authorId}`, [...(unnamed.get(`${m.accountKey}:${m.authorId}`) || []), m]);
+  await Promise.all(
+    [...unnamed.values()].slice(0, MAX_NAMES).map(async (msgs) => {
+      const row = await accountByKey(env.DB, companyId, msgs[0].accountKey);
+      if (!row || (row.network !== "facebook" && row.network !== "instagram")) return;
+      const token = await metaAccessToken(env, row);
+      if (typeof token !== "string") return;
+      const r = await get(`${fbGraph(env)}/${msgs[0].authorId}`, { fields: row.network === "instagram" ? "name,username" : "name", ...(await metaAuth(env, row.network, token)) });
+      if (r.status !== 200) return void console.log("meta sender name not read", row.network, r.status, Number(r.json?.error?.code) || 0);
+      // Too late: the messages are being filed as they were
+      if (wait.over) return;
+      for (const m of msgs) {
+        m.authorName = cleanName(r.json?.name) || null;
+        m.authorHandle = row.network === "instagram" ? handleOf(r.json?.username) : null;
+      }
+    })
+  );
+}
+
 /** File a verified delivery: per company, its messages (no duplicates, not
  *  the account's own). */
 export async function fileMetaWebhook(env: Env, payload: unknown, allowed: Set<MetaNetwork>): Promise<{ companies: number; messages: number }> {
@@ -389,6 +438,7 @@ export async function fileMetaWebhook(env: Env, payload: unknown, allowed: Set<M
       msgs.set(`${m.network}:${m.kind}:${m.externalId}`, m);
     }
   }
+  await nameAll(env, byCompany);
   let messages = 0;
   for (const [companyId, msgs] of byCompany) {
     const list = [...msgs.values()];

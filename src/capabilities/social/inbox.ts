@@ -506,7 +506,7 @@ export function cursorAfter(msgs: InboxMessage[]): string | null {
 export async function pollSocialInboxes(env: Env, now = Date.now()): Promise<{ polled: number; added: number }> {
   const out = { polled: 0, added: 0 };
   loadInboxProviders();
-  const pollers = Object.values(INBOX_PROVIDERS).filter((p): p is InboxProvider => !!p?.poll);
+  const pollers = Object.values(INBOX_PROVIDERS).filter((p): p is InboxProvider => !!p?.poll && (!p.polls || (!!env && p.polls(env))));
   if (!pollers.length || !env?.DB) return out;
   let rows: PollRow[] = [];
   try {
