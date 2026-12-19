@@ -1036,7 +1036,7 @@ export class CompanyList {
       ...(slice ? { firstSlice: slice } : {}),
       ...(later ? { later, laterNote: `A company's first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}. The other ${later} wait: once this one is out, sendNewsletter send {id} again makes a card for them.` } : {}),
       waiting: true,
-      note: `Nothing is sent yet: the card waits in the founder's approvals (listApprovals); it goes out only when they approve it there.${slice ? ` Then ${slice} first, and the rest ${wait} minutes later if they don't bounce or complain.` : ""}`
+      note: `Nothing is sent yet: the card waits in the founder's approvals (listApprovals); it goes out once they approve it, there or by their yes to you (decideApproval approve).${slice ? ` Then ${slice} first, and the rest ${wait} minutes later if they don't bounce or complain.` : ""}`
     };
   }
 
