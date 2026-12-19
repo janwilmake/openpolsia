@@ -57,7 +57,7 @@ import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
 import type { LaidOutHtml, Look } from "../../platform/email-layout";
-import { ADDR, singleAddress } from "./address";
+import { firstAddress, singleAddress } from "./address";
 import { copyRefusal, repliedCopy } from "./copied-mail";
 
 /** Max emails a day per company (AI email and approved replies), to protect
@@ -400,8 +400,7 @@ export function addressKey(address: string): string {
 
 /** The first address in a header such as From or Reply-To. */
 export function addressIn(header: string | null | undefined): string {
-  const t = String(header || "");
-  return (t.match(new RegExp(`<(${ADDR})>`))?.[1] || t.match(new RegExp(ADDR))?.[0] || "").toLowerCase();
+  return firstAddress(String(header || "")).toLowerCase();
 }
 
 /** Decode RFC 2047 encoded words in a header (=?UTF-8?B?...?= and ?Q?). */
