@@ -9006,6 +9006,148 @@ await test("stores: a weird ref connects with no ref; another query or the other
   assert.equal((await pingAt(FK_MCP + "?ref=mcp-so", op.access_token)).status, 401, "an openpolsia.com token at firmkit.cc/mcp?ref=");
 });
 
+// ---------- A store's own address: /claude/mcp (editions.ts) ----------
+
+const FK_DIR = FK + "/claude/mcp";
+const rpcAt = async (url: string, token: string, body: unknown, headers: Record<string, string> = {}) =>
+  (await (await call(url, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers }, body: JSON.stringify(body) })).json()) as any;
+const toolAt = async (url: string, token: string, name: string, args: Record<string, unknown> = {}) =>
+  (await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).result;
+
+await test("/claude/mcp: its own 401 and metadata, the same authorization server; no other path", async () => {
+  const unauth = await pingAt(FK_DIR);
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.headers.get("www-authenticate"), `Bearer resource_metadata="${FK}/.well-known/oauth-protected-resource/claude/mcp"`);
+  const prm = (await (await call(FK + "/.well-known/oauth-protected-resource/claude/mcp")).json()) as any;
+  assert.equal(prm.resource, FK_DIR, "RFC 9728 3.3: the address the client used");
+  assert.deepEqual(prm.authorization_servers, [FK]);
+  const ref = await pingAt(FK_DIR + "?ref=claude");
+  assert.equal(ref.headers.get("www-authenticate"), `Bearer resource_metadata="${FK}/.well-known/oauth-protected-resource/claude/mcp?ref=claude"`);
+  assert.equal(((await (await call(FK + "/.well-known/oauth-protected-resource/claude/mcp?ref=claude")).json()) as any).resource, FK_DIR + "?ref=claude");
+  // /mcp's are as they were
+  for (const p of ["", "/mcp"]) assert.equal(((await (await call(FK + "/.well-known/oauth-protected-resource" + p)).json()) as any).resource, FK_MCP);
+  for (const p of ["/claude/mcp/", "/claude/mcp/x", "/chatgpt/mcp", "/Claude/mcp"]) assert.notEqual((await pingAt(FK + p)).status, 200, p);
+  assert.notEqual((await call(FK + "/.well-known/oauth-protected-resource/other/mcp")).status, 200);
+  assert.equal((await call(FK_DIR, { headers: { Accept: "text/event-stream" } })).status, 405);
+  assert.equal((await call(FK_DIR, { headers: { Accept: "text/html" } })).status, 200, "a browser gets the page");
+});
+
+await test("/claude/mcp: a token works only at the address it was made for, also after a refresh; none can be turned into the other's", async () => {
+  const dir = await connectWithResource(FK, nine, FK_DIR);
+  const full = await connectWithResource(FK, nine, FK_MCP);
+  assert.equal(dir.fields!.resource, FK_DIR, "through the consent form");
+  assert.deepEqual(q(`SELECT DISTINCT resource FROM mcp_token WHERE grant_id = ?`, dir.grant!.id).map((r) => r.resource), [FK_DIR]);
+  assert.equal((await pingAt(FK_DIR, dir.access_token)).status, 200);
+  assert.equal((await pingAt(FK_MCP, dir.access_token)).status, 401, "not at /mcp");
+  assert.equal((await pingAt(MCP_URL, dir.access_token)).status, 401, "nor on the other brand");
+  assert.equal((await pingAt(ORIGIN + "/claude/mcp", dir.access_token)).status, 401);
+  assert.equal((await pingAt(FK_MCP, full.access_token)).status, 200);
+  assert.equal((await pingAt(FK_DIR, full.access_token)).status, 401, "and /mcp's not here");
+  const refresh = (c: typeof dir, token: string, resource?: string) => call(FK + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: token, client_id: c.clientId!, ...(resource ? { resource } : {}) }) });
+  // Asking for the other address: refused, and the refresh token isn't used up
+  for (const [c, wrong] of [[dir, FK_MCP], [full, FK_DIR]] as const) {
+    const res = await refresh(c, c.refresh_token!, wrong);
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as any).error, "invalid_target");
+  }
+  const t2 = (await (await refresh(dir, dir.refresh_token!, FK_DIR)).json()) as any;
+  assert.equal((await pingAt(FK_DIR, t2.access_token)).status, 200);
+  assert.equal((await pingAt(FK_MCP, t2.access_token)).status, 401);
+  // A lost answer's retry that names the other address: refused, and the connection goes on
+  const again = await refresh(dir, dir.refresh_token!, FK_MCP);
+  assert.equal(((await again.json()) as any).error, "invalid_target");
+  assert.equal((await pingAt(FK_DIR, t2.access_token)).status, 200, "not revoked");
+  // Without a resource: the token's own, never /mcp
+  const t3 = (await (await refresh(dir, t2.refresh_token)).json()) as any;
+  assert.equal((await pingAt(FK_DIR, t3.access_token)).status, 200);
+  assert.equal((await pingAt(FK_MCP, t3.access_token)).status, 401);
+  const f2 = (await (await refresh(full, full.refresh_token!)).json()) as any;
+  assert.equal((await pingAt(FK_MCP, f2.access_token)).status, 200);
+  assert.equal((await pingAt(FK_DIR, f2.access_token)).status, 401);
+
+  // The code: for the address on the Allow page, whatever the token request says
+  const { client_id: id } = { client_id: dir.clientId! };
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
+  const u = new URL(FK + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource: FK_DIR })) u.searchParams.set(k, v);
+  const fields = hiddenFields(await (await call(String(u), { headers: { cookie: nine } })).text());
+  const forged = await call(FK + "/oauth/consent", { method: "POST", headers: { ...sameSite(nine), ...FORM }, body: form({ ...fields, resource: FK_MCP, decision: "allow" }) });
+  assert.equal(forged.status, 400, "the address on the form is signed");
+  const ok = await call(FK + "/oauth/consent", { method: "POST", headers: { ...sameSite(nine), ...FORM }, body: form({ ...fields, decision: "allow" }) });
+  const swap = await call(FK + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: codeOf(ok), redirect_uri: REDIRECT, client_id: id, code_verifier: verifier, resource: FK_MCP }) });
+  assert.equal(((await swap.json()) as any).error, "invalid_target");
+  // Close to ours is not ours
+  for (const resource of [FK + "/claude/mcp/", FK + "/claude", FK_DIR + "?other=1", FK + "/claude/mcp#x", ORIGIN + "/claude/mcp"]) {
+    const r = await connectWithResource(FK, nine, resource);
+    assert.notEqual(r.page.status, 200, resource);
+  }
+});
+
+await test("/claude/mcp: fewer tools than /mcp for the same founder; a post made elsewhere isn't shown, approved or edited there", async () => {
+  const dir = (await connectWithResource(FK, nine, FK_DIR)).access_token!;
+  const full = (await connectWithResource(FK, nine, FK_MCP)).access_token!;
+  const list = async (url: string, token: string) => (await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools as { name: string; description: string }[];
+  const [few, all] = [await list(FK_DIR, dir), await list(FK_MCP, full)];
+  assert.deepEqual(all.map((t) => t.name).filter((n) => !few.some((t) => t.name === n)).sort(), ["adBalance", "adCampaign", "adsStatus", "changePost", "connectSocial", "replySocial", "socialInbox", "socialMedia", "useAppAsFounder"]);
+  assert.ok(few.every((t) => all.some((x) => x.name === t.name)));
+  const start = await rpcAt(FK_DIR, dir, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Claude", version: "1" } } });
+  assert.match(start.result.instructions, /This version has no social accounts and no ads/);
+  assert.doesNotMatch(start.result.instructions, /connectSocial|posting rule|Setup still open/);
+  // Called all the same (a cached list, an old name): nothing runs
+  for (const [name, args] of [["account", { action: "token", label: "X" }], ["connectSocial", { network: "linkedin" }], ["connectSocial", {}], ["listSocialAccounts", {}], ["socialMedia", { action: "accounts" }], ["socialInbox", {}], ["useAppAsFounder", { app: "site", path: "/" }], ["callApp", { app: "site", path: "/" }], ["adCampaign", { action: "pause", campaign: "adc_1" }], ["adsStatus", {}], ["decideApproval", { decision: "postingRule" }], ["requestApproval", { kind: "post", title: "Hi", payload: { text: "Hi" } }], ["phoneStatus", { action: "whatsapp" }]] as const) {
+    const r = await toolAt(FK_DIR, dir, name, args);
+    assert.equal(r.isError, true, name);
+    assert.match(r.content[0].text, /^Not in this version/, `${name}: ${r.content[0].text}`);
+  }
+  const post = JSON.parse((await toolAt(FK_MCP, full, "requestApproval", { kind: "post", title: "Our first post", payload: { text: "Hello there", channels: ["x"] } })).content[0].text);
+  const plain = JSON.parse((await toolAt(FK_DIR, dir, "requestApproval", { kind: "decision", title: "Raise the price?", body: "To $12." })).content[0].text);
+  const idOf = (c: any) => String(c.card?.id ?? c.id ?? c.card);
+  // An answer to a social message and a posting rule, made at /mcp: not here either
+  const kit = companies.f1.sql;
+  kit.exec(`INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('card-dm', 'social_reply', 'DM on Instagram', 'Approving sends it at once.', ?, 'pending', 'mcp', ?)`, JSON.stringify({ _action: "social_reply", messageId: "m1", mode: "dm", text: "Hi bob", to: "@bob" }), new Date().toISOString());
+  kit.exec(`INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('card-rule', 'decision', 'Your AI may approve its own posts', '', ?, 'pending', 'mcp', ?)`, JSON.stringify({ _action: "post_rule", networks: "every network" }), new Date().toISOString());
+  const here = await toolAt(FK_DIR, dir, "listApprovals");
+  for (const [name, args] of [["listApprovals", { decided: true }], ["listCards", {}], ["listApprovals", {}]] as const) {
+    const text = JSON.stringify(await toolAt(FK_DIR, dir, name, args));
+    assert.match(text, /Raise the price/, name);
+    assert.doesNotMatch(text, /Our first post|DM on Instagram|approve its own posts|Hi bob/, `${name} ${JSON.stringify(args)}`);
+  }
+  for (const id of ["card-dm", "card-rule"]) {
+    for (const name of ["decideApproval", "decideCard"]) {
+      const r = await toolAt(FK_DIR, dir, name, { id, decision: "approve" });
+      assert.equal(r.isError, true);
+      assert.match(r.content[0].text, /Not decided here/, `${name} ${id}: ${r.content[0].text}`);
+      assert.doesNotMatch(JSON.stringify(r), /\/mcp\/approve\//);
+    }
+    assert.equal(([...kit.exec("SELECT status FROM card WHERE id = ?", id)] as any[])[0].status, "pending");
+  }
+  assert.match(JSON.stringify(await toolAt(FK_MCP, full, "listApprovals", { decided: true })), /DM on Instagram/);
+  assert.match(here.content[0].text, /Raise the price\?/);
+  assert.doesNotMatch(here.content[0].text, /Our first post|Posting rule|posting rule/);
+  assert.match(here.content[0].text, /3 more \(posts, social messages or ads\) wait for the founder on the website: https:\/\/firmkit\.(?:cc|ai)\/dashboard/);
+  assert.match((await toolAt(FK_MCP, full, "listApprovals")).content[0].text, /Our first post/);
+  for (const args of [{ decision: "approve" }, { decision: "edit", text: "Other words" }]) {
+    const r = await toolAt(FK_DIR, dir, "decideApproval", { id: idOf(post), ...args });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /Not decided here: posts, social messages and ads/, r.content[0].text);
+  }
+  // Approving in the chat, the founder's way by voice, works there
+  const yes = await toolAt(FK_DIR, dir, "decideApproval", { id: idOf(plain), decision: "approve", answer: "Yes" });
+  assert.equal(yes.isError, false, yes.content[0].text);
+  assert.match(yes.content[0].text, /Nothing else waits\./, "the count is of what it shows");
+  for (const name of ["whoami", "listCompanies", "wallet"]) assert.doesNotMatch(JSON.stringify((await toolAt(FK_DIR, dir, name)).content), /\bads\b/, name);
+  assert.equal((await toolAt(FK_DIR, dir, "decideApproval", { id: idOf(post), decision: "reject" })).isError, false, "rejecting is fine");
+  // The skills there: no ads, and no file about posts
+  const skill = JSON.parse((await toolAt(FK_DIR, dir, "readSkill", { skill: "grow" })).content[0].text);
+  assert.ok(!skill.files.includes("social.md") && /This version has no social accounts/.test(skill.text), "readSkill, in the company");
+  assert.ok(JSON.parse((await toolAt(FK_MCP, full, "readSkill", { skill: "grow" })).content[0].text).files.includes("social.md"));
+  const res = (await rpcAt(FK_DIR, dir, { jsonrpc: "2.0", id: 1, method: "resources/list" })).result.resources as { name: string; uri: string }[];
+  assert.ok(!res.some((r) => r.name === "connectSocial" || /run-ads|social\.md/.test(r.uri)), "nor its view");
+  const view = ((await rpcAt(FK_MCP, full, { jsonrpc: "2.0", id: 1, method: "resources/list" })).result.resources as { name: string; uri: string }[]).find((r) => r.name === "connectSocial")!;
+  for (const uri of [view.uri, "ui://openpolsia/social-1.html"]) assert.ok((await rpcAt(FK_DIR, dir, { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri } })).error, `${uri} isn't read there`);
+  assert.ok((await rpcAt(FK_MCP, full, { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: view.uri } })).result);
+});
+
 await test("stores: a grant made without a ref takes the ref of its first /mcp?ref= request; a set ref stays", async () => {
   const c = await connectWithResource(FK, nine, FK_MCP);
   assert.equal(c.grant!.ref, null);

@@ -1,6 +1,7 @@
 // What every company tool gets (src/tools/): the company DO's SQL and
 // bindings, who calls, and the hooks the DO passes in. The tools run for an
 // outside agent over MCP (mcp-tools.ts builds this from the grant).
+import type { EditionId } from "../editions";
 import type { Env } from "../../platform/types";
 import type { Role } from "../../platform/members";
 import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../../platform/trash";
@@ -64,6 +65,8 @@ export interface ToolContext {
     chatgpt?: boolean;
     /** A Claude connection (mcp-claude.ts): no new Bluesky account */
     claude?: boolean;
+    /** The connection's editions (editions.ts) */
+    editions?: readonly EditionId[];
     trial?: boolean;
     /** Jan's build (mcp-oauth.ts BUILD_TOOLS): no code written or deployed */
     build?: boolean;

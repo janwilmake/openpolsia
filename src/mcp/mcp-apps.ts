@@ -93,7 +93,7 @@ import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
 import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inboxLine, settleConfirmation } from "../platform/confirmations";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
-import { chatGptRefusal } from "./mcp-chatgpt";
+import { cardKindOf, editionsOf, type EditionId } from "./editions";
 import { linkSite } from "../platform/brand";
 import { connectedChannels, forProposer, NETWORK_LABEL, othersTiktok, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
@@ -205,6 +205,9 @@ export function readAppResource(uri: unknown, origin: string, domain?: string, u
   if (!r || (r.uri === UNIPILE_URI && !unipile)) return null;
   return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r, origin, domain) }] };
 }
+
+/** The tool a view is for, also by an address it had before */
+export const viewTool = (uri: string): string | null => RESOURCES.find((r) => r.uri === (Object.hasOwn(RETIRED_URIS, uri) ? RETIRED_URIS[uri] : uri))?.name ?? null;
 
 /** Claude (claude.ai, Desktop) shows a view only when the resource's
  * _meta.ui.domain is its own sandbox origin for this connector: the first 32
@@ -1092,6 +1095,8 @@ export interface AppToolContext {
   chatgpt?: boolean;
   /** A Claude connection (mcp-claude.ts) */
   claude?: boolean;
+  /** Its editions (editions.ts) */
+  editions?: readonly EditionId[];
 }
 
 /** tools/call of an app tool; null: not one of them. */
@@ -1119,7 +1124,11 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   const company: McpAppCompany = { id: x.company.id, slug: x.company.slug, name: x.company.name };
   switch (name) {
     case "pendingApprovals": {
-      const { cards } = await x.stub.mcpAppData(company, "cards", x.origin);
+      const all = (await x.stub.mcpAppData(company, "cards", x.origin)).cards;
+      // What this edition doesn't decide isn't shown either, only counted
+      const editions = editionsOf(x.editions);
+      const cards = all.filter((c) => editions.showsCard(cardKindOf(c)));
+      const elsewhere = all.length - cards.length ? `\n\n${all.length - cards.length} more (posts, social messages or ads) wait${all.length - cards.length === 1 ? "s" : ""} for the founder on the website: ${x.origin}/dashboard.` : "";
       const conn = await connectedChannels(x.env, company.id);
       const views = await Promise.all(
         cards.map(async (c) => {
@@ -1143,15 +1152,17 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       // Whether their AI may approve its own posts (post-rule.ts)
       const rule = await postRuleOf(x.env.DB, company.id);
       const used = rule?.maxPerDay ? await postRuleUsedToday(x.env.DB, company.id) : 0;
-      const ruleLine = rule && !(ownersOwnAI(x) && rule.userId === x.userId)
+      const ruleLine = editions.lacks("posts")
+        ? ""
+        : rule && !(ownersOwnAI(x) && rule.userId === x.userId)
         ? "Posting rule: on, for the owner's own AI only; for you a post waits for the founder's own yes (decideApproval approve gives them its confirm link)."
         : rule
         ? `Posting rule: on, ${ruleText(rule)}${rule.maxPerDay ? ` (${used} used today)` : ""}.`
         : "Posting rule: none, so a post waits for the founder's own yes (decideApproval approve gives them its confirm link).";
       const text = views.length
-        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideApproval only on the founder's word (a post: also under their posting rule).${who}\n${ruleLine}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}${passkey}`
-        : `Nothing waits for the founder.\n${ruleLine}${passkey}`;
-      return answer(text, { company: { name: company.name }, cards: views, postingRule: rule ? { networks: rule.networks, maxPerDay: rule.maxPerDay, usedToday: used, since: rule.createdAt } : null, approvals: inbox }, editableMeta(cards));
+        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideApproval only on the founder's word${ruleLine && " (a post: also under their posting rule)"}.${who}\n${ruleLine}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}${elsewhere}${passkey}`
+        : `Nothing waits for the founder.\n${ruleLine}${elsewhere}${passkey}`;
+      return answer(text, { company: { name: company.name }, cards: views, postingRule: rule && !editions.lacks("posts") ? { networks: rule.networks, maxPerDay: rule.maxPerDay, usedToday: used, since: rule.createdAt } : null, approvals: inbox }, editableMeta(cards));
     }
     case "decideCard":
       return decide(x, company, a);
@@ -1235,8 +1246,9 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (decision === "approve" && action === SECRET_REQUEST_ACTION) {
     return fail(`This card closes when the key is added: uploadSecretLink {"name": "${String((card.payload as any)?.name || "")}"} gives the founder a one-time link to paste it.`);
   }
-  // Its confirm page sells the ads: not from ChatGPT (mcp-chatgpt.ts)
-  if (x.chatgpt && decision === "approve" && action === ADS_CAMPAIGN_ACTION) return fail(chatGptRefusal(x.origin, "decideCard"));
+  // Not from this connection's edition (ads in ChatGPT; posts and ads at the Claude directory's address)
+  const notHere = editionsOf(x.editions).cardRefusal(x.origin, { kind: card.kind, action: action || null }, decision);
+  if (notHere) return fail(notHere);
   // A live Stripe request or an app's live Stripe rule: only the founder's
   // click on a confirm link approves it (stripe-approval-link.ts). A tool
   // call can't tell the founder's tap in the view from the model's own
@@ -1347,7 +1359,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.origin === "meeting" ? "a follow-up drafted from a call" : card.title)}${underRule ? " under your posting rule" : ""}`, x.actor).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };
-  const remaining = (await x.stub.mcpAppData(company, "cards")).cards.length;
+  const remaining = (await x.stub.mcpAppData(company, "cards")).cards.filter((c) => editionsOf(x.editions).showsCard(cardKindOf(c))).length;
   // A decision card: what follows is for this agent (founder-cards.ts)
   const follow = followUp
     ? `Follow-up for you: the card asked ${JSON.stringify(followUp.asked)}; it was ${followUp.decision}${followUp.answer ? ` with the answer ${JSON.stringify(followUp.answer)}` : ""}.${followUp.said ? ` The card said: ${followUp.said}` : ""}${Object.keys(followUp.payload).length ? ` Payload: ${JSON.stringify(followUp.payload)}` : ""}\nDo what follows from it with your tools when the founder wants it done.`
@@ -1460,7 +1472,7 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
         }
       : null,
     waiting: { cards: inDo.cards, mail: inDo.mailWaiting },
-    social: inDo.social || [],
+    social: (!editionsOf(x.editions).lacks("posts") && inDo.social) || [],
     domains: domains.map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
     usage: inDo.usage,
     context: {

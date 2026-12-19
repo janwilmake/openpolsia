@@ -66,6 +66,7 @@ import { ipLimitKey } from "../capabilities/git/repos-host";
 import { alertAdmins, alertOwner } from "../platform/owner-alert";
 import { escapeHtml } from "../platform/types";
 import { allowPageIsChatGpt } from "./mcp-chatgpt";
+import { MCP_PATH, MCP_PATHS, type McpPath } from "./mcp-paths";
 import { consentPageHTML } from "./pages/connect-pages";
 import { oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
@@ -74,7 +75,6 @@ import type { Env } from "../platform/types";
 import { withOAuthTouch } from "../platform/signup-source";
 import { recordCountry } from "../platform/founder-country";
 
-export const MCP_PATH = "/mcp";
 export const ACCESS_TTL_MS = 3600_000;
 /** A refresh token lives 90 days without use (texting assistants like Pally
  *  and Poke may stay quiet for weeks). */
@@ -116,10 +116,16 @@ export function issuerOf(env: Pick<Env, "LOCAL_DEV">, url: URL): string {
   if (env.LOCAL_DEV === "1" && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return url.origin;
   return `https://${brandSiteHost(url.hostname) || PLATFORM_DOMAIN}`;
 }
-/** The one resource tokens are for: <issuer>/mcp */
-export const resourceOf = (issuer: string) => issuer + MCP_PATH;
-/** Where the 401 of /mcp points (RFC 9728), with the request's ref */
-export const resourceMetadataUrl = (issuer: string, ref: string | null = null) => `${issuer}/.well-known/oauth-protected-resource${ref ? `?ref=${ref}` : ""}`;
+/** The resource a token is for: <issuer>/mcp, or an edition's own address
+ *  (mcp-paths.ts). A token works only at the one it was made for. */
+export const resourceOf = (issuer: string, path: McpPath = MCP_PATH) => issuer + path;
+const METADATA_PATH = "/.well-known/oauth-protected-resource";
+/** Where the 401 of an address points (RFC 9728 3.1: its path after the
+ *  well-known one; /mcp's is the plain one, as it always was), with the
+ *  request's ref */
+export const resourceMetadataUrl = (issuer: string, ref: string | null = null, path: McpPath = MCP_PATH) => `${issuer}${METADATA_PATH}${path === MCP_PATH ? "" : path}${ref ? `?ref=${ref}` : ""}`;
+/** The address a metadata request is about, or null for another path */
+const metadataFor = (path: string): McpPath | null => (path === METADATA_PATH ? MCP_PATH : MCP_PATHS.find((p) => path === METADATA_PATH + p) ?? null);
 
 /** A store's ref: the MCP stores list https://firmkit.cc/mcp?ref=mcp-so (and
  *  firmkit.ai's from now on), so
@@ -151,6 +157,21 @@ export function ourResource(given: string, resource: string): { ref: string | nu
   if ([...u.searchParams.keys()].some((k) => k !== "ref")) return null;
   return { ref: refOf(u) };
 }
+
+/** Which of our addresses a client's `resource` names, with its ref; null:
+ *  none of them */
+export function askedResource(given: string, issuer: string): { resource: string; ref: string | null } | null {
+  for (const path of MCP_PATHS) {
+    const resource = resourceOf(issuer, path);
+    const ours = ourResource(given, resource);
+    if (ours) return { resource, ref: ours.ref };
+  }
+  return null;
+}
+/** A stored code's or token's resource: is it one of this issuer's? */
+const isOurResource = (resource: string, issuer: string) => MCP_PATHS.some((path) => resource === resourceOf(issuer, path));
+/** "https://firmkit.ai/mcp or https://firmkit.ai/claude/mcp", for the errors */
+const ourResources = (issuer: string) => MCP_PATHS.map((path) => resourceOf(issuer, path)).join(" or ");
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -187,9 +208,9 @@ export function authorizationServerMetadata(issuer: string, auto = false) {
  *  /mcp?ref=x points here with it), the resource is that address: RFC 9728
  *  3.3 wants the one the client used, and clients then send it back as
  *  `resource`, which carries the ref through the authorization request. */
-export function protectedResourceMetadata(issuer: string, ref: string | null = null) {
+export function protectedResourceMetadata(issuer: string, ref: string | null = null, path: McpPath = MCP_PATH) {
   return {
-    resource: resourceOf(issuer) + (ref ? `?ref=${ref}` : ""),
+    resource: resourceOf(issuer, path) + (ref ? `?ref=${ref}` : ""),
     authorization_servers: [issuer],
     bearer_methods_supported: ["header"],
     scopes_supported: [MCP_SCOPE, "offline_access"],
@@ -799,13 +820,14 @@ export async function issueTrialToken(db: D1Database, grantId: string, clientId:
   return access;
 }
 
-/** The resource of a token request: none (the code's or token's own), or
- *  ours (with or without ?ref=: ourResource). */
-function resourceParam(p: URLSearchParams, resource: string): { ok: true } | { error: Response } {
+/** The resource of a token request: none (null: the code's or token's own),
+ *  or one of ours (with or without ?ref=: askedResource). */
+function resourceParam(p: URLSearchParams, issuer: string): { asked: string | null } | { error: Response } {
   const all = p.getAll("resource");
-  if (!all.length) return { ok: true };
-  if (all.length > 1 || !ourResource(all[0], resource)) return { error: oauthError("invalid_target", `Tokens here are only for ${resource}`) };
-  return { ok: true };
+  if (!all.length) return { asked: null };
+  const ours = all.length === 1 ? askedResource(all[0], issuer) : null;
+  if (!ours) return { error: oauthError("invalid_target", `Tokens here are only for ${ourResources(issuer)}`) };
+  return { asked: ours.resource };
 }
 
 /** S256 of the verifier equals the challenge (RFC 7636). */
@@ -854,12 +876,14 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
   const text = await request.text().catch(() => "");
   if (text.length > 8000) return oauthError("invalid_request", "Too large");
   const p = new URLSearchParams(text);
-  const resource = resourceOf(issuer);
   if (p.get("grant_type") === JWT_BEARER && p.getAll("grant_type").length === 1 && autoConnectOn(env)) return autoConnectToken(request, env, p, issuer);
   const client = await authenticateClient(db, request, p);
   if (!client) return oauthError("invalid_client", "Unknown client or wrong secret", 401);
-  const res = resourceParam(p, resource);
+  const res = resourceParam(p, issuer);
   if ("error" in res) return res.error;
+  // The code or refresh token says which address it is for; a resource sent
+  // along must be that one, so neither ever becomes a token for another
+  const wrongResource = (own: string) => !isOurResource(own, issuer) || (res.asked !== null && res.asked !== own);
   const grantType = p.get("grant_type");
 
   if (grantType === "authorization_code") {
@@ -879,7 +903,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     if (row.client_id !== client.client_id) return oauthError("invalid_grant", "The code is for another client");
     if (p.get("redirect_uri") !== row.redirect_uri) return oauthError("invalid_grant", "redirect_uri differs from the authorization request");
     if (!(await pkceMatches(p.get("code_verifier"), row.code_challenge))) return oauthError("invalid_grant", "PKCE: code_verifier doesn't match");
-    if (row.resource !== resource) return oauthError("invalid_target", "Wrong resource");
+    if (wrongResource(row.resource)) return oauthError("invalid_target", "Wrong resource");
     // A code made before the one access level (5 minutes, at the deploy)
     if (row.preset !== MCP_SCOPE) return oauthError("invalid_grant", "This code is from before an update. Connect again.");
     // The grant is the user's: no company here (each session picks one);
@@ -901,7 +925,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
     // The Allow page's ticks (customer-data.ts), now for this grant
     await storeConsentTicks(db, grantId, row).catch((e) => console.error("attestations not stored", String(e).slice(0, 120)));
-    return issueTokens(db, { id: grantId, client_id: row.client_id }, resource);
+    return issueTokens(db, { id: grantId, client_id: row.client_id }, row.resource);
   }
 
   if (grantType === "refresh_token") {
@@ -913,6 +937,8 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
       .first<{ grant_id: string; client_id: string; resource: string; expires_at: number; used_at: number | null; grace_box: string | null }>();
     if (!t) return oauthError("invalid_grant", "Unknown refresh token");
     if (t.client_id !== client.client_id) return oauthError("invalid_grant", "The refresh token is for another client");
+    // Asked for another of our addresses than its own: nothing happens to it
+    if (res.asked !== null && res.asked !== t.resource) return oauthError("invalid_target", "Wrong resource");
     // Rotated before: someone else may have it, so the grant stops
     const reuse = async () => {
       await revokeGrant(db, t.grant_id);
@@ -921,7 +947,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     // A retry within the grace window: the same answer, if its new refresh
     // token is still unused (else the chain moved on: real reuse)
     const retry = async (usedAt: number | null, box: string | null) => {
-      if (!usedAt || !box || Date.now() - usedAt > REFRESH_GRACE_MS || t.resource !== resource) return null;
+      if (!usedAt || !box || Date.now() - usedAt > REFRESH_GRACE_MS || wrongResource(t.resource)) return null;
       const answer = await openGrace(refresh, box);
       const next = typeof answer?.refresh_token === "string" ? answer.refresh_token : "";
       if (!next) return null;
@@ -936,7 +962,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     };
     if (t.used_at) return (await retry(Number(t.used_at), t.grace_box)) ?? reuse();
     if (Number(t.expires_at) <= Date.now()) return oauthError("invalid_grant", "The refresh token expired");
-    if (t.resource !== resource) return oauthError("invalid_target", "Wrong resource");
+    if (wrongResource(t.resource)) return oauthError("invalid_target", "Wrong resource");
     const took = await db.prepare(`UPDATE mcp_token SET used_at = ? WHERE token_hash = ? AND used_at IS NULL RETURNING grant_id`).bind(Date.now(), h).first();
     if (!took) {
       // Two requests at once: the other one is issuing; its answer may be sealed by now
@@ -945,7 +971,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     }
     const grant = await liveGrant(db, t.grant_id);
     if (!grant) return oauthError("invalid_grant", "This connection was revoked");
-    return issueTokens(db, grant, resource, refresh);
+    return issueTokens(db, grant, t.resource, refresh);
   }
 
   return oauthError("unsupported_grant_type", "authorization_code or refresh_token");
@@ -975,7 +1001,8 @@ interface AuthRequest {
   redirect_uri: string;
   code_challenge: string;
   state: string;
-  /** Always <issuer>/mcp (a ?ref= taken off into ref) */
+  /** One of our addresses (a ?ref= taken off into ref); <issuer>/mcp when
+   *  the client names none */
   resource: string;
   /** The store's ref the client's resource carried (cleanRef), or null */
   ref: string | null;
@@ -998,11 +1025,10 @@ async function checkAuthRequest(db: D1Database, issuer: string, p: URLSearchPara
   if (!challenge) return fail("invalid_request", "PKCE is required: code_challenge with code_challenge_method S256");
   if (p.get("code_challenge_method") !== "S256") return fail("invalid_request", "PKCE: only code_challenge_method S256");
   if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return fail("invalid_request", "PKCE: code_challenge must be a base64url SHA-256");
-  const resource = resourceOf(issuer);
   const asked = p.getAll("resource");
-  const ours = asked.length === 1 ? ourResource(asked[0], resource) : null;
-  if (asked.length > 1 || (asked.length === 1 && !ours)) return fail("invalid_target", `This server only gives access to ${resource}`);
-  return { client, redirect_uri: redirectUri, code_challenge: challenge, state, resource, ref: ours?.ref ?? null };
+  const ours = asked.length === 1 ? askedResource(asked[0], issuer) : null;
+  if (asked.length > 1 || (asked.length === 1 && !ours)) return fail("invalid_target", `This server only gives access to ${ourResources(issuer)}`);
+  return { client, redirect_uri: redirectUri, code_challenge: challenge, state, resource: ours?.resource ?? resourceOf(issuer), ref: ours?.ref ?? null };
 }
 
 function redirectWith(uri: string, params: Record<string, string>): Response {
@@ -1038,7 +1064,7 @@ async function signedFields(env: Env, userId: string, r: AuthRequest): Promise<R
 }
 
 /** The pages' own text in the brand of the issuer the request is for
- *  (r.resource is <issuer>/mcp, checked); the request itself as it is */
+ *  (r.resource is one of our addresses, checked); the request itself as it is */
 const brandOfRequest = (r: AuthRequest) => brandOfHost(new URL(r.resource).hostname);
 
 /** The Allow page */
@@ -1130,8 +1156,7 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
   const m = request.method;
   const isPublic =
     path === "/.well-known/oauth-authorization-server" ||
-    path === "/.well-known/oauth-protected-resource" ||
-    path === "/.well-known/oauth-protected-resource" + MCP_PATH ||
+    metadataFor(path) !== null ||
     path === "/oauth/register" ||
     path === "/oauth/token" ||
     path === "/oauth/revoke" ||
@@ -1141,9 +1166,8 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
   if (path === "/.well-known/openai-apps-challenge" && m === "GET") return openaiAppsChallenge(env);
   if (path === "/.well-known/glama.json" && m === "GET") return Response.json(GLAMA_CONNECTOR, { headers: { ...CORS, "Cache-Control": "public, max-age=3600" } });
   if (path === "/.well-known/oauth-authorization-server" && m === "GET") return json(authorizationServerMetadata(issuer, autoConnectOn(env)));
-  if ((path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource" + MCP_PATH) && m === "GET") {
-    return json(protectedResourceMetadata(issuer, refOf(url)));
-  }
+  const metadata = metadataFor(path);
+  if (metadata && m === "GET") return json(protectedResourceMetadata(issuer, refOf(url), metadata));
   if (path === "/oauth/register" && m === "POST") return register(request, env);
   if (path === "/oauth/token" && m === "POST") return token(request, env, issuer);
   if (path === "/oauth/revoke" && m === "POST") return revoke(request, env);

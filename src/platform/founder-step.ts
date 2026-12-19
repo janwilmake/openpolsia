@@ -286,7 +286,7 @@ function firstPostOpen(m: Milestones, n: Now, now: number): "social" | "post" | 
   return past ? null : step;
 }
 
-export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boolean } = {}): Place {
+export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boolean; posts?: boolean } = {}): Place {
   const now = o.now ?? Date.now();
   const paying = !!(n.paying || m.payForm || m.payReady || m.offer);
   // Voice: only in an AI with a phone app and our confirm (not ChatGPT: mcp-chatgpt.ts; not Claude Code)
@@ -304,7 +304,7 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     const halfPaid = paying && !m.payDone && !m.payReady;
     // The first post on the first day (Jan, 19 Dec 2026), once: a link to
     // connect an account made and not used, the next step comes
-    const first = needsCard || halfPaid ? null : firstPostOpen(m, n, now);
+    const first = needsCard || halfPaid || o.posts === false ? null : firstPostOpen(m, n, now);
     if (first && (n.live || n.existing || !m.company || now - Date.parse(m.company) >= PAGE_FIRST_MS)) return first === "post" ? ["post", m.social, m.postProposed] : ["social", m.company, m.live];
     if (!n.live) return ["live", m.company];
     if (needsCard) return ["card", n.paywall];
@@ -323,8 +323,8 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     // then the form and payments
     // (Live since the first sign of it: a site live from before it was
     // recorded has live "now", while its form or visitors say earlier)
-    if (!m.social) return ["social", [m.live, m.form, m.visitor].filter(Boolean).sort()[0], m.socialAsked];
-    if (!m.posted && now - Date.parse(m.social) < POST_DAYS * DAY) return ["post", m.social, m.postProposed];
+    if (o.posts !== false && !m.social) return ["social", [m.live, m.form, m.visitor].filter(Boolean).sort()[0], m.socialAsked];
+    if (o.posts !== false && m.social && !m.posted && now - Date.parse(m.social) < POST_DAYS * DAY) return ["post", m.social, m.postProposed];
     if (!m.form) return ["form", m.posted ?? m.social];
     if (m.payReady && !m.offer) return ["offer", m.payReady];
     // (after what they began: never in the middle of Stripe's form)
@@ -694,6 +694,16 @@ export function aiStepOf(id: StepId, o: { origin: string; chatgpt?: boolean }): 
   return { id, next: s.next, ...("say" in s.button ? { yes: s.button.say.replace(ASK_PREFIX, "") } : { link: new URL(s.button.href, o.origin).href }) };
 }
 
+/** A company's step without the two about posts, for an edition that has
+ *  none (mcp/editions.ts); the dashboard keeps its own. Worked out now */
+export async function stepPastPosts(env: Pick<Env, "DB" | "WAITLIST">, userId: string, companyId: string, now = Date.now()): Promise<StepId | null> {
+  const f = await founderNow(env, userId, now);
+  const c = f?.companies.get(companyId);
+  const step = c ? placeOf(c.milestones, c.now, { now, waitlist: waitlistOn(env), posts: false }).step : null;
+  const later = c?.now.later;
+  return later?.step === step && Date.parse(later?.until ?? "") > now ? null : step;
+}
+
 /** "Later" on the dashboard: that step hidden for LATER_DAYS */
 export async function stepLater(db: D1Database, userId: string, step: string, now = Date.now()): Promise<boolean> {
   if (!stepOfId(step)) return false;
@@ -781,6 +791,8 @@ export const placeNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string
 
 /** Steps whose button is Get paid's: the dashboard shows no second one */
 export const PAID_STEPS: readonly StepId[] = ["pay", "payForm", "offer"];
+/** Steps done with a connected social account */
+export const SEEN_STEPS: readonly StepId[] = ["social", "post"];
 
 // ---------- Setup: what a company still needs, each until it is done ----------
 //

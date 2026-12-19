@@ -12,6 +12,7 @@
 // not a person's session: they stay. ChatGPT's own rules: mcp-chatgpt.ts.
 import { chatGptNetworks, type ClientHints } from "./mcp-chatgpt";
 import { CLAUDE_APP_IDS } from "./client-ids";
+import type { Edition } from "./editions";
 import type { Grant } from "./mcp-oauth";
 import type { Env } from "../platform/types";
 
@@ -68,3 +69,5 @@ export function forClaude<T extends { name: string; description?: string; inputS
       : {})
   };
 }
+
+export const CLAUDE_EDITION: Edition = { id: "claude", hiddenTools: [], hides: claudeHides, refusal: claudeRefusal, forTool: forClaude };
