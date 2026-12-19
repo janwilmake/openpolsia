@@ -68,6 +68,7 @@ import { moneyText } from "./money";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
 import { POST_RULE_ACTION, ruleText } from "../social/post-rule";
 import { postApprovalPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
+import { othersTiktok } from "../social/social";
 import { companyWithRole } from "../../platform/members";
 import type { Env } from "../../platform/types";
 
@@ -157,7 +158,7 @@ export async function pruneApprovalLinks(db: D1Database): Promise<void> {
 /** The company DO's methods the link uses (company-do.ts). */
 export interface ApprovalLinkStub {
   mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }>;
-  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject", by?: string, via?: "link" | "chat", seen?: string, markOnly?: boolean): Promise<FounderCardAnswer>;
+  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject", by?: string, via?: "link" | "chat", seen?: string, markOnly?: boolean, approver?: string): Promise<FounderCardAnswer>;
   mcpPostSeen(company: { id: string; slug: string; name: string }, cardId: string): ReturnType<typeof postSeenOf>;
 }
 
@@ -303,7 +304,14 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     const [html, banner] = [await r.text(), await stepupBanner(env, userId, url, url.pathname, only)];
     return new Response(html.replace("<main>", () => "<main>" + banner), { status: r.status, headers: CONSENT_HEADERS });
   };
+  // A post on somebody's own TikTok, and this isn't that person (the company's object checks it too)
+  const notTheirs = async () => {
+    const t = post ? await othersTiktok(env.DB, company.id, (await postTargets(env, company.id, card)).postsTo, card.proposed_by, userId) : null;
+    return t && pageOf("Not yours to approve", `${t.line} Nothing was posted.`, 409);
+  };
   const getPage = async (): Promise<Response> => {
+    const no = await notTheirs();
+    if (no) return no;
     if (post) {
       // The post and its hash from one read of the card: never an older text with a newer hash
       const now = await stub.mcpPostSeen(ref, card.id);
@@ -334,6 +342,8 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Reject on the page.", 400);
   // Confirm without a passkey check: to the check first (nothing used up)
   if (decision === "approve" && !stepped) return new Response(null, { status: 303, headers: { Location: verifyHref(url.pathname, only), "Cache-Control": "no-store" } });
+  const no = decision === "approve" ? await notTheirs() : null;
+  if (no) return no;
   // A post as the founder read it (the link stays unused when it changed since)
   const current = post && decision === "approve" ? await stub.mcpPostSeen(ref, card.id) : null;
   if (current && "error" in current.shown) return pageOf("Nothing done", `This post can't go out as it is: ${current.shown.error} The link still works.`, 409);
@@ -372,7 +382,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   }
   // A post none of whose channels has an account: marked as posted (as the agent's decideCard would)
   const markOnly = current ? (await postTargets(env, company.id, current.card)).markOnly : undefined;
-  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via, post ? String(form.get("seen") || "") : undefined, markOnly);
+  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via, post ? String(form.get("seen") || "") : undefined, markOnly, userId);
   // Its inbox entry closes (decided by the link, or by the inbox itself)
   const decided = out.status === 200 && !!out.body.card && out.body.card.status !== "pending";
   if (decided) await closeCardConfirmation(env.DB, company.id, link.card_id, decision === "approve" ? "approved" : "declined", String(out.body.card!.result || "").slice(0, 300) || undefined);

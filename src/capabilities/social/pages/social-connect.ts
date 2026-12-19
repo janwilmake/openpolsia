@@ -28,7 +28,8 @@ export const connectHead = (label: string, companyName: string | null) => `<h1>$
 /** Before the network's sign-in: a personal account, and who can use it
  *  then; companyName: it may be the company's own instead, so it asks */
 export function whoseHTML(v: { label: string; companyName: string | null; error?: string }): string {
-  const mine = (button: string) => `<p class="can" style="margin-top:0">${SHARED_WITH} ${SHARED_ENDS}</p>
+  const own = v.label === "TikTok" ? " But a post goes out on it only when you approve it yourself." : "";
+  const mine = (button: string) => `<p class="can" style="margin-top:0">${SHARED_WITH}${own} ${SHARED_ENDS}</p>
 <p><button type="submit" name="whose" value="mine">${button}</button></p>`;
   const error = v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : "";
   if (v.companyName === null) return page(connectTitle(v.label, null), `${connectHead(v.label, null)}\n${error}<form method="post" style="margin-top:20px">${mine("Connect")}</form>`);

@@ -42,6 +42,7 @@ import {
   accessToken,
   blueskySession,
   channelAccount,
+  othersTiktok,
   call,
   connectedNetworks,
   isSocialNetwork,
@@ -582,9 +583,17 @@ export function socialPostTools(ctx: ToolContext) {
       }),
       execute: async ({ card, scheduledAt, timeZone }) => {
         if (timeZone !== undefined && timeZone !== "" && !validTimeZone(timeZone)) return { error: 'timeZone: an IANA time zone, e.g. "Europe/Amsterdam".' };
-        const out = reschedulePost(ctx.sql, site(), card, scheduledAt.trim() ? scheduledAt.trim() : null, timeZone || undefined);
+        // On somebody's own TikTok, approved or now moved by anyone else: it waits for them again (social.ts tiktokOwnYes)
+        const row = [...ctx.sql.exec("SELECT payload, proposed_by FROM card WHERE id = ? AND kind = 'post' AND status = 'scheduled'", card)][0] as { payload: string; proposed_by: string | null } | undefined;
+        const p = row && scheduledAt.trim() ? parse(row.payload) : null;
+        const theirs = p && ((await othersTiktok(ctx.db, ctx.companyId, p.channels || [], row!.proposed_by, ctx.mcp?.userId)) || (await othersTiktok(ctx.db, ctx.companyId, p.channels || [], row!.proposed_by, p._approver)));
+        const out = reschedulePost(ctx.sql, site(), card, scheduledAt.trim() ? scheduledAt.trim() : null, timeZone || undefined, theirs?.name);
         if ("error" in out) return out;
         ctx.onDataChange?.("schedule");
+        if (out.reapprove && theirs) {
+          ctx.onDataChange?.("card");
+          return { card, waitsForApproval: true, note: `The new time (${postSchedule(out.card.payload)?.label}) waits for approval again. ${theirs.line}` };
+        }
         // A colleague approved the old time: they are asked again (social-team.ts)
         if (out.reapprove) {
           const sent = await emailColleagues(ctx, out.card).catch(() => ({ emailed: [] as string[] }));
