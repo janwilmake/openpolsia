@@ -33,10 +33,14 @@ import { resolveCall } from "../src/mcp/tool-surface";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { socialLinkDigests, DEFAULT_LINK_NETWORKS } from "../src/capabilities/social/social-link";
 import { saveAccount } from "../src/capabilities/social/social";
-import { connectableByAnyone } from "../src/platform/business-fit";
+import { GAPS, connectableByAnyone } from "../src/platform/business-fit";
 import { handleInboundMail, type InboundMail } from "../src/capabilities/email/inbound-mail";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+// TikTok as it will be once its app review passes (business-fit.ts says no today): its sign-in stays tested
+const tiktokStatus = GAPS["social-networks"].networks!.find((n) => n.ids.includes("tiktok"))!;
+tiktokStatus.everyone = true;
+
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {

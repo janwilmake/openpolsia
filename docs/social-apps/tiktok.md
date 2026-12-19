@@ -1,6 +1,6 @@
 # TikTok: the Content Posting API audit (Direct Post)
 
-Today TikTok takes only private posts from private accounts through our app (`unaudited_client_can_only_post_to_private_accounts`). The audit lifts that. Code: `src/capabilities/social/social.ts` (TikTok section: `creatorInfo`, `postTikTok`, `tiktokOptions`), `src/platform/cards.ts` (`TikTokSettings`, `tiktokMissing`, `tiktokConsent`), the approval card in `src/mcp/mcp-apps.ts`.
+Until the production app review passes, production runs on the sandbox keys: only the accounts on the sandbox's test list can connect (anyone else gets TikTok's `non_sandbox_target` error), so TikTok shows as "coming soon" (`everyone: false` in `src/platform/business-fit.ts`). Also after it, TikTok takes only private posts from private accounts through our app (`unaudited_client_can_only_post_to_private_accounts`). The audit lifts that. Code: `src/capabilities/social/social.ts` (TikTok section: `creatorInfo`, `postTikTok`, `tiktokOptions`), `src/platform/cards.ts` (`TikTokSettings`, `tiktokMissing`, `tiktokConsent`), the approval card in `src/mcp/mcp-apps.ts`.
 
 App facts: scopes `user.info.basic,video.publish`; Direct Post with `FILE_UPLOAD` (the video from the company's files, sent in chunks); redirect URI `https://firmkit.cc/connect/tiktok/callback` (the only site registered with TikTok: `TIKTOK_SITE`); domain firmkit.cc verified; terms `https://firmkit.ai/terms`, privacy `https://firmkit.ai/privacy`.
 
@@ -12,7 +12,7 @@ App facts: scopes `user.info.basic,video.publish`; Direct Post with `FILE_UPLOAD
 
 ## 0. Production keys (Claude)
 
-After the production review: `TIKTOK_CLIENT_KEY` and `TIKTOK_CLIENT_SECRET` switched to the production pair from the clipboard, then one private post from Firmkit's TikTok to check. Accounts connected with the sandbox keys connect again (`connectSocial tiktok`).
+After the production review: `TIKTOK_CLIENT_KEY` and `TIKTOK_CLIENT_SECRET` switched to the production pair from the clipboard, `everyone: true` for TikTok in `src/platform/business-fit.ts`, then one private post from Firmkit's TikTok to check. Accounts connected with the sandbox keys connect again (`connectSocial tiktok`).
 
 ## 1. How we meet TikTok's UX rules
 
