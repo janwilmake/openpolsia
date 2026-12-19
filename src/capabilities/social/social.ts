@@ -140,6 +140,7 @@ import {
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
 import { forgetSocialAccountData, queueSocialForget } from "./social-retention";
+import type { AccountsGone } from "./account-cards";
 import { forgetPostRule } from "./post-rule";
 import { USABLE_SCOPES, companiesOf, companiesUsing, personalScope, recordPersonalPost, usedIn, userOfScope, whose } from "./personal";
 import { approvedMedia } from "./approved-media";
@@ -2361,7 +2362,7 @@ export async function disconnectTheirAccounts(env: Env, companyId: string, userI
 
 /** The company's object: its post cards when an account goes, or gets another key */
 interface CardsStub {
-  socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: "left" | "disconnected"): Promise<number>;
+  socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: AccountsGone): Promise<number>;
   socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number>;
 }
 const cardsStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as CardsStub;
@@ -2370,7 +2371,7 @@ const cardsStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPAN
  *  go (social-retention.ts). Also when the company still has another
  *  connection of the same account (another member's, its own): a post on
  *  that one, or on the bare network, stays. How many. */
-async function stopPersonalIn(env: Env, companyId: string, rows: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">[], why: "left" | "disconnected"): Promise<number> {
+async function stopPersonalIn(env: Env, companyId: string, rows: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">[], why: AccountsGone): Promise<number> {
   if (!rows.length) return 0;
   const still = new Set((await usableAccounts(env.DB, companyId)).map((r) => `${r.network}:${r.account_id}`));
   const user = await env.DB.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userOfScope(rows[0].company_id) ?? "").first<{ name: string | null; email: string }>().catch(() => null);
@@ -2409,13 +2410,14 @@ export async function forgetPersonalAccounts(env: Env, userId: string): Promise<
  *  same moment stays) and its tokens revoked; false: gone already.
  *  companyId: its row's (a personal account's scope: gone from every company). */
 export async function disconnectAccount(env: Env | undefined, db: D1Database, companyId: string, row: AccountRow): Promise<boolean> {
+  const user = userOfScope(companyId);
+  if (user && row.network === "linkedin") await dropOldProfiles(env, db, user, row.account_id);
   const gone = await db
     .prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ? RETURNING *`)
     .bind(companyId, row.account_key, row.account_id)
     .first<SealedRow>()
     .catch(() => null);
   if (!gone) return false;
-  const user = userOfScope(companyId);
   // The inbox's private-reply claims of a Meta account go with it (migration 0142)
   if (!user && isMetaNetwork(row.network)) await forgetMetaInbox(db, { companyId, network: row.network, accountId: row.account_id });
   if (env) {
@@ -2438,14 +2440,14 @@ export async function profilesToTakeOver(db: D1Database, accountId: string): Pro
   return results || [];
 }
 /** ... now that it is stored as the person's own (key): each of those rows
- *  goes, its old tokens revoked, so disconnecting theirs ends it everywhere.
+ *  goes with its tokens, so disconnecting theirs ends it everywhere.
  *  In a company they are in (inNow) its cards go on with theirs; in another
  *  the use ends, its scheduled posts cancelled. */
-export async function takeOverProfiles(env: Env, userId: string, rows: AccountRow[], inNow: string[], key: string, keep: Tokens): Promise<void> {
-  // (one that fails leaves the others: it goes at their next connect)
-  for (const row of rows) await takeOver(env, userId, row, inNow.includes(row.company_id), key, keep).catch((e) => console.error("profile not moved", row.company_id, String((e as Error)?.name || "error").slice(0, 60)));
+export async function takeOverProfiles(env: Env, userId: string, rows: AccountRow[], inNow: string[], key: string): Promise<void> {
+  // (one that fails leaves the others: it goes at their next connect, or when they disconnect)
+  for (const row of rows) await takeOver(env, userId, row, inNow.includes(row.company_id), key).catch((e) => console.error("profile not moved", row.company_id, String((e as Error)?.name || "error").slice(0, 60)));
 }
-async function takeOver(env: Env, userId: string, row: AccountRow, stays: boolean, key: string, keep: Tokens): Promise<void> {
+async function takeOver(env: Env, userId: string, row: AccountRow, stays: boolean, key: string): Promise<void> {
   const at = row.company_id;
   if (stays) {
     const bare = (await founderAccount(env.DB, at, row.network))?.account_key === row.account_key;
@@ -2455,10 +2457,23 @@ async function takeOver(env: Env, userId: string, row: AccountRow, stays: boolea
       .catch((e) => console.error("cards keep an old account", at, String((e as Error)?.name || "error").slice(0, 60)));
   }
   await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ?`).bind(at, row.account_key, row.account_id).run();
-  if (!stays) await stopPersonalIn(env, at, [{ ...row, company_id: personalScope(userId) }], "left");
+  if (!stays) await stopPersonalIn(env, at, [{ ...row, company_id: personalScope(userId) }], "own");
   // (its numbers under the old key: read again under the new one)
   else if (row.account_key !== key) await forgetSocialAccountData(env, at, { accountKey: row.account_key, network: row.network });
-  await revokeSealed(env, at, row.network, row, keep);
+  // The old token isn't revoked at LinkedIn: it is the same person's and the
+  // same app's as the one just stored, and LinkedIn may end both. Only our
+  // copy goes; disconnecting revokes theirs.
+}
+/** Their LinkedIn profile disconnected: a company's old row of it that a
+ *  takeover couldn't delete goes too. Throws when it can't: their own row is
+ *  still there then, so they (or the deletion's cron) try again. */
+async function dropOldProfiles(env: Env | undefined, db: D1Database, userId: string, accountId: string): Promise<void> {
+  for (const row of await profilesToTakeOver(db, accountId)) {
+    await db.prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ?`).bind(row.company_id, row.account_key, row.account_id).run();
+    if (!env) continue;
+    await stopPersonalIn(env, row.company_id, [{ ...row, company_id: personalScope(userId) }], "disconnected").catch(() => 0);
+    await revokeSealed(env, row.company_id, row.network, row).catch(() => {});
+  }
 }
 
 /** connectSocial inbox: the founder's own account on a network read by the

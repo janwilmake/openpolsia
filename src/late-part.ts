@@ -14,7 +14,7 @@ export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/paym
 export { socialPublisher } from "./capabilities/social/social";
 export { personalPostApproved } from "./capabilities/social/personal";
 // The post cards of an account that goes, or gets another key (company-do.ts socialAccountsLeft, socialAccountRenamed)
-export { dropScheduledAccounts, renameAccountOnCards } from "./capabilities/social/account-cards";
+export { accountsLeft, renameAccountOnCards } from "./capabilities/social/account-cards";
 export { docImage } from "./capabilities/social/social-meta";
 export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/social/social-team";
 // The posting rule (post-rule.ts): its card and the owner's click on it

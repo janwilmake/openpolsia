@@ -11,6 +11,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
 import { late } from "../late";
+import type { AccountsGone } from "../capabilities/social/account-cards";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 import { ensureLog } from "./company-log-table";
 import type { PassMaterial, passWrite } from "./context-pass";
@@ -1421,15 +1422,13 @@ export class CompanyDO extends DurableObject<Env> {
     return out;
   }
 
-  /** Somebody left the team, or disconnected their personal accounts
-   *  (social.ts stopPersonalIn): the posts scheduled on those here are
-   *  cancelled, and the chat says so. How many. */
-  async socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: "left" | "disconnected"): Promise<number> {
+  /** Accounts stop here (social.ts stopPersonalIn): the posts scheduled on
+   *  them are cancelled, and the chat says so. How many. */
+  async socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: AccountsGone): Promise<number> {
     if (!this.hasApps()) return 0;
     await this.ensureInit();
-    const name = String(who).slice(0, 40);
-    const n = (await late()).dropScheduledAccounts(this.ctx.storage.sql, accounts, why === "left" ? `${name} left the company, and the account is theirs` : `${name} disconnected the account`);
-    if (n) await this.teamNote(`${name} ${why === "left" ? "left" : "disconnected their own social account"}: ${n} scheduled post${n === 1 ? "" : "s"} from it ${n === 1 ? "was" : "were"} taken off.`);
+    const { n, note } = (await late()).accountsLeft(this.ctx.storage.sql, accounts, who, why);
+    if (note) await this.teamNote(note);
     return n;
   }
 

@@ -10,7 +10,7 @@ type Row = { id: string; payload: string; result: string | null; status: string 
  *  is on the card. A post still waiting for approval stays (its other
  *  channels, or the founder's own hand). accountId "": only by its key (the
  *  company still has the account another way). How many changed. */
-export function dropScheduledAccounts(sql: any, accounts: { network: string; key: string; accountId: string }[], why: string): number {
+function dropScheduledAccounts(sql: any, accounts: { network: string; key: string; accountId: string }[], why: string): number {
   let n = 0;
   const rows = [...sql.exec("SELECT id, payload, result FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload)")] as Row[];
   for (const row of rows) {
@@ -33,6 +33,18 @@ export function dropScheduledAccounts(sql: any, accounts: { network: string; key
     )].length;
   }
   return n;
+}
+
+/** Why accounts stop in a company: their person left it, disconnected them, or
+ *  connected as their own what the company had (they may never have been in it) */
+export type AccountsGone = "left" | "disconnected" | "own";
+/** dropScheduledAccounts, with who and why on the cards and in the line for
+ *  the company's chat (null: nothing was scheduled) */
+export function accountsLeft(sql: any, accounts: Parameters<typeof dropScheduledAccounts>[1], who: string, why: AccountsGone): { n: number; note: string | null } {
+  const name = String(who).slice(0, 40);
+  const n = dropScheduledAccounts(sql, accounts, `${name} ${{ left: "left the company, and the account is theirs", disconnected: "disconnected the account", own: "connected the account as their own" }[why]}`);
+  const did = { left: "left", disconnected: "disconnected their own social account", own: "connected a social account of the company as their own" }[why];
+  return { n, note: n ? `${name} ${did}: ${n} scheduled post${n === 1 ? "" : "s"} from it ${n === 1 ? "was" : "were"} taken off.` : null };
 }
 
 /** An account the company goes on using under another key (a profile that was

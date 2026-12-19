@@ -24,7 +24,7 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
-import { dropScheduledAccounts, renameAccountOnCards } from "../src/capabilities/social/account-cards";
+import { accountsLeft, renameAccountOnCards } from "../src/capabilities/social/account-cards";
 import { postDueScheduled, withProposer } from "../src/platform/cards";
 import { toolRole } from "../src/platform/tool-roles";
 import { open } from "../src/platform/secrets";
@@ -125,10 +125,11 @@ const env: any = {
     idFromName: (n: string) => n,
     get: (id: Co) => ({
       mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`),
-      // company-do.ts socialAccountsLeft, without its note
-      socialAccountsLeft: async (accounts: { network: string; key: string; accountId: string }[], who: string, why: string) => {
+      socialAccountsLeft: async (...[accounts, who, why]: [Parameters<typeof accountsLeft>[1], string, Parameters<typeof accountsLeft>[3]]) => {
         left.push(`${id}: ${who} ${why}`);
-        return dropScheduledAccounts(cos[id].sql, accounts, `${who} ${why}`);
+        const { n, note } = accountsLeft(cos[id].sql, accounts, who, why);
+        if (note) notes.push(`${id}: ${note}`);
+        return n;
       },
       socialAccountRenamed: async (a: Parameters<typeof renameAccountOnCards>[1]) => renameAccountOnCards(cos[id].sql, a)
     })
@@ -686,19 +687,24 @@ await test("a LinkedIn profile companies had from before, connected on /dashboar
   // She has another profile already: theirs keeps its own key
   await saveAccount(env, "user:ann", "linkedin", { owner: { kind: "user" }, add: true, profile: { id: "li-other", name: "Ann" }, tokens: { access: "li-other" }, grantId: "", connectedBy: "ann" } as any);
   const connectAgain = async () => connect("ann", (await post("/api/account/socials", "ann", "network=linkedin")).headers.get("location")!, "linkedin", "mine");
+  const revokes = () => sent("https://www.linkedin.com/oauth/v2/revoke").length;
+  let revoked = revokes();
   assert.equal((await connectAgain()).status, 303);
+  assert.equal(revokes(), revoked, "a takeover revokes nothing at LinkedIn: it might end the new token too");
   const rows = () => q("SELECT company_id, owner_kind FROM social_account WHERE network = 'linkedin' AND account_id = 'li-ann' ORDER BY company_id");
   assert.deepEqual(rows(), [{ company_id: "gamma", owner_kind: "colleague" }, { company_id: "user:ann", owner_kind: "user" }]);
   const mine = String(q("SELECT account_key FROM social_account WHERE company_id = 'user:ann' AND account_id = 'li-ann'")[0].account_key);
   assert.ok([keys.acme, keys.beta].includes(mine), "the key of one she is in");
   for (const id of [bare, named, waits]) assert.deepEqual(JSON.parse(card("beta", id).payload).channels, [`linkedin:${mine}`]);
   assert.deepEqual(JSON.parse(card("beta", bare).payload)._targets, { [`linkedin:${mine}`]: "li-ann" });
-  assert.match(card("later", gone).result, /^Cancelled: Ann left/);
+  assert.equal(card("later", gone).result, "Cancelled: Ann connected the account as their own.");
+  assert.ok(notes.includes("later: Ann connected a social account of the company as their own: 1 scheduled post from it was taken off."), notes.join("\n"));
   // A card that waited goes out on hers; so would the scheduled ones
   assert.equal((await approve("ann", "beta", waits)).status, 200);
   assert.equal(liPosts.at(-1), "urn:li:person:li-ann");
   // Disconnected: Beta has nothing of it, and what was approved doesn't go out
   await post("/api/account/socials", "ann", `key=${mine}`);
+  assert.equal(revokes(), revoked + 1, "hers, now");
   assert.deepEqual(rows(), [{ company_id: "gamma", owner_kind: "colleague" }]);
   assert.ok(!(await usableAccounts(DB, "beta")).some((r) => r.account_id === "li-ann"));
   const before = liPosts.length;
@@ -706,6 +712,26 @@ await test("a LinkedIn profile companies had from before, connected on /dashboar
   assert.equal(liPosts.length, before);
   for (const id of [bare, named]) assert.equal(card("beta", id).status, "rejected");
   main.prepare("DELETE FROM social_account WHERE network = 'linkedin' AND (owner_kind = 'colleague' OR account_id = 'li-other')").run();
+  // A takeover whose DELETE failed: the company's old row goes when she disconnects, or is deleted
+  for (const end of ["disconnected", "deleted"] as const) {
+    await saveAccount(env, "beta", "linkedin", { profile, tokens: { access: "li-old-beta" }, grantId: "g-bob" });
+    const prepare = DB.prepare;
+    (DB as any).prepare = (sql: string) => {
+      if (!/^DELETE FROM social_account/.test(sql)) return prepare(sql);
+      DB.prepare = prepare;
+      throw new Error("D1_ERROR");
+    };
+    assert.equal((await connectAgain()).status, 303);
+    assert.equal(DB.prepare, prepare, "one failed");
+    assert.deepEqual(rows(), [{ company_id: "beta", owner_kind: "founder" }, { company_id: "user:ann", owner_kind: "user" }]);
+    revoked = revokes();
+    const others = q("SELECT * FROM social_account WHERE company_id = 'user:ann' AND network <> 'linkedin'");
+    if (end === "deleted") await forgetPersonalAccounts(env, "ann");
+    else await post("/api/account/socials", "ann", `key=${key("ann", "linkedin")}`);
+    assert.deepEqual(rows(), [], end);
+    assert.equal(revokes(), revoked + 2, "both tokens");
+    for (const r of end === "deleted" ? others : []) main.prepare(`INSERT INTO social_account (${Object.keys(r).join(", ")}) VALUES (${Object.keys(r).map(() => "?").join(", ")})`).run(...(Object.values(r) as any[]));
+  }
   assert.equal((await connectAgain()).status, 303);
   main.prepare(`DELETE FROM "company" WHERE id = 'beta'`).run();
 });

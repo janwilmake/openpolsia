@@ -777,7 +777,7 @@ async function storeAccount(
     if (!theirs) await revokeUnstored(env, network, tokens, pds);
     return page(409, saved.error);
   }
-  if (old.length) await takeOverProfiles(env, still.ownerId, old, inNow, saved.key, tokens);
+  if (old.length) await takeOverProfiles(env, still.ownerId, old, inNow, saved.key);
   const whoMine = profile.handle ? `@${profile.handle}` : profile.name || "";
   // From their dashboard: no company, no connection to log it with
   if (userOfScope(link.company_id)) return { companyName: null, who: whoMine, again: saved.again, rest: SHARED_ENDS, key: saved.key };
