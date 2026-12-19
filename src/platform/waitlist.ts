@@ -1,7 +1,9 @@
-// The home page's waiting list (pages/landing.ts, public/mcp.html): a
-// website or social profile and GO, then the sign-in page, then the
-// thank-you page. No AI to connect yet: Jan onboards people one by one, on
-// a call.
+// The website or social field (pages/join.ts), then the sign-in page, then:
+// - from the home page (its hidden field to=interview, 19 Dec 2026): the
+//   interview with their own AI (first-run.ts), which keeps the address the
+//   same way (takeGiven) and puts it in the first message;
+// - from a door page: the waiting list's thank-you page. No AI to connect
+//   yet: Jan onboards those one by one, on a call. The rest here is about it.
 //
 // POST /waitlist (a plain form, no script needed; same origin only,
 // worker.ts isCrossSiteWrite): the address is checked and kept in this
@@ -98,7 +100,7 @@ import type { Brand } from "./brand";
 import type { Look } from "./email-layout";
 import { sha256Hex } from "./encode";
 import { readFirstTouch, type FirstTouch } from "./signup-source";
-import { countField, sourceOfNewAccount } from "./start-flow";
+import { countField, countPressed, sourceOfNewAccount } from "./start-flow";
 import { EMAIL_TYPED } from "./email-typed";
 import { brandOf, brandOfHost } from "./brand";
 import type { Auth } from "./auth";
@@ -222,6 +224,9 @@ export function waitlistPhone(raw: unknown): string | null {
 
 /** The interview after sign-in (first-run.ts FIRST_RUN_PATH; not imported: first-run.ts imports this) */
 const INTERVIEW_PATH = "/start/interview";
+/** Where the address given before signing in goes along: the thank-you page
+ *  (a door page's form) or the interview (the home page's) */
+export const takesLink = (next: string): boolean => next === WAITLIST_THANKS_PATH || next === INTERVIEW_PATH;
 
 /** Jan's welcome email: plain text, in his words (approved 15 Dec 2026; the
  *  interview's line added 18 Dec 2026), in their language (strings welcome).
@@ -268,8 +273,19 @@ const listOf = (json: string | null | undefined): string[] => {
     return [];
   }
 };
+/** The address this browser gave, kept with the account (first-run.ts, as
+ *  the thank-you page does): the cookie that ends it, or none was given.
+ *  keep: false for someone already in: only the cookie ends */
+export async function takeGiven(request: Request, env: Pick<Env, "DB">, url: URL, userId: string, keep = true): Promise<string | null> {
+  const link = given(request, url);
+  if (!link) return null;
+  // Not saved now: the cookie stays, so a reload tries again
+  if (keep && !(await addLinks(env.DB, userId, [link.link], link.carried)).ok) return null;
+  return cookie(url, "", 0);
+}
+
 /** Their links, the first one given first; a failed read: none */
-async function linksOf(db: D1Database, userId: string): Promise<string[]> {
+export async function linksOf(db: D1Database, userId: string): Promise<string[]> {
   return listOf((await db.prepare(`SELECT links FROM founder_intro WHERE user_id = ?`).bind(userId).first<{ links: string }>().catch(() => null))?.links);
 }
 
@@ -685,6 +701,9 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   if (form.get(WAITLIST_HONEYPOT)) return see("/");
   const asked = form.get("lang");
   const lang: Lang = isLang(asked) ? asked : langOf(request);
+  // The home page's form: on to the interview; a door page's: the waiting list
+  const home = form.get("to") === "interview";
+  const next = home ? INTERVIEW_PATH : WAITLIST_THANKS_PATH;
   const json = (request.headers.get("accept") || "").startsWith("application/json");
   const answer = (v: Record<string, unknown>, status = 200, set?: string) => Response.json(v, { status, headers: { "Cache-Control": "no-store", ...(set ? { "Set-Cookie": set } : {}) } });
   const count = (...details: string[]) => later(countField(env.DB, request, brandOfHost(url.hostname), lang, details));
@@ -696,17 +715,19 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   if (EMAIL_TYPED.test(typed) && typed.length <= 254) {
     await count("email");
     const error = stringsOf(lang).landing.isEmail;
-    return json ? answer({ email: true, error }, 400) : landingPage(request, url, lang, { error, url: typed });
+    return json ? answer({ email: true, error }, 400) : landingPage(request, url, lang, { error, url: typed, door: !home });
   }
   const link = waitlistUrl(raw);
   const error = stringsOf(lang).landing.badUrl;
-  if (!link) return json ? answer({ error }, 400) : landingPage(request, url, lang, { error, url: typed.slice(0, LINK_MAX) });
+  if (!link) return json ? answer({ error }, 400) : landingPage(request, url, lang, { error, url: typed.slice(0, LINK_MAX), door: !home });
   // was: an email address was in it before ("counted": that one is counted)
   const was = form.get("was");
   await count("go", ...(was === "email" ? ["email"] : []), ...(was === "email" || was === "counted" ? ["email-link"] : []), ...(typed.startsWith("@") ? ["handle"] : []));
   const keep = waitlistCookie(url, link);
-  // Signed in already: kept now, on to the thank-you page
+  // Signed in already: kept now, on to the page it was for
   const session = request.headers.has("cookie") ? await auth.api.getSession({ headers: request.headers }).catch(() => null) : null;
-  if (json) return answer(session ? { go: WAITLIST_THANKS_PATH } : { ok: true }, 200, keep);
-  return session ? see(WAITLIST_THANKS_PATH, [keep]) : toSignIn(url, [keep]);
+  // Signed out, from the home page: the funnel's Start, no one named
+  if (home && !session) await later(countPressed(env.DB, request, brandOfHost(url.hostname)));
+  if (json) return answer(session ? { go: next } : home ? { ok: true, next } : { ok: true }, 200, keep);
+  return session ? see(next, [keep]) : toSignIn(url, [keep], next);
 }

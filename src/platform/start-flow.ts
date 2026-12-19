@@ -58,7 +58,7 @@ import { reserveDailyLimit } from "./caps";
 import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceName, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { FIRST_RUN_PATH } from "./first-run";
-import { WAITLIST_THANKS_PATH, standing, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
+import { standing, takesLink, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
 import { notEvalUser } from "./evals";
 import { IN_APPS } from "./in-app";
 import { whyOfMember } from "./invite-why";
@@ -323,7 +323,7 @@ async function countPerson(request: Request, env: Env, url: URL): Promise<void> 
  *  which counts it itself (first-run.ts). */
 export const START_PRESSED_PATH = "/api/start/pressed";
 const PRESSED_PER_DAY = 5000;
-async function countPressed(db: D1Database, request: Request, brand: Brand): Promise<void> {
+export async function countPressed(db: D1Database, request: Request, brand: Brand): Promise<void> {
   if (!humanAgent(request) || !(await reserveDailyLimit(db, "start_pressed", PRESSED_PER_DAY).catch(() => false))) return;
   await countStart(db, "start", { detail: FOR_INTERVIEW, brand, lang: visitorLang(request, null), request });
 }
@@ -497,7 +497,7 @@ const APP_NAMES: Record<InApp, string | null> = { x: "X", instagram: "Instagram"
 interface Carried {
   s: FirstTouch | null;
   n: string;
-  /** The waiting list's address (waitlist.ts), when next is its thank-you page */
+  /** The address given in the field (waitlist.ts), when next is a page that keeps it (takesLink) */
   w?: string | null;
 }
 
@@ -514,7 +514,7 @@ export async function carryToBrowser(request: Request, env: Env, url: URL, next:
   const code = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, "-").replace(/\//g, "_");
   // Where to go after: only where an emailed link may go (a short address; else the dashboard)
   const n = linkNext(next, url.origin);
-  const data: Carried = { s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), n, w: n === WAITLIST_THANKS_PATH ? waitlistGiven(request, url) : null };
+  const data: Carried = { s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), n, w: takesLink(n) ? waitlistGiven(request, url) : null };
   const now = Date.now();
   try {
     await env.DB.batch([

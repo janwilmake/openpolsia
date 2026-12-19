@@ -177,7 +177,7 @@ const oldUser = (id: string, email: string) => run(`INSERT INTO "user" (id, name
 const later = (ms: number) => Date.now() + ms;
 const LIST = "You're on the waiting list.";
 /** The dashboard of who has nothing yet: the interview (first-run.ts, 18 Dec 2026) */
-const DASH = en.interview.title;
+const DASH = en.interview.title.replace("{brand}", "Firmkit");
 
 // ---------- Where a sign-in goes ----------
 
@@ -353,7 +353,7 @@ await test("who waits: /dashboard has the interview (first-run.ts) with a person
   await b.get("/waitlist/thanks");
   await b.post("/waitlist/links", { links: "rose.example" });
   const dash = plain(await (await b.get("/dashboard")).text());
-  assert.ok(dash.includes(plain(interviewCard("en"))), "the component as it is");
+  assert.ok(dash.includes(plain(interviewCard("en", "Firmkit"))), "the component as it is");
   assert.ok(dash.includes('<a class="cta big" href="/start/interview">Start</a>') && dash.includes('<a href="/call">Book a call</a> · <a href="/waitlist/call">Leave your number</a>'));
   assert.ok(plain(await (await b.get("/waitlist/thanks")).text()).includes(plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null }))), "the door pages' thank-you page as it was");
   assert.ok(dash.includes("Use another account") && dash.includes("back@example.com") && !dash.includes("Get started") && !dash.includes('href="/start"'));
@@ -369,7 +369,7 @@ await test("who waits: /dashboard has the interview (first-run.ts) with a person
   assert.equal(at(await b.post("/waitlist/links", { links: "x.example", from: "https://evil.example" })), "/waitlist/thanks", "a name, never an address");
   // In their language; the rest of the dashboard is English
   const nl = await (await b.req("/dashboard", { headers: { "accept-language": "nl" } })).text();
-  assert.ok(nl.includes('<div class="empty" lang="nl">') && plain(nl).includes(LANGS.nl.interview.title));
+  assert.ok(nl.includes('<div class="empty" lang="nl">') && plain(nl).includes(LANGS.nl.interview.title.replace("{brand}", "Firmkit")));
 });
 
 await test("an old page's line, sent before they signed in (until 16 December 2026): nothing kept; they land on the interview", async () => {

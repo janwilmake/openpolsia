@@ -3,7 +3,7 @@
 // (interview). Links and plain forms: they work without script; the one
 // small script only copies.
 //
-// /start/interview: Claude and Grok Bot, big, each opening the founder's own
+// /start/interview: Claude, Grok Bot and ChatGPT (not yet: says so), big, the first two opening the founder's own
 // AI with the message filled in (through /start/interview/go/<ai>, which
 // counts the click); right under them a person instead (Jan's /call, or a
 // number Jan calls: /waitlist/call); then the message and the whole
@@ -34,6 +34,7 @@ const CSS = `
 .opts.big .opt .tile .logo{width:27px;height:27px}
 .opts.big+.note{margin-top:10px}
 .person{margin-top:14px;font-size:16px}
+.notyet{margin:16px 0;padding:14px 16px;border:1px solid var(--rule);border-radius:14px;font-size:16px;line-height:1.5}
 .person a{color:var(--forest);font-weight:600}
 .read{margin-top:14px}
 .read.on{color:var(--forest)}
@@ -53,20 +54,23 @@ const PERSON = (lang: Lang) => {
 };
 
 /** /start/interview. message: the one the buttons fill in; skill: start.md
- *  as served here */
-export function interviewPageHTML(v: FirstRunView, o: { message: string; skill: string }): string {
+ *  as served here; chatgpt: they tapped ChatGPT, which can't connect yet */
+export function interviewPageHTML(v: FirstRunView, o: { message: string; skill: string; chatgpt?: boolean }): string {
   const t = stringsOf(v.lang);
   const s = t.interview;
   const ai = (ref: "claude" | "grok-bot", hint: string) => {
     const c = CLIENTS.find((x) => x.ref === ref)!;
     return `<li><a class="opt" href="/start/interview/go/${ref}" target="_blank" rel="noopener"><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}<small>${esc(hint)}</small></span>${icon("arrow")}</a></li>`;
   };
+  const title = fill(s.title, { brand: v.brand.name });
+  const gpt = CLIENTS.find((x) => x.ref === "chatgpt")!;
+  const not = o.chatgpt ? `<p class="notyet" role="alert">${esc(fill(s.chatgptNot, { brand: v.brand.name }))} <a href="${gpt.path}">${esc(s.chatgptOwn)}</a></p>` : "";
   return shell(
     { ...v, inApp: false },
-    s.title,
-    `<h1>${esc(s.title)}</h1>
+    title,
+    `<h1>${esc(title)}</h1>
 <p class="who">${esc(s.sub)}</p>
-<ul class="opts big">${ai("claude", s.claudeHint)}${ai("grok-bot", s.grokBotHint)}</ul>
+${not}<ul class="opts big">${ai("claude", s.claudeHint)}${ai("grok-bot", s.grokBotHint)}<li><a class="opt" href="${CHATGPT_PATH_CLIENT}"><span class="tile">${logo(gpt.logo)}</span><span>${esc(gpt.name)}</span>${icon("arrow")}</a></li></ul>
 <p class="note">${esc(s.send)}</p>
 <p class="wait read" id="read" role="status" hidden><i></i><span></span></p>
 ${notReadHelp(v.lang)}
@@ -153,6 +157,8 @@ const readScript = (lang: Lang) => {
 };
 /** first-run.ts READ_PATH (not imported: first-run.ts imports this file) */
 const READ_PATH_CLIENT = "/start/interview/read";
+/** first-run.ts CHATGPT_PATH */
+const CHATGPT_PATH_CLIENT = "/start/interview/chatgpt";
 
 /** /start/plan: what they pasted (shown again), its error, or saved */
 export function firstPlanPageHTML(v: FirstRunView, o: { summary: string; plan: string; error?: PlanError; saved?: boolean }): string {

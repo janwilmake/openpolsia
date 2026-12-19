@@ -772,7 +772,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
     ? `${lines(i.notice, i.terms)}${passkey}${socials}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? getPaidButton(i.getPaid.country, i.getPaid.forAll) : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
-    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}${interviewCard(i.waiting.lang)}
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}${interviewCard(i.waiting.lang, brand.name)}
 <div class="empty">${who}</div>${loose}`
     : i.invites?.length || i.passing
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}<h1>Companies</h1>

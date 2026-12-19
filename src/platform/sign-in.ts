@@ -72,7 +72,7 @@ import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, typ
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
 import { recordAccepted } from "./terms-versions";
-import { WAITLIST_THANKS_PATH, keepFromLink, rememberForLink } from "./waitlist";
+import { keepFromLink, rememberForLink, takesLink } from "./waitlist";
 import { waitlistOn, type Env } from "./types";
 import { FIRST_RUN_PATH } from "./first-run";
 import { brandOfHost } from "./brand";
@@ -328,7 +328,7 @@ async function emailSignIn(env: Env, url: URL, email: string, toKey: string, nex
     if (!minted) return;
     // On the way to the waiting list's thank-you page: its address goes with
     // the link on the server, for another browser (waitlist.ts)
-    if (next === WAITLIST_THANKS_PATH) await rememberForLink(env.DB, request, url, minted, new Date(Date.now() + EMAIL_LINK_MINUTES * 60_000));
+    if (takesLink(next)) await rememberForLink(env.DB, request, url, minted, new Date(Date.now() + EMAIL_LINK_MINUTES * 60_000));
     link = `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}${own && next === HOME ? `&own=${own}` : ""}`;
     text = [t("as"), link, "", t("works")];
   }
@@ -399,7 +399,7 @@ async function emailLinkPage(
   // The link's page showed the line about the terms, above this button's POST
   if (form!.get(AGREED) === "1") await recordAccepted(env.DB, u.id, "sign-in").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
   // A waiting list's address that came with the link (waitlist.ts)
-  if (next === WAITLIST_THANKS_PATH) await keepFromLink(env.DB, token, u.id);
+  if (takesLink(next)) await keepFromLink(env.DB, token, u.id);
   const back = next === HOME ? OWN.exec(form!.get("own") || "")?.[0] : undefined;
   const out = see(url.origin + (back ? `${HOME}?own=${back}` : (!known && firstStop(env, next)) || next));
   for (const c of r!.headers.getSetCookie()) out.headers.append("Set-Cookie", c);

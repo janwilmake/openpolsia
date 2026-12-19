@@ -254,21 +254,20 @@ const count = (step: string, detail = "") => Number(q(`SELECT COALESCE(SUM(n), 0
 
 // ---------- The landing page ----------
 
-await test("landing: one promise, the AIs, Start (then the interview), Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
+await test("landing: one promise, the AIs, the website field (then the interview), Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
   const html = await (await new Browser().get("/")).text();
-  // One Start, and the same in the bar a phone keeps at the bottom once it scrolled out of view (Matt, 18 Dec 2026)
+  // One button, and Start in the bar a phone keeps at the bottom once it scrolled out of view (Matt, 18 Dec 2026)
   assert.equal((html.match(/class="cta[ "]/g) || []).length, 2);
-  assert.ok(html.includes('<div class="sticky-start" id="sticky-start"><a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">Start<svg'));
-  // Start (18 Dec 2026): sign in, then the interview by their own AI (first-run.ts); no website field on the home page
-  assert.ok(html.includes('<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">Start<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>'));
-  assert.ok(!html.includes('action="/waitlist"') && !html.includes('id="w-url"'), "no field");
+  assert.ok(html.includes('<div class="sticky-start" id="sticky-start"><a class="cta start" href="#w-url">Start<svg'), "back to the field");
+  // Their website or social first (Jan, 19 Dec 2026), then sign in and the interview by their own AI (first-run.ts)
+  assert.ok(html.includes('<form class="join" method="post" action="/waitlist"') && html.includes('<input type="hidden" name="to" value="interview">') && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>'), "the field");
   // What they get, no time asked here (Matt, 18 Dec: the time and the 7-day plan come later, in the interview)
   assert.ok(html.includes('<p class="snote">Sign in, and your AI shows where it can help your business most.</p>'));
   assert.ok(!/5 minutes|7-day plan/.test(html), "no time investment on the landing");
   assert.ok(!html.includes("Free to start") && html.includes('<div class="device">') && html.includes("Reply to Claude"), "the Claude app on a phone");
   assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
-  assert.ok(html.includes("<p class=\"nobiz\">No business yet? Your AI helps you pick one.</p>"));
+  assert.ok(html.includes("<p class=\"nobiz\"><a href=\"/start/interview\" data-sign-in data-next=\"/start/interview\">No website or business yet? Start with an idea.</a></p>"));
   // The two apps as on a phone: their icons
   assert.match(html, /<p class="sub">Works with your <span class="app"><span class="ic" style="background:#000"><svg [^>]+><path [^>]+><\/svg><\/span>Grok Bot<\/span> or <span class="app"><span class="ic" style="background:#D97757"><svg [^>]+><path [^>]+><\/svg><\/span>Claude<\/span>\. Ready in minutes\.<\/p>/);
   assert.ok(html.includes('<a href="/dashboard" data-sign-in>Sign in</a>'));
@@ -378,6 +377,39 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.equal(mails.length, before + 3, "no second welcome or note");
   // /start still works for them (with the list off here: which AI)
   assert.equal((await b.go("/start")).path, "/start/ai");
+});
+
+await test("the home page's field: sign-in, then the interview with the address kept once, in the first message with the account's email; also by the emailed link in another browser; a door page's form as before", async () => {
+  const home = (b: Browser, url: string, h: Record<string, string> = {}) => b.post("/waitlist", { lang: "en", op_hp: "", to: "interview", url }, h);
+  const starts = () => count("start", "interview");
+  const b = new Browser();
+  const n = starts();
+  const res = await home(b, "hf-rose.example");
+  assert.deepEqual([res.status, res.headers.get("location")], [303, "/sign-in?next=%2Fstart%2Finterview"], "never the address in it");
+  assert.equal(starts(), n + 1, "the funnel's Start");
+  assert.deepEqual(await (await home(new Browser(), "hf-x.example", { accept: "application/json" })).json(), { ok: true, next: "/start/interview" }, "the page's script: where the window goes on to");
+  const end = await openLink(b, await emailLink(b, "hf-rose@example.com", "/start/interview"));
+  assert.equal(end.path, "/start/interview");
+  const id = userId("hf-rose@example.com");
+  assert.deepEqual(JSON.parse(intro(id).links), ["https://hf-rose.example/"]);
+  await b.get("/start/interview");
+  assert.ok(!b.jar.has("__Host-op_waitlist"), "the cookie ends");
+  const to = decodeURIComponent((await b.get("/start/interview/go/claude")).headers.get("location")!);
+  assert.ok(to.includes("\n\nMy website or social: https://hf-rose.example/\nMy OpenPolsia account: hf-rose@example.com\n\n"), to);
+  // Another browser: from the server, by the link's token
+  const a = new Browser();
+  await home(a, "hf-otto.example");
+  const link = await emailLink(a, "hf-otto@example.com", "/start/interview");
+  assert.ok(!link.includes("hf-otto.example"));
+  assert.equal((await openLink(new Browser(IPHONE), link)).path, "/start/interview");
+  assert.deepEqual(JSON.parse(intro(userId("hf-otto@example.com")).links), ["https://hf-otto.example/"]);
+  // Signed in already: straight on, behind the first one
+  assert.equal((await home(b, "hf-two.example")).headers.get("location"), "/start/interview");
+  await b.get("/start/interview");
+  assert.deepEqual(JSON.parse(intro(id).links), ["https://hf-rose.example/", "https://hf-two.example/"]);
+  // Not an address: the page again, its form still for the interview; a door page's for the waiting list
+  assert.ok((await (await home(new Browser(), "nothing")).text()).includes('name="to" value="interview"'));
+  assert.ok(!(await (await go(new Browser(), "nothing")).text()).includes('name="to"'));
 });
 
 await test("waiting list: the emailed link opened in another browser keeps the address and the first visit (on the server, never in the link); once", async () => {
@@ -678,13 +710,13 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     assert.equal(only(win), only(page), lang + ": one source");
     // One line under the buttons: the terms; nothing about emails (mail-steps.ts)
     assert.ok(/<p class="agree">[^]*?href="\/privacy"[^]*?<\/p><\/form>/.test(win) && !win.includes("mail_no") && !win.includes("mail-line"), lang + ": the terms line only");
-    // Start, in each language, then the interview (first-run.ts); no field on the home page
-    assert.ok(html.includes(`data-next="/start/interview">${s.landing.start}<svg`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && !html.includes('id="w-url"'), lang);
+    // The field, in each language, then the interview (first-run.ts); a link there without one
+    assert.ok(html.includes(`data-next="/start/interview">${s.landing.noBiz}</a>`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && html.includes('id="w-url"') && html.includes('name="to" value="interview"'), lang);
     assert.doesNotMatch(html, / on(?:click|submit|input)=|<script[^>]+src=|<link rel="(?:preload|preconnect)"/);
   }
   for (const path of ["/for/hiring", "/for/teams", "/for/smb"]) {
     const html = await (await new Browser().get(path)).text();
-    assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>'), path);
+    assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>') && !html.includes('name="to"'), path + ": the waiting list, not the interview");
     assert.ok(!html.includes("if:microsoft"), path);
     assert.ok(html.includes("By signing in you accept our") && !html.includes('name="mail_no"'), path + ": the terms line, nothing about emails");
   }
@@ -1192,7 +1224,7 @@ await test("landing: an address per language with canonical and hreflang; the ro
     const { sub, description, start } = LANGS[lang].landing;
     assert.ok(sub.includes("{grokBot}") && sub.includes("{claude}"), lang);
     assert.equal(html.split(description).length - 1, 2, lang);
-    assert.ok(html.includes(`<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">${start}<svg`), lang);
+    assert.ok(html.includes(`<a class="cta start" href="#w-url">${start}<svg`), lang);
     assert.doesNotMatch(html, /\{\{|\{brand\}/);
     assert.match(res.headers.get("cache-control")!, /private/);
     assert.match(res.headers.get("vary")!, /Accept-Language.*Cookie/);
@@ -1580,7 +1612,8 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
       ('cat', 'start_ai', 'chatgpt', NULL, '${old}', '${old}', 1), ('cat', 'start_install', 'chatgpt', NULL, '${old}', '${old}', 1),
       ('eve', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('own', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1),
       ('ann', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('bob', 'start_fetched', 'other', NULL, '${later}', '${later}', 2), ('dan', 'start_fetched', 'claude', NULL, '2026-12-19T01:00:00.000Z', '2026-12-19T01:00:00.000Z', 1),
-      ('eve', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('own', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1);
+      ('eve', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('own', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1),
+      ('ann', 'ai_missing', 'chatgpt', NULL, '${later}', '${later}', 3), ('cat', 'ai_missing', 'other', NULL, '${old}', '${old}', 1), ('own', 'ai_missing', 'chatgpt', NULL, '${later}', '${later}', 1);
     INSERT INTO first_plan VALUES ('bob', 's', 'p', '${later}', '${later}', 'email'), ('dan', 's', 'p', '${later}', '${later}', NULL), ('eve', 's', 'p', '${later}', '${later}', 'email');
     INSERT INTO mcp_grant VALUES ('g1', 'ann', '${later}', 'interview'), ('g2', 'cat', '${old}', NULL), ('g3', 'gil', '${later}', 'interview'), ('g4', 'eve', '${today}', NULL);
     INSERT INTO mcp_call VALUES ('${later}', 'g1', 'whoami', 1), ('${later}', 'g4', 'whoami', 1);`);
@@ -1597,6 +1630,7 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
   assert.deepEqual([r.readBy, r.signUpBy], [{ claude: 1, grokBot: 0, other: 1 }, { start: 5, aiSignIn: 1 }], "AI read it per AI; the AI sign-in counted apart (not invited, not us)");
   const by = (s: string) => r.steps.find((x) => x.step === s)!.byBrand;
   assert.deepEqual([by("seen"), by("start"), by("signedUp"), by("connect")], [{ openpolsia: 4, firmkit: 10 }, { openpolsia: 2, firmkit: 5 }, { openpolsia: 2, firmkit: 3 }, { openpolsia: 1, firmkit: 2 }], "page seen per brand; a NULL brand is OpenPolsia");
+  assert.deepEqual(r.chatgpt, { tapped: 1, only: 0 }, "ChatGPT tapped: people, each once, not us; ann opened Claude too");
   assert.deepEqual([r.interviewBy, r.planBy, r.connectSignedOut, r.addSeen], [{ claude: 2, grokBot: 2, other: 1 }, { emailed: 1, pasted: 1 }, 3, 6]);
   assert.deepEqual(r.perDay.map((d) => d.day), ["2026-12-18", "2026-12-17", "2026-12-16", "2026-12-15", "2026-12-14", "2026-12-13", "2026-12-12"], "every day, newest first");
   assert.deepEqual([r.perDay[0].signedUp, r.perDay[0].seen, r.perDay[0].connect, r.perDay[0].connectSignedOut, r.perDay[3].signedUp, r.perDay[3].connect, r.perDay[3].firstCall], [4, 14, 2, 3, 1, 1, 1], "by the day of the account");

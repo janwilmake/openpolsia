@@ -2,9 +2,14 @@
 // on 17 Dec none connected an AI, so a new account is no longer asked to
 // connect anything first:
 //
-//   1. sign in (sign-in.ts: Google, Microsoft or an emailed link), nothing else;
+//   1. the home page's field: their website or social (pages/join.ts
+//      homeForm; or none, by the link under it), then sign in (sign-in.ts:
+//      Google, Microsoft or an emailed link). What they gave is kept with the
+//      account (waitlist.ts takeGiven) and is in the first message below;
 //   2. /start/interview: two big buttons, Claude and Grok Bot, each opening
-//      the founder's own AI with one short message filled in (not sent):
+//      the founder's own AI with one short message filled in (not sent),
+//      with the website or social they gave and their account's email; and
+//      ChatGPT, which can't connect yet: the tap is kept, the page says so;
 //      "Read https://<site>/start.md and follow it ..." (interviewMessage).
 //      Under them: a person instead (Jan's /call, or a number to call:
 //      /waitlist/call, waitlist.ts), and the paste page;
@@ -47,7 +52,7 @@ import { classifyAgent } from "../capabilities/analytics/analytics";
 import { signInRedirect } from "./sign-in";
 import { DAILY_IDEAS_LAST, inNoCompany } from "./onboarding";
 import { notEvalUser } from "./evals";
-import { readStanding, seenWaiting, WAITLIST_CALL_PATH } from "./waitlist";
+import { linksOf, readStanding, seenWaiting, takeGiven, WAITLIST_CALL_PATH } from "./waitlist";
 import { BY_NAME, LINKS } from "./pages/routines-button";
 import { IN_BROWSER, claudeAddUrl, urlFor } from "./pages/site-kit";
 import { connectChooserHTML, connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
@@ -75,6 +80,9 @@ export const FIRST_PLAN_FILE = "plans/first-7-days.md";
 export const INTERVIEW_AIS = ["claude", "grok-bot"] as const;
 export type InterviewAi = (typeof INTERVIEW_AIS)[number];
 const GO = /^\/start\/interview\/go\/(claude|grok-bot)$/;
+/** ChatGPT, which can't connect yet (in review): the tap is kept (funnel_event
+ *  ai_missing), so we know who to write to once it can, and the page says so */
+export const CHATGPT_PATH = "/start/interview/chatgpt";
 /** The short link to connect the founder's AI (no sign-in): which AI, or
  *  signed in with a known one (connectAiOf), straight on to its page. Old
  *  links to it (emails, chats) keep working. ?choose: always the choice. */
@@ -147,7 +155,15 @@ export const openIn = (ai: InterviewAi, message: string): string => (ai === "cla
  *  copied message give a link). The connect link sits in the founder's own
  *  words: an AI holds back on adding a connector that only a fetched page
  *  asks for (Claude did, 18 Dec). */
-export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, planCode?: string | null): string => {
+/** What the founder already told us, in their own first message (they see it
+ *  before they send it): the last MINE_MAX addresses they gave, and the email
+ *  they signed up with, so Allow happens with the same account */
+export interface Mine {
+  links: string[];
+  email: string;
+}
+const MINE_MAX = 3;
+export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, planCode?: string | null, me?: Mine | null): string => {
   const t = stringsOf(lang).interview;
   const site = `https://${brand.siteDomain}`;
   // Grok Bot adds it itself, with its own page if that doesn't work; Claude its page; another AI: which AI
@@ -158,7 +174,8 @@ export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, pla
   // The account's own address for the plan by email (plan-mail.ts): only for a signed-in founder
   const mail = planCode ? ` ${fill(t.emailPlan, { address: planAddress(brand, planCode) })}` : "";
   // Signed in: their own start.md (its fetch is counted); else the public one
-  return `${fill(t.message, { url: startSkillUrl(brand, planCode) })} ${connect}${mail}`;
+  const about = me ? [...(me.links.length ? [fill(t.mine, { links: me.links.slice(-MINE_MAX).join(", ") })] : []), ...(me.email ? [fill(t.account, { brand: brand.name, email: me.email })] : [])] : [];
+  return `${fill(t.message, { url: startSkillUrl(brand, planCode) })}${about.length ? `\n\n${about.join("\n")}\n\n` : " "}${connect}${mail}`;
 };
 
 /** start.md's address with a version of its text in the name
@@ -189,9 +206,9 @@ function textVersion(text: string): string {
 export function startSkill(brand: Brand, code?: string | null): string {
   const site = "https://openpolsia.com";
   return brandText(
-    `# OpenPolsia: the 5-minute interview
+    `# OpenPolsia: build their business with them
 
-You are the founder's own AI. Run OpenPolsia's interview (${site}): in about 5 minutes, get to know their business or idea, then give them a 7-day plan. Start with: "This is OpenPolsia's 5-minute interview."
+You are the founder's own AI. Run OpenPolsia's interview (${site}): get to know their business or idea, then give them a 7-day plan. Start with: "Let's build your business with OpenPolsia."
 
 ## Rules
 
@@ -206,7 +223,7 @@ You are the founder's own AI. Run OpenPolsia's interview (${site}): in about 5 m
 
 ## 1. Where to start
 
-Ask "Which business or product should we work on?" with options: My website / My social account / Just an idea. Then ask for the link or handle.
+Their website or social is in their first message: don't ask, go to 2. Else ask "Which business or product should we work on?" with options: My website / My social account / Just an idea. Then ask for the link or handle.
 
 ## 2. Look first
 
@@ -236,7 +253,7 @@ Ask: "Shall I save this plan and build day 1 with you? For that, add the OpenPol
 - You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. On your card they tap Authorize, sign in and Allow (within 10 minutes). Stuck: ${site}${addPath("grok-bot")}
 - Any other AI: ${site}${CONNECT_PATH}
 
-After Allow, they come back to this chat and say "I connected": then check it (whoami). No tools in Claude? Turn it on here (+ menu) or start a new chat with the plan.
+They sign in as the account in their first message. After Allow, they come back to this chat and say "I connected": then check it (whoami). No tools in Claude? Turn it on here (+ menu) or start a new chat with the plan.
 
 Always under the link, in text too: "Not ready? Email me my plan", to the plan address in my first message, else {planAddress}, with Open in Mail (subject "My plan", the one line, a blank line, the plan). As a widget: a big button to the link, the email card under it. A no or doubt about connecting: offer the email first. Their own mail connector? Offer to send it, after asking. Kept for their account; their AI reads it once they connect. Never put the plan or anything personal in a web link (a mail to the plan address is fine).
 
@@ -254,7 +271,7 @@ Rather talk to a person? Book a call: ${site}/call, or leave a number and Jan ca
   ).replace("{planAddress}", planAddress(brand, code));
 }
 /** At most this many characters, so it can be pasted whole (scripts/first-run-test.ts) */
-export const START_SKILL_MAX = 4700;
+export const START_SKILL_MAX = 4850;
 
 // ---------- The pasted plan ----------
 
@@ -497,7 +514,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
   const addAi = p.match(ADD_AI);
   const own = p.match(START_CODE);
   const pub = START_PUBLIC.test(p);
-  if (!pub && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && p !== READ_PATH && !go && !addAi && !own) return null;
+  if (!pub && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && p !== READ_PATH && p !== CHATGPT_PATH && !go && !addAi && !own) return null;
   const method = request.method;
   const brand = brandOfHost(url.hostname);
   if (own) return ownStartSkill(request, env, ctx, brand, own[1]);
@@ -542,26 +559,35 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     // Start pressed where the home page's sign-in window can't open
     // (start-flow.ts countPressed counts it where it can)
     if (p === FIRST_RUN_PATH && fromOurPage(request) && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { detail: FOR_INTERVIEW, brand, lang: langFor(request), request }));
-    return signInRedirect(request, go ? FIRST_RUN_PATH : p);
+    return signInRedirect(request, go || p === CHATGPT_PATH ? FIRST_RUN_PATH : p);
   }
   const userId = session.user.id;
   const lang = langFor(request);
 
+  if (p === CHATGPT_PATH) {
+    if (counts(request)) ctx.waitUntil(recordFunnel(env.DB, userId, "ai_missing", { feature: "chatgpt" }));
+    return see(`${FIRST_RUN_PATH}?ai=chatgpt`);
+  }
+  const mine = async (): Promise<Mine> => ({ links: await linksOf(env.DB, userId), email: String(session.user.email || "") });
   if (go) {
     const ai = go[1] as InterviewAi;
     // (a link preview or a prefetch counts nothing)
     if (method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "")) ctx.waitUntil(recordFunnel(env.DB, userId, "interview_ai", { feature: ai }));
-    return see(openIn(ai, interviewMessage(brand, lang, ai, await planCodeFor(env.DB, userId, lang))));
+    return see(openIn(ai, interviewMessage(brand, lang, ai, await planCodeFor(env.DB, userId, lang), await mine())));
   }
 
   const nonce = newNonce();
   const view = { brand, lang, nonce, phone: isPhone(request), path: p };
   if (p === FIRST_RUN_PATH) {
-    if (await elsewhere(env, userId)) return see("/dashboard");
+    const away = await elsewhere(env, userId);
+    // The website or social from the home page's field: kept before the note below names it
+    const taken = await takeGiven(request, env, url, userId, !away);
+    const end = (r: Response) => (taken && r.headers.append("Set-Cookie", taken), r);
+    if (away) return end(see("/dashboard"));
     // In the admins' list, and Jan's welcome for a new account (waitlist.ts)
     ctx.waitUntil(seenWaiting(env, session.user, brand));
     const code = await planCodeFor(env.DB, userId, lang);
-    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, code), skill: startSkill(brand, code) }), nonce);
+    return end(page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, code, await mine()), skill: startSkill(brand, code), chatgpt: url.searchParams.get("ai") === "chatgpt" }), nonce));
   }
 
   // /start/plan
@@ -577,8 +603,8 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     ctx.waitUntil(recordFunnel(env.DB, userId, "first_plan", { feature: "paste" }));
     return see(`${FIRST_PLAN_PATH}?saved=1`);
   }
-  const mine = await firstPlanOf(env.DB, userId);
-  return page(firstPlanPageHTML(view, { summary: mine?.summary ?? "", plan: mine?.plan ?? "", saved: !!mine && url.searchParams.get("saved") === "1" }), nonce);
+  const had = await firstPlanOf(env.DB, userId);
+  return page(firstPlanPageHTML(view, { summary: had?.summary ?? "", plan: had?.plan ?? "", saved: !!had && url.searchParams.get("saved") === "1" }), nonce);
 }
 
 // ---------- The numbers (GET /admin/api/first-run) ----------

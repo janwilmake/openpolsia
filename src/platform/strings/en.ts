@@ -17,9 +17,9 @@ export const en = {
     url: "Your website or social URL (e.g. LinkedIn)",
     isEmail: "We need a website or social, no email",
     phName: "yourname",
-    noBiz: "No business yet? Your AI helps you pick one.",
+    noBiz: "No website or business yet? Start with an idea.",
     cta: "GO",
-    // The home page's main button (pages/join.ts startButton): the sign-in window, then the interview (first-run.ts); startNote under it: no time asked here
+    // start: the phone's sticky button (pages/join.ts stickyStart), back to the field; startNote: under the field, no time asked here
     start: "Start",
     startNote: "Sign in, and your AI shows where it can help your business most.",
     badUrl: "Your website or a social media profile, like linkedin.com/in/yourname or example.com.",
@@ -327,13 +327,17 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     interview: "Rather start right away? In 5 minutes, [let your own AI interview you] and make a 7-day plan for your business: {interview}",
     bye: "Cheers,"
   },
-  // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number; {ai}: Claude or Grok Bot; readBy..notReadCopy: the interview page after a click (did the AI read start.md?), {link}: the AI's website
+  // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number; {ai}: Claude or Grok Bot; readBy..notReadCopy: the interview page after a click (did the AI read start.md?), {link}: the AI's website; mine, account: in the first message, what they gave and the email they signed up with; chatgptNot, chatgptOwn: ChatGPT tapped on the interview page
   interview: {
-    title: "Let your AI interview you",
-    sub: "5 minutes. It looks at your business or idea, asks a few questions and makes a 7-day plan. Your AI does the work; you say yes.",
+    title: "Let your AI build your business with {brand}",
+    sub: "It looks at your business or idea, asks a few questions and makes a 7-day plan. Your AI does the work; you say yes.",
     claudeHint: "Web, desktop or phone app",
     grokBotHint: "Only if you have the Grok Bot app",
+    chatgptNot: "{brand} isn't in ChatGPT yet. We'll email you when it is. Claude works now, also on its free plan.",
+    chatgptOwn: "ChatGPT Business, Enterprise or Edu? Add it yourself",
     message: "Read {url} and follow it: interview me about my business and make my 7-day plan. If you can't open that link, don't stop: interview me yourself, one question at a time, then make the plan.",
+    mine: "My website or social: {links}",
+    account: "My {brand} account: {email}",
     connectLink: "At the end, to save the plan and build day 1, give me this link to connect {brand}: {link}",
     connectSelf: "At the end, to save the plan and build day 1, add the {brand} MCP server for me: {link}",
     connectSelfElse: "If that doesn't work, give me this link: {link}",
