@@ -268,7 +268,97 @@ await test("the account's refund plan (account deletion): the subscribers' credi
   assert.deepEqual(plan.payments.map((p) => p.stripe_id), ["pi_m"]);
 });
 
+// ---------- Credit on ads (CREDIT_TO_ADS) when its payment is refunded or disputed ----------
+
+const lines = (...l: [kind: string, usd: number, pi?: string][]): LedgerLine[] => l.map(([kind, usd, pi], i) => ({ id: i + 1, kind, amount_micros: usd * M, stripe_id: pi ?? null, created_at: new Date(Date.parse("2027-03-01T00:00:00Z") + i * 60_000).toISOString() }));
+const AT = Date.parse("2027-04-01T00:00:00Z");
+const leftOf = (l: LedgerLine[]) => creditLots(l, expiryRule()).map((x) => [x.stripeId ?? x.kind, x.left / M]);
+
+await test("credit on ads whose payment was refunded comes back to the credit that refund took instead", () => {
+  // A refunded in full while $50 of it was on ads: B covered that, so the $50 is B's
+  assert.deepEqual(leftOf(lines(["topup", 100, "A"], ["topup", 100, "B"], ["ads_balance", -50], ["refund", -100, "A"], ["ads_balance", 50])), [["A", 0], ["B", 100]]);
+  // A bonus covered it: what comes back is bonus again, never refundable or ads money
+  const g = lines(["topup", 50, "A"], ["card_bonus", 50], ["ads_balance", -50], ["dispute", -50, "A"], ["ads_balance", 50]);
+  assert.deepEqual(leftOf(g), [["A", 0], ["card_bonus", 50]]);
+  assert.equal(refundableOf(creditLots(g, expiryRule()), AT).length, 0);
+  // Nothing covered it: what comes back pays the balance below zero
+  assert.deepEqual(leftOf(lines(["topup", 50, "A"], ["ads_balance", -50], ["refund", -50, "A"], ["ads_balance", 50])), [["A", 0]]);
+  // ... or a later top-up paid it: then it is that one's
+  assert.deepEqual(leftOf(lines(["topup", 50, "A"], ["ads_balance", -50], ["refund", -50, "A"], ["topup", 80, "C"], ["ads_balance", 50])), [["A", 0], ["C", 80]]);
+  // ... or a charge given back paid it: the lot of that charge
+  assert.deepEqual(leftOf(lines(["topup", 50, "A"], ["topup", 20, "B"], ["ads_balance", -50], ["phone", -20], ["refund", -50, "A"], ["phone", 20], ["ads_balance", 50])), [["A", 0], ["B", 20]]);
+  // The rest of a partial refund stays A's
+  assert.deepEqual(leftOf(lines(["topup", 100, "A"], ["topup", 100, "B"], ["ads_balance", -80], ["refund", -50, "A"], ["ads_balance", 80])), [["A", 50], ["B", 100]]);
+});
+
+await test("credit on ads, random ledgers: the lots add up to the balance, and no payment has more refundable than it paid less what was refunded or disputed", () => {
+  let seed = 7;
+  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  let cases = 0;
+  for (let run = 0; run < 4000; run++) {
+    const l: LedgerLine[] = [];
+    const add = (kind: string, usd: number, pi: string | null = null) => l.push({ id: l.length + 1, kind, amount_micros: usd * M, stripe_id: pi, created_at: new Date(Date.parse("2027-03-01T00:00:00Z") + l.length * 60_000).toISOString() });
+    const paid = new Map<string, number>(); // what Stripe can still give back of each
+    let onAds = 0;
+    for (let step = 0; step < 14; step++) {
+      const lots = creditLots(l, expiryRule());
+      const k = rnd(7);
+      if (k <= 1) {
+        const usd = 10 + rnd(9) * 10;
+        paid.set(`pi_${l.length}`, usd);
+        add("topup", usd, `pi_${l.length}`);
+      } else if (k === 2) add("card_bonus", 10 + rnd(4) * 10);
+      else if (k === 3) add("spend", -(5 + rnd(12) * 5));
+      else if (k === 4) {
+        const free = Math.min(refundableOf(lots, AT).reduce((n, p) => n + p.micros, 0) / M, l.reduce((n, x) => n + x.amount_micros, 0) / M);
+        if (free >= 5) {
+          const usd = 5 * (1 + rnd(Math.floor(free / 5)));
+          add("ads_balance", -usd);
+          onAds += usd;
+        }
+      } else if (k === 5 && onAds) {
+        const usd = 5 * (1 + rnd(onAds / 5));
+        add("ads_balance", usd);
+        onAds -= usd;
+      } else if (k === 6) {
+        const open = [...paid].filter(([, n]) => n > 0);
+        if (!open.length) continue;
+        const [pi, n] = open[rnd(open.length)];
+        const usd = rnd(2) ? n : 5 * (1 + rnd(n / 5));
+        paid.set(pi, n - usd);
+        add(rnd(2) ? "refund" : "dispute", -usd, pi);
+      }
+      const after = creditLots(l, expiryRule());
+      const sum = after.reduce((n, x) => n + x.left, 0);
+      const balance = l.reduce((n, x) => n + x.amount_micros, 0);
+      // (below zero, nothing is left)
+      assert.equal(sum, Math.max(0, balance), JSON.stringify(l.map((x) => [x.kind, x.amount_micros / M, x.stripe_id])));
+      for (const p of refundableOf(after, AT)) assert.ok(p.micros / M <= paid.get(p.stripe_id)!, `${p.stripe_id}: ${p.micros / M} of ${paid.get(p.stripe_id)}: ${JSON.stringify(l.map((x) => [x.kind, x.amount_micros / M, x.stripe_id]))}`);
+      cases++;
+    }
+  }
+  assert.ok(cases > 30_000);
+});
+
 // ---------- Expiry ----------
+
+await test("expiry: old credit that was on ads while newer credit was spent expires once it is back; moving it isn't spending", async () => {
+  const { db, d1 } = freshDb();
+  ledger(db, "u1", "topup", 20, "2027-03-01T00:00:00Z", "pi_a");
+  ledger(db, "u1", "ads_balance", -20, "2027-04-01T00:00:00Z");
+  ledger(db, "u1", "topup", 100, "2027-05-01T00:00:00Z", "pi_b");
+  ledger(db, "u1", "spend", -100, "2027-06-01T00:00:00Z");
+  ledger(db, "u1", "ads_balance", 20, "2027-07-01T00:00:00Z");
+  assert.equal(await expireCredits(d1, Date.parse("2028-03-02T03:00:00Z"), BILLING), 1);
+  assert.equal((await walletNumbers(d1, "u1")).balance, 0);
+  // Newer paid credit on ads (taken from the oldest lot there is, which is all spent): the old credit still expires
+  const two = freshDb();
+  ledger(two.db, "u1", "card_bonus", 20, "2027-03-01T00:00:00Z");
+  ledger(two.db, "u1", "topup", 50, "2027-09-01T00:00:00Z", "pi_c");
+  ledger(two.db, "u1", "ads_balance", -50, "2027-10-01T00:00:00Z");
+  assert.equal(await expireCredits(two.d1, Date.parse("2028-03-02T03:00:00Z"), BILLING), 1, "the bonus stayed in the wallet");
+  assert.equal((await walletNumbers(two.d1, "u1")).balance, 0);
+});
 
 await test("expiry: 12 months per lot, oldest first; credit from before 1 Feb 2027 not before 1 Feb 2028; once a day", async () => {
   const { db: db2, d1: d2 } = freshDb();

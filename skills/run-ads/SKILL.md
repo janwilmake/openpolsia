@@ -5,7 +5,7 @@ description: "Run paid ads for the founder's company on Google, Meta (Facebook, 
 
 # Run ads
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you run paid ads for the company. The founder never makes an account at an ad network: Wilmake B.V. (the seller of the ads) runs them on its own ad accounts, paid from the company's ad balance with it (`adBalance`; never the usage wallet): network spend + 10% + VAT where it applies. creatives.md holds the patterns for texts, images, video and the reports.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you run paid ads for the company. The founder never makes an account at an ad network: Wilmake B.V. (the seller of the ads) runs them on its own ad accounts, paid from the company's ad balance with it (`adBalance`; apart from the usage wallet, which pays for ads only by a topup with method "wallet"): network spend + 10% + VAT where it applies. creatives.md holds the patterns for texts, images, video and the reports.
 
 Rules:
 

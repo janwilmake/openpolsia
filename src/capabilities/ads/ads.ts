@@ -1170,7 +1170,10 @@ export async function walletDispute(env: AdsEnv, d: { id: string; payment: strin
     if (!who.seen) await holdAndStop(env, who.user_id, "dispute", `a payment for usage credit is disputed at the bank (${d.id}), and credit was moved to ads`, now);
     return;
   }
-  await banPerson(env.DB, who.user_id, `a lost dispute on usage credit that paid for ads (${d.id})`, "stripe", now);
+  const why = `a lost dispute on usage credit that paid for ads (${d.id})`;
+  // A person lifted the ban for this dispute: Stripe sending it again doesn't ban them again
+  if (await env.DB.prepare(`SELECT 1 AS x FROM ad_ban WHERE user_id = ? AND reason = ? AND lifted_at IS NOT NULL`).bind(who.user_id, why).first()) return;
+  await banPerson(env.DB, who.user_id, why, "stripe", now);
   for (const u of await linkedUsers(env.DB, who.user_id)) await holdAndStop(env, u, "banned", `banned from ads: a lost dispute (${d.id})`, now);
 }
 

@@ -20,7 +20,7 @@
 import type { AdsEnv } from "./ad-network";
 import { AD_BALANCE, ADS, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
 import { AVAILABLE_SQL, walletNumbers } from "../payments/wallet";
-import { CREDIT_TO_ADS, REFUNDABLE_KINDS, expiryRule, lotsOf } from "../payments/credit-lots";
+import { CREDIT_TO_ADS, REFUNDABLE_KINDS, WALLET_REFUND_DELAY_MS, expiryRule, lotsOf } from "../payments/credit-lots";
 import { stripeTaxOn } from "../payments/stripe-tax";
 import { BV, BV_ALL_FROM, day, partyOf } from "../../platform/entity";
 import { getIdentity } from "../../platform/company-identity";
@@ -240,6 +240,9 @@ export type TopUpMethod = "ideal" | "bank_transfer" | "card";
 export const TOPUP_METHODS: TopUpMethod[] = ["ideal", "bank_transfer", "card"];
 const EU_SEPA = new Set([...EU, "NO", "IS", "LI", "CH", "GB", "MC", "SM", "AD", "VA"]);
 
+/** SQL: a payment for the user's usage credit is disputed at the bank, or the dispute was lost (wallet.ts debitDispute, creditDisputeWon) */
+const DISPUTED_SQL = (u: string) => `EXISTS (SELECT 1 FROM wallet_ledger d WHERE d.user_id = ${u} AND d.kind = 'dispute' AND NOT EXISTS (SELECT 1 FROM wallet_ledger w WHERE w.ref = 'dispute_won:' || substr(d.ref, 9)))`;
+
 /** A method when none is asked for: iDEAL in the Netherlands, a bank transfer elsewhere in SEPA, else card. */
 export const defaultMethod = (country: string): TopUpMethod => (country === "NL" ? "ideal" : EU_SEPA.has(country) ? "bank_transfer" : "card");
 
@@ -356,7 +359,8 @@ export async function createTopUp(
  * again, also that the wallet's ledger didn't change since it was read.
  * It counts in the card limit: a card may have paid the credit, and its
  * chargeback comes to the wallet while the ads already ran (wallet-stripe.ts
- * stops the founder's ads then). Unused, it goes back to the wallet
+ * stops the founder's ads then), and none moves while a dispute of it is
+ * open or lost. Unused, it goes back to the wallet
  * (refundTopUps), never to a card. Not with VAT on the wallet's top-ups
  * (STRIPE_TAX): ads would be taxed twice.
  */
@@ -370,6 +374,7 @@ export async function topUpFromWallet(env: BalanceEnv, o: { companyId: string; u
   if (stripeTaxOn({ STRIPE_TAX: env.STRIPE_TAX || "" })) return { ok: false, error: "VAT was already paid on usage credit, so it can't pay for ads. Use method ideal, bank_transfer or card." };
   const db = env.DB;
   const micros = cents * CENT;
+  if (await db.prepare(`SELECT 1 AS x WHERE ${DISPUTED_SQL("?1")}`).bind(o.userId).first()) return { ok: false, error: "A payment for usage credit is disputed at the bank, or that dispute was lost, so usage credit can't pay for ads. Use method ideal or bank_transfer." };
   // Read before the lots: whatever is booked after it refuses the debit below
   const last = Number((await db.prepare(`SELECT COALESCE(MAX(id), 0) AS n FROM wallet_ledger WHERE user_id = ?`).bind(o.userId).first<{ n: number }>())?.n) || 0;
   const paid = (await lotsOf(db, o.userId, expiryRule(env, now)))
@@ -392,6 +397,7 @@ export async function topUpFromWallet(env: BalanceEnv, o: { companyId: string; u
             AND (SELECT COALESCE(MAX(id), 0) FROM wallet_ledger WHERE user_id = ?1) = ?6
             AND ${HELD_SQL("?1")} + (SELECT COALESCE(SUM(amount_cents), 0) FROM ad_topup WHERE user_id = ?1 AND ((status = 'open' AND created_at > ?7) OR status = 'awaiting')) * ${CENT} + ?2 <= ?8
             AND ${CARD_USED_SQL("?1", "?9", "?7")} + ?10 <= ?11
+            AND NOT ${DISPUTED_SQL("?1")}
             AND NOT EXISTS (SELECT 1 FROM ad_profile WHERE company_id = ?3 AND (ended_at IS NOT NULL OR frozen_at IS NOT NULL))`
       )
       .bind(o.userId, micros, o.companyId, ref, at, last, nowIso(now - DAY_MS), AD_BALANCE.capPerFounderUsd * MICROS, nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS), cents, capCents),
@@ -412,7 +418,11 @@ export async function topUpFromWallet(env: BalanceEnv, o: { companyId: string; u
   return { ok: true, amountUsd: cents / 100, walletLeftUsd: Math.floor((await walletNumbers(db, o.userId)).available / CENT) / 100 };
 }
 
-/** What a top-up from usage credit has left, back to the wallet it came from: one D1 transaction, checked against the balance and against a second return at once. False: nothing moved. */
+/** What a top-up from usage credit has left, back to the wallet it came from:
+ *  one D1 transaction, checked against the balance and against a second
+ *  return at once. False: nothing moved. A deleted account whose wallet was
+ *  refunded already (account.ts refundClosedWallets) gets another refund,
+ *  its usual delay from now: the first one is booked by then. */
 async function returnToWallet(db: D1Database, t: TopUpRow, cents: number, reason: RefundReason, now: number): Promise<boolean> {
   const ref = `refund:${t.id}:${t.refunded_cents}`;
   const at = nowIso(now);
@@ -431,7 +441,10 @@ async function returnToWallet(db: D1Database, t: TopUpRow, cents: number, reason
          SELECT ?3, '${CREDIT_TO_ADS}', ?4, ?5, ?6, 'back from the ad balance', ?7 WHERE ${there} AND EXISTS (SELECT 1 FROM ad_balance_ledger WHERE ref = ?8)`
       )
       .bind(t.id, t.refunded_cents, t.user_id, cents * CENT, t.company_id, `ads:${ref}`, at, ref),
-    db.prepare(`UPDATE ad_topup SET refunded_cents = ?2 + ?3 WHERE id = ?1 AND refunded_cents = ?2 AND EXISTS (SELECT 1 FROM ad_balance_ledger WHERE ref = ?4)`).bind(t.id, t.refunded_cents, cents, ref)
+    db.prepare(`UPDATE ad_topup SET refunded_cents = ?2 + ?3 WHERE id = ?1 AND refunded_cents = ?2 AND EXISTS (SELECT 1 FROM ad_balance_ledger WHERE ref = ?4)`).bind(t.id, t.refunded_cents, cents, ref),
+    db
+      .prepare(`UPDATE account_deletion SET wallet_refund_at = NULL, wallet_refund_after = ?2 WHERE user_id = ?1 AND done_at IS NOT NULL AND wallet_refund_at IS NOT NULL AND EXISTS (SELECT 1 FROM wallet_ledger WHERE ref = ?3)`)
+      .bind(t.user_id, nowIso(now + WALLET_REFUND_DELAY_MS), `ads:${ref}`)
   ]);
   return !!debit?.meta?.changes;
 }
@@ -976,7 +989,7 @@ export async function balanceView(env: BalanceEnv, companyId: string, userId: st
   return {
     set_up: balanceConfigured(env),
     seller: ADS_SELLER.name,
-    paying: `iDEAL (method ideal) and bank transfers (bank_transfer, in euros, 1 to 2 working days) first: no limit of their own. Cards (card): at most €${st.cardCapEur} (about $${st.cardCapUsd}) per ${AD_CARD_WINDOW_DAYS} days for this account (used $${(cardUsed / 100).toFixed(2)}), rising with history; no prepaid cards.`,
+    paying: `iDEAL (method ideal) and bank transfers (bank_transfer, in euros, 1 to 2 working days) first: no limit of their own. Cards (card, no prepaid ones) and usage credit the founder paid for (wallet) together: at most €${st.cardCapEur} (about $${st.cardCapUsd}) per ${AD_CARD_WINDOW_DAYS} days for this account (used $${(cardUsed / 100).toFixed(2)}), rising with history.`,
     ...((waiting.results ?? []).length ? { topUpsWaiting: (waiting.results ?? []).map((t) => ({ at: t.created_at.slice(0, 10), usd: t.amount_cents / 100, method: t.method || "card", status: t.status === "refused" ? "refused (a prepaid card, or a card we can't take): paid back in full" : "waiting for the bank transfer" })) } : {}),
     balanceUsd: Math.round((bal / MICROS) * 100) / 100,
     heldForFounderUsd: Math.round((held / MICROS) * 100) / 100,

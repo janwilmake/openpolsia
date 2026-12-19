@@ -180,7 +180,7 @@ export function adsTools(ctx: ToolContext) {
         `The company's ad balance.\n` +
         `[status] The ad balance: how much money for ads is left, what is refundable, the business's numbers.\n` +
         `[topup] A payment link for the founder (ask how they pay); at most $${AD_BALANCE.capPerFounderUsd} held per founder account.\n` +
-        `[refund] What is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the payment it came from.\n` +
+        `[refund] What is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to where it came from (the payment, or usage credit).\n` +
         `[end] Ends the ads service (campaigns stop, the rest refunded once closed); only with the founder's yes.\n` +
         `[business] The registration and VAT numbers, as the founder gives them.\n` +
         `[verify] The founder's identity check, once before the first campaign (a link for them).\n` +

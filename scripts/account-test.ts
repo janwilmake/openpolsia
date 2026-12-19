@@ -26,7 +26,8 @@ import worker from "../src/worker";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
-import { EXPORT_DOWNLOADS, EXPORTS_PER_DAY, WALLET_REFUND_DELAY_MS, accountStripe, buildExport, deleteAccount, deletionPlan, exportPrefix, finishAccountDeletions, refundClosedWallets, walletRefundPlan } from "../src/platform/account";
+import { EXPORT_DOWNLOADS, EXPORTS_PER_DAY, accountStripe, buildExport, deleteAccount, deletionPlan, exportPrefix, finishAccountDeletions, refundClosedWallets, walletRefundPlan } from "../src/platform/account";
+import { WALLET_REFUND_DELAY_MS } from "../src/capabilities/payments/credit-lots";
 import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
