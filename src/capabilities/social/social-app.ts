@@ -127,6 +127,8 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   };
 }
 
-/** The view with the networks' logos in it (Simple Icons, CC0): served as one file */
-export const socialView = (html: string): string =>
-  html.replace("{}/*ICONS*/", JSON.stringify(Object.fromEntries(SOCIAL_APP_NETWORKS.map((n) => [n, { hex: SIMPLE_ICONS[n]?.hex, path: SIMPLE_ICONS[n]?.path }]))));
+/** A view with these networks' logos in it (Simple Icons, CC0): served as one file */
+export const withIcons = (html: string, networks: readonly string[]): string =>
+  html.replace("{}/*ICONS*/", () => JSON.stringify(Object.fromEntries(networks.map((n) => [n, { hex: SIMPLE_ICONS[n]?.hex, path: SIMPLE_ICONS[n]?.path }]))));
+/** The view with the networks of this app */
+export const socialView = (html: string): string => withIcons(html, SOCIAL_APP_NETWORKS);

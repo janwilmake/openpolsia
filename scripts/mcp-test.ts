@@ -8987,7 +8987,7 @@ await test("without a session and with more than one company: every call without
     const v = await viewInNode(html, refusal);
     assert.deepEqual(v.errors, [], name);
     assert.match(v.text, /You have more than one company: ask for one by name\./, name);
-    assert.doesNotMatch(v.text, /Secretname|session|Nothing waits/, name);
+    assert.doesNotMatch(v.text, /Secretname|session|Nothing waits|caught up/, name);
     assert.ok(!v.sent.some((m) => m.method === "tools/call"), name);
     const w = runView(html);
     await tick();

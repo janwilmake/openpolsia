@@ -109,7 +109,7 @@ import deleteCompanyHTML from "./mcp-apps/delete-company.html";
 import unipileHTML from "./mcp-apps/unipile.html";
 import { CONNECT_UNIPILE_TOOL, UNIPILE_URI, connectUnipileCall } from "../capabilities/social/unipile-app";
 import socialHTML from "./mcp-apps/social.html";
-import { SOCIAL_APP_NAME, SOCIAL_APP_TOOL, SOCIAL_URI, socialAppCall, socialView } from "../capabilities/social/social-app";
+import { SOCIAL_APP_NAME, SOCIAL_APP_TOOL, SOCIAL_URI, socialAppCall, socialView, withIcons } from "../capabilities/social/social-app";
 import { DELETE_URI } from "./delete-company";
 import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
 import { r2S3Ready } from "../platform/r2-presign";
@@ -124,7 +124,7 @@ export function showsApps(capabilities: any): boolean {
 }
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-11.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-12.html";
 export const OVERVIEW_URI = "ui://openpolsia/overview-8.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
@@ -150,7 +150,9 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/domain-1.html": DOMAIN_URI,
   "ui://openpolsia/social-1.html": SOCIAL_URI,
   "ui://openpolsia/social-2.html": SOCIAL_URI,
-  "ui://openpolsia/upload-3.html": UPLOAD_URI
+  "ui://openpolsia/upload-3.html": UPLOAD_URI,
+  // /mcp and /claude/mcp still serve this one, with its own HTML (unreleased.ts UNRELEASED_VIEWS)
+  "ui://openpolsia/approvals-11.html": APPROVALS_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
@@ -159,8 +161,10 @@ const RETIRED_URIS: Record<string, string> = {
 // uploads; its large files straight to R2's signed links too, r2:
 // r2S3Origins); media: it shows images and videos from it (a post card's).
 // Its origin in the CSP the host makes (_meta.ui.csp)
+// (approvals.html NETS: one without a logo here keeps its letter)
+const CARD_NETWORKS = ["x", "linkedin", "bluesky", "threads", "instagram", "facebook", "tiktok", "youtube", "reddit", "pinterest", "telegram", "discord"];
 const RESOURCES = [
-  { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML, connect: false, media: true },
+  { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: withIcons(approvalsHTML, CARD_NETWORKS), connect: false, media: true },
   { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML, connect: false, media: false },
   { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false, r2: true },
   { uri: DELETE_URI, name: "deleteCompany", title: "Delete company", description: "What goes, Delete or Keep it, and Undo", html: deleteCompanyHTML, connect: false, media: false },
