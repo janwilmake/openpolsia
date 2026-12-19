@@ -24,6 +24,7 @@ import {
   socialLinkOrigin,
   type SocialNetwork
 } from "./social";
+import { connectableByAnyone } from "../../platform/business-fit";
 import { linkConnectable, whoOf } from "./social-link";
 
 /** POST network: on to its connect page; POST key: disconnected (account-routes.ts) */
@@ -48,8 +49,9 @@ export interface PersonalAccount {
   /** The newest posts from it, per company */
   posted: { company: string; posts: { url: string; words: string | null; on: string; asked: string | null; approved: string | null }[] }[];
 }
-/** The networks with one of their accounts, or where one can be connected now */
-export type PersonalSocials = { network: string; label: string; connectable: boolean; accounts: PersonalAccount[] }[];
+/** The networks with one of their accounts, or where one can be connected now;
+ *  last those that wait for the network's approval (soon: only shown) */
+export type PersonalSocials = { network: string; label: string; connectable: boolean; soon?: boolean; accounts: PersonalAccount[] }[];
 
 /** The newest posts read (all accounts), and shown per account and company */
 const POSTS_READ = 100;
@@ -59,6 +61,10 @@ const POSTS_SHOWN = 3;
  *  used last is Claude (mcp-claude.ts): one connected before stays. */
 const connectableFor = (env: Env, last: Awaited<ReturnType<typeof lastGrant>>) => (network: SocialNetwork): boolean =>
   whose(network) !== "company" && linkConnectable(env, network) && networksFor(last ?? {}, [network]).length > 0;
+
+/** Built, for a person's own account too, and open to everyone once the network
+ *  approves our app (business-fit.ts has the statuses) */
+const comingSoon = (network: SocialNetwork) => whose(network) !== "company" && !connectableByAnyone(network);
 
 /** Three reads of our own database at once; no network is asked anything */
 export async function personalSocials(env: Env, userId: string): Promise<PersonalSocials> {
@@ -79,7 +85,7 @@ export async function personalSocials(env: Env, userId: string): Promise<Persona
     }
     return [...by.values()];
   };
-  return SOCIAL_NETWORKS.map((network) => ({
+  const all = SOCIAL_NETWORKS.map((network) => ({
     network,
     label: NETWORK_LABEL[network],
     connectable: connectable(network),
@@ -92,7 +98,11 @@ export async function personalSocials(env: Env, userId: string): Promise<Persona
         again: r.last_error === "reconnect" || (!!r.expires_at && Number(r.expires_at) <= Date.now() && !r.refresh_enc),
         posted: postedFrom(network, r.account_key)
       }))
-  })).filter((n) => n.connectable || n.accounts.length);
+  }));
+  return [
+    ...all.filter((n) => n.connectable || n.accounts.length),
+    ...all.filter((n) => !n.connectable && !n.accounts.length && comingSoon(n.network)).map((n) => ({ ...n, soon: true }))
+  ];
 }
 
 /** A button there, for the signed-in user: where to go on */

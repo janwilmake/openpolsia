@@ -568,7 +568,7 @@ for (const m of ["0118_start_flow", "0119_start_flow_company"]) migrate(m);
 
 // ---------- The icons: /dashboard, and the step after an invite ----------
 
-const icons = (html: string) => [...html.matchAll(/class="si( on)?( again)?"[^>]*? aria-label="([^"]+)"/g)].map((m) => m[3]);
+const icons = (html: string) => [...html.replace(/<li class="soon">[\s\S]*?<\/li>/g, "").matchAll(/class="si( on)?( again)?"[^>]*? aria-label="([^"]+)"/g)].map((m) => m[3]);
 const section = (html: string) => html.match(/<section class="card" id="socials"[\s\S]*?<\/section>/)?.[0] ?? "";
 
 await test("/dashboard: above the companies, an icon per network that can be connected now, said in words too; several accounts behind one; Reconnect on it", async () => {
@@ -591,6 +591,20 @@ await test("/dashboard: above the companies, an icon per network that can be con
   assert.match(html, /<span>Reconnect<\/span>/);
   main.prepare("UPDATE social_account SET last_error = NULL WHERE account_id = '1003'").run();
   main.prepare("DELETE FROM social_account WHERE account_id = '1004'").run();
+});
+
+await test("coming soon: the networks that wait for an approval come last, named, in no button and no colour; one connected there shows as connected; a company's networks never", async () => {
+  const soon = (html: string) => [...html.matchAll(/<li class="soon">([\s\S]*?)<\/li>/g)].map((m) => m[1]);
+  const html = section(await (await get("/dashboard", "bob")).text());
+  assert.deepEqual(soon(html).map((li) => li.match(/aria-label="([^"]+)"/)?.[1]), ["Threads: coming soon", "Instagram: coming soon", "Pinterest: coming soon"]);
+  assert.ok(soon(html).every((li) => li.includes(">coming soon</small>") && !/<button|<form|class="mk"|--c:/.test(li)), "nothing to click, no plus, no brand colour");
+  assert.ok(html.indexOf('class="soon"') > html.lastIndexOf('class="mk"'), "after the ones that work");
+  assert.equal((await post("/api/account/socials", "bob", "network=instagram")).status, 400, "nor by hand");
+  await saveAccount(env, "user:bob", "pinterest", { owner: { kind: "user" }, profile: { id: "pin-bob", handle: "bob", name: "Bob" }, tokens: { access: "a", refresh: "r" }, grantId: "", connectedBy: "bob" } as any);
+  const some = section(await (await get("/dashboard", "bob")).text());
+  assert.equal(soon(some).length, 2);
+  assert.ok(icons(some).some((n) => /^Pinterest: .*(connected|reconnect)$/.test(n)));
+  main.prepare("DELETE FROM social_account WHERE company_id = 'user:bob'").run();
 });
 
 await test("no new Bluesky while the AI they used last is Claude (mcp-claude.ts): no icon and no link, on the dashboard and after an invite; one connected before stays, without a way to sign in again", async () => {

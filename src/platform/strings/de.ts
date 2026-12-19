@@ -80,7 +80,8 @@ export const de: Strings = {
     skip: "Überspringen",
     go: "Weiter",
     connect: "{network} verbinden",
-    connected: "{network}: {who}, verbunden"
+    connected: "{network}: {who}, verbunden",
+    soon: "demnächst"
   },
   ai: {
     title: "Welche KI nutzt du?",
