@@ -1250,7 +1250,7 @@ await test("a repo with more files than the list holds: every folder is there, i
   for (let i = 0; i < 5100; i++) files[`many/d${i % 50}/f${i}.txt`] = String(i);
   const r = await pushedRepo(files);
   assert.equal(namesOf(await hostRepoPage(r.ctx, "big", true)), "many/ zz/ top.txt");
-  assert.equal(Object.keys(JSON.parse((await listed(r.sql))!)).length, 5000);
+  assert.equal(Object.keys(JSON.parse((await listed(r.sql))!)).length, 5001);
   const page = (await hostRepoPage(r.ctx, "big", true)) as any;
   assert.equal(namesOf(page), "many/ zz/ top.txt");
   assert.deepEqual([page.repo.files, page.repo.filesCut], [5000, true]);
@@ -1300,6 +1300,52 @@ await test("the last commit's files can't be read: no commit (its executable fil
   const res = await commitFolder(r.ctx, { repo: "big", message: "No" });
   assert.ok(isErr(res) && /try again/.test(res.error), JSON.stringify(res));
   assert.equal(rowOf(r.sql, "big").last_commit, head);
+});
+
+await test("a repo with exactly as many files as a commit may have isn't cut off", async () => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 5000; i++) files[`d${i % 20}/f${i}`] = String(i);
+  const r = await pushedRepo(files);
+  await hostRepoPage(r.ctx, "big", true);
+  await listed(r.sql);
+  const page = (await hostRepoPage(r.ctx, "big", true)) as any;
+  assert.deepEqual([page.repo.files, page.repo.filesCut], [5000, undefined]);
+});
+
+await test("a folder with only a submodule opens as an empty folder, not as one that isn't there", async () => {
+  const r = await pushedRepo({ "a.txt": "a" });
+  git(r.work, ["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},vendor/lib`]);
+  git(r.work, ["commit", "-q", "-m", "Submodule"]);
+  git(r.work, ["push", "-q", artDir(r.companyId, "big"), "main"]);
+  r.setHold((hash) => (hash === r.treeOf("") || hash === r.treeOf("vendor") ? Promise.resolve() : new Promise(() => {})));
+  assert.equal(namesOf(await hostRepoPage(r.ctx, "big", true)), "vendor/ a.txt");
+  // As while the list is still being made
+  r.sql.exec("UPDATE repo SET files = NULL WHERE name = 'big'");
+  const page = (await hostRepoPage(r.ctx, "big", true, "vendor")) as any;
+  assert.deepEqual([page.path, page.entries, page.entryTotal], ["vendor", [], 0]);
+  assert.equal(await hostRawFile(r.ctx, "big", true, "vendor"), null);
+});
+
+await test("a made-up tree with millions of places and no files: the list ends at once", async () => {
+  const r = await pushedRepo({ "a.txt": "a" });
+  const dir = artDir(r.companyId, "big");
+  const tree = (lines: string) => git(dir, ["mktree", "--missing"], new TextEncoder().encode(lines)).toString().trim();
+  let t = tree("");
+  for (let depth = 0; depth < 24; depth++) t = tree(["a", "b", "c", "d"].map((n) => `040000 tree ${t}\t${n}\n`).join(""));
+  const commit = git(dir, ["commit-tree", t, "-m", "Bomb"]).toString().trim();
+  git(dir, ["update-ref", "refs/heads/main", commit]);
+  const at = Date.now();
+  assert.equal(namesOf(await hostRepoPage(r.ctx, "big", true)), "a/ b/ c/ d/");
+  assert.equal(await listed(r.sql), "{}");
+  assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
+});
+
+await test("a page opened while the repo list reads the head of a first push shows that push, not an empty repo", async () => {
+  const r = await pushedRepo({ "README.md": "# Big" });
+  const list = refreshRepos(r.ctx);
+  const page = (await hostRepoPage(r.ctx, "big", true)) as any;
+  assert.equal(namesOf(page), "README.md");
+  await list;
 });
 
 globalThis.fetch = realFetch;
