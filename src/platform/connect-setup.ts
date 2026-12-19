@@ -24,7 +24,7 @@ import type { Brand } from "./brand";
 import type { Env } from "./types";
 import { CONNECT_LINKS_PER_DAY, createConnectLink, isSocialNetwork, NETWORK_LABEL, usableAccounts } from "../capabilities/social/social";
 import { linkConnectable } from "../capabilities/social/social-link";
-import { isClaudeClient, networksFor } from "../mcp/mcp-claude";
+import { lastGrant, networksFor } from "../mcp/mcp-claude";
 
 export { SETUP_PATH };
 
@@ -73,17 +73,6 @@ export async function connectPage(
     o.brand
   );
   return { body, scripts: [ROUTINES_SCRIPT] };
-}
-
-/** The founder's own connection used last, to make a connect link with (as connectSocial would) */
-async function lastGrant(env: Env, userId: string): Promise<{ id: string; claude: boolean } | null> {
-  const row = await env.DB.prepare(
-    `SELECT id, client_id, client_name FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL AND client_id <> 'agent-trial' ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 1`
-  )
-    .bind(userId)
-    .first<{ id: string; client_id: string; client_name: string }>()
-    .catch(() => null);
-  return row ? { id: row.id, claude: isClaudeClient(row) } : null;
 }
 
 /** POST /connect (company, network): connectSocial's one-time link for

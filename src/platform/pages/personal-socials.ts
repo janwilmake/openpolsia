@@ -34,7 +34,7 @@ const PLUS = mark("M6 2.5v7M2.5 6h7");
 const TICK = mark("M2.5 6.5 5 9l4.5-5.5");
 
 /** One account behind its icon: who, what was posted from it, the way out */
-function account(network: string, label: string, a: PersonalAccount): string {
+function account({ network, label, connectable }: PersonalSocials[number], a: PersonalAccount): string {
   const who = escapeHtml(a.who || label);
   const posted = a.posted
     .map(
@@ -48,9 +48,9 @@ function account(network: string, label: string, a: PersonalAccount): string {
           .join("")}</li>`
     )
     .join("");
-  const again = a.again ? `${POST}><button class="cta" name="network" value="${escapeHtml(network)}">Reconnect</button></form>` : "";
+  const again = a.again && connectable ? `${POST}><button class="cta" name="network" value="${escapeHtml(network)}">Reconnect</button></form>` : "";
   return `<div class="pa"><strong>${https(a.url) ? `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${who}</a>` : who}</strong>
-${posted ? `<ul>${posted}</ul>` : `<p class="hint">No posts yet.</p>`}
+${a.again && !connectable ? `<p class="hint">It can't be connected again through Claude for now. Another AI app can (not ChatGPT).</p>` : ""}${posted ? `<ul>${posted}</ul>` : `<p class="hint">No posts yet.</p>`}
 <div class="btns">${again}${POST} onsubmit="return confirm('Disconnect it everywhere? Posts scheduled from it are cancelled.')"><button name="key" value="${escapeHtml(a.key)}">Disconnect</button></form></div></div>`;
 }
 
@@ -71,7 +71,7 @@ export function socialIcons(socials: PersonalSocials, o: { lang?: Lang; start?: 
     if (o.start) return `<li><span class="si on" role="img" aria-label="${name}" title="${name}"${colour(n.network)}>${icon}${TICK}</span></li>`;
     const id = `soc-${escapeHtml(n.network)}`;
     return `<li><button type="button" class="si on${again ? " again" : ""}" popovertarget="${id}" aria-label="${name}" title="${name}"${colour(n.network)}>${icon}${again ? `<span>Reconnect</span>` : TICK}</button>
-<div popover class="sop" id="${id}" role="dialog" aria-label="${label}"><div class="soh"><h2>${label}</h2><button type="button" popovertarget="${id}" popovertargetaction="hide">Close</button></div>${n.accounts.map((a) => account(n.network, n.label, a)).join("")}${n.connectable ? `${POST} class="add"><button name="network" value="${escapeHtml(n.network)}">Add another</button></form>` : ""}</div></li>`;
+<div popover class="sop" id="${id}" role="dialog" aria-label="${label}"><div class="soh"><h2>${label}</h2><button type="button" popovertarget="${id}" popovertargetaction="hide">Close</button></div>${n.accounts.map((a) => account(n, a)).join("")}${n.connectable ? `${POST} class="add"><button name="network" value="${escapeHtml(n.network)}">Add another</button></form>` : ""}</div></li>`;
   });
   return `<ul class="sis">${items.join("")}</ul>`;
 }

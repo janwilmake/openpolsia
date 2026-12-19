@@ -9,6 +9,7 @@
 import type { Env } from "../../platform/types";
 import { brandSiteHost } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
+import { lastGrant, networksFor } from "../../mcp/mcp-claude";
 import { personalPosts, personalScope, whose } from "./personal";
 import {
   CONNECT_LINKS_PER_DAY,
@@ -20,7 +21,8 @@ import {
   createConnectLink,
   disconnectAccount,
   isSocialNetwork,
-  socialLinkOrigin
+  socialLinkOrigin,
+  type SocialNetwork
 } from "./social";
 import { linkConnectable, whoOf } from "./social-link";
 
@@ -53,13 +55,20 @@ export type PersonalSocials = { network: string; label: string; connectable: boo
 const POSTS_READ = 100;
 const POSTS_SHOWN = 3;
 
-/** Two reads of our own database at once; no network is asked anything */
+/** Their own accounts can be connected there now. Not Bluesky while the AI they
+ *  used last is Claude (mcp-claude.ts): one connected before stays. */
+const connectableFor = (env: Env, last: Awaited<ReturnType<typeof lastGrant>>) => (network: SocialNetwork): boolean =>
+  whose(network) !== "company" && linkConnectable(env, network) && networksFor(last ?? {}, [network]).length > 0;
+
+/** Three reads of our own database at once; no network is asked anything */
 export async function personalSocials(env: Env, userId: string): Promise<PersonalSocials> {
-  const [rows, posts] = await Promise.all([
+  const [rows, posts, last] = await Promise.all([
     companyAccounts(env.DB, personalScope(userId)),
     // (before migration 0184: none)
-    personalPosts(env.DB, userId, POSTS_READ).catch(() => [])
+    personalPosts(env.DB, userId, POSTS_READ).catch(() => []),
+    lastGrant(env, userId)
   ]);
+  const connectable = connectableFor(env, last);
   const postedFrom = (network: string, key: string): PersonalAccount["posted"] => {
     const by = new Map<string, PersonalAccount["posted"][number]>();
     for (const p of posts) {
@@ -73,7 +82,7 @@ export async function personalSocials(env: Env, userId: string): Promise<Persona
   return SOCIAL_NETWORKS.map((network) => ({
     network,
     label: NETWORK_LABEL[network],
-    connectable: whose(network) !== "company" && linkConnectable(env, network),
+    connectable: connectable(network),
     accounts: rows
       .filter((r) => r.network === network)
       .map((r) => ({
@@ -95,7 +104,7 @@ export async function changeAccountSocials(env: Env, userId: string, origin: str
     return { to: SOCIALS_HOME };
   }
   const network = String(form.get("network") || "");
-  if (!isSocialNetwork(network) || whose(network) === "company" || !linkConnectable(env, network)) return { error: "That network can't be connected here now.", status: 400 };
+  if (!isSocialNetwork(network) || !connectableFor(env, await lastGrant(env, userId))(network)) return { error: "That network can't be connected here now.", status: 400 };
   if (!(await reserveDailyLimit(env.DB, `social_connect_links:${personalScope(userId)}`, CONNECT_LINKS_PER_DAY))) return { error: "Too many tries today. Try again tomorrow.", status: 429 };
   // add: the same account again renews it, another one comes next to it
   // (never in its place). TikTok's sign-in has one site of ours: there the
