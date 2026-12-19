@@ -391,13 +391,23 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   }
   // A post none of whose channels has an account: marked as posted (as the agent's decideCard would)
   const markOnly = targets?.markOnly;
-  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via, post ? String(form.get("seen") || "") : undefined, markOnly, userId);
+  // Not decided: the inbox entry waits again (a post decided by another click just now: no)
+  const reopen = async (unknown: unknown) => {
+    if ("confirmation" in source && (!listedPost || (await stub.mcpPostSeen(ref, link.card_id).catch(() => unknown)))) await env.DB.prepare(`UPDATE confirmation SET status = 'pending', decided_at = NULL WHERE id = ?`).bind(source.confirmation).run();
+  };
+  let out: Awaited<ReturnType<typeof stub.mcpLinkCardDecision>>;
+  try {
+    out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via, post ? String(form.get("seen") || "") : undefined, markOnly, userId);
+  } catch (e) {
+    // The company's object stopped halfway: a post still waiting is listed again (its page reads the card itself)
+    if (listedPost) await reopen(true);
+    throw e;
+  }
   // Its inbox entry closes (decided by the link, or by the inbox itself)
   const decided = out.status === 200 && !!out.body.card && out.body.card.status !== "pending";
   if (decided) await closeCardConfirmation(env.DB, company.id, link.card_id, decision === "approve" ? "approved" : "declined", String(out.body.card!.result || "").slice(0, 300) || undefined);
   // Not decided (Stripe refused, say): it waits in the inbox again, to try once more
-  // (a post decided by another click just now: no)
-  else if ("confirmation" in source && (!listedPost || (await stub.mcpPostSeen(ref, link.card_id).catch(() => null)))) await env.DB.prepare(`UPDATE confirmation SET status = 'pending', decided_at = NULL WHERE id = ?`).bind(source.confirmation).run();
+  else await reopen(null);
   // The company's activity (audit.ts): the owner's click, done or not
   await recordAudit(env.DB, {
     companyId: company.id,

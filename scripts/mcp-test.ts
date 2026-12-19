@@ -420,6 +420,7 @@ const fakeAI = {
 };
 
 const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
+let linkDecisionStops = false;
 function fakeDO(id: string, slug: string, name: string, brand?: string | null) {
   const co = fakeCompany({ companyId: id, brand });
   co.sql.exec(DOC_REV_SQL);
@@ -526,6 +527,7 @@ const COMPANY_DO = {
     // The founder's click on a confirm link (company-do.ts)
     mcpLinkCardDecision: async (company: any, cardId: string, decision: "approve" | "reject", by?: string, via = "link", seen?: string, markOnly?: boolean) => {
       doCalls.push({ company: id, caller: { userId: "", grantId: "", client: "" }, name: "(link decision)" });
+      if (linkDecisionStops) throw new Error("the object restarted");
       return linkCardDecision({ sql: depsOf(id).sql, deps: founderDeps(id, company), id: cardId, decision, by, via, seen, markOnly });
     },
     // A post's confirm page (company-do.ts)
@@ -7023,7 +7025,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.match(html, /Post this post for Acme\?/);
-    assert.match(html, /<strong>Posts on:<\/strong> X</);
+    assert.match(html, /<strong>Posts on:<\/strong> X \(@?[\w.-]+\)</);
     assert.match(html, /<strong>When:<\/strong> at once</);
     assert.match(html, /We launched today/);
     const seenOf = (h: string) => h.match(/name="seen" value="([0-9a-f]{32})"/)![1];
@@ -7171,7 +7173,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.equal(await pendingCount(DB, "u1"), before + 2, "counted in the header");
     let list = await (await get("/approvals", founder)).text();
     assert.match(list, /Waits &lt;b&gt;here&lt;\/b&gt;/, "its text, escaped");
-    assert.match(list, /<strong>Posts on:<\/strong> X</);
+    assert.match(list, /<strong>Posts on:<\/strong> X \(@?[\w.-]+\)</);
     assert.ok(seenFor(list, w1) && seenFor(list, w2));
     // The AI's answer names the page, and the passkey count stays the passkey's
     const asked = await tool("decideCard", { id: w1, decision: "approve" });
@@ -7255,6 +7257,22 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.equal(tweets.length, n4);
     assert.equal(c1Card(w4).status, "pending");
     assert.equal((await press(w4, founder, { decision: "approve", seen: wentTo.seen, to: "x" })).status, 409, "nor without where it goes");
+    // Another account became the default: the page's words say so too (a yes in the chat is to the words: confirm-in-chat.ts)
+    const wordsOf = async () => (await (await get(`/approvals/${entryOf(w4).id}`, founder)).text()).match(/Posts on:<\/strong> ([^<]*)</)![1];
+    const words4 = await wordsOf();
+    const was4 = q(`SELECT account_key, handle FROM social_account WHERE company_id = 'c1' AND network = 'x'`)[0] as any;
+    main.exec(`UPDATE social_account SET account_key = 'other4key', handle = '@other4' WHERE company_id = 'c1' AND account_key = '${was4.account_key}'`);
+    assert.equal(await wordsOf(), "X (@other4)");
+    assert.notEqual(words4, "X (@other4)");
+    assert.equal((await press(w4, founder, { decision: "approve", ...wentTo })).status, 409, "not on another account than shown");
+    main.exec(`UPDATE social_account SET account_key = '${was4.account_key}', handle = ${was4.handle === null ? "NULL" : `'${was4.handle}'`} WHERE company_id = 'c1' AND account_key = 'other4key'`);
+    // The company's object stops before the card is taken: it waits in the list again
+    linkDecisionStops = true;
+    const crashed = await press(w4, founder, { decision: "approve", ...wentTo }).then((r: Response) => r.status, () => 500);
+    linkDecisionStops = false;
+    assert.ok(crashed >= 500, String(crashed));
+    assert.equal(entryOf(w4).status, "pending");
+    assert.equal(tweets.length, n4);
     // An earlier try's outcome is said; media that is gone: why, and Reject, in the list and on its page
     companies.c1.sql.exec("UPDATE card SET result = 'This was interrupted.' WHERE id = ?", w4);
     assert.match(await readAgain(), /<strong>Last time:<\/strong> This was interrupted\./);

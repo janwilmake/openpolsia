@@ -10,7 +10,7 @@
 // them out of the words it compares (the hash in the form covers them).
 import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, postSchedule, tiktokConsent, tiktokSettingsOf, type Card, type PostPublisher } from "../../platform/cards";
 import { moreRows, postsFromAccount } from "./post-settings";
-import { channelAccount, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
+import { accountLabel, accountPerson, channelAccount, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
 import { mediaLink } from "./social-meta";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { escapeHtml, type Env } from "../../platform/types";
@@ -114,9 +114,17 @@ export async function postTargets(env: Env, companyId: string, card: Pick<Card, 
   const conn = await connectedChannels(env, companyId, card.proposed_by);
   const postsTo = channels.filter((ch) => conn.channels.includes(ch) && (!posted.includes(ch) || unfinished(ch)) && postsFromAccount(channelNetwork(ch) || ch, p));
   const markOnly = !postsTo.length && !posted.length;
-  const accounts = await Promise.all(postsTo.map(async (ch) => [ch, (await channelAccount(env.DB, companyId, ch, card.proposed_by))?.account_key ?? ""]));
+  const labels = { ...conn.labels };
+  const accounts = await Promise.all(
+    postsTo.map(async (ch) => {
+      const row = await channelAccount(env.DB, companyId, ch, card.proposed_by);
+      // Named by its handle, also the default one: a yes in the chat is to these words (confirm-in-chat.ts)
+      if (row && (row.handle || !accountPerson(row))) labels[ch] = accountLabel(row, false, true);
+      return [ch, row?.account_key ?? ""];
+    })
+  );
   const to = (await sha256Hex(JSON.stringify([accounts, markOnly]))).slice(0, 32);
-  return { postsTo, posted, labels: conn.labels, markOnly, to };
+  return { postsTo, posted, labels, markOnly, to };
 }
 
 export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload"> & { proposed_by?: string | null; result?: string | null }, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
