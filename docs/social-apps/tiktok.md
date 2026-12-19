@@ -40,8 +40,8 @@ TikTok checks the posting screen against its content sharing guidelines. Ours is
 - **What the app does:** *"Firmkit lets a small business run its own social accounts from its AI assistant (such as Claude). The owner connects their own TikTok account once. The assistant prepares a video post from the business's own files; the owner chooses who can see it, comments, Duet, Stitch and the commercial content disclosure, sees TikTok's consent line and the video, and only their Approve publishes it (now, or at a time they approved). We never choose the audience for them."*
 - **Why Direct Post:** the owner reviews the full post in Firmkit and approves it; posting to drafts would make them finish it in the TikTok app.
 - **Scopes:** `user.info.basic` (show which account is connected), `video.publish` (the approved video).
-- **Expected volume:** small businesses; at most 5 posts a day per company (`POSTS_PER_DAY.tiktok`), below TikTok's own per-creator cap.
-- **Data:** the token (encrypted per company, never logged or shown), the account's open_id and name; deleted on disconnect (and revoked at TikTok) or with the company.
+- **Expected volume:** small businesses; at most 5 posts a day per TikTok account, however many of its owner's companies use it (`POSTS_PER_DAY.tiktok`), below TikTok's own per-creator cap.
+- **Data:** the token (encrypted for the person or the company it belongs to, never logged or shown), the account's open_id and name; deleted on disconnect (and revoked at TikTok), or with the person's account or the company it belongs to.
 
 ## 3. Audit video (2–3 minutes)
 

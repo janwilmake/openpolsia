@@ -34,6 +34,7 @@ import { brandOfHost } from "../platform/brand";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestText, customerDataSince } from "../platform/customer-data";
 import { sha256Hex } from "../platform/encode";
+import { JOIN_SHARES } from "../capabilities/social/personal";
 import { companyMembersMax, roleOf } from "../platform/members";
 import { readCapped } from "../platform/net-guard";
 import type { Env } from "../platform/types";
@@ -460,4 +461,4 @@ export const autoRefusal = (companyName: string, origin: string): string =>
 
 /** For the AI, in the instructions. name: the company, as they name it */
 export const autoInstructions = (name: string): string =>
-  `This connection came in through the team's Claude organisation: it works on the company "${name}" only. Every call works on it; there is no other company, account or wallet here.`;
+  `This connection came in through the team's Claude organisation: it works on the company "${name}" only. Every call works on it; there is no other company, account or wallet here. ${JOIN_SHARES(name)}`;

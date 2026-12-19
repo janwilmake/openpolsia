@@ -85,9 +85,10 @@ type Channel = (typeof POST_CHANNELS)[number];
  *  only with media (normalizePayload) */
 const DEFAULT_CHANNELS: Channel[] = POST_CHANNELS.filter((c) => c !== "tiktok" && !NAMED_ONLY.includes(c));
 
-/** One account of the company's as a post card's channel:
- *  "<network>:<account key>" (listSocialAccounts; social-team.ts). A bare
- *  network is the founder's own account there (their first). */
+/** One account as a post card's channel: "<network>:<account key>"
+ *  (listSocialAccounts; social-team.ts). A bare network is the company's own
+ *  account there (the founder's first), else the personal one of the
+ *  card's proposer (social.ts channelAccount). */
 export const ACCOUNT_CHANNEL = /^([a-z_]{1,20}):([a-f0-9]{10})$/;
 /** The most accounts one post card names */
 export const MAX_ACCOUNT_CHANNELS = 20;
@@ -105,6 +106,9 @@ export const networksOf = (channels: readonly unknown[]): Channel[] => [...new S
 /** Posting from the company's own accounts (social.ts socialPublisher):
  *  only the founder's decision gets one (founder-cards.ts). */
 export interface PostPublisher {
+  /** The same, for one card: who proposed it decides what a bare network
+   *  means, and a post from somebody's personal account is noted with it */
+  for?(card: { id: string; proposed_by: string | null; decided_by?: string | null }): PostPublisher;
   /** Which of these channels have a connected account */
   connected(channels: string[]): Promise<string[]>;
   /** Why this post can't go on this network as it is (too long; TikTok's
@@ -947,6 +951,9 @@ export async function decideCard(
  *  its video or the founder's settings: nothing is posted.
  *  With payload.scheduledAt ahead: checked the same way, then scheduled
  *  (nothing posted now); the company's alarm posts it then (postDueScheduled). */
+/** The publisher for this card (PostPublisher.for); who decided it only once
+ *  it is (a scheduled one) */
+const publisherFor = (p: PostPublisher, row: any): PostPublisher => p.for?.({ id: String(row.id), proposed_by: (row.proposed_by as string) || null, decided_by: row.status === "scheduled" ? (row.decided_by as string) || null : null }) ?? p;
 const POST_CHANGED = "The post changed since this page was opened: open the link again to read it as it is now.";
 async function approvePost(
   sql: any,
@@ -959,6 +966,7 @@ async function approvePost(
 ): Promise<{ card: Card } | { error: string; card?: Card }> {
   const id = row.id as string;
   const card = () => formatCard(getCard(sql, id), slug);
+  post = { ...post, publisher: publisherFor(post.publisher, row) };
   // From its confirm page: the post as the founder read it, its media too.
   // The claim below takes only this row's payload (AND payload = ?), so an
   // edit after this check can't slip in either
@@ -1306,8 +1314,9 @@ export async function postDueScheduled(
     let out: { ok: true } | { error: string };
     try {
       const only = rest._targets && typeof rest._targets === "object" ? (rest._targets as Record<string, string>) : undefined;
-      const plan = await postPlan(rest, post, only);
-      out = "error" in plan ? plan : await postClaimed(sql, row.id, next, post.publisher, plan);
+      const publisher = publisherFor(post.publisher, row);
+      const plan = await postPlan(rest, { ...post, publisher }, only);
+      out = "error" in plan ? plan : await postClaimed(sql, row.id, next, publisher, plan);
     } catch (e) {
       out = { error: `Posting didn't work on our side: ${String((e as Error)?.message || e).slice(0, 200)}` };
     }
@@ -1322,6 +1331,37 @@ export async function postDueScheduled(
     }
   }
   return failures;
+}
+
+/** Accounts this company can't use any more (their person left it, or
+ *  disconnected them: social.ts stopPersonalIn): each scheduled post that
+ *  would go out from one goes on without it, or, when nothing else is
+ *  left to post from, is cancelled; why is on the card. A post still waiting
+ *  for approval stays (its other channels, or the founder's own hand). How
+ *  many changed. */
+export function dropScheduledAccounts(sql: any, accounts: { network: string; key: string; accountId: string }[], why: string): number {
+  let n = 0;
+  const rows = [...sql.exec("SELECT id, payload, result FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload)")] as { id: string; payload: string; result: string | null }[];
+  for (const row of rows) {
+    const p = JSON.parse(row.payload) as { channels?: unknown[]; _targets?: Record<string, string> };
+    const targets = p._targets || {};
+    // Named by its key, or a bare network that was approved for it
+    const goes = (ch: string) => accounts.some((a) => ch === `${a.network}:${a.key}` || (ch === a.network && targets[ch] === a.accountId));
+    const channels = (p.channels || []).map(String);
+    if (!channels.some(goes)) continue;
+    const left = Object.fromEntries(Object.entries(targets).filter(([ch]) => !goes(ch)));
+    const on = Object.keys(left).length > 0;
+    const payload = JSON.stringify(on ? { ...p, channels: channels.filter((ch) => !goes(ch)), _targets: left } : p);
+    const result = on ? `${String(row.result || "")}\n${why}: it no longer goes out there.` : `Cancelled: ${why}.`;
+    n += [...sql.exec(
+      `UPDATE card SET payload = ?, result = ?${on ? "" : ", status = 'rejected'"} WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id`,
+      payload,
+      result.trim().slice(0, 1000),
+      row.id,
+      row.payload
+    )].length;
+  }
+  return n;
 }
 
 /** When the next scheduled post is due (ms), or null. */

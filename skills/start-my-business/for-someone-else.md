@@ -14,7 +14,7 @@ What is set up in the maker's name stays theirs, and it blocks the handover. Liv
 
 - Live payments: never `setupPayments` without `for` (Stripe would verify the maker in person). With the maker's yes: first `manageTeam` action "invite" with the other person's email (as member, or as owner if the maker wants to hand it over now; exactly their Google account's, Gmail with its dots, an address they read outside OpenPolsia: not a company address here). Then `setupPayments` with `for` {email, name}: after the maker approves the card, we email them Stripe's verification; the account and payouts are theirs, the maker never sees their details, and they move with the handover. Until then the maker runs the shop (prices, refunds, checkout). Test mode is fine meanwhile.
 - A domain bought here (the buy link of `domainStatus price`): on the page, under "Whose name is the domain in?", choose "The client's" and fill in their details and their own email (they click our link before the maker can pay, and the registrar's after it). It moves with the handover; their card pays the renewals from then on. In the maker's name it blocks. Or use the free address.
-- Social accounts stay with whoever connected them: the new owner connects their own (`connectSocial`) after the handover.
+- Your social accounts stop there unless you stay an admin. The new owner connects theirs.
 - Never make an account, sign in or accept terms or a consent screen for them, and never fill in Stripe's form for them: each person does that themselves. A domain's registrant details: only the ones they gave for it.
 
 ## The handover

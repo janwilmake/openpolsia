@@ -26,7 +26,7 @@ import {
   clearAnalytics,
   trafficDays
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, dropScheduledAccounts, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
@@ -1063,11 +1063,17 @@ export class CompanyDO extends DurableObject<Env> {
     // Who decided it (their agent's decideCard), in the card and its answer
     if (op !== "edit" && out.status === 200 && out.body.card && typeof by === "string") {
       markDecidedBy(this.ctx.storage.sql, String(id), by, "mcp");
+      await this.personalApproved(company.id, id, by);
       if (out.body.card.status !== "pending") out.body.card = { ...out.body.card, decided_by: by.slice(0, 320) };
     }
     // A post just scheduled: the alarm comes for it
     if (out.body.card?.status === "scheduled") await this.ensureAlarm();
     return out;
+  }
+
+  /** Its posts from somebody's personal account: their page says who approved (social/personal.ts) */
+  private async personalApproved(companyId: string, id: string, by?: string): Promise<void> {
+    await (await late()).personalPostApproved(this.env.DB, companyId, String(id), by).catch(() => {});
   }
 
   /** A colleague's approval link (social-team.ts, after the worker checked
@@ -1148,6 +1154,7 @@ export class CompanyDO extends DurableObject<Env> {
     const { companyRequest, linkCardDecision } = await late();
     await this.ensureInit();
     const out = await linkCardDecision({ sql: this.ctx.storage.sql, deps: await this.founderCardDeps(companyRequest(company)), id: String(id), decision, by, via, seen, markOnly });
+    if (out.status === 200) await this.personalApproved(company.id, id, by);
     // A post just scheduled: the alarm comes for it
     if (out.body.card?.status === "scheduled") await this.ensureAlarm();
     this.onTaskData("card");
@@ -1412,6 +1419,18 @@ export class CompanyDO extends DurableObject<Env> {
       this.onTaskData("apps");
     }
     return out;
+  }
+
+  /** Somebody left the team, or disconnected their personal accounts
+   *  (social.ts stopPersonalIn): the posts scheduled on those here are
+   *  cancelled, and the chat says so. How many. */
+  async socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: "left" | "disconnected"): Promise<number> {
+    if (!this.hasApps()) return 0;
+    await this.ensureInit();
+    const name = String(who).slice(0, 40);
+    const n = dropScheduledAccounts(this.ctx.storage.sql, accounts, why === "left" ? `${name} left the company, and the account is theirs` : `${name} disconnected the account`);
+    if (n) await this.teamNote(`${name} ${why === "left" ? "left" : "disconnected their own social account"}: ${n} scheduled post${n === 1 ? "" : "s"} from it ${n === 1 ? "was" : "were"} taken off.`);
+    return n;
   }
 
   async mcpAccountNote(what: string, actor?: string): Promise<void> {

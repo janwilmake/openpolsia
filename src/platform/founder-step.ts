@@ -348,6 +348,9 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(l.created_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'socialOpened' AS k, MIN(l.used_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id", "l.used_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
+    // A personal account of the owner's or a member's counts in each company it is usable in (social/personal.ts), from when the company was there
+    `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, c.created_at)) AS v FROM "company" c JOIN social_account s ON s.company_id = 'user:' || c.user_id ${w("c.user_id")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, m.created_at)) AS v FROM "company" c JOIN company_member m ON m.company_id = c.id JOIN social_account s ON s.company_id = 'user:' || m.user_id ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1, 2`,
     // Voice: Always allow, said (STEP_SAID_PATH) or seen: 3 calls of one connection within 10 seconds

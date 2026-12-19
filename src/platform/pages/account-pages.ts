@@ -45,6 +45,7 @@ import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } fr
 import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { MAIL_STEPS_HINT, MAIL_STEPS_LABEL } from "../mail-steps";
+import type { PersonalSocials } from "../../capabilities/social/account-socials";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn, type WaitlistView } from "./landing";
 import { interviewCard } from "./interview-card";
@@ -54,7 +55,7 @@ import { forCompany, stepOfId, type StepId } from "../founder-step";
 import { FOR_ALL_LINE, GET_PAID_CSS, countryLine, getPaidButton, type PayCountry } from "./get-paid-button";
 import { CONNECT_CSS } from "./connect-rows";
 import { GET_PAID_PATH } from "../founder-step";
-import { SIMPLE_ICONS } from "./brand-icons";
+import { PERSONAL_SOCIALS_CSS, networkIcon, personalSocialsHTML } from "./personal-socials";
 import { claudeAddUrl } from "./site-kit";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
@@ -383,7 +384,7 @@ button.red{background:var(--red);border-color:var(--red);color:#fff}
 button.red:hover{border-color:var(--red);filter:brightness(1.08)}
 footer{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:var(--muted);padding:8px 0 36px}
 footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
-/* a company under another (company-tree.ts): indented, the name column
+${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, the name column
    shorter by as much so the lists stay aligned, a └ to its parent */
 .rows.cos li.d1{margin-left:20px;grid-template-columns:minmax(100px,220px) 1fr}
 .rows.cos li.d2{margin-left:40px;grid-template-columns:minmax(80px,200px) 1fr}
@@ -568,17 +569,6 @@ function companyEntries(c: OverviewCompany): Entry[] {
   return out.sort((a, b) => byText(a.key, b.key));
 }
 
-/** LinkedIn's "in" (Simple Icons doesn't carry LinkedIn): cut out of a rounded square */
-const LINKEDIN_PATH =
-  "M4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm1.5 7.5v9h3v-9zM7 4.8a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4zm3.5 4.7v9h3v-4.6c0-1.3.6-2.1 1.7-2.1 1 0 1.5.7 1.5 2.1v4.6h3v-5.3c0-2.6-1.4-3.9-3.4-3.9-1.3 0-2.2.6-2.8 1.4V9.5z";
-
-/** A network's logo, one colour (the text's): brand-icons.ts, LinkedIn's above */
-function networkIcon(network: string): string {
-  if (network === "linkedin" || network === "linkedin_page") return `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="${LINKEDIN_PATH}"/></svg>`;
-  const si = Object.prototype.hasOwnProperty.call(SIMPLE_ICONS, network) ? SIMPLE_ICONS[network] : null;
-  return si ? `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${si.path}"/></svg>` : "";
-}
-
 const stroke = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 /** Apps (four tiles), an arrow (turned down when open: .tg) */
 const APPS_ICON = stroke(`<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>`);
@@ -755,7 +745,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  first-run.ts), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their own social accounts, on top (not when only passing) */ socials?: PersonalSocials | null; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -765,6 +755,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
   const passkey = passkeyNotice(i.passkey);
+  const socials = i.socials && !i.passing ? personalSocialsHTML(i.socials) : "";
   // With more than one company of their own: which one it is about, also to their AI
   const owned = i.companies.filter((c) => c.role === "owner");
   const about = owned.length > 1 ? owned.find((c) => c.id === i.stepCompany)?.name : undefined;
@@ -778,13 +769,13 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? getPaidButton(i.getPaid.country, i.getPaid.forAll) : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
+    ? `${lines(i.notice, i.terms)}${passkey}${socials}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? getPaidButton(i.getPaid.country, i.getPaid.forAll) : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
-    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${interviewCard(i.waiting.lang)}
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}${interviewCard(i.waiting.lang)}
 <div class="empty">${who}</div>${loose}`
     : i.invites?.length || i.passing
-    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}<h1>Companies</h1>
 <div class="empty">${(i.invites ?? [])
         .map((v) => {
           const what = `<span>${v.by ? `${escapeHtml(v.by)} invites you` : "You're invited"} to ${v.role === "owner" ? "take over" : "join"} <strong>${escapeHtml(v.company)}</strong>${v.role === "admin" ? " as an admin" : ""}.`;
@@ -793,7 +784,7 @@ ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}"
             : `${what} Open the link in our email to <strong>${escapeHtml(i.email)}</strong>.</span><form class="other" method="post" action="/invite/${escapeHtml(v.id)}"><button type="submit" name="intent" value="send-again">Send it again</button></form>`;
         })
         .join("")}${who}</div>${loose}`
-    : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
+    : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span>${toAI ? `${ROUTINES_LINE}${next}` : `<a class="cta big" href="/start">Get started</a>`}${otherAccount}</div>${loose}`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n || toAI ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
@@ -995,6 +986,7 @@ export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intr
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 ${aboutCard(i.intro ?? null)}
+<div class="card"><div class="act"><a href="/dashboard#socials">Personal socials</a><span class="hint">Your own accounts, in every company you are in.</span></div></div>
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}</span></div></div>
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="mail-steps-line"${i.mailSteps ? " checked" : ""} onchange="mailSteps(this)">${MAIL_STEPS_LABEL}</label><span class="hint" id="mail-steps-line">${escapeHtml(MAIL_STEPS_HINT)}</span></div></div>
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>

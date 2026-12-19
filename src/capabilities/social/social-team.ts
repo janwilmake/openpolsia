@@ -62,6 +62,7 @@ import {
   accountLabel,
   cleanLabel,
   companyAccounts,
+  usableAccounts,
   disconnectAccount,
   isSocialNetwork,
   networkList,
@@ -278,7 +279,8 @@ export async function emailColleagues(
   const answer = card.kind === "social_reply";
   const all = await companyAccounts(ctx.db, ctx.companyId);
   // Ids no account has (a typo, or disconnected): the card keeps them as links
-  out.unknown = channels.filter((ch) => !all.some((r) => accountChannel(r) === ch));
+  const usable = new Set([...all, ...(await usableAccounts(ctx.db, ctx.companyId))].map(accountChannel));
+  out.unknown = channels.filter((ch) => !usable.has(ch));
   const rows = all.filter((r) => r.owner_kind === "colleague" && channels.includes(accountChannel(r)));
   // One email per person, naming each of their accounts on the card
   const people = new Map<string, { email: string | null; confirmed: boolean; name: string; rows: AccountRow[] }>();

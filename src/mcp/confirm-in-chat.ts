@@ -54,6 +54,7 @@ import { isTrialGrant } from "./mcp-trial";
 import { isBoundGrant, liveGrant, type Grant } from "./mcp-oauth";
 import { SECRET_LINK_PATH, saveSecretFromChat, secretLinkHash, secretLinkView } from "./mcp-secret";
 import { invitePage, transferPage } from "./mcp-members";
+import { socialsInChat } from "../platform/start-flow";
 import type { McpCallAnswer, McpCaller } from "./mcp-tools";
 
 // ---------- The actions ----------
@@ -588,7 +589,9 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     )
   );
   if (!done.ok) return fail(unsure ? done.text : marked(done.text), done.url ? { url: done.url, note: "Give the founder this link. Nothing was charged here." } : {});
-  return answer({ ...(done.pending ? { confirming: true } : { done: true }), result: marked(done.text), note: "Tell the founder the result. They also get an email about it." });
+  // In a company now: their own social accounts, offered once (start-flow.ts)
+  const nextStep = act.k === "invite" && !done.pending ? await socialsInChat(env, who.id, who.origin) : null;
+  return answer({ ...(done.pending ? { confirming: true } : { done: true }), result: marked(done.text), note: "Tell the founder the result. They also get an email about it.", ...(nextStep ? { nextStep } : {}) });
 }
 
 // ---------- listInvites ----------

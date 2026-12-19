@@ -100,7 +100,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps", "0181_registrant_email"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps", "0181_registrant_email", "0184_personal_socials"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -297,6 +297,10 @@ await test("the tools: account tools of the caller's own account, with titles an
 
 let exportLink = "";
 let oliveCookie = "";
+// Olive's own X (social/personal.ts), and a post from Dave's LinkedIn she asked for and he approved
+run(`INSERT INTO social_account (company_id, network, account_id, handle, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES ('user:u1', 'x', '77', 'olive_x', 'SEALED-SOCIAL', ?, ?, 'k77', 'user')`, nowIso, nowIso);
+for (const [id, user, asked, approved] of [["sp1", "u1", "u2", "u1"], ["sp2", "u2", "u1", "u2"]])
+  run(`INSERT INTO social_personal_post (id, user_id, company_id, network, account_key, card_id, url, asked_by, approved_by, posted_at) VALUES (?, ?, 'c3', 'x', 'k77', 'card', 'https://x.com/i/status/1', ?, ?, ?)`, id, user, asked, approved, nowIso);
 await test("exportAccount: the link goes only to the founder's own email, never in the answer", async () => {
   const r = await tool(olive.token, "exportAccount");
   assert.equal(r.isError, false, r.text);
@@ -344,7 +348,9 @@ await test("the file: only signed in as that account; the account, own companies
   assert.equal(f.invoices[0].number, "INV-1");
   assert.equal(f.account.sessions.length, 0);
   assert.deepEqual(f.account.mailSteps.map((m: any) => [m.choice, m.text, m.lang, m.via]), [["no", "We email you ... [ ] No thanks", "en", "sign-up"]], "the choice about emails, with what they saw");
-  for (const s of ["SEALED-ROUTINE-TOKEN", "SEALED-AUTH", "SEALED-KEY", "token_hash", "token_enc", "opat_", "accessToken"]) assert.ok(!text.includes(s), `no ${s}`);
+  assert.deepEqual(f.account.socials.map((s: any) => [s.network, s.handle]), [["x", "olive_x"]]);
+  assert.deepEqual(f.account.socialPosts.map((p: any) => [p.network, p.url]), [["x", "https://x.com/i/status/1"]], "from her own account only");
+  for (const s of ["SEALED-SOCIAL", "SEALED-ROUTINE-TOKEN", "SEALED-AUTH", "SEALED-KEY", "token_hash", "token_enc", "opat_", "accessToken"]) assert.ok(!text.includes(s), `no ${s}`);
 });
 
 await test("the download link: a wrong or expired token, and at most a few downloads", async () => {
@@ -480,6 +486,8 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `confirm_in_chat WHERE user_id = 'u1'`, `account_passkey WHERE user_id = 'u1'`, `account_passkey_challenge WHERE user_id = 'u1'`, `confirmation WHERE user_id = 'u1'`, `confirm_chat_code WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `founder_intro WHERE user_id = 'u1'`, `mail_steps WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `account_delete_link WHERE user_id = 'u1'`]) {
     assert.equal(q(`SELECT COUNT(*) AS n FROM ${t}`)[0].n, 0, t);
   }
+  assert.deepEqual(q(`SELECT id, asked_by, approved_by FROM social_personal_post`).map((r) => ({ ...r })), [{ id: "sp2", asked_by: null, approved_by: "u2" }], "her posts' record gone; Dave's keeps his, without her");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'user:u1'`)[0].n, 0, "her own social accounts disconnected");
   assert.ok(exportKeys.every((k) => !r2.has(k)), "the export files gone");
   assert.equal(r2.has(orphan), false, "and any other file under their prefix");
   assert.equal(q(`SELECT actor_label FROM company_audit WHERE company_id = 'c3' AND actor_id = 'u1'`)[0].actor_label, "deleted account");

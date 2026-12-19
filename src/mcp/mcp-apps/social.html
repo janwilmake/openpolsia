@@ -93,27 +93,26 @@
 
   // ---------- State ----------
   // d: the rows (connectSocial alone); none: another action's answer (nothing to show)
-  var d = null, none = false, url = "", busy = false, error = "";
+  var d = null, none = false, busy = "", error = "";
 
   function gotResult(r) {
     var s = r && r.structuredContent;
     if (!r || r.isError || !s || !s.networks) { if (!d) { none = true; render(); } return; }
     d = s; none = false; render();
   }
-  // The social link: made once, on the first click, for every row not connected
+  // The network's own one-time link, made on the click; its page asks whose account it is
   function connect(row) {
-    if (url) { openLink(url); return; }
     if (busy) return;
-    busy = true; error = ""; render();
-    var args = { action: "link", companies: [d.company.slug], networks: d.open, company: d.company.slug };
+    busy = row.network; error = ""; render();
+    var args = { action: "connect", network: row.network, company: d.company.slug };
     request("tools/call", { name: "connectSocial", arguments: args, _meta: VIEW }).then(function (r) {
-      busy = false;
+      busy = "";
       var out = parse(r || {});
       if (!r || r.isError || !out.url) { error = String(out.error || "That didn't work. Ask in the chat."); return render(); }
-      url = String(out.url); render();
-      tell("the founder opened the social link for " + row.label + " (link " + out.link + ", all of " + d.open.join(", ") + "; works until " + out.expiresAt + ").");
-      openLink(url);
-    }, function () { busy = false; error = "No answer came. Ask in the chat."; render(); });
+      render();
+      tell("the founder opened the page to connect " + row.label + " (works until " + out.expiresAt + ").");
+      openLink(String(out.url));
+    }, function () { busy = ""; error = "No answer came. Ask in the chat."; render(); });
   }
 
   // ---------- View ----------
@@ -145,11 +144,14 @@
       tile.title = n.label;
       tile.appendChild(logo(n.network));
       tile.appendChild(el("span", "n", n.label));
-      if (n.state === "connected") tile.appendChild(el("span", "t ok", n.who || "✓"));
+      if (n.state === "connected") {
+        tile.appendChild(el("span", "t ok", n.who || "✓"));
+        if (n.whose) tile.appendChild(el("span", "t", n.whose));
+      }
       else if (n.state === "coming") tile.appendChild(el("span", "t", "soon"));
       else {
-        var b = btn("", busy ? "…" : n.again ? "Reconnect" : "Connect", function () { connect(n); });
-        b.disabled = busy;
+        var b = btn("", busy === n.network ? "…" : n.again ? "Reconnect" : "Connect", function () { connect(n); });
+        b.disabled = !!busy;
         tile.appendChild(b);
       }
       grid.appendChild(tile);

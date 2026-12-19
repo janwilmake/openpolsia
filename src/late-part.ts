@@ -12,6 +12,7 @@ export { writeMeetNotes } from "./capabilities/meet/meet-notes";
 export { LINK_ONLY_ACTIONS, linkCardDecision, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
 export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/payments/stripe-tools";
 export { socialPublisher } from "./capabilities/social/social";
+export { personalPostApproved } from "./capabilities/social/personal";
 export { docImage } from "./capabilities/social/social-meta";
 export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/social/social-team";
 // The posting rule (post-rule.ts): its card and the owner's click on it

@@ -362,7 +362,7 @@ async function accountsFor(db: D1Database, n: MetaNetwork, to: string): Promise<
       .all<Owner>();
     return results || [];
   } catch {
-    const { results } = await db.prepare(`${cols} WHERE a.network = ? AND a.account_id = ? AND a.owner_kind != 'colleague' LIMIT 20`).bind(n, to).all<Owner>();
+    const { results } = await db.prepare(`${cols} WHERE a.network = ? AND a.account_id = ? AND a.owner_kind = 'founder' LIMIT 20`).bind(n, to).all<Owner>();
     return results || [];
   }
 }

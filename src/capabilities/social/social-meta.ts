@@ -53,6 +53,7 @@ import { companyTier } from "../../platform/plan";
 import { isImagePath } from "../../platform/doc-store";
 import { MAX_POST_MEDIA } from "../../platform/cards";
 import type { Env } from "../../platform/types";
+import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 
 export const META_NETWORKS = ["threads", "instagram", "facebook"] as const;
@@ -767,7 +768,7 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
   if (tokenDead(limit)) return dead();
   if (!(await quotaLeft(limit))) return { error: `${label}'s own limit of posts a day for this account is used. Approve again tomorrow.` };
 
-  const urls = await Promise.all(items.map((m) => mediaLink(env, row.company_id, m)));
+  const urls = await Promise.all(items.map((m) => mediaLink(env, usedIn(row), m)));
   const create = async (params: Record<string, string>): Promise<string | Posted> => {
     const r = await post(`${g}/${uid}/${n === "threads" ? "threads" : "media"}`, { ...params, ...auth });
     if (tokenDead(r)) return dead();
@@ -846,7 +847,7 @@ async function postPage(env: Env, row: AccountRow, token: string, text: string, 
   const auth = await metaAuth(env, "facebook", token);
   const page = row.account_id;
   const r = items.length
-    ? await post(`${fbGraph(env)}/${page}/photos`, { url: await mediaLink(env, row.company_id, items[0]), message: text, ...auth })
+    ? await post(`${fbGraph(env)}/${page}/photos`, { url: await mediaLink(env, usedIn(row), items[0]), message: text, ...auth })
     : await post(`${fbGraph(env)}/${page}/feed`, { message: text, ...auth });
   if (tokenDead(r)) {
     await markReconnect(env.DB, row);
@@ -867,7 +868,7 @@ export async function publishMeta(env: Env, row: AccountRow, text: string, media
   const n = row.network as MetaNetwork;
   const count = metaMediaCount(n, media);
   if (count) return { error: count };
-  const items = await resolveMedia(env, row.company_id, media, docs);
+  const items = await resolveMedia(env, usedIn(row), media, docs);
   if ("error" in items) return items;
   const bad = metaMediaProblem(n, items);
   if (bad) return { error: bad };
@@ -1051,8 +1052,9 @@ export async function verifySignedRequest(secret: string, signed: string, nowMs 
  *  stored account of theirs on the networks whose app secret signed it is
  *  deleted (and Page choices). networks: those an account was deleted on
  *  (the Meta app signs for Pages and Instagram alike; none: nothing of that
- *  user was stored). null: no app of ours signed it. */
-export async function metaUserGone(env: Env, signed: string): Promise<{ networks: MetaNetwork[]; userId: string; companies: { company_id: string; network: MetaNetwork; account_key: string }[] } | null> {
+ *  user was stored). company_id: a person's scope for a personal account
+ *  (personal.ts). null: no app of ours signed it. */
+export async function metaUserGone(env: Env, signed: string): Promise<{ networks: MetaNetwork[]; userId: string; companies: { company_id: string; network: MetaNetwork; account_id: string; account_key: string }[] } | null> {
   const signedFor: MetaNetwork[] = [];
   let userId = "";
   for (const n of META_NETWORKS) {
@@ -1064,7 +1066,7 @@ export async function metaUserGone(env: Env, signed: string): Promise<{ networks
     }
   }
   if (!signedFor.length) return null;
-  const companies: { company_id: string; network: MetaNetwork; account_key: string }[] = [];
+  const companies: { company_id: string; network: MetaNetwork; account_id: string; account_key: string }[] = [];
   for (const n of signedFor) {
     // Facebook: the user (owner_id), never a Page id; Threads and Instagram: either id (Instagram is signed by the Meta app too)
     const stmt =
@@ -1073,7 +1075,7 @@ export async function metaUserGone(env: Env, signed: string): Promise<{ networks
         : env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND (owner_id = ? OR account_id = ?) RETURNING company_id, network, account_id, account_key`).bind(n, userId, userId);
     const { results } = await stmt.all<{ company_id: string; network: MetaNetwork; account_id: string; account_key: string }>();
     for (const r of results || []) await forgetMetaInbox(env.DB, { companyId: r.company_id, network: n, accountId: r.account_id });
-    companies.push(...(results || []).map((r) => ({ company_id: r.company_id, network: r.network, account_key: r.account_key })));
+    companies.push(...(results || []).map((r) => ({ company_id: r.company_id, network: r.network, account_id: r.account_id, account_key: r.account_key })));
     await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = ? AND owner_id = ?`).bind(n, userId).run();
   }
   return { networks: META_NETWORKS.filter((n) => companies.some((c) => c.network === n)), userId, companies };

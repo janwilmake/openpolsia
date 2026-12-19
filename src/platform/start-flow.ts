@@ -2,6 +2,8 @@
 //
 //   /sign-in              the sign-in page (sign-in.ts), back to /start
 //   /start                where someone is: the next step
+//   /start/socials        after joining a company by an invite, once: their
+//                         own social accounts (skip it, or connect some)
 //   /start/ai             which AI
 //   /start/connect/<ai>   its install steps; waits for the connection
 //   /start/done           the first message to send
@@ -48,6 +50,8 @@ import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { hasNoCompany } from "./onboarding";
 import { recordFunnel } from "./paywall";
+import { SOCIALS_START, personalSocials, type PersonalSocials } from "../capabilities/social/account-socials";
+import { aiStepOf, type AiStep } from "./founder-step";
 import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
 import { cappedText } from "./capped-body";
 import { reserveDailyLimit } from "./caps";
@@ -63,12 +67,12 @@ import { turnOnUrl } from "./pages/routines-button";
 import { CLIENTS, type ClientGuide } from "./pages/clients";
 import { START_DRAFT, type StartStep } from "./start-hooks";
 import { DEFAULT_LANG, browserLang, chosenLang, isLang, landingLangOf, langOf, langSwitch, type Lang } from "./strings";
-import { type StartCompany, aiPageHTML, connectPageHTML, donePageHTML, inAppPageHTML, type StartView } from "./pages/start-pages";
+import { type StartCompany, aiPageHTML, connectPageHTML, donePageHTML, inAppPageHTML, socialsPageHTML, type StartView } from "./pages/start-pages";
 
 export const START_PATH = "/start";
 export const START_STATUS_PATH = "/api/start/status";
 export const START_INSTALL_PATH = "/api/start/install";
-const STEP = /^\/start(?:\/(ai|done)|\/connect\/([a-z0-9-]{1,32}))?$/;
+const STEP = /^\/start(?:\/(ai|done|socials)|\/connect\/([a-z0-9-]{1,32}))?$/;
 /** The questions' old addresses (until 16 December 2026) */
 const OLD_STEP = /^\/start\/(?:new|grow)$/;
 
@@ -334,7 +338,7 @@ const see = (to: string, cookies: string[] = []) => {
   return res;
 };
 
-function page(html: string, o: { nonce: string; frameSrc?: string[]; status?: number; cookie?: string }): Response {
+function page(html: string, o: { nonce: string; frameSrc?: string[]; formTo?: string[]; status?: number; cookie?: string }): Response {
   const csp = [
     "default-src 'none'",
     "style-src 'unsafe-inline'",
@@ -342,7 +346,7 @@ function page(html: string, o: { nonce: string; frameSrc?: string[]; status?: nu
     "connect-src 'self'",
     "img-src 'self' data:",
     ...(o.frameSrc?.length ? [`frame-src ${o.frameSrc.join(" ")}`] : []),
-    "form-action 'self'",
+    `form-action ${["'self'", ...(o.formTo ?? [])].join(" ")}`,
     "base-uri 'none'",
     "frame-ancestors 'none'"
   ].join("; ");
@@ -420,6 +424,12 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     if (humanAgent(request)) ctx.waitUntil(countDevice(env.DB, "ai", request, brand));
     return see(`/start/connect/${ai.ref}`);
   }
+  if (form && step === "socials") {
+    // Its one button: Skip, or Continue once something is connected
+    const some = (await personalSocials(env, userId).catch(() => [])).some((n) => n.accounts.length);
+    await recordFunnel(env.DB, userId, "start_socials", { feature: some ? "continued" : "skipped" });
+    return see(await aiStep(env.DB, userId));
+  }
   if (form) return see(START_PATH, drop);
 
   const grants = await liveGrants(env.DB, userId);
@@ -430,6 +440,13 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const nonce = newNonce();
   const view: StartView = { brand, lang, nonce, phone: isPhone(request), android: isAndroid(request), us: request.cf?.country === "US", inApp: !!inAppOf(request), path: p + (url.searchParams.has("more") ? "?more=1" : "") };
   if (step !== "done") view.joined = await joinedName(env.DB, userId, flow);
+  if (step === "socials") {
+    const socials = view.joined ? await socialsToAdd(env, userId, true) : null;
+    if (!socials) return see(await aiStep(env.DB, userId));
+    if (method === "GET") await recordFunnel(env.DB, userId, "start_socials", { feature: "shown", companyId: flow?.company_id });
+    // (its buttons lead on to a network's own sign-in: NETWORK_FORM_ACTION)
+    return page(socialsPageHTML(view, { company: view.joined!, socials }), { nonce, formTo: ["https:"] });
+  }
   const panel = async (s: StartStep) => (await START_DRAFT?.panel(env, userId, { lang, brand, nonce, step: s }).catch(() => null)) ?? null;
   if (step === "ai") {
     const draft = await panel("ai");
@@ -597,15 +614,44 @@ async function companyOf(db: D1Database, userId: string, flow: StartFlow | null)
 export async function startForMember(env: Env, request: Request, userId: string, companyId: string, brand: Brand): Promise<string> {
   const lang = chosenLang(request) ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
   await noteFlow(env.DB, userId, { method: INVITED, companyId, lang, brand });
-  return stepsFor(env.DB, userId);
+  return stepsFor(env, userId);
 }
 
-const stepsFor = async (db: D1Database, userId: string) => ((await liveGrants(db, userId).catch(() => [])).length ? "/start/done" : "/start/ai");
+/** Their own social accounts first, once (socialsToAdd), then their AI */
+const stepsFor = async (env: Env, userId: string) => ((await socialsToAdd(env, userId)) ? SOCIALS_START : aiStep(env.DB, userId));
+
+/** The networks for the step after an invite, or null: not for them. Only
+ *  once: not after it was shown or their AI offered it (socialsInChat), not
+ *  with an account connected already, not with no network to connect. here:
+ *  they are on it, so until they skip it or go on. */
+async function socialsToAdd(env: Env, userId: string, here = false): Promise<PersonalSocials | null> {
+  try {
+    const had = ((await env.DB.prepare(`SELECT feature FROM funnel_event WHERE user_id = ? AND kind = 'start_socials'`).bind(userId).all<{ feature: string }>()).results ?? []).map((r) => r.feature);
+    if (here ? had.some((f) => f !== "shown" && f !== "connected") : had.length) return null;
+    const socials = await personalSocials(env, userId);
+    return socials.some((n) => n.connectable) && (had.includes("shown") || !socials.some((n) => n.accounts.length)) ? socials : null;
+  } catch (e) {
+    console.error("socials step not read", String(e).slice(0, 120));
+    return null;
+  }
+}
+
+/** An invite accepted in their AI's chat (confirm-in-chat.ts): no page, so
+ *  the AI offers it, once: the onboarding's step to connect a social, as
+ *  nextStep. Null: not for them. */
+export async function socialsInChat(env: Env, userId: string, origin: string): Promise<AiStep | null> {
+  const step = (await socialsToAdd(env, userId)) && aiStepOf("social", { origin });
+  if (!step) return null;
+  await recordFunnel(env.DB, userId, "start_socials", { feature: "chat" });
+  return { ...step, next: "Connect your own social accounts, so the company you joined can post from them too.", yes: "connect my own social accounts, one at a time." };
+}
+
+const aiStep = async (db: D1Database, userId: string) => ((await liveGrants(db, userId).catch(() => [])).length ? "/start/done" : "/start/ai");
 
 /** The same steps later, from the pay page of the company they were invited to */
-export async function memberSteps(db: D1Database, userId: string, companyId: string): Promise<string | null> {
-  const flow = await startFlowOf(db, userId);
-  return flow?.method === INVITED && flow.company_id === companyId ? stepsFor(db, userId) : null;
+export async function memberSteps(env: Env, userId: string, companyId: string): Promise<string | null> {
+  const flow = await startFlowOf(env.DB, userId);
+  return flow?.method === INVITED && flow.company_id === companyId ? stepsFor(env, userId) : null;
 }
 
 /** The company someone just joined, for the line above the choice of the AI */
@@ -662,6 +708,10 @@ export interface StartFunnelReport {
   /** The steps up to the choice of the AI per kind of browser (counted
    *  since migration 0138), most seen first */
   byDevice: ({ device: StartDevice } & Record<DeviceStep, number>)[];
+  /** Who joined a company by an invite in the period, and who of them got to
+   *  an AI (chose or connected one); the same for who saw /start/socials
+   *  first (since 19 December 2026), and what they did there */
+  invited: { joined: number; ai: number; socials: { shown: number; connected: number; skipped: number; continued: number; ai: number } };
 }
 
 /** The last `days` whole UTC days, the one of `now` included: two periods in
@@ -767,7 +817,21 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
     row[d.step] += Number(d.n);
   }
   const people = [...reached.values()];
+  const came = (
+    await all<{ user_id: string; ai: number; did: string | null }>(
+      `SELECT f.user_id, (EXISTS (SELECT 1 FROM funnel_event e WHERE e.user_id = f.user_id AND e.kind = 'start_ai') OR EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = f.user_id)) AS ai,
+              (SELECT group_concat(e.feature, ',') FROM funnel_event e WHERE e.user_id = f.user_id AND e.kind = 'start_socials') AS did
+         FROM start_flow f WHERE f.started_at >= ?1 AND f.started_at < ?2 AND f.method = '${INVITED}' AND ${notEvalUser("f.user_id")}`,
+      since,
+      until
+    )
+  )
+    .filter((r) => !out.has(r.user_id))
+    .map((r) => ({ ai: !!r.ai, did: (r.did ?? "").split(",") }));
+  const saw = came.filter((r) => r.did.includes("shown"));
+  const did = (what: string) => saw.filter((r) => r.did.includes(what)).length;
   return {
+    invited: { joined: came.length, ai: came.filter((r) => r.ai).length, socials: { shown: saw.length, connected: did("connected"), skipped: did("skipped"), continued: did("continued"), ai: saw.filter((r) => r.ai).length } },
     days,
     since,
     funnel: FUNNEL_STEPS.map((step, i) => {

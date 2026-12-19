@@ -81,7 +81,7 @@ main.exec(`CREATE TABLE company_app (company_id TEXT NOT NULL, name TEXT NOT NUL
 main.exec(
   `CREATE TABLE mail_domain (domain TEXT PRIMARY KEY, company_id TEXT NOT NULL, resend_domain_id TEXT, local_part TEXT NOT NULL DEFAULT 'hello', is_default INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', receiving INTEGER NOT NULL DEFAULT 0, records TEXT, created_at TEXT NOT NULL, verified_at TEXT, last_checked_at TEXT, catch_all TEXT NOT NULL DEFAULT 'inbox', catch_all_forward TEXT);`
 );
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0085_company_audit", "0149_social_link", "0180_drop_social_link_code"]) migrate(m);
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0085_company_audit", "0149_social_link", "0180_drop_social_link_code", "0184_personal_socials"]) migrate(m);
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -130,6 +130,8 @@ const env: any = {
   TIKTOK_CLIENT_SECRET: "tt-secret",
   COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => doStub(id) }
 };
+env.REDDIT_CLIENT_ID = "rd-client";
+env.REDDIT_CLIENT_SECRET = "rd-secret";
 const deps = () => ({ sql: co.sql, db: DB, env, apps: co.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true, mailDryRun: false });
 const caller: McpCaller = { userId: "u1", grantId: "g1", client: "Claude", origin: ORIGIN };
 async function tool(name: string, args: Record<string, unknown> = {}, who: McpCaller = caller, d = deps()) {
@@ -187,6 +189,10 @@ routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ 
 routes["https://api.linkedin.com/v2/userinfo"] = () => Response.json({ sub: liSub, name: "Someone" });
 routes["https://www.linkedin.com/oauth/v2/revoke"] = () => new Response(null, { status: 200 });
 
+routes["https://www.reddit.com/api/v1/access_token"] = () => Response.json({ access_token: `rd-${liSub}`, refresh_token: `rdr-${liSub}`, token_type: "bearer", expires_in: 86400, scope: "identity submit read" });
+routes["https://www.reddit.com/api/v1/revoke_token"] = () => new Response(null, { status: 204 });
+routes["https://oauth.reddit.com/api/v1/me"] = () => Response.json({ id: liSub.replace(/\W/g, ""), name: liSub.replace(/\W/g, "_") });
+
 /** A page's own words (its heading and lines), for a failed check's message */
 const words = (html: string) => (html.match(/<main>([\s\S]*)<\/main>/)?.[1] || html).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
 const linkRow = (id = linkId) => q("SELECT * FROM social_link WHERE id = ?", id)[0];
@@ -198,7 +204,7 @@ let url = "";
 let path = "";
 let linkId = "";
 await test("connectSocial link: the founder's own businesses with a network not connected (never another founder's), the networks asked, the URL on a site the networks know; only the token's hash is stored", async () => {
-  const r = await tool("socialLink", { networks: ["x", "linkedin", "instagram", "tiktok"] });
+  const r = await tool("socialLink", { networks: ["x", "linkedin", "reddit", "instagram", "tiktok"] });
   assert.equal(r.isError, false, r.text);
   url = r.json.url;
   assert.match(url, /^https:\/\/openpolsia\.com\/connect\/social-link\/opsl_[A-Za-z0-9_-]{43}$/);
@@ -208,7 +214,8 @@ await test("connectSocial link: the founder's own businesses with a network not 
     { company: "acme", name: "Acme" },
     { company: "gamma", name: "Gamma" }
   ]);
-  assert.deepEqual(r.json.networks, ["linkedin", "x", "tiktok", "instagram"]);
+  assert.deepEqual(r.json.networks, ["x", "tiktok", "instagram", "reddit"], "never a LinkedIn profile: a person's own");
+  assert.match((await tool("socialLink", { networks: ["linkedin"] })).text, /A LinkedIn profile is a person's own/);
   assert.deepEqual(r.json.coming, ["instagram"], "Meta's app isn't open to everyone (and has no keys here)");
   assert.ok(Date.parse(r.json.expiresAt) - Date.now() > 6.9 * 86400_000 && Date.parse(r.json.expiresAt) - Date.now() < 7.1 * 86400_000);
   assert.match(r.json.note, /connectSocial link with revoke/);
@@ -238,7 +245,7 @@ await test("connectSocial link: named businesses (an admin's too, never a member
     listed.json.links.map((l: any) => [l.businesses, l.networks]),
     [
       [["Delta", "Acme"], ["x"]],
-      [["Acme", "Gamma"], ["linkedin", "x", "tiktok", "instagram"]]
+      [["Acme", "Gamma"], ["x", "tiktok", "instagram", "reddit"]]
     ]
   );
   // Through the listed tool: connectSocial with action link
@@ -260,7 +267,7 @@ await test("connectSocial link: named businesses (an admin's too, never a member
   for (const l of made) await tool("socialLink", { revoke: l });
   // One business: a new link replaces this founder's open one for it alone (the panel's button), never a link with others on it
   const one = await tool("socialLink", { companies: ["acme"], networks: ["x"] });
-  const again = await tool("socialLink", { companies: ["acme"], networks: ["x", "linkedin"] });
+  const again = await tool("socialLink", { companies: ["acme"], networks: ["x", "reddit"] });
   assert.deepEqual(again.json.replaced, [one.json.link]);
   assert.match(again.json.note, /^It replaces the earlier open link/);
   assert.equal(main.prepare("SELECT revoked_at FROM social_link WHERE id = ?").get(one.json.link)?.revoked_at != null, true);
@@ -291,10 +298,10 @@ await test("the page: a row per business, a column per network, the brand info, 
   const nonce = csp.match(/script-src 'nonce-([A-Za-z0-9_-]+)'/)![1];
   assert.equal([...html.matchAll(/<script/g)].length, 1);
   assert.ok(html.includes(`<script nonce="${nonce}">`));
-  assert.match(html, /<th>Business<\/th><th>LinkedIn<\/th><th>X<\/th><th>TikTok<\/th><th>Instagram<\/th>/);
-  // Acme: Connect for LinkedIn and X, TikTok on firmkit.cc, Instagram coming
+  assert.match(html, /<th>Business<\/th><th>X<\/th><th>TikTok<\/th><th>Instagram<\/th><th>Reddit<\/th>/);
+  // Acme: Connect for Reddit and X, TikTok on firmkit.cc, Instagram coming
   const acme = html.match(/<tr><td class="biz"><a href="#acme">Acme<\/a><\/td>([\s\S]*?)<\/tr>/)![1];
-  assert.match(acme, /data-n="LinkedIn"><form method="post" target="_blank"><input type="hidden" name="company" value="c1"><input type="hidden" name="network" value="linkedin"><button/);
+  assert.match(acme, /data-n="Reddit"><form method="post" target="_blank"><input type="hidden" name="company" value="c1"><input type="hidden" name="network" value="reddit"><button/);
   assert.match(acme, new RegExp(`data-n="TikTok"><a href="https://firmkit\\.cc${path}#acme" target="_blank"`));
   assert.match(acme, /data-n="Instagram"><span class="dim">coming<\/span>/);
   // The brand info: the one-liner as bio (150 at most), website, logo from the brand app
@@ -406,18 +413,18 @@ await test("the contributor never replaces an account: Connect on a connected ne
 });
 
 await test("a stopped link stops a sign-in started from it; a business the founder lost is refused; a network not on the link is refused", async () => {
-  const post = await call(url, formPost("company=c1&network=linkedin", cookie));
+  const post = await call(url, formPost("company=c1&network=reddit", cookie));
   assert.equal(post.status, 303);
   const go = await call(ORIGIN + post.headers.get("location")!, { headers: { cookie } });
   const st = new URL(go.headers.get("location")!).searchParams.get("state")!;
   main.prepare("UPDATE social_link SET revoked_at = ? WHERE id = ?").run(Date.now(), linkId);
   liSub = "acme-li";
-  const tok0 = sent("https://www.linkedin.com/oauth/v2/accessToken").length;
-  const cb = await call(`${ORIGIN}/connect/linkedin/callback?state=${st}&code=c`, { headers: { cookie } });
+  const tok0 = sent("https://www.reddit.com/api/v1/access_token").length;
+  const cb = await call(`${ORIGIN}/connect/reddit/callback?state=${st}&code=c`, { headers: { cookie } });
   assert.equal(cb.status, 410);
   assert.match(await cb.text(), /The owner stopped this link/);
-  assert.equal(sent("https://www.linkedin.com/oauth/v2/accessToken").length, tok0, "no code exchanged");
-  assert.equal(accounts("c1").filter((a) => a.network === "linkedin").length, 0);
+  assert.equal(sent("https://www.reddit.com/api/v1/access_token").length, tok0, "no code exchanged");
+  assert.equal(accounts("c1").filter((a) => a.network === "reddit").length, 0);
   assert.equal((await call(url)).status, 410);
   main.prepare("UPDATE social_link SET revoked_at = NULL WHERE id = ?").run(linkId);
   // Not on the link: Beta, Pinterest
@@ -502,12 +509,12 @@ await test("two sign-ins at once can't both add the company's account: the check
 // ---------- The founder's emails ----------
 
 await test("the founder: one email once everything that can be connected is (coming networks aside), and a daily digest of what was connected", async () => {
-  // Only LinkedIn and X can be connected now on openpolsia.com... TikTok too (on firmkit.cc); Instagram is coming
+  // Only Reddit and X can be connected now on openpolsia.com... TikTok too (on firmkit.cc); Instagram is coming
   assert.equal(connectableByAnyone("instagram"), false);
   assert.equal(connectableByAnyone("tiktok"), true);
-  assert.equal(connectableByAnyone("linkedin"), true);
+  assert.equal(connectableByAnyone("reddit"), true);
   const before = mails.length;
-  const connect = async (company: string, network: "x" | "linkedin" | "tiktok", origin = ORIGIN) => {
+  const connect = async (company: string, network: "x" | "reddit" | "tiktok", origin = ORIGIN) => {
     const post = await call(`${origin}${path}`, formPost(`company=${company}&network=${network}`, cookie));
     assert.equal(post.status, 303, `${company} ${network}: ${await post.clone().text()}`);
     const c = (post.headers.get("set-cookie") || "").split(";")[0] || cookie;
@@ -518,11 +525,11 @@ await test("the founder: one email once everything that can be connected is (com
     return c;
   };
   liSub = "acme-li";
-  await connect("c1", "linkedin");
+  await connect("c1", "reddit");
   xMe = { id: "1004", username: "gamma_plants" };
   await connect("c3", "x");
   liSub = "gamma-li";
-  await connect("c3", "linkedin");
+  await connect("c3", "reddit");
   assert.equal(mails.length, before, "TikTok still open: no email yet");
   // TikTok on firmkit.cc (its own cookie there)
   routes["https://open.tiktokapis.com/v2/oauth/token/"] = () => Response.json({ access_token: "tt-acc", refresh_token: "tt-ref", expires_in: 86400, refresh_expires_in: 86400 * 365, open_id: "tt-open", scope: "user.info.basic,video.publish" });
@@ -541,12 +548,12 @@ await test("the founder: one email once everything that can be connected is (com
   assert.deepEqual(done[0].to, ["founder@example.com"]);
   assert.equal(done[0].subject, "Your social accounts are connected");
   assert.match(done[0].text, /- Acme: X \(@acme_bakes\)/);
-  assert.match(done[0].text, /- Gamma: LinkedIn/);
+  assert.match(done[0].text, /- Gamma: Reddit/);
   assert.ok(linkRow().done_at > 0);
   // The daily digest: nothing new since the "all connected" email
   assert.equal(await socialLinkDigests(env), 0);
   // A link with connects and no "done" yet: one digest a day
-  const other = (await tool("socialLink", { companies: ["delta"], networks: ["x", "linkedin"] })).json;
+  const other = (await tool("socialLink", { companies: ["delta"], networks: ["x", "reddit"] })).json;
   main.prepare("UPDATE social_link SET log = ? WHERE id = ?").run(JSON.stringify([{ c: "c4", n: "x", w: "@delta", at: Date.now() - 1000 }]), other.link);
   assert.equal(await socialLinkDigests(env), 1);
   const digest = mails.at(-1);

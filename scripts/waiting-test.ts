@@ -261,7 +261,7 @@ await test("an open invite (member, admin, or to take a company over) to their v
     assert.equal(at(await new Browser().get("/invite/" + id)), "/sign-in?next=%2Finvite%2F" + id);
     assert.equal((await b.post("/invite/" + id, {}, { "sec-fetch-site": "cross-site" })).status, 403);
     if (role === "member") {
-      assert.equal(at(await b.post("/invite/" + id, {})), "/start/ai");
+      assert.equal(at(await b.post("/invite/" + id, {})), "/start/socials");
       assert.equal(q(`SELECT role FROM company_member WHERE user_id = ?`, idOf(email))[0].role, "member");
       assert.ok(plain(await (await b.get("/dashboard")).text()).includes("Lamps & Co"), "in the team");
     }
