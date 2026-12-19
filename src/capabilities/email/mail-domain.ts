@@ -66,7 +66,8 @@
 //    hold a slot too: a founder has at most one waiting for its records at
 //    a time (all their companies together; WAITING_SQL).
 // The Resend account must hold nothing but these and the brands' own
-// domains: createAtResend deletes a same-name domain no row owns.
+// domains: createAtResend deletes a same-name domain no row owns, before it
+// makes the new one.
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { requireDpa } from "../../platform/subprocessors";
@@ -408,11 +409,24 @@ async function websiteOnDomain(db: D1Database, companyId: string, domain: string
   return !!r;
 }
 
-/** The domain of that name in our own Resend account, if there is one. */
-async function findAtResend(key: string, domain: string): Promise<ResendDomain | null> {
-  const list = await resendApi<{ data?: ResendDomain[] }>(key, "GET", "/domains");
-  if (!list.ok) return null;
-  return (list.data?.data || []).find((d) => String(d?.name || "").toLowerCase() === domain && typeof d.id === "string") || null;
+/** Every domain of that name in our own Resend account (Resend lets one
+ *  account have a name twice). Null when Resend doesn't give the whole list:
+ *  then we can't say there is none. */
+async function findAtResend(key: string, domain: string): Promise<ResendDomain[] | null> {
+  const found: ResendDomain[] = [];
+  let after = "";
+  // 100 a page (Resend's maximum); 20 pages is twice its largest plan
+  for (let page = 0; page < 20; page++) {
+    const list = await resendApi<{ data?: ResendDomain[]; has_more?: boolean }>(key, "GET", `/domains?limit=100${after && `&after=${encodeURIComponent(after)}`}`);
+    if (!list.ok || !Array.isArray(list.data?.data)) return null;
+    const rows = list.data.data.filter((d) => typeof d?.id === "string");
+    found.push(...rows.filter((d) => String(d.name || "").toLowerCase() === domain));
+    if (!list.data.has_more) return found;
+    const last = rows[rows.length - 1]?.id;
+    if (!last || last === after) return null;
+    after = last;
+  }
+  return null;
 }
 
 /** After this many failed deletes of one domain, the owner gets an alert
@@ -468,20 +482,44 @@ export async function retryOrphans(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADM
   }
 }
 
-/** Create the domain at Resend. When Resend timed out or says it's
- *  registered already, the domain may be in our own account (an earlier
- *  attempt, or a delete that failed). That one is never adopted: it may
- *  still be verified with an earlier owner's DKIM keys. When no row owns it,
- *  it's deleted and the domain made again (new keys, new DNS records).
+/** Delete every domain of that name in our own Resend account that no row
+ *  owns; how many there were. */
+async function clearAtResend(
+  env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">,
+  domain: string
+): Promise<{ ok: true; deleted: number } | { ok: false; status: number; message: string }> {
+  const found = await findAtResend(env.RESEND_API_KEY, domain);
+  if (!found) return { ok: false, status: 502, message: "the list of domains couldn't be read" };
+  // All of them first: nothing is deleted when a row owns one
+  for (const d of found) {
+    const owned = await env.DB.prepare(`SELECT 1 AS ok FROM mail_domain WHERE resend_domain_id = ?`).bind(d.id).first();
+    if (owned) return { ok: false, status: 409, message: "owned by a row" };
+  }
+  for (const d of found) {
+    if (!(await deleteAtResend(env, d.id, domain))) return { ok: false, status: 502, message: "the old domain couldn't be deleted" };
+  }
+  return { ok: true, deleted: found.length };
+}
+
+/** Create the domain at Resend. One of that name may be in our own account
+ *  already (an earlier attempt, or a delete that failed). It's never adopted:
+ *  it may still be verified with an earlier owner's DKIM keys. And it goes
+ *  BEFORE the new one is made: Resend accepts a second one of the same name
+ *  and keeps signing with the old one's key, so every email fails DKIM; and
+ *  deleting the old one afterwards makes the domain bounce incoming mail for
+ *  some minutes (both seen on 19 Dec 2026). When Resend timed out or says
+ *  it's registered already, we look once more, delete and make it again.
  *  So the Resend account must hold only the platform's own domains
  *  (openpolsia.com, openpolsia.app: cleanMailDomain refuses every shared
  *  domain) and companies' domains: any other domain there (one of Jan's,
  *  say) would be deleted when a founder sets up a domain of that name. */
 async function createAtResend(
-  env: Pick<Env, "DB" | "RESEND_API_KEY">,
+  env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">,
   domain: string,
   receive: boolean
 ): Promise<{ ok: true; data: ResendDomain } | { ok: false; status: number; message: string }> {
+  const before = await clearAtResend(env, domain);
+  if (!before.ok) return before;
   const body = { name: domain, capabilities: { sending: "enabled", receiving: receive ? "enabled" : "disabled" } };
   const created = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
   if (created.ok && created.data?.id) return { ok: true, data: created.data };
@@ -489,11 +527,9 @@ async function createAtResend(
   const message = created.ok ? "no domain id" : created.message;
   const registered = /registered already|already (been )?registered|already exists/i.test(message);
   if (!(registered || status === 0 || status >= 500)) return { ok: false, status, message };
-  const found = await findAtResend(env.RESEND_API_KEY, domain);
-  if (!found) return { ok: false, status, message };
-  const owned = await env.DB.prepare(`SELECT 1 AS ok FROM mail_domain WHERE resend_domain_id = ?`).bind(found.id).first();
-  if (owned) return { ok: false, status: 409, message: "owned by a row" };
-  if (!(await deleteAtResend(env, found.id, domain))) return { ok: false, status: 502, message: "the old domain couldn't be deleted" };
+  const after = await clearAtResend(env, domain);
+  if (!after.ok) return after;
+  if (!after.deleted) return { ok: false, status, message };
   const again = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
   if (again.ok && again.data?.id) return { ok: true, data: again.data };
   return { ok: false, status: again.ok ? 502 : again.status, message: again.ok ? "no domain id" : again.message };
