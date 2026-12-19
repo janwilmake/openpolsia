@@ -73,11 +73,11 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 .ap .deck button.primary{min-height:58px}
 .ap .more .sheet .box:last-child{margin-bottom:6px}
 .ap .done{margin:0 4px 18px;padding:11px 16px;border-radius:16px;background:var(--round);font-size:14px;overflow-wrap:anywhere}
-.ap .none{position:relative;display:grid;justify-items:center;text-align:center;padding:clamp(90px,20vh,190px) 12px 40px}
-.ap .none h2{font-size:36px;margin:22px 0 8px}
-.ap .none .face{display:grid;place-items:center;width:104px;height:104px;border-radius:50%;background:var(--sheet);box-shadow:var(--shadow)}
-.ap .none .face svg{width:58px;height:58px}
-.ap .none .go{margin-top:clamp(40px,12vh,120px);min-width:min(320px,100%);padding:18px 26px;border-radius:999px;background:var(--press);color:var(--onpress);font-weight:600;text-decoration:none}
+.ap .caught{position:relative;display:grid;justify-items:center;text-align:center;padding:clamp(90px,20vh,190px) 12px 40px}
+.ap .caught h2{font-size:36px;margin:22px 0 8px}
+.ap .caught .face{display:grid;place-items:center;width:104px;height:104px;border-radius:50%;background:var(--sheet);box-shadow:var(--shadow)}
+.ap .caught .face svg{width:58px;height:58px}
+.ap .caught .go{margin-top:clamp(40px,12vh,120px);min-width:min(320px,100%);padding:18px 26px;border-radius:999px;background:var(--press);color:var(--onpress);font-weight:600;text-decoration:none}
 .ap .bits{position:absolute;left:50%;top:clamp(140px,calc(20vh + 50px),240px);pointer-events:none}
 .ap .bits i{position:absolute;width:var(--w);height:var(--h);border-radius:var(--q);background:var(--k);transform:translate(var(--x),var(--y)) rotate(var(--r))}
 .ap .foot{text-align:center;font-size:13px;margin:28px 0}
@@ -97,7 +97,7 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 @keyframes ap-in{from{transform:translateY(14px) scale(.985);opacity:.4}}
 .ap .bits i{animation:ap-pop .9s cubic-bezier(.12,.8,.25,1) both}
 @keyframes ap-pop{from{transform:translate(0,0) rotate(0) scale(.2);opacity:0}25%{opacity:1}}
-.ap .none .face{animation:ap-face .7s cubic-bezier(.3,1.6,.5,1)}
+.ap .caught .face{animation:ap-face .7s cubic-bezier(.3,1.6,.5,1)}
 @keyframes ap-face{from{transform:scale(.6) rotate(-14deg)}}
 }
 `;

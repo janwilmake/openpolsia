@@ -193,7 +193,7 @@ ${list.length ? `<div class="deck-in" id="all">${list.map(card).join("\n")}</div
 
 /** Nothing waits; after decisions (n) with confetti */
 const allDone = (n: number) =>
-  `<div class="none">${n ? confettiHTML() : ""}<div class="face" aria-hidden="true">${MARK}</div><h2>You're all caught up</h2><p class="muted">${n ? `${n} decided just now.` : "Nothing waits for you."}</p><a class="go" href="/dashboard">Your companies</a></div>`;
+  `<div class="caught">${n ? confettiHTML() : ""}<div class="face" aria-hidden="true">${MARK}</div><h2>You're all caught up</h2><p class="muted">${n ? `${n} decided just now.` : "Nothing waits for you."}</p><a class="go" href="/dashboard">Your companies</a></div>`;
 
 /** What came of the last one, as HTML (a post's address as a link) */
 function doneHTML(r: ConfirmationRow): string {
