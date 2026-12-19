@@ -81,7 +81,7 @@ export const es: Strings = {
     go: "Continuar",
     connect: "Conectar {network}",
     connected: "{network}: {who}, conectado",
-    soon: "próximamente"
+    soon: "pronto"
   },
   ai: {
     title: "¿Qué IA usas?",

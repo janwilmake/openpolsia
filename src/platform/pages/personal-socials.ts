@@ -87,8 +87,9 @@ export const SOCIAL_ICONS_CSS = `
 .sis{list-style:none;display:flex;flex-wrap:wrap;gap:10px 8px;padding:0}
 @media (max-width:374px){.sis{column-gap:5px}}
 .sis li{margin:0}
-.sis .soon{display:grid;justify-items:center;gap:4px}
-.sis .soon small{font-size:10px;line-height:1.2;white-space:nowrap;color:var(--muted)}
+/* Its words are never wider than the icon (44px), in any language */
+.sis .soon{display:grid;justify-items:center;gap:4px;width:44px}
+.sis .soon small{font-size:6.5px;line-height:1.2;letter-spacing:0;white-space:nowrap;color:var(--muted)}
 .si{--k:var(--c,var(--ink));position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;height:44px;padding:0 10px;border:1px solid var(--rule);border-radius:12px;background:transparent;color:var(--muted);font:600 13px var(--sans)}
 button.si{cursor:pointer}
 .si>svg{width:22px;height:22px;flex:none}
