@@ -604,11 +604,11 @@ await test("dailyIdeas: each company's context, its log and context documents; t
   assert.match(text, /writes only KPI values it read \(updateCompany kpis, source routine\)\. No companyLog entry/);
 });
 
-await test("the server's instructions: keep the context and the log up to date, unasked, never a guess", () => {
+await test("the server's instructions: keep the context current when something in it changes, never a guess", () => {
   const t = mcpInstructions({ id: "c1", name: "Bakery" });
   assert.match(t, /the company's FIRM\.md/);
   assert.doesNotMatch(t, /Business Profile/);
-  assert.match(t, /Update them without being asked, but only from what the founder said in this chat or what was changed in this chat; never guess/);
+  assert.match(t, /Keep them current when something in them changes, only from what the founder said in this chat or what was changed in this chat; never guess/);
   assert.match(t, /A chat that only read writes nothing: no FIRM\.md, no fields, no log/);
   assert.doesNotMatch(t, /from the chat or its data/);
 });

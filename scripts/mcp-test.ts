@@ -8425,7 +8425,7 @@ await test("skills first: the rule in the instructions' first 350 characters, be
     return { isError: r.isError, json: JSON.parse(r.content[0].text), text: r.content.map((c: any) => c.text).join("\n") };
   };
   const read = (await modern(g.access_token, 2, "tools/list")).body.result.tools.find((t: any) => t.name === "readSkill");
-  assert.match(read.description, /^Read the matching skill before starting a task/);
+  assert.match(read.description, /^The step-by-step know-how for a task/);
   assert.doesNotMatch(read.description, /clients that don't load/);
   // No whoami: the chat's first company call says so, once
   const NUDGE = WHOAMI_LINE;
