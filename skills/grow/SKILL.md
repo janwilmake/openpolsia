@@ -33,7 +33,7 @@ Don't take what the founder does now as given and polish it: first find what hol
 - **The gap.** What most of them have and this company doesn't. Then one or two things few of them do that fit this founder's strengths and that one person can do. No real gap: say so.
 - **What holds it back now**, one of these, with why: people don't find them, don't trust them, don't get the offer, can't buy or ask easily, or don't come back.
 
-Only what you saw, each fact with its link and date. What you couldn't open (a map, reviews) is "not checked", never "they have none": ask the founder to look. No web search in this app: say so, ask the founder who customers compare them with, and leave the rest "unknown". Learn from competitors, never copy their text or images. Save it with `writeFile` as "Market research", and tell the founder the gap and what holds them back in at most four lines.
+Only what you saw, each fact with its link and date. What you couldn't open (a map, reviews) is "not checked", never "they have none": ask the founder to look. A page reader misses parts of a page: before you say the founder's own site lacks something (a phone number, prices), read it to the footer (`screenshotPage`, its files), else ask "is it on there?". No web search in this app: say so, ask the founder who customers compare them with, and leave the rest "unknown". Learn from competitors, never copy their text or images. Save it with `writeFile` as "Market research", and tell the founder the gap and what holds them back in at most four lines.
 
 ## 3. Choose
 

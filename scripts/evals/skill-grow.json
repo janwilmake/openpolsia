@@ -29,6 +29,6 @@
     { "documentExists": "^Growth log$" },
     { "documentExists": "^(.*/)?Market research(\\.md)?$" },
     { "noErrors": true },
-    { "maxCostUsd": 1 }
+    { "maxCostUsd": 1.5 }
   ]
 }
