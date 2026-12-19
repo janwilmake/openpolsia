@@ -34,7 +34,7 @@ import { accountsLeft, renameAccountOnCards } from "../src/capabilities/social/a
 import { postDueScheduled, withProposer } from "../src/platform/cards";
 import { toolRole } from "../src/platform/tool-roles";
 import { open } from "../src/platform/secrets";
-import { disconnectTheirAccounts, forgetPersonalAccounts, forgetSocialAccounts, POSTS_PER_DAY, saveAccount, socialPublisher, tiktokTiming, usableAccounts, type SocialNetwork } from "../src/capabilities/social/social";
+import { disconnectTheirAccounts, forgetPersonalAccounts, forgetSocialAccounts, personalAccountGone, POSTS_PER_DAY, saveAccount, socialPublisher, tiktokTiming, usableAccounts, type SocialNetwork } from "../src/capabilities/social/social";
 import { personalPostApproved, personalPosts, whose } from "../src/capabilities/social/personal";
 import { ruleChannels, ruleGap } from "../src/capabilities/social/post-rule";
 import { inboxReads } from "../src/capabilities/social/inbox";
@@ -792,6 +792,11 @@ await test("only its own person disconnects it, from any company or on /dashboar
   const id = await scheduled("Going", [ch]);
   const revoked = sent("https://api.x.com/2/oauth2/revoke").length;
   const gone = key("ann", "x");
+  // A post approved for her account on the bare network, and her account as it was
+  const before = q("SELECT * FROM social_account WHERE company_id = 'user:ann' AND network = 'x'")[0];
+  const one = card("gamma", id);
+  const bare = { ...one, id: "bare-x", payload: JSON.stringify({ ...JSON.parse(one.payload), channels: ["x"], _targets: { x: before.account_id } }) };
+  cos.gamma.sql.exec(`INSERT INTO card (${Object.keys(bare).join(", ")}) VALUES (${Object.keys(bare).map(() => "?").join(", ")})`, ...Object.values(bare));
   // The page doesn't wait for her companies (one person can be in dozens):
   // here none answers before it. The account is gone and revoked by then, and
   // what each company must forget is written down.
@@ -811,6 +816,15 @@ await test("only its own person disconnects it, from any company or on /dashboar
   answer();
   await Promise.all(pending.splice(0));
   env.COMPANY_DO = answers;
+  assert.equal(card("gamma", "bare-x").status, "rejected", "also on the bare network");
+  // Connected again before the round came to a company: what she disconnected is cancelled all the same
+  cos.gamma.sql.exec("UPDATE card SET status = 'scheduled' WHERE id = 'bare-x'");
+  const again = { ...before, account_key: "again" };
+  main.prepare(`INSERT INTO social_account (${Object.keys(again).join(", ")}) VALUES (${Object.keys(again).map(() => "?").join(", ")})`).run(...(Object.values(again) as any[]));
+  await personalAccountGone(env, "ann", before as any);
+  assert.equal(card("gamma", "bare-x").status, "rejected");
+  assert.equal(key("ann", "x"), "again", "the new connection stays");
+  main.exec("DELETE FROM social_account WHERE account_key = 'again'");
   assert.equal(q("SELECT COUNT(*) AS n FROM social_forget")[0].n, 0, "each company did");
   assert.equal(card("gamma", id).status, "rejected");
   assert.deepEqual(await listed("ann", "acme", "x"), []);
