@@ -241,6 +241,7 @@ import {
   runCpu,
   type SandboxCpu,
   APP_DAILY_REQUESTS,
+  APP_EMAIL,
   notFound,
   websiteNotLive,
   tooManyVisits,
@@ -313,6 +314,8 @@ import {
   RESTORE_OP,
   oldRuntimeFtsHint,
   SCHEDULED_OP,
+  EMAIL_OP,
+  EMAIL_MIN_RUNTIME,
   SIGNUP_HEADER,
   QUERY_MAX_ROWS,
   QUERY_MAX_BYTES,
@@ -6577,6 +6580,49 @@ export class CompanyApps {
     }
   }
 
+  // ----- Mail to an app (email/app-email.ts sends it here) -----
+
+  /** Whether an app's live version can take the company's email: why not, or
+   *  what has to happen first (its runtime is older than email). */
+  mailTarget(name: string): { note?: string } | { error: string } {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a) return { error: noApp(name) };
+    if (a.disabled_at) return { error: `${offLine(a)}.` };
+    const v = this.version(a.production_version);
+    if (!v) return { error: `${a.name} isn't live: promoteApp first.` };
+    if (v.kind !== "worker") return { error: `${a.name} is a static app: only a worker app (index.js) has an email handler.` };
+    return runtimeAtLeast(this.runtimeOf(v).id, EMAIL_MIN_RUNTIME)
+      ? {}
+      : { note: `${a.name}'s live version is from before apps could get email: deploy it again (deployApp, promoteApp). Its mail goes to the inbox until then.` };
+  }
+
+  /** The line in an app's log about an email that the company inbox has
+   *  instead. `rule`: the address or catch-all that sent it here, never the
+   *  sender's text. */
+  async emailKept(name: string, rule: string, why: string, level: "warn" | "error" = "warn"): Promise<{ ok: false }> {
+    if (this.app(name)) await this.recordLogs(name, "production", [{ at: Date.now(), level, text: `email for ${rule}: in the company inbox instead: ${why}`, status: null }]);
+    return { ok: false };
+  }
+
+  /**
+   * One email for an app's email handler, in its live version only: the
+   * internal EMAIL_OP through its wrapper (`body`: the operation's body,
+   * streamed on), as a cron's run in its sandbox or App "main", with its
+   * env, secrets and limits; its console lines are in the app's logs,
+   * starting with "email: ". It counts as a request of the app (the free
+   * plan's day, the budget, the metering). ok: the app took it (rejected:
+   * setReject). Not ok, for whatever reason: the company inbox gets it, and
+   * the app's log says why. bytes: about its size; note: a warning for the
+   * app's log (it isn't the original message). In app-email-run.ts, behind
+   * late(): serving an app doesn't need it.
+   */
+  async deliverEmail(name: string, rule: string, body: ReadableStream<Uint8Array> | null, bytes: number, note?: string | null): Promise<{ ok: boolean; rejected?: true }> {
+    return (await late()).deliverEmail(this, this.email, { name, rule, body, bytes, note });
+  }
+  /** Bytes of the emails each app has in hand (APP_EMAIL.atOnceBytes), and
+   *  its limits (tests shorten them) */
+  private email = { inHand: new Map<string, number>(), queueMs: APP_EMAIL.queueMs as number, runMs: APP_EMAIL.runMs as number };
+
   /** Send one Stripe event to an app environment's webhook path, signed in
    *  Stripe's format with the app's own secret (env.STRIPE_WEBHOOK_SECRET),
    *  through the same door as the AI's requests (a preview with its token).
@@ -6799,9 +6845,10 @@ export class CompanyApps {
     // leaves the key out and is tried again a minute later)
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(name, env, payments);
-    // With "entry": "default" a request (not an internal operation) goes to
-    // the default export, as at the edge; it reaches App "main" itself
-    const toDefault = this.entryDefault(v) && !request.headers.has(OP_HEADER);
+    // With "entry": "default" a request (not an internal operation but an
+    // email) goes to the default export, as at the edge; it reaches App
+    // "main" itself
+    const toDefault = this.entryDefault(v) && (!request.headers.has(OP_HEADER) || request.headers.get(OP_HEADER) === EMAIL_OP);
     const target = obj || (v.has_app_class && !toDefault ? { cls: MAIN_CLASS, name: MAIN_OBJECT } : null);
     let res: Response;
     if (target) res = await this.runOnHost(a, env, v, request, target, script);

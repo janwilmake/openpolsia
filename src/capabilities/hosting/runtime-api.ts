@@ -132,6 +132,15 @@ export function readOnlyQueryError(raw: unknown): string | null {
  *  (app-crons.ts, run by its runner in app-cron-runner.ts). */
 export const SCHEDULED_OP = "scheduled";
 
+/** Internal operation: one email for the app's email handler (the app action
+ *  of setMailRoute, email/app-email.ts). The body: one line of JSON (from,
+ *  to, headers, timeoutMs), then the message as it came (MIME). With probe in
+ *  the JSON: only whether there is a handler. */
+export const EMAIL_OP = "email";
+/** The first runtime that has it: an older one would take the operation for
+ *  a visit, so nothing is sent there (apps.ts deliverEmail) */
+export const EMAIL_MIN_RUNTIME = "r40";
+
 /** Internal operations of app scripts (OP_HEADER values; see apps.ts
  *  runScript and app-scripts.ts). */
 export const SCRIPT_OP = "script";

@@ -313,7 +313,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "setupEmail",
     title: "Set Up Email Addresses",
-    intro: "Set up a business email address on the company's own domain, such as info@example.com, forward an address to Gmail or another mailbox, or stop it.",
+    intro: "Set up a business email address on the company's own domain, such as info@example.com, forward an address to Gmail or another mailbox, give it to an app, or stop it.",
     acts: {
       domain: { tool: "setupMailDomain" },
       address: { tool: "setMailRoute", rename: { goesTo: "action" } },

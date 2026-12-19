@@ -20,7 +20,7 @@
 //   company's own domains (mail-domain-routes.ts; several per company, one
 //   the default), each by its domain.
 // - listMailRoutes, setMailRoute, removeMailRoute: where inbound mail to
-//   each address on them goes (mail-routes.ts): inbox, forward or drop.
+//   each address on them goes (mail-routes.ts): inbox, forward, app or drop.
 // - setReplyCopy: on an own domain that keeps its own mailbox, replies to
 //   mail from one address also go to that address (mail.ts).
 // Files (listFiles, fileLink, copyFile, deleteFile) are in mcp-files.ts.
@@ -105,7 +105,7 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
           ? `made ${noteValue(out.domain)} the company's email domain (${noteValue(out.address)})`
           : `set up email on ${noteValue(a.domain)}`,
   removeMailDomain: (_a, out) => (out?.removed ? `removed email on ${noteValue(out.removed)}` : null),
-  setMailRoute: (_a, out) => (out?.rule ? `set mail to ${noteValue(out.rule)} to ${noteValue(out.forwardTo ? `forward to ${out.forwardTo}` : out.action)}` : null),
+  setMailRoute: (_a, out) => (out?.rule ? `set mail to ${noteValue(out.rule)} to ${noteValue(out.forwardTo ? `forward to ${out.forwardTo}` : out.app ? `the app ${out.app}` : out.action)}` : null),
   removeMailRoute: (_a, out) => (out?.removed ? `removed the mail rule of ${noteValue(out.removed)}` : null),
   setReplyCopy: (_a, out) => (out?.address ? (out.on ? `replies to mail from ${noteValue(out.address)} also go to that mailbox` : `replies to mail from ${noteValue(out.address)} go only to the company inbox`) : null),
   copyFile: (a, out) => (out?.copied && !out.unchanged ? `copied the ${out.copied.kind === "document" ? "document" : "file"} ${noteValue(a.from)} to ${noteValue(a.to)}` : null),
@@ -314,7 +314,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   const mx = m && m.status === "verified" && !mail?.receiving && !receivingPlanned(m) ? await mxHosts(m.domain).catch(() => null) : null;
   // Its latest round trip (mail-test.ts): what both test mails did
   const test = m && m.status === "verified" ? await mailTestStatus(ctx.db, ctx.sql, ctx.companyId, m.domain, Date.now(), mail?.receiving ? null : mx, m.verified_at).catch(() => null) : null;
-  const mailFacts = mail ? { ...mailFactsOf(m!, mail, cf && origin, mailDns), ...(mx?.length ? { mx } : {}), ...(test ? { test: { state: test.state, ...(test.at ? { at: test.at } : {}), ...(test.state === "failed" ? { why: [test.out?.why, test.in?.why].filter(Boolean).join("; ") } : {}) } } : {}) } : null;
+  const mailFacts = mail ? { ...mailFactsOf(m!, mail, cf && origin, mailDns), ...(mx?.length ? { mx } : {}), ...(test ? { test: { state: test.state, ...(test.at ? { at: test.at } : {}), ...(test.state === "failed" ? { why: [test.out?.why, test.in?.why].filter(Boolean).join("; ") } : {}), ...(test.in?.note ? { note: test.in.note } : {}) } } : {}) } : null;
   const progress = await progressOf(ctx, { host, zone: zoneName, facts, mailRow: m ?? null, mailFacts, dnsMove: moveRow && moveRow.company_id === ctx.companyId ? moveRow : null });
   // Its DNS is ours (bought or moved here): we make the records, nobody goes to a provider
   const ours = progress.path === "bought" || progress.path === "moved";
@@ -835,24 +835,25 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     listMailRoutes: tool({
       description:
-        "Where mail to each address goes (inbox, forward or drop), each domain's catch-all, and whether each forward address confirmed.",
+        "Where mail to each address goes (inbox, forward, app or drop), each domain's catch-all, and whether each forward address confirmed.",
       inputSchema: z.object({ domain: z.string().optional().describe("One domain; leave out for all") }),
-      execute: async ({ domain }) => listMailRoutes(ctx.db, ctx.companyId, domain ? cleanDomain(domain)?.replace(/^www\./, "") : null)
+      execute: async ({ domain }) => listMailRoutes(ctx.db, ctx.companyId, domain ? cleanDomain(domain)?.replace(/^www\./, "") : null, ctx.apps ? (app) => ctx.apps!.mailTarget(app) : undefined)
     }),
 
     setMailRoute: tool({
       description:
-        'inbox, forward (to an outside address once its owner confirms; at most 5 of them, 100 mails a day) or drop. "*": every address without a rule.',
+        'inbox, forward (to an outside address once its owner confirms; at most 5 of them, 100 mails a day), app (the email(message, env, ctx) handler of a live worker app, as on Cloudflare) or drop. "*": every address without a rule.',
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         address: z.string().describe('sales@example.com or sales; "*": every address without a rule'),
-        action: z.enum(["inbox", "forward", "drop"]),
-        forwardTo: z.string().optional().describe("With forward: the outside address")
+        action: z.enum(["inbox", "forward", "app", "drop"]),
+        forwardTo: z.string().optional().describe("With forward: the outside address"),
+        app: z.string().optional().describe('With app: its name (default "site")')
       }),
-      execute: async ({ domain, address, action, forwardTo }) => {
+      execute: async ({ domain, address, action, forwardTo, app }) => {
         if (!ctx.env) return noEnv;
         if (!(await companyFound(ctx))) return NOT_FOUND;
-        const r = await setMailRoute(ctx.env, ctx.companyId, { domain, address, action, forwardTo });
+        const r = await setMailRoute(ctx.env, ctx.companyId, { domain, address, action, forwardTo, app }, ctx.apps ? (name) => ctx.apps!.mailTarget(name) : undefined);
         if (!r.ok) return { error: r.error };
         const { ok: _ok, ...rest } = r;
         return rest;
