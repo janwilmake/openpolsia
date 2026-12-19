@@ -159,7 +159,8 @@ await test("the first post on the first day (Jan, 19 Dec 2026): before the page 
   assert.equal(go({}, { company: false }), "company");
   // Their AI shows the post and asks; the dashboard has its own short line
   const ai = aiStepOf("social", { origin: "https://openpolsia.com" })!;
-  assert.match(ai.next, /show it whole, then ask "Shall we put this on your LinkedIn\?"/);
+  assert.match(ai.next, /the finished post itself.*"Shall we put this on your LinkedIn\?".*It goes out once they approve it, or under a posting rule they turned on/);
+  assert.doesNotMatch(ai.next, /\b(write it|show it|then ask|always|must)\b/i, "what helps, not an order");
   assert.match(ai.yes!, /^connect that one account, then make this post a card/);
   assert.equal(stepOfId("social")!.next, "Put out your first post.");
 });

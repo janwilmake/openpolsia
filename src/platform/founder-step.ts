@@ -136,14 +136,15 @@ export const STEPS = {
   // Get seen, from the first day (Jan, 19 Dec 2026: of 24 founders with an AI
   // connected none had a link to connect an account): their AI shows a finished
   // first post, and connecting one account is how it goes out. Its ai line
-  // holds the post itself; the recipe: start-my-business, "The first post"
+  // holds the post itself, said as what helps, not as an order (the Claude
+  // directory's rule); the recipe: start-my-business, "The first post"
   social: {
     name: "First post: connect an account",
     track: "seen",
     next: "Put out your first post.",
     button: ask("Write it", "write my first post and show it to me, then help me connect the one account it should go out from."),
     ai: {
-      next: 'Their first post, finished: write it now from what you know of the business (their words, no invented facts, no website needed), show it whole, then ask "Shall we put this on your LinkedIn?" (on X instead, only when their customers are there; no other network for the first one).',
+      next: 'The first post of this business. What helps a founder most is the finished post itself, from what you know of the business (their words, no invented facts, no website needed), with one question under it: "Shall we put this on your LinkedIn?" (X instead, only when their customers are there; no other network for the first one). It goes out once they approve it, or under a posting rule they turned on.',
       yes: "connect that one account, then make this post a card for me to approve."
     },
     after: 3 * DAY

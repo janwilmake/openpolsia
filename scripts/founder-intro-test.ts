@@ -531,7 +531,7 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   // A page put live makes it again: the answer and the dashboard move on at once (on the first day the first post, shown finished: Jan, 19 Dec 2026)
   const post = (await tool(ada.token, "promoteApp", { app: "site" })).data;
   assert.equal(post.nextStep?.id, "social", JSON.stringify(post));
-  assert.match(post.nextStep.next, /show it whole/);
+  assert.match(post.nextStep.next, /the finished post itself/);
   // The link to connect an account asked for: then daily ideas, for a few days (Jan, 18 Dec 2026)
   // (the step moves on at that call, not at the hourly run)
   await tool(ada.token, "connectSocial", { network: "linkedin" });
