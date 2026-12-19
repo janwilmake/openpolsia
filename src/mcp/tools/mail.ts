@@ -12,7 +12,7 @@ import { COLD_MAIL_REFUSAL, CONTACTED_VIA_HINT, ELSEWHERE_LIMITS, blockForFounde
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
-import { nameAccounts, postImagesAtProposal } from "../../capabilities/social/social";
+import { nameAccounts, othersTiktok, postImagesAtProposal } from "../../capabilities/social/social";
 import { docImage } from "../../capabilities/social/social-meta";
 import { siteOf, type ToolContext } from "./context";
 import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
@@ -190,7 +190,9 @@ export function mailTools(ctx: ToolContext) {
         if ("error" in images) return images;
         const made = createCard(sql, site(), { kind, title, body, payload }, ctx.mcp ? "mcp" : "operator");
         if (!("card" in made)) return made;
-        const out = images.note ? { ...made, mediaNote: images.note } : made;
+        // A member's own TikTok: whose approval it needs, said now
+        const theirs = made.card.kind === "post" ? await othersTiktok(ctx.db, ctx.companyId, made.card.payload.channels || [], made.card.proposed_by, ctx.mcp?.role === "member" ? null : ctx.mcp?.userId) : null;
+        const out = { ...made, ...(images.note ? { mediaNote: images.note } : {}), ...(theirs ? { approvalNote: theirs.line } : {}) };
         ctx.onDataChange?.("card");
         // Colleagues' accounts on a post: each colleague gets their approval link (social-team.ts)
         if (out.card.kind === "post") {

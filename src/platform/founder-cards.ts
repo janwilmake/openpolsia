@@ -22,6 +22,8 @@ export interface FounderCardDeps {
   publisher?: PostPublisher;
   /** A post from its confirm page: still as the page showed it? (decideCard post.same) */
   same?: (payload: string) => Promise<Record<string, string> | null>;
+  /** The user id of who decides (decideCard post.approver); unknown: a post on somebody's own TikTok isn't approved */
+  approver?: string;
 }
 
 /** What follows from a decision, for the connected agent (MCP) */
@@ -57,7 +59,7 @@ export async function founderCard(d: FounderCardDeps, id: string, op: "decide" |
     edits,
     typeof b.answer === "string" ? b.answer : undefined,
     await d.actions(),
-    d.publisher ? { publisher: d.publisher, site: d.site, ...(d.same ? { same: d.same } : {}) } : undefined
+    d.publisher ? { publisher: d.publisher, site: d.site, ...(d.same ? { same: d.same } : {}), approver: d.approver } : undefined
   );
   if ("error" in out) return { status: 400, body: out };
   let followUp: FounderFollowUp | undefined;
