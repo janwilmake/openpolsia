@@ -2,7 +2,8 @@
 // (confirmations.ts), across all their companies, newest first: live Stripe
 // writes, an app's live rule, ads, handovers and admins, deletes a restore
 // doesn't undo. One line each (what, company, who asked, when, until when)
-// with Approve and Decline, so a batch goes one after the other after a
+// with Approve and Decline (a waiting post: its full text, where and when,
+// with Post and Reject; no passkey), so a batch goes one after the other after a
 // call; a card (its amount, customer or rule is on its page), a handover
 // and an admin have Review instead. Approving needs a passkey check in the last STEPUP_MS (stepup.ts),
 // declining doesn't.
@@ -21,7 +22,7 @@ import type { Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
-import { CARD_ACTION_LABEL, INBOX_PATH, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
+import { CARD_ACTION_LABEL, INBOX_PATH, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, postRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
 import { approvalsMenu, handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
 import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { usableGrant } from "./claude-org";
@@ -33,12 +34,14 @@ import { cloudflareConnectAvailable, origin as cloudflareSite, startTeamConnect 
 import { confirmedDelete } from "../mcp/delete-company";
 import { confirmedAct } from "../mcp/confirmed-act";
 import type { Card } from "./cards";
+import { postApprovalView, postPartHTML, postRejectHTML, postTargets, type postSeenOf } from "../capabilities/social/post-approval";
+import { othersTiktok } from "../capabilities/social/social";
 
 const BACK = { href: INBOX_PATH, label: "Approvals" };
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message, BACK), { status, headers: CONSENT_HEADERS });
 const at = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 const back303 = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
-type CardsStub = { mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }> };
+type CardsStub = { mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }>; mcpPostSeen(company: { id: string; slug: string; name: string }, cardId: string): ReturnType<typeof postSeenOf> };
 
 /** One line of the list */
 interface Item {
@@ -51,6 +54,43 @@ interface Item {
   /** Its page first: no Approve in the list */
   review: boolean;
   seen: string;
+  /** A waiting post: itself, with its buttons */
+  post?: string;
+}
+
+/** Posts shown in full in the list; more than these have Review */
+const POSTS_SHOWN = 20;
+
+/** The waiting posts of the companies they own or are an admin of, each as
+ *  its confirm page shows it. One that can't be read now has Review. */
+async function posts(env: Env, userId: string, origin: string): Promise<Item[]> {
+  const rows = await postRows(env.DB, userId);
+  const list = await Promise.all(
+    rows.map(async (r, i): Promise<Item | null> => {
+      const item: Item = { id: r.id, title: "A post", company: r.company_name, askedBy: "", created: r.created_at, expires: r.expires_at, review: true, seen: "" };
+      if (i >= POSTS_SHOWN) return item;
+      try {
+        const ref = { id: r.company_id, slug: r.company_slug || "", name: r.company_name };
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(r.company_id)) as unknown as CardsStub;
+        const now = await stub.mcpPostSeen(ref, String(r.card_id));
+        if (!now) {
+          await closeCardConfirmation(env.DB, r.company_id, String(r.card_id), "done");
+          return null;
+        }
+        item.askedBy = now.card.proposed_by || "";
+        if ("error" in now.shown) return { ...item, title: "Post", post: postRejectHTML(`This post can't go out as it is: ${now.shown.error}`, `${INBOX_PATH}/${r.id}`) };
+        const [view, theirs] = await Promise.all([
+          postApprovalView(env, ref, now.card, origin, now.shown),
+          postTargets(env, r.company_id, now.card).then((t) => othersTiktok(env.DB, r.company_id, t.postsTo, now.card.proposed_by, userId))
+        ]);
+        return { ...item, title: view.markOnly ? "Post this yourself" : "Post", post: postPartHTML(view, `${INBOX_PATH}/${r.id}`, theirs?.line ?? null) };
+      } catch (e) {
+        console.error("waiting post not shown", String(e).slice(0, 120));
+        return item;
+      }
+    })
+  );
+  return list.filter((x): x is Item => !!x);
 }
 
 /** The rows with a card read from their companies (a card no longer waiting: closed) */
@@ -85,8 +125,8 @@ async function items(env: Env, userId: string): Promise<Item[]> {
   return out;
 }
 
-const STYLE = `<style>ul.ap{list-style:none;padding:0;margin:0 0 20px}ul.ap li{border-top:1px solid var(--line);padding:12px 0}ul.ap li:last-child{border-bottom:1px solid var(--line)}
-ul.ap b{display:block;overflow-wrap:anywhere}ul.ap .muted{margin:2px 0 8px}ul.ap form{display:flex;gap:8px;align-items:center;margin:0}ul.ap a{font-size:14px}.done{font-size:14px;margin:0 0 16px}</style>`;
+const STYLE = `<style>ul.ap{list-style:none;padding:0;margin:0 0 20px}ul.ap>li{border-top:1px solid var(--line);padding:12px 0}ul.ap>li:last-child{border-bottom:1px solid var(--line)}
+ul.ap>li>b{display:block;overflow-wrap:anywhere}ul.ap .muted{margin:2px 0 8px}ul.ap form{display:flex;gap:8px;align-items:center;margin:0}ul.ap a{font-size:14px}ul.ap .box{max-height:340px;overflow:auto;overflow-wrap:anywhere}.done{font-size:14px;margin:0 0 16px}</style>`;
 
 const seenField = (seen: string) => `<input type="hidden" name="seen" value="${seen}">`;
 
@@ -95,9 +135,11 @@ function inboxPage(top: string, list: Item[], banner: string, done: string | nul
   const e = escapeHtml;
   const line = (i: Item) => {
     const expired = i.expires <= now;
-    const meta = [i.company, i.askedBy ? `asked by ${i.askedBy}` : "", at(i.created), expired ? "expired" : `until ${at(i.expires)}`].filter(Boolean).map(e).join(" · ");
+    const meta = [i.company, i.askedBy ? `asked by ${i.askedBy}` : "", at(i.created), i.post || i.expires === Number.MAX_SAFE_INTEGER ? "" : expired ? "expired" : `until ${at(i.expires)}`].filter(Boolean).map(e).join(" · ");
     const path = `${INBOX_PATH}/${e(i.id)}`;
-    const acts = expired
+    const acts = i.post
+      ? i.post
+      : expired
       ? `<span class="muted">Expired: ask your AI again if you still want it.</span>`
       : i.review
         ? `<form method="get" action="${path}"><button type="submit" class="primary">Review</button></form>`
@@ -105,7 +147,7 @@ function inboxPage(top: string, list: Item[], banner: string, done: string | nul
     return `<li><b>${e(i.title)}</b><div class="muted">${meta}</div>${acts}</li>`;
   };
   const body = `${STYLE}<h1>Approvals</h1>
-${done ? `<p class="done">${e(done)}</p>` : ""}${list.some((i) => i.expires > now) ? banner : ""}
+${done ? `<p class="done">${e(done)}</p>` : ""}${list.some((i) => i.expires > now && i.expires !== Number.MAX_SAFE_INTEGER) ? banner : ""}
 ${list.length ? `<ul class="ap">${list.map(line).join("")}</ul>` : `<p class="muted">Nothing waits for you.</p>`}
 <p class="can"><a href="${PASSKEYS_PATH}">Passkeys</a></p>`;
   return new Response(consentPage("Approvals", body, top), { headers: CONSENT_HEADERS });
@@ -189,7 +231,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
     const done = doneId ? await confirmationOf(env.DB, doneId, user.id) : null;
     const doneLine = done && done.status !== "pending" ? `${done.title}: ${done.result || (done.status === "declined" ? "declined" : "done")}` : null;
     const banner = (await hasStepup(request, env, user.id)) ? "" : await stepupBanner(env, user.id, url, path);
-    return inboxPage(await approvalsMenu(env, url, user), await items(env, user.id), banner, doneLine);
+    return inboxPage(await approvalsMenu(env, url, user), [...(await items(env, user.id)), ...(await posts(env, user.id, url.origin))].sort((a, b) => b.created - a.created), banner, doneLine);
   }
 
   // "Add it with Cloudflare" on a Claude organisation's page: to Cloudflare's
@@ -207,7 +249,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   if (!row) return pageOf("Unknown", "This doesn't wait for you, or it is for another account.", 404);
   if (!row.owned) return pageOf("Not yours", "This company was deleted, or it isn't yours any more.", 404);
   // A card: the confirm link's own page and click, from the inbox entry
-  if (row.kind === "card") return approvalPage(request, env, url, { confirmation: row.id }, { id: user.id, email: user.email, via: "link" }, ctx);
+  if (row.kind === "card" || row.kind === "post") return approvalPage(request, env, url, { confirmation: row.id }, { id: user.id, email: user.email, via: "link" }, ctx);
   if (row.status !== "pending") return pageOf("Already handled", `This isn't waiting any more (${row.status}). Nothing was done now.`, 410);
   if (row.expires_at <= Date.now()) return pageOf("Expired", "This waited 7 days, the most. Ask your AI again if you still want it.", 410);
   const only = needsOwnCheck(row) ? row.id : null;

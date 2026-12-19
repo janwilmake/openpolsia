@@ -68,7 +68,8 @@ const TOP_UP_CENTS_PER_DAY = 250_00;
 const topUpKey = (userId: string) => `confirm_topup_cents:${userId}`;
 
 /** What a code stands for: a link by its hash, or the exact values. */
-type PageAct = { k: "approve" | "wallet" | "invite" | "transfer"; hash: string };
+/** tied: what the page ties its button to, beyond its words (tiedTo) */
+type PageAct = { k: "approve" | "wallet" | "invite" | "transfer"; hash: string; tied?: string };
 type Act =
   | PageAct
   | { k: "secret"; hash: string }
@@ -156,6 +157,14 @@ export function pageForm(html: string): string | null {
   for (const tag of [...(form.match(/<input type="(?:hidden|checkbox)"[^>]*>/g) ?? []), button]) if (attr(tag, "name")) out.append(attr(tag, "name"), attr(tag, "value"));
   return out.toString();
 }
+
+/** What a post's page ties its button to, beyond its words: the files it
+ *  showed, the very accounts and any earlier try (post-approval.ts). "": no
+ *  such page. A yes is to what the page was then, so this is compared too. */
+export const tiedTo = (form: string | undefined): string => {
+  const f = new URLSearchParams(form ?? "");
+  return f.has("to") ? `${f.get("seen") ?? ""}.${f.get("to")}` : "";
+};
 
 /** The link's page (form: null) or its click, as this user. */
 function openPage(x: X, a: PageAct, form: string | null): Promise<Response> {
@@ -436,7 +445,7 @@ async function codeFor(x: X, a: Act, seen: Look, now = Date.now()): Promise<stri
     `INSERT INTO confirm_chat_code (code_hash, grant_id, user_id, company_id, action, shown, created_at, expires_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM confirm_in_chat WHERE user_id = ?3 AND off_at IS NULL)`
   )
-    .bind(await codeHash(code, who.grant.id), who.grant.id, who.id, seen.company, JSON.stringify(a), seen.shown, new Date(now).toISOString(), now + CODE_MS)
+    .bind(await codeHash(code, who.grant.id), who.grant.id, who.id, seen.company, JSON.stringify(tiedTo(seen.form) ? { ...a, tied: tiedTo(seen.form) } : a), seen.shown, new Date(now).toISOString(), now + CODE_MS)
     .run();
   return made.meta.changes ? code : null;
 }
@@ -531,7 +540,7 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     const bad = act.k === "secret" ? secretValueError(value!) : null;
     if (bad) return fail(`${bad} Nothing was saved.`);
     const now = await look(x, act);
-    const same = !!now && now.company === row.company_id && now.shown === row.shown;
+    const same = !!now && now.company === row.company_id && now.shown === row.shown && tiedTo(now.form) === ((isPage(act) && act.tied) || "");
     // Used up, only while the switch is still on: one statement, so one call wins
     const used = await env.DB.prepare(
       `UPDATE confirm_chat_code SET used_at = ?1 WHERE code_hash = ?2 AND grant_id = ?3 AND user_id = ?4 AND used_at IS NULL AND expires_at > ?1

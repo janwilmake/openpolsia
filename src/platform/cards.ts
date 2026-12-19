@@ -834,6 +834,8 @@ export function tellOutreachCards(sql: any) {
 /** After a restart nothing is running: a founder-only card still 'sending'
  *  was interrupted and can be approved again. (Before the email reset.) */
 export function resetInterruptedActionCards(sql: any): { id: string; title: string }[] {
+  // (its time: a second one reads differently, so a page from before it posts nothing: post-approval.ts postTargets)
+  const at = `${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC`;
   sql.exec(
     "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND json_extract(payload, '$._action') IS NOT NULL",
     "This was interrupted. Approve it again to finish it."
@@ -842,13 +844,13 @@ export function resetInterruptedActionCards(sql: any): { id: string; title: stri
   // the founder, who is told (company-do.ts)
   const fired = [...sql.exec(
     "UPDATE card SET status = 'pending', payload = json_remove(payload, '$._firedAt'), result = ? WHERE status = 'sending' AND kind = 'post' AND json_valid(payload) AND json_extract(payload, '$._firedAt') IS NOT NULL RETURNING id, title",
-    "Your scheduled post was interrupted while it went out. Check the accounts first (a post may have gone out just now); approving again posts it only where it isn't posted yet."
+    `Your scheduled post was interrupted while it went out (${at}). Check the accounts first (a post may have gone out just now); approving again posts it only where it isn't posted yet.`
   )] as { id: string; title: string }[];
   // A post being posted (approvePost): the networks it reached are in its
   // _posted; approving again posts only the rest
   sql.exec(
     "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND kind = 'post'",
-    "This was interrupted. Approving again posts it only where it isn't posted yet (check the account if one went out just now)."
+    `This was interrupted (${at}). Approving again posts it only where it isn't posted yet (check the account if one went out just now).`
   );
   return fired.map((r) => ({ id: String(r.id), title: String(r.title) }));
 }

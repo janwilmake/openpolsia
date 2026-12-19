@@ -403,6 +403,7 @@ export class CompanyDO extends DurableObject<Env> {
     this.trashed = false;
     this.apps.fromTrash();
     await this.ensureAlarm();
+    this.listPosts();
     this.ctx.waitUntil(this.apps.payerChanged().catch((e) => console.error("wallet not read after the restore", String(e).slice(0, 200))));
   }
 
@@ -1070,6 +1071,7 @@ export class CompanyDO extends DurableObject<Env> {
     }
     // A post just scheduled: the alarm comes for it
     if (out.body.card?.status === "scheduled") await this.ensureAlarm();
+    this.onTaskData("card");
     return out;
   }
 
@@ -1201,6 +1203,7 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     // Counted visits first, as before the dashboard reads numbers
     if (what === "overview") this.flushAnalytics();
+    else this.listPosts();
     const request = companyRequest(company);
     await this.apps.ownDomains().catch(() => ({}));
     const apps = origin ? this.apps.shownOn(linkSite(origin).brand) : this.apps;
@@ -1758,7 +1761,9 @@ export class CompanyDO extends DurableObject<Env> {
     // Founder-only cards (payload._action: app restore points, clone links,
     // live payments) interrupted by the restart can be approved again
     // A scheduled post interrupted while it went out: the founder is told
+    const posting = [...sql.exec("SELECT 1 FROM card WHERE status = 'sending' AND kind = 'post' LIMIT 1")].length > 0;
     const interrupted = resetInterruptedActionCards(sql);
+    if (posting) this.listPosts();
     if (interrupted.length) {
       this.ctx.waitUntil(
         this.tellScheduledFailed(interrupted.map((c) => ({ ...c, error: "It was interrupted while it went out: check the accounts first (a post may have gone out just now)." }))).catch((e) =>
@@ -1845,6 +1850,7 @@ export class CompanyDO extends DurableObject<Env> {
       publisher: socialPublisher(this.env, companyId, (path) => docImage(sql, path)),
       site: () => this.site(request)
     });
+    this.onTaskData("card");
     await this.tellScheduledFailed(failures);
   }
 
@@ -2526,10 +2532,24 @@ export class CompanyDO extends DurableObject<Env> {
     return this.isPaid();
   }
 
+  /** The posts that wait, on the founder's /approvals (post-approval.ts
+   *  postsWaiting), one after the other */
+  private postsListed: Promise<void> = Promise.resolve();
+  private listPosts(): void {
+    this.postsListed = this.postsListed
+      .then(async () => {
+        const id = (await this.ctx.storage.get("companyId")) as string | undefined;
+        if (id) await (await late()).postsWaiting(this.env.DB, id, this.ctx.storage.sql);
+      })
+      .catch((e) => console.error("waiting posts not listed", String(e).slice(0, 120)));
+    this.ctx.waitUntil(this.postsListed);
+  }
+
   /** A tool changed company data: something deleted into the trash needs
    *  the alarm for its purge. */
   private onTaskData(type: string) {
     // A post scheduled, moved or cancelled (social-posts.ts): the alarm follows
+    if (type === "card" || type === "schedule") this.listPosts();
     if (type === "trash" || type === "schedule") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }
 

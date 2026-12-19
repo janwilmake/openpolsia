@@ -63,6 +63,7 @@ import { isSharing, sharingBlocker } from "./stripe-sharing";
 import { liveAccountIdOf, makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, sellerError, sharedOn, sharedView, supportPhoneOf } from "./stripe-owner";
 import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
 import { countryName, stripeCountryFor, stripeCountryRefusal } from "./stripe-countries";
+import { NO_STRIPE_HINT, noStripeIn } from "./no-stripe";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
@@ -896,7 +897,7 @@ export function stripeTools(c: StripeToolsContext) {
         const said = String(country ?? "").trim().toUpperCase();
         if (said && !/^[A-Z]{2}$/.test(said)) return { error: "country must be two letters, like NL." };
         const noStripe = said ? stripeCountryRefusal(said) : null;
-        if (noStripe) return { error: noStripe };
+        if (noStripe) return { error: noStripeIn(said) ? `${noStripe} ${NO_STRIPE_HINT}` : noStripe };
         const who = client === undefined ? null : cleanClient(client);
         if (who && "error" in who) return { error: who.error };
         if (who && !said) return { error: "country: the client's, two letters (where they live or their business is registered): ask them or the founder." };
@@ -914,7 +915,7 @@ export function stripeTools(c: StripeToolsContext) {
         const had = started && !said ? await platformCall(env, "live", "GET", `/v1/accounts/${row!.account_id}`).then((x: any) => (/^[A-Z]{2}$/.test(String(x?.country || "")) ? String(x.country) : null)).catch(() => null) : null;
         const owned = said || had ? null : await stripeCountryFor(env.DB, (await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(c.companyId).first<{ user_id: string }>().catch(() => null))?.user_id ?? "");
         // Where they signed up from, and Stripe doesn't take it: no refusal for a guess, but a question this once
-        if (owned && !owned.taken) return { error: `Ask where the founder lives or where the business is registered (they signed up from ${countryName(owned.country)}, where Stripe doesn't take businesses yet), then setupPayments with that country.` };
+        if (owned && !owned.taken) return { error: `Ask where the founder lives or where the business is registered (they signed up from ${countryName(owned.country)}, where Stripe doesn't take businesses yet), then setupPayments with that country. Only there? ${NO_STRIPE_HINT}` };
         const cc = said || had || owned!.country;
         const say = had ? `Your Stripe account is in ${countryName(had)}: Stripe's form opens where you left off.` : `Your Stripe account will be in ${countryName(cc)} (where you live or your business is registered). Say so if that's wrong.`;
         if (who) {

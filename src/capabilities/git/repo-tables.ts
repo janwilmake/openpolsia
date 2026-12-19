@@ -29,7 +29,7 @@ export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
  *  rows from before: then it is last_commit. commitFolder only builds on
  *  it, so it never overwrites what came in by git.
  *  push_until: when the last push link expires (ms); until a sync after
- *  that, the pages first read the branch head (syncRow).
+ *  that, the pages first read the branch head (syncHead).
  *  exec: the last commit's executable files (JSON list), kept executable
  *  by commitFolder (a document has no mode). */
 export const REPO_COLUMN_MIGRATIONS: [string, string, string][] = [

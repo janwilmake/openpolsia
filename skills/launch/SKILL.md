@@ -10,6 +10,7 @@ You are the founder's own Claude, working through the OpenPolsia connector. Here
 - payments.md: Stripe calls, checkout in an app, live mode. Read it before the first Stripe call.
 - invoices.md: an invoice through Stripe, and a quote.
 - legal.md: terms, privacy, refunds and imprint pages from templates. Before the first real sale.
+- local-orders.md: an order button or their own payment link, where Stripe doesn't take the founder's country yet.
 - launch-day.md: share links, where to post by business type, the launch checklist.
 
 Every page and app follows the company's "Brand" document (colors, font, logo; in config.js `brand` where a recipe has one). None yet: write it first (start-my-business skill, "Every app in the company's brand").
@@ -44,7 +45,7 @@ Physical goods the founder makes or stocks themselves (a shop with several produ
 ## 3. Real payments
 
 - Before the first real sale: the legal pages (legal.md).
-- `stripeStatus` says whether live payments are ready. If not, `setupPayments` (no country: it uses where the founder signed up from; say its `say` line in the same message as the link, not as a question first): the founder verifies their business with Stripe once, about 5 minutes (name, date of birth, address, phone, bank account, what they sell). Follow what its answer says and tell the founder exactly what to do.
+- `stripeStatus` says whether live payments are ready. If not, `setupPayments` (no country: it uses where the founder signed up from; say its `say` line in the same message as the link, not as a question first): the founder verifies their business with Stripe once, about 5 minutes (name, date of birth, address, phone, bank account, what they sell). Follow what its answer says and tell the founder exactly what to do. Stripe doesn't take their country: local-orders.md has the other ways to take orders.
 - `stripeStatus` liveMode "not finished": the founder started Stripe's form and stopped, so nobody can pay yet. Say in one line what Stripe still needs, and call `setupPayments` again: its card opens the form where they left off. Bring it up at the start of each session until it's done.
 - Once live is ready: make the same product, price and payment link with mode "live" (each waits for the founder's click on its confirm link; `listApprovals` with decided: true shows its result once confirmed), swap the link on the website, `deployApp`, `testApp`, `screenshotPage` desktop and phone, and `promoteApp` with the founder's yes. Give them the live link.
 

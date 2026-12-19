@@ -509,7 +509,7 @@ const annTiktok = () => saveAccount(env, "user:ann", "tiktok", { owner: { kind: 
 async function click(who: string, url: string) {
   const html = await (await get(url, who)).text();
   const seenHash = html.match(/name="seen" value="([^"]+)"/)?.[1] || "";
-  const done = await post(url, who, `decision=approve&seen=${seenHash}`);
+  const done = await post(url, who, `decision=approve&seen=${seenHash}&to=${html.match(/name="to" value="([^"]+)"/)?.[1] || ""}`);
   return { html, status: done.status, text: await done.text() };
 }
 

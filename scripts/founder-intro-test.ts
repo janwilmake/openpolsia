@@ -92,7 +92,7 @@ for (const m of [
   "0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref",
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
-  "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
+  "0067_founder_activity", "0068_user_country", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
   "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0094_pricing_v3", "0095_monthly_topup", "0122_company_payer", "0030_company_usage", "0106_company_app", "0108_company_parent", "0127_founder_intro", "0136_founder_intro_opened"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
@@ -531,7 +531,7 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   // A page put live makes it again: the answer and the dashboard move on at once (on the first day the first post, shown finished: Jan, 19 Dec 2026)
   const post = (await tool(ada.token, "promoteApp", { app: "site" })).data;
   assert.equal(post.nextStep?.id, "social", JSON.stringify(post));
-  assert.match(post.nextStep.next, /show it whole/);
+  assert.match(post.nextStep.next, /the finished post itself/);
   // The link to connect an account asked for: then daily ideas, for a few days (Jan, 18 Dec 2026)
   // (the step moves on at that call, not at the hourly run)
   await tool(ada.token, "connectSocial", { network: "linkedin" });

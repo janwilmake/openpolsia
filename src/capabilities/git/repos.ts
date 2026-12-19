@@ -34,7 +34,7 @@
 // short-lived write URL for `git push` straight to Artifacts. What comes in
 // by git moves the branch without touching the documents, so the row keeps
 // two commits: last_commit (the branch head the pages show, read again
-// after pushes: syncRow) and docs_commit (what the documents match).
+// after pushes: syncHead) and docs_commit (what the documents match).
 // commitFolder only builds on docs_commit, so it never undoes pushed work:
 // when the branch moved, it first writes what git changed since docs_commit
 // into the documents (mergePush, a three-way merge that refuses when a file
@@ -173,16 +173,17 @@ export function repoLimit(paid?: boolean): number | null {
 
 /** Repos as the dashboard and the AI see them. */
 export function listRepos(sql: any) {
-  return ([...sql.exec("SELECT * FROM repo ORDER BY created_at ASC")] as RepoRow[]).map((r) => ({
-    name: r.name,
-    folder: r.folder,
-    created_at: r.created_at,
-    last_commit: r.last_commit,
-    last_commit_at: r.last_commit_at,
-    last_message: r.last_message,
-    public: Number(r.public) === 1
-  }));
+  return ([...sql.exec("SELECT name, folder, created_at, last_commit, last_commit_at, last_message, public FROM repo ORDER BY created_at ASC")] as RepoRow[]).map(viewOf);
 }
+const viewOf = (r: RepoRow) => ({
+  name: r.name,
+  folder: r.folder,
+  created_at: r.created_at,
+  last_commit: r.last_commit,
+  last_commit_at: r.last_commit_at,
+  last_message: r.last_message,
+  public: Number(r.public) === 1
+});
 export type RepoView = ReturnType<typeof listRepos>[number];
 
 async function withRepo<T>(artifacts: Artifacts, artifactName: string, fn: (repo: ArtifactsRepo) => Promise<T>): Promise<T> {
@@ -711,7 +712,7 @@ async function adoptDocsCommit(ctx: RepoCtx, name: string, docsCommit: string): 
   const match = await withRepo(ctx.artifacts, row.artifact_name, async (repo) => {
     const c = await repo.readCommit(docsCommit);
     if (!c) return false;
-    const t = await treeFiles(repo, c.treeHash, MAX_COMMIT_FILES);
+    const t = await treeFiles(repo, row.artifact_name, c.treeHash, MAX_COMMIT_FILES);
     if (t.truncated || t.special.length || t.files.size !== shaByPath.size) return false;
     for (const [path, sha] of t.files) if (shaByPath.get(path) !== sha) return false;
     return true;
@@ -828,7 +829,7 @@ export interface PushLink {
 }
 
 /** A write URL for `git push` (the token in it, Basic auth), valid
- *  `hours`. The pages and commitFolder follow what is pushed (syncRow). */
+ *  `hours`. The pages and commitFolder follow what is pushed (syncHead). */
 export async function pushLink(ctx: RepoCtx, input: { repo: string; hours?: number }): Promise<PushLink | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const found = getRow(ctx.sql, input.repo);
@@ -1071,11 +1072,11 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
           baseProblem = `the commit the documents are based on (${base.slice(0, 7)}) isn't in the history of ${head.slice(0, 7)} (a force push?)`;
           return;
         }
-        baseFiles = (await treeFiles(repo, b.treeHash, MAX_COMMIT_FILES, true)).files;
+        baseFiles = (await treeFiles(repo, row.artifact_name, b.treeHash, MAX_COMMIT_FILES, true)).files;
       }
       const h = await repo.readCommit(head);
       if (!h) throw new Error(`Commit ${head.slice(0, 7)} isn't in the repo.`);
-      const t = await treeFiles(repo, h.treeHash, MAX_COMMIT_FILES, true);
+      const t = await treeFiles(repo, row.artifact_name, h.treeHash, MAX_COMMIT_FILES, true);
       // A commit of the documents would drop them
       special = t.special;
       if (special.length) return;
@@ -1178,6 +1179,7 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
     shaByPath.set(path, b.sha);
   }
   // A document has no mode: files that were executable stay so
+  if (unlisted(row) && !opts.exec) return fail("The repo's last commit couldn't be read right now. Please try again in a minute.");
   const exec = new Set([...(opts.exec || execOf(row))].filter((p) => shaByPath.has(p)));
   const { root, trees } = await buildTrees(shaByPath, exec);
   if (row.last_commit && row.tree_sha === root) {
@@ -1245,37 +1247,131 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
 
 // ---------- Git pushes and imports: the row follows the branch ----------
 
+/** Folders read at once from Artifacts: one after the other, a repo of 1,000
+ *  folders took half a minute */
+const TREE_READS = 16;
+/** Entries walked at most for each file a list may hold (folders, links, submodules) */
+const TREE_STEPS_PER_FILE = 20;
+type TreeEntries = Awaited<ReturnType<ArtifactsRepo["readTree"]>>;
+/** Folders by repo and hash (content-addressed, so never stale), recently
+ *  used last: after a push only the folders it changed are read. In memory. */
+const TREE_CACHE = new Map<string, NonNullable<TreeEntries>>();
+const TREE_CACHE_MAX = 30_000;
+let treeCacheEntries = 0;
+
+function dropTree(key: string) {
+  treeCacheEntries -= TREE_CACHE.get(key)?.length ?? 0;
+  TREE_CACHE.delete(key);
+}
+
+function cachedTree(artifactName: string, hash: string): TreeEntries {
+  const key = artifactName + ":" + hash;
+  const hit = TREE_CACHE.get(key);
+  if (!hit) return null;
+  TREE_CACHE.delete(key);
+  TREE_CACHE.set(key, hit);
+  return hit;
+}
+
+/** A folder of the repo; null when Artifacts doesn't have it. */
+async function readTreeCached(repo: ArtifactsRepo, artifactName: string, hash: string): Promise<TreeEntries> {
+  const hit = cachedTree(artifactName, hash);
+  if (hit) return hit;
+  const key = artifactName + ":" + hash;
+  const read = await repo.readTree(hash);
+  if (!read) return null;
+  // Only what is used, not the answer's own objects
+  const entries = read.map((e) => ({ name: e.name, mode: e.mode, hash: e.hash, type: e.type })) as NonNullable<TreeEntries>;
+  // Two reads of one folder at once: the second one doesn't count it again
+  if (!TREE_CACHE.has(key) && entries.length <= TREE_CACHE_MAX) {
+    TREE_CACHE.set(key, entries);
+    treeCacheEntries += entries.length;
+    for (const k of TREE_CACHE.keys()) {
+      if (treeCacheEntries <= TREE_CACHE_MAX) break;
+      dropTree(k);
+    }
+  }
+  return entries;
+}
+
 /** The files of a commit: path -> blob sha (regular and executable files),
  *  which of them are executable, and the entries a document can't be
  *  (symlinks, submodules). At most `cap` files: more throws with strict,
  *  else the rest is left out (truncated). */
 async function treeFiles(
   repo: ArtifactsRepo,
+  artifactName: string,
   treeHash: string,
   cap: number,
   strict = false
 ): Promise<{ files: Map<string, string>; exec: Set<string>; special: string[]; truncated: boolean }> {
+  // 1. Read the folders, TREE_READS at a time, until there are more than cap files
+  const trees = new Map<string, NonNullable<TreeEntries>>();
+  const queue = [treeHash];
+  const asked = new Set(queue);
+  let found = 0;
+  await new Promise<void>((resolve, reject) => {
+    let running = 0;
+    let ended = false;
+    const next = () => {
+      if (ended) return;
+      while (running < TREE_READS && queue.length && found <= cap) {
+        const hash = queue.shift()!;
+        running++;
+        readTreeCached(repo, artifactName, hash).then(
+          (read) => {
+            running--;
+            const entries = read || [];
+            trees.set(hash, entries);
+            for (const e of entries) {
+              if (e.type === "blob" || e.type === "exec") found++;
+              else if (e.type === "tree" && !asked.has(e.hash)) {
+                asked.add(e.hash);
+                queue.push(e.hash);
+              }
+            }
+            next();
+          },
+          (e) => {
+            ended = true;
+            reject(e);
+          }
+        );
+      }
+      if (!running) {
+        ended = true;
+        resolve();
+      }
+    };
+    next();
+  });
+  // 2. List them in Git's order
   const files = new Map<string, string>();
   const exec = new Set<string>();
   const special: string[] = [];
   let truncated = false;
-  async function walk(hash: string, prefix: string) {
-    const entries = (await repo.readTree(hash)) || [];
+  // A folder is walked once per place it is at: a made-up tree can hold few
+  // files and still have millions of places, so the steps have an end too
+  let steps = cap * TREE_STEPS_PER_FILE;
+  const cut = () => {
+    if (strict) throw new Error(`More than ${cap} files in that commit.`);
+    truncated = true;
+  };
+  const walk = (hash: string, prefix: string) => {
+    const entries = trees.get(hash);
+    // Not read: there were enough files before it
+    if (!entries) return cut();
     for (const e of entries) {
-      if (files.size >= cap) {
-        if (strict) throw new Error(`More than ${cap} files in that commit.`);
-        truncated = true;
-        return;
-      }
+      if (files.size >= cap || --steps < 0) return cut();
       const path = prefix + e.name;
-      if (e.type === "tree") await walk(e.hash, path + "/");
+      if (e.type === "tree") walk(e.hash, path + "/");
       else if (e.type === "blob" || e.type === "exec") {
         files.set(path, e.hash);
         if (e.type === "exec") exec.add(path);
       } else special.push(path);
     }
-  }
-  await walk(treeHash, "");
+  };
+  walk(treeHash, "");
   return { files, exec, special, truncated };
 }
 
@@ -1290,34 +1386,98 @@ function execOf(row: RepoRow): Set<string> {
 }
 
 /** Read the branch's head from Artifacts and, when it moved (a git push,
- *  an import), point the row at it: last commit, its tree and files (the
- *  pages list them). The documents don't change: docs_commit keeps the
- *  commit they match, so commitFolder won't build on what came by git.
- *  Run under the repo's lock (serialized). */
-async function syncRow(ctx: RepoCtx, name: string): Promise<RepoRow | undefined> {
+ *  an import), point the row at it: last commit and its tree. Its files
+ *  are then NULL (not listed yet: listFiles). The documents don't change:
+ *  docs_commit keeps the commit they match, so commitFolder won't build on
+ *  what came by git. Run under the repo's lock (serialized). */
+async function syncHead(ctx: RepoCtx, name: string): Promise<RepoRow | undefined> {
   const row = getRow(ctx.sql, name);
   if (!row || !ctx.artifacts) return row;
-  const branch = branchOf(row);
-  const update = (c: ArtifactsCommitMetadata | null, tree: string | null, files: string | null, exec: string | null) =>
-    ctx.sql.exec(
-      "UPDATE repo SET docs_commit = COALESCE(docs_commit, last_commit, ''), last_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, exec = ? WHERE name = ? AND artifact_name = ?",
-      c?.hash ?? null,
-      c ? new Date(c.committedAt * 1000).toISOString() : null,
-      c ? c.message.split("\n")[0].slice(0, 200) : null,
-      tree,
-      files,
-      exec,
-      row.name,
-      row.artifact_name
-    );
-  await withRepo(ctx.artifacts, row.artifact_name, async (r) => {
-    const head = (await r.log({ ref: branch, limit: 1 }))[0] || null;
-    if ((head?.hash ?? null) === (row.last_commit ?? null)) return;
-    if (!head) return update(null, null, null, null);
-    const t = await treeFiles(r, head.treeHash, MAX_COMMIT_FILES);
-    update(head, head.treeHash, JSON.stringify(Object.fromEntries(t.files)), JSON.stringify([...t.exec]));
-  });
+  const head = (await withRepo(ctx.artifacts, row.artifact_name, (r) => r.log({ ref: branchOf(row), limit: 1 })))[0] || null;
+  if ((head?.hash ?? null) === (row.last_commit ?? null)) return row;
+  ctx.sql.exec(
+    "UPDATE repo SET docs_commit = COALESCE(docs_commit, last_commit, ''), last_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = NULL, exec = NULL WHERE name = ? AND artifact_name = ?",
+    head?.hash ?? null,
+    head ? new Date(head.committedAt * 1000).toISOString() : null,
+    head ? head.message.split("\n")[0].slice(0, 200) : null,
+    head?.treeHash ?? null,
+    row.name,
+    row.artifact_name
+  );
   return getRow(ctx.sql, name);
+}
+
+/** syncHead, and the files of its commit */
+async function syncRow(ctx: RepoCtx, name: string): Promise<RepoRow | undefined> {
+  const row = await syncHead(ctx, name);
+  if (!row || !unlisted(row) || !ctx.artifacts) return row;
+  await listFiles(ctx, row);
+  return getRow(ctx.sql, name);
+}
+
+/** A commit whose files aren't in the row yet (after syncHead) */
+const unlisted = (r: RepoRow) => !!r.last_commit && !!r.tree_sha && r.files === null;
+
+/** The lists being made, by repo and commit */
+const listing = new Map<string, Promise<void>>();
+/** Put the files of the row's last commit in the row: one more than
+ *  MAX_COMMIT_FILES means the list was cut off. Needs no lock: it
+ *  writes only while that is still the last commit. */
+function listFiles(ctx: RepoCtx, row: RepoRow): Promise<void> {
+  const key = row.artifact_name + ":" + row.last_commit;
+  const busy = listing.get(key);
+  if (busy) return busy;
+  const made = withRepo(ctx.artifacts!, row.artifact_name, (r) => treeFiles(r, row.artifact_name, row.tree_sha!, MAX_COMMIT_FILES + 1))
+    .then((t) => {
+      ctx.sql.exec(
+        "UPDATE repo SET files = ?, exec = ? WHERE name = ? AND artifact_name = ? AND last_commit = ? AND files IS NULL",
+        JSON.stringify(Object.fromEntries(t.files)),
+        JSON.stringify([...t.exec]),
+        row.name,
+        row.artifact_name,
+        row.last_commit
+      );
+    })
+    .finally(() => listing.delete(key));
+  listing.set(key, made);
+  return made;
+}
+
+/** When a list failed, by repo: the pages try again after a minute */
+const listFailed = new Map<string, number>();
+/** The lists the pages asked for, made one after the other: many repos
+ *  pushed at once don't read all their folders at the same time */
+const listQueue = new Set<string>();
+let lastList: Promise<void> = Promise.resolve();
+/** For the pages: listFiles without waiting for it (they read the folder
+ *  they show: filesAt) */
+function listLater(ctx: RepoCtx, row: RepoRow | undefined) {
+  if (!row || !unlisted(row) || !ctx.artifacts) return;
+  const { name, artifact_name: key } = row;
+  if (listQueue.has(key) || Date.now() - (listFailed.get(key) || 0) < 60_000) return;
+  listQueue.add(key);
+  lastList = lastList.then(async () => {
+    try {
+      // Its commit now; deleted or listed meanwhile: nothing to do
+      const now = getRow(ctx.sql, name);
+      if (now?.artifact_name === key && unlisted(now)) await listFiles(ctx, now);
+      listFailed.delete(key);
+    } catch (e) {
+      listFailed.set(key, Date.now());
+      console.log("repo files not listed", errText(e));
+    } finally {
+      listQueue.delete(key);
+    }
+  });
+}
+
+/** The pages' head reads that run now, by repo: a page joins one instead of
+ *  showing the row from before it */
+const syncing = new Map<string, Promise<RepoRow | undefined>>();
+function readHead(key: string, read: () => Promise<RepoRow | undefined>): Promise<RepoRow | undefined> {
+  const made = serialized(key, read).finally(() => syncing.delete(key));
+  syncing.set(key, made);
+  return made;
 }
 
 /** How often the pages read a pushed-to repo's head (per DO, in memory) */
@@ -1326,7 +1486,7 @@ const SYNC_EVERY_MS = 10_000;
 const PUSH_GRACE_MS = 15 * 60_000;
 const lastSync = new Map<string, number>();
 
-/** syncRow while a push link may be in use (push_until, and one sync after
+/** syncHead while a push link may be in use (push_until, and one sync after
  *  it ended), at most every SYNC_EVERY_MS. Under the repo's lock. */
 async function syncIfPushed(ctx: RepoCtx, name: string): Promise<RepoRow | undefined> {
   const row = getRow(ctx.sql, name);
@@ -1335,7 +1495,7 @@ async function syncIfPushed(ctx: RepoCtx, name: string): Promise<RepoRow | undef
   if (now - (lastSync.get(row.artifact_name) || 0) < SYNC_EVERY_MS) return row;
   lastSync.set(row.artifact_name, now);
   try {
-    const fresh = await syncRow(ctx, name);
+    const fresh = await syncHead(ctx, name);
     // The links have expired and this read came after: done until the next link
     if (now > Number(row.push_until) + PUSH_GRACE_MS) ctx.sql.exec("UPDATE repo SET push_until = NULL WHERE name = ? AND push_until = ?", name, row.push_until);
     return fresh;
@@ -1354,7 +1514,7 @@ const checkedEmpty = new Set<string>();
  *  every repo git may have moved without a commitFolder: a push link in
  *  use (syncIfPushed), or no last commit yet, read once per DO start (a
  *  push or an import whose read-back failed, from before push links kept
- *  push_until). commitFolder and syncRow are what set last_commit; this
+ *  push_until). commitFolder and syncHead are what set last_commit; this
  *  is the lazy fill for what came in by git. */
 export async function refreshRepos(ctx: RepoCtx): Promise<void> {
   if (!ctx.artifacts) return;
@@ -1363,19 +1523,27 @@ export async function refreshRepos(ctx: RepoCtx): Promise<void> {
   const due = rows.filter((r) => !locks.has(r.artifact_name) && (r.push_until || !checkedEmpty.has(r.artifact_name))).slice(0, REFRESH_MAX);
   await Promise.all(
     due.map((r) =>
-      serialized(r.artifact_name, async () => {
-        if (r.push_until) return syncIfPushed(ctx, r.name);
-        await syncRow(ctx, r.name);
-        checkedEmpty.add(r.artifact_name);
+      readHead(r.artifact_name, async () => {
+        const row = r.push_until ? await syncIfPushed(ctx, r.name) : await syncHead(ctx, r.name);
+        if (!r.push_until) checkedEmpty.add(r.artifact_name);
+        listLater(ctx, row);
+        return row;
       }).catch((e) => console.log("repo sync failed", errText(e)))
     )
   );
 }
 
-/** For the pages and repoHistory: the row, after syncIfPushed. */
+/** For the pages and repoHistory: the row, after syncIfPushed. While a
+ *  commit or restore holds the repo's lock, the row as it is: a page
+ *  doesn't wait for those. */
 async function freshRow(ctx: RepoCtx, row: RepoRow): Promise<RepoRow> {
-  if (!row.push_until) return row;
-  return (await serialized(row.artifact_name, () => syncIfPushed(ctx, row.name))) || row;
+  const key = row.artifact_name;
+  let fresh: RepoRow | undefined = row;
+  let sync = syncing.get(key);
+  if (!sync && row.push_until && !locks.has(key)) sync = readHead(key, () => syncIfPushed(ctx, row.name));
+  if (sync) fresh = (await sync.catch(() => undefined)) || row;
+  listLater(ctx, fresh);
+  return fresh;
 }
 
 // ---------- History ----------
@@ -1544,7 +1712,7 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ s
     await withRepo(ctx.artifacts, row.artifact_name, async (repo) => {
       const commit = await repo.readCommit(hash);
       if (!commit) throw new Error("That commit isn't in this repo.");
-      const t = await treeFiles(repo, commit.treeHash, MAX_COMMIT_FILES, true);
+      const t = await treeFiles(repo, row.artifact_name, commit.treeHash, MAX_COMMIT_FILES, true);
       wanted = t.files;
       wantedExec = t.exec;
       special = t.special;
@@ -1804,27 +1972,25 @@ function findRepo(sql: any, name: string): RepoRow | undefined {
  *  is "not found", as if it didn't exist). */
 const visible = (r: RepoRow | undefined, owner: boolean): r is RepoRow => !!r && (owner || Number(r.public) === 1);
 
-function fileCount(r: RepoRow): number {
-  try {
-    return Object.keys(JSON.parse(r.files || "{}")).length;
-  } catch {
-    return 0;
-  }
+/** files: how many the last commit has (null: not counted yet);
+ *  filesCut: the list stops there, the repo has more */
+function hostRepoOf(r: RepoRow): HostRepo {
+  const n = unlisted(r) ? null : repoFiles(r).size;
+  return { ...viewOf(r), files: n, ...(n !== null && n > MAX_COMMIT_FILES ? { files: MAX_COMMIT_FILES, filesCut: true } : {}) };
 }
 
-export function hostRepoList(sql: any, owner: boolean) {
-  return (listRepos(sql) as RepoView[])
-    .filter((r) => owner || r.public)
-    .map((r) => ({ ...r, files: fileCount(getRow(sql, r.name)!) }));
+export function hostRepoList(sql: any, owner: boolean): HostRepo[] {
+  return ([...sql.exec("SELECT * FROM repo ORDER BY created_at ASC")] as RepoRow[]).filter((r) => visible(r, owner)).map(hostRepoOf);
 }
 /** virtual: the company's files (files-repo.ts), no Git behind it */
-export type HostRepo = ReturnType<typeof hostRepoList>[number] & { virtual?: boolean };
+export type HostRepo = RepoView & { files: number | null; filesCut?: boolean; virtual?: boolean };
 /** The name of that one, at /repo/<slug>/files: no real repo can take it (reserveRow) */
 export const FILES_REPO = "files";
 
 /** What the repo pages show and read. The files of the last commit are the
- *  repo row's `files` (path -> blob sha, written by commitRow), so folder
- *  listings need no Artifacts call; file contents are read from Artifacts by
+ *  repo row's `files` (path -> blob sha), so folder listings need no
+ *  Artifacts call; not listed yet (just pushed) or too many for the row: the
+ *  folder itself is read (filesAt). File contents are read from Artifacts by
  *  blob sha (readBlob) and kept in memory a while (content-addressed, so a
  *  cached blob never goes stale). */
 export const MAX_TREE_ENTRIES = 1000;
@@ -1928,6 +2094,53 @@ function repoFiles(row: RepoRow): Map<string, string> {
   }
 }
 
+/** The files couldn't be read from Artifacts (503) */
+export class RepoUnavailable extends Error {}
+
+/** What a page at `path` needs of the last commit's files: the row's list,
+ *  or, when that isn't there yet or was cut off, what the repo itself has
+ *  at that path: the folder's files and folders, or the file. A folder in
+ *  it is listed as "<folder>/.", which is no path a visitor can ask for
+ *  (folderEntries leaves the "." out). */
+async function filesAt(ctx: RepoCtx, row: RepoRow, path: string): Promise<Map<string, string>> {
+  const list = repoFiles(row);
+  if (!row.last_commit || !row.tree_sha || (!unlisted(row) && list.size <= MAX_COMMIT_FILES)) return list;
+  if (list.has(path)) return list;
+  const isFile = (e: { type: string }) => e.type === "blob" || e.type === "exec";
+  /** null: a folder on the way couldn't be read by `read` */
+  const look = async (read: (hash: string) => TreeEntries | Promise<TreeEntries>): Promise<Map<string, string> | null> => {
+    const out = new Map<string, string>();
+    let entries = await read(row.tree_sha!);
+    const parts = path ? path.split("/") : [];
+    for (const [i, part] of parts.entries()) {
+      const e = entries?.find((x) => x.name === part);
+      if (e && isFile(e) && i === parts.length - 1) return out.set(path, e.hash);
+      if (entries && e?.type !== "tree") return out;
+      entries = e ? await read(e.hash) : null;
+    }
+    if (!entries) return null;
+    const prefix = path ? path + "/" : "";
+    // The folder is there, also when nothing in it can be listed (only submodules or links)
+    out.set(prefix + ".", "");
+    for (const e of entries) {
+      if (isFile(e)) out.set(prefix + e.name, e.hash);
+      else if (e.type === "tree") out.set(prefix + e.name + "/.", e.hash);
+    }
+    return out;
+  };
+  try {
+    const known = await look((hash) => cachedTree(row.artifact_name, hash));
+    if (known) return known;
+    if (!ctx.artifacts) throw new Error(NO_BINDING);
+    const read = await withRepo(ctx.artifacts, row.artifact_name, (repo) => look((hash) => readTreeCached(repo, row.artifact_name, hash)));
+    if (!read) throw new Error("a folder is missing in the repo");
+    return read;
+  } catch (e) {
+    console.log("repo folder read failed", errText(e));
+    throw new RepoUnavailable();
+  }
+}
+
 /** "" (the top folder) or a valid Git path; null otherwise. Lookups are by
  *  exact path in the row's file list, so nothing outside it can be named. */
 function pagePath(p: unknown): string | null {
@@ -1945,6 +2158,7 @@ export function folderEntries(files: Map<string, unknown>, path: string): HostEn
     if (!p.startsWith(prefix)) continue;
     found = true;
     const rest = p.slice(prefix.length);
+    if (rest === ".") continue;
     const i = rest.indexOf("/");
     if (i < 0) out.push({ name: rest, dir: false });
     else if (!dirs.has(rest.slice(0, i))) {
@@ -2036,10 +2250,6 @@ async function hostHistory(ctx: RepoCtx, row: RepoRow): Promise<HostCommit[] | n
   return commits;
 }
 
-function hostRepoOf(sql: any, row: RepoRow): HostRepo {
-  return hostRepoList(sql, true).find((r) => r.name === row.name)!;
-}
-
 /** A folder page (the repo page is its top folder), a redirect when the
  *  path is a file, or null when it isn't there for this visitor. */
 export async function hostRepoPage(ctx: RepoCtx, name: string, owner: boolean, path = ""): Promise<HostRepoPage | HostRedirect | null> {
@@ -2048,21 +2258,28 @@ export async function hostRepoPage(ctx: RepoCtx, name: string, owner: boolean, p
   const row = await freshRow(ctx, found);
   const p = pagePath(path);
   if (p === null) return null;
-  const files = repoFiles(row);
+  const files = await filesAt(ctx, row, p);
   if (p && files.has(p)) return { redirect: "blob", repo: row.name };
   const entries = folderEntries(files, p);
   if (!entries) return null;
-  let readme: HostReadme | null = null;
-  const readmeName = pickReadme(entries);
-  if (readmeName) {
+  const readmeOf = async (): Promise<HostReadme | null> => {
+    const readmeName = pickReadme(entries);
+    if (!readmeName) return null;
     const rp = p ? `${p}/${readmeName}` : readmeName;
     const sha = files.get(rp)!;
     const b = await readRepoBlob(ctx, row, sha, TEXT_VIEW_MAX);
     const text = b?.bytes ? decodeText(b.bytes) : null;
-    readme = { path: rp, sha, size: b?.size ?? 0, text };
-    if (text === null) readme.problem = !b ? "unavailable" : !b.bytes ? "large" : "binary";
-  }
-  return { repo: hostRepoOf(ctx.sql, row), path: p, entries: entries.slice(0, MAX_TREE_ENTRIES), entryTotal: entries.length, readme, ...(await pageHistory(ctx, row)) };
+    return { path: rp, sha, size: b?.size ?? 0, text, ...(text === null ? { problem: !b ? "unavailable" : !b.bytes ? "large" : "binary" } : {}) };
+  };
+  const [readme, history] = await Promise.all([readmeOf(), pageHistory(ctx, row)]);
+  return { repo: pageRepo(ctx, row), path: p, entries: entries.slice(0, MAX_TREE_ENTRIES), entryTotal: entries.length, readme, ...history };
+}
+
+/** The repo as its page shows it: with the file count when that came in
+ *  while the page was read (listLater) */
+function pageRepo(ctx: RepoCtx, row: RepoRow): HostRepo {
+  const now = unlisted(row) ? getRow(ctx.sql, row.name) : undefined;
+  return hostRepoOf(now && now.artifact_name === row.artifact_name && now.last_commit === row.last_commit ? now : row);
 }
 
 /** The commits a page shows, and whether there are more. */
@@ -2079,11 +2296,11 @@ export async function hostBlobPage(ctx: RepoCtx, name: string, owner: boolean, p
   const row = await freshRow(ctx, found);
   const p = pagePath(path);
   if (!p) return null;
-  const files = repoFiles(row);
+  const files = await filesAt(ctx, row, p);
   const sha = files.get(p);
   if (!sha) return folderEntries(files, p) ? { redirect: "tree", repo: row.name } : null;
   const b = await readRepoBlob(ctx, row, sha, withContent ? TEXT_VIEW_MAX : 0);
-  return { repo: hostRepoOf(ctx.sql, row), path: p, sha, size: b?.size ?? 0, content: b?.bytes ? bytesToBase64(b.bytes) : null, ...(b ? {} : { unavailable: true }) };
+  return { repo: pageRepo(ctx, row), path: p, sha, size: b?.size ?? 0, content: b?.bytes ? bytesToBase64(b.bytes) : null, ...(b ? {} : { unavailable: true }) };
 }
 
 /** A file for the raw endpoint: its bytes (small, cached) or the Blob
@@ -2098,7 +2315,7 @@ export async function hostRawFile(
   if (!visible(found, owner)) return null;
   const row = await freshRow(ctx, found);
   const p = pagePath(path);
-  const sha = p ? repoFiles(row).get(p) : undefined;
+  const sha = p ? (await filesAt(ctx, row, p)).get(p) : undefined;
   if (!sha) return null;
   const b = await readRepoBlob(ctx, row, sha, RAW_MAX, true);
   if (!b) return { unavailable: true };
@@ -2118,7 +2335,7 @@ export async function hostCommits(ctx: RepoCtx, name: string, owner: boolean): P
   const found = findRepo(ctx.sql, name);
   if (!visible(found, owner)) return null;
   const row = await freshRow(ctx, found);
-  return { repo: hostRepoOf(ctx.sql, row), ...(await pageHistory(ctx, row)) };
+  return { repo: pageRepo(ctx, row), ...(await pageHistory(ctx, row)) };
 }
 
 /** The Public switch on the repo page (an admin or the owner: the worker
@@ -2134,7 +2351,7 @@ export async function setRepoPublic(ctx: RepoCtx, name: string, isPublic: boolea
   }
   ctx.sql.exec("UPDATE repo SET public = ? WHERE name = ?", isPublic ? 1 : 0, row.name);
   if (!isPublic) await revokeProxyTokens(ctx, row.artifact_name);
-  return { repo: hostRepoList(ctx.sql, true).find((r) => r.name === row.name)! };
+  return { repo: hostRepoOf(getRow(ctx.sql, row.name)!) };
 }
 
 /** "Delete repository" on the repo page (an admin or the owner: the worker
@@ -2285,9 +2502,11 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
   };
 }
 
-/** Drop a deleted repo's history and file contents from memory. */
+/** Drop a deleted repo's history, folders and file contents from memory. */
 function forgetRepoCaches(artifactName: string) {
   HISTORY_CACHE.delete(artifactName);
+  listFailed.delete(artifactName);
+  for (const k of [...TREE_CACHE.keys()]) if (k.startsWith(artifactName + ":")) dropTree(k);
   for (const [k, v] of BLOB_CACHE) {
     if (!k.startsWith(artifactName + ":")) continue;
     BLOB_CACHE.delete(k);
@@ -2374,6 +2593,15 @@ export async function gitReadCredentials(ctx: RepoCtx, name: string, refresh = f
  *  x-repos-owner ("may see private repos and do this action") is set by the
  *  worker alone, after it checked who asks (repos-host.ts). */
 export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: URL, onChange?: () => void): Promise<Response> {
+  try {
+    return await repoHostRoute(ctx, request, url, onChange);
+  } catch (e) {
+    if (e instanceof RepoUnavailable) return Response.json({ error: "Unavailable" }, { status: 503 });
+    throw e;
+  }
+}
+
+async function repoHostRoute(ctx: RepoCtx, request: Request, url: URL, onChange?: () => void): Promise<Response> {
   const sql = ctx.sql;
   const owner = request.headers.get("x-repos-owner") === "1";
   const route = url.pathname.slice("/repos-host/".length);

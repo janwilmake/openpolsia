@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, founders, placeNow, placeOf, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, localOrdersRead, founders, placeNow, placeOf, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { connectPage, connectPost } from "../src/platform/connect-setup";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
 import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
@@ -159,7 +159,8 @@ await test("the first post on the first day (Jan, 19 Dec 2026): before the page 
   assert.equal(go({}, { company: false }), "company");
   // Their AI shows the post and asks; the dashboard has its own short line
   const ai = aiStepOf("social", { origin: "https://openpolsia.com" })!;
-  assert.match(ai.next, /show it whole, then ask "Shall we put this on your LinkedIn\?"/);
+  assert.match(ai.next, /the finished post itself.*"Shall we put this on your LinkedIn\?".*It goes out once they approve it, or under a posting rule they turned on/);
+  assert.doesNotMatch(ai.next, /\b(write it|show it|then ask|always|must)\b/i, "what helps, not an order");
   assert.match(ai.yes!, /^connect that one account, then make this post a card/);
   assert.equal(stepOfId("social")!.next, "Put out your first post.");
 });
@@ -704,6 +705,67 @@ await test("/connect with Claude as the connection used last: no Bluesky button,
   assert.doesNotMatch(await page(), /bluesky/i);
   assert.match(JSON.stringify(await post("bluesky")), /can't be connected through Claude for now/);
   assert.match(JSON.stringify(await post("mastodon")), /"to":"\/connect\/mastodon\//, "the others stay");
+});
+
+await test("where Stripe takes no businesses: orders another way instead of Get paid, until that is live; payments aren't open setup there", async () => {
+  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, social: at(16), posted: at(15), ideasOn: at(1), ...m }, { ...none, ...n }, { now: NOW, waitlist: true }).step;
+  assert.equal(go({}), "pay");
+  assert.equal(go({}, { noStripe: true }), "order");
+  assert.equal(go({ order: at(0.5) }, { noStripe: true }), null);
+  // A business registered elsewhere: Stripe's form as for anyone
+  assert.equal(go({ payForm: at(1) }, { noStripe: true }), "payForm");
+  assert.equal(go({ payForm: at(1), payDone: at(1), payReady: at(1) }, { noStripe: true }), "offer");
+  const ai = aiStepOf("order", { origin: "https://openpolsia.com", chatgpt: true })!;
+  assert.match(ai.yes!, /without Stripe.*local-orders\.md/);
+  assert.ok(!ai.link, "never Stripe's form");
+
+  // A client's company may be in another country than the founder
+  assert.equal(go({}, { noStripe: true, client: true }), "pay");
+
+  // From the tables: the country they signed up from, and the recipe read before a page was put live
+  for (const [id, country] of [["zim", "ZW"], ["ned", "NL"], ["nix", null]] as const) {
+    user(id, 30), company(id, 29), live(id, 28);
+    grant(id, 29, { last_used_at: at(0.1) });
+    main.prepare(`UPDATE "user" SET country = ? WHERE id = ?`).run(country, id);
+    call(id, "testAppWrite", 20);
+    put("social_account", { company_id: `c-${id}`, network: "x", connected_at: at(15) });
+    put("ideas_run", { user_id: id, at: at(5), day: at(5).slice(0, 10), asked: 0 });
+    put("ideas_run", { user_id: id, at: at(4), day: at(4).slice(0, 10), asked: 0 });
+  }
+  const stepNow = async (id: string) => (await step(id)).companies.get(`c-${id}`)!.place.step;
+  assert.deepEqual([await stepNow("zim"), await stepNow("ned"), await stepNow("nix")], ["order", "pay", "pay"], "no country known: as before");
+  const o = { origin: "https://openpolsia.com", voice: false, pay: true };
+  assert.deepEqual([(await setupOf(env, "zim", { ...o, company: "c-zim" }))?.open, (await setupOf(env, "ned", { ...o, company: "c-ned" }))?.open], [[], ["pay"]]);
+  // Payments begun with a country they named, its card still waiting: open setup, as the step says
+  call("zim", "setupPayments", 2);
+  assert.equal(await stepNow("zim"), "payForm");
+  assert.deepEqual((await setupOf(env, "zim", { ...o, company: "c-zim" }))?.open, ["pay"]);
+  main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-zim' AND tool = 'setupPayments'`);
+  // A page put live before the recipe was read, a preview, another company's page: still open
+  call("zim", "promoteApp", 3, { args: '{"app":"site"}' });
+  await recordFunnel(DB, "zim", "orders_read", { feature: "c-zim", companyId: "c-zim", at: at(2.5) });
+  call("zim", "deployApp", 1.4, { args: '{"name":"site"}' });
+  put("company", { id: "c-zim2", user_id: "zim", name: "Zim 2", method: "describe", slug: "zim2", created_at: at(28) });
+  call("zim", "promoteApp", 1.35, { company_id: "c-zim2", args: '{"app":"site"}' });
+  assert.equal(await stepNow("zim"), "order");
+  assert.equal((await step("zim")).companies.get("c-zim2")!.milestones.order, undefined, "read for the first one");
+  call("zim", "deployApp", 1.3, { args: '{"name":"site","goLive":true}' });
+  assert.equal(await stepNow("zim"), null);
+  // What counts as reading it: asked for by name, any way to write the file; the file loaded by itself only on the step
+  const reads = (u: string) => (main.prepare(`SELECT feature FROM funnel_event WHERE user_id = ? AND kind = 'orders_read' ORDER BY feature`).all(u) as any[]).map((r) => r.feature);
+  await localOrdersRead(DB, "ned", { file: "payments.md", asked: true });
+  await localOrdersRead(DB, "ned", { file: undefined, asked: true });
+  await localOrdersRead(DB, "ned", { file: "skill://launch/local-orders.md", asked: false });
+  assert.deepEqual(reads("ned"), []);
+  await localOrdersRead(DB, "ned", { file: "launch/local-orders.md", companyId: "c-ned", asked: true });
+  assert.deepEqual(reads("ned"), ["c-ned"]);
+  put("founder_step", { user_id: "nix", step: "live", milestones: "{}", companies: '{"c-nix":{"step":"order","m":{}}}', updated_at: at(0) });
+  await localOrdersRead(DB, "nix", { file: "skill://launch/local-orders.md", asked: false });
+  assert.deepEqual(reads("nix"), [""]);
+  // Kept when the calls are forgotten
+  await founderStepTick(env, NOW);
+  main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-zim'`);
+  assert.equal((await step("zim")).companies.get("c-zim")!.milestones.order, at(1.3));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

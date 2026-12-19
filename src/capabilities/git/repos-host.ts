@@ -856,9 +856,11 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
     const to = (k: string, repo: string) => (!path ? `${origin}/${repo}` : `${origin}/${repo}/${k}/${encodePath(path)}`);
     // Known only to someone who may see the repo, and a file can become a
     // folder: never cached (a shared cache would tell a visitor it exists)
+    const busy = () => html(503, reposMessagePageHTML("Please try again", "This repository can't be read right now. Please try again in a moment."));
     const moved = (location: string) => new Response(null, { status: 302, headers: { Location: location, "Cache-Control": "no-store" } });
     if (kind === "tree") {
       const res = await callDO("repo?" + q, member);
+      if (res.status === 503) return busy();
       if (res.ok) {
         const page = (await res.json()) as HostRepoPage | HostRedirect;
         if ("redirect" in page) return moved(to(page.redirect, page.repo));
@@ -869,6 +871,7 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
       // Images, PDFs, audio and video are shown from the raw host; other files come with their content
       const inline = inlineFile(path);
       const res = await callDO(`blob?${q}&content=${isRasterImage(path) || inline ? "0" : "1"}`, member);
+      if (res.status === 503) return busy();
       if (res.ok) {
         const page = (await res.json()) as HostBlobPage | HostRedirect;
         if ("redirect" in page) return moved(to(page.redirect, page.repo));

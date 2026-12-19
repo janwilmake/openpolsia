@@ -21,7 +21,7 @@ export const STRIPE_COUNTRIES = [
 ] as const;
 
 /** US territories: a business there signs up with Stripe as United States */
-const US_TERRITORIES = new Set(["PR", "GU", "VI", "AS", "MP", "UM"]);
+export const US_TERRITORIES = new Set(["PR", "GU", "VI", "AS", "MP", "UM"]);
 /** Through Paystack, Stripe's company there (its own sign-up, not ours) */
 const PAYSTACK = new Set(["CI", "GH", "KE", "NG", "ZA"]);
 const SET = new Set<string>(STRIPE_COUNTRIES);

@@ -335,13 +335,15 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
   main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_2', 'h2', 'c-rco', 'r-invold@example.com', 'member', 'r-co', ?, ?)`).run(iso(T - 9 * DAY), T - DAY);
   founder("r-de"); event("r-de", "interview_ai", "claude", T - 2 * DAY); event("r-de", "start_fetched", "claude", T - 2 * DAY);
   founder("r-unread", { brand: "firmkit" }); event("r-unread", "interview_ai", "grok-bot", T - 2 * DAY);
+  founder("r-other"); event("r-other", "interview_ai", "claude", T - 2 * DAY); event("r-other", "start_fetched", "other", T - 2 * DAY);
+  founder("r-gother"); event("r-gother", "interview_ai", "grok-bot", T - 2 * DAY); event("r-gother", "start_fetched", "other", T - 2 * DAY);
   main.prepare(`INSERT INTO start_flow (user_id, started_at, lang, updated_at) VALUES ('r-de', ?, 'de', ?)`).run(iso(T), iso(T));
 
   resend = [];
   const sent = await sendConnectReminders(env, T);
   const to = resend.map((r) => r.body.to[0]).sort();
-  assert.deepEqual(to, ["r-back", "r-claude", "r-de", "r-grok", "r-invold", "r-mailed", "r-nl", "r-token", "r-unread"].map((id) => `${id}@example.com`), "an open invite: not this; an expired one: as anyone");
-  assert.equal(sent, 9);
+  assert.deepEqual(to, ["r-back", "r-claude", "r-de", "r-gother", "r-grok", "r-invold", "r-mailed", "r-nl", "r-other", "r-token", "r-unread"].map((id) => `${id}@example.com`), "an open invite: not this; an expired one: as anyone");
+  assert.equal(sent, 11);
   const of = (id: string) => resend.find((r) => r.body.to[0] === `${id}@example.com`)!;
 
   const c = of("r-claude");
@@ -368,6 +370,8 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
   assert.equal(of("r-de").body.subject, "Dein Plan ist nur einen Schritt entfernt", "the start flow's language; read, not finished as far as we know");
   assert.match(of("r-de").body.text, /^Beende dein Interview mit Claude, verbinde dann OpenPolsia und fang mit deinem Plan an\./);
   assert.equal(of("r-unread").body.subject, "Let your AI make your plan", "no AI read it: the interview, not the connect page");
+  assert.equal(of("r-other").body.subject, "Let your AI make your plan", "Claude names itself: an unnamed fetch may be the founder opening the link");
+  assert.equal(of("r-gother").body.subject, "Your plan is one step away", "Grok often doesn't name itself: that counts as read");
   assert.match(of("r-unread").body.text, /\n\nStart the interview: https:\/\/firmkit\.ai\/start\/interview\n\nAlready have your plan in a chat\? /);
   assert.ok(!of("r-unread").body.text.includes("/add"), "not the connect page");
   assert.match(of("r-unread").body.html, /<a href="https:\/\/firmkit\.ai\/start\/interview"[^>]*>Start the interview<\/a>/, "the button");
