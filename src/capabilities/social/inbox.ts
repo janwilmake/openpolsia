@@ -549,12 +549,15 @@ async function pollOne(env: Env, r: PollRow, now: number): Promise<number> {
   const msgs = Array.isArray(got) ? got : got.messages;
   // The provider's own cursor (read past what it left out), else the last message's
   const cursor = (!Array.isArray(got) && typeof got.cursor === "string" && got.cursor ? got.cursor.slice(0, 500) : null) || cursorAfter(msgs);
+  const done = Array.isArray(got) ? undefined : got.done;
   if (!msgs.length) {
     if (cursor && cursor !== inbox_cursor) await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { cursor });
+    await done?.();
     return 0;
   }
   const added = await ingestSocialMessages(env, r.company_id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key })));
   if (cursor) await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { cursor });
+  await done?.();
   return added;
 }
 
