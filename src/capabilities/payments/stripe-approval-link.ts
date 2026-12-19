@@ -357,7 +357,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   // ... and to the accounts it named, or marked only when the page said so
   const targets = current ? await postTargets(env, company.id, current.card) : null;
   if (targets && form.get("to") !== targets.to) {
-    return pageOf("It changed", "Where this post goes changed since you opened this page (an account was connected or disconnected). Nothing was posted: open it again and look.", 409);
+    return pageOf("It changed", "Since you opened this page, where this post goes changed (an account was connected or disconnected), or it was tried already. Nothing was posted now: open it again and look.", 409);
   }
   // An ad campaign: the boxes ticked, stored with the approval before it is decided (the link stays unused when they aren't)
   const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), ipCountry, ipRegion: String((request as any).cf?.regionCode || ""), userAgent: request.headers.get("user-agent") } : null;

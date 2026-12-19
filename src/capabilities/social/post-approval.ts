@@ -10,7 +10,8 @@
 // them out of the words it compares (the hash in the form covers them).
 import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, postSchedule, tiktokConsent, tiktokSettingsOf, type Card, type PostPublisher } from "../../platform/cards";
 import { moreRows, postsFromAccount } from "./post-settings";
-import { accountLabel, accountPerson, channelAccount, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
+import { accountLabel, accountPerson, channelAccount, cleanLabel, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
+import { unipileByChannel } from "./unipile";
 import { mediaLink } from "./social-meta";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { escapeHtml, type Env } from "../../platform/types";
@@ -103,10 +104,12 @@ const MEDIA_TTL_MS = 15 * 60_000;
 const linkedVersion = (path: string, print = "") => (print.startsWith("doc:") ? { path, kind: "doc" as const, etag: print } : { path, kind: "file" as const, ...(print.startsWith("etag:") ? { etag: print.slice(5) } : {}) });
 
 /** Where approving a post card posts it now (as mcp-apps.ts cardView), and
- *  whether it only marks it as posted. to: the very accounts, as one hash:
- *  one connected, gone or become the default since the page was made posts
- *  nothing (approvalPage). */
-export async function postTargets(env: Env, companyId: string, card: Pick<Card, "payload"> & { proposed_by?: string | null }): Promise<{ postsTo: string[]; posted: string[]; labels: Record<string, string>; markOnly: boolean; to: string }> {
+ *  whether it only marks it as posted. to: the very accounts (the network's
+ *  own id: another account can take over a key, social.ts saveAccount) and
+ *  what an earlier try gave, as one hash: one connected, gone, replaced or
+ *  become the default since the page was made posts nothing, and neither
+ *  does a page from before a try that may have posted (approvalPage). */
+export async function postTargets(env: Env, companyId: string, card: Pick<Card, "payload"> & { proposed_by?: string | null; result?: string | null }): Promise<{ postsTo: string[]; posted: string[]; labels: Record<string, string>; markOnly: boolean; to: string }> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
   const posted = p._posted && typeof p._posted === "object" ? Object.keys(p._posted) : [];
@@ -118,12 +121,18 @@ export async function postTargets(env: Env, companyId: string, card: Pick<Card, 
   const accounts = await Promise.all(
     postsTo.map(async (ch) => {
       const row = await channelAccount(env.DB, companyId, ch, card.proposed_by);
-      // Named by its handle, also the default one: a yes in the chat is to these words (confirm-in-chat.ts)
-      if (row && (row.handle || !accountPerson(row))) labels[ch] = accountLabel(row, false, true);
-      return [ch, row?.account_key ?? ""];
+      if (!row) {
+        const u = await unipileByChannel(env.DB, companyId, ch);
+        return [ch, u?.account_key ?? "", u?.unipile_id ?? "", u?.provider_user_id ?? ""];
+      }
+      // Named, also the default one: by its handle, else the name on the account
+      const name = cleanLabel(row.name);
+      if (row.handle) labels[ch] = accountLabel(row, false, true);
+      else if (name && !accountPerson(row)) labels[ch] = `${NETWORK_LABEL[row.network] || row.network} (${name})`;
+      return [ch, row.account_key, row.account_id, row.pds ?? ""];
     })
   );
-  const to = (await sha256Hex(JSON.stringify([accounts, markOnly]))).slice(0, 32);
+  const to = (await sha256Hex(JSON.stringify([accounts, markOnly, card.result || ""]))).slice(0, 32);
   return { postsTo, posted, labels, markOnly, to };
 }
 

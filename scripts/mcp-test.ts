@@ -168,7 +168,7 @@ import { instructionsHTML, safeLink, MAX_INSTRUCTIONS } from "../src/mcp/pages/s
 import { SECRET_PAGE_HEADERS, secretFormHTML } from "../src/mcp/pages/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
-import { decideCard } from "../src/platform/cards";
+import { decideCard, resetInterruptedActionCards } from "../src/platform/cards";
 import { saveAccount, socialPublisher } from "../src/capabilities/social/social";
 import { docImage } from "../src/capabilities/social/social-meta";
 import { cleanRuleInput, postRuleCard, postRuleCardActions, ruleChannels, ruleGap } from "../src/capabilities/social/post-rule";
@@ -7246,7 +7246,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     hide();
     let off = await press(w4, founder, { decision: "approve", ...wentTo });
     assert.equal(off.status, 409, "the account is gone: not marked as posted");
-    assert.match(await off.text(), /Where this post goes changed/);
+    assert.match(await off.text(), /where this post goes changed/);
     page4 = await readAgain();
     assert.match(page4, /Mark as posted/);
     const byHand = { seen: seenFor(page4, w4), to: toFor(page4, w4) };
@@ -7266,6 +7266,12 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.notEqual(words4, "X (@other4)");
     assert.equal((await press(w4, founder, { decision: "approve", ...wentTo })).status, 409, "not on another account than shown");
     main.exec(`UPDATE social_account SET account_key = '${was4.account_key}', handle = ${was4.handle === null ? "NULL" : `'${was4.handle}'`} WHERE company_id = 'c1' AND account_key = 'other4key'`);
+    // Another account signed in over it, under the same key and handle (social.ts saveAccount): not posted there
+    const id4 = (q(`SELECT account_id FROM social_account WHERE company_id = 'c1' AND account_key = '${was4.account_key}'`)[0] as any).account_id;
+    main.exec(`UPDATE social_account SET account_id = 'someone-else' WHERE company_id = 'c1' AND account_key = '${was4.account_key}'`);
+    assert.equal((await press(w4, founder, { decision: "approve", ...wentTo })).status, 409, "the same key, another account");
+    main.exec(`UPDATE social_account SET account_id = '${id4}' WHERE company_id = 'c1' AND account_key = '${was4.account_key}'`);
+    assert.equal(tweets.length, n4);
     // The company's object stops before the card is taken: it waits in the list again
     linkDecisionStops = true;
     const crashed = await press(w4, founder, { decision: "approve", ...wentTo }).then((r: Response) => r.status, () => 500);
@@ -7276,6 +7282,25 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     // An earlier try's outcome is said; media that is gone: why, and Reject, in the list and on its page
     companies.c1.sql.exec("UPDATE card SET result = 'This was interrupted.' WHERE id = ?", w4);
     assert.match(await readAgain(), /<strong>Last time:<\/strong> This was interrupted\./);
+    // ... so a page from before that try posts nothing (it may have gone out)
+    off = await press(w4, founder, { decision: "approve", ...wentTo });
+    assert.equal(off.status, 409, "an old page after a try");
+    assert.match(await off.text(), /it was tried already/);
+    assert.equal(tweets.length, n4);
+    // Two interrupted tries never read the same
+    const realNow = Date;
+    const said = new Set<string>();
+    for (const t of ["2026-12-19T10:00:00Z", "2026-12-19T10:00:05Z"]) {
+      globalThis.Date = class extends realNow { constructor(...a: any[]) { super(...((a.length ? a : [t]) as [string])); } } as any;
+      try {
+        companies.c1.sql.exec("UPDATE card SET status = 'sending' WHERE id = ?", w4);
+        resetInterruptedActionCards(companies.c1.sql);
+      } finally {
+        globalThis.Date = realNow;
+      }
+      said.add(String(([...companies.c1.sql.exec("SELECT result FROM card WHERE id = ?", w4)] as any[])[0].result));
+    }
+    assert.equal(said.size, 2);
     companies.c1.sql.exec("UPDATE card SET payload = json_set(payload, '$.media', json('[\"gone/away.png\"]')) WHERE id = ?", w4);
     for (const path of ["/approvals", `/approvals/${entryOf(w4).id}`]) {
       const h = await (await get(path, founder)).text();
