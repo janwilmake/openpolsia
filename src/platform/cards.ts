@@ -204,7 +204,7 @@ export const tiktokConsent = (t: TikTokSettings) =>
  *  untrusted email: they can only be email replies to that email. mcp:
  *  an outside agent the founder connected (proposeCard over MCP); only the
  *  founder decides those, and deciding one starts no task. meeting: a
- *  follow-up drafted by the platform from a call's summary (meet-notes.ts):
+ *  follow-up drafted by the platform from a call (meet-notes.ts):
  *  the guests' words, shown as untrusted like customer email. */
 export type CardOrigin = "operator" | "customer_email" | "mcp" | "meeting";
 

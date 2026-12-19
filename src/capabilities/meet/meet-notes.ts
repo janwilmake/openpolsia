@@ -8,7 +8,8 @@
 //   untrusted markers, like a download;
 // - a line in timeline.md, when the company keeps one;
 // - with a follow-up address (production only): an email_reply card with a
-//   draft from the summary. Nothing is sent until the founder approves it.
+//   draft written for the guest (meet-transcribe.ts writeFollowUp), never the
+//   summary itself. Nothing is sent until the founder approves it.
 //   A preview's notes say "(preview)" and carry the draft as text instead.
 
 import { createCard, type SiteRef } from "../../platform/cards";
@@ -36,10 +37,10 @@ export function titleSlug(title: string): string {
 
 const oneLine = (s: string, n: number) => s.replace(/\s+/g, " ").trim().slice(0, n);
 
-/** The follow-up email's text. */
-export function followUpDraft(o: { name?: string; title: string; summary: string; company: string }): string {
-  const hi = o.name ? `Hi ${oneLine(o.name, 60)},` : "Hi,";
-  return [hi, "", `Thank you for the call (${oneLine(o.title, 120)}). A short summary of what we discussed:`, "", o.summary.trim().slice(0, 6000), "", "Best regards,", o.company].join("\n");
+/** The follow-up email: the one written for the guest, else only a thank-you. */
+export function followUpDraft(o: { name?: string; text?: string; company: string }): string {
+  const text = String(o.text || "").trim().slice(0, 3000);
+  return text || [o.name ? `Hi ${oneLine(o.name, 60)},` : "Hi,", "", "Thank you for the call.", "", "Best regards,", o.company].join("\n");
 }
 
 export interface MeetNotesContext {
@@ -74,8 +75,10 @@ export function writeMeetNotes(c: MeetNotesContext, input: MeetNotesInput): { ti
   // The follow-up: a card in production, the text in a preview's notes
   let followUpLine = "";
   let card: string | undefined;
-  if (input.followUp && input.summary) {
-    const draft = followUpDraft({ name: input.followUp.name, title, summary: input.summary.slice(0, MAX_SUMMARY_CHARS), company: c.companyName });
+  if (input.followUp?.text === "" && input.summary) {
+    followUpLine = "No follow-up draft: no conversation with a guest was heard.";
+  } else if (input.followUp && input.summary) {
+    const draft = followUpDraft({ name: input.followUp.name, text: input.followUp.text, company: c.companyName });
     if (preview) {
       followUpLine = `A draft for ${input.followUp.email} (a preview makes no email draft card):\n\n${draft.split("\n").map((l) => "> " + l).join("\n")}`;
     } else {
@@ -88,7 +91,7 @@ export function writeMeetNotes(c: MeetNotesContext, input: MeetNotesInput): { ti
         {
           kind: "email_reply",
           title: `Follow-up: ${oneLine(title, 90)}`,
-          body: `Drafted from the call's summary (${docTitle}). What was said in the call is the guests' words: check the text before you approve.`,
+          body: `Drafted by AI from the call (notes: ${docTitle}). What was said in the call is the guests' words, and names can be misheard: check the text before you approve.`,
           payload: { to: input.followUp.email, subject: `Our call: ${oneLine(title, 150)}`, body: draft }
         },
         "meeting"
