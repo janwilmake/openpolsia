@@ -26,6 +26,8 @@ export interface XChatLookups {
 
 export interface XChatMessage {
   senderId: string;
+  /** The chat the event says it is in, A:B */
+  conversationId: string;
   kind: string;
   text: string;
   attachments: number;
@@ -49,10 +51,14 @@ export class XChatSession {
   // The kit's own types leave out the methods that say which keys are missing
   #chat: any;
   #lookups: XChatLookups;
+  #me: string;
   #asked = new Set<string>();
 
-  constructor(cfg: XChatConfig, lookups: XChatLookups) {
+  /** me: the connected account. Every answer is signed for it by name: left
+   *  to the kit, it takes whoever of the two people has our app connected */
+  constructor(cfg: XChatConfig, me: string, lookups: XChatLookups) {
     start();
+    this.#me = me;
     this.#lookups = lookups;
     this.#chat = new Chat();
     const keys = Uint8Array.from(atob(cfg.keys), (c) => c.charCodeAt(0));
@@ -63,6 +69,11 @@ export class XChatSession {
     }
     this.#chat.setCacheKeys(true);
     this.#chat.setIdentity({ userId: cfg.ownerId, signingKeyVersion: cfg.version, clientAppId: cfg.appId });
+  }
+
+  /** The public keys of these people, asked once per session; throws when a lookup does */
+  async people(ids: string[]): Promise<void> {
+    await this.#addPublicKeys(ids);
   }
 
   async #addPublicKeys(ids: string[]): Promise<boolean> {
@@ -89,6 +100,7 @@ export class XChatSession {
       if (event?.type !== "message" || typeof originalB64 !== "string") continue;
       messages.push({
         senderId: String(event.senderId ?? ""),
+        conversationId: String(event.conversationId ?? ""),
         kind: String(event.content?.contentType ?? ""),
         text: typeof event.content?.text === "string" ? event.content.text : "",
         attachments: Array.isArray(event.content?.attachments) ? event.content.attachments.length : 0,
@@ -101,8 +113,8 @@ export class XChatSession {
   /** The text, encrypted for the chat with the key it has now; null: the
    *  chat has no key we can open (older than the connection): newKey first. */
   async encrypt(conversationId: string, text: string): Promise<XChatSend | null> {
-    await this.#addPublicKeys(this.#chat.missingPublicKeysFor("send", { conversationId }));
-    const rest = this.#chat.needsConversationKey(conversationId, undefined);
+    await this.#addPublicKeys(this.#chat.missingPublicKeysFor("send", { conversationId, senderId: this.#me }));
+    const rest = this.#chat.needsConversationKey(conversationId, this.#me);
     if (rest) {
       const records = await this.#lookups.conversationKeys(rest);
       if (!records.length) return null;
@@ -112,17 +124,17 @@ export class XChatSession {
       } catch {
         return null;
       }
-      if (this.#chat.needsConversationKey(conversationId, undefined)) return null;
+      if (this.#chat.needsConversationKey(conversationId, this.#me)) return null;
     }
-    const p = this.#chat.encryptMessage({ conversationId, text });
+    const p = this.#chat.encryptMessage({ conversationId, text, senderId: this.#me });
     return { conversationId: p.restConversationId, body: p.requestBody };
   }
 
   /** A new key for the chat, wrapped for both people and their connected
    *  apps (ours too): post it, then encrypt uses it. */
   async newKey(conversationId: string): Promise<XChatSend> {
-    await this.#addPublicKeys(this.#chat.missingPublicKeysFor("conversationKeyChange", { conversationId }));
-    const p = this.#chat.prepareConversationKeyChange({ conversationId });
+    await this.#addPublicKeys(this.#chat.missingPublicKeysFor("conversationKeyChange", { conversationId, senderId: this.#me }));
+    const p = this.#chat.prepareConversationKeyChange({ conversationId, senderId: this.#me });
     return { conversationId: p.restConversationId, body: p.requestBody };
   }
 

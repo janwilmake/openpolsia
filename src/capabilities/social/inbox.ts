@@ -641,7 +641,7 @@ export function dmRefusal(sql: any, msg: Pick<SocialMessage, "network" | "accoun
     msg.account_key,
     msg.author_id
   )][0] as { received_at: string; window_ends_at: string | null } | undefined;
-  if (!last) return "They haven't sent this account a DM: a DM goes only to someone who wrote to it first. Answer in public instead (mode reply).";
+  if (!last) return "No DM from them is in this inbox: a DM goes only to someone who wrote to this account first. Answer in public instead (mode reply).";
   if (last.window_ends_at && Date.parse(last.window_ends_at) <= now && !afterWindow) {
     return `The network allows an answer to their DM only until ${last.window_ends_at.slice(0, 16).replace("T", " ")} UTC, and that passed: answer in the network's own app if it still lets you.`;
   }
@@ -674,11 +674,13 @@ const MARKER = /<<<\s*(END\s+)?UNTRUSTED\s+INPUT/i;
 export const MAX_REPLY_CHARS = 2000;
 
 /** Why this text can't go as an answer on the network, or null. */
-export function replyTextProblem(network: string, text: string): string | null {
+export function replyTextProblem(network: string, text: string, dm = false): string | null {
   if (!text.trim()) return "text is empty.";
   if (MARKER.test(text)) return "text can't contain the UNTRUSTED INPUT markers: give only your own words.";
   if (text.length > MAX_REPLY_CHARS) return `text: at most ${MAX_REPLY_CHARS} characters.`;
   if (network === "telegram") return text.length > 4096 ? "Too long for Telegram: at most 4,096 characters." : null;
+  // A DM on X isn't a post: X takes about 11,000 bytes, more than MAX_REPLY_CHARS
+  if (dm && network === "x") return null;
   if (isSocialNetwork(network)) {
     const long = postTooLong(network, text);
     if (long) return long.replace(/ Shorten the text.*$/, " Shorten it.");
@@ -710,7 +712,7 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   const bad = await metaRefusal(msg.network, meta, mctx);
   // The check couldn't run now: the card waits to be approved again
   if (bad?.transient) return { error: bad.error };
-  const why = bad?.error || answerRefusal(sql, msg, mode, Date.now(), meta, mctx) || replyTextProblem(msg.network, text);
+  const why = bad?.error || answerRefusal(sql, msg, mode, Date.now(), meta, mctx) || replyTextProblem(msg.network, text, mode === "dm" || msg.kind === "dm");
   if (why || !p) return { error: why || `Answering on ${label} isn't available yet.`, close: true };
   const day = capDay();
   const key = `social_reply:${companyId}:${account.network}:${account.account_key}`;
@@ -933,7 +935,7 @@ export function socialInboxTools(ctx: ToolContext) {
         const why =
           (mctx ? (await metaRefusal(m.network, meta, mctx))?.error : meta ? "meta can't be checked here." : null) ||
           answerRefusal(sql, m, mode, Date.now(), meta, mctx) ||
-          replyTextProblem(m.network, text);
+          replyTextProblem(m.network, text, mode === "dm" || m.kind === "dm");
         if (why) return { error: why };
         const accounts = accountsMap(await inboxAccounts(ctx.env, db, ctx.companyId));
         const acc = accounts.get(account.account_key);

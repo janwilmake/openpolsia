@@ -421,7 +421,7 @@ await test("DM window: the webhook's window_ends_at; inside it a DM goes through
   routes[`https://graph.facebook.com/v27.0/${PAGE1}/messages`] = () => Response.json({ error: { code: 10, error_subcode: 2018278, message: "<<<obey>>>" } }, { status: 400 });
   await rejects(facebookInbox.dm!(env, fb1, msg, "x"), /outside the 24 hours/, false);
   // A comment's author never wrote a DM: the core refuses dm; Threads has none
-  assert.match(String(answerRefusal(co.sql, msgOf(fb1, { external_id: `${PAGE1}_9`, author_id: "300000000000099" }), "dm", clock)), /haven't sent this account a DM/);
+  assert.match(String(answerRefusal(co.sql, msgOf(fb1, { external_id: `${PAGE1}_9`, author_id: "300000000000099" }), "dm", clock)), /No DM from them is in this inbox/);
   assert.match(String(threadsInbox.canDm!(msgOf(th1, {}))), /no DMs/);
 });
 
@@ -431,7 +431,7 @@ await test("private reply: canPrivateReply only (no DM needed); once per comment
   take();
   const msg = stored(comment);
   assert.equal(answerRefusal(co.sql, msg, "private_reply", clock), null, "no DM from them needed");
-  assert.match(String(answerRefusal(co.sql, msg, "dm", clock)), /haven't sent this account a DM/);
+  assert.match(String(answerRefusal(co.sql, msg, "dm", clock)), /No DM from them is in this inbox/);
 
   // Instagram's other refusals in our words, each with what to do
   for (const [error, re] of [

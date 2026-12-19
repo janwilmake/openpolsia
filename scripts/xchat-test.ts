@@ -3,6 +3,8 @@
 // Run: node scripts/check.mjs xchat
 // - The kit's files are the ones in src/vendor/chat-xdk/README.md (SHA-256).
 // - Off without all four X_CHAT_* secrets: no DM scopes, no DM request.
+// - The mock gives what X documents: only id and encoded_event unless asked,
+//   lists in pages. Nothing is lost silently: read, tried again, or said.
 // - On: a customer's DM is read and an answer opens on their side, signed for
 //   the founder; a chat from before the connection says so and gets a new key
 //   with the answer; only the other person's messages; what X or a chat does
@@ -20,10 +22,11 @@ import { Chat, initSync } from "../src/vendor/chat-xdk/chat_xdk_wasm.js";
 import { INBOX_PROVIDERS, InboxError } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { cleanInboxMessage } from "../src/capabilities/social/inbox";
-import { X_DM_CAPPED, X_DM_CHATS, X_DM_CLOSED, X_DM_READS_PER_DAY, X_DM_RECONNECT, X_DM_REQUESTS, xIdAt, xPeer, xTimeOf } from "../src/capabilities/social/inbox-x-dm";
+import { X_DM_BACK_MS, X_DM_CAPPED, X_DM_CHATS, X_DM_CLOSED, X_DM_LIST, X_DM_ONE_WAITS, X_DM_PAGES, X_DM_READS_PER_DAY, X_DM_RECONNECT, X_DM_REQUESTS, X_DM_RETRY_CHATS, X_DM_SKIPPED, X_DM_WAITS, xIdAt, xPeer, xTimeOf } from "../src/capabilities/social/inbox-x-dm";
+import { replyTextProblem } from "../src/capabilities/social/inbox";
 import { xCursor } from "../src/capabilities/social/inbox-x";
 import { xchatConfig } from "../src/capabilities/social/xchat-config";
-import { saveAccount, xScopes } from "../src/capabilities/social/social";
+import { accessToken, saveAccount, xScopes } from "../src/capabilities/social/social";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 const VENDOR = join(ROOT, "src/vendor/chat-xdk");
@@ -135,6 +138,7 @@ function writes(p: Person, text: string): string {
 type Seen = { url: URL; method: string; auth: string; body: any };
 let seen: Seen[] = [];
 let requests = false;
+let listSize = X_DM_LIST;
 let mentions: any = { data: [] };
 /** A test's own answer for a request, before the usual one */
 let odd: ((s: Seen) => Response | undefined) | null = null;
@@ -162,7 +166,10 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   if (path === "/2/chat/conversations") {
     const from = Date.parse(s.url.searchParams.get("start_time") || "");
     const data = [...convos].filter(([, c]) => c.events.length && xTimeOf(c.events.at(-1)!.id) >= from).map(([id, c]) => ({ id, type: "direct", newest_event_id: c.events.at(-1)!.id }));
-    return Response.json({ data: data.reverse(), includes: { users: [...convos.values()].map((c) => ({ id: c.with.id, username: `user${c.with.id}`, name: `Person ${c.with.id}` })) }, meta: { has_message_requests: requests } });
+    data.sort((a, b) => (BigInt(a.newest_event_id) > BigInt(b.newest_event_id) ? -1 : 1));
+    const size = Math.min(Number(s.url.searchParams.get("max_results")), listSize);
+    const at = Number(s.url.searchParams.get("pagination_token") || 0);
+    return Response.json({ data: data.slice(at, at + size), includes: { users: [...convos.values()].map((c) => ({ id: c.with.id, username: `user${c.with.id}`, name: `Person ${c.with.id}` })) }, meta: { has_message_requests: requests, ...(at + size < data.length ? { has_more: true, next_token: String(at + size) } : {}) } });
   }
   m = /^\/2\/chat\/conversations\/(\d+-\d+)\/(events|keys|messages)$/.exec(path);
   const c = m && convos.get(m[1]);
@@ -174,7 +181,8 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   if (m[2] === "keys") return Response.json({ data: c.keyEvents.slice(-1).map((encoded_event) => ({ key_version: c.version, conversation_id: m![1], encoded_event })) });
   const size = Number(s.url.searchParams.get("max_results"));
   const at = Number(s.url.searchParams.get("pagination_token") || 0);
-  const all = [...c.events].reverse();
+  const asked = new Set((s.url.searchParams.get("chat_message_event.fields") || "").split(",").concat("id", "encoded_event"));
+  const all = [...c.events].reverse().map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => asked.has(k))));
   return Response.json({ data: all.slice(at, at + size), meta: { conversation_key_events: [...c.keyEvents].reverse(), ...(at + size < all.length ? { next_token: String(at + size) } : {}) } });
 }) as typeof fetch;
 
@@ -202,6 +210,7 @@ const reset = () => {
   main.exec("UPDATE social_inbox SET note = NULL");
   posted.length = 0;
   requests = false;
+  listSize = X_DM_LIST;
   odd = null;
   mentions = { data: [] };
 };
@@ -236,9 +245,10 @@ await test("off without all four secrets (or with one that isn't one): no DM sco
   for (const k of ["X_CHAT_KEYS", "X_CHAT_KEY_VERSION", "X_CHAT_OWNER_ID", "X_CHAT_APP_ID"]) {
     assert.equal(xchatConfig({ ...env, [k]: undefined }), null, k);
     assert.equal(xchatConfig({ ...env, [k]: "nonsense" }), null, k);
-    assert.doesNotMatch(xScopes({ ...env, [k]: "" }), /dm\./);
+    assert.doesNotMatch(xScopes({ ...env, [k]: "" }, true), /dm\./);
   }
-  assert.equal(xScopes(env), DM_SCOPES);
+  assert.equal(xScopes(env, true), DM_SCOPES);
+  assert.doesNotMatch(xScopes(env, false), /dm\./, "a colleague or contributor is never asked for their DMs");
   reset();
   start(ann), writes(ann, "hello");
   mentions = { data: [], meta: { newest_id: "77" } };
@@ -329,10 +339,10 @@ await test("only what the other person wrote: the founder's own message and one 
   founder.chat.decryptEvents({ events: c.keyEvents });
   const id = nextId();
   c.events.push({ id, sender_id: ME, encoded_event: delivered(founder.chat.encryptMessage({ conversationId: pair(ann), text: "mine" }).eventB64, id), conversation_key_version: c.version });
-  // X says Ann sent it, the message is signed by the founder
+  // X says Ann sent it, the message is the founder's: never as hers, one line that says so
   const id2 = nextId();
   c.events.push({ id: id2, sender_id: ann.id, encoded_event: delivered(founder.chat.encryptMessage({ conversationId: pair(ann), text: "forged" }).eventB64, id2), conversation_key_version: c.version });
-  assert.deepEqual((await poll()).messages.map((m) => m.body), ["theirs"]);
+  assert.deepEqual((await poll()).messages.map((m) => m.body), ["theirs", X_DM_CLOSED]);
 });
 
 await test("another chat's events under this chat's id never show as this person's", async () => {
@@ -355,29 +365,103 @@ await test("message requests: the note says to accept them in X; nothing is acce
   assert.ok(seen.every((s) => s.method === "GET"));
 });
 
-await test("X's trouble with a chat's events: that chat and what is after it at the next poll, nothing lost and nothing of the mentions", async () => {
-  reset();
-  start(ann), writes(ann, "one");
-  start(bob), writes(bob, "two");
-  mentions = { data: [{ id: "88", author_id: "5", text: "@acme hi", created_at: new Date().toISOString() }], meta: { newest_id: "88" } };
-  odd = (s) => (s.url.pathname === `/2/chat/conversations/${rest(bob)}/events` ? new Response("{}", { status: 503 }) : undefined);
-  const r = await poll("87");
-  assert.deepEqual(r.messages.map((m) => m.body), ["@acme hi", "one"]);
-  assert.equal(xCursor(r.cursor).n, "88");
-  odd = null;
-  mentions = { data: [] };
-  assert.ok((await poll(r.cursor)).messages.some((m) => m.body === "two"));
-  // The keys not given now: not "can't be opened", but later
-  reset();
-  start(ann), writes(ann, "three");
-  odd = (s) => (s.url.pathname.endsWith("/public_keys") ? new Response("{}", { status: 429 }) : undefined);
-  const r2 = await poll();
-  assert.equal(r2.messages.length, 0);
-  odd = null;
-  assert.deepEqual((await poll(r2.cursor)).messages.map((m) => m.body), ["three"]);
+const eventsOf = (p: Person) => `/2/chat/conversations/${rest(p)}/events`;
+
+await test("one chat X doesn't give: the others go on, it is tried again with a note, and nothing of it or of the mentions is lost", async () => {
+  for (const status of [503, 500, 403, 400]) {
+    reset();
+    start(bob), writes(bob, "two");
+    start(ann), writes(ann, "one");
+    mentions = { data: [{ id: "88", author_id: "5", text: "@acme hi", created_at: new Date().toISOString() }], meta: { newest_id: "88" } };
+    odd = (s) => (s.url.pathname === eventsOf(bob) ? new Response("{}", { status }) : undefined);
+    const r = await poll("87");
+    assert.deepEqual(r.messages.map((m) => m.body), ["@acme hi", "one"], String(status));
+    assert.equal(xCursor(r.cursor).n, "88");
+    assert.equal(note(), X_DM_ONE_WAITS);
+    mentions = { data: [] };
+    // Days of it: Ann's news still come, and it costs no reads
+    let cursor = r.cursor;
+    for (let i = 0; i < 30; i++) cursor = (await poll(cursor)).cursor;
+    writes(ann, "one more");
+    const on = await poll(cursor);
+    assert.deepEqual(on.messages.map((m) => m.body), ["one more"]);
+    assert.ok(on.cursor!.length < 500);
+    assert.ok(taken("x_dm_read:c1") <= 3, "an answer without events takes none");
+    // X gives it again: within a day of polls it is there
+    odd = null;
+    const later: string[] = [];
+    cursor = on.cursor;
+    for (let i = 0; i < 24; i++) {
+      const p = await poll(cursor);
+      later.push(...p.messages.map((m) => m.body));
+      cursor = p.cursor;
+    }
+    assert.deepEqual(later, ["two"]);
+    assert.equal(note(), null);
+  }
 });
 
-await test("one chat X refuses or whose events are broken stops no other", async () => {
+await test("a person's keys X doesn't give: nothing billed, not \"can't be opened\" but tried again", async () => {
+  reset();
+  start(ann), writes(ann, "three");
+  odd = (s) => (s.url.pathname === `/2/users/${ann.id}/public_keys` ? new Response("{}", { status: 500 }) : undefined);
+  const r = await poll();
+  assert.equal(r.messages.length, 0);
+  assert.equal(taken("x_dm_read:c1"), 0);
+  assert.equal(note(), X_DM_ONE_WAITS);
+  odd = null;
+  assert.deepEqual((await poll(r.cursor)).messages.map((m) => m.body), ["three"]);
+});
+
+await test("X gives nothing at all (no credits, too many requests, no answer), at any step: a note, the poll stops, all of it comes later", async () => {
+  for (const status of [402, 429]) {
+    for (const step of [/\/chat\/conversations$/, /\/public_keys$/, /\/events$/]) {
+      reset();
+      start(ann), writes(ann, "one");
+      start(bob), writes(bob, "two");
+      odd = (s) => (step.test(s.url.pathname) ? trouble("credits-depleted", status) : undefined);
+      const r = await poll();
+      assert.equal(r.messages.length, 0, `${status} ${step}`);
+      assert.equal(note(), X_DM_WAITS);
+      odd = null;
+      assert.deepEqual((await poll(r.cursor)).messages.map((m) => m.body), ["one", "two"], `${status} ${step}`);
+      assert.equal(note(), null);
+    }
+  }
+});
+
+await test("more broken chats than are kept to try again: first all wait, then the one tried longest makes room, and others are read", async () => {
+  reset();
+  const many = Array.from({ length: X_DM_RETRY_CHATS + 1 }, (_, i) => person(String(4000 + i)));
+  for (const p of many) records[p.id] = [p.record], start(p), writes(p, "x");
+  start(ann), writes(ann, "fine");
+  odd = (s) => (many.some((p) => s.url.pathname === eventsOf(p)) ? new Response("{}", { status: 500 }) : undefined);
+  let cursor: string | null = null;
+  const got: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const r: any = await poll(cursor);
+    got.push(...r.messages.map((m: any) => m.body));
+    cursor = r.cursor;
+    assert.ok(cursor!.length < 500, String(cursor!.length));
+    assert.equal(note(), X_DM_ONE_WAITS);
+  }
+  assert.deepEqual(got, ["fine"]);
+  for (const p of many) delete records[p.id];
+});
+
+await test("a sender X doesn't name: not left out, tried again", async () => {
+  reset();
+  start(ann), writes(ann, "who am I");
+  const e = convos.get(rest(ann))!.events[0] as any;
+  delete e.sender_id;
+  const r = await poll();
+  assert.equal(r.messages.length, 0);
+  assert.equal(note(), X_DM_ONE_WAITS);
+  e.sender_id = ann.id;
+  assert.deepEqual((await poll(r.cursor)).messages.map((m) => m.body), ["who am I"]);
+});
+
+await test("a chat that is gone or whose events are broken stops no other", async () => {
   reset();
   start(ann), writes(ann, "x");
   convos.get(rest(ann))!.events[0].encoded_event = "bm90IGFuIGV2ZW50";
@@ -385,8 +469,9 @@ await test("one chat X refuses or whose events are broken stops no other", async
   const r = await poll();
   assert.ok(r.messages.some((m) => m.body === "fine"));
   assert.ok(!r.messages.some((m) => m.authorId === ann.id && m.body !== X_DM_CLOSED));
-  odd = (s) => (s.url.pathname === `/2/chat/conversations/${rest(ann)}/events` ? new Response("{}", { status: 403 }) : undefined);
+  odd = (s) => (s.url.pathname === eventsOf(ann) ? new Response("{}", { status: 404 }) : undefined);
   assert.deepEqual((await poll()).messages.map((m) => m.body), ["fine"]);
+  assert.equal(note(), null, "a chat that is gone isn't tried again");
 });
 
 await test("more chats than a poll reads: the oldest news first, the rest at the next, each message once for the inbox", async () => {
@@ -396,12 +481,105 @@ await test("more chats than a poll reads: the oldest news first, the rest at the
     records[p.id] = [p.record];
     start(p), writes(p, `from ${p.id}`);
   }
+  listSize = 5;
   const a = await poll();
+  assert.equal(seen.filter((s) => s.url.pathname === "/2/chat/conversations").length, 3, "the list page by page");
   assert.equal(a.messages.length, X_DM_CHATS);
   const b = await poll(a.cursor);
   const ids = new Set([...a.messages, ...b.messages].map((m) => m.externalId));
   assert.equal(ids.size, many.length);
   for (const p of many) delete records[p.id];
+});
+
+await test("a chat list whose first page is empty, and an empty page of events, with more after them", async () => {
+  reset();
+  start(ann), writes(ann, "behind");
+  odd = (s) => ((s.url.pathname === "/2/chat/conversations" || s.url.pathname.endsWith("/events")) && !s.url.searchParams.get("pagination_token") ? Response.json({ data: [], meta: { has_more: true, next_token: "0" } }) : undefined);
+  assert.deepEqual((await poll()).messages.map((m) => m.body), ["behind"]);
+});
+
+await test("more than the pages read, in one chat or of chats: the note says the oldest weren't read", async () => {
+  reset();
+  start(ann);
+  const most = X_DM_PAGES.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < most + 5; i++) writes(ann, `m${i}`);
+  const r = await poll();
+  assert.equal(r.messages.length, most);
+  assert.equal(note(), X_DM_SKIPPED);
+  assert.equal((await poll(r.cursor)).messages.length, 0);
+  assert.equal(note(), null);
+  reset();
+  start(ann), start(bob), writes(bob, "b");
+  for (const p of [ann]) writes(p, "a");
+  for (let i = 0; i < 4; i++) {
+    const p = person(String(5000 + i));
+    records[p.id] = [p.record], start(p), writes(p, "x");
+  }
+  listSize = 1;
+  await poll();
+  assert.equal(note(), X_DM_SKIPPED);
+  for (let i = 0; i < 4; i++) delete records[String(5000 + i)];
+});
+
+await test("both people have our app, or only the customer: the answer is signed for this account, never for the customer", async () => {
+  const mine = records[ME];
+  const theirs = records[ann.id];
+  records[ann.id] = [{ ...ann.record, connected_apps: ours, connected_apps_version: "1" }];
+  reset();
+  start(ann), writes(ann, "hi");
+  let m = (await poll()).messages[0];
+  await X.reply(env, account(), stored(m), "Hello");
+  const e = opens(ann, posted.at(-1)!.body);
+  assert.deepEqual([e.content.text, e.senderId, e.verified], ["Hello", ME, true]);
+  // The founder's record no longer lists our app
+  records[ME] = [founder.record];
+  posted.length = 0;
+  await assert.rejects(() => X.reply(env, account(), stored(m), "As whom?"), InboxError);
+  assert.ok(!posted.some((p) => p.path.endsWith("/messages")));
+  records[ME] = mine;
+  records[ann.id] = theirs;
+});
+
+await test("Ann's chat with someone else, given as her chat with us, isn't shown as hers to us", async () => {
+  reset();
+  const other = person("7000");
+  records[other.id] = [{ ...other.record, connected_apps: ours, connected_apps_version: "1" }];
+  ann.chat.addPublicKeys(records);
+  const id = "2000:7000";
+  const prep = ann.chat.prepareConversationKeyChange({ conversationId: id });
+  const at = nextId();
+  const key = deliveredAction(prep.actionSignatures[0], ann.id, id, nextId());
+  const ev = delivered(ann.chat.encryptMessage({ conversationId: id, text: "for the other shop" }).eventB64, at);
+  convos.set(rest(ann), { with: ann, version: prep.conversationKeyVersion, keyEvents: [key], events: [{ id: at, sender_id: ann.id, encoded_event: ev, conversation_key_version: prep.conversationKeyVersion }] });
+  assert.deepEqual((await poll()).messages.map((m) => m.body), [X_DM_CLOSED]);
+  delete records[other.id];
+});
+
+await test("connected again after a long time: the last day first, not the months between; a long stop goes back two weeks at most", async () => {
+  reset();
+  await connect("tweet.read tweet.write users.read offline.access media.write");
+  const before = await poll("55");
+  assert.equal(before.cursor, "55", "no place kept while DMs aren't allowed");
+  await connect();
+  start(ann), writes(ann, "now");
+  const old = xIdAt(Date.now() - 90 * 86400_000);
+  const r = await poll(JSON.stringify({ n: "55", d: old, f: old }));
+  assert.equal(r.messages.length, 1);
+  const from = Date.parse(seen.find((s) => s.url.pathname === "/2/chat/conversations")!.url.searchParams.get("start_time")!);
+  assert.ok(Math.abs(Date.now() - X_DM_BACK_MS - from) < 60_000);
+});
+
+await test("a request that breaks off mid-chat gives the day's places back", async () => {
+  reset();
+  start(ann), writes(ann, "hi");
+  odd = (s) => {
+    if (s.url.pathname === "/2/oauth2/token") return Response.json({ error: "x" }, { status: 500 });
+    return s.url.pathname === eventsOf(ann) ? new Response("{}", { status: 401 }) : undefined;
+  };
+  const r = await poll("55");
+  assert.equal(xCursor(r.cursor).n, "55");
+  assert.equal(taken("x_dm_read:c1") + taken("x_dm_read"), 0);
+  await connect();
 });
 
 await test("a busy chat is read page by page back to the cursor; the day's places run out: the note says so and the cursor waits", async () => {
@@ -426,11 +604,11 @@ await test("their key changed while we answered: a new key for the chat and the 
   start(ann), writes(ann, "hi");
   const m = (await poll()).messages[0];
   let refused = 0;
-  odd = (s) => (s.method === "POST" && s.url.pathname.endsWith("/messages") && !refused++ ? trouble("recipient-key-changed", 409) : undefined);
+  odd = (s) => (s.method === "POST" && s.url.pathname.endsWith("/messages") && !refused++ ? trouble("recipient-key-changed", 400) : undefined);
   await X.reply(env, account(), stored(m), "again");
   assert.deepEqual(posted.map((p) => p.path.split("/").at(-1)), ["keys", "messages"]);
   assert.equal(opens(ann, posted[1].body).content.text, "again");
-  odd = (s) => (s.method === "POST" && s.url.pathname.endsWith("/messages") ? trouble("conversation-key-out-of-date", 409) : undefined);
+  odd = (s) => (s.method === "POST" && s.url.pathname.endsWith("/messages") ? trouble("conversation-key-out-of-date", 400) : undefined);
   seen = [];
   await assert.rejects(() => X.reply(env, account(), stored(m), "x"), (e: any) => e instanceof InboxError && /approve again/.test(e.message));
   assert.equal(seen.filter((s) => s.url.pathname.endsWith("/messages")).length, 2, "twice at most");
@@ -444,6 +622,21 @@ await test("no answer from X to a send: not sent again by itself, and the founde
   seen = [];
   await assert.rejects(() => X.reply(env, account(), stored(m), "x"), (e: any) => e instanceof InboxError && !e.close && /may have gone out/.test(e.message));
   assert.equal(seen.filter((s) => s.method === "POST").length, 1);
+  // A 200 with only an error isn't sent either
+  odd = (s) => (s.method === "POST" && s.url.pathname.endsWith("/messages") ? Response.json({ errors: [{ title: "no" }] }) : undefined);
+  await assert.rejects(() => X.reply(env, account(), stored(m), "x"), InboxError);
+  // A key on our side that isn't one: nothing went out, and it says so
+  const bad = { ...env, X_CHAT_KEYS: Buffer.alloc(64, 255).toString("base64") };
+  odd = null;
+  posted.length = 0;
+  await assert.rejects(() => X.reply(bad, account(), stored(m), "x"), /Nothing was sent/);
+  assert.equal(posted.length, 0);
+});
+
+await test("a DM may be longer than a post; a reply in public may not", () => {
+  assert.equal(replyTextProblem("x", "x".repeat(1500), true), null);
+  assert.match(String(replyTextProblem("x", "x".repeat(1500))), /Too long for X/);
+  assert.match(String(replyTextProblem("x", "x".repeat(2001), true)), /at most 2000/);
 });
 
 await test("X's refusals in our words: they have no X Chat, the founder has none, a message request", async () => {
@@ -479,10 +672,22 @@ await test("a token that ran out is renewed once for the whole poll (X's refresh
   assert.deepEqual([...used], [`Bearer xat-${tokens.n}`]);
 });
 
+await test("two runs renew at the same moment: one wins, the account stays connected and keeps the new tokens", async () => {
+  reset();
+  await connect(DM_SCOPES, Date.now() - 1000);
+  const rows = [account(), account(), account()];
+  const got = await Promise.all(rows.map((r) => accessToken(env, r)));
+  assert.ok(got.includes(`xat-${tokens.n}`));
+  const a = account();
+  assert.equal(a.last_error ?? null, null);
+  assert.equal(await accessToken(env, a), `xat-${tokens.n}`);
+});
+
 await test("cursors: the old plain id, the new one, and nonsense", () => {
   assert.deepEqual(xCursor("123"), { n: "123", dm: null });
   assert.deepEqual(xCursor(null), { n: null, dm: null });
   assert.deepEqual(xCursor('{"n":"1","d":"2","f":"3"}'), { n: "1", dm: { d: "2", f: "3" } });
+  assert.deepEqual(xCursor('{"n":"1","d":"2","f":"3","r":[["1000-2000","9",2],["bad","9",1],["1-2","x",1]]}').dm!.r, [["1000-2000", "9", 2]]);
   assert.deepEqual(xCursor('{"n":"x","d":"2"}'), { n: null, dm: null });
   assert.deepEqual(xCursor("{broken"), { n: null, dm: null });
 });
@@ -502,7 +707,7 @@ await test("in workerd with production's module loader: the kit starts and reads
       contents: `export default { async fetch() {
         const { XChatSession } = await import("./src/capabilities/social/xchat-kit.ts");
         const g = ${JSON.stringify(given)};
-        const s = new XChatSession(g.cfg, { publicKeys: async (id) => g.records[id] || [], conversationKeys: async () => g.keys });
+        const s = new XChatSession(g.cfg, "1000", { publicKeys: async (id) => g.records[id] || [], conversationKeys: async () => g.keys });
         const read = await s.read(g.events);
         const sent = await s.encrypt(g.chat, "from workerd");
         s.free();

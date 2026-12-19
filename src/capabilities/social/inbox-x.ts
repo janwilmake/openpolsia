@@ -12,11 +12,11 @@
 //   (social.ts xReplyPost), billed (about $0.015): the platform's x_post
 //   cap and SOCIAL_REPLIES_PER_DAY.
 // - DMs: X Chat, in inbox-x-dm.ts, only once its keys are set. The cursor is
-//   then JSON {n: the newest mention, d, f: XDmCursor}; before, the plain id.
+//   then JSON {n: the newest mention, and XDmCursor's}; before, the plain id.
 import { capDay, releaseDailyAmount, reserveDailyAmount, DAILY_CAPS } from "../../platform/caps";
 import type { Env } from "../../platform/types";
 import { InboxError, type InboxProvider } from "./inbox-providers";
-import { readXDms, sendXDm, type XDmCursor } from "./inbox-x-dm";
+import { readXDms, sendXDm, xDmCursor, X_DM_WAITS, type XDmCursor } from "./inbox-x-dm";
 import { xchatConfig } from "./xchat-config";
 import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { X_API, X_HANDLE, accessToken, call, markReconnect, xReplyPost, type AccountRow } from "./social";
@@ -75,8 +75,7 @@ export function xCursor(stored: string | null): { n: string | null; dm: XDmCurso
   if (!stored || stored[0] !== "{") return { n: stored, dm: null };
   try {
     const c = JSON.parse(stored);
-    const id = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : null);
-    return { n: id(c?.n), dm: id(c?.d) && id(c?.f) ? { d: c.d, f: c.f } : null };
+    return { n: typeof c?.n === "string" && ID.test(c.n) ? c.n : null, dm: xDmCursor(c) };
   } catch {
     return { n: null, dm: null };
   }
@@ -158,7 +157,9 @@ export const xInbox: InboxProvider = {
       dms = await readXDms(env, row, chat, dmSince);
       await setInboxNote(env, row, skipped || dms.note);
     } catch (e) {
+      // The connection's own trouble is said by the account (reconnect) already
       console.log("x dms failed", e instanceof InboxError ? "connection" : String((e as Error)?.name || "error").slice(0, 60));
+      if (!(e instanceof InboxError)) await setInboxNote(env, row, X_DM_WAITS);
     }
     const cursor = dms?.cursor ?? dmSince;
     return { messages: [...out, ...(dms?.messages ?? [])], cursor: cursor ? JSON.stringify({ n: mentions, ...cursor }) : mentions };

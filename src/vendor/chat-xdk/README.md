@@ -10,4 +10,4 @@ Kept here, not installed: these files handle the key that opens founders' X DMs,
 | `chat_xdk_wasm_bg.wasm` | `ff21af6234acff50455cda9e076ed24e9155536da12142351e3268bfa731f079` |
 | `chat_xdk_wasm.d.ts` | `7450c267b10dff33e4c059f26ca2be4018094393ca3a995422d8dff664d78bbf` |
 
-A new version: `npm pack @xdevplatform/chat-xdk@<version>`, copy the same files from `package/pkg/`, the licences from `package/`, change the version and the sums here, and run `node scripts/check.mjs social`.
+A new version: `npm pack @xdevplatform/chat-xdk@<version>`, copy the same files from `package/pkg/`, the licences from `package/`, change the version and the sums here, and run `node scripts/check.mjs xchat`.
