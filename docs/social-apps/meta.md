@@ -33,7 +33,7 @@ If the dashboard won't add these to the Threads app, make one Business app "Firm
 | Terms of service URL | `https://firmkit.ai/terms` |
 | User data deletion | Data deletion callback URL: `https://firmkit.ai/connect/meta/data-deletion` |
 | Category | Business and pages |
-| App icon | `public/logo-1024.png` |
+| App icon | `public/logo-1024.png` with the white made transparent (Meta refuses a white background); set on 19 Dec |
 | Website (Add platform) | `https://firmkit.ai` |
 
 **Callbacks.** Three hosts each: `firmkit.ai`, `firmkit.cc`, `openpolsia.com`.
