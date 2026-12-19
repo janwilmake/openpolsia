@@ -1473,7 +1473,8 @@ function listLater(ctx: RepoCtx, row: RepoRow | undefined) {
   const running = q && q.until > at ? q : null;
   const until = (running ? running.until : at) + READ_LIMIT.listMs;
   listQueued.set(key, until);
-  const last = (running ? running.last : Promise.resolve()).then(async () => {
+  // .catch: the queue of an object that was reset fails
+  const last = (running ? running.last.catch(() => {}) : Promise.resolve()).then(async () => {
     try {
       // Its commit now; deleted or listed meanwhile: nothing to do
       const now = getRow(ctx.sql, name);
