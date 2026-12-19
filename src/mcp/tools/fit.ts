@@ -58,7 +58,7 @@ const KINDS = "kind: recipe = you can build it here from the platform's tools (d
 export function businessFitTool(ctx: ToolContext) {
   return tool({
     description:
-      "What OpenPolsia does and doesn't cover for the founder's kind of business, and for each gap another MCP server to add next to it. At the start: without type for the types, then with the one that fits (\"other\" when none does). For something OpenPolsia can't do: with hit (the gap's id). Never say OpenPolsia covers a gap.",
+      "What OpenPolsia does and doesn't cover for the founder's kind of business, and for each gap another MCP server to add next to it. Without type: the types to choose from; with type: the one that fits (\"other\" when none does). For something OpenPolsia can't do: with hit (the gap's id). Never say OpenPolsia covers a gap.",
     inputSchema: z.object({
       type: z.string().max(60).optional().describe('A type id from its list, or "other"'),
       hit: z.string().max(60).optional().describe("A gap's id from its lists, e.g. sms")

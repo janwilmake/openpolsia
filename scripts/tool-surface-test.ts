@@ -41,6 +41,17 @@ const acts = SURFACE.flatMap((l) => Object.entries(l.acts).map(([key, act]) => (
 const by = (l: (typeof SURFACE)[number]) => (l.pick ? null : (l.by ?? "action"));
 const hints = (t: McpToolDef) => (t as any).annotations as { readOnlyHint: boolean; destructiveHint: boolean };
 
+// Claude's directory refused the connector for both on 19 Dec 2026
+await test("no tool text orders a call the request doesn't need, or says only a click runs a live payment (confirmAction takes a yes in the chat too)", () => {
+  const texts = (o: unknown): string[] => (Array.isArray(o) ? o.flatMap(texts) : o && typeof o === "object" ? Object.entries(o).flatMap(([k, v]) => (k === "description" && typeof v === "string" ? [v] : texts(v))) : []);
+  const orders = /call this first|first thing in a chat|(at|once at) the (start|end) of every (chat|session|request)|always call/i;
+  for (const t of listed) for (const d of texts(t)) assert.doesNotMatch(d, orders, t.name);
+  const say = (n: string) => listed.find((t) => t.name === n)!.description;
+  assert.doesNotMatch(say("stripeWrite"), /never runs here|only (their|the founder's) click/);
+  assert.doesNotMatch(say("decideApproval"), /A live Stripe request[^.]*: only their click/);
+  assert.doesNotMatch(say("uploadSecretLink"), /never ask for a value|put one in a tool call/);
+});
+
 await test("the table: every tool it names does the work, every old name became a listed one or is unlisted on purpose", () => {
   for (const { l, key, act } of acts) for (const t of [act.tool, act.also ?? act.tool]) assert.ok(WORKING.has(t), `${l.name} ${key}: ${t}`);
   for (const n of UNLISTED) assert.ok(WORKING.has(n) && !LISTED.has(n), n);

@@ -140,7 +140,7 @@ export async function createSecretLink(
 export function uploadSecretLinkTool(ctx: ToolContext) {
   return tool({
     description:
-      "Add an API key (a secret) for the apps, or replace one, with a one-time link; never ask for a value in the chat or put one in a tool call. " +
+      "Add an API key (a secret) for the apps, or replace one, with a one-time link, so the value stays out of the chat: don't ask for it there. " +
       "The founder opens it signed in (as the owner) and pastes the value, or, for a new name only, your shell sends it with the answer's curl command, the value from stdin (a replacement or an account secret: only the page). " +
       `One use, ${MINUTES} minutes. The value is never shown again, also not to you. level: "company" (default), "app" with app, or "account" (the owner's own, for all their companies); the most specific wins. ` +
       `names: up to ${SECRET_LINKS_PER_CALL} links at once (also for the move kit, ${MOVE_KIT_INSTALL}). ` +

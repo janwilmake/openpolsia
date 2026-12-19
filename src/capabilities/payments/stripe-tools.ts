@@ -726,7 +726,7 @@ export function stripeReadTool(c: StripeToolsContext) {
  *  tool for both methods: both are writes with the same safeguard. */
 export function stripeWriteTool(c: StripeToolsContext) {
   return tool({
-    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write never runs here: it waits for the founder's click on the confirm link in the answer (one use, 15 minutes). Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} ${STRIPE_SHARED_RULE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day and about €500 a day per currency, per company (on the founder's own Stripe account: for all their companies on it together).`,
+    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write doesn't run with this call: the answer has a confirm link (one use, 15 minutes), and it runs once the founder confirms it, by their click there or, only if they turned on "Confirm in the chat", by their yes in the chat. Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} ${STRIPE_SHARED_RULE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day and about €500 a day per currency, per company (on the founder's own Stripe account: for all their companies on it together).`,
     inputSchema: z.object({
       mode: z.enum(["test", "live"]),
       method: z.enum(["POST", "DELETE"]),

@@ -3307,7 +3307,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   assert.ok(names.includes("uploadSecretLink") && !names.includes("setSecret"));
   const tool = list.result.tools.find((t: any) => t.name === "uploadSecretLink");
   assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name", "names", "level", "app", "instructions"], "no value argument");
-  assert.match(tool.description, /never ask for a value in the chat/);
+  assert.match(tool.description, /the value stays out of the chat: don't ask for it there/);
   // The call log: a line per save with the name only
   const saves = callArgs("secretLink");
   assert.ok(saves.length >= 5);
@@ -3549,7 +3549,7 @@ await test("tools/list: stripeRead (read-only, no method) and stripeWrite (POST 
   assert.deepEqual(write.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true, title: "Write To Stripe" });
   assert.deepEqual(write.inputSchema.properties.method.enum, ["POST", "DELETE"]);
   assert.match(write.description, /Stripe API \(https:\/\/docs\.stripe\.com\/api\)/);
-  assert.match(write.description, /A live write never runs here: it waits for the founder's click/);
+  assert.match(write.description, /A live write doesn't run with this call: .* it runs once the founder confirms it/);
   assert.doesNotMatch(write.description, /moves real money at once/);
   // Neither takes both a safe and an unsafe method
   for (const t of [read, write]) {
