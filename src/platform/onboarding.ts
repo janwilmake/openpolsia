@@ -18,7 +18,7 @@
 // No imports: the pages and mcp.ts use it as it is.
 
 /** The first session's last question, once the first piece of work is
- *  done (start.md's "Every morning", the start-my-business skill's Done) */
+ *  done (the start-my-business skill's Done) */
 export const DAILY_IDEAS_LAST =
   `The first piece of work done, their first post out or refused, and whoami's dailyIdeas not on: your last question, one line: "Shall I check in every morning and email you the next step?" Yes: set it up now (setup-routines skill). No: don't ask again in this chat.`;
 

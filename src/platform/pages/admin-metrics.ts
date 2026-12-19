@@ -284,7 +284,7 @@ export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?
     "Page seen",
     "start_count step 'person': the landing page (any language) open in a browser in which someone moved the mouse, touched, scrolled or typed; told once per page load by the page's script, summed per UTC day and the host's brand. Not from one of our own pages. From 19 Dec 2026. Page loads, not people: who comes back counts again. Missed: who left without touching anything, or blocks scripts. Next to it: every page load with a browser's headers (step 'seen'), most of them scripts."
   ],
-  start: ["Start", "start_count step 'start': Start pressed signed out, summed per UTC day and brand. Clicks, not people. The home page's button (its sign-in window, or the link where none opens: detail 'interview') counts since 'Who comes' above started (December 2026); before that only /start did."],
+  start: ["Start", "start_count step 'start': Start pressed signed out, summed per UTC day and brand. Clicks, not people. The home page's button (detail 'interview'; since 20 December 2026 GO with a website or social filled in, or the link for who has none, so not to compare with the days before) counts since 'Who comes' above started (December 2026); before that only /start did."],
   signedUp: [
     "Signed up",
     "\"user\" rows made in the 7 UTC days, each once, by the day of the account. Steps below: via /start, the website (no signup_source.mcp_client, so also with no source cookie); left out: the AI sign-in (counted apart), accounts that joined by an invite made before them, eval and agent-trial accounts, and the admins."
@@ -295,7 +295,7 @@ export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?
   ],
   read: [
     "AI read it",
-    "Of those who opened the interview: funnel_event start_fetched, their own /start/<code>.md fetched (a GET, not a link preview), first before the period's end; the AI from the user agent (Claude's fetcher and crawlers → Claude; Grok often sends a browser's, so other; Cursor's → Grok Bot). A fetch proves the page was read, not that the interview happened; from 18 Dec only, and an AI that cached it or a pasted interview isn't seen."
+    "Of those who opened the interview: funnel_event start_fetched, their own /start/<code>.md fetched. Only for messages sent until 20 Dec 2026: since then the message has the whole interview, so there is nothing to fetch and this step says nothing about newer sign-ups (a GET, not a link preview), first before the period's end; the AI from the user agent (Claude's fetcher and crawlers → Claude; Grok often sends a browser's, so other; Cursor's → Grok Bot). A fetch proves the page was read, not that the interview happened; from 18 Dec only, and an AI that cached it or a pasted interview isn't seen."
   ],
   connect: [
     "Connect clicked",
@@ -334,7 +334,7 @@ export function signupFunnelSection(r: SignupFunnelReport | null, days = PERIOD)
   const sub: Partial<Record<SignupStep, [text: string, how: string]>> = {
     seen: [`by a person${r.peopleFrom ? `, since ${r.peopleFrom}` : ""} · all page loads ${r.loads}`, "All page loads: start_count step 'seen', everything that opens the page with a browser's headers. Most are scripts: it loads, and nobody touches it."],
     signedUp: [`via /start ${r.signUpBy.start} · via the AI sign-in ${r.signUpBy.aiSignIn}`, "Via the AI sign-in: signup_source.mcp_client set, the account made on the sign-in page an AI's connect (OAuth) opened, same exclusions. Not in the steps below: they skip the interview. Missed when the sign-in link opened in another browser (no source cookie)."],
-    interview: [by(r.interviewBy, "other (old)"), "People per AI they tapped; someone who tapped both is in both. Other (old): an AI chosen on /start/ai before 18 Dec."],
+    interview: [by(r.interviewBy, "other (old)") + ` · ChatGPT ${r.chatgpt.tapped} (${r.chatgpt.only} no other AI)`, "ChatGPT: tapped it on the interview page, which says it isn't there yet (from 20 Dec); not in the step's number. People per AI they tapped; someone who tapped both is in both. Other (old): an AI chosen on /start/ai before 18 Dec."],
     read: [by(r.readBy, "other"), "People per AI from the fetch's user agent; one read by two is in both. Other: no AI named (Grok, another AI, or the founder opening the link)."],
     connect: [`+${r.connectSignedOut} signed out · /add seen ${r.addSeen}`, "Clicks and views, not people: start_count 'connector' claude (the /add/claude button clicked signed out) and page (/add/claude opened by a person), summed per day."],
     plan: [`emailed ${r.planBy.emailed} · pasted ${r.planBy.pasted}`, "first_plan source: email or email-unverified, else pasted (pasted before the column: pasted)."]

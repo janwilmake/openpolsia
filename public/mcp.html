@@ -124,6 +124,8 @@
     .cta:hover svg { transform: translateX(2px); }
     .cta:focus-visible, a:focus-visible { outline: 3px solid var(--forest); outline-offset: 3px; }
     .nobiz { margin-top: var(--s2); max-width: 560px; font-family: var(--sans); font-size: 14px; line-height: 1.45; color: var(--muted); }
+    .nobiz a { color: inherit; text-underline-offset: 3px; }
+    .nobiz a:hover { color: var(--ink); }
     .err { color: #b3261e; }
     @media (prefers-color-scheme: dark) { .err { color: #f2b8b5; } }
 
@@ -336,7 +338,6 @@
     <p class="sub">{{sub}}</p>
 
     {{joinForm}}
-    <p class="nobiz">{{noBiz}}</p>
     </div>
 
     <div class="demo-col">
@@ -409,10 +410,10 @@
       var input = document.getElementById("w-url");
       if (input && !location.hash && window.matchMedia("(pointer: fine)").matches && (!document.activeElement || document.activeElement === document.body)) input.focus({ preventScroll: true });
     })();
-    // The sticky Start (phones, see its CSS): on while the hero's Start is
+    // The sticky Start (phones, see its CSS): on while the field's button is
     // above the screen, off when it's back in view
     (function () {
-      var bar = document.getElementById("sticky-start"), start = document.querySelector(".hero .start");
+      var bar = document.getElementById("sticky-start"), start = document.querySelector(".hero .join .cta");
       if (!bar || !start || !window.IntersectionObserver) return;
       var seen = new IntersectionObserver(function (es) {
         var e = es[es.length - 1];

@@ -177,7 +177,7 @@ const oldUser = (id: string, email: string) => run(`INSERT INTO "user" (id, name
 const later = (ms: number) => Date.now() + ms;
 const LIST = "You're on the waiting list.";
 /** The dashboard of who has nothing yet: the interview (first-run.ts, 18 Dec 2026) */
-const DASH = en.interview.title;
+const DASH = en.interview.title.replace("{brand}", "Firmkit");
 
 // ---------- Where a sign-in goes ----------
 
@@ -353,7 +353,7 @@ await test("who waits: /dashboard has the interview (first-run.ts) with a person
   await b.get("/waitlist/thanks");
   await b.post("/waitlist/links", { links: "rose.example" });
   const dash = plain(await (await b.get("/dashboard")).text());
-  assert.ok(dash.includes(plain(interviewCard("en"))), "the component as it is");
+  assert.ok(dash.includes(plain(interviewCard("en", "Firmkit"))), "the component as it is");
   assert.ok(dash.includes('<a class="cta big" href="/start/interview">Start</a>') && dash.includes('<a href="/call">Book a call</a> · <a href="/waitlist/call">Leave your number</a>'));
   assert.ok(plain(await (await b.get("/waitlist/thanks")).text()).includes(plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null }))), "the door pages' thank-you page as it was");
   assert.ok(dash.includes("Use another account") && dash.includes("back@example.com") && !dash.includes("Get started") && !dash.includes('href="/start"'));
@@ -369,7 +369,7 @@ await test("who waits: /dashboard has the interview (first-run.ts) with a person
   assert.equal(at(await b.post("/waitlist/links", { links: "x.example", from: "https://evil.example" })), "/waitlist/thanks", "a name, never an address");
   // In their language; the rest of the dashboard is English
   const nl = await (await b.req("/dashboard", { headers: { "accept-language": "nl" } })).text();
-  assert.ok(nl.includes('<div class="empty" lang="nl">') && plain(nl).includes(LANGS.nl.interview.title));
+  assert.ok(nl.includes('<div class="empty" lang="nl">') && plain(nl).includes(LANGS.nl.interview.title.replace("{brand}", "Firmkit")));
 });
 
 await test("an old page's line, sent before they signed in (until 16 December 2026): nothing kept; they land on the interview", async () => {
@@ -463,7 +463,7 @@ await test("a new account: the admins' note at once, the welcome by the cron aft
     assert.equal(to("admin@example.com", m).length, 1, "one note");
     assert.equal(
       to(email, m)[0].text,
-      "Hey Kim,\n\nJan here, the guy behind Firmkit. Saw you signed up, cool!\n\nCurious what you're working on. Got a website or socials? Drop them here: https://firmkit.ai/waitlist/call\n\nEasiest is a quick call: grab a time here https://firmkit.ai/call, or leave your number here https://firmkit.ai/waitlist/call and I'll ring you.\n\nRather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://firmkit.ai/start/interview\n\nCheers,\nJan\n"
+      "Hey Kim,\n\nJan here, the guy behind Firmkit. Saw you signed up, cool!\n\nCurious what you're working on. Got a website or socials? Drop them here: https://firmkit.ai/waitlist/call\n\nEasiest is a quick call: grab a time here https://firmkit.ai/call, or leave your number here https://firmkit.ai/waitlist/call and I'll ring you.\n\nRather start right away? Let your own AI build your business with you: https://firmkit.ai/start/interview\n\nCheers,\nJan\n"
     );
     const row = (await waitlistForAdmin(DB)).find((r) => r.email === email)!;
     assert.deepEqual(row.links, []);

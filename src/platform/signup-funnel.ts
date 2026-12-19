@@ -55,6 +55,8 @@ export interface SignupFunnelReport {
   steps: { step: SignupStep; n: number; byBrand: PerBrand }[];
   /** Interview opened per AI: someone who opened both is in both; other: an AI chosen on /start/ai (before 18 Dec) */
   interviewBy: { claude: number; grokBot: number; other: number };
+  /** Tapped ChatGPT on the interview page, which can't connect yet (funnel_event ai_missing); only: and opened no other AI */
+  chatgpt: { tapped: number; only: number };
   /** AI read it, per AI from the fetch's user agent: someone read by two is in both; other: no AI named (Grok often sends a browser's) */
   readBy: { claude: number; grokBot: number; other: number };
   /** Signed up by way: on the website (the steps' people) or on the sign-in page their AI opened (not in the steps) */
@@ -98,6 +100,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
         `SELECT u.id, u.brand, substr(u.createdAt, 1, 10) AS day,
                 (SELECT group_concat(f.feature, ',') FROM funnel_event f WHERE f.user_id = u.id AND f.kind IN ('interview_ai', 'start_ai') AND f.first_at < ?2) AS ais,
                 (SELECT group_concat(f.feature, ',') FROM funnel_event f WHERE f.user_id = u.id AND f.kind = 'start_fetched' AND f.first_at < ?2) AS reads,
+                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind = 'ai_missing' AND f.feature = 'chatgpt' AND f.first_at < ?2) AS chatgpt,
                 EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind IN ('interview_connect', 'start_install') AND f.first_at < ?2)
                   OR EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id AND g.ref = 'interview' AND g.created_at < ?2) AS connect,
                 (SELECT CASE WHEN p.source IN ('email', 'email-unverified') THEN 'email' ELSE 'paste' END FROM first_plan p WHERE p.user_id = u.id AND p.created_at < ?2) AS plan,
@@ -108,7 +111,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
             AND NOT EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id AND i.created_at < u.createdAt)${notUs}`
       )
       .bind(since, until, ...leaveOut)
-      .all<{ id: string; brand: string | null; day: string; ais: string | null; reads: string | null; connect: number; plan: string | null; connected: number; called: number }>(),
+      .all<{ id: string; brand: string | null; day: string; ais: string | null; reads: string | null; chatgpt: number; connect: number; plan: string | null; connected: number; called: number }>(),
     // The other way in: the account made on the sign-in page their AI opened (OAuth first), by no invite
     db
       .prepare(
@@ -168,6 +171,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
     } else if (c.detail === "page") addSeen += n;
   }
   const interviewBy = { claude: 0, grokBot: 0, other: 0 };
+  const chatgpt = { tapped: 0, only: 0 };
   const readBy = { claude: 0, grokBot: 0, other: 0 };
   const planBy = { emailed: 0, pasted: 0 };
   const reached = (m: Milestones | undefined, k: keyof Milestones) => !!m?.[k] && m[k]! < until;
@@ -191,6 +195,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
     for (const [step, yes] of Object.entries(is)) if (yes) add(p.day, step as SignupStep, p.brand);
     const row = systems.get(systemById.get(p.id) ?? "other")!;
     for (const step of ["signedUp", "connected", "firstCall"] as const) if (is[step]) row[step]++;
+    if (p.chatgpt) chatgpt.tapped++, (chatgpt.only += p.ais ? 0 : 1);
     if (ais.includes("claude")) interviewBy.claude++, row.claude++;
     if (ais.includes("grok-bot")) interviewBy.grokBot++, row.grokBot++;
     if (ais.some((a) => a !== "claude" && a !== "grok-bot")) interviewBy.other++, row.otherAi++;
@@ -206,6 +211,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
     since,
     steps: SIGNUP_STEPS.map((step) => ({ step, n: sum(steps[step]), byBrand: steps[step] })),
     interviewBy,
+    chatgpt,
     readBy,
     signUpBy: { start: sum(steps.signedUp), aiSignIn: Number(viaAi?.n ?? 0) },
     planBy,

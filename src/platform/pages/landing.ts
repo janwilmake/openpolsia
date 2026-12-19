@@ -1,8 +1,7 @@
 // The landing page (public/mcp.html, at / and at /mcp for browsers): one
-// promise, the AIs it works with, and Start with its sign-in window
-// (join.ts startButton): sign in, then their own AI interviews them and makes
-// a 7-day plan (first-run.ts; until 18 Dec 2026 a website field for the
-// waiting list, waitlist.ts, which the door pages keep);
+// promise, the AIs it works with, and a field for their website or social
+// with its sign-in window (join.ts homeForm): sign in, then their own AI
+// interviews them and makes a 7-day plan (first-run.ts);
 // under it a chat that shows what it does. /start stays for invites,
 // MCP sign-ups and the links people have. Its texts
 // come from strings/, a page per language (/nl, /pt-br, ...; English is /);
@@ -14,7 +13,7 @@ import { sitePage } from "../site-seo";
 import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { JOIN_FORM_CSS, JOIN_SCRIPT, PERSON_SCRIPT, SIGN_IN_WINDOW_CSS, joinForm, signInWindow, startButton, stickyStart } from "./join";
+import { JOIN_FORM_CSS, JOIN_SCRIPT, PERSON_SCRIPT, SIGN_IN_WINDOW_CSS, homeForm, joinForm, signInWindow, stickyStart } from "./join";
 import { withMicrosoft } from "./sign-in-choices";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
@@ -60,6 +59,8 @@ const head = (lang: Lang, title: string, description: string) => `<link rel="can
 export interface LandingForm {
   error?: string;
   url?: string;
+  /** From a door page's form: on to the waiting list, as there */
+  door?: boolean;
 }
 
 /** An app as on a phone's home screen (its icon, a rounded square), inside
@@ -137,11 +138,11 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
     english: lang === DEFAULT_LANG ? "" : `<span>${text("english")}</span>` };
-  // Start (18 Dec 2026): sign in, then the interview by their own AI
-  // (first-run.ts). The waiting list's field (the door pages' form) only
-  // comes back here to fix what a POST to /waitlist sent (form)
+  // Their website or social, sign in, then the interview by their own AI
+  // (first-run.ts). Also back here to fix what a POST to /waitlist sent (form)
   const phs = [`linkedin.com/in/${s.phName}`, DEMO_SITE.label, `instagram.com/${s.phName}`];
-  parts.joinForm = form ? joinForm(lang, { placeholder: phs[0], examples: phs, value: form.url, error: form.error }) : startButton(lang);
+  const field = { placeholder: phs[0], examples: phs, value: form?.url, error: form?.error };
+  parts.joinForm = form?.door ? joinForm(lang, field) : homeForm(lang, field);
   parts.stickyStart = form ? "" : stickyStart(lang);
   parts.joinCss = JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS;
   parts.signInWindow = signInWindow(lang);

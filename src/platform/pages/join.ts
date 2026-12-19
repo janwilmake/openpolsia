@@ -1,11 +1,14 @@
-// The home page's Start button, the door pages' waiting-list form, and the
-// sign-in window they open: one source for the home page (public/mcp.html,
-// landing.ts) and the door pages (for-doors.ts, for-teams.ts; the page shell
-// adds the window: site-kit.ts page).
+// The form with a website or social URL, and the sign-in window it opens:
+// one source for the home page (public/mcp.html, landing.ts) and the door
+// pages (for-doors.ts, for-teams.ts; the page shell adds the window:
+// site-kit.ts page).
 //
-// Start (startButton, the home page since 18 Dec 2026): signed in, on to
-// the interview (first-run.ts); signed out, the window, then the interview.
-// Without a script: a link to the interview, which asks to sign in first.
+// The home page's (homeForm) goes on to the interview with their own AI
+// (first-run.ts; hidden field to), whose first message then has the address:
+// most who sign up never connect an AI, and this way we know who they are
+// (Jan, 19 Dec 2026; from 18 to 19 Dec it was a Start button without a
+// field). Under it a link for who has no website: the same, no address. The
+// door pages' form goes to the waiting list (Jan calls those).
 //
 // The form (POST /waitlist, waitlist.ts): a website or social URL (LinkedIn
 // first), and GO. The field says so above it and looks like one for a web
@@ -37,6 +40,8 @@ export interface JoinField {
   value?: string;
   /** What is wrong with it */
   error?: string;
+  /** On to the interview after signing in, not the waiting list */
+  interview?: boolean;
 }
 
 /** The form with what goes under it */
@@ -44,7 +49,7 @@ export function joinForm(lang: Lang, v: JoinField): string {
   const s = stringsOf(lang).landing;
   // (an email address sent there: counted by the server already)
   return `<div class="joins"><form class="join" method="post" action="/waitlist" novalidate>
-      <input type="hidden" name="lang" value="${lang}"><input type="hidden" name="was" value="${v.error === s.isEmail ? "counted" : ""}">
+      <input type="hidden" name="lang" value="${lang}"><input type="hidden" name="was" value="${v.error === s.isEmail ? "counted" : ""}">${v.interview ? `<input type="hidden" name="to" value="interview">` : ""}
       <div class="hp" aria-hidden="true"><label>Leave this empty <input name="op_hp" tabindex="-1" autocomplete="off"></label></div>
       <label for="w-url">${esc(s.url)}</label>
       <span class="f"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.6 3.7 5.6 3.7 9s-1.3 6.4-3.7 9c-2.4-2.6-3.7-5.6-3.7-9S9.6 5.6 12 3z"/></svg><input id="w-url" name="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" required maxlength="300" placeholder="${esc(v.placeholder)}"${v.examples ? ` data-ph="${esc(v.examples.join("|"))}"` : ""} value="${esc(v.value ?? "")}"${v.error ? ' aria-invalid="true"' : ""} aria-describedby="w-err"></span>
@@ -53,19 +58,17 @@ export function joinForm(lang: Lang, v: JoinField): string {
     <p class="err" id="w-err" role="alert" data-email="${esc(s.isEmail)}"${v.error ? "" : " hidden"}>${esc(v.error ?? "")}</p></div>`;
 }
 
-/** The home page's main button: Start, then the interview with their own
- *  AI (first-run.ts), and the line under it */
-export function startButton(lang: Lang): string {
+/** The home page's: the form, and for who has no website a link to the same interview */
+export function homeForm(lang: Lang, v: JoinField): string {
   const s = stringsOf(lang).landing;
-  return `<div class="joins"><div class="join">${startLink(lang)}</div>
-    <p class="snote">${esc(s.startNote)}</p></div>`;
+  return `${joinForm(lang, { ...v, interview: true })}
+    <p class="snote">${esc(s.startNote)}</p>
+    <p class="nobiz"><a href="${FIRST_RUN}" data-sign-in data-next="${FIRST_RUN}">${esc(s.noBiz)}</a></p>`;
 }
-const startLink = (lang: Lang): string =>
-  `<a class="cta start" href="${FIRST_RUN}" data-sign-in data-next="${FIRST_RUN}">${esc(stringsOf(lang).landing.start)}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>`;
-/** The same Start, in a bar at the bottom of a phone's screen once the
- *  hero's Start has scrolled out of view (Matt, 18 Dec 2026: watching the
- *  demo, you lose the button). Its look and its script: public/mcp.html */
-export const stickyStart = (lang: Lang): string => `<div class="sticky-start" id="sticky-start">${startLink(lang)}</div>`;
+/** Back to the field, in a bar at the bottom of a phone's screen once the
+ *  form has scrolled out of view (Matt, 18 Dec 2026: watching the demo, you
+ *  lose the button). Its look and its script: public/mcp.html */
+export const stickyStart = (lang: Lang): string => `<div class="sticky-start" id="sticky-start"><a class="cta start" href="#w-url">${esc(stringsOf(lang).landing.start)}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a></div>`;
 /** (first-run.ts FIRST_RUN_PATH: not imported, so this page's code stays small) */
 const FIRST_RUN = "/start/interview";
 
@@ -160,7 +163,7 @@ export const JOIN_SCRIPT = `(function () {
   var other = d.querySelector(".other"), mail = d.querySelector("input[type=email]");
   // (a phone's keyboard only when they tap the field: Microsoft is under it)
   if (other) other.addEventListener("toggle", function () { if (other.open && d.open && !mail.value && matchMedia("(pointer: fine)").matches) mail.focus(); });
-  // ---- Sign in, and the home page's Start: signed in, on; else the window ----
+  // ---- Sign in, and the home page's way on without a website: signed in, on; else the window ----
   document.querySelectorAll("a[data-sign-in]").forEach(function (a) {
     if (can) a.addEventListener("click", function (e) {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
@@ -180,7 +183,7 @@ export const JOIN_SCRIPT = `(function () {
       }).catch(function () { clearTimeout(t); go(); });
     });
   });
-  // ---- The door pages' field: an email address there goes no further ----
+  // ---- The field: an email address there goes no further ----
   if (!f || !u || !err || !b) return;
   var EMAIL = ${EMAIL_TYPED.toString()}, NO_EMAIL = err.getAttribute("data-email");
   function say(text) { err.textContent = text; err.hidden = !text; }
@@ -218,7 +221,7 @@ export const JOIN_SCRIPT = `(function () {
     post(new URLSearchParams(new FormData(f))).then(function (r) { return r.json(); }).then(function (r) {
       b.removeAttribute("aria-busy");
       if (r.go) location.href = r.go;
-      else if (r.ok) { b.focus(); open("/waitlist/thanks"); }
+      else if (r.ok) { b.focus(); open(r.next || "/waitlist/thanks"); }
       else { say(r.error || ""); look(); u.focus(); }
     }).catch(function () { f.submit(); });
   });

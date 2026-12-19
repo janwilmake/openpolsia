@@ -2,30 +2,31 @@
 // on 17 Dec none connected an AI, so a new account is no longer asked to
 // connect anything first:
 //
-//   1. sign in (sign-in.ts: Google, Microsoft or an emailed link), nothing else;
+//   1. the home page's field: their website or social (pages/join.ts
+//      homeForm; or none, by the link under it), then sign in (sign-in.ts:
+//      Google, Microsoft or an emailed link). What they gave is kept with the
+//      account (waitlist.ts takeGiven) and is in the first message below;
 //   2. /start/interview: two big buttons, Claude and Grok Bot, each opening
-//      the founder's own AI with one short message filled in (not sent):
-//      "Read https://<site>/start.md and follow it ..." (interviewMessage).
-//      Under them: a person instead (Jan's /call, or a number to call:
-//      /waitlist/call, waitlist.ts), and the paste page;
-//      Signed in, the link is their own: /start/<code>.md (the code of their
-//      plan address, plan-mail.ts), the same text with their own plan
-//      address. Its fetch is counted (start_fetched, the AI from the user
-//      agent) and the interview page, still open, says "Claude is reading it";
-//   3. /start.md, public, both brands (brandText): the interview their AI
-//      runs (startSkill): their accounts or idea, a little research, a few
-//      questions, a 7-day plan and a one-paragraph summary; then "save this
-//      plan and build day 1": the connector (Claude's own form filled in by
-//      a link; the other AIs' steps on our site), the company by the
-//      start-my-business skill, the plan as plans/first-7-days.md and the
-//      summary in FIRM.md; day 1 done, the last question offers daily
-//      ideas (Jan, 18 Dec: of 8 founders who connected that week none
-//      turned them on), set up at once on a yes (setup-routines skill);
-//   4. not connecting: the plan by email (plan-mail.ts). /start/plan (signed
-//      in), where they pasted the plan and the summary, is linked from
-//      nowhere since 18 Dec: it stays for links already sent. Kept for their account (first_plan, migration 0176), shown
-//      to the admins (/admin/onboarding), given to their AI once it connects
-//      (whoami firstPlan, mcp-account.ts). Never in a link.
+//      the founder's own AI with the whole interview filled in as their
+//      first message, not sent (interviewMessage, at most MESSAGE_MAX
+//      characters), with the website or social they gave and their account's
+//      email; and ChatGPT, which can't connect yet: the tap is kept, the
+//      page says so. Under them: a person instead (Jan's /call, or a number
+//      to call: /waitlist/call, waitlist.ts), and the message to copy;
+//   3. in that chat: a look at their site, a few questions, a 7-day plan,
+//      then connecting (Claude: our page with the link to its form; Grok Bot
+//      adds it itself), the company by the start-my-business skill, the plan
+//      as plans/first-7-days.md, and day 1. Until 20 Dec 2026 the message
+//      only named /start.md: Claude's page reader gave the model a summary
+//      of it, so its rules were lost (Jan). /start.md and the founders' own
+//      /start/<code>.md stay for messages already sent: the same interview;
+//      their fetch is still counted (start_fetched);
+//   4. not connecting: nothing to mail or paste any more (Jan, 20 Dec 2026);
+//      the one reminder (connect-reminder.ts). A plan mailed to plan@
+//      (plan-mail.ts) or pasted on /start/plan is still kept, for chats and
+//      links from before (first_plan, migration 0176), shown to the admins
+//      (/admin/onboarding), given to their AI once it connects (whoami
+//      firstPlan, mcp-account.ts). Never in a link.
 //
 // Who gets it: a new account's first sign-in with no place of its own to go
 // (sign-in.ts firstStop), /start for someone without a company or a team
@@ -45,16 +46,15 @@ import { brandOfHost, brandText, type Brand, type BrandId } from "./brand";
 import { recordFunnel } from "./paywall";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { signInRedirect } from "./sign-in";
-import { DAILY_IDEAS_LAST, inNoCompany } from "./onboarding";
+import { inNoCompany } from "./onboarding";
 import { notEvalUser } from "./evals";
-import { readStanding, seenWaiting, WAITLIST_CALL_PATH } from "./waitlist";
+import { linksOf, readStanding, seenWaiting, takeGiven } from "./waitlist";
 import { BY_NAME, LINKS } from "./pages/routines-button";
-import { IN_BROWSER, claudeAddUrl, urlFor } from "./pages/site-kit";
+import { IN_BROWSER, claudeAddUrl } from "./pages/site-kit";
 import { connectChooserHTML, connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
 import { FOR_INTERVIEW, countStart, fromOurPage, humanPage } from "./start-flow";
-import { DEFAULT_LANG, browserLang, chosenLang, fill, langSwitch, stringsOf, type Lang } from "./strings";
+import { DEFAULT_LANG, browserLang, chosenLang, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
-import { planAddress } from "./plan-mail";
 import { planCodeFor } from "./plan-code";
 
 export const FIRST_RUN_PATH = "/start/interview";
@@ -67,14 +67,15 @@ const START_CODE = /^\/start\/([a-z0-9]{1,32})(?:-[0-9a-f]{8})?\.md$/;
 /** The public start.md with a version in its name (/start-<v>.md), or without */
 const START_PUBLIC = /^\/start(?:-[0-9a-f]{8})?\.md$/;
 export const startCodePath = (code: string): string => `/start/${code}.md`;
-/** The interview page asks here whether the AI read it (signed in, JSON) */
-export const READ_PATH = "/start/interview/read";
 /** Where the founder's AI saves the plan in their company */
 export const FIRST_PLAN_FILE = "plans/first-7-days.md";
 /** The two AIs on the page: how each opens with the message filled in, never sent (routines-button.ts) */
 export const INTERVIEW_AIS = ["claude", "grok-bot"] as const;
 export type InterviewAi = (typeof INTERVIEW_AIS)[number];
 const GO = /^\/start\/interview\/go\/(claude|grok-bot)$/;
+/** ChatGPT, which can't connect yet (in review): the tap is kept (funnel_event
+ *  ai_missing), so we know who to write to once it can, and the page says so */
+export const CHATGPT_PATH = "/start/interview/chatgpt";
 /** The short link to connect the founder's AI (no sign-in): which AI, or
  *  signed in with a known one (connectAiOf), straight on to its page. Old
  *  links to it (emails, chats) keep working. ?choose: always the choice. */
@@ -139,122 +140,97 @@ const BODY_MAX = 12 * (SUMMARY_MAX + PLAN_MAX) + 10_000;
 /** The page's address in the founder's AI, filled in */
 export const openIn = (ai: InterviewAi, message: string): string => (ai === "claude" ? LINKS.claude!.href(message) : BY_NAME["Grok Bot"](message));
 
-/** The one message the buttons fill in, in the visitor's language: only the
- *  skill's address (claude.ai/new?q= and Grok Bot's link carry the text in
- *  the address, so the skill itself isn't: see the PR) */
-/** The founder's first message: read start.md, plus how to connect at the
- *  end for this AI (Grok Bot adds the MCP server itself; Claude and the
- *  copied message give a link). The connect link sits in the founder's own
- *  words: an AI holds back on adding a connector that only a fetched page
- *  asks for (Claude did, 18 Dec). */
-export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, planCode?: string | null): string => {
-  const t = stringsOf(lang).interview;
+/** What the founder already told us, in their own first message (they see it
+ *  before they send it): the last MINE_MAX addresses they gave, and the email
+ *  they signed up with, so Allow happens with the same account */
+export interface Mine {
+  links: string[];
+  email: string;
+}
+const MINE_MAX = 3;
+/** An address as the message names it. An AI reads the message, and a link
+ *  can come with a sign-in someone else started: no room for a sentence. Only
+ *  the site and a short, plain path (linkedin.com/in/ada; Facebook's
+ *  ?id=<number>); else the site alone. The whole address stays with the account */
+export function linkInMessage(link: string): string {
+  if (!URL.canParse(link)) return "";
+  const u = new URL(link);
+  const id = /^\?id=\d{1,20}(?:&|$)/.test(u.search) ? `?id=${u.searchParams.get("id")}` : "";
+  return u.origin + (u.pathname.length <= 80 && /^(?:[\w.@~+/-]|%[89A-F][0-9A-F])*$/i.test(u.pathname) ? u.pathname + id : "/");
+}
+/** The whole message at most: it travels in the AI's link */
+export const MESSAGE_MAX = 2000;
+/** The message is in English for every AI; the chat in the founder's language */
+const TALK: Record<Lang, string> = {
+  en: "",
+  nl: "Praat Nederlands met me.",
+  de: "Sprich Deutsch mit mir.",
+  fr: "Parle-moi en français.",
+  es: "Háblame en español.",
+  "pt-br": "Fale comigo em português do Brasil."
+};
+
+/** The founder's first message to their own AI: the whole interview, nothing
+ *  to open first (an AI that reads a page may get only a summary of it), in
+ *  the founder's own words (Claude holds back on a connector only a page
+ *  asks for). ai: whose link it is (none: the message to copy, for any AI).
+ *  me: what they told us; none: the public text (/start.md) */
+export function interviewMessage(brand: Brand, lang: Lang, ai?: InterviewAi, me?: Mine | null): string {
+  const b = brand.name;
   const site = `https://${brand.siteDomain}`;
-  // Grok Bot adds it itself, with its own page if that doesn't work; Claude its page; another AI: which AI
-  const connect =
+  const account = me?.email ? " with the account above" : "";
+  // Claude and any other AI: the button opens our connect page. Grok Bot adds the MCP server itself, with a yes
+  const cta =
     ai === "grok-bot"
-      ? `${fill(t.connectSelf, { brand: brand.name, link: `${site}/mcp?ref=interview` })} ${fill(t.connectSelfElse, { link: `${site}${addPath("grok-bot")}` })}`
-      : fill(t.connectLink, { brand: brand.name, link: `${site}${ai ? addPath(ai) : CONNECT_PATH}` });
-  // The account's own address for the plan by email (plan-mail.ts): only for a signed-in founder
-  const mail = planCode ? ` ${fill(t.emailPlan, { address: planAddress(brand, planCode) })}` : "";
-  // Signed in: their own start.md (its fetch is counted); else the public one
-  return `${fill(t.message, { url: startSkillUrl(brand, planCode) })} ${connect}${mail}`;
-};
+      ? `With my yes, add the ${b} MCP server yourself, free to start: ${site}/mcp?ref=interview (if that fails: ${site}${addPath("grok-bot")}).`
+      : `It opens ${site}${ai ? addPath(ai) : CONNECT_PATH} to connect ${b}, free to start. Put the link under the visual too.`;
+  const text = (links: string[]): string => {
+    const about = [links.length && `My website or social: ${links.join(", ")}`, me?.email && `My ${b} account: ${me.email}`].filter(Boolean).join("\n");
+    return `Let's build my business with ${b}. Interview me, make my 7-day plan, then start day 1.${TALK[lang] ? ` ${TALK[lang]}` : ""}
 
-/** start.md's address with a version of its text in the name
- *  (/start-<v>.md, /start/<code>-<v>.md): an AI that cached an older start.md
- *  (Claude's fetch did, 18 Dec: no widgets) reads the new one as soon as the
- *  text changes. In the path, not a ?v=: Claude's web fetch drops the query.
- *  The page ignores the version; the plain names still work. code: the
- *  founder's own */
-export const startSkillUrl = (brand: Brand, code?: string | null): string => {
-  const v = textVersion(startSkill(brand, code));
-  return `https://${brand.siteDomain}${code ? `/start/${code}-${v}.md` : `/start-${v}.md`}`;
-};
+${about ? `${about}\n\n` : ""}How we work:
+- One question per turn, then wait. Short, so it works by voice too.
+- Options? Use your multiple-choice tool (ask_user_input): 2-5 short ones plus "Something else". No such tool: number them.
+- You do the work, I approve. No to-do lists for me.
+- Facts only from me or pages you opened. No made-up numbers, customers, quotes or reviews. Don't promise sales.
+- Ask before you post or send anything.
 
-/** 8 hex characters of FNV-1a over the text: changes when the text does */
-function textVersion(text: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, "0");
+1. ${
+      links.length
+        ? "Look first: open my link, search the web and tell me in two lines what you found."
+        : "Ask which business, product or idea we work on, and its website or social if there is one. Look at it, search the web and tell me in two lines what you found."
+    }
+
+2. Ask only what you couldn't find: who buys, what I sell and its price, how far I am, what's most in the way.
+
+3. Then show one visual, like a landing page for my business, results first:
+- Big headline: what I'll have in 7 days, in plain words.
+- Three big results, each with its day: things we make or do (a page that takes orders, 10 shops written to), no sales numbers.
+- One line: what's in the way now, and how this fixes it.
+- Big button: "Start day 1: " and what we make today. ${cta}
+- Small: the 7 days, with "I do" (you) and "You do" (me: a yes, or one thing under 10 minutes).
+- At the end a second big button, "I installed it", that sends you those words.
+My own site stays where it is. Don't ask to go on: the button is my yes.
+
+4. I ${ai === "grok-bot" ? "tap Authorize, " : ""}sign in${account}, tap Allow and say "I installed it". Then make my company with ${b}'s start-my-business skill, save the plan as ${FIRST_PLAN_FILE} and build day 1 with me.
+
+Stuck? A person: ${site}/call
+
+Start now with step 1.`;
+  };
+  // Their last links, as many as fit
+  let links = (me?.links ?? []).slice(-MINE_MAX).map(linkInMessage).filter(Boolean);
+  while (links.length && text(links).length > MESSAGE_MAX) links = links.slice(1);
+  return text(links);
 }
 
-/** /start.md: the interview the founder's own AI runs. Written naming
- *  OpenPolsia, served in the host's brand. Short enough to paste whole
- *  (START_SKILL_MAX), voice-friendly (a table only in text). code: a
- *  founder's own (/start/<code>.md): their plan address in it */
-export function startSkill(brand: Brand, code?: string | null): string {
-  const site = "https://openpolsia.com";
-  return brandText(
-    `# OpenPolsia: the 5-minute interview
+/** /start.md, public: the same interview for an AI that opens the page */
+export const startSkill = (brand: Brand): string => `# ${brand.name}: the interview
 
-You are the founder's own AI. Run OpenPolsia's interview (${site}): in about 5 minutes, get to know their business or idea, then give them a 7-day plan. Start with: "This is OpenPolsia's 5-minute interview."
+The first message a founder sends to their own AI. If you are that AI, do what it says.
 
-## Rules
-
-- Every question with options: in Claude, one ask_user_input call (they tap; it comes back as their answer), 2-5 short options plus "Something else". Never options as bullets. No such tool, or by voice: numbered options.
-- One question per turn, in their language, then wait. Never a list of questions. It must work by voice (Claude phone app): short sentences; by voice, no tables.
-- You, their AI, do the work; they approve. Never hand them a to-do list.
-- They already run a site, shop or product (Cloudflare, Vercel, Shopify, WordPress...)? It stays there; never make moving it a step. A new home is only for a new idea.
-- Visual when you can (Claude's inline visuals); plain text by voice. A widget can't save or send: a tap comes back as their next message.
-- Facts only from them or pages you really opened. Never invent numbers, customers or reviews; say when you're guessing.
-- No promises about revenue, customers or results.
-- Ask before you save, post or send anything.
-
-## 1. Where to start
-
-Ask "Which business or product should we work on?" with options: My website / My social account / Just an idea. Then ask for the link or handle.
-
-## 2. Look first
-
-They gave a site or a handle: search the web and open what they gave (public pages only) before you ask more. Tell them in two lines what you found. Just an idea: skip this.
-
-## 3. A few better questions
-
-Ask only what you couldn't find out, one at a time. For example:
-- Who buys? people nearby / businesses / anyone online
-- What do they sell, and at what price?
-- Where are they? just an idea / first customers / steady, wants to grow
-- What's in the way most? no website / not found online / no time for socials / don't dare to post or reach out / can't get paid online
-
-## 4. The plan
-
-Pick the one thing in the way that matters most now, not everything. Show it as a visual: a card with the top challenge, the table, the 7 days as a timeline or step cards, at most one chart and only with real numbers. As text, about 8 lines (by voice: 3 short sentences):
-- One line: the business, for whom, its stage.
-- The top challenge, in one line.
-- A table with Day, "I do" (you, their AI) and "You do": Day 1 to Day 7, one concrete step a day for this business. "You do" is a yes, one thing under 10 minutes, or nothing; work in their code or tools: you draft, they approve. Day 1 is today: build something together and a first post.
-
-Ask: "Does this fit? Anything to change?"
-
-## 5. Save it and build day 1
-
-Ask: "Shall I save this plan and build day 1 with you? For that, add the OpenPolsia connector (free to start)." With their yes:
-- You are Claude (web, desktop or phone): give them ${site}${addPath("claude")}: sign in to claude.ai, a button to Claude's form, then Allow.
-- You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. On your card they tap Authorize, sign in and Allow (within 10 minutes). Stuck: ${site}${addPath("grok-bot")}
-- Any other AI: ${site}${CONNECT_PATH}
-
-After Allow, they come back to this chat and say "I connected": then check it (whoami). No tools in Claude? Turn it on here (+ menu) or start a new chat with the plan.
-
-Always under the link, in text too: "Not ready? Email me my plan", to the plan address in my first message, else {planAddress}, with Open in Mail (subject "My plan", the one line, a blank line, the plan). As a widget: a big button to the link, the email card under it. A no or doubt about connecting: offer the email first. Their own mail connector? Offer to send it, after asking. Kept for their account; their AI reads it once they connect. Never put the plan or anything personal in a web link (a mail to the plan address is fine).
-
-Once it's connected: make their company with the start-my-business skill (readSkill "start-my-business" if your app doesn't show it), from the summary. Then, with their OK, save the plan as ${FIRST_PLAN_FILE} (writeFile) and the summary in FIRM.md, and build day 1 together.
-
-## 6. Every morning
-
-${DAILY_IDEAS_LAST}
-
-## Stuck?
-
-Rather talk to a person? Book a call: ${site}/call, or leave a number and Jan calls: ${site}${WAITLIST_CALL_PATH}
-`,
-    brand
-  ).replace("{planAddress}", planAddress(brand, code));
-}
-/** At most this many characters, so it can be pasted whole (scripts/first-run-test.ts) */
-export const START_SKILL_MAX = 4700;
+${interviewMessage(brand, DEFAULT_LANG)}
+`;
 
 // ---------- The pasted plan ----------
 
@@ -350,11 +326,11 @@ const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") ==
 
 /** Someone with a company of their own or in a team, or with an open
  *  invite: not here (the dashboard, as before). */
-async function elsewhere(env: Env, userId: string): Promise<boolean> {
-  if (!(await inNoCompany(env.DB, userId))) return true;
+async function elsewhere(env: Env, userId: string): Promise<"in" | "unread" | false> {
+  if (!(await inNoCompany(env.DB, userId))) return "in";
   // An open invite, whether the waiting list is on or not; a failed read: the dashboard, as before
   const s = await readStanding(env.DB, userId);
-  return s === null || s === "invited";
+  return s === null ? "unread" : s === "invited" && "in";
 }
 
 /** A person's own GET (no link preview, prefetch or crawler) */
@@ -404,23 +380,6 @@ export async function recordStartFetch(db: D1Database, userId: string, ai: Fetch
   } catch (e) {
     console.error("start fetch not recorded", String(e).slice(0, 120));
   }
-}
-
-/** For the interview page: did an AI fetch their start.md since their last
- *  click on an AI's button (interview_ai)? Only the caller's own rows */
-export async function readSinceClick(db: D1Database, userId: string): Promise<{ read: boolean; ai: FetchAi | null }> {
-  const r = await db
-    .prepare(
-      `SELECT (SELECT MAX(last_at) FROM funnel_event WHERE user_id = ?1 AND kind = 'interview_ai') AS clicked,
-              f.feature AS ai, f.last_at AS fetched
-         FROM (SELECT 1) LEFT JOIN funnel_event f ON f.user_id = ?1 AND f.kind = 'start_fetched'
-        ORDER BY f.last_at DESC LIMIT 1`
-    )
-    .bind(userId)
-    .first<{ clicked: string | null; ai: string | null; fetched: string | null }>()
-    .catch(() => null);
-  const ai = r?.ai === "claude" || r?.ai === "grok-bot" || r?.ai === "other" ? r.ai : null;
-  return { read: !!r?.fetched && (!r.clicked || r.fetched >= r.clicked), ai };
 }
 
 /** One more per day: Claude's connect page seen ("page"), Grok Bot's
@@ -476,8 +435,8 @@ async function addClaude(request: Request, env: Env, ctx: Pick<ExecutionContext,
   return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 }
 
-/** A founder's own start.md (/start/<code>.md): the text with their plan
- *  address, never cached (each fetch is the signal). Their AI's GET is
+/** A founder's own start.md (/start/<code>.md), in messages sent before
+ *  20 Dec 2026: never cached (each fetch is the signal). Their AI's GET is
  *  recorded (start_fetched); a HEAD, a link preview or an unknown code
  *  records nothing, and an unknown code gets the generic text */
 async function ownStartSkill(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, brand: Brand, code: string): Promise<Response> {
@@ -485,7 +444,7 @@ async function ownStartSkill(request: Request, env: Env, ctx: Pick<ExecutionCont
   if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
   const row = await env.DB.prepare(`SELECT user_id FROM plan_mail_code WHERE code = ?`).bind(code).first<{ user_id: string }>().catch(() => null);
   if (row && method === "GET" && !isPreview(request)) ctx.waitUntil(recordStartFetch(env.DB, row.user_id, fetchAiOf(request.headers.get("user-agent") || "")));
-  return new Response(method === "HEAD" ? null : startSkill(brand, row ? code : null), {
+  return new Response(method === "HEAD" ? null : startSkill(brand), {
     headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer" }
   });
 }
@@ -497,16 +456,10 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
   const addAi = p.match(ADD_AI);
   const own = p.match(START_CODE);
   const pub = START_PUBLIC.test(p);
-  if (!pub && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && p !== READ_PATH && !go && !addAi && !own) return null;
+  if (!pub && p !== FIRST_RUN_PATH && p !== FIRST_PLAN_PATH && p !== ADD_CLAUDE_PATH && p !== CONNECT_PATH && p !== CHATGPT_PATH && !go && !addAi && !own) return null;
   const method = request.method;
   const brand = brandOfHost(url.hostname);
   if (own) return ownStartSkill(request, env, ctx, brand, own[1]);
-  if (p === READ_PATH) {
-    if (method !== "GET") return new Response("Method not allowed", { status: 405 });
-    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-    if (!session) return Response.json({ error: "sign in" }, { status: 401, headers: { "Cache-Control": "no-store" } });
-    return Response.json(await readSinceClick(env.DB, session.user.id), { headers: { "Cache-Control": "no-store" } });
-  }
   if (p === ADD_CLAUDE_PATH) return addClaude(request, env, ctx, auth, brand);
   if (p === CONNECT_PATH || addAi) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
@@ -542,26 +495,37 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     // Start pressed where the home page's sign-in window can't open
     // (start-flow.ts countPressed counts it where it can)
     if (p === FIRST_RUN_PATH && fromOurPage(request) && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { detail: FOR_INTERVIEW, brand, lang: langFor(request), request }));
-    return signInRedirect(request, go ? FIRST_RUN_PATH : p);
+    return signInRedirect(request, go || p === CHATGPT_PATH ? FIRST_RUN_PATH : p);
   }
   const userId = session.user.id;
   const lang = langFor(request);
 
+  if (p === CHATGPT_PATH) {
+    if (counts(request)) ctx.waitUntil(recordFunnel(env.DB, userId, "ai_missing", { feature: "chatgpt" }));
+    return see(`${FIRST_RUN_PATH}?ai=chatgpt`);
+  }
+  const mine = async (): Promise<Mine> => ({ links: await linksOf(env.DB, userId), email: String(session.user.email || "") });
   if (go) {
     const ai = go[1] as InterviewAi;
     // (a link preview or a prefetch counts nothing)
     if (method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "")) ctx.waitUntil(recordFunnel(env.DB, userId, "interview_ai", { feature: ai }));
-    return see(openIn(ai, interviewMessage(brand, lang, ai, await planCodeFor(env.DB, userId, lang))));
+    return see(openIn(ai, interviewMessage(brand, lang, ai, await mine())));
   }
 
   const nonce = newNonce();
   const view = { brand, lang, nonce, phone: isPhone(request), path: p };
   if (p === FIRST_RUN_PATH) {
-    if (await elsewhere(env, userId)) return see("/dashboard");
+    const away = await elsewhere(env, userId);
+    // The website or social from the home page's field: kept before the note below names it
+    // (standing not read now: the cookie stays for the next time)
+    const taken = away === "unread" ? null : await takeGiven(request, env, url, userId, !away);
+    const end = (r: Response) => (taken && r.headers.append("Set-Cookie", taken), r);
+    if (away) return end(see("/dashboard"));
     // In the admins' list, and Jan's welcome for a new account (waitlist.ts)
     ctx.waitUntil(seenWaiting(env, session.user, brand));
-    const code = await planCodeFor(env.DB, userId, lang);
-    return page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, code), skill: startSkill(brand, code) }), nonce);
+    // (keeps the language of their interview, for the emails)
+    await planCodeFor(env.DB, userId, lang);
+    return end(page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await mine()), chatgpt: url.searchParams.get("ai") === "chatgpt" }), nonce));
   }
 
   // /start/plan
@@ -577,8 +541,8 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     ctx.waitUntil(recordFunnel(env.DB, userId, "first_plan", { feature: "paste" }));
     return see(`${FIRST_PLAN_PATH}?saved=1`);
   }
-  const mine = await firstPlanOf(env.DB, userId);
-  return page(firstPlanPageHTML(view, { summary: mine?.summary ?? "", plan: mine?.plan ?? "", saved: !!mine && url.searchParams.get("saved") === "1" }), nonce);
+  const had = await firstPlanOf(env.DB, userId);
+  return page(firstPlanPageHTML(view, { summary: had?.summary ?? "", plan: had?.plan ?? "", saved: !!had && url.searchParams.get("saved") === "1" }), nonce);
 }
 
 // ---------- The numbers (GET /admin/api/first-run) ----------
