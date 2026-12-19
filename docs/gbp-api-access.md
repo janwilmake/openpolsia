@@ -18,7 +18,7 @@ Cloud console, the project above:
 
 ## 2. Request access (if the quota is 0)
 
-1. Open https://developers.google.com/my-business/content/prereqs and use its **access request form** ("Application for Basic API Access").
+1. Open https://developers.google.com/my-business/content/prereqs and use its **access request form** ("Application for Basic API Access"; it opens https://support.google.com/business/workflow/16726127). Sign in with the account that manages the profile; the last "Continue" sends it.
 2. Fill it in:
    - The project number from step 1.
    - The email of a Google account that owns or manages a **verified** Business Profile that has been active for 60+ days.
