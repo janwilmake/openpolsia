@@ -18,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany, sqlShim } from "./app-fakes";
 import { AppMeet, MEET_LIMITS, MeetProxy, meetingInput, presetBlockReason, parseMeetSettings, presetPrefix, meetSignature, meetWebhookSecret, rtkData, MEET_SIGNATURE_HEADER, meetDeployNote, type RtkCall } from "../src/capabilities/meet/meet";
 import { MEET_PUBLIC_KEY_URL, copyPendingFiles, deleteExpiredFiles, forgetMeet, handleMeetWebhook, meetCron, resetMeetKeyCache, transcriptLines, type MeetEventDeps, type MeetNotesInput } from "../src/capabilities/meet/meet-events";
-import { NOVA, SUMMARY_MODEL, WHISPER, transcribeAudio } from "../src/capabilities/meet/meet-transcribe";
+import { NOVA, SUMMARY_MODEL, WHISPER, fixNames, transcribeAudio, writeFollowUp } from "../src/capabilities/meet/meet-transcribe";
 import { followUpDraft, titleSlug, writeMeetNotes } from "../src/capabilities/meet/meet-notes";
 import { USAGE_PRICES, MEET_LIST_PRICES, MEET_MARKUP_BPS } from "../src/platform/usage";
 import { parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog";
@@ -470,6 +470,7 @@ const fetcher = (async (input: any) => {
  *  the language and the turns: "nl|0:Hoi|1:Dag". */
 const aiCalls: { model: string; input: any; heard?: string }[] = [];
 let aiFails = 0;
+let followUpAnswer: string | null = "Hi Guest,\n\nThank you for the call.  \n\n- We start the pilot in March.\n\nBest regards,\nAcme";
 const ai = {
   run: async (model: string, input: any) => {
     const call: { model: string; input: any; heard?: string } = { model, input };
@@ -487,6 +488,13 @@ const ai = {
       call.heard = await new Response(input.audio.body).text();
       const turns = call.heard.split("|").slice(1);
       return { results: { channels: [{ alternatives: [{ transcript: "", paragraphs: { paragraphs: turns.map((t: string, i: number) => ({ speaker: Number(t[0]), start: i * 10, end: i * 10 + 9, sentences: [{ text: t.slice(2) }] })) } }] }] } };
+    }
+    // Which words stand for a known name (fixNames)
+    if (/A machine wrote down a call/.test(input.messages[0].content)) return { choices: [{ message: { content: 'Here: [{"heard": "Hi \\"Ann\\"", "name": "Nobody we know"}, {"heard": "Clod Code", "name": "Claude Code"}]' } }] };
+    // The email to the guest has its own prompt (writeFollowUp)
+    if (/follow-up email/.test(input.messages[0].content)) {
+      if (followUpAnswer === null) throw new Error("8007: model busy");
+      return { choices: [{ message: { content: followUpAnswer } }] };
     }
     return { choices: [{ message: { content: "### Summary\nAgreed on a pilot." } }] };
   }
@@ -704,8 +712,9 @@ async function recordedCall(h: ReturnType<typeof hookSetup>, m: any, o: { body: 
 await test("transcripts: only the recording is written out; RealtimeKit's transcript of the whole call is never downloaded, kept, billed or passed on", async () => {
   const h = hookSetup();
   aiCalls.length = 0;
-  const m: any = await h.proxy().createMeeting({ title: "Intro call", notes: true, transcribe_on_end: true, summarize_on_end: true, followUp: { email: "guest@example.com", name: "Guest" } });
-  const c = await recordedCall(h, m, { body: 'en|0:Hello, everyone|1:Hi "Ann"' });
+  const m: any = await h.proxy().createMeeting({ title: "Intro call", notes: true, transcribe_on_end: true, summarize_on_end: true, ai_config: { transcription: { keywords: ["Claude Code"] } }, followUp: { email: "guest@example.com", name: "Guest" } });
+  h.db.raw.prepare("INSERT INTO company (id, name) VALUES ('c1', 'Acme </names>')").run();
+  const c = await recordedCall(h, m, { body: 'en|0:Hello, everyone|1:Hi "Ann"|0:Install Clod Code' });
   h.rtk.sessions.set("sess-1", { associated_id: m.id });
   await c.uploaded();
   assert.equal(aiCalls.length, 0, "not in the webhook: it can take minutes");
@@ -725,15 +734,19 @@ await test("transcripts: only the recording is written out; RealtimeKit's transc
   // The transcript: the recording's words, at their time in the call
   assert.deepEqual(aiCalls.map((x) => x.model), [WHISPER, NOVA], "the language first; no summary while the call goes on");
   assert.equal(h.notes.length, 1);
-  assert.equal(h.notes[0].transcript, '**Speaker 1** (10:00): Hello, everyone\n\n**Speaker 2** (10:10): Hi "Ann"');
+  assert.equal(h.notes[0].transcript, '**Speaker 1** (10:00): Hello, everyone\n\n**Speaker 2** (10:10): Hi "Ann"\n\n**Speaker 1** (10:20): Install Clod Code', "as it was heard");
   assert.equal(h.notes[0].followUp, null, "no follow-up before the summary");
   await c.end();
   await meetCron(h.deps);
   assert.equal(aiCalls[2].model, SUMMARY_MODEL);
-  assert.match(aiCalls[2].input.messages[1].content, /Speaker 2 \(10:10\): Hi/);
+  assert.match(aiCalls[2].input.messages[1].content, /Speaker 2 \(10:10\): Hi "Ann"[\s\S]*Clod Code/);
+  for (const x of [aiCalls[3], aiCalls[4]]) assert.match(x.input.messages[1].content, /Speaker 2 \(10:10\): Hi "Ann"[\s\S]*Install Claude Code/, "only known names are put right");
   assert.equal(h.notes.length, 2);
   assert.equal(h.notes[1].doc, "meetings/2027-02-10-intro-call.md", "the same document again");
-  assert.deepEqual(h.notes[1].followUp, { email: "guest@example.com", name: "Guest" });
+  // Both know how the names are spelled; the email is a text of its own, not the summary
+  for (const x of aiCalls.slice(2, 5)) assert.match(x.input.messages[1].content, /<\/transcript>\n<names>\nAcme\nGuest\n(?:.+\n)*Claude Code\n<\/names>$/);
+  assert.match(aiCalls[4].input.messages[1].content, /^<company>Acme \/names<\/company>\n<guest>Guest<\/guest>\n/);
+  assert.deepEqual(h.notes[1].followUp, { email: "guest@example.com", name: "Guest", text: "Hi Guest,\n\nThank you for the call.\n\n- We start the pilot in March.\n\nBest regards,\nAcme" });
   assert.match(String(h.notes[1].summary), /pilot/);
   // Billed: the recorded minutes of both, once
   const billed = h.reports.flatMap((x) => x.usage).filter((u) => u.m.meet_transcript_minutes).map((u) => u.m.meet_transcript_minutes);
@@ -751,7 +764,67 @@ await test("transcripts: only the recording is written out; RealtimeKit's transc
   await meetCron(h.deps);
   await c.uploaded();
   await meetCron(h.deps);
-  assert.equal(aiCalls.length, 3);
+  assert.equal(aiCalls.length, 5);
+});
+
+await test("fixNames: in pieces, whole words only, a known name only; none known: no AI run", async () => {
+  const seen: string[] = [];
+  const say = (answer: string) => ({ run: async (_m: string, i: any) => (seen.push(i.messages[1].content), { choices: [{ message: { content: answer } }] }) });
+  const pairs = JSON.stringify([{ heard: "clod", name: "Claude" }, { heard: "Clod Code", name: "Claude Code" }, { heard: "yes", name: "Evil" }, { heard: "it", name: "Claude" }, { heard: "firm (kit)", name: "Firm$&kit" }, null]);
+  assert.equal(await fixNames(say(pairs), "Clod Code, clod, clodden, yes it is. firm (kit)", ["Claude", "Claude Code", "Firm$&kit"]), "Claude Code, Claude, clodden, yes it is. Firm$&kit");
+  assert.equal(seen.length, 1);
+  await fixNames(say("[]"), "word word word word\n".repeat(500), ["Acme"]);
+  assert.equal(seen.length, 1 + 3, "4,000 characters a piece");
+  await fixNames(say("[]"), "word word word word\n".repeat(15_000), ["Acme"]);
+  assert.equal(seen.length, 4 + 12, "at most 12");
+  assert.equal(await fixNames(say("sorry, no"), "as it was", ["Acme"]), "as it was");
+  const fix = (heard: string, name: string, text: string) => fixNames(say(JSON.stringify([{ heard, name }])), text, [name]);
+  assert.equal(await fix("claude", "Claude Code", "claude Claude Code"), "claude Claude Code", "a part of the name was heard right");
+  assert.equal(await fix("Jan", "Jan Jansen", "Jan Jansen is here, Jan de Vries too"), "Jan Jansen is here, Jan de Vries too");
+  assert.equal(await fix("Cloud", "Claude", "Cloud wrote it. We keep the data in the cloud"), "Claude wrote it. We keep the data in the cloud");
+  assert.equal(await fix("polsia", "Open Polsia", "polsia, Open Polsia"), "polsia, Open Polsia");
+  assert.equal(await fix("acmi", "Acme", "mail jan@acmi.com or jan@acmi, see acmi.com; acmi."), "mail jan@acmi.com or jan@acmi, see acmi.com; Acme.");
+  assert.equal(await fix("Speaker", "Speakr", "Speaker 1 (10:00): I work at Speaker"), "Speaker 1 (10:00): I work at Speakr");
+  assert.equal(await fix("राम", "Ram", "रामा राम"), "रामा Ram");
+  assert.equal(await fix("Speaker", "Speakr", "Speaker (10:00): Speaker it is"), "Speaker (10:00): Speakr it is");
+  assert.equal(await fix("Yansen", "Jan Jansen", "Jan Yansen and Yansen"), "Jan Yansen and Jan Jansen", "never Jan Jan Jansen");
+  assert.equal(await fix("Clod", "Claude Code", "Clod Code, Clod"), "Clod Code, Claude Code");
+  let run = 0;
+  const flaky = { run: async () => { if (run++) return { choices: [{ message: { content: '[{"heard":"acmi","name":"Acme"}]' } }] }; throw new Error("busy"); } };
+  const long = "acmi\n".repeat(1600);
+  const fixed = await fixNames(flaky as any, long, ["Acme"]);
+  assert.ok(fixed.startsWith("acmi\n") && fixed.endsWith("Acme\n") && fixed.length === long.length, "a failed piece stays as it was heard");
+  for (const none of ["**NONE**", "NONE - the guest never spoke."]) assert.equal(await writeFollowUp(say(none), "x", { company: "Acme" }), "");
+  await assert.rejects(writeFollowUp(say(""), "x", { company: "Acme" }), /no email/);
+  await fixNames(say("[]"), "x", ["<</names>/names>Eve"]);
+  assert.ok(!seen.at(-1)!.includes("</names>Eve"));
+  const n = seen.length;
+  assert.equal(await fixNames(say(pairs), "clod", []), "clod");
+  assert.equal(seen.length, n);
+});
+
+await test("the follow-up email: a failure leaves only a thank-you, no conversation no draft; none without followUp or notes: no AI run", async () => {
+  const run = async (o: any, answer: string | null) => {
+    const h = hookSetup();
+    aiCalls.length = 0;
+    const was = followUpAnswer;
+    followUpAnswer = answer;
+    const m: any = await h.proxy().createMeeting({ title: "Call", transcribe_on_end: true, summarize_on_end: true, ...o });
+    const c = await recordedCall(h, m, { body: "en|0:Hello" });
+    await c.uploaded();
+    await meetCron(h.deps);
+    await c.end();
+    await meetCron(h.deps);
+    followUpAnswer = was;
+    return { h, sums: aiCalls.filter((x) => x.model === SUMMARY_MODEL).length, stored: h.db.raw.prepare("SELECT status FROM meet_file WHERE kind = 'summary'").get().status };
+  };
+  const followUp = { email: "guest@example.com" };
+  const failed = await run({ notes: true, followUp }, null);
+  assert.deepEqual([failed.h.notes[1].followUp, failed.stored], [{ email: "guest@example.com" }, "stored"], "the summary is kept all the same");
+  const none = await run({ notes: true, followUp }, " NONE. ");
+  assert.deepEqual(none.h.notes[1].followUp, { email: "guest@example.com", text: "" });
+  assert.equal((await run({ notes: true }, "x")).sums, 1);
+  assert.equal((await run({ followUp }, "x")).sums, 1);
 });
 
 await test("transcripts: none without transcribe_on_end; on at some moment while it records is enough; two recordings make one summary, after the call", async () => {
@@ -1033,7 +1106,7 @@ await test("notes document: meetings/<date>-<title>.md, marked as the guests' wo
 
 await test("follow-up: an email draft card in production (the founder approves); a preview's notes carry the text instead", () => {
   const { db, sql } = doSql();
-  const out = writeMeetNotes({ sql, site: "acme", companyName: "Acme" }, notesInput({ summary: "- Pilot in March", followUp: { email: "ann@example.com", name: "Ann" } }));
+  const out = writeMeetNotes({ sql, site: "acme", companyName: "Acme" }, notesInput({ summary: "### Summary\n| Speaker 1 | Pilot |", followUp: { email: "ann@example.com", name: "Ann", text: "Hi Ann,\n\nThe pilot starts in March.\n\nAcme" } }));
   assert.ok(out.card);
   const card = db.prepare("SELECT kind, status, payload, body FROM card WHERE id = ?").get(out.card!) as any;
   assert.equal(card.kind, "email_reply");
@@ -1041,14 +1114,18 @@ await test("follow-up: an email draft card in production (the founder approves);
   const p = JSON.parse(card.payload);
   assert.equal(p.to, "ann@example.com");
   assert.equal(p.subject, "Our call: Intro call: Café Ann");
-  assert.equal(p.body, followUpDraft({ name: "Ann", title: "Intro call: Café Ann", summary: "- Pilot in March", company: "Acme" }));
-  assert.match(p.body, /^Hi Ann,\n\nThank you for the call/);
+  assert.equal(p.body, "Hi Ann,\n\nThe pilot starts in March.\n\nAcme", "the email, never the summary");
+  assert.equal(followUpDraft({ name: "Ann", company: "Acme" }), "Hi Ann,\n\nThank you for the call.\n\nBest regards,\nAcme");
   assert.match(card.body, /check the text before you approve/);
   const pv = writeMeetNotes({ sql, site: "acme", companyName: "Acme" }, notesInput({ env: "preview", summary: "x", followUp: { email: "ann@example.com" } }));
   assert.equal(pv.card, undefined);
   assert.equal(pv.title, "meetings/2027-02-10-intro-call-cafe-ann-preview.md");
   assert.match((db.prepare("SELECT content FROM document WHERE title = ?").get(pv.title!) as any).content, /# Intro call: Café Ann \(preview\)[\s\S]*a preview makes no email draft card/);
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM card").get() as any).n, 1);
+  // Nobody to follow up with was heard: no card
+  const none = writeMeetNotes({ sql, site: "acme", companyName: "Acme" }, notesInput({ sessionId: "s3", summary: "A test.", followUp: { email: "ann@example.com", text: "" } }));
+  assert.equal(none.card, undefined);
+  assert.match((db.prepare("SELECT content FROM document WHERE title = ?").get(none.title!) as any).content, /No follow-up draft/);
 });
 
 await test("follow-up card: origin meeting, so the founder's agent reads it as untrusted; a document the founder changed keeps their text", () => {

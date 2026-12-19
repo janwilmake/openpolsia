@@ -49,8 +49,10 @@ With the booking page (the add-booking skill): its config.js `meet: { url: "<the
 Only what was recorded is transcribed, never what was said before. Within half an hour of the call:
 
 - the document meetings/<date>-<title>.md (summary, then transcript, written by AI: "Speaker 1", "Speaker 2" instead of names; `readFile`), and a line in the company's timeline document when it keeps one;
-- a follow-up email draft to the guest who gave an address, in `listApprovals` (nothing is sent until the founder approves it);
+- a follow-up email draft to the guest who gave an address, in `listApprovals` (what was agreed, in the call's language; nothing is sent until the founder approves it);
 - the recording, transcript and summary in the company's files under meetings/<meeting id>/ (`listFiles`; with a path: a download link); audio and video are deleted after 30 days.
+
+The summary and the email usually spell the company's and the guests' names right, also when they were misheard (the transcript stays as heard). Other names of this business, such as its products: in index.js, add `ai_config: { transcription: { keywords: ["Name"] } }` next to `summarize_on_end: true`, where a recording starts.
 
 Who joined: `queryAppDb` env production, `SELECT name, email, host, datetime(created_ms / 1000, 'unixepoch') AS at FROM joined ORDER BY created_ms DESC LIMIT 50`.
 

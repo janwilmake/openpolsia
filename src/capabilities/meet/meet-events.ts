@@ -37,7 +37,7 @@ import { pricingV3BillingStart } from "../../platform/pricing";
 import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { ScopedFiles, FilesError, MAX_FILE_BYTES } from "../files/files";
 import { MEET_LIMITS, minutesToday, liveInMeeting, queueSummary, rtkClient, sessionFolder, type MeetingRow, type RtkCall } from "./meet";
-import { NOVA, TranscribeError, summarize, transcribeAudio, transcriptCsv, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
+import { NOVA, TranscribeError, fixNames, summarize, transcribeAudio, transcriptCsv, writeFollowUp, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
 
 export const MEET_WEBHOOK_PATH = "/webhooks/realtimekit";
 export const MEET_PUBLIC_KEY_URL = "https://api.realtime.cloudflare.com/.well-known/webhooks.json";
@@ -137,7 +137,9 @@ export interface MeetNotesInput {
   people: string[];
   transcript: string | null;
   summary: string | null;
-  followUp: { email: string; name?: string } | null;
+  /** text: the email (meet-transcribe.ts writeFollowUp); "": nobody to follow
+   *  up with was heard, so no draft; none: it couldn't be written, a thank-you */
+  followUp: { email: string; name?: string; text?: string } | null;
   files: string[];
 }
 
@@ -687,26 +689,51 @@ async function summarizeOne(d: MeetEventDeps, f: any): Promise<unknown> {
   if (!files) return retry("Files aren't available right now.");
   const transcript = await sessionTranscript(d, meeting, sessionId);
   if (!transcript) return finish("skipped", "There is no transcript to summarize.");
+  const guest = followUpOf(meeting);
+  const company = (await db.prepare("SELECT name FROM company WHERE id = ?").bind(meeting.company_id).first<{ name: string | null }>())?.name || "";
+  const names = [company, guest?.name || "", ...(await peopleIn(d, sessionId)), ...(aiConfig(meeting).transcription?.keywords || [])].filter(Boolean);
+  let spoken = transcript.replace(/\*\*/g, "");
   let bytes: Uint8Array;
   try {
-    bytes = new TextEncoder().encode(await summarize(d.env.AI as unknown as MeetAi, transcript.replace(/\*\*/g, ""), aiConfig(meeting).summarization));
+    spoken = await fixNames(d.env.AI as unknown as MeetAi, spoken, names);
+    bytes = new TextEncoder().encode(await summarize(d.env.AI as unknown as MeetAi, spoken, aiConfig(meeting).summarization, names));
     await files.put(`meetings/${meeting.id}/${f.name}`, bytes, { contentType: CONTENT_TYPES.md });
   } catch (e) {
     if (e instanceof FilesError && (e.status === 507 || e.status === 413)) return finish("skipped", e.message.slice(0, 300));
     console.error("meet: summary failed", String((e as Error)?.message || e).slice(0, 200));
     return retry("Making the summary failed. Trying again later.");
   }
+  // The email to the guest, once; when this fails the draft only says thank you
+  let followUpText: string | undefined;
+  if (guest && meeting.notes && !(await db.prepare("SELECT 1 AS x FROM meet_session WHERE session_id = ? AND follow_up_done = 1").bind(sessionId).first())) {
+    const write = () => writeFollowUp(d.env.AI as unknown as MeetAi, spoken, { company, guest: guest.name }, names);
+    followUpText = await write()
+      .catch(write)
+      .catch((e) => {
+        console.error("meet: follow-up failed", String((e as Error)?.message || e).slice(0, 200));
+        return undefined;
+      });
+  }
   await finish("stored", null, bytes.byteLength);
-  await writeNotes(d, meeting, sessionId).catch((e) => console.error("meet: notes failed", String(e).slice(0, 200)));
+  await writeNotes(d, meeting, sessionId, followUpText).catch((e) => console.error("meet: notes failed", String(e).slice(0, 200)));
   await tellApp(d, meeting, "meeting.summary", sessionId, f.name);
 }
 
 /** The app's ai_config of a meeting (checked when it came, meet.ts). */
-function aiConfig(m: MeetingRow): { transcription?: { language?: string }; summarization?: SummaryOptions } {
+function aiConfig(m: MeetingRow): { transcription?: { language?: string; keywords?: string[] }; summarization?: SummaryOptions } {
   try {
     return JSON.parse(m.ai_config || "{}") || {};
   } catch {
     return {};
+  }
+}
+
+/** Who gets the follow-up draft (checked when it came, meet.ts). */
+function followUpOf(m: MeetingRow): { email: string; name?: string } | null {
+  try {
+    return m.follow_up ? JSON.parse(m.follow_up) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -805,7 +832,7 @@ export function transcriptLines(csv: string, sessionStartMs?: number): string[] 
 
 /** The notes document of a session, once a transcript is in (again with the
  *  next one, and with the summary). */
-async function writeNotes(d: MeetEventDeps, meeting: MeetingRow, sessionId: string): Promise<void> {
+async function writeNotes(d: MeetEventDeps, meeting: MeetingRow, sessionId: string, followUpText?: string): Promise<void> {
   if (!meeting.notes || !sessionId) return;
   const db = d.env.DB;
   const s = await db.prepare("SELECT * FROM meet_session WHERE session_id = ? AND meeting_id = ?").bind(sessionId, meeting.id).first<any>();
@@ -817,10 +844,7 @@ async function writeNotes(d: MeetEventDeps, meeting: MeetingRow, sessionId: stri
   const summary = summaryRow ? await readText(d, meeting, summaryRow.name) : null;
   const people = await db.prepare("SELECT custom_id, joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(meeting.id, sessionId).all<any>();
   const ms = (people.results || []).reduce((a, r) => a + Math.max(0, (Number(r.left_at) || Number(r.joined_at)) - Number(r.joined_at)), 0);
-  let followUp: { email: string; name?: string } | null = null;
-  try {
-    followUp = meeting.follow_up ? JSON.parse(meeting.follow_up) : null;
-  } catch {}
+  const followUp = followUpOf(meeting);
   const out = await d.company(meeting.company_id).meetNotes({
     meetingId: meeting.id,
     sessionId,
@@ -832,8 +856,8 @@ async function writeNotes(d: MeetEventDeps, meeting: MeetingRow, sessionId: stri
     people: await peopleIn(d, sessionId),
     transcript,
     summary,
-    // The follow-up draft is made from the summary, once
-    followUp: summary && !s?.follow_up_done ? followUp : null,
+    // The follow-up draft comes with the summary, once
+    followUp: followUp && summary && !s?.follow_up_done ? { ...followUp, ...(followUpText === undefined ? {} : { text: followUpText }) } : null,
     files: rows.filter((r) => r.status === "stored").map((r) => `meetings/${meeting.id}/${r.name}`)
   });
   if (out?.title) {
