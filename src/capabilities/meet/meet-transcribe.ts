@@ -217,11 +217,19 @@ function putRight(piece: string, list: any[], known: string[]): string {
     .map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join("|");
   const find = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}@]|[\\p{L}\\p{N}][.-])(?:${words})(?![\\p{L}\\p{N}\\p{M}@]|[.-][\\p{L}\\p{N}])`, "giu");
+  // "Jan Yansen" with Yansen for "Jan Jansen": half of the name is there already
+  const put = (heard: string, at: number, line: string) => {
+    const name = right.get(heard);
+    if (!name) return heard;
+    const before = /(\S+)\s+$/.exec(line.slice(Math.max(0, at - 60), at))?.[1];
+    const after = /^\s+([\p{L}\p{N}\p{M}]+)/u.exec(line.slice(at + heard.length, at + heard.length + 60))?.[1];
+    return [before, after].some((w) => w && wordsOf(name).includes(w.toLowerCase())) ? heard : name;
+  };
   return piece
     .split("\n")
     .map((line) => {
-      const label = /^Speaker \d+ \([\d:]+\): /.exec(line)?.[0] || "";
-      return label + line.slice(label.length).replace(find, (x) => right.get(x) ?? x);
+      const label = /^Speaker(?: \d+)? \([\d:]+\): /.exec(line)?.[0] || "";
+      return label + line.slice(label.length).replace(find, put);
     })
     .join("\n");
 }

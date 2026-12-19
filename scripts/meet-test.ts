@@ -786,6 +786,9 @@ await test("fixNames: in pieces, whole words only, a known name only; none known
   assert.equal(await fix("acmi", "Acme", "mail jan@acmi.com or jan@acmi, see acmi.com; acmi."), "mail jan@acmi.com or jan@acmi, see acmi.com; Acme.");
   assert.equal(await fix("Speaker", "Speakr", "Speaker 1 (10:00): I work at Speaker"), "Speaker 1 (10:00): I work at Speakr");
   assert.equal(await fix("राम", "Ram", "रामा राम"), "रामा Ram");
+  assert.equal(await fix("Speaker", "Speakr", "Speaker (10:00): Speaker it is"), "Speaker (10:00): Speakr it is");
+  assert.equal(await fix("Yansen", "Jan Jansen", "Jan Yansen and Yansen"), "Jan Yansen and Jan Jansen", "never Jan Jan Jansen");
+  assert.equal(await fix("Clod", "Claude Code", "Clod Code, Clod"), "Clod Code, Claude Code");
   let run = 0;
   const flaky = { run: async () => { if (run++) return { choices: [{ message: { content: '[{"heard":"acmi","name":"Acme"}]' } }] }; throw new Error("busy"); } };
   const long = "acmi\n".repeat(1600);
