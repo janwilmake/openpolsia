@@ -1529,10 +1529,10 @@ await test("onboarding: who came in, each by one way (the one that came first), 
     ["ann", { connected: at, used: at }],
     ["bob", { connected: at }],
     ["dan", { connected: after }],
-    ["eve", { connected: at, used: at, live: at, ideasOn: at, payDone: at, paid: at, social: at, voice: at }]
+    ["eve", { connected: at, used: at, live: at, ideasOn: at, payDone: at, paid: at, social: at, posted: at, voice: at }]
   ]);
   const rows = await onboarding(d1(db), m, 7, now);
-  assert.deepEqual(rows.map((r) => [r.step, r.n]), [["cameIn", 7], ["signedIn", 6], ["connected", 3], ["firstCall", 2], ["live", 1], ["ideasOn", 1], ["payDone", 1], ["paid", 1], ["social", 1], ["voice", 1]], "a step after the period's end not yet");
+  assert.deepEqual(rows.map((r) => [r.step, r.n]), [["cameIn", 7], ["signedIn", 6], ["connected", 3], ["firstCall", 2], ["live", 1], ["ideasOn", 1], ["payDone", 1], ["paid", 1], ["social", 1], ["posted", 1], ["voice", 1]], "a step after the period's end not yet");
   assert.deepEqual(rows[0].ways, { home: 3, direct: 2, invite: 2 });
   assert.deepEqual(rows[0].byBrand, { openpolsia: 4, firmkit: 3 });
   const owner = await onboarding(d1(db), m, 7, now, ["ann@example.com"]);
@@ -1724,7 +1724,7 @@ await test("who comes, the numbers and the pies: people by their first sign-in's
 await test("the onboarding table adds up: came in is the sum of its ways, each person in one; every step per brand is its number, never more than came in", () => {
   const brands = ["openpolsia", "firmkit"] as const;
   const people: Person[] = Array.from({ length: 60 }, (_, i) => ({ way: WAYS[i % 3], brand: brands[(i * 7) % 2], user: i % 5 === 4 && i % 3 === 2 ? null : `u${i}` }));
-  const keys = ["connected", "used", "live", "ideasOn", "payDone", "paid", "social"] as const;
+  const keys = ["connected", "used", "live", "ideasOn", "payDone", "paid", "social", "posted"] as const;
   const m = new Map<string, Milestones>(people.filter((p) => p.user).map((p, i) => [p.user!, Object.fromEntries(keys.filter((_, k) => (i * (k + 3)) % (k + 2) === 0).map((k) => [k, i % 4 ? "2026-12-12T00:00:00.000Z" : "2026-12-30T00:00:00.000Z"]))]));
   const rows = onboardingRows(people, m, "2026-12-14T00:00:00.000Z");
   const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);

@@ -223,6 +223,7 @@ import {
 import { inviteHTML } from "./pages/social-team";
 import { socialsPlace } from "./account-socials";
 import { recordFunnel } from "../../platform/paywall";
+import { refreshOwner } from "../../platform/founder-step";
 import { SOCIAL_LINK_ACTOR, SOCIAL_LINK_PATH, openSocialLink, socialLinkConnected, socialLinkPage } from "./social-link";
 
 export { SOCIAL_CONNECT_PATH };
@@ -781,6 +782,9 @@ async function storeAccount(
   }
   if (old.length) await takeOverProfiles(env, still.ownerId, old, inNow, saved.key);
   const whoMine = profile.handle ? `@${profile.handle}` : profile.name || "";
+  // Connected: the post is the next step of the company's owner (and of whose
+  // account it is), now and not at the hourly run
+  ctx.waitUntil(refreshOwner(env, userOfScope(link.company_id) ? null : link.company_id, mine ? still.ownerId : null));
   // From their dashboard: no company, no connection to log it with
   if (userOfScope(link.company_id)) return { companyName: null, who: whoMine, again: saved.again, rest: SHARED_ENDS, key: saved.key };
   // The social inbox (META_INBOX): an Instagram account or Page subscribed to the webhook

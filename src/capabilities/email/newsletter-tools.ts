@@ -45,7 +45,7 @@ export function newsletterTools(ctx: ToolContext) {
       description:
         "A newsletter to the list (no imported lists).\n" +
         "[test] Emails it to the founder only.\n" +
-        "[send] Makes a card (subject, count, preview); only the founder's approval sends it, 10% first. Needs a test and the postal address (updateCompany).\n" +
+        "[send] Makes a card (subject, count, preview); it is sent once the founder approves it, in their approvals or by their yes to you (decideApproval), 10% first. Needs a test and the postal address (updateCompany).\n" +
         "[stop] Stops a send under way.",
       inputSchema: z.object({
         id: z.string().describe("The newsletter (sendNewsletter draft)"),
