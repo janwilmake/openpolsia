@@ -6,7 +6,7 @@ For a founder whose country Stripe doesn't take yet (`setupPayments` says so). C
 
 One question to the founder: how do customers order or pay today? Use that. Nothing yet: the order button.
 
-- **An order button to WhatsApp** (or SMS, a call, Messenger): the simplest, and no account to make. The link is `https://wa.me/<number>?text=<message>`: the number with its country code, digits only (no +, spaces or leading 0), the message URL-encoded and already filled in with what they order ("Hi, I'd like to order the wedding set."). The number is public on the page: use the one the founder gives for it, not one you found. The link opens the customer's own app and they send the message; you send and read nothing there.
+- **An order button to WhatsApp** (or SMS, a call, Messenger): the simplest, and no account to make. The link is `https://wa.me/<number>?text=<message>`: the number with its country code, digits only (no +, spaces or leading 0), the message URL-encoded and already filled in with what they order ("Hi, I'd like to order the wedding set."). The number is public on the page: use the one the founder gives for it, not one you found. The link opens the customer's own app and they send the message; on the founder's own number you send and read nothing. (The company's number can be its WhatsApp number here: the add-phone skill. Then those messages come to the company.)
 - **A payment link of their own**: from a provider that works in their country, on an account they have or make themselves. Examples: Paystack (Ivory Coast, Ghana, Kenya, Nigeria, South Africa), Paynow (Zimbabwe). Look on the provider's own site whether it takes their country and kind of business before you name it as an option. The founder makes the link there and gives it to you: the link is all you need, so no password, PIN or key.
 - **An order form**: the site's sign-up form with what they want to order, when many details are needed (sizes, dates, a delivery address). The founder answers with how to pay.
 
@@ -20,5 +20,5 @@ One question to the founder: how do customers order or pay today? Use that. Noth
 
 ## After it
 
-- Customers pay the founder directly. OpenPolsia doesn't see these orders or payments and takes no fee on them (its fee is on payments through Stripe); `stripeStatus` shows nothing for them. Whether one was paid is what the founder says.
+- Customers pay the founder directly. OpenPolsia doesn't see the payments and takes no fee on them (its fee is on payments through Stripe); `stripeStatus` shows nothing for them. Whether one was paid is what the founder says.
 - You can offer to keep a list when the founder tells you about orders: a company document ("Orders": date, what, amount, paid or not, no customer details).

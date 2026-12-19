@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, founders, placeNow, placeOf, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, localOrdersRead, founders, placeNow, placeOf, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { connectPage, connectPost } from "../src/platform/connect-setup";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
 import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
@@ -751,6 +751,17 @@ await test("where Stripe takes no businesses: orders another way instead of Get 
   assert.equal((await step("zim")).companies.get("c-zim2")!.milestones.order, undefined, "read for the first one");
   call("zim", "deployApp", 1.3, { args: '{"name":"site","goLive":true}' });
   assert.equal(await stepNow("zim"), null);
+  // What counts as reading it: asked for by name, any way to write the file; the file loaded by itself only on the step
+  const reads = (u: string) => (main.prepare(`SELECT feature FROM funnel_event WHERE user_id = ? AND kind = 'orders_read' ORDER BY feature`).all(u) as any[]).map((r) => r.feature);
+  await localOrdersRead(DB, "ned", { file: "payments.md", asked: true });
+  await localOrdersRead(DB, "ned", { file: undefined, asked: true });
+  await localOrdersRead(DB, "ned", { file: "skill://launch/local-orders.md", asked: false });
+  assert.deepEqual(reads("ned"), []);
+  await localOrdersRead(DB, "ned", { file: "launch/local-orders.md", companyId: "c-ned", asked: true });
+  assert.deepEqual(reads("ned"), ["c-ned"]);
+  put("founder_step", { user_id: "nix", step: "live", milestones: "{}", companies: '{"c-nix":{"step":"order","m":{}}}', updated_at: at(0) });
+  await localOrdersRead(DB, "nix", { file: "skill://launch/local-orders.md", asked: false });
+  assert.deepEqual(reads("nix"), [""]);
   // Kept when the calls are forgotten
   await founderStepTick(env, NOW);
   main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-zim'`);

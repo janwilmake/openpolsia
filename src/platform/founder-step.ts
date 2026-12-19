@@ -37,6 +37,18 @@ const DAY = 86400_000;
 export const GET_PAID_PATH = "/get-paid";
 /** The launch skill's recipe for orders without Stripe (the step "order") */
 export const LOCAL_ORDERS_FILE = "local-orders.md";
+/** Their AI read it (readSkill, or the file itself), kept with the founder:
+ *  a page put live after it ends the step. companyId: the one the call
+ *  named. The file itself (asked: false) counts only while a company of
+ *  theirs is on the step: an app may load every skill file unasked. */
+export async function localOrdersRead(db: D1Database, userId: string, o: { file: unknown; companyId?: string | null; asked: boolean }): Promise<void> {
+  if (typeof o.file !== "string" || o.file.split("/").at(-1) !== LOCAL_ORDERS_FILE) return;
+  if (!o.asked) {
+    const on = await db.prepare(`SELECT 1 AS y FROM founder_step WHERE user_id = ?1 AND (step = 'order' OR companies LIKE '%"step":"order"%')`).bind(userId).first().catch(() => null);
+    if (!on) return;
+  }
+  await recordFunnel(db, userId, "orders_read", { feature: o.companyId ?? "", companyId: o.companyId });
+}
 const HOUR = 3600_000;
 
 // ---------- The milestones ----------
@@ -845,7 +857,7 @@ export async function setupOf(env: Pick<Env, "DB" | "WAITLIST">, userId: string,
     const co = await env.DB.prepare(
       `SELECT c.id, c.slug, c.name, EXISTS (SELECT 1 FROM confirm_in_chat s WHERE s.user_id = ?2 AND s.off_at IS NULL) AS confirm_on,
          EXISTS (SELECT 1 FROM ideas_state s WHERE s.user_id = ?2 AND s.stopped_at IS NOT NULL) AS stopped,
-         EXISTS (SELECT 1 FROM company_parent cp WHERE cp.company_id = c.id) AS client,
+         EXISTS (SELECT 1 FROM company_parent cp WHERE cp.company_id = c.id AND cp.user_id = ?2) AS client,
          (SELECT u.country FROM "user" u WHERE u.id = ?2) AS country
        FROM "company" c WHERE c.id = ?1 AND c.user_id = ?2`
     )
