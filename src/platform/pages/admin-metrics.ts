@@ -295,7 +295,7 @@ export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?
   ],
   read: [
     "AI read it",
-    "Of those who opened the interview: funnel_event start_fetched, their own /start/<code>.md fetched (a GET, not a link preview), first before the period's end; the AI from the user agent (Claude's fetcher and crawlers → Claude; Grok often sends a browser's, so other; Cursor's → Grok Bot). A fetch proves the page was read, not that the interview happened; from 18 Dec only, and an AI that cached it or a pasted interview isn't seen."
+    "Of those who opened the interview: funnel_event start_fetched, their own /start/<code>.md fetched. Only for messages sent until 20 Dec 2026: since then the message has the whole interview, so there is nothing to fetch and this step says nothing about newer sign-ups (a GET, not a link preview), first before the period's end; the AI from the user agent (Claude's fetcher and crawlers → Claude; Grok often sends a browser's, so other; Cursor's → Grok Bot). A fetch proves the page was read, not that the interview happened; from 18 Dec only, and an AI that cached it or a pasted interview isn't seen."
   ],
   connect: [
     "Connect clicked",

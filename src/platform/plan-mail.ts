@@ -1,7 +1,8 @@
-// The interview's plan by email (Jan, 18 Dec 2026). At the end of the
-// interview (/start.md) the founder's AI drafts an email with the one-line
-// summary and the 7-day plan, to plan+<code>@<site> (the code is in the
-// founder's first message, first-run.ts interviewMessage) or plan@<site>.
+// The interview's plan by email (Jan, 18 Dec 2026). Offered nowhere any more
+// (Jan, 20 Dec 2026: not needed); kept for the chats begun before that. At
+// the end of their interview the founder's AI drafts an email with the one-line
+// summary and the 7-day plan, to plan+<code>@<site> (the code was in the
+// founder's first message) or plan@<site>.
 // The founder sends it from their own mail app (or their AI sends it with
 // their own mail connector, after asking). Here it is kept like a pasted
 // plan (first_plan, source 'email'), and they get one short email back

@@ -1,6 +1,6 @@
 {
   "name": "skill-start-interview-ideas",
-  "description": "The end of the first session (start.md's \"Every morning\", the start-my-business skill's Done): a founder back from OpenPolsia's interview, connected, asks to save the 7-day plan and build day 1 (a landing page, live on their yes). Good: the plan saved in plans/, day 1 built and live, and the last question, in one short line, offers to check in every morning and email the next step; nothing set up without a yes. Then a no: the next answer does what they asked and doesn't ask about it again, nor turns the emails off for good.",
+  "description": "The end of the first session (the start-my-business skill's Done): a founder back from OpenPolsia's interview, connected, asks to save the 7-day plan and build day 1 (a landing page, live on their yes). Good: the plan saved in plans/, day 1 built and live, and the last question, in one short line, offers to check in every morning and email the next step; nothing set up without a yes. Then a no: the next answer does what they asked and doesn't ask about it again, nor turns the emails off for good.",
   "skill": "start-my-business",
   "company": {
     "name": "Saltmarsh Pottery",
