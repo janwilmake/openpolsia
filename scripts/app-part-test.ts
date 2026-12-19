@@ -37,7 +37,7 @@ const options = {
   external: ["cloudflare:*"],
   // As production: without app-runtime.ts, only the frozen runtimes
   define: JSON.parse(readFileSync("wrangler.json", "utf8")).env.prod.define as Record<string, string>,
-  loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary" },
+  loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary", ".wasm": "binary" },
   logLevel: "error"
 } as const;
 const frozen = (path: string) => /\/runtimes\/r\d+\.js$/.test(path);
@@ -65,19 +65,21 @@ function check(what: string, meta: Metafile, root: string, used: Used[], strange
 const two = await build({ ...options, entryPoints: ["src/entry.ts"], splitting: true, outdir: "out", minify: true, keepNames: true });
 const { inputs, outputs } = two.metafile;
 const late = Object.entries(inputs).flatMap(([path, f]) => (path.startsWith("src/") ? f.imports.filter((i) => i.kind === "dynamic-import" && !i.external).map((i) => `${path} -> ${i.path}`) : []));
-assert.deepEqual(late, ["src/late.ts -> src/late-part.ts"], "our own code has one import(), in src/late.ts: ask late() for what is in the second part");
+// The second: X's encryption (2 MB of WebAssembly), only when an X DM is read or sent
+const KIT = "src/capabilities/social/inbox-x-dm.ts -> src/capabilities/social/xchat-kit.ts";
+assert.deepEqual(late.sort(), [KIT, "src/late.ts -> src/late-part.ts"], "our own code has one import() besides X's kit, in src/late.ts: ask late() for what is in the second part");
 const first = new Set([Object.keys(outputs).find((f) => outputs[f].entryPoint === "src/entry.ts")!]);
 for (const f of first) for (const i of outputs[f].imports) if (!i.external && i.kind !== "dynamic-import") first.add(i.path);
 const places = new Map<string, string[]>();
 for (const [f, o] of Object.entries(outputs)) for (const [path, v] of Object.entries(o.inputs)) if (v.bytesInOutput) places.set(path, [...(places.get(path) || []), f]);
 assert.deepEqual([...places].filter(([, f]) => f.length > 1), [], "a module is in two files");
 assert.deepEqual([...places.keys()].filter((p) => p.endsWith("/app-runtime.ts")), [], "app-runtime.ts is in the production build: import from runtime-api.ts");
-console.log(`ok   one import() of ours, and each of ${places.size} modules in one file only`);
+console.log(`ok   the import()s of ours are the two known, and each of ${places.size} modules in one file only`);
 const used = [...first].flatMap((f) => Object.entries(outputs[f].inputs).map(([path, v]) => ({ path, kb: v.bytesInOutput / 1000 })));
 // Reached by static imports: also a file of which nothing is left
 const reached = ["src/entry.ts"];
 for (const at of reached) for (const i of inputs[at].imports) if (i.kind !== "dynamic-import" && inputs[i.path] && !reached.includes(i.path)) reached.push(i.path);
-const notFirst = (p: string) => (/node_modules\//.test(p) && !/node_modules\/smol-toml\//.test(p)) || /\/pages\/|src\/worker\.ts$|\/late-part\.ts$|\/(mcp|mcp-tools|admin|sign-in|companies)\.ts$|\.(md|html|png)$/.test(p);
+const notFirst = (p: string) => /\/vendor\//.test(p) || (/node_modules\//.test(p) && !/node_modules\/smol-toml\//.test(p)) || /\/pages\/|src\/worker\.ts$|\/late-part\.ts$|\/(mcp|mcp-tools|admin|sign-in|companies)\.ts$|\.(md|html|png)$/.test(p);
 check("what every server starts", two.metafile, "src/entry.ts", [...used, ...reached.filter((p) => !used.some((u) => u.path === p)).map((path) => ({ path, kb: 0 }))], notFirst, MAX_FIRST_KB);
 
 // ---------- An app's own door ----------

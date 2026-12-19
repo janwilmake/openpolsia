@@ -105,7 +105,7 @@ export default {
   }
 };`;
 
-const worker = (await build({ stdin: { contents: SOURCE, resolveDir: process.cwd(), loader: "js" }, define: { APP_SOURCE: JSON.stringify(APP) }, bundle: true, format: "esm", write: false, external: ["cloudflare:workers", "node:*"], loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary" }, logLevel: "error" })).outputFiles[0].text;
+const worker = (await build({ stdin: { contents: SOURCE, resolveDir: process.cwd(), loader: "js" }, define: { APP_SOURCE: JSON.stringify(APP) }, bundle: true, format: "esm", write: false, external: ["cloudflare:workers", "node:*"], loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary", ".wasm": "binary" }, logLevel: "error" })).outputFiles[0].text;
 const ns = (exportName: string) => ({ type: "durable-object", worker: "w", exportName });
 const mf = new Miniflare({
   workers: [
