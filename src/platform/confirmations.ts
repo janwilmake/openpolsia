@@ -9,7 +9,7 @@
 //   indexed here when its link is made (makeApprovalLink).
 // - kind "post": a waiting post card (social/post-approval.ts postsWaiting,
 //   kept by the company's object). No passkey, no connection and no end: it
-//   waits until decided, for the owner and every admin (user_id says nothing).
+//   waits until decided, for the owner and every admin (user_id is empty).
 // - kind "team": an owner invite (a handover), an admin invite, a transfer,
 //   a member made admin (mcp-members.ts). The invite is made and emailed
 //   only at the confirm. Also the owner's Claude organisation let in for a

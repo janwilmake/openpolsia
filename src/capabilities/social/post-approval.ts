@@ -10,7 +10,7 @@
 // them out of the words it compares (the hash in the form covers them).
 import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, postSchedule, tiktokConsent, tiktokSettingsOf, type Card, type PostPublisher } from "../../platform/cards";
 import { moreRows, postsFromAccount } from "./post-settings";
-import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
+import { channelAccount, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
 import { mediaLink } from "./social-meta";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { escapeHtml, type Env } from "../../platform/types";
@@ -38,6 +38,10 @@ export interface PostApprovalView {
   consent: string | null;
   /** The post's hash as shown */
   seen: string;
+  /** Where it goes as shown (postTargets to) */
+  to: string;
+  /** What the card says of an earlier try (it failed, was interrupted) */
+  note: string | null;
 }
 
 const label = (ch: string, labels: Record<string, string>) => {
@@ -64,11 +68,11 @@ export async function postSeen(payload: Record<string, unknown>, publisher?: Pic
 
 /** The waiting post and what its page shows of it, from one read of the
  *  card (company-do.ts mcpPostSeen); null: it isn't waiting. */
-export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen>[1], id: string): Promise<{ card: Pick<Card, "payload" | "proposed_by">; shown: PostSeen | { error: string } } | null> {
-  const row = [...sql.exec("SELECT payload, proposed_by FROM card WHERE id = ? AND kind = 'post' AND status = 'pending'", id)][0] as { payload?: string; proposed_by?: string | null } | undefined;
+export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen>[1], id: string): Promise<{ card: Pick<Card, "payload" | "proposed_by"> & { result?: string | null }; shown: PostSeen | { error: string } } | null> {
+  const row = [...sql.exec("SELECT payload, proposed_by, result FROM card WHERE id = ? AND kind = 'post' AND status = 'pending'", id)][0] as { payload?: string; proposed_by?: string | null; result?: string | null } | undefined;
   if (!row) return null;
   const payload = JSON.parse(row.payload || "{}") as Record<string, unknown>;
-  return { card: { payload, proposed_by: row.proposed_by || null }, shown: await postSeen(payload, publisher) };
+  return { card: { payload, proposed_by: row.proposed_by || null, result: row.result || null }, shown: await postSeen(payload, publisher) };
 }
 
 /** The company's waiting posts, as /approvals lists them (confirmations.ts
@@ -83,7 +87,7 @@ export async function postsWaiting(db: D1Database, companyId: string, sql: any):
   const waiting = new Set(cards.map((c) => c.id));
   const add = db.prepare(
     `INSERT INTO confirmation (id, user_id, company_id, kind, card_id, status, created_at, expires_at)
-       SELECT ?1, c.user_id, c.id, 'post', ?3, 'pending', ?4, ${Number.MAX_SAFE_INTEGER} FROM "company" c WHERE c.id = ?2
+       SELECT ?1, '', c.id, 'post', ?3, 'pending', ?4, ${Number.MAX_SAFE_INTEGER} FROM "company" c WHERE c.id = ?2
      ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET status = 'pending', decided_at = NULL, result = NULL`
   );
   const close = db.prepare(`UPDATE confirmation SET status = 'done', decided_at = ? WHERE company_id = ? AND card_id = ? AND kind = 'post' AND status = 'pending'`);
@@ -99,21 +103,26 @@ const MEDIA_TTL_MS = 15 * 60_000;
 const linkedVersion = (path: string, print = "") => (print.startsWith("doc:") ? { path, kind: "doc" as const, etag: print } : { path, kind: "file" as const, ...(print.startsWith("etag:") ? { etag: print.slice(5) } : {}) });
 
 /** Where approving a post card posts it now (as mcp-apps.ts cardView), and
- *  whether it only marks it as posted. */
-export async function postTargets(env: Env, companyId: string, card: Pick<Card, "payload"> & { proposed_by?: string | null }): Promise<{ postsTo: string[]; posted: string[]; labels: Record<string, string>; markOnly: boolean }> {
+ *  whether it only marks it as posted. to: the very accounts, as one hash:
+ *  one connected, gone or become the default since the page was made posts
+ *  nothing (approvalPage). */
+export async function postTargets(env: Env, companyId: string, card: Pick<Card, "payload"> & { proposed_by?: string | null }): Promise<{ postsTo: string[]; posted: string[]; labels: Record<string, string>; markOnly: boolean; to: string }> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
   const posted = p._posted && typeof p._posted === "object" ? Object.keys(p._posted) : [];
   const unfinished = (ch: string) => !!(p._errors && typeof p._errors === "object" && p._errors[ch]);
   const conn = await connectedChannels(env, companyId, card.proposed_by);
   const postsTo = channels.filter((ch) => conn.channels.includes(ch) && (!posted.includes(ch) || unfinished(ch)) && postsFromAccount(channelNetwork(ch) || ch, p));
-  return { postsTo, posted, labels: conn.labels, markOnly: !postsTo.length && !posted.length };
+  const markOnly = !postsTo.length && !posted.length;
+  const accounts = await Promise.all(postsTo.map(async (ch) => [ch, (await channelAccount(env.DB, companyId, ch, card.proposed_by))?.account_key ?? ""]));
+  const to = (await sha256Hex(JSON.stringify([accounts, markOnly]))).slice(0, 32);
+  return { postsTo, posted, labels: conn.labels, markOnly, to };
 }
 
-export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload"> & { proposed_by?: string | null }, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
+export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload"> & { proposed_by?: string | null; result?: string | null }, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
-  const { postsTo, posted, labels, markOnly } = await postTargets(env, company.id, card);
+  const { postsTo, posted, labels, markOnly, to } = await postTargets(env, company.id, card);
   const conn = { labels };
   const nets: string[] = networksOf(channels);
   const tiktok = networksOf(postsTo).includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
@@ -154,7 +163,9 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
       ...moreRows(p, nets)
     ],
     consent: tiktok ? tiktokConsent(tiktok) : null,
-    seen
+    seen,
+    to,
+    note: card.result || null
   };
 }
 
@@ -170,6 +181,7 @@ export function postPartHTML(v: PostApprovalView, action: string, hold: string |
     row("Posts on", v.postsOn.join(", ") || "nothing from here (no account connected): you post it yourself, then mark it"),
     ...(v.notFromHere.length ? [row("Not from here", v.notFromHere.join(", "))] : []),
     row("When", v.when || "at once"),
+    ...(v.note ? [row("Last time", v.note)] : []),
     ...(v.title ? [row("Title", v.title)] : []),
     ...(v.link ? [row("Link", v.link)] : []),
     ...v.settings.map(([k, val]) => row(k, val))
@@ -185,9 +197,18 @@ ${v.consent ? `<p class="muted">${escapeHtml(v.consent)}</p>` : ""}
 ${hold ? `<p class="can">${escapeHtml(hold)}</p>` : ""}
 <form method="post" action="${escapeHtml(action)}">
 <input type="hidden" name="seen" value="${escapeHtml(v.seen)}">
+<input type="hidden" name="to" value="${escapeHtml(v.to)}">
 <div class="actions">${hold ? "" : `<button type="submit" name="decision" value="approve" class="primary">${verb}</button>`}<button type="submit" name="decision" value="reject">Reject</button></div>
 </form>`;
 }
+
+/** A post this person can't approve now, and why: Reject only */
+export const postRejectHTML = (why: string, action: string): string =>
+  `<p class="can">${escapeHtml(why)}</p>
+<form method="post" action="${escapeHtml(action)}"><div class="actions"><button type="submit" name="decision" value="reject">Reject</button></div></form>`;
+
+/** ... as its own page */
+export const postRejectPageHTML = (title: string, why: string, action: string): string => consentPage(title, `<h1>${escapeHtml(title)}</h1>${postRejectHTML(why, action)}`);
 
 /** A post card's confirm page */
 export function postApprovalPageHTML(v: PostApprovalView, action: string): string {

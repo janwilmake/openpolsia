@@ -7027,7 +7027,9 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.match(html, /<strong>When:<\/strong> at once</);
     assert.match(html, /We launched today/);
     const seenOf = (h: string) => h.match(/name="seen" value="([0-9a-f]{32})"/)![1];
-    const clickPost = (url: string, seen: string, decision = "approve") => call(url, { method: "POST", headers: sameSite(founder, { "content-type": "application/x-www-form-urlencoded" }), body: form({ decision, seen }) });
+    const toOf = (h: string) => h.match(/name="to" value="([0-9a-f]{32})"/)![1];
+    const to = toOf(html);
+    const clickPost = (url: string, seen: string, decision = "approve") => call(url, { method: "POST", headers: sameSite(founder, { "content-type": "application/x-www-form-urlencoded" }), body: form({ decision, seen, to }) });
     // Changed after the page was read: not posted, the link stays
     assert.equal((await tool("decideCard", { id, decision: "edit", text: "We launched today!!" })).isError, false);
     const changed = await clickPost(link, seenOf(html));
@@ -7155,8 +7157,9 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     const admin = await sessionCookie("u2");
     const plain = await sessionCookie("u3");
     const get = (path: string, cookie: string) => call(`${ORIGIN}${path}`, { headers: { cookie } });
+    const toFor = (html: string, card: string) => html.split(`action="/approvals/${entryOf(card).id}">`)[1]?.match(/name="to" value="([0-9a-f]{32})"/)?.[1] || "";
     const press = (card: string, cookie: string, body: Record<string, string>) =>
-      call(`${ORIGIN}/approvals/${entryOf(card).id}`, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded" }), body: form(body) });
+      call(`${ORIGIN}/approvals/${entryOf(card).id}`, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded" }), body: form(body.seen && !body.to ? { ...body, to } : body) });
     const seenFor = (html: string, card: string) => html.match(new RegExp(`action="/approvals/${entryOf(card).id}">\\s*<input type="hidden" name="seen" value="([0-9a-f]{32})"`))?.[1] || "";
     await sync();
     const before = await pendingCount(DB, "u1");
@@ -7228,8 +7231,45 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.doesNotMatch(await (await get("/approvals", founder)).text(), /Elsewhere/);
     assert.equal(entryOf(w3).status, "done");
     main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id IN ('u2', 'u3')`).run();
+    // Where it goes changed after the page was read: nothing posted or marked, either way round
+    const w4 = await propose("Where to");
+    await sync();
+    const readAgain = async () => (await get("/approvals", founder)).text();
+    const mine = `SELECT account_key FROM social_account WHERE company_id = 'c1' AND network = 'x'`;
+    const hide = () => main.exec(`UPDATE social_account SET company_id = 'c1-away' WHERE company_id = 'c1' AND network = 'x'`);
+    const back = () => main.exec(`UPDATE social_account SET company_id = 'c1' WHERE company_id = 'c1-away'`);
+    assert.ok(q(mine).length > 0);
+    let page4 = await readAgain();
+    const wentTo = { seen: seenFor(page4, w4), to: toFor(page4, w4) };
+    hide();
+    let off = await press(w4, founder, { decision: "approve", ...wentTo });
+    assert.equal(off.status, 409, "the account is gone: not marked as posted");
+    assert.match(await off.text(), /Where this post goes changed/);
+    page4 = await readAgain();
+    assert.match(page4, /Mark as posted/);
+    const byHand = { seen: seenFor(page4, w4), to: toFor(page4, w4) };
+    back();
+    const n4 = tweets.length;
+    off = await press(w4, founder, { decision: "approve", ...byHand });
+    assert.equal(off.status, 409, "Mark as posted never posts");
+    assert.equal(tweets.length, n4);
+    assert.equal(c1Card(w4).status, "pending");
+    assert.equal((await press(w4, founder, { decision: "approve", seen: wentTo.seen, to: "x" })).status, 409, "nor without where it goes");
+    // An earlier try's outcome is said; media that is gone: why, and Reject, in the list and on its page
+    companies.c1.sql.exec("UPDATE card SET result = 'This was interrupted.' WHERE id = ?", w4);
+    assert.match(await readAgain(), /<strong>Last time:<\/strong> This was interrupted\./);
+    companies.c1.sql.exec("UPDATE card SET payload = json_set(payload, '$.media', json('[\"gone/away.png\"]')) WHERE id = ?", w4);
+    for (const path of ["/approvals", `/approvals/${entryOf(w4).id}`]) {
+      const h = await (await get(path, founder)).text();
+      assert.match(h, /can(?:'|&#0?39;)t go out as it is/, path);
+      assert.match(h.split("go out as it is")[1], /value="reject"/, path);
+    }
+    assert.equal((await press(w4, founder, { decision: "reject" })).status, 200);
+    assert.equal(c1Card(w4).status, "rejected");
+    // Its row is nobody's: an account deleted after a handover takes no post along
+    assert.equal(entryOf(w4).user_id, "");
     // On somebody else's own TikTok: the reason and Reject, no Post (the click is refused too: notTheirs)
-    const held = postPartHTML({ companyName: "Acme", postsOn: ["TikTok (Anna)"], notFromHere: [], markOnly: false, when: null, text: "Hi", thread: [], firstComment: null, link: null, title: null, media: [], settings: [], consent: null, seen: "0" }, "/approvals/x", "Only Anna can approve this.");
+    const held = postPartHTML({ companyName: "Acme", postsOn: ["TikTok (Anna)"], notFromHere: [], markOnly: false, when: null, text: "Hi", thread: [], firstComment: null, link: null, title: null, media: [], settings: [], consent: null, seen: "0", to: "0", note: null }, "/approvals/x", "Only Anna can approve this.");
     assert.match(held, /Only Anna can approve this\./);
     assert.doesNotMatch(held, /value="approve"/);
     assert.match(held, /value="reject"/);

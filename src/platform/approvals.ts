@@ -34,7 +34,7 @@ import { cloudflareConnectAvailable, origin as cloudflareSite, startTeamConnect 
 import { confirmedDelete } from "../mcp/delete-company";
 import { confirmedAct } from "../mcp/confirmed-act";
 import type { Card } from "./cards";
-import { postApprovalView, postPartHTML, postTargets, type postSeenOf } from "../capabilities/social/post-approval";
+import { postApprovalView, postPartHTML, postRejectHTML, postTargets, type postSeenOf } from "../capabilities/social/post-approval";
 import { othersTiktok } from "../capabilities/social/social";
 
 const BACK = { href: INBOX_PATH, label: "Approvals" };
@@ -78,7 +78,7 @@ async function posts(env: Env, userId: string, origin: string): Promise<Item[]> 
           return null;
         }
         item.askedBy = now.card.proposed_by || "";
-        if ("error" in now.shown) return item;
+        if ("error" in now.shown) return { ...item, title: "Post", post: postRejectHTML(`This post can't go out as it is: ${now.shown.error}`, `${INBOX_PATH}/${r.id}`) };
         const [view, theirs] = await Promise.all([
           postApprovalView(env, ref, now.card, origin, now.shown),
           postTargets(env, r.company_id, now.card).then((t) => othersTiktok(env.DB, r.company_id, t.postsTo, now.card.proposed_by, userId))

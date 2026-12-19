@@ -403,6 +403,7 @@ export class CompanyDO extends DurableObject<Env> {
     this.trashed = false;
     this.apps.fromTrash();
     await this.ensureAlarm();
+    this.listPosts();
     this.ctx.waitUntil(this.apps.payerChanged().catch((e) => console.error("wallet not read after the restore", String(e).slice(0, 200))));
   }
 
@@ -1760,7 +1761,9 @@ export class CompanyDO extends DurableObject<Env> {
     // Founder-only cards (payload._action: app restore points, clone links,
     // live payments) interrupted by the restart can be approved again
     // A scheduled post interrupted while it went out: the founder is told
+    const posting = [...sql.exec("SELECT 1 FROM card WHERE status = 'sending' AND kind = 'post' LIMIT 1")].length > 0;
     const interrupted = resetInterruptedActionCards(sql);
+    if (posting) this.listPosts();
     if (interrupted.length) {
       this.ctx.waitUntil(
         this.tellScheduledFailed(interrupted.map((c) => ({ ...c, error: "It was interrupted while it went out: check the accounts first (a post may have gone out just now)." }))).catch((e) =>

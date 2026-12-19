@@ -67,7 +67,7 @@ import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
 import { POST_RULE_ACTION, ruleText } from "../social/post-rule";
-import { postApprovalPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
+import { postApprovalPageHTML, postRejectPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
 import { othersTiktok } from "../social/social";
 import { companyWithRole } from "../../platform/members";
 import type { Env } from "../../platform/types";
@@ -306,10 +306,12 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     const [html, banner] = [await r.text(), await stepupBanner(env, userId, url, url.pathname, only)];
     return new Response(html.replace("<main>", () => "<main>" + banner), { status: r.status, headers: CONSENT_HEADERS });
   };
+  // A post that can't go out now: why, and Reject (else it could never leave the list)
+  const cantApprove = (title: string, why: string) => new Response(postRejectPageHTML(title, why, url.pathname), { status: 409, headers: CONSENT_HEADERS });
   // A post on somebody's own TikTok, and this isn't that person (the company's object checks it too)
   const notTheirs = async () => {
     const t = post ? await othersTiktok(env.DB, company.id, (await postTargets(env, company.id, card)).postsTo, card.proposed_by, userId) : null;
-    return t && pageOf("Not yours to approve", `${t.line} Nothing was posted.`, 409);
+    return t && cantApprove("Not yours to approve", `${t.line} Nothing was posted.`);
   };
   const getPage = async (): Promise<Response> => {
     const no = await notTheirs();
@@ -318,7 +320,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
       // The post and its hash from one read of the card: never an older text with a newer hash
       const now = await stub.mcpPostSeen(ref, card.id);
       if (!now) return pageOf("Already handled", "This post isn't waiting any more. Nothing was done now.", 410);
-      if ("error" in now.shown) return pageOf("Not ready", `This post can't go out as it is: ${now.shown.error} The link still works.`, 409);
+      if ("error" in now.shown) return cantApprove("Not ready", `This post can't go out as it is: ${now.shown.error}`);
       return new Response(postApprovalPageHTML(await postApprovalView(env, company, now.card, url.origin, now.shown), url.pathname), { headers: CONSENT_HEADERS });
     }
     if (postRule) {
@@ -352,6 +354,11 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   if (post && decision === "approve" && (!current || "error" in current.shown || form.get("seen") !== current.shown.seen)) {
     return pageOf("It changed", "The post changed since you opened this page. Open the link again to read it as it is now (the link still works).", 409);
   }
+  // ... and to the accounts it named, or marked only when the page said so
+  const targets = current ? await postTargets(env, company.id, current.card) : null;
+  if (targets && form.get("to") !== targets.to) {
+    return pageOf("It changed", "Where this post goes changed since you opened this page (an account was connected or disconnected). Nothing was posted: open it again and look.", 409);
+  }
   // An ad campaign: the boxes ticked, stored with the approval before it is decided (the link stays unused when they aren't)
   const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), ipCountry, ipRegion: String((request as any).cf?.regionCode || ""), userAgent: request.headers.get("user-agent") } : null;
   if (adsApproval) {
@@ -383,13 +390,14 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     if (!rec.ok) return pageOf("Nothing done", rec.error, 400);
   }
   // A post none of whose channels has an account: marked as posted (as the agent's decideCard would)
-  const markOnly = current ? (await postTargets(env, company.id, current.card)).markOnly : undefined;
+  const markOnly = targets?.markOnly;
   const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via, post ? String(form.get("seen") || "") : undefined, markOnly, userId);
   // Its inbox entry closes (decided by the link, or by the inbox itself)
   const decided = out.status === 200 && !!out.body.card && out.body.card.status !== "pending";
   if (decided) await closeCardConfirmation(env.DB, company.id, link.card_id, decision === "approve" ? "approved" : "declined", String(out.body.card!.result || "").slice(0, 300) || undefined);
   // Not decided (Stripe refused, say): it waits in the inbox again, to try once more
-  else if ("confirmation" in source) await env.DB.prepare(`UPDATE confirmation SET status = 'pending', decided_at = NULL WHERE id = ?`).bind(source.confirmation).run();
+  // (a post decided by another click just now: no)
+  else if ("confirmation" in source && (!listedPost || (await stub.mcpPostSeen(ref, link.card_id).catch(() => null)))) await env.DB.prepare(`UPDATE confirmation SET status = 'pending', decided_at = NULL WHERE id = ?`).bind(source.confirmation).run();
   // The company's activity (audit.ts): the owner's click, done or not
   await recordAudit(env.DB, {
     companyId: company.id,
