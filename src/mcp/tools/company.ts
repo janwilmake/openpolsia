@@ -306,7 +306,7 @@ export function companyInfoTools(ctx: ToolContext) {
       description:
         "Change the company's name, slug, description or postal address (every newsletter's footer shows it), its details (identity, the registrant of domains bought here), where it shows in the founder's list (parent), or its context: oneLiner, stage, kpis. " +
         "A new slug changes the website's and email address at once; the old ones stop working (kept a year for this company only). identity only from what the founder told you. " +
-        "Context: only what the founder said or what was changed in this chat, never a guess.",
+        "Context: update it unasked, only from what the founder said or what was changed in this chat; reads alone write nothing.",
       inputSchema: z.object({
         name: z.string().optional().describe("New company name"),
         slug: z
