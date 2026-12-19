@@ -109,7 +109,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     const session = await auth.api.getSession({ headers: request.headers });
     if (!session) return signInRedirect(request, "/dashboard");
     const body = await request.text().catch(() => "");
-    const r = await changeAccountSocials(env, session.user.id, url.origin, new URLSearchParams(body.length <= 500 ? body : ""));
+    const r = await changeAccountSocials(env, session.user.id, url.origin, new URLSearchParams(body.length <= 500 ? body : ""), (x) => ctx.waitUntil(x));
     if ("error" in r) return pageOf("Not connected", r.error, r.status);
     return new Response(null, { status: 303, headers: { Location: r.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   }

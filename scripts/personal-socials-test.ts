@@ -82,7 +82,7 @@ const migrate = (m: string) => main.exec(readFileSync(join(ROOT, `migrations/${m
 migrate("0001_auth");
 migrate("0105_session_sign_in");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, brand TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0141_social_inbox", "0160_post_rule"]) migrate(m);
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0141_social_inbox", "0158_social_forget", "0160_post_rule"]) migrate(m);
 // (/dashboard's)
 for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0096_company_repo", "0106_company_app", "0110_domain_hostnames", "0080_phone"]) migrate(m);
 main.exec(`ALTER TABLE company_repo ADD COLUMN app TEXT; ALTER TABLE company_app ADD COLUMN live INTEGER NOT NULL DEFAULT 1`);
@@ -143,7 +143,8 @@ const env: any = {
         if (note) notes.push(`${id}: ${note}`);
         return n;
       },
-      socialAccountRenamed: async (a: Parameters<typeof renameAccountOnCards>[1]) => renameAccountOnCards(cos[id].sql, a)
+      socialAccountRenamed: async (a: Parameters<typeof renameAccountOnCards>[1]) => renameAccountOnCards(cos[id].sql, a),
+      socialInboxForget: async () => {}
     })
   }
 };
@@ -790,10 +791,27 @@ await test("only its own person disconnects it, from any company or on /dashboar
   assert.equal(own("ann").length, 2);
   const id = await scheduled("Going", [ch]);
   const revoked = sent("https://api.x.com/2/oauth2/revoke").length;
-  const out = await post("/api/account/socials", "ann", `key=${key("ann", "x")}`);
+  const gone = key("ann", "x");
+  // The page doesn't wait for her companies (one person can be in dozens):
+  // here none answers before it. The account is gone and revoked by then, and
+  // what each company must forget is written down.
+  const answers = env.COMPANY_DO;
+  let answer = () => {};
+  const late = new Promise<void>((r) => (answer = r));
+  env.COMPANY_DO = { ...answers, get: (id: Co) => ({ ...answers.get(id), socialAccountsLeft: async (...a: unknown[]) => (await late, answers.get(id).socialAccountsLeft(...a)) }) };
+  const request = new Request(`${ORIGIN}/api/account/socials`, { method: "POST", redirect: "manual", headers: { cookie: cookies.ann, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin", "cf-connecting-ip": "203.0.113.9" }, body: `key=${key("ann", "x")}` });
+  const out = await Promise.race([worker.fetch(request, env, ctx), new Promise<Response>((_, no) => setTimeout(() => no(new Error("the page waited for the companies")), 5000))]);
   assert.deepEqual([out.status, out.headers.get("location")], [303, "/dashboard#socials"]);
   assert.deepEqual(own("ann").map((r) => r.network), ["linkedin"]);
   assert.equal(sent("https://api.x.com/2/oauth2/revoke").length, revoked + 2);
+  assert.equal(card("gamma", id).status, "scheduled", "not asked yet");
+  const hers = q(`SELECT id FROM "company" WHERE user_id = 'ann' UNION SELECT company_id FROM company_member WHERE user_id = 'ann' ORDER BY 1`).map((r) => r.id);
+  assert.ok(hers.length > 1);
+  assert.deepEqual(q("SELECT company_id FROM social_forget WHERE network = 'x' AND account_key = ? ORDER BY 1", gone).map((r) => r.company_id), hers);
+  answer();
+  await Promise.all(pending.splice(0));
+  env.COMPANY_DO = answers;
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_forget")[0].n, 0, "each company did");
   assert.equal(card("gamma", id).status, "rejected");
   assert.deepEqual(await listed("ann", "acme", "x"), []);
   assert.ok(!(await personalPosts(DB, "ann")).some((p) => p.network === "x"));

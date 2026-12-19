@@ -107,11 +107,11 @@ export async function personalSocials(env: Env, userId: string): Promise<Persona
 }
 
 /** A button there, for the signed-in user: where to go on */
-export async function changeAccountSocials(env: Env, userId: string, origin: string, form: URLSearchParams): Promise<{ to: string } | { error: string; status: number }> {
+export async function changeAccountSocials(env: Env, userId: string, origin: string, form: URLSearchParams, waitUntil: (p: Promise<unknown>) => void): Promise<{ to: string } | { error: string; status: number }> {
   const key = form.get("key");
   if (key) {
     const row = await accountByKey(env.DB, personalScope(userId), key);
-    if (row) await disconnectAccount(env, env.DB, row.company_id, row);
+    if (row) await disconnectAccount(env, env.DB, row.company_id, row, waitUntil);
     return { to: SOCIALS_HOME };
   }
   const network = String(form.get("network") || "");
