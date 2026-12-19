@@ -23,6 +23,7 @@ import type { Brand } from "./brand";
 import type { Env } from "./types";
 import { CONNECT_LINKS_PER_DAY, createConnectLink, isSocialNetwork, NETWORK_LABEL } from "../capabilities/social/social";
 import { linkConnectable } from "../capabilities/social/social-link";
+import { isClaudeClient, networksFor } from "../mcp/mcp-claude";
 
 export { SETUP_PATH };
 
@@ -53,6 +54,8 @@ export async function connectPage(
   const { results } = await env.DB.prepare(`SELECT DISTINCT network FROM social_account WHERE company_id = ?`).bind(company.id).all<{ network: string }>().catch(() => ({ results: [] as { network: string }[] }));
   const connected = (results ?? []).map((r) => r.network).filter(isSocialNetwork);
   const ideas = await ideasStatus(env.DB, o.userId).catch(() => null);
+  // Made with their connection used last: Claude's opens no page for Bluesky (mcp-claude.ts)
+  const claude = !!(await lastGrant(env, o.userId))?.claude;
   const body = connectBody(
     {
       company,
@@ -61,7 +64,7 @@ export async function connectPage(
       allowSeen: !!facts.m.allowSeen,
       confirmOn: facts.confirmOn,
       voice,
-      networks: SETUP_NETWORKS.filter(isSocialNetwork).filter((n) => linkConnectable(env, n)).map((n) => ({ id: n, label: NETWORK_LABEL[n] })),
+      networks: networksFor({ claude }, SETUP_NETWORKS.filter(isSocialNetwork)).filter((n) => linkConnectable(env, n)).map((n) => ({ id: n, label: NETWORK_LABEL[n] })),
       connected: connected.map((n) => ({ id: n, label: NETWORK_LABEL[n] })),
       routines: { ...o.routines, ideas },
       error: o.error
@@ -72,14 +75,14 @@ export async function connectPage(
 }
 
 /** The founder's own connection used last, to make a connect link with (as connectSocial would) */
-async function ownGrant(env: Env, userId: string): Promise<string | null> {
+async function lastGrant(env: Env, userId: string): Promise<{ id: string; claude: boolean } | null> {
   const row = await env.DB.prepare(
-    `SELECT id FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL AND client_id <> 'agent-trial' ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 1`
+    `SELECT id, client_id, client_name FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL AND client_id <> 'agent-trial' ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 1`
   )
     .bind(userId)
-    .first<{ id: string }>()
+    .first<{ id: string; client_id: string; client_name: string }>()
     .catch(() => null);
-  return row && (await usableGrant(env, row.id)) ? row.id : null;
+  return row ? { id: row.id, claude: isClaudeClient(row) } : null;
 }
 
 /** POST /connect (company, network): connectSocial's one-time link for
@@ -92,8 +95,10 @@ export async function connectPost(env: Env, o: { userId: string; fields: URLSear
   const back = company.slug;
   if (!isSocialNetwork(network) || !linkConnectable(env, network)) return { error: "That network can't be connected yet.", company: back };
   if (!o.origin) return { error: "Open this page on our own site.", company: back };
-  const grant = await ownGrant(env, o.userId);
-  if (!grant) return { error: "Connect your AI first: the link is made for it.", company: back };
+  const last = await lastGrant(env, o.userId);
+  const grant = last && (await usableGrant(env, last.id)) ? last.id : null;
+  if (!last || !grant) return { error: "Connect your AI first: the link is made for it.", company: back };
+  if (!networksFor(last, [network]).length) return { error: `${NETWORK_LABEL[network]} can't be connected through Claude for now. Another AI app connected to your account can.`, company: back };
   if (!(await reserveDailyLimit(env.DB, `social_connect_links:${grant}`, CONNECT_LINKS_PER_DAY))) return { error: `${CONNECT_LINKS_PER_DAY} connect links today is the most. Try again tomorrow.`, company: back };
   const made = await createConnectLink(env.DB, o.origin, { grantId: grant, companyId: company.id, network });
   return { to: made.path };

@@ -11,6 +11,7 @@ import ts from "typescript";
 import { accountTools } from "../src/mcp/mcp-account";
 import { appTools } from "../src/mcp/mcp-apps";
 import { CHATGPT_HIDDEN_TOOLS, chatGptHides, chatGptRefusal } from "../src/mcp/mcp-chatgpt";
+import { claudeHides, forClaude } from "../src/mcp/mcp-claude";
 import { isAuditedCall, TOOL_META, withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpToolListWithoutCompany, type McpToolDef } from "../src/mcp/mcp-tools";
 import { withCompanyArg } from "../src/mcp/mcp";
@@ -416,6 +417,18 @@ await test("the tools' own texts name listed tools, and actions those tools have
     assert.deepEqual(unlistedIn(t).filter((x) => !own.includes(x.slice(0, x.indexOf(":")))), [], t.slice(0, 40));
     for (const [name, has] of actionsOf) for (const m of t.matchAll(new RegExp(`\\b${name} ([a-z]+[A-Z]\\w*)`, "g"))) assert.ok(has.includes(m[1]) || LISTED.has(m[1]), `"${m[0]}" in ${t.slice(0, 40)}`);
   }
+});
+
+await test("Claude: no text offers to connect Bluesky with an app password (mcp-claude.ts)", () => {
+  const as = listed.map((t) => forClaude(t));
+  const social = as.find((t) => t.name === "connectSocial")!;
+  assert.doesNotMatch(social.description, /bluesky/i);
+  assert.doesNotMatch(JSON.stringify(social.inputSchema.properties!.networks), /bluesky/i);
+  for (const t of as) assert.doesNotMatch(JSON.stringify(t), /app password/i, t.name);
+  // disconnect and inbox still take an account connected before
+  assert.match(JSON.stringify(social.inputSchema.properties!.network), /bluesky/);
+  assert.ok(claudeHides("connectSocial", { network: "bluesky" }));
+  assert.ok(!claudeHides("connectSocial", { network: "bluesky", inbox: true }) && !claudeHides("connectSocial", { network: "x" }) && !claudeHides("disconnectSocial", { network: "bluesky" }));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

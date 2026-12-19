@@ -101,6 +101,7 @@ import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
 import { aiStepOf, dashboardStep, inTime, refreshStep, setupOf, SETUP_WORDS, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
+import { claudeHides, claudeRefusal, forClaude, isClaudeClient } from "./mcp-claude";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
@@ -191,7 +192,11 @@ const CORS = {
  *  short (an AI that never read a skill built and launched a site without
  *  a privacy page or distribution, 16 Dec 2026) */
 export const SKILLS_FIRST_LINE =
-  "Before work on a company: call whoami (company), then readSkill its nextSkill; read the skill that matches each new task (a site: start-my-business; selling or sign-ups: launch; getting users: grow). Save decisions, plans and research to the company (FIRM.md, plans/), never only in the chat.";
+  "For work on a company, not a quick question: whoami (company) has where it stands and its nextSkill, readSkill the know-how per task (a site: start-my-business; selling or sign-ups: launch; getting users: grow). Save decisions, plans and research to the company (FIRM.md, plans/), never only in the chat.";
+
+/** Once in a chat that works on a company without whoami: what it has, no
+ *  order to call it (Claude's directory refuses those, 19 Dec 2026) */
+export const WHOAMI_LINE = "whoami has this company's next step and the skill that fits (nextStep, nextSkill), if you need them.";
 
 /** The account and the money (pricing v3, pricing.ts). */
 const ACCOUNT_LINE = (chatgpt: boolean) =>
@@ -204,7 +209,7 @@ const MONEY_LINE = (chatgpt: boolean) =>
 /** What the company is and what was done in it (company-context.ts,
  *  company-log.ts): kept up to date by the founder's AI without being asked */
 const COMPANY_CONTEXT_LINE =
-  'Company context: the company\'s FIRM.md (or the founder\'s own context documents) and updateCompany oneLiner, stage and kpis. Update them without being asked, but only from what the founder said in this chat or what was changed in this chat; never guess (unknown stays unknown). At the end of every chat that decided or changed something, add one companyLog entry. A chat that only read writes nothing: no FIRM.md, no fields, no log. companyOverview shows them. Documents live in the company, never in the chat\'s own docs: when the founder would want to see one you made or changed, give its page (the file tools answer with it).';
+  'Company context: the company\'s FIRM.md (or the founder\'s own context documents) and updateCompany oneLiner, stage and kpis. Update them without being asked, but only from what the founder said in this chat or what was changed in this chat; never guess (unknown stays unknown). companyLog can keep one line on what a chat decided or changed, when the founder would want to find it later: optional. A chat that only read writes nothing: no FIRM.md, no fields, no log. companyOverview shows them. Documents live in the company, never in the chat\'s own docs: when the founder would want to see one you made or changed, give its page (the file tools answer with it).';
 
 /** The founder's yes in the chat (confirm-in-chat.ts): not for ChatGPT, nor a trial. */
 const CONFIRM_LINE = `"${CONFIRM_LABEL}" is the founder's own switch on their Account page, off unless they turned it on; you can't. With it on, an answer that gives them a link also has confirmInChat: what happens, and a code. Then you tell them exactly that and ask, and after their own yes in this chat confirmAction does it, also where a text says it needs their click. That is also the one way a secret's value may pass through you (the link stays the safer one). No confirmInChat in the answer (a posting rule and an app's live Stripe rule never have it): the link is the only way. team invites shows the companies and teams that wait for them to accept.`;
@@ -232,7 +237,7 @@ const HELP_LINE =
 /** How the founder's own AI offers their one next step (founder-step.ts
  *  aiStepOf; the answers that carry it: nextStep in mcp.ts) */
 export const NEXT_STEP_LINE =
-  'Never leave the founder stuck: whoami and companyOverview have nextStep, the one step that gets the founder further now, and an answer that just finished a step (a page put live, a form tested) has the new one. With the founder in the chat, end each answer that finishes a task with it: your last sentence is a single question, in their language, that offers that one step as something you can do now (nextStep.next as a question, e.g. "Shall I check that your form saves sign-ups?"). Only that one, also over an idea of your own: no list of options, no other question or suggestion in the answer, and the newest nextStep counts. If your answer just did what nextStep says, it\'s done: call whoami for the new one. When nextStep doesn\'t fit this company\'s nextSkill, follow nextSkill. Their yes: do what nextStep.yes says, as if they had asked it. nextStep.link instead: a page only they can open, so the question gives the link (e.g. "Stripe needs a few more details: will you finish them at <link>?"). No nextStep: at most one suggestion, the way the skill you follow says. A no or "later": don\'t bring it up again in this chat. Not in a scheduled run, and not when your answer already ends with a question (one you need answered first, the daily ideas offer, who the founder is).';
+  'Never leave the founder stuck: whoami and companyOverview have nextStep, the one step that gets the founder further now, and an answer that just finished a step (a page put live, a form tested) has the new one. With the founder in the chat, end each answer that finishes a task with it: your last sentence is a single question, in their language, that offers that one step as something you can do now (nextStep.next as a question, e.g. "Shall I check that your form saves sign-ups?"). Only that one, also over an idea of your own: no list of options, no other question or suggestion in the answer, and the newest nextStep counts. If your answer just did what nextStep says, it\'s done: whoami has the new one. When nextStep doesn\'t fit this company\'s nextSkill, follow nextSkill. Their yes: do what nextStep.yes says, as if they had asked it. nextStep.link instead: a page only they can open, so the question gives the link (e.g. "Stripe needs a few more details: will you finish them at <link>?"). No nextStep: at most one suggestion, the way the skill you follow says. A no or "later": don\'t bring it up again in this chat. Not in a scheduled run, and not when your answer already ends with a question (one you need answered first, the daily ideas offer, who the founder is).';
 
 /** What is still open in the company (founder-step.ts setupOf: the same
  *  list as whoami's setup), and how to say it: once a chat, after the
@@ -611,6 +616,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     clientInfoName: isInitialize ? msg.params?.clientInfo?.name : msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name,
     userAgent: request.headers.get("user-agent")
   });
+  // A Claude connection (mcp-claude.ts): no page that asks for Bluesky's app password
+  const claude = !chatgpt && isClaudeClient(grant);
   // A modern request: served statelessly (no session), its headers must
   // match its body
   const modern = !!version && MCP_MODERN_VERSIONS.includes(version) && !isInitialize;
@@ -679,7 +686,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // Which clients load the skills (mcp-skill-use.ts), off the request's path
   const skillUse = (kind: SkillUse, declared?: boolean) => ctx.waitUntil(noteSkillUse(env.DB, grant, kind, { declared }));
   const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
-  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
+  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, claude, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
   // Without a session: whether a call must name its company (companyChoices)
   const choicesFor = async (inSession: boolean) => (inSession || trial ? null : companyChoices(env.DB, grant));
   const mustChoose = async (inSession: boolean) => !!(await choicesFor(inSession));
@@ -801,7 +808,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name) && !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
       const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args) => (!trial || trialArgsProblem(tool, args) === null) && !(chatgpt && chatGptHides(tool, args)))];
-      return done(inBrand({ tools: tools.map(withToolMeta).map((t) => (chatgpt ? forChatGpt(t) : t)) }), PRIVATE_CACHE);
+      return done(inBrand({ tools: tools.map(withToolMeta).map((t) => (chatgpt ? forChatGpt(t) : claude ? forClaude(t) : t)) }), PRIVATE_CACHE);
     }
     case "tools/call": {
       const called = msg.params?.name;
@@ -840,6 +847,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (chatgpt && (chatGptHides(name, args) || chatGptHides(name, sentArgs))) {
         return done({ content: [{ type: "text", text: chatGptRefusal(issuer, name) }], isError: true });
       }
+      if (claude && (claudeHides(name, args) || claudeHides(name, sentArgs))) return done({ content: [{ type: "text", text: claudeRefusal(issuer) }], isError: true });
       // Not offered (unipile.ts UNIPILE_CONNECT), also to a chat's cached list
       if (name === "connectUnipile" && !unipileConnectOn(env)) return done({ content: [{ type: "text", text: UNIPILE_OFF }], isError: true });
       // A company tool's company argument: this call's company (else the request's)
@@ -979,7 +987,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const actor = acting?.actor;
         const app =
           !own && target
-            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true, bound: isBoundGrant(grant), chatgpt }, name, callArgs)
+            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true, bound: isBoundGrant(grant), chatgpt, claude }, name, callArgs)
             : null;
         if (own) answer = own;
         else if (app) {
@@ -1094,7 +1102,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // (none on this company from this connection in WHOAMI_GAP_MS; most
       // clients have no MCP session to tell a chat by)
       if (ok && firstCall && !files && !run && !fromView && (await firstCall) && !whoamiBeside(grant.id, [ref, companyId], started)) {
-        answer = withLine(answer, "whoami", "No whoami yet for this company: call it first (nextStep, nextSkill).");
+        answer = withLine(answer, "whoami", WHOAMI_LINE);
       }
       const logged = logMcpCall(env.DB, {
         at: new Date(started).toISOString(),

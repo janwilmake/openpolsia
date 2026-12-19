@@ -1088,6 +1088,8 @@ export interface AppToolContext {
   bound?: boolean;
   /** A ChatGPT connection (mcp-chatgpt.ts) */
   chatgpt?: boolean;
+  /** A Claude connection (mcp-claude.ts) */
+  claude?: boolean;
 }
 
 /** tools/call of an app tool; null: not one of them. */
@@ -1149,7 +1151,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
     case "connectUnipile":
       return connectUnipileCall(x.env, { userId: x.userId, grantId: x.grantId, origin: x.origin, companyId: company.id, panel: !!x.panel, fromView: !!x.fromView }, a);
     case SOCIAL_APP_NAME:
-      return socialAppCall(x.env, { company, panel: !!x.panel, chatgpt: x.chatgpt });
+      return socialAppCall(x.env, { company, panel: !!x.panel, chatgpt: x.chatgpt, claude: x.claude });
   }
   return null;
 }

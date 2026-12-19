@@ -62,6 +62,8 @@ export interface ToolContext {
     inSession?: boolean;
     companyArg?: boolean;
     chatgpt?: boolean;
+    /** A Claude connection (mcp-claude.ts): no new Bluesky account */
+    claude?: boolean;
     trial?: boolean;
     /** Jan's build (mcp-oauth.ts BUILD_TOOLS): no code written or deployed */
     build?: boolean;

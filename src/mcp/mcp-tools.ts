@@ -42,6 +42,8 @@ export interface McpCaller {
   /** A ChatGPT connection (mcp-chatgpt.ts): plan answers point to the
    *  pricing page, never to billing */
   chatgpt?: boolean;
+  /** A Claude connection (mcp-claude.ts): no new Bluesky account */
+  claude?: boolean;
   /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
    *  what trial-rules.ts allows, also when mcp.ts already checked */
   trial?: boolean;
@@ -150,6 +152,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       inSession: caller.inSession,
       companyArg: caller.companyArg,
       chatgpt: caller.chatgpt,
+      claude: caller.claude,
       trial: caller.trial,
       build: caller.build,
       seen: caller.seen,

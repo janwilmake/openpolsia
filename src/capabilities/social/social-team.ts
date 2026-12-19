@@ -48,7 +48,8 @@ import { sendPlatformEmail, singleAddress } from "../email/mail";
 import { emailVerified, personName } from "../../platform/invite-why";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
-import { chatGptNetworks, chatGptRefusal } from "../../mcp/mcp-chatgpt";
+import { chatGptRefusal } from "../../mcp/mcp-chatgpt";
+import { claudeRefusal, networksFor } from "../../mcp/mcp-claude";
 import { readCapped } from "../../mcp/mcp-secret";
 import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { approveHTML, leaveHTML } from "./pages/social-team";
@@ -666,9 +667,9 @@ export function teamTools(ctx: ToolContext) {
           if (other) return { error: `${to} is ${other}'s here already: one email is one colleague (use that name, or another email).` };
         }
         const askedFor = networks?.length ? INVITE_NETWORKS.filter((n) => networks.includes(n)) : [...INVITE_NETWORKS];
-        // No page that asks for a password or a token from ChatGPT (mcp-chatgpt.ts)
-        const allowed = ctx.mcp.chatgpt ? chatGptNetworks(askedFor) : askedFor;
-        if (askedFor.length && !allowed.length) return { error: chatGptRefusal(ctx.mcp.origin, "inviteSocial") };
+        // No page that asks for a password from ChatGPT or Claude (mcp-claude.ts networksFor)
+        const allowed = networksFor(ctx.mcp, askedFor);
+        if (askedFor.length && !allowed.length) return { error: ctx.mcp.chatgpt ? chatGptRefusal(ctx.mcp.origin, "inviteSocial") : claudeRefusal(ctx.mcp.origin) };
         const offered = allowed.filter((n) => socialAvailable(ctx.env, n));
         if (!offered.length) return { error: networks?.length === 1 && networks[0] === "tiktok" ? "TikTok isn't offered to colleagues: TikTok wants the creator to choose each post's audience themselves." : "None of these networks is available yet." };
         if (!(await reserveDailyLimit(ctx.db, `social_invites:${ctx.mcp.grantId}`, INVITES_PER_DAY))) return { error: `This connection made ${INVITES_PER_DAY} invites today, the most a day (UTC). Try again tomorrow.` };
@@ -703,6 +704,7 @@ export function teamTools(ctx: ToolContext) {
           name: who,
           email: to,
           networks: offered,
+          ...(ctx.mcp.claude && networks?.length && allowed.length < askedFor.length ? { leftOut: claudeRefusal(ctx.mcp.origin) } : {}),
           expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
           ...(to ? { emailed } : {}),
           note: `Give ${who} this link (the founder sends it). They connect their own accounts there; socialMedia accounts shows them as owner "${who}". ${

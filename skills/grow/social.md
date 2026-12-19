@@ -9,7 +9,7 @@ The details behind "Posting" in SKILL.md. Nothing is ever posted without an appr
 `connectSocial` with a network gives a one-time link (15 minutes). The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network. Tokens are never shown, also not to you.
 
 - linkedin: the founder's own profile. linkedin_page: a LinkedIn company page they administer (they sign in as its admin and pick the page).
-- x, threads, tiktok: their account. bluesky: their handle and an app password (Bluesky: Settings, Privacy and security, App passwords). mastodon: they type their server (e.g. mastodon.social), then sign in there.
+- x, threads, tiktok: their account. bluesky: their handle and an app password (Bluesky: Settings, Privacy and security, App passwords); a new one can't be connected from Claude or ChatGPT for now, one connected before works there. mastodon: they type their server (e.g. mastodon.social), then sign in there.
 - instagram: a professional account; the founder signs in with Instagram or Facebook and picks their business portfolio and the account; its posts always need an image or video. facebook: a Page they manage (they pick it).
 - youtube: their channel (videos). reddit: their account, posting in a subreddit they name and whose rules they follow. pinterest: they pick a board (Pins with one image and the link). telegram: a channel, through a bot they make with @BotFather (they paste its token and the channel). discord: they paste a channel's webhook URL. gbp: their Google Business Profile (below).
 - Connecting again replaces the founder's account on that network; `add` connects another one next to it (it gets its own account id).
