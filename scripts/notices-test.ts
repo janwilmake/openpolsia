@@ -328,8 +328,8 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   const live2 = readFileSync(join(ROOT, "public/terms.html"), "utf8");
   const e2 = { ...env, FEE_TIERS_FROM: prod.FEE_TIERS_FROM, FEE_FLAT_FROM: prod.FEE_FLAT_FROM, BV_FROM: "" };
   const [pre, post] = await Promise.all([flatFrom * 1000 - 1, flatFrom * 1000].map((t) => renderLegalPage("terms", live2, e2, t)));
-  assert.match(pre, /Last updated: 17 December 2026<[\s\S]*20% of the first €100/);
-  assert.match(post, /Last updated: 17 December 2026<[\s\S]*is 10% of each payment a company takes/);
+  assert.match(pre, /Last updated: 19 December 2026<[\s\S]*20% of the first €100/);
+  assert.match(post, /Last updated: 19 December 2026<[\s\S]*is 10% of each payment a company takes/);
   const b = bracketMonths(prod, flatFrom);
   assert.equal(b?.until, "2027-01");
   assert.match(flat, new RegExp(`up to the end of ${monthName(b!.until!)}, no calendar month costs more than these brackets`));

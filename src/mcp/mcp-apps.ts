@@ -1186,7 +1186,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // A handover, an admin or a delete waiting for the founder's passkey
   // (confirmations.ts): never approved here; rejecting is fine
   if (CONFIRM_ID.test(id)) {
-    const row = await x.env.DB.prepare(`SELECT id, title, status, expires_at FROM confirmation WHERE id = ?1 AND user_id = ?2 AND kind != 'card' AND (?3 IS NULL OR company_id = ?3)`).bind(id, x.userId, x.bound ? company.id : null).first<{ id: string; title: string; status: string; expires_at: number }>();
+    const row = await x.env.DB.prepare(`SELECT id, title, status, expires_at FROM confirmation WHERE id = ?1 AND user_id = ?2 AND kind NOT IN ('card', 'post') AND (?3 IS NULL OR company_id = ?3)`).bind(id, x.userId, x.bound ? company.id : null).first<{ id: string; title: string; status: string; expires_at: number }>();
     if (!row || row.status !== "pending" || row.expires_at <= Date.now()) return fail("Nothing with this id waits for the founder's confirmation (it was handled, expired, or isn't theirs).");
     const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId, x.chatgpt);
     if (decision === "approve") {
@@ -1324,8 +1324,9 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
       }
       const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id, post: true });
       if ("error" in link) return fail(`Not posted: ${why}. ${link.error} The founder can approve it in the approvals view meanwhile.`);
+      const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId, x.chatgpt);
       return answer(
-        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${!postsTo.length ? "Mark as posted" : view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The card still waits: ${view.title} (id ${id}).`,
+        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${!postsTo.length ? "Mark as posted" : view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The post also waits on ${inbox.inbox} until they decide: ${view.title} (id ${id}).`,
         { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
       );
     }

@@ -84,6 +84,8 @@ function timeTag(iso: string | null | undefined, now?: number): string {
 
 const kb = (n: number) => (n < 1024 ? `${n} Bytes` : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+/** "12" and "files"; "5,000+" when the repo has more than the list; null while they are counted */
+const fileCountOf = (r: HostRepo): [string, string] | null => (r.files === null ? null : r.filesCut ? [`${r.files.toLocaleString("en")}+`, "files"] : [String(r.files), r.files === 1 ? "file" : "files"]);
 type Links = Pick<ReposPageCtx, "base" | "raw">;
 const repoHref = (c: Links, name: string) => `${c.base}/${encodeURIComponent(name)}`;
 const treeHref = (c: Links, repo: string, path: string) => (path ? `${repoHref(c, repo)}/tree/${encodePath(path)}` : repoHref(c, repo));
@@ -510,7 +512,7 @@ export function reposListPageHTML(ctx: ReposPageCtx, repos: HostRepo[], files?: 
     ? `<ul class="repo-list">${filesRow}${repos
         .map(
           (r) =>
-            `<li><div class="repo-title"><a href="${esc(repoHref(ctx, r.name))}">${esc(r.name)}</a>${pill(!!r.public)}</div><p class="repo-desc">Mirrors ${r.folder ? `<code>${esc(r.folder)}/</code>` : "all documents"} &middot; ${plural(r.files, "file")}</p><div class="repo-meta">${
+            `<li><div class="repo-title"><a href="${esc(repoHref(ctx, r.name))}">${esc(r.name)}</a>${pill(!!r.public)}</div><p class="repo-desc">Mirrors ${r.folder ? `<code>${esc(r.folder)}/</code>` : "all documents"}${fileCountOf(r) ? ` &middot; ${fileCountOf(r)!.join(" ")}` : ""}</p><div class="repo-meta">${
               r.last_commit
                 ? `<span>${ICON.commit}${esc(r.last_message || "")}</span><span>Updated ${timeTag(r.last_commit_at, ctx.now)}</span>`
                 : `<span>No commits yet</span>`
@@ -608,9 +610,10 @@ function readmeBox(c: Links, r: HostRepo, readme: NonNullable<HostRepoPage["read
 function aboutSidebar(ctx: ReposPageCtx, page: HostRepoPage): string {
   const r = page.repo;
   const count = commitCount(page.commits, page.commitsMore);
+  const files = fileCountOf(r);
   const about = `<section class="side-sec"><h2 class="side-h">About</h2><p class="side-desc">Mirrors ${mirrorsText(r.folder, ctx.companyName)}.</p><ul class="side-list">
 <li>${ICON.clock}${r.last_commit ? `<span>Updated ${timeTag(r.last_commit_at, ctx.now)}</span>` : "No commits yet"}</li>
-<li>${ICON.files}<span><strong>${r.files}</strong> ${r.files === 1 ? "file" : "files"}</span></li>
+${files ? `<li>${ICON.files}<span><strong>${files[0]}</strong> ${files[1]}</span></li>` : ""}
 <li>${r.public ? ICON.globe : ICON.lock}<span>${r.public ? "Public: anyone can see and clone it" : "Private: only the company&#39;s team sees it"}</span></li>
 ${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(ctx, r.name))}/commits"><strong>${esc(count || "")}</strong> ${count === "1" ? "commit" : "commits"}</a></li>` : ""}
 </ul></section>`;
@@ -652,7 +655,7 @@ export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string 
   const top = !page.path;
   // The files repo (files-repo.ts): no Git, so no branch, Code menu, commits or settings
   const v = !!r.virtual;
-  const start = v ? `<span class="branch">${ICON.files}${esc(plural(r.files, "file"))}</span>` : `<span class="branch">${ICON.commit}main</span>`;
+  const start = v ? `<span class="branch">${ICON.files}${esc(plural(r.files ?? 0, "file"))}</span>` : `<span class="branch">${ICON.commit}main</span>`;
   const toolbar = `<div class="toolbar">${top ? start : pathCrumbs(ctx, r.name, page.path)}${v ? (page.folderRepo ? repoLink(ctx, page.folderRepo) : "") : codeMenu(ctx, r)}</div>`;
   const box = !r.last_commit && !v
     ? `<div class="box"><div class="empty"><h3>This repository is empty</h3><p>Nothing is committed yet.</p></div></div>`

@@ -1637,7 +1637,7 @@ await test("S1 and S2: one summary email per alarm run for several failed posts 
   await Promise.all(w2.splice(0));
   const row = [...st.sql.exec("SELECT status, result, payload FROM card WHERE id = 'f2'")][0] as any;
   assert.equal(row.status, "pending");
-  assert.match(row.result, /interrupted while it went out\. Check the accounts first/);
+  assert.match(row.result, /interrupted while it went out \([^)]*\)\. Check the accounts first/);
   assert.equal(JSON.parse(row.payload)._firedAt, undefined);
   assert.equal(emails.length, e0 + 2);
   assert.match(emails.at(-1).text, /interrupted while it went out/);

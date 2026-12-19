@@ -7,6 +7,9 @@
 //   approves (stripe-approval-link.ts LINK_ONLY_ACTIONS: a live Stripe
 //   write, an app's live rule, ads, the founder's own Stripe account),
 //   indexed here when its link is made (makeApprovalLink).
+// - kind "post": a waiting post card (social/post-approval.ts postsWaiting,
+//   kept by the company's object). No passkey, no connection and no end: it
+//   waits until decided, for the owner and every admin (user_id is empty).
 // - kind "team": an owner invite (a handover), an admin invite, a transfer,
 //   a member made admin (mcp-members.ts). The invite is made and emailed
 //   only at the confirm. Also the owner's Claude organisation let in for a
@@ -30,7 +33,7 @@ export const CONFIRM_TTL_MS = 7 * 86400_000;
 export const INBOX_PATH = "/approvals";
 /** New confirmations per company and day (an AI can't flood the inbox) */
 export const CONFIRMATIONS_PER_DAY = 30;
-export type ConfirmKind = "card" | "team" | "delete" | "act";
+export type ConfirmKind = "card" | "team" | "delete" | "act" | "post";
 export const CONFIRM_ID = /^cf_[A-Za-z0-9_-]{16}$/;
 
 export const confirmUrl = (origin: string, id: string) => `${origin}${INBOX_PATH}/${id}`;
@@ -155,12 +158,28 @@ export async function closeCardConfirmation(db: D1Database, companyId: string, c
     .catch(() => {});
 }
 
+/** The companies whose posts user ?1 decides: their own, and those they are an admin of */
+const POSTS_OF = `SELECT id FROM "company" WHERE user_id = ?1 UNION SELECT company_id FROM company_member WHERE user_id = ?1 AND role = 'admin'`;
+
+/** What waits on /approvals: the founder's own confirmations, and posts */
+export async function pendingCount(db: D1Database, userId: string, now = Date.now()): Promise<number> {
+  const [own, posts] = await Promise.all([
+    passkeyCount(db, userId, now),
+    db
+      .prepare(`SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id WHERE f.company_id IN (${POSTS_OF}) AND f.card_id IS NOT NULL AND f.kind = 'post' AND f.status = 'pending'`)
+      .bind(userId)
+      .first<{ n: number }>()
+      .catch(() => null)
+  ]);
+  return own + Number(posts?.n || 0);
+}
+
 /** The founder's own pending confirmations, as far as they still own the
- *  company (a handover since: no longer theirs to confirm). */
-export async function pendingCount(db: D1Database, userId: string, now = Date.now(), grantId: string | null = null): Promise<number> {
+ *  company (a handover since: no longer theirs to confirm). Without posts. */
+async function passkeyCount(db: D1Database, userId: string, now = Date.now(), grantId: string | null = null): Promise<number> {
   const row = await db
     .prepare(
-      `SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.user_id = ?1 AND f.status = 'pending' AND f.expires_at > ?2
+      `SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.user_id = ?1 AND f.kind != 'post' AND f.status = 'pending' AND f.expires_at > ?2
          AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.id = ?3 AND g.client_id = 'claude-auto-connect' AND g.company_id IS NOT f.company_id)`
     )
     .bind(userId, now, grantId)
@@ -169,7 +188,7 @@ export async function pendingCount(db: D1Database, userId: string, now = Date.no
   return Number(row?.n || 0);
 }
 
-/** For MCP answers: how many wait, and where (never a token or an approve
+/** For MCP answers: how many wait for the passkey, and where (never a token or an approve
  *  link). grantId: who asks; a connection by auto-connect (auto-connect.ts)
  *  hears only of its own company's. ChatGPT's
  *  (by its grant, or chatgpt: by the request) gets no link while a card
@@ -177,7 +196,7 @@ export async function pendingCount(db: D1Database, userId: string, now = Date.no
  *  (mcp-chatgpt.ts) */
 export async function inboxLine(db: D1Database, userId: string, origin: string, grantId: string | null, chatgpt = false): Promise<{ pending: number; inbox: string }> {
   const [pending, g] = await Promise.all([
-    pendingCount(db, userId, Date.now(), grantId),
+    passkeyCount(db, userId, Date.now(), grantId),
     grantId ? db.prepare(`SELECT client_id, client_name, EXISTS (SELECT 1 FROM confirmation WHERE user_id = ?2 AND kind = 'card' AND status = 'pending' AND expires_at > ?3) AS card FROM mcp_grant WHERE id = ?1`).bind(grantId, userId, Date.now()).first<{ client_id: string; client_name: string; card: number }>().catch(() => null) : null
   ]);
   return { pending, inbox: g?.card && (chatgpt || isChatGptClient(g)) ? "the Approvals page of their dashboard" : inboxUrl(origin) };
@@ -189,25 +208,39 @@ export async function inboxRows(db: D1Database, userId: string, now = Date.now()
   const { results } = await db
     .prepare(
       `SELECT f.*, c.name AS company_name, c.slug AS company_slug FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id
-        WHERE f.user_id = ? AND f.status = 'pending' AND f.expires_at > ? ORDER BY f.created_at DESC LIMIT 100`
+        WHERE f.user_id = ? AND f.kind != 'post' AND f.status = 'pending' AND f.expires_at > ? ORDER BY f.created_at DESC LIMIT 100`
     )
     .bind(userId, now - CONFIRM_TTL_MS)
     .all<ConfirmationRow & { company_name: string; company_slug: string | null }>();
   return results ?? [];
 }
 
-/** One of the user's confirmations (any status), with its company when they still own it */
+/** The posts that wait for the user, newest first */
+export async function postRows(db: D1Database, userId: string): Promise<(ConfirmationRow & { company_name: string; company_slug: string | null })[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT f.*, c.name AS company_name, c.slug AS company_slug FROM confirmation f JOIN "company" c ON c.id = f.company_id
+        WHERE f.company_id IN (${POSTS_OF}) AND f.card_id IS NOT NULL AND f.kind = 'post' AND f.status = 'pending' ORDER BY f.created_at DESC LIMIT 100`
+    )
+    .bind(userId)
+    .all<ConfirmationRow & { company_name: string; company_slug: string | null }>();
+  return results ?? [];
+}
+
+/** One of the user's confirmations (any status), with its company when they
+ *  still own it; a post of a company they own or are an admin of */
 export async function confirmationOf(db: D1Database, id: string, userId: string): Promise<(ConfirmationRow & { company_name: string | null; owned: number }) | null> {
   if (!CONFIRM_ID.test(id)) return null;
   return db
-    .prepare(`SELECT f.*, c.name AS company_name, (c.id IS NOT NULL) AS owned FROM confirmation f LEFT JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.id = ? AND f.user_id = ?`)
-    .bind(id, userId)
+    .prepare(`SELECT f.*, c.name AS company_name, (c.id IS NOT NULL) AS owned FROM confirmation f LEFT JOIN "company" c ON c.id = f.company_id AND (f.kind = 'post' OR c.user_id = f.user_id)
+        WHERE f.id = ?2 AND CASE WHEN f.kind = 'post' THEN c.id IN (${POSTS_OF}) ELSE f.user_id = ?1 END`)
+    .bind(userId, id)
     .first<ConfirmationRow & { company_name: string | null; owned: number }>();
 }
 
-/** The daily cron: decided or expired a month ago, gone */
+/** The daily cron: decided or expired a month ago, gone; and a deleted company's posts */
 export async function pruneConfirmations(db: D1Database, now = Date.now()): Promise<void> {
-  await db.prepare(`DELETE FROM confirmation WHERE expires_at < ?`).bind(now - 30 * 86400_000).run();
+  await db.prepare(`DELETE FROM confirmation WHERE expires_at < ?1 OR (kind = 'post' AND (decided_at < ?1 OR company_id NOT IN (SELECT id FROM "company")))`).bind(now - 30 * 86400_000).run();
 }
 
 /** A card's kind of ask, in words, for the inbox */

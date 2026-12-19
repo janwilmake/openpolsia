@@ -19,8 +19,9 @@ import { accountStripe, buildExport } from "../src/platform/account";
 import { reached } from "./no-network";
 import { mayConfirm, pageForm, pageText } from "../src/mcp/confirm-in-chat";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
-import { LINK_ONLY_ACTIONS, mcpFounderDeps } from "../src/capabilities/payments/stripe-approval-link";
+import { LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps } from "../src/capabilities/payments/stripe-approval-link";
 import { appRuleCard, askApproval, stripeCardActions } from "../src/capabilities/payments/stripe-tools";
+import { postSeenOf } from "../src/capabilities/social/post-approval";
 import { postRuleCard, postRuleCardActions } from "../src/capabilities/social/post-rule";
 import { registerKey } from "../src/capabilities/payments/stripe-connect";
 import { walletStripe } from "../src/capabilities/payments/wallet-stripe";
@@ -142,6 +143,7 @@ const doFetches: { company: string; path: string; body: any }[] = [];
 /** What each call in the object was told of the caller */
 const callers: { name: string; caller: McpCaller; args: any }[] = [];
 /** A tool answered by the check itself (its world isn't faked here) */
+const postsDecided: string[] = [];
 const canned: Record<string, (caller: McpCaller, args: any) => unknown> = {};
 // The companies' file index: in their objects (file-index.ts)
 const fileIdx = fileObjects(DB);
@@ -162,9 +164,14 @@ const COMPANY_DO = {
     mcpAccountNote: async () => {},
     teamNote: async () => {},
     mcpFounderCard: async (c: any, cardId: string, op: "decide" | "edit", input: any) => founderCard(mcpFounderDeps(founderDeps(id, c)), cardId, op, input),
-    mcpPostSeen: async () => null,
+    mcpPostSeen: async (_c: any, cardId: string) => postSeenOf(companies[id].sql, undefined, cardId),
     mcpLinkCardDecision: async (c: any, cardId: string, decision: "approve" | "reject") => {
-      const row = ([...companies[id].sql.exec("SELECT payload FROM card WHERE id = ?", cardId)] as any[])[0];
+      const row = ([...companies[id].sql.exec("SELECT kind, payload FROM card WHERE id = ?", cardId)] as any[])[0];
+      if (row?.kind === "post") {
+        postsDecided.push(`${cardId} ${decision}`);
+        companies[id].sql.exec("UPDATE card SET status = 'done', result = 'Posted.' WHERE id = ?", cardId);
+        return { status: 200, body: { card: { id: cardId, status: "done", result: "Posted." } as any } };
+      }
       if (!LINK_ONLY_ACTIONS.includes(JSON.parse(row?.payload || "{}")._action)) return { status: 400, body: { error: "not by a link" } };
       return founderCard(founderDeps(id, c), cardId, "decide", { action: decision });
     },
@@ -577,6 +584,44 @@ await test("the posting rule (post-rule.ts): never by a yes in the chat: the ans
   const stop = await tool(ada, "postRule", { action: "revoke" });
   assert.equal(stop.actions.length, 0);
   assert.equal(q(`SELECT COUNT(*) AS n FROM post_rule`)[0].n, 0);
+});
+
+await test("a post: a yes in the chat is to the very account and the try they were told of, also when the words stay the same", async () => {
+  companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status = 'pending'", now);
+  companies.c1.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, created_at) VALUES ('post1', 'post', 'A post', 'Hi', ?, 'pending', ?)", JSON.stringify({ text: "Hi", channels: ["linkedin"] }), now);
+  run(`INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES ('c1', 'linkedin', 'anna', NULL, 'Anna', 'x', ?, ?, '69884b7378', 'founder')`, now, now);
+  const keys = { LINKEDIN_CLIENT_ID: "id", LINKEDIN_CLIENT_SECRET: "s" };
+  Object.assign(env, keys);
+  const ask = async () => {
+    const link = await makeApprovalLink(DB, { grantId: ada.grant, userId: "u1", origin: ORIGIN, companyId: "c1", cardId: "post1", post: true });
+    assert.ok("url" in link);
+    canned.setupPayments = () => ({ approvalUrl: (link as any).url });
+    const r = await tool(ada, "setupPayments");
+    assert.equal(r.actions.length, 1, r.raw);
+    return r.actions[0];
+  };
+  const set = (id: string, name: string) => run(`UPDATE social_account SET account_id = ?, name = ? WHERE account_key = '69884b7378'`, id, name);
+  try {
+    const a = await ask();
+    assert.match(a.what, /Posts on: LinkedIn \(Anna\)/);
+    set("another", "Anna");
+    assert.match((await confirm(ada, a.code)).raw, /It changed since the founder was asked/, "the same words, another account");
+    set("bob", "Bob");
+    assert.match((await ask()).what, /Posts on: LinkedIn \(Bob\)/);
+    const b = await ask();
+    companies.c1.sql.exec("UPDATE card SET result = 'This was interrupted.' WHERE id = 'post1'");
+    assert.match((await confirm(ada, b.code)).raw, /It changed since the founder was asked/, "tried meanwhile");
+    assert.deepEqual(postsDecided, []);
+    const c = await ask();
+    assert.match(c.what, /Last time: This was interrupted/);
+    const done = await confirm(ada, c.code);
+    assert.ok(!done.isError, done.raw);
+    assert.deepEqual(postsDecided, ["post1 approve"]);
+  } finally {
+    delete canned.setupPayments;
+    for (const k of Object.keys(keys)) delete env[k];
+    run(`DELETE FROM social_account WHERE company_id = 'c1'`);
+  }
 });
 
 // ---------- The wallet ----------

@@ -67,7 +67,7 @@ import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
 import { POST_RULE_ACTION, ruleText } from "../social/post-rule";
-import { postApprovalPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
+import { postApprovalPageHTML, postRejectPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
 import { othersTiktok } from "../social/social";
 import { companyWithRole } from "../../platform/members";
 import type { Env } from "../../platform/types";
@@ -131,7 +131,7 @@ export interface ApprovalLinkOwner {
 /** A confirm link for one card, or why none was made. */
 export async function makeApprovalLink(
   db: D1Database,
-  o: ApprovalLinkOwner & { companyId: string; cardId: string; /** A single post: no entry in the inbox (it needs no passkey) */ post?: boolean }
+  o: ApprovalLinkOwner & { companyId: string; cardId: string; /** A single post: its inbox entry is the company's object's (post-approval.ts postsWaiting) */ post?: boolean }
 ): Promise<{ url: string; expiresInMinutes: number; approvals?: { pending: number; inbox: string } } | { error: string }> {
   if (!o.grantId || !o.userId) return { error: "No confirm link from here." };
   if (!(await reserveDailyLimit(db, `stripe_approval_links:${o.grantId}`, APPROVAL_LINKS_PER_DAY))) {
@@ -234,7 +234,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   const pageOf = (title: string, message: string, status = 200) => pageOfBase(title, message, status, inbox ? INBOX_BACK : undefined);
   const why = async () => {
     if ("confirmation" in source) {
-      const row = await env.DB.prepare(`SELECT status, expires_at FROM confirmation WHERE id = ? AND user_id = ?`).bind(source.confirmation, userId).first<{ status: string; expires_at: number }>();
+      const row = await env.DB.prepare(`SELECT status, expires_at FROM confirmation WHERE id = ? AND (user_id = ? OR kind = 'post')`).bind(source.confirmation, userId).first<{ status: string; expires_at: number }>();
       if (!row) return pageOf("Unknown", "This doesn't wait for you, or it is for another account.", 404);
       if (row.status !== "pending") return pageOf("Already handled", "This isn't waiting any more. Nothing was done now.", 410);
       return pageOf("Expired", "This waited 7 days, the most. Ask your agent again if you still want it.", 410);
@@ -247,15 +247,17 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
 
   const link =
     "confirmation" in source
-      ? await env.DB.prepare(`SELECT grant_id, company_id, card_id FROM confirmation WHERE id = ? AND user_id = ? AND kind = 'card' AND status = 'pending' AND expires_at > ?`)
+      ? await env.DB.prepare(`SELECT kind, grant_id, company_id, card_id FROM confirmation WHERE id = ? AND (kind = 'post' OR (kind = 'card' AND user_id = ?)) AND status = 'pending' AND expires_at > ?`)
           .bind(source.confirmation, userId, now)
-          .first<{ grant_id: string; company_id: string; card_id: string }>()
+          .first<{ kind?: string; grant_id: string; company_id: string; card_id: string }>()
       : await env.DB.prepare(`SELECT grant_id, company_id, card_id FROM stripe_approval_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`)
           .bind(source.hash, userId, now)
-          .first<{ grant_id: string; company_id: string; card_id: string }>();
+          .first<{ kind?: string; grant_id: string; company_id: string; card_id: string }>();
   if (!link) return why();
-  const grant = await usableGrant(env, link.grant_id);
-  if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
+  // A post on /approvals is theirs to decide by their role (below), whichever connection wrote it
+  const listedPost = link.kind === "post";
+  const grant = listedPost ? null : await usableGrant(env, link.grant_id);
+  if (!listedPost && (!grant || grant.user_id !== userId)) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
   // The founder still owns the company, now (a post: or is an admin in it)
   const company = await companyWithRole<{ id: string; slug: string; name: string }>(env.DB, link.company_id, userId, "admin", "c.id, c.slug, c.name").catch(() => null);
   if (!company) return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
@@ -265,7 +267,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   const action = String((card?.payload as any)?._action || "");
   // A post card (social/post-approval.ts): no action of its own
   const post = !!card && card.kind === "post" && !action;
-  if (!card || (!post && !LINK_ONLY_ACTIONS.includes(action))) {
+  if (!card || (!post && (listedPost || !LINK_ONLY_ACTIONS.includes(action)))) {
     await closeCardConfirmation(env.DB, company.id, link.card_id, "done");
     return pageOf("Already handled", "This request isn't waiting any more: it was approved, rejected or sent already. Nothing was done now.", 410);
   }
@@ -304,10 +306,12 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     const [html, banner] = [await r.text(), await stepupBanner(env, userId, url, url.pathname, only)];
     return new Response(html.replace("<main>", () => "<main>" + banner), { status: r.status, headers: CONSENT_HEADERS });
   };
+  // A post that can't go out now: why, and Reject (else it could never leave the list)
+  const cantApprove = (title: string, why: string) => new Response(postRejectPageHTML(title, why, url.pathname), { status: 409, headers: CONSENT_HEADERS });
   // A post on somebody's own TikTok, and this isn't that person (the company's object checks it too)
   const notTheirs = async () => {
     const t = post ? await othersTiktok(env.DB, company.id, (await postTargets(env, company.id, card)).postsTo, card.proposed_by, userId) : null;
-    return t && pageOf("Not yours to approve", `${t.line} Nothing was posted.`, 409);
+    return t && cantApprove("Not yours to approve", `${t.line} Nothing was posted.`);
   };
   const getPage = async (): Promise<Response> => {
     const no = await notTheirs();
@@ -316,7 +320,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
       // The post and its hash from one read of the card: never an older text with a newer hash
       const now = await stub.mcpPostSeen(ref, card.id);
       if (!now) return pageOf("Already handled", "This post isn't waiting any more. Nothing was done now.", 410);
-      if ("error" in now.shown) return pageOf("Not ready", `This post can't go out as it is: ${now.shown.error} The link still works.`, 409);
+      if ("error" in now.shown) return cantApprove("Not ready", `This post can't go out as it is: ${now.shown.error}`);
       return new Response(postApprovalPageHTML(await postApprovalView(env, company, now.card, url.origin, now.shown), url.pathname), { headers: CONSENT_HEADERS });
     }
     if (postRule) {
@@ -350,6 +354,11 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   if (post && decision === "approve" && (!current || "error" in current.shown || form.get("seen") !== current.shown.seen)) {
     return pageOf("It changed", "The post changed since you opened this page. Open the link again to read it as it is now (the link still works).", 409);
   }
+  // ... and to the accounts it named, or marked only when the page said so
+  const targets = current ? await postTargets(env, company.id, current.card) : null;
+  if (targets && form.get("to") !== targets.to) {
+    return pageOf("It changed", "Since you opened this page, where this post goes changed (an account was connected or disconnected), or it was tried already. Nothing was posted now: open it again and look.", 409);
+  }
   // An ad campaign: the boxes ticked, stored with the approval before it is decided (the link stays unused when they aren't)
   const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), ipCountry, ipRegion: String((request as any).cf?.regionCode || ""), userAgent: request.headers.get("user-agent") } : null;
   if (adsApproval) {
@@ -368,7 +377,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   // click finds it used
   const used =
     "confirmation" in source
-      ? await env.DB.prepare(`UPDATE confirmation SET status = ?1, decided_at = ?2 WHERE id = ?3 AND user_id = ?4 AND status = 'pending' AND expires_at > ?2 RETURNING card_id`)
+      ? await env.DB.prepare(`UPDATE confirmation SET status = ?1, decided_at = ?2 WHERE id = ?3 AND (kind = 'post' OR user_id = ?4) AND status = 'pending' AND expires_at > ?2 RETURNING card_id`)
           .bind(decision === "approve" ? "approved" : "declined", now, source.confirmation, userId)
           .first<{ card_id: string }>()
       : await env.DB.prepare(`UPDATE stripe_approval_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING card_id`)
@@ -381,13 +390,24 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     if (!rec.ok) return pageOf("Nothing done", rec.error, 400);
   }
   // A post none of whose channels has an account: marked as posted (as the agent's decideCard would)
-  const markOnly = current ? (await postTargets(env, company.id, current.card)).markOnly : undefined;
-  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via, post ? String(form.get("seen") || "") : undefined, markOnly, userId);
+  const markOnly = targets?.markOnly;
+  // Not decided: the inbox entry waits again (a post decided by another click just now: no)
+  const reopen = async (unknown: unknown) => {
+    if ("confirmation" in source && (!listedPost || (await stub.mcpPostSeen(ref, link.card_id).catch(() => unknown)))) await env.DB.prepare(`UPDATE confirmation SET status = 'pending', decided_at = NULL WHERE id = ?`).bind(source.confirmation).run();
+  };
+  let out: Awaited<ReturnType<typeof stub.mcpLinkCardDecision>>;
+  try {
+    out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via, post ? String(form.get("seen") || "") : undefined, markOnly, userId);
+  } catch (e) {
+    // The company's object stopped halfway: a post still waiting is listed again (its page reads the card itself)
+    if (listedPost) await reopen(true);
+    throw e;
+  }
   // Its inbox entry closes (decided by the link, or by the inbox itself)
   const decided = out.status === 200 && !!out.body.card && out.body.card.status !== "pending";
   if (decided) await closeCardConfirmation(env.DB, company.id, link.card_id, decision === "approve" ? "approved" : "declined", String(out.body.card!.result || "").slice(0, 300) || undefined);
   // Not decided (Stripe refused, say): it waits in the inbox again, to try once more
-  else if ("confirmation" in source) await env.DB.prepare(`UPDATE confirmation SET status = 'pending', decided_at = NULL WHERE id = ?`).bind(source.confirmation).run();
+  else await reopen(null);
   // The company's activity (audit.ts): the owner's click, done or not
   await recordAudit(env.DB, {
     companyId: company.id,
