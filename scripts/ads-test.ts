@@ -3216,6 +3216,40 @@ await test("usage credit back from ads after the account was deleted and its wal
   }
 });
 
+await test("the same, while Stripe's webhook for the first refund never came: what was refunded isn't refunded again", async () => {
+  for (const cents of [10000, 12100]) {
+    const d = fresh(0);
+    const e = { ...bvEnv(d), STRIPE_SECRET_KEY: "sk_test_w" } as any;
+    credit(d, [["topup", 100, 10]]);
+    assert.ok((await move(e, 50)).ok);
+    // $10 of the $50 was spent on ads
+    d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'reserve', -50000000, 'reserve:h', 'x')`).run();
+    const t0 = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    d.db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+    d.db.prepare(`INSERT INTO account_deletion (user_id, brand, started_at, done_at, wallet_refund_after) VALUES ('u1', 'openpolsia', ?, ?, ?)`).run(iso(t0), iso(t0), iso(t0 + WALLET_REFUND_DELAY_MS));
+    const had = { pay: accountStripe.walletPayment, refund: accountStripe.refund };
+    const out: number[] = [];
+    const sum = () => out.reduce((n, c) => n + c, 0);
+    accountStripe.walletPayment = async () => ({ received: cents, refunded: sum(), charge: "ch_w0" });
+    accountStripe.refund = async (_env: any, _pi: string, c: number) => void out.push(c) as any;
+    try {
+      await refundClosedWallets(e, t0 + WALLET_REFUND_DELAY_MS + 1);
+      const t1 = t0 + WALLET_REFUND_DELAY_MS + DAY;
+      d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'release', 40000000, 'release:h', ?)`).run(iso(t1));
+      await refundEnded(e, t1);
+      await refundClosedWallets(e, t1 + WALLET_REFUND_DELAY_MS + 1);
+      assert.deepEqual(out, [(5000 * cents) / 10000, (4000 * cents) / 10000], "$90 of the $100, with its VAT");
+      // The webhook after all: the first refund is booked already, only the second is new
+      for (const c of [out[0], sum()]) await debitRefund(d.d1, { paymentIntent: "pi_w0", charge: "ch_w0", refundedCents: c, paidCents: cents });
+      assert.equal(walletUsd(d), 0);
+    } finally {
+      accountStripe.walletPayment = had.pay;
+      accountStripe.refund = had.refund;
+    }
+  }
+});
+
 await test("the admin's money by week: credit moved to ads and back is neither paid in nor used", async () => {
   const d = fresh(0);
   credit(d, [["topup", 100, 0]]);

@@ -64,7 +64,7 @@ import { companyAccounts, disconnectTheirAccounts, forgetPersonalAccounts } from
 import { personalPosts, personalScope } from "../capabilities/social/personal";
 import { closePhone, phoneConfigured } from "../capabilities/phone/phone";
 import { getStripe } from "../capabilities/payments/stripe";
-import { MICROS, money, walletNumbers } from "../capabilities/payments/wallet";
+import { MICROS, debitRefund, money, walletNumbers } from "../capabilities/payments/wallet";
 import { endPayer, paysFor } from "../capabilities/payments/payer";
 import { PAYER_GRACE_DAYS } from "../capabilities/payments/payer-of";
 import { WALLET_REFUND_DELAY_MS, expiryRule, lotsOf, refundableOf } from "../capabilities/payments/credit-lots";
@@ -188,10 +188,10 @@ export const accountStripe = {
     }));
   },
   /** A wallet payment as Stripe has it: what was received and refunded (cents). */
-  async walletPayment(env: Env, paymentIntent: string): Promise<{ received: number; refunded: number }> {
+  async walletPayment(env: Env, paymentIntent: string): Promise<{ received: number; refunded: number; charge?: string | null }> {
     const pi = (await getStripe(env).paymentIntents.retrieve(paymentIntent, { expand: ["latest_charge"] })) as any;
     const charge = typeof pi.latest_charge === "object" && pi.latest_charge ? pi.latest_charge : null;
-    return { received: Number(pi.amount_received) || 0, refunded: Number(charge?.amount_refunded) || 0 };
+    return { received: Number(pi.amount_received) || 0, refunded: Number(charge?.amount_refunded) || 0, charge: charge?.id ? String(charge.id) : null };
   },
   /** A refund of a wallet payment (the webhook's charge.refunded debits the ledger). */
   async refund(env: Env, paymentIntent: string, cents: number, key: string, userId: string): Promise<string> {
@@ -912,13 +912,24 @@ export async function walletRefundPlan(
  *  (walletRefundPlan). With VAT on top, its share of the payment. The
  *  ledger is debited by Stripe's charge.refunded (wallet-stripe.ts). Cents
  *  refunded. The key has what the payment refunded before: a second run
- *  (below) is another refund, the same try twice isn't. */
+ *  (below) is another refund, the same try twice isn't. A refund Stripe has and the
+ *  ledger doesn't (a late webhook) is booked first, as the webhook books it
+ *  (the same ref, so once), or it would count as unused and go back twice. */
 export async function refundWallet(env: Env, userId: string): Promise<number> {
   let total = 0;
-  for (const p of (await walletRefundPlan(env.DB, userId, env)).payments) {
+  let plan = await walletRefundPlan(env.DB, userId, env);
+  const pays = new Map<string, Awaited<ReturnType<typeof accountStripe.walletPayment>>>();
+  let booked = false;
+  for (const p of plan.payments) {
+    const pay = await accountStripe.walletPayment(env, p.stripe_id);
+    pays.set(p.stripe_id, pay);
+    if (pay.charge && pay.refunded > 0 && (await debitRefund(env.DB, { paymentIntent: p.stripe_id, charge: pay.charge, refundedCents: pay.refunded, paidCents: pay.received }))) booked = true;
+  }
+  if (booked) plan = await walletRefundPlan(env.DB, userId, env);
+  for (const p of plan.payments) {
     const wantCents = Math.floor(p.micros / CENT);
     if (wantCents < 1) continue;
-    const pay = await accountStripe.walletPayment(env, p.stripe_id);
+    const pay = pays.get(p.stripe_id) ?? (await accountStripe.walletPayment(env, p.stripe_id));
     const creditCents = Math.floor(p.credit / CENT);
     let cents = pay.received > creditCents && creditCents > 0 ? Math.floor((wantCents * pay.received) / creditCents) : wantCents;
     cents = Math.min(cents, pay.received - pay.refunded);

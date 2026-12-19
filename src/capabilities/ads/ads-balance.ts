@@ -422,7 +422,7 @@ export async function topUpFromWallet(env: BalanceEnv, o: { companyId: string; u
  *  one D1 transaction, checked against the balance and against a second
  *  return at once. False: nothing moved. A deleted account whose wallet was
  *  refunded already (account.ts refundClosedWallets) gets another refund,
- *  its usual delay from now: the first one is booked by then. */
+ *  its usual delay from now (refundWallet books the first one if its webhook is late). */
 async function returnToWallet(db: D1Database, t: TopUpRow, cents: number, reason: RefundReason, now: number): Promise<boolean> {
   const ref = `refund:${t.id}:${t.refunded_cents}`;
   const at = nowIso(now);
