@@ -12,7 +12,7 @@ import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, post
 import { moreRows, postsFromAccount } from "./post-settings";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
 import { mediaLink } from "./social-meta";
-import { sha256Hex } from "../../platform/encode";
+import { b64url, sha256Hex } from "../../platform/encode";
 import { escapeHtml, type Env } from "../../platform/types";
 import { consentPage } from "../../mcp/pages/mcp-consent";
 
@@ -69,6 +69,29 @@ export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen
   if (!row) return null;
   const payload = JSON.parse(row.payload || "{}") as Record<string, unknown>;
   return { card: { payload, proposed_by: row.proposed_by || null }, shown: await postSeen(payload, publisher) };
+}
+
+/** The company's waiting posts, as /approvals lists them (confirmations.ts
+ *  kind "post"): a new one is added, one that went out, was rejected or
+ *  scheduled leaves, one that failed comes back. Run by the company's object
+ *  after its cards change (company-do.ts). No end: expires_at is far away. */
+export async function postsWaiting(db: D1Database, companyId: string, sql: any): Promise<void> {
+  const { results } = await db.prepare(`SELECT card_id FROM confirmation WHERE company_id = ? AND card_id IS NOT NULL AND kind = 'post' AND status = 'pending'`).bind(companyId).all<{ card_id: string }>();
+  const listed = new Set((results ?? []).map((r) => r.card_id));
+  // Read after the list, so an answer meanwhile counts
+  const cards = [...sql.exec("SELECT id, created_at FROM card WHERE kind = 'post' AND status = 'pending'")] as { id: string; created_at: string }[];
+  const waiting = new Set(cards.map((c) => c.id));
+  const add = db.prepare(
+    `INSERT INTO confirmation (id, user_id, company_id, kind, card_id, status, created_at, expires_at)
+       SELECT ?1, c.user_id, c.id, 'post', ?3, 'pending', ?4, ${Number.MAX_SAFE_INTEGER} FROM "company" c WHERE c.id = ?2
+     ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET status = 'pending', decided_at = NULL, result = NULL`
+  );
+  const close = db.prepare(`UPDATE confirmation SET status = 'done', decided_at = ? WHERE company_id = ? AND card_id = ? AND kind = 'post' AND status = 'pending'`);
+  const run = [
+    ...cards.filter((c) => !listed.has(c.id)).map((c) => add.bind("cf_" + b64url(crypto.getRandomValues(new Uint8Array(12))), companyId, c.id, Date.parse(c.created_at) || Date.now())),
+    ...[...listed].filter((id) => !waiting.has(id)).map((id) => close.bind(Date.now(), companyId, id))
+  ];
+  if (run.length) await db.batch(run);
 }
 
 const MEDIA_TTL_MS = 15 * 60_000;
@@ -135,11 +158,14 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
   };
 }
 
-/** A post card's confirm page (post-approval.ts): the post exactly as it
- *  goes out, Post (or Schedule) and Reject. seen goes back with the click. */
-export function postApprovalPageHTML(v: PostApprovalView, action: string): string {
+const verbOf = (v: PostApprovalView) => (v.markOnly ? "Mark as posted" : v.when ? "Schedule" : "Post");
+
+/** The post exactly as it goes out, Post (or Schedule) and Reject: on its
+ *  confirm page and in the list on /approvals. seen goes back with the
+ *  click. hold: why it can't be approved by this person (no Post then). */
+export function postPartHTML(v: PostApprovalView, action: string, hold: string | null = null): string {
   const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
-  const verb = v.markOnly ? "Mark as posted" : v.when ? "Schedule" : "Post";
+  const verb = verbOf(v);
   const lines = [
     row("Posts on", v.postsOn.join(", ") || "nothing from here (no account connected): you post it yourself, then mark it"),
     ...(v.notFromHere.length ? [row("Not from here", v.notFromHere.join(", "))] : []),
@@ -149,21 +175,28 @@ export function postApprovalPageHTML(v: PostApprovalView, action: string): strin
     ...v.settings.map(([k, val]) => row(k, val))
   ];
   const media = v.media.map((m) => (m.url ? `<li><a data-volatile href="${escapeHtml(m.url)}" target="_blank" rel="noopener">${escapeHtml(m.name)}</a></li>` : `<li>${escapeHtml(m.name)}</li>`)).join("");
-  return consentPage(
-    v.markOnly ? "Mark this post as posted?" : `${verb} this post?`,
-    `<h1>${v.markOnly ? "Mark this post as posted" : `${verb} this post`} for ${escapeHtml(v.companyName)}?</h1>
-<p class="muted">${v.markOnly ? "Your agent wrote it. Nothing is posted from here." : `Your agent wrote it. Nothing goes out until you click ${verb}.`}</p>
-<ul class="gone">${lines.join("")}</ul>
+  return `<ul class="gone">${lines.join("")}</ul>
 <p class="can">The post:</p>
 <div class="box" style="white-space:pre-wrap">${escapeHtml(v.text)}</div>
 ${v.thread.map((t, i) => `<p class="can">${i + 2}/</p>\n<div class="box" style="white-space:pre-wrap">${escapeHtml(t)}</div>`).join("\n")}
 ${v.firstComment ? `<p class="can">First comment:</p>\n<div class="box" style="white-space:pre-wrap">${escapeHtml(v.firstComment)}</div>` : ""}
 ${media ? `<p class="can">With:</p>\n<ul class="gone">${media}</ul>` : ""}
 ${v.consent ? `<p class="muted">${escapeHtml(v.consent)}</p>` : ""}
+${hold ? `<p class="can">${escapeHtml(hold)}</p>` : ""}
 <form method="post" action="${escapeHtml(action)}">
 <input type="hidden" name="seen" value="${escapeHtml(v.seen)}">
-<div class="actions"><button type="submit" name="decision" value="approve" class="primary">${verb}</button><button type="submit" name="decision" value="reject">Reject</button></div>
-</form>`
+<div class="actions">${hold ? "" : `<button type="submit" name="decision" value="approve" class="primary">${verb}</button>`}<button type="submit" name="decision" value="reject">Reject</button></div>
+</form>`;
+}
+
+/** A post card's confirm page */
+export function postApprovalPageHTML(v: PostApprovalView, action: string): string {
+  const verb = verbOf(v);
+  return consentPage(
+    v.markOnly ? "Mark this post as posted?" : `${verb} this post?`,
+    `<h1>${v.markOnly ? "Mark this post as posted" : `${verb} this post`} for ${escapeHtml(v.companyName)}?</h1>
+<p class="muted">${v.markOnly ? "Your agent wrote it. Nothing is posted from here." : `Your agent wrote it. Nothing goes out until you click ${verb}.`}</p>
+${postPartHTML(v, action)}`
   );
 }
 

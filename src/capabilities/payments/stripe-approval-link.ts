@@ -131,7 +131,7 @@ export interface ApprovalLinkOwner {
 /** A confirm link for one card, or why none was made. */
 export async function makeApprovalLink(
   db: D1Database,
-  o: ApprovalLinkOwner & { companyId: string; cardId: string; /** A single post: no entry in the inbox (it needs no passkey) */ post?: boolean }
+  o: ApprovalLinkOwner & { companyId: string; cardId: string; /** A single post: its inbox entry is the company's object's (post-approval.ts postsWaiting) */ post?: boolean }
 ): Promise<{ url: string; expiresInMinutes: number; approvals?: { pending: number; inbox: string } } | { error: string }> {
   if (!o.grantId || !o.userId) return { error: "No confirm link from here." };
   if (!(await reserveDailyLimit(db, `stripe_approval_links:${o.grantId}`, APPROVAL_LINKS_PER_DAY))) {
@@ -234,7 +234,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   const pageOf = (title: string, message: string, status = 200) => pageOfBase(title, message, status, inbox ? INBOX_BACK : undefined);
   const why = async () => {
     if ("confirmation" in source) {
-      const row = await env.DB.prepare(`SELECT status, expires_at FROM confirmation WHERE id = ? AND user_id = ?`).bind(source.confirmation, userId).first<{ status: string; expires_at: number }>();
+      const row = await env.DB.prepare(`SELECT status, expires_at FROM confirmation WHERE id = ? AND (user_id = ? OR kind = 'post')`).bind(source.confirmation, userId).first<{ status: string; expires_at: number }>();
       if (!row) return pageOf("Unknown", "This doesn't wait for you, or it is for another account.", 404);
       if (row.status !== "pending") return pageOf("Already handled", "This isn't waiting any more. Nothing was done now.", 410);
       return pageOf("Expired", "This waited 7 days, the most. Ask your agent again if you still want it.", 410);
@@ -247,15 +247,17 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
 
   const link =
     "confirmation" in source
-      ? await env.DB.prepare(`SELECT grant_id, company_id, card_id FROM confirmation WHERE id = ? AND user_id = ? AND kind = 'card' AND status = 'pending' AND expires_at > ?`)
+      ? await env.DB.prepare(`SELECT kind, grant_id, company_id, card_id FROM confirmation WHERE id = ? AND (kind = 'post' OR (kind = 'card' AND user_id = ?)) AND status = 'pending' AND expires_at > ?`)
           .bind(source.confirmation, userId, now)
-          .first<{ grant_id: string; company_id: string; card_id: string }>()
+          .first<{ kind?: string; grant_id: string; company_id: string; card_id: string }>()
       : await env.DB.prepare(`SELECT grant_id, company_id, card_id FROM stripe_approval_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`)
           .bind(source.hash, userId, now)
-          .first<{ grant_id: string; company_id: string; card_id: string }>();
+          .first<{ kind?: string; grant_id: string; company_id: string; card_id: string }>();
   if (!link) return why();
-  const grant = await usableGrant(env, link.grant_id);
-  if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
+  // A post on /approvals is theirs to decide by their role (below), whichever connection wrote it
+  const listedPost = link.kind === "post";
+  const grant = listedPost ? null : await usableGrant(env, link.grant_id);
+  if (!listedPost && (!grant || grant.user_id !== userId)) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
   // The founder still owns the company, now (a post: or is an admin in it)
   const company = await companyWithRole<{ id: string; slug: string; name: string }>(env.DB, link.company_id, userId, "admin", "c.id, c.slug, c.name").catch(() => null);
   if (!company) return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
@@ -265,7 +267,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   const action = String((card?.payload as any)?._action || "");
   // A post card (social/post-approval.ts): no action of its own
   const post = !!card && card.kind === "post" && !action;
-  if (!card || (!post && !LINK_ONLY_ACTIONS.includes(action))) {
+  if (!card || (!post && (listedPost || !LINK_ONLY_ACTIONS.includes(action)))) {
     await closeCardConfirmation(env.DB, company.id, link.card_id, "done");
     return pageOf("Already handled", "This request isn't waiting any more: it was approved, rejected or sent already. Nothing was done now.", 410);
   }
@@ -368,7 +370,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   // click finds it used
   const used =
     "confirmation" in source
-      ? await env.DB.prepare(`UPDATE confirmation SET status = ?1, decided_at = ?2 WHERE id = ?3 AND user_id = ?4 AND status = 'pending' AND expires_at > ?2 RETURNING card_id`)
+      ? await env.DB.prepare(`UPDATE confirmation SET status = ?1, decided_at = ?2 WHERE id = ?3 AND (kind = 'post' OR user_id = ?4) AND status = 'pending' AND expires_at > ?2 RETURNING card_id`)
           .bind(decision === "approve" ? "approved" : "declined", now, source.confirmation, userId)
           .first<{ card_id: string }>()
       : await env.DB.prepare(`UPDATE stripe_approval_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING card_id`)

@@ -19,7 +19,7 @@ export { docImage } from "./capabilities/social/social-meta";
 export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/social/social-team";
 // The posting rule (post-rule.ts): its card and the owner's click on it
 export { postRuleCard, postRuleCardActions } from "./capabilities/social/post-rule";
-export { postSeenOf } from "./capabilities/social/post-approval";
+export { postSeenOf, postsWaiting } from "./capabilities/social/post-approval";
 export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, socialReplyCardActions, storeInboxMessages } from "./capabilities/social/inbox";
 export { forgetAllSocialData, keepOnlySocialData } from "./capabilities/social/social-retention";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";

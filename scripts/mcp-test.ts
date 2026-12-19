@@ -172,13 +172,13 @@ import { decideCard } from "../src/platform/cards";
 import { saveAccount, socialPublisher } from "../src/capabilities/social/social";
 import { docImage } from "../src/capabilities/social/social-meta";
 import { cleanRuleInput, postRuleCard, postRuleCardActions, ruleChannels, ruleGap } from "../src/capabilities/social/post-rule";
-import { postSeen, postSeenOf } from "../src/capabilities/social/post-approval";
+import { postPartHTML, postSeen, postSeenOf, postsWaiting } from "../src/capabilities/social/post-approval";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
 import { forClaude, isClaudeClient } from "../src/mcp/mcp-claude";
 import { CHATGPT_CLIENT_ID, isChatGptClient, forChatGpt, withHiddenNote } from "../src/mcp/mcp-chatgpt";
-import { inboxLine, indexCard } from "../src/platform/confirmations";
+import { inboxLine, indexCard, pendingCount, pruneConfirmations } from "../src/platform/confirmations";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
 // The move kit as founders install it (npm i firmkit-move)
@@ -7053,7 +7053,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     // Read again, Post: posted once, decided by the founder on the link
     const again = await (await openLink(link, founder)).text();
     assert.match(again, /We launched today!!/);
-    // One post needs no passkey and isn't in the passkey inbox
+    // One post needs no passkey
     const bare = (path: string, body?: string) => call(path, body === undefined ? { headers: { cookie: founder } } : { method: "POST", headers: sameSite(founder, { "content-type": "application/x-www-form-urlencoded" }), body });
     assert.doesNotMatch(await (await bare(link)).text(), /passkey/);
     assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = ?`, id)[0].n, 0);
@@ -7148,6 +7148,101 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     // Rejecting stays direct
     assert.equal((await tool("decideCard", { id: id3, decision: "reject" })).isError, false);
     assert.equal(c1Card(id3).status, "rejected");
+
+    // Every waiting post is on /approvals until it is decided (the company's object lists it after a card changes: postsWaiting)
+    const sync = () => postsWaiting(DB, "c1", companies.c1.sql);
+    const entryOf = (card: string) => q(`SELECT id, status, kind, user_id FROM confirmation WHERE card_id = ?`, card)[0];
+    const admin = await sessionCookie("u2");
+    const plain = await sessionCookie("u3");
+    const get = (path: string, cookie: string) => call(`${ORIGIN}${path}`, { headers: { cookie } });
+    const press = (card: string, cookie: string, body: Record<string, string>) =>
+      call(`${ORIGIN}/approvals/${entryOf(card).id}`, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded" }), body: form(body) });
+    const seenFor = (html: string, card: string) => html.match(new RegExp(`action="/approvals/${entryOf(card).id}">\\s*<input type="hidden" name="seen" value="([0-9a-f]{32})"`))?.[1] || "";
+    await sync();
+    const before = await pendingCount(DB, "u1");
+    const w1 = await propose("Waits <b>here</b>");
+    const w2 = await propose("Also waits");
+    await sync();
+    await sync();
+    assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id IN (?, ?)`, w1, w2)[0].n, 2, "once per post");
+    assert.equal(await pendingCount(DB, "u1"), before + 2, "counted in the header");
+    let list = await (await get("/approvals", founder)).text();
+    assert.match(list, /Waits &lt;b&gt;here&lt;\/b&gt;/, "its text, escaped");
+    assert.match(list, /<strong>Posts on:<\/strong> X</);
+    assert.ok(seenFor(list, w1) && seenFor(list, w2));
+    // The AI's answer names the page, and the passkey count stays the passkey's
+    const asked = await tool("decideCard", { id: w1, decision: "approve" });
+    assert.match(asked.text, /The post also waits on https:\/\/openpolsia\.com\/approvals until they decide/);
+    assert.doesNotMatch((await tool("pendingApprovals")).text, /wait for the founder's own confirmation with their passkey/);
+    // Weeks later it still waits, also with the connection that wrote it gone
+    main.prepare(`UPDATE confirmation SET created_at = created_at - ? WHERE card_id = ?`).run(60 * 86400_000, w1);
+    await pruneConfirmations(DB);
+    assert.equal(entryOf(w1).status, "pending");
+    // Not for someone who isn't in the company, nor for a plain member; an admin of it, yes
+    main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id IN ('u2', 'u3')`).run();
+    const role = (u: string, r: string) => main.prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', ?, ?, ?)`).run(u, r, now);
+    for (const r of [null, "member"]) {
+      if (r) role("u3", r);
+      assert.doesNotMatch(await (await get("/approvals", plain)).text(), /Also waits/, String(r));
+      assert.equal((await get(`/approvals/${entryOf(w2).id}`, plain)).status, 404, String(r));
+      assert.equal((await press(w2, plain, { decision: "approve", seen: seenFor(list, w2) })).status, 404, String(r));
+      assert.equal((await press(w2, plain, { decision: "reject" })).status, 404, String(r));
+      assert.doesNotMatch(await (await get(`/approvals?done=${entryOf(w2).id}`, plain)).text(), /Also waits|class="done"/);
+    }
+    assert.equal(c1Card(w2).status, "pending");
+    role("u2", "admin");
+    assert.match(await (await get("/approvals", admin)).text(), /Also waits/);
+    // Edited after the list was read: not posted, still waiting
+    const had = tweets.length;
+    const old = seenFor(list, w1);
+    await tool("decideCard", { id: w1, decision: "edit", text: "Waits, edited" });
+    assert.equal((await press(w1, founder, { decision: "approve", seen: old })).status, 409);
+    assert.equal((await press(w1, founder, { decision: "approve" })).status, 409, "nor without its hash");
+    assert.equal(tweets.length, had);
+    assert.equal(entryOf(w1).status, "pending");
+    // Post, without a passkey: posted once
+    list = await (await get("/approvals", founder)).text();
+    assert.match(list, /Waits, edited/);
+    const seen1 = seenFor(list, w1);
+    const went = await press(w1, founder, { decision: "approve", seen: seen1 });
+    assert.equal(went.status, 200);
+    assert.match(await went.text(), /Posted on X/);
+    assert.equal(tweets.length, had + 1);
+    assert.equal((await press(w1, founder, { decision: "approve", seen: seen1 })).status, 410, "once");
+    assert.equal(tweets.length, had + 1);
+    assert.equal(entryOf(w1).status, "approved");
+    // The admin rejects the other; one decided elsewhere leaves, one that failed comes back
+    assert.match(await (await press(w2, admin, { decision: "reject" })).text(), /Nothing was posted/);
+    assert.equal(c1Card(w2).status, "rejected");
+    const w3 = await propose("Elsewhere");
+    await sync();
+    companies.c1.sql.exec("UPDATE card SET status = 'scheduled' WHERE id = ?", w3);
+    await sync();
+    assert.equal(entryOf(w3).status, "done");
+    companies.c1.sql.exec("UPDATE card SET status = 'pending' WHERE id = ?", w3);
+    await sync();
+    assert.equal(entryOf(w3).status, "pending");
+    assert.equal(await pendingCount(DB, "u1"), before + 1);
+    // ... and one decided before the object said so leaves when the list is read
+    companies.c1.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", w3);
+    assert.doesNotMatch(await (await get("/approvals", founder)).text(), /Elsewhere/);
+    assert.equal(entryOf(w3).status, "done");
+    main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id IN ('u2', 'u3')`).run();
+    // On somebody else's own TikTok: the reason and Reject, no Post (the click is refused too: notTheirs)
+    const held = postPartHTML({ companyName: "Acme", postsOn: ["TikTok (Anna)"], notFromHere: [], markOnly: false, when: null, text: "Hi", thread: [], firstComment: null, link: null, title: null, media: [], settings: [], consent: null, seen: "0" }, "/approvals/x", "Only Anna can approve this.");
+    assert.match(held, /Only Anna can approve this\./);
+    assert.doesNotMatch(held, /value="approve"/);
+    assert.match(held, /value="reject"/);
+    // The real object lists them by itself when a card changed
+    const alone = await propose("By itself");
+    const { CompanyDO } = await import("../src/platform/company-do");
+    const real: any = new (class extends (CompanyDO as any) {} as any)();
+    const waits: Promise<unknown>[] = [];
+    real.ctx = { storage: { get: async () => "c1", sql: companies.c1.sql }, waitUntil: (p: Promise<unknown>) => void waits.push(p) };
+    real.env = { DB };
+    real.onTaskData("card");
+    await Promise.all(waits);
+    assert.equal(entryOf(alone)?.status, "pending");
   } finally {
     for (const k of Object.keys(keys)) delete env[k], delete doEnvExtra[k];
     cimdDocs.delete("https://api.x.com/2/tweets");
