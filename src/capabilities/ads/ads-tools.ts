@@ -12,7 +12,7 @@ import { docImage } from "../social/social-meta";
 import { linkSite } from "../../platform/brand";
 import { money } from "../payments/wallet";
 import { ADS, ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS, ADS_SELLER, AD_BALANCE } from "./ads-const";
-import { balanceView, createTopUp, refundTopUps, setBusinessNumbers, type BalanceEnv } from "./ads-balance";
+import { balanceView, createTopUp, refundTopUps, setBusinessNumbers, topUpFromWallet, type BalanceEnv } from "./ads-balance";
 import { startKyc } from "./ads-kyc";
 import type { AdsEnv } from "./ad-network";
 import {
@@ -184,15 +184,15 @@ export function adsTools(ctx: ToolContext) {
         `[end] Ends the ads service (campaigns stop, the rest refunded once closed); only with the founder's yes.\n` +
         `[business] The registration and VAT numbers, as the founder gives them.\n` +
         `[verify] The founder's identity check, once before the first campaign (a link for them).\n` +
-        `[rules] The ad balance is held with ${ADS_SELLER.name}, apart from the usage wallet, which never pays for ads.`,
+        `[rules] The ad balance is held with ${ADS_SELLER.name}, apart from the usage wallet. The wallet pays for ads only by a topup with method wallet (credit the founder paid for).`,
       inputSchema: z.object({
         action: z.enum(["status", "topup", "refund", "end", "business", "verify"]).optional().describe("Default status"),
         amountUsd: z.number().optional().describe(`topup: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}`),
         method: z
-          .enum(["ideal", "bank_transfer", "card"])
+          .enum(["ideal", "bank_transfer", "card", "wallet"])
           .optional()
-          .describe("topup: ideal (Dutch banks), bank_transfer (SEPA, 1-2 days) or card (up to the card limit). Default: ideal in NL, bank_transfer elsewhere in Europe, else card"),
-        confirm: z.boolean().optional().describe("end: true, once the founder said yes"),
+          .describe("topup: ideal (Dutch banks), bank_transfer (SEPA, 1-2 days), card (up to the card limit) or wallet (paid usage credit, moved at once with confirm, within the card limit). Default: ideal in NL, bank_transfer elsewhere in Europe, else card"),
+        confirm: z.boolean().optional().describe("end, and topup with method wallet: true, once the founder said yes"),
         registrationNumber: z.string().optional().describe("business: as the founder gives it"),
         vatNumber: z.string().optional().describe("business: with its country code, as the founder gives it")
       }),
@@ -202,8 +202,16 @@ export function adsTools(ctx: ToolContext) {
         const owner = await e.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
         if (!owner) return noEnv;
         const action = a.action || "status";
+        if (action === "topup" && a.method === "wallet") {
+          const usd = Number(a.amountUsd);
+          if (a.confirm !== true) return { error: "This moves credit from the founder's usage wallet to the ad balance at once, without a payment page. Ask the founder; with their yes, confirm: true." };
+          const r = await topUpFromWallet(e, { companyId: ctx.companyId, userId: owner.user_id, usd });
+          if (!r.ok) return { error: r.error };
+          ctx.onDataChange?.("ads");
+          return { moved: true, amountUsd: r.amountUsd, walletLeftUsd: r.walletLeftUsd, note: `It is on the ad balance now. Unused, it goes back to the usage wallet: within ${AD_BALANCE.refundDays} days (refund) or when the ads service ends (end).` };
+        }
         if (action === "topup") {
-          const r = await createTopUp(e, { companyId: ctx.companyId, userId: owner.user_id, usd: Number(a.amountUsd), returnOrigin: ctx.mcp?.origin || "https://openpolsia.com", ...(a.method ? { method: a.method } : {}) });
+          const r = await createTopUp(e, { companyId: ctx.companyId, userId: owner.user_id, usd: Number(a.amountUsd), returnOrigin: ctx.mcp?.origin || "https://openpolsia.com", ...(a.method && a.method !== "wallet" ? { method: a.method } : {}) });
           if (!r.ok) return { error: r.error };
           const how = r.method === "card" ? "by card" : r.method === "ideal" ? `by iDEAL, €${r.chargeEur?.toFixed(2)}` : `by bank transfer, €${r.chargeEur?.toFixed(2)}: the page shows the IBAN and reference; it arrives in 1 to 2 working days`;
           return { url: r.url, amountUsd: r.amountUsd, method: r.method, ...(r.chargeEur ? { chargeEur: r.chargeEur } : {}), next: `Give the founder this payment page (${ADS_SELLER.name}, ${how}). The balance shows the money once it is paid.` };
@@ -211,7 +219,7 @@ export function adsTools(ctx: ToolContext) {
         if (action === "refund") {
           try {
             const r = await refundTopUps(e, ctx.companyId, owner.user_id, { reason: "within14days", recentOnly: true });
-            return r.refundedUsd ? { refundedUsd: r.refundedUsd, leftUsd: r.left, note: "Back to the card it came from, within a few days." } : { error: `Nothing to refund: only unused money from top-ups of the last ${AD_BALANCE.refundDays} days goes back now (the rest when the ads service ends: action end).` };
+            return r.refundedUsd ? { refundedUsd: r.refundedUsd, leftUsd: r.left, note: "Back to where it came from: a payment within a few days, usage credit at once." } : { error: `Nothing to refund: only unused money from top-ups of the last ${AD_BALANCE.refundDays} days goes back now (the rest when the ads service ends: action end).` };
           } catch (err) {
             return { error: String((err as Error)?.message || err).slice(0, 300) };
           }
@@ -222,7 +230,7 @@ export function adsTools(ctx: ToolContext) {
           await endCompanyAds(e, ctx.companyId, "ended by the founder");
           for (const row of results ?? []) closeCard(row.card_id, "Closed: the ads service ended.");
           ctx.onDataChange?.("ads");
-          return { ended: true, note: "Every campaign stops; what isn't used is refunded to the cards it came from once they are closed (a few days)." };
+          return { ended: true, note: "Every campaign stops; what isn't used goes back to where it came from (the payment, or usage credit) once they are closed (a few days)." };
         }
         if (action === "verify") {
           // Who the founder is, once, before their first campaign (Stripe Identity: a document and a selfie)

@@ -33,6 +33,11 @@ export const BONUS_KINDS = ["adjustment", "plan_credit", "card_bonus"] as const;
  *  2026: was 24 months, so nobody loses credit before 1 Feb 2028). */
 export const CREDIT_VALID = { months: 12, from: "2027-02-01T00:00:00.000Z" } as const;
 
+/** Credit moved to a company's ad balance (-) and back (+): ads-balance.ts
+ *  topUpFromWallet. Takes from paid lots first, so a bonus never becomes
+ *  ads money while the paid credit stays refundable to a card. */
+export const CREDIT_TO_ADS = "ads_balance";
+
 export interface LedgerLine {
   id: number;
   kind: string;
@@ -49,6 +54,8 @@ export interface Lot {
   micros: number;
   /** What is left of it */
   left: number;
+  /** When it was added (ISO) */
+  addedAt: string;
   /** When it counts as added (ISO) */
   at: string;
   /** When it expires (ISO) */
@@ -89,16 +96,18 @@ export function creditLots(lines: LedgerLine[], rule: ExpiryRule, reserved = 0):
   const lots: Lot[] = [];
   // (lot index, micros) per take, so a credit back can give it back
   const takes: [number, number][] = [];
+  // What went to ads: what comes back from there goes back to these, not to what was spent since
+  const adTakes: [number, number][] = [];
   let owed = 0;
   const order = () => lots.map((_, i) => i).sort((a, b) => (lots[a].at < lots[b].at ? -1 : lots[a].at > lots[b].at ? 1 : lots[a].id - lots[b].id));
-  const take = (want: number, first: number[] = [], giveBack = true) => {
+  const take = (want: number, first: number[] = [], giveBack: [number, number][] | null = takes) => {
     let need = want;
     for (const i of [...first, ...order()]) {
       if (need <= 0) break;
       const n = Math.min(need, lots[i].left);
       if (n <= 0) continue;
       lots[i].left -= n;
-      if (giveBack) takes.push([i, n]);
+      giveBack?.push([i, n]);
       need -= n;
     }
     return need;
@@ -108,7 +117,7 @@ export function creditLots(lines: LedgerLine[], rule: ExpiryRule, reserved = 0):
     if (!amount) continue;
     if (amount > 0 && isCredit(l.kind)) {
       const at = rule.floor && l.created_at < rule.floor ? rule.floor : l.created_at;
-      lots.push({ id: l.id, kind: l.kind, stripeId: l.stripe_id, micros: amount, left: amount, at, expiresAt: addMonths(at, rule.validMonths) });
+      lots.push({ id: l.id, kind: l.kind, stripeId: l.stripe_id, micros: amount, left: amount, addedAt: l.created_at, at, expiresAt: addMonths(at, rule.validMonths) });
       // A balance below zero is paid first
       if (owed > 0) {
         const n = Math.min(owed, amount);
@@ -125,18 +134,24 @@ export function creditLots(lines: LedgerLine[], rule: ExpiryRule, reserved = 0):
         owed -= n;
         back -= n;
       }
-      while (back > 0 && takes.length) {
-        const t = takes[takes.length - 1];
+      const from = l.kind === CREDIT_TO_ADS ? adTakes : takes;
+      while (back > 0 && from.length) {
+        const t = from[from.length - 1];
         const n = Math.min(back, t[1]);
         lots[t[0]].left += n;
         t[1] -= n;
         back -= n;
-        if (!t[1]) takes.pop();
+        if (!t[1]) from.pop();
       }
     } else {
       const pinned = l.kind === "refund" || l.kind === "dispute";
-      const own = l.stripe_id && pinned ? lots.map((x, i) => (x.stripeId === l.stripe_id ? i : -1)).filter((i) => i >= 0) : [];
-      owed += take(-amount, own, !pinned && l.kind !== "expiry");
+      const own =
+        l.kind === CREDIT_TO_ADS
+          ? order().filter((i) => (REFUNDABLE_KINDS as readonly string[]).includes(lots[i].kind))
+          : l.stripe_id && pinned
+            ? lots.map((x, i) => (x.stripeId === l.stripe_id ? i : -1)).filter((i) => i >= 0)
+            : [];
+      owed += take(-amount, own, l.kind === CREDIT_TO_ADS ? adTakes : pinned || l.kind === "expiry" ? null : takes);
     }
   }
   if (reserved > 0) take(reserved);
@@ -147,7 +162,7 @@ export function creditLots(lines: LedgerLine[], rule: ExpiryRule, reserved = 0):
  * The accounts that may have credit counted from before `cutoff` still
  * left (at least `minMicros`), by user id after `after`: credit counted
  * from before it, plus charges given back, minus all spending, expiry
- * included (refunds and disputes left out). An upper bound of what
+ * included (refunds, disputes and credit moved to ads left out: they may take newer lots). An upper bound of what
  * creditLots finds left of those lots, so no account is missed, and
  * accounts whose old credit is used up drop out in SQL.
  */
@@ -159,7 +174,7 @@ export async function expiryCandidates(db: D1Database, rule: ExpiryRule, cutoff:
         GROUP BY user_id
        HAVING SUM(CASE WHEN amount_micros > 0 AND kind IN (${kinds}) THEN (CASE WHEN MAX(created_at, ?2) < ?1 THEN amount_micros ELSE 0 END)
                        WHEN amount_micros > 0 THEN amount_micros
-                       WHEN kind IN ('refund', 'dispute') THEN 0
+                       WHEN kind IN ('refund', 'dispute', '${CREDIT_TO_ADS}') THEN 0
                        ELSE amount_micros END) >= ?3
         ORDER BY user_id LIMIT ${Math.max(1, Math.floor(o.limit))}`
     )

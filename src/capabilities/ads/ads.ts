@@ -48,7 +48,7 @@ import { mp4Details } from "../social/social-youtube";
 import { chargeWallet, MICROS, money } from "../payments/wallet";
 import { balanceCleared, balanceOf, adProfile, expireAwaiting, refundEnded, reserveFromBalance, releaseToBalance, sweepPendingRefunds, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
-import { bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
+import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertAdmins, alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
 import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
 import { AdNotReady, AdRefused, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
@@ -1151,6 +1151,27 @@ export async function holdAndStop(env: AdsEnv, userId: string, reason: "dispute"
     if (any) await tell(env, any, "Your ads are paused for a review", [`Every ad campaign of yours is paused: ${PAUSE_TEXT[reason] || detail}. We look at it and email you; nothing more is spent meanwhile.`]);
   }
   return n;
+}
+
+/** A wallet payment disputed at the bank while its founder moved usage credit
+ *  to ads (ads-balance.ts topUpFromWallet): as a dispute on an ad top-up
+ *  (ads-stripe-hook.ts). Their ads stop and wait for a person; lost, they are
+ *  banned from ads. Before the wallet books it (stripe.ts): a redelivery after
+ *  a person cleared it does nothing. */
+export async function walletDispute(env: AdsEnv, d: { id: string; payment: string; lost: boolean }, now = Date.now()): Promise<void> {
+  const who = await env.DB.prepare(
+    `SELECT l.user_id, EXISTS (SELECT 1 FROM wallet_ledger x WHERE x.ref = 'dispute:' || ?2) AS seen FROM wallet_ledger l
+      WHERE l.ref = 'pi:' || ?1 AND EXISTS (SELECT 1 FROM ad_topup t WHERE t.user_id = l.user_id AND t.method = 'wallet' AND t.amount_cents > t.refunded_cents)`
+  )
+    .bind(d.payment, d.id)
+    .first<{ user_id: string; seen: number }>();
+  if (!who) return;
+  if (!d.lost) {
+    if (!who.seen) await holdAndStop(env, who.user_id, "dispute", `a payment for usage credit is disputed at the bank (${d.id}), and credit was moved to ads`, now);
+    return;
+  }
+  await banPerson(env.DB, who.user_id, `a lost dispute on usage credit that paid for ads (${d.id})`, "stripe", now);
+  for (const u of await linkedUsers(env.DB, who.user_id)) await holdAndStop(env, u, "banned", `banned from ads: a lost dispute (${d.id})`, now);
 }
 
 /** The network rejected a campaign's ad: paused, a strike; 2 strikes within 7 days stop the founder. */

@@ -1,7 +1,8 @@
 // The ad balance (Firmkit company files: research/ads-legal.md "Payments law", "VAT and filings"):
 // ad money is held by the BV (ADS_SELLER), on its own Stripe account
-// (ADS_STRIPE_SECRET_KEY), per company and owner: never W's usage wallet,
-// and never one wallet for both.
+// (ADS_STRIPE_SECRET_KEY), per company and owner, apart from the usage
+// wallet. The wallet never pays for an ad itself; for accounts with the BV
+// its paid credit can be moved here (topUpFromWallet). W's never.
 //
 // - Top-up: Checkout on the BV's account, a deposit without VAT ("VAT is
 //   invoiced monthly on use"), credited only from the BV's verified
@@ -12,12 +13,16 @@
 // - Each month an invoice on the BV's Stripe for what ran: network media and
 //   our fee as two lines (tax code AD_BALANCE.taxCode; VAT by Stripe Tax
 //   with ADS_STRIPE_TAX), marked paid out of band (paid from the balance).
-// - Refunds only (1) within AD_BALANCE.refundDays of a top-up, (2) when the
+// - Refunds (from usage credit: back to it) only (1) within AD_BALANCE.refundDays of a top-up, (2) when the
 //   ads service ends, (3) when we stop it, (4) after our error; always to
 //   the payment it came from; none while frozen (sanctions).
 // No cash-out, no interest, no transfers between companies or owners.
 import type { AdsEnv } from "./ad-network";
-import { AD_BALANCE, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
+import { AD_BALANCE, ADS, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
+import { AVAILABLE_SQL, walletNumbers } from "../payments/wallet";
+import { CREDIT_TO_ADS, REFUNDABLE_KINDS, expiryRule, lotsOf } from "../payments/credit-lots";
+import { stripeTaxOn } from "../payments/stripe-tax";
+import { BV, BV_ALL_FROM, day, partyOf } from "../../platform/entity";
 import { getIdentity } from "../../platform/company-identity";
 import { bannedReason, cardUsedCents, CARD_USED_SQL, founderStanding, holdOf, placeHold, recordKey } from "./ads-risk";
 import { usdPerUnit } from "./ads-fx";
@@ -29,6 +34,9 @@ export type BalanceEnv = AdsEnv & {
   ADS_STRIPE_WEBHOOK_SECRET?: string;
   ADS_STRIPE_TAX?: string;
   BETTER_AUTH_URL?: string;
+  /** Whose the account is, and whether usage credit was taxed (topUpFromWallet) */
+  BV_FROM?: string;
+  STRIPE_TAX?: string;
 };
 
 const MICROS = 1_000_000;
@@ -227,6 +235,7 @@ async function customerOf(env: BalanceEnv, company: { id: string; name: string }
  *  no limit of their own; cards (chargebacks for 120 days or more) only up to
  *  the founder's card limit, with 3D Secure, never prepaid. iDEAL and bank
  *  transfers are paid in euros (the ECB's rate of the day), credited in dollars. */
+/** (and "wallet": from usage credit, topUpFromWallet) */
 export type TopUpMethod = "ideal" | "bank_transfer" | "card";
 export const TOPUP_METHODS: TopUpMethod[] = ["ideal", "bank_transfer", "card"];
 const EU_SEPA = new Set([...EU, "NO", "IS", "LI", "CH", "GB", "MC", "SM", "AD", "VA"]);
@@ -253,17 +262,9 @@ export const usdOfCharge = (t: Pick<TopUpRow, "charge_currency" | "charge_cents"
 /** Dollar cents in the payment's currency (never more than was paid for them). */
 export const chargeOfUsd = (t: Pick<TopUpRow, "charge_currency" | "charge_cents" | "amount_cents">, usd: number) => (inOther(t) ? Math.floor((usd * Number(t.charge_cents)) / t.amount_cents) : usd);
 
-/** A Checkout link to add money to the company's ad balance (the owner's). */
-export async function createTopUp(
-  env: BalanceEnv,
-  o: { companyId: string; userId: string; usd: number; returnOrigin: string; method?: TopUpMethod },
-  now = Date.now()
-): Promise<{ ok: true; url: string; amountUsd: number; method: TopUpMethod; chargeEur?: number } | { ok: false; error: string }> {
-  if (!balanceConfigured(env)) return { ok: false, error: "The ad balance isn't set up yet." };
-  const cents = Math.round(Number(o.usd) * 100);
-  if (!Number.isFinite(cents) || cents < AD_BALANCE.topUpMinUsd * 100 || cents > AD_BALANCE.topUpMaxUsd * 100) return { ok: false, error: `amountUsd: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}.` };
-  if (o.method !== undefined && !TOPUP_METHODS.includes(o.method)) return { ok: false, error: `method: ${TOPUP_METHODS.join(", ")}.` };
-  const company = await env.DB.prepare(`SELECT c.id, c.name, c.user_id, u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.companyId).first<{ id: string; name: string; user_id: string; email: string | null }>();
+/** Who may add money to a company's ad balance, whichever way it comes: its owner, not frozen, ended, banned, held or in a country we don't serve. */
+async function mayAddMoney(env: BalanceEnv, o: { companyId: string; userId: string }, now: number): Promise<{ ok: true; company: { id: string; name: string; email: string | null; made: string }; country: string } | { ok: false; error: string }> {
+  const company = await env.DB.prepare(`SELECT c.id, c.name, c.user_id, u.email, u.createdAt AS made FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.companyId).first<{ id: string; name: string; user_id: string; email: string | null; made: string }>();
   if (!company || company.user_id !== o.userId) return { ok: false, error: "Only the company's owner adds money to its ad balance." };
   const p = await adProfile(env.DB, o.companyId);
   if (p?.frozen_at) return { ok: false, error: "The ad balance is frozen while a check runs." };
@@ -279,6 +280,22 @@ export async function createTopUp(
   if (banned) return { ok: false, error: `Ads aren't possible for this account: ${banned}.` };
   const hold = await holdOf(env.DB, o.userId);
   if (hold) return { ok: false, error: "The ads of this account wait for a person's review; top-ups too." };
+  return { ok: true, company, country };
+}
+
+/** A Checkout link to add money to the company's ad balance (the owner's). */
+export async function createTopUp(
+  env: BalanceEnv,
+  o: { companyId: string; userId: string; usd: number; returnOrigin: string; method?: TopUpMethod },
+  now = Date.now()
+): Promise<{ ok: true; url: string; amountUsd: number; method: TopUpMethod; chargeEur?: number } | { ok: false; error: string }> {
+  if (!balanceConfigured(env)) return { ok: false, error: "The ad balance isn't set up yet." };
+  const cents = Math.round(Number(o.usd) * 100);
+  if (!Number.isFinite(cents) || cents < AD_BALANCE.topUpMinUsd * 100 || cents > AD_BALANCE.topUpMaxUsd * 100) return { ok: false, error: `amountUsd: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}.` };
+  if (o.method !== undefined && !TOPUP_METHODS.includes(o.method)) return { ok: false, error: `method: ${TOPUP_METHODS.join(", ")}.` };
+  const may = await mayAddMoney(env, o, now);
+  if (!may.ok) return may;
+  const { company, country } = may;
   const method = o.method || defaultMethod(country);
   // Cards: within the founder's card limit (card top-ups of the last 120 days, open ones too)
   let cardCapCents = 0;
@@ -327,6 +344,96 @@ export async function createTopUp(
   }
   await env.DB.prepare(`UPDATE ad_topup SET id = ? WHERE id = ?`).bind(s.id, claim).run();
   return { ok: true, url: String(s.url), amountUsd: cents / 100, method, ...(method !== "card" ? { chargeEur: chargeCents / 100 } : {}) };
+}
+
+/**
+ * Usage credit to the ad balance, without a payment (Jan, 19 Dec 2026):
+ * only where both are the BV's (entity.ts partyOf: W's wallet never pays
+ * the BV), and only credit the founder paid for, at least ADS.holdDays ago
+ * (a bonus never becomes ads, nor a refund). The wallet's debit
+ * (CREDIT_TO_ADS), its ad_topup row (method "wallet") and the ad balance's
+ * credit are one D1 transaction; the debit's statement checks everything
+ * again, also that the wallet's ledger didn't change since it was read.
+ * It counts in the card limit: a card may have paid the credit, and its
+ * chargeback comes to the wallet while the ads already ran (wallet-stripe.ts
+ * stops the founder's ads then). Unused, it goes back to the wallet
+ * (refundTopUps), never to a card. Not with VAT on the wallet's top-ups
+ * (STRIPE_TAX): ads would be taxed twice.
+ */
+export async function topUpFromWallet(env: BalanceEnv, o: { companyId: string; userId: string; usd: number }, now = Date.now()): Promise<{ ok: true; amountUsd: number; walletLeftUsd: number } | { ok: false; error: string }> {
+  if (!balanceConfigured(env)) return { ok: false, error: "The ad balance isn't set up yet." };
+  const cents = Math.round(Number(o.usd) * 100);
+  if (!Number.isFinite(cents) || cents < AD_BALANCE.topUpMinUsd * 100 || cents > AD_BALANCE.topUpMaxUsd * 100) return { ok: false, error: `amountUsd: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}.` };
+  const may = await mayAddMoney(env, o, now);
+  if (!may.ok) return may;
+  if (partyOf({ BV_FROM: env.BV_FROM || "" }, may.company.made, now) !== BV) return { ok: false, error: `Usage credit can pay for ads once this account is with ${BV.name}, from ${day(Date.parse(BV_ALL_FROM))}. Until then: method ideal, bank_transfer or card.` };
+  if (stripeTaxOn({ STRIPE_TAX: env.STRIPE_TAX || "" })) return { ok: false, error: "VAT was already paid on usage credit, so it can't pay for ads. Use method ideal, bank_transfer or card." };
+  const db = env.DB;
+  const micros = cents * CENT;
+  // Read before the lots: whatever is booked after it refuses the debit below
+  const last = Number((await db.prepare(`SELECT COALESCE(MAX(id), 0) AS n FROM wallet_ledger WHERE user_id = ?`).bind(o.userId).first<{ n: number }>())?.n) || 0;
+  const paid = (await lotsOf(db, o.userId, expiryRule(env, now)))
+    .filter((l) => (REFUNDABLE_KINDS as readonly string[]).includes(l.kind) && Date.parse(l.expiresAt) > now && Date.parse(l.addedAt) <= now - ADS.holdDays * DAY_MS)
+    .reduce((n, l) => n + l.left, 0);
+  if (paid < micros) return { ok: false, error: `The wallet has $${(Math.floor(paid / CENT) / 100).toFixed(2)} that can go to ads: credit you paid for at least ${ADS.holdDays} days ago (credit we gave you can't).` };
+  const st = await founderStanding(env, o.userId, now);
+  const capCents = Math.floor(st.cardCapUsd * 100);
+  const used = await cardUsedCents(db, o.userId, now);
+  if (used + cents > capCents) return { ok: false, error: `Card top-ups and usage credit together are limited to €${st.cardCapEur} (about $${st.cardCapUsd}) per ${AD_CARD_WINDOW_DAYS} days for this account (used: $${(used / 100).toFixed(2)}); the limit rises with history. iDEAL and bank transfers have no limit of their own.` };
+  const id = `wallet:${crypto.randomUUID()}`;
+  const ref = `ads:${id}`;
+  const at = nowIso(now);
+  const [debit] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at)
+         SELECT ?1, '${CREDIT_TO_ADS}', -?2, ?3, ?4, 'to the ad balance', ?5
+          WHERE ${AVAILABLE_SQL("?1")} >= ?2
+            AND (SELECT COALESCE(MAX(id), 0) FROM wallet_ledger WHERE user_id = ?1) = ?6
+            AND ${HELD_SQL("?1")} + (SELECT COALESCE(SUM(amount_cents), 0) FROM ad_topup WHERE user_id = ?1 AND ((status = 'open' AND created_at > ?7) OR status = 'awaiting')) * ${CENT} + ?2 <= ?8
+            AND ${CARD_USED_SQL("?1", "?9", "?7")} + ?10 <= ?11
+            AND NOT EXISTS (SELECT 1 FROM ad_profile WHERE company_id = ?3 AND (ended_at IS NOT NULL OR frozen_at IS NOT NULL))`
+      )
+      .bind(o.userId, micros, o.companyId, ref, at, last, nowIso(now - DAY_MS), AD_BALANCE.capPerFounderUsd * MICROS, nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS), cents, capCents),
+    db
+      .prepare(
+        `INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, paid_at, method, charge_currency, charge_cents)
+         SELECT ?1, ?2, ?3, ?4, 'usd', 'paid', ?5, ?5, 'wallet', 'usd', ?4 WHERE EXISTS (SELECT 1 FROM wallet_ledger WHERE ref = ?6)`
+      )
+      .bind(id, o.companyId, o.userId, cents, at, ref),
+    db
+      .prepare(
+        `INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, note, created_at)
+         SELECT ?1, ?2, 'credit_in', ?3, ?4, 'from usage credit', ?5 WHERE EXISTS (SELECT 1 FROM wallet_ledger WHERE ref = ?6)`
+      )
+      .bind(o.companyId, o.userId, micros, `topup:${id}`, at, ref)
+  ]);
+  if (!debit?.meta?.changes) return { ok: false, error: `Nothing was moved: the wallet or the ad balance changed meanwhile, or more than $${AD_BALANCE.capPerFounderUsd} would be held for this account. Check both (wallet, adBalance) and try again.` };
+  return { ok: true, amountUsd: cents / 100, walletLeftUsd: Math.floor((await walletNumbers(db, o.userId)).available / CENT) / 100 };
+}
+
+/** What a top-up from usage credit has left, back to the wallet it came from: one D1 transaction, checked against the balance and against a second return at once. False: nothing moved. */
+async function returnToWallet(db: D1Database, t: TopUpRow, cents: number, reason: RefundReason, now: number): Promise<boolean> {
+  const ref = `refund:${t.id}:${t.refunded_cents}`;
+  const at = nowIso(now);
+  const there = `EXISTS (SELECT 1 FROM ad_topup WHERE id = ?1 AND refunded_cents = ?2)`;
+  const [debit] = await db.batch([
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, note, created_at)
+         SELECT ?3, ?4, 'credit_back', -?5, ?6, ?7, ?8 WHERE ${there} AND (SELECT COALESCE(SUM(amount_micros), 0) FROM ad_balance_ledger WHERE company_id = ?3 AND user_id = ?4) >= ?5`
+      )
+      .bind(t.id, t.refunded_cents, t.company_id, t.user_id, cents * CENT, ref, `back to usage credit (${reason})`, at),
+    // (the same conditions: the ad balance's debit is there, and this top-up's total didn't move yet)
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at)
+         SELECT ?3, '${CREDIT_TO_ADS}', ?4, ?5, ?6, 'back from the ad balance', ?7 WHERE ${there} AND EXISTS (SELECT 1 FROM ad_balance_ledger WHERE ref = ?8)`
+      )
+      .bind(t.id, t.refunded_cents, t.user_id, cents * CENT, t.company_id, `ads:${ref}`, at, ref),
+    db.prepare(`UPDATE ad_topup SET refunded_cents = ?2 + ?3 WHERE id = ?1 AND refunded_cents = ?2 AND EXISTS (SELECT 1 FROM ad_balance_ledger WHERE ref = ?4)`).bind(t.id, t.refunded_cents, cents, ref)
+  ]);
+  return !!debit?.meta?.changes;
 }
 
 async function makeSession(env: BalanceEnv, company: { id: string; name: string; email: string | null }, pay: { method: TopUpMethod; cents: number; chargeCents: number }, o: { userId: string; returnOrigin: string }, claim: string): Promise<any> {
@@ -439,7 +546,7 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
   const bal = await balanceOf(db, companyId, userId);
   let available = Math.min(bal - Math.min(Math.max(0, Number(given?.n) || 0), Math.max(0, bal)), o.maxMicros ?? Infinity);
   const { results } = await db
-    .prepare(`SELECT * FROM ad_topup WHERE company_id = ? AND user_id = ? AND status = 'paid' AND payment_intent IS NOT NULL ${o.recentOnly ? "AND paid_at > ?" : ""} ORDER BY paid_at DESC`)
+    .prepare(`SELECT * FROM ad_topup WHERE company_id = ? AND user_id = ? AND status = 'paid' AND (payment_intent IS NOT NULL OR method = 'wallet') ${o.recentOnly ? "AND paid_at > ?" : ""} ORDER BY paid_at DESC`)
     .bind(companyId, userId, ...(o.recentOnly ? [nowIso(now - AD_BALANCE.refundDays * DAY_MS)] : []))
     .all<TopUpRow & { payment_intent: string }>();
   // A bank transfer's refund goes to the customer's bank: Stripe asks them for it by email
@@ -448,6 +555,13 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
   for (const t of results ?? []) {
     const cents = Math.floor(Math.min(available / CENT, t.amount_cents - t.refunded_cents));
     if (cents < 1) continue;
+    // From usage credit: back to it, no payment to refund
+    if (t.method === "wallet") {
+      if (!(await returnToWallet(db, t, cents, o.reason, now))) break;
+      refunded += cents;
+      available -= cents * CENT;
+      continue;
+    }
     // In the payment's currency (euros for iDEAL and bank transfers, at the rate it was paid at)
     const charge = chargeOfUsd(t, cents);
     if (charge < 1) continue;
@@ -871,7 +985,7 @@ export async function balanceView(env: BalanceEnv, companyId: string, userId: st
     ...(p?.frozen_at ? { frozen: "while a check runs: nothing runs or is refunded" } : {}),
     business: { registrationNumber: p?.registration_number || null, vatNumber: p?.vat_number || null },
     refundableNowUsd: Math.max(0, Math.min(bal / MICROS, (topups.results ?? []).filter((t) => t.paid_at > cutoff).reduce((s, t) => s + (t.amount_cents - t.refunded_cents) / 100, 0))),
-    refundRule: `Refunds go to the payment they came from: within ${AD_BALANCE.refundDays} days of a top-up (refund), when the ads service ends (end), or when we stop the service. No cash-out otherwise.`,
+    refundRule: `Refunds go to where the money came from (the payment, or usage credit): within ${AD_BALANCE.refundDays} days of a top-up (refund), when the ads service ends (end), or when we stop the service. No cash-out otherwise.`,
     ledger: (ledger.results ?? []).map((l) => ({ at: l.created_at.slice(0, 16).replace("T", " "), kind: l.kind, usd: Math.round((l.amount_micros / MICROS) * 100) / 100, ...(l.note ? { note: l.note } : {}) }))
   };
 }
