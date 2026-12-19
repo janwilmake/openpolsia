@@ -358,20 +358,29 @@ export interface InboxStub {
   socialInboxIngest(msgs: InboxMessage[]): Promise<{ id: string; network: string; kind: InboxKind; edited?: true }[]>;
 }
 
-/** Messages that came in (a poll, a webhook): stored in the company's DO
- *  (deduplicated there; one sent again changed is updated and marked
- *  edited), and the routine event "social" for what is new or edited. How
- *  many were new or edited. Never throws. */
+/** Messages that came in by a webhook: storeSocialMessages, but never throws
+ *  (0 when the company's store failed: there is nothing to read again). */
 export async function ingestSocialMessages(env: Env, companyId: string, msgs: InboxMessage[]): Promise<number> {
-  const list = (Array.isArray(msgs) ? msgs : []).map(cleanInboxMessage).filter((m): m is NonNullable<typeof m> => !!m);
-  if (!list.length || !env?.COMPANY_DO || !companyId) return 0;
-  let added: { id: string; network: string; kind: InboxKind; edited?: true }[] = [];
-  try {
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as InboxStub;
-    added = await stub.socialInboxIngest(list);
-  } catch (e) {
+  return storeSocialMessages(env, companyId, msgs).catch((e) => {
     console.error("social inbox ingest failed", String((e as Error)?.name || "error").slice(0, 60));
     return 0;
+  });
+}
+
+/** Messages stored in the company's DO (deduplicated there; one sent again
+ *  changed is updated and marked edited), and the routine event "social" for
+ *  what is new or edited. How many were new or edited. Tried twice (a deploy
+ *  resets the DO), then throws: a poll must not move its place past messages
+ *  that aren't in the inbox. */
+export async function storeSocialMessages(env: Env, companyId: string, msgs: InboxMessage[]): Promise<number> {
+  const list = (Array.isArray(msgs) ? msgs : []).map(cleanInboxMessage).filter((m): m is NonNullable<typeof m> => !!m);
+  if (!list.length || !env?.COMPANY_DO || !companyId) return 0;
+  const store = () => (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as InboxStub).socialInboxIngest(list);
+  let added: Awaited<ReturnType<typeof store>>;
+  try {
+    added = await store();
+  } catch {
+    added = await store();
   }
   if (!added.length) return 0;
   const nets = [...new Set(added.map((a) => netLabel(a.network)))].join(", ");
@@ -555,7 +564,8 @@ async function pollOne(env: Env, r: PollRow, now: number): Promise<number> {
     await done?.();
     return 0;
   }
-  const added = await ingestSocialMessages(env, r.company_id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key })));
+  // Throws when the store failed: the cursor stays, and the next turn reads them again
+  const added = await storeSocialMessages(env, r.company_id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key })));
   if (cursor) await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { cursor });
   await done?.();
   return added;
