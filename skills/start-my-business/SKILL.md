@@ -36,7 +36,7 @@ Only when this business has no company yet. A project that grew inside another c
 
 The business is for someone else (a client, a friend, the person they are meeting): also follow for-someone-else.md (in this skill). It says what to leave out and how to hand it over.
 
-A business they already run (method "existing"): the first post now (below), then step 2. An idea: step 2 at once, then the post.
+A business they already run (method "existing"): the first post now (below), then step 2. An idea: step 2 at once, then the post. A page built here that is still a preview: offer to put it live first, so the post has its link.
 
 ## The first post
 

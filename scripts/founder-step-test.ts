@@ -147,6 +147,17 @@ await test("the first post on the first day (Jan, 19 Dec 2026): before the page 
   const early = { company: at(2 * H), used: at(2 * H) };
   assert.equal(go(early, { ...later("live", at(-21 + 1.5 * H)), since: at(2 * H) }), "social");
   assert.equal(go(early, { ...later("live", at(-21 + 1.5 * H)), since: at(2 * H), existing: true }), "live");
+  // A page built and still a preview (19 Dec: page and form tested, Stripe done, then sent to a post without it): live first, then the post with its link
+  for (const existing of [true, false]) {
+    assert.equal(go({ form: at(0.1) }, { existing, preview: true }), "live");
+    assert.equal(go({ social: at(0.1) }, { existing, preview: true }), "live", "connected already: still the page first");
+    assert.equal(go({ live: at(0.05) }, { existing, live: true }), "social", "live: the post");
+    assert.equal(go({}, { existing, preview: true, live: true }), "social", "live, with a newer preview");
+    assert.equal(go({}, { existing, preview: true, ...later("live", at(-20.95)) }), "social", "later to the page: the post");
+    assert.equal(go({ social: at(0.1) }, { existing, preview: true, ...later("live", at(-20.95)) }), "post");
+    assert.equal(go({}, { existing, preview: true, ...later("live", at(0.01)) }), "live", "the later is over");
+    assert.equal(go({}, { existing, preview: true, ...later("social") }), "live");
+  }
   // One said before the first day, or to the card before it: the post is still there
   assert.equal(go({}, later("live", at(-5))), "social");
   assert.equal(go({}, later("card", at(-20.95))), "social");
@@ -448,6 +459,12 @@ await test("the first day, kept rows: a post that went out moves the step at onc
   assert.equal(await on(), "social");
   assert.equal(await firstPostWaits(env, "rob", "c-rob", NOW), true);
   assert.equal(await firstPostWaits(env, "rob", null, NOW), true, "no company named: the one used last");
+  // Its website built, a preview (as indexed): live first; another app's preview says nothing
+  put("company_app", { company_id: "c-rob", name: "shop", live: 0 }), await refreshStep(env, "rob", NOW);
+  assert.equal(await on(), "social");
+  put("company_app", { company_id: "c-rob", name: "site", live: 0 }), await refreshStep(env, "rob", NOW);
+  assert.equal(await on(), "live");
+  main.exec(`DELETE FROM company_app WHERE company_id = 'c-rob'`), await refreshStep(env, "rob", NOW);
   // Later: the step after it, not nothing; the offer of daily ideas waits no more
   await stepLater(DB, "rob", "social", NOW), await refreshStep(env, "rob", NOW);
   assert.equal(await on(), "live");
