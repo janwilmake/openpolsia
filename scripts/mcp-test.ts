@@ -5445,6 +5445,7 @@ async function withNet(fn: () => Promise<void>) {
       const body = req.method === "POST" ? await req.json().catch(() => null) : null;
       resendCalls.push({ method: req.method, path: u.pathname, body });
       const records = [{ record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=KEY", status: "not_started" }];
+      if (req.method === "GET" && u.pathname === "/domains") return Response.json({ object: "list", has_more: false, data: [] });
       if (req.method === "POST" && u.pathname === "/domains") return Response.json({ id: "rd_1", name: body?.name, status: "not_started", records });
       if (req.method === "GET" && u.pathname === "/domains/rd_1") return Response.json({ id: "rd_1", status: "not_started", records });
       return Response.json({});

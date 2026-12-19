@@ -516,27 +516,36 @@ async function clearAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMA
     )
       .bind(claim.companyId, claim.domain, claim.createdAt, id)
       .first<{ ours: number; owned: number; queued: number }>();
+  const superseded: NotMade = { ok: false, why: "superseded", status: 409, message: "the claim went meanwhile" };
+  const leftovers: ResendDomain[] = [];
   // All of them first: nothing is deleted when one of them is in use
   for (const d of found) {
     const l = await look(d.id);
-    if (!l || l.owned || !(l.queued || NOT_SENDING.has(String(d.status)))) {
+    if (!l?.ours) return superseded;
+    if (!l.owned && !l.queued && !NOT_SENDING.has(String(d.status))) {
+      // The list can be behind: one deleted just now is no reason to refuse
+      const still = await resendApi(env.RESEND_API_KEY, "GET", `/domains/${encodeURIComponent(d.id)}`);
+      if (!still.ok && still.status === 404) continue;
+    }
+    if (l.owned || !(l.queued || NOT_SENDING.has(String(d.status)))) {
       await alertOwner(
         env,
         `mail_domain_in_use:${claim.domain}`,
         "⚠️ A founder's email domain is already in our Resend account",
-        `<p>A founder tried to set up email on ${escapeHtml(claim.domain)}, but our Resend account has that domain already (id ${escapeHtml(d.id)}, status ${escapeHtml(String(d.status))}) and no set-up here made it. We deleted nothing. If nobody uses it, delete it in the Resend dashboard; then the founder can try again.</p>`
+        `<p>A founder tried to set up email on ${escapeHtml(claim.domain)}, but our Resend account has that domain already (id ${escapeHtml(d.id)}, status ${escapeHtml(String(d.status))}) and we have no record of it. We deleted nothing. If nobody uses it, delete it in the Resend dashboard; then the founder can try again.</p>`
       ).catch(() => null);
       return { ok: false, why: "in_use", status: 409, message: "in use at Resend without a set-up of ours" };
     }
+    leftovers.push(d);
   }
-  for (const d of found) {
+  for (const d of leftovers) {
     // Our claim may be taken over meanwhile: then this can be the new
     // owner's, whose row doesn't have the id yet
     const l = await look(d.id);
-    if (!l?.ours || l.owned) return { ok: false, why: "superseded", status: 409, message: "the claim went meanwhile" };
+    if (!l?.ours || l.owned) return superseded;
     if (!(await deleteAtResend(env, d.id, claim.domain))) return later("the old domain couldn't be deleted");
   }
-  return { ok: true, deleted: found.length };
+  return { ok: true, deleted: leftovers.length };
 }
 
 /** Create the domain at Resend. An earlier set-up may have left one of that
@@ -741,7 +750,7 @@ export async function createMailDomain(
     console.log("resend domain create failed", status, message.slice(0, 120));
     if (why === "refused" && /registered already|already (been )?registered|already exists/i.test(message)) {
       // Not in our account (we looked): another Resend account has it
-      return { ok: false, error: `${domain} is already used with another Resend account. Remove it from that account first.`, status: 409 };
+      return { ok: false, error: `${domain} is already used with another Resend account. Remove it from that account first. If it was removed here just now, try again in a few minutes.`, status: 409 };
     }
     return { ok: false, error: "Resend couldn't add the domain right now. Please try again later.", status: 502 };
   }

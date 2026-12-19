@@ -178,7 +178,7 @@ let resendList: any[] = [];
 let resendListFails = false;
 let resendPage = 100;
 /** Runs when Resend's list is asked, once */
-let onResendList: (() => void) | null = null;
+let onResendList: (() => unknown) | null = null;
 /** Resend: DELETE /domains/:id fails */
 let resendDeleteFails = false;
 /** Cloudflare: existing records by name */
@@ -228,7 +228,10 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
       return json({ object: "list", has_more: from + page.length < resendList.length, data: page });
     }
     if (/^\/domains\/[^/]+\/verify$/.test(url.pathname)) return json({ object: "domain", id: "x" });
-    if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "GET") return resendDomain ? json(resendDomain) : json({ name: "not_found" }, 404);
+    if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "GET") {
+      const d = resendDomain || resendList.find((x) => url.pathname.endsWith("/" + x.id) && !x.gone);
+      return d ? json(d) : json({ name: "not_found" }, 404);
+    }
     if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "DELETE") {
       if (resendDeleteFails) return json({ name: "application_error" }, 500);
       resendList = resendList.filter((d) => !url.pathname.endsWith("/" + d.id));
@@ -972,6 +975,22 @@ await test("a domain at Resend that may be in use is never deleted: one made by 
   let r = await createMailDomain(envFor(db).env, "c1", { domain: "acme.com" });
   assert.ok(!r.ok && r.status === 409);
   assert.deepEqual([made(), deleted()], [0, []]);
+
+  // Only still in the list, gone at Resend: no reason to refuse
+  reset();
+  resendList = [{ id: "rd-gone", name: "acme.com", status: "verified", gone: true }];
+  r = await createMailDomain(envFor(setupDb()).env, "c1", { domain: "acme.com" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual([made(), deleted()], [1, []]);
+
+  // Our claim is taken over and the new row has its id already: no alert
+  reset();
+  const db4 = setupDb();
+  resendList = [{ id: "rd-theirs", name: "acme.com", status: "verified" }];
+  onResendList = () => db4.prepare(`UPDATE mail_domain SET company_id = 'c2', resend_domain_id = 'rd-theirs' WHERE domain = 'acme.com'`).run();
+  r = await createMailDomain(envFor(db4).env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && /Something changed/.test(r.error), JSON.stringify(r));
+  assert.ok(!calls.some((c) => c.url === "https://api.resend.com/emails"), "no alert");
 
   // Our claim is taken over while we set up: the new one at Resend is theirs
   // (their row doesn't have its id yet)
