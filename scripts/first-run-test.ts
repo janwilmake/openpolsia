@@ -156,25 +156,29 @@ const ME = { links: ["https://rosebakery.example/"], email: "rose@rosebakery.exa
 await test("the message the buttons fill in: the whole interview, nothing to open first; at most 2,000 characters for both brands, every AI and language; what they gave in it; no plan to mail or paste", () => {
   const en = interviewMessage(BRANDS.openpolsia, "en", "claude", ME);
   for (const must of [
-    "Let's build my business with OpenPolsia. Interview me, make my 7-day plan, then start on day 1.\n\nMy website or social: https://rosebakery.example/\nMy OpenPolsia account: rose@rosebakery.example\n\n",
-    "One question per turn, then wait for me.",
+    "Let's build my business with OpenPolsia. Interview me, make my 7-day plan, then start day 1.\n\nMy website or social: https://rosebakery.example/\nMy OpenPolsia account: rose@rosebakery.example\n\n",
+    "One question per turn, then wait.",
     "Use your multiple-choice tool (ask_user_input)",
     "No such tool: number them.",
     "You do the work, I approve. No to-do lists for me.",
-    "Don't make up numbers, customers or reviews, and don't promise results.",
-    "Ask me before you save, post or send anything.",
-    "Open my link and search the web for my business.",
+    "No made-up numbers, customers, quotes or reviews. Don't promise sales.",
+    "Ask before you post or send anything.",
+    "Look first: open my link, search the web",
     "Ask only what you couldn't find",
-    "the one thing that's most in the way",
+    // The result first, as a landing page; its button is the next step, no turn to ask (Jan, 20 Dec 2026)
+    "like a landing page for my business, results first:\n- Big headline: what I'll have in 7 days",
+    "Three big results, each with its day",
+    "Big button: \"Start day 1: \" and what we make today. It opens https://openpolsia.com/add/claude to connect OpenPolsia, free to start. Put the link under the visual too.",
     "\"I do\" (you) and \"You do\" (me: a yes, or one thing under 10 minutes)",
-    "If I already have a site or shop, it stays where it is.",
-    "give me this link to connect OpenPolsia, free to start: https://openpolsia.com/add/claude\nI sign in with the account above, tap Allow and tell you \"I connected\".",
-    "its start-my-business skill",
+    "a second big button, \"I installed it\", that sends you those words.",
+    "My own site stays where it is. Don't ask to go on: the button is my yes.",
+    "4. I sign in with the account above, tap Allow and say \"I installed it\".",
+    "make my company with OpenPolsia's start-my-business skill",
     FIRST_PLAN_FILE,
     "https://openpolsia.com/call"
   ])
     assert.ok(en.includes(must), must);
-  const long = { links: ["a", "b", "c", "d"].map((x) => `https://www.linkedin.com/in/${x.repeat(75)}`), email: `${"x".repeat(40)}@${"y".repeat(40)}.example` };
+  const long = { links: ["a", "b", "c", "d"].map((x) => `https://www.linkedin.com/in/${x.repeat(45)}`), email: `${"x".repeat(20)}@${"y".repeat(20)}.example` };
   for (const lang of LANG_CODES) {
     for (const brand of [BRANDS.openpolsia, BRANDS.firmkit]) {
       for (const ai of [undefined, "claude", "grok-bot"] as const) {
@@ -186,10 +190,10 @@ await test("the message the buttons fill in: the whole interview, nothing to ope
           assert.ok(!(brand.id === "firmkit" ? /open ?polsia/i : /firmkit/i).test(m), "its own brand's words");
           assert.equal(m.includes("My website or social: "), !!me?.links.length);
           assert.equal(m.includes("with the account above"), !!me, "only when it is above");
-          assert.ok(m.includes(me?.links.length ? "1. Look first. Open my link" : "1. Ask which business, product or idea we work on"));
+          assert.ok(m.includes(me?.links.length ? "1. Look first: open my link" : "1. Ask which business, product or idea we work on"));
           // Its own connect step; any other AI: the choice
-          if (ai === "grok-bot") assert.ok(m.includes(`add the ${brand.name} MCP server yourself, free to start: ${site}/mcp?ref=interview\n`) && m.includes(`${site}/add/grok-bot\n`));
-          else assert.ok(m.includes(`${site}/add${ai ? "/claude" : ""}\n`) && !m.includes("/mcp"));
+          if (ai === "grok-bot") assert.ok(m.includes(`With my yes, add the ${brand.name} MCP server yourself, free to start: ${site}/mcp?ref=interview (`) && m.includes(`${site}/add/grok-bot)`) && m.includes("I tap Authorize, sign in"));
+          else assert.ok(m.includes(`It opens ${site}/add${ai ? "/claude" : ""} to connect`) && !m.includes("/mcp"));
         }
       }
     }
@@ -211,7 +215,7 @@ await test("/start.md, public on both brands: the same interview, nothing of any
   assert.equal(text, startSkill(BRANDS.openpolsia));
   assert.ok(text.includes(interviewMessage(BRANDS.openpolsia, "en")));
   const fk = await (await new Browser(FIRMKIT).get("/start.md")).text();
-  assert.ok(fk.includes("# Firmkit: the interview") && fk.includes("https://firmkit.ai/add\n"));
+  assert.ok(fk.includes("# Firmkit: the interview") && fk.includes("It opens https://firmkit.ai/add to connect"));
   assert.doesNotMatch(fk, /open ?polsia/i);
   assert.equal((await new Browser().req("/start.md", { method: "POST" })).status, 405);
   const robots = await (await new Browser().get("/robots.txt")).text();

@@ -178,38 +178,43 @@ const TALK: Record<Lang, string> = {
 export function interviewMessage(brand: Brand, lang: Lang, ai?: InterviewAi, me?: Mine | null): string {
   const b = brand.name;
   const site = `https://${brand.siteDomain}`;
-  const signIn = `sign in${me?.email ? " with the account above" : ""}, tap Allow`;
-  const connect =
+  const account = me?.email ? " with the account above" : "";
+  // Claude and any other AI: the button opens our connect page. Grok Bot adds the MCP server itself, with a yes
+  const cta =
     ai === "grok-bot"
-      ? `add the ${b} MCP server yourself, free to start: ${site}/mcp?ref=interview
-I tap Authorize, ${signIn} and tell you "I connected". If that doesn't work, give me ${site}${addPath("grok-bot")}
-`
-      : `give me this link to connect ${b}, free to start: ${site}${ai ? addPath(ai) : CONNECT_PATH}
-I ${signIn} and tell you "I connected". `;
+      ? `With my yes, add the ${b} MCP server yourself, free to start: ${site}/mcp?ref=interview (if that fails: ${site}${addPath("grok-bot")}).`
+      : `It opens ${site}${ai ? addPath(ai) : CONNECT_PATH} to connect ${b}, free to start. Put the link under the visual too.`;
   const text = (links: string[]): string => {
     const about = [links.length && `My website or social: ${links.join(", ")}`, me?.email && `My ${b} account: ${me.email}`].filter(Boolean).join("\n");
-    return `Let's build my business with ${b}. Interview me, make my 7-day plan, then start on day 1.${TALK[lang] ? ` ${TALK[lang]}` : ""}
+    return `Let's build my business with ${b}. Interview me, make my 7-day plan, then start day 1.${TALK[lang] ? ` ${TALK[lang]}` : ""}
 
 ${about ? `${about}\n\n` : ""}How we work:
-- One question per turn, then wait for me. Short sentences, so it works by voice too.
-- Options to choose from? Use your multiple-choice tool (ask_user_input): 2-5 short ones plus "Something else". No such tool: number them.
+- One question per turn, then wait. Short, so it works by voice too.
+- Options? Use your multiple-choice tool (ask_user_input): 2-5 short ones plus "Something else". No such tool: number them.
 - You do the work, I approve. No to-do lists for me.
-- Facts only from me or from pages you opened. Don't make up numbers, customers or reviews, and don't promise results.
-- Ask me before you save, post or send anything.
+- Facts only from me or pages you opened. No made-up numbers, customers, quotes or reviews. Don't promise sales.
+- Ask before you post or send anything.
 
 1. ${
       links.length
-        ? "Look first. Open my link and search the web for my business. Tell me in two lines what you found."
+        ? "Look first: open my link, search the web and tell me in two lines what you found."
         : "Ask which business, product or idea we work on, and its website or social if there is one. Look at it, search the web and tell me in two lines what you found."
     }
 
-2. Ask only what you couldn't find, such as: who buys, what I sell and for how much, how far along I am, what's most in the way.
+2. Ask only what you couldn't find: who buys, what I sell and its price, how far I am, what's most in the way.
 
-3. Make the plan around the one thing that's most in the way. Show it as a visual card: my business in one line, the top challenge, then a table with Day, "I do" (you) and "You do" (me: a yes, or one thing under 10 minutes). One step a day. On day 1 we make something together and a first post. If I already have a site or shop, it stays where it is. Ask what I'd change.
+3. Then show one visual, like a landing page for my business, results first:
+- Big headline: what I'll have in 7 days, in plain words.
+- Three big results, each with its day: things we make or do (a page that takes orders, 10 shops written to), no sales numbers.
+- One line: what's in the way now, and how this fixes it.
+- Big button: "Start day 1: " and what we make today. ${cta}
+- Small: the 7 days, with "I do" (you) and "You do" (me: a yes, or one thing under 10 minutes).
+- At the end a second big button, "I installed it", that sends you those words.
+My own site stays where it is. Don't ask to go on: the button is my yes.
 
-4. Ask if you may save the plan and build day 1. If I say yes, ${connect}Then use ${b} to make my company (its start-my-business skill), save the plan as ${FIRST_PLAN_FILE} and build day 1 with me.
+4. I ${ai === "grok-bot" ? "tap Authorize, " : ""}sign in${account}, tap Allow and say "I installed it". Then make my company with ${b}'s start-my-business skill, save the plan as ${FIRST_PLAN_FILE} and build day 1 with me.
 
-If I get stuck or want a person: ${site}/call
+Stuck? A person: ${site}/call
 
 Start now with step 1.`;
   };
