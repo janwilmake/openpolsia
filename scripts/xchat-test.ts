@@ -212,13 +212,15 @@ const poll = async (cursor: string | null = null, e = env, saved = true) => {
   if (saved) await r.done?.();
   return { messages: r.messages, cursor: r.cursor };
 };
-/** Polls in a row from a cursor, an hour apart: each message once, as the inbox keeps them */
-async function polls(times: number, cursor: string | null, before?: (n: number) => void) {
+/** Polls in a row from a cursor, an hour apart, the first at hour `first` from now: each message once, as the inbox keeps them.
+ *  The day's reads (X_DM_READS_PER_DAY) are per UTC day, so how many of a run are capped depends on the hour it starts:
+ *  what a busy chat's test expects is true from any hour */
+async function polls(times: number, cursor: string | null, before?: (n: number) => void, first = 0) {
   const got = new Map<string, any>();
   const on = Date.now;
   const t0 = on();
   try {
-    for (let n = 0; n < times; n++) {
+    for (let n = first; n < first + times; n++) {
       clock = n * 3600_000;
       Date.now = () => t0 + clock;
       before?.(n);
@@ -521,8 +523,10 @@ await test("an event without a sender: who signed it counts; it stops no chat, a
   c.events.push({ id: nextId(), sender_id: "", encoded_event: c.keyEvents[0] });
   for (const e of c.events as any[]) delete e.sender_id;
   const r = await polls(48, null, (n) => void (n && writes(ann, `m${n}`)));
-  assert.equal(r.got.length, 48);
-  assert.ok(!r.got.some((m) => m.body === "mine" || m.body === X_DM_CLOSED));
+  // A day of new messages every hour asks for more than the day's reads: what waits then comes the day after
+  const late = await polls(25, r.cursor, undefined, 48);
+  const got = new Map([...r.got, ...late.got].map((m) => [m.externalId, m.body]));
+  assert.deepEqual([...got.values()].sort(), ["who am I", ...Array.from({ length: 47 }, (_, i) => `m${i + 1}`)].sort());
   assert.equal(note(), null);
 });
 
@@ -533,14 +537,18 @@ await test("busy chats don't starve others: each is read in its turn", async () 
   for (let i = 0; i < 35; i++) writes(bob, `b${i}`);
   const r = await polls(3, null, (n) => void (n && (writes(ann, `a+${n}`), writes(bob, `b+${n}`))));
   for (const p of [ann, bob]) assert.ok(r.got.filter((m) => m.authorId === p.id).length >= 35, p.id);
-  // Twelve of them, for five days: all read, and little is read twice
+  // Twelve of them, for five days, with each day's own reads: none is more than two of its 16 behind, and little is read twice
   reset();
   const all = crowd(12, 4000);
   const days = await polls(24 * 5, null, (n) => {
-    if (n % 24 === 0) main.exec("DELETE FROM daily_cap");
     if (n % 8 === 0) for (const p of all) writes(p, `n${n}`);
   });
-  for (const p of all) assert.ok(days.got.filter((m) => m.authorId === p.id).length >= 15, p.id);
+  for (const p of all) assert.ok(days.got.filter((m) => m.authorId === p.id).length >= 14, p.id);
+  // ... and all 16 of each are there once it is quiet
+  const after = await polls(48, days.cursor, undefined, 24 * 5);
+  const ids = new Map([...days.got, ...after.got].map((m) => [m.externalId, m.authorId]));
+  for (const p of all) assert.equal([...ids.values()].filter((a) => a === p.id).length, 16, p.id);
+  assert.equal(note(), null);
   leave(all);
 });
 
