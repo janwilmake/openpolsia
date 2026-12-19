@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, hostBlobPage, hostRawFile, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, hostBlobPage, hostRawFile, listRepos, refreshRepos, handleRepoHostRoute, repoTools, READ_LIMIT, type RepoCtx } from "../src/capabilities/git/repos";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
@@ -1310,6 +1310,60 @@ await test("a repo with exactly as many files as a commit may have isn't cut off
   await listed(r.sql);
   const page = (await hostRepoPage(r.ctx, "big", true)) as any;
   assert.deepEqual([page.repo.files, page.repo.filesCut], [5000, undefined]);
+});
+
+await test("a list the old code cut off at 5,000 is made again: every folder is back without a push", async () => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 5040; i++) files[`d${String(Math.floor(i / 250)).padStart(2, "0")}/f${i}`] = String(i);
+  const r = await pushedRepo(files);
+  // As the old code left it: the first 5,000 (d00 to d19), nothing of the rest, no mark
+  const tree = git(r.work, ["ls-tree", "-r", "HEAD"]).toString().trim().split("\n").map((l) => l.split(/[ \t]/));
+  const cut = JSON.stringify(Object.fromEntries(tree.slice(0, 5000).map(([, , hash, path]) => [path, hash])));
+  assert.ok(!cut.includes('"d20/'));
+  r.sql.exec("UPDATE repo SET last_commit = ?, tree_sha = ?, files = ?, exec = '[]' WHERE name = 'big'", git(r.work, ["rev-parse", "HEAD"]).toString().trim(), r.treeOf(""), cut);
+  assert.ok(namesOf(await hostRepoPage(r.ctx, "big", true)).includes("d20/"));
+  assert.equal(Object.keys(JSON.parse((await listed(r.sql))!)).length, 5001);
+});
+
+await test("a list that never answers stops after its time, and doesn't hold up another company's", async () => {
+  const limit = { ...READ_LIMIT };
+  const stuck = await pushedRepo({ "a/b/deep.txt": "x", "README.md": "# Stuck" });
+  const other = await pushedRepo({ "c/d.txt": "y" });
+  stuck.setHold((hash) => (hash === stuck.treeOf("") ? Promise.resolve() : new Promise(() => {})));
+  READ_LIMIT.listMs = 1500;
+  try {
+    await hostRepoPage(stuck.ctx, "big", true);
+    await hostRepoPage(other.ctx, "big", true);
+    const at = Date.now();
+    assert.equal(Object.keys(JSON.parse((await listed(other.sql))!)).length, 1);
+    assert.ok(Date.now() - at < 1000, "the other company waited");
+    await new Promise((ok) => setTimeout(ok, 1600));
+    assert.equal(rowOf(stuck.sql, "big").files, null);
+    // Artifacts answers again: a commit makes the list itself, and goes on
+    stuck.setHold(async () => {});
+    const done = await commitFolder(stuck.ctx, { repo: "big", message: "After" });
+    assert.ok(rowOf(stuck.sql, "big").files !== null, JSON.stringify(done).slice(0, 200));
+  } finally {
+    Object.assign(READ_LIMIT, limit);
+  }
+});
+
+await test("a head read that never answers: the page shows the repo as it was", async () => {
+  const limit = { ...READ_LIMIT };
+  const r = await pushedRepo({ "a.txt": "a" });
+  await hostRepoPage(r.ctx, "big", true);
+  await listed(r.sql);
+  const real = r.ctx.artifacts as any;
+  r.ctx.artifacts = { ...real, get: () => new Promise(() => {}) };
+  READ_LIMIT.headMs = 100;
+  const now = Date.now;
+  Date.now = () => now() + 11_000; // the head is due again
+  try {
+    assert.equal(namesOf(await hostRepoPage(r.ctx, "big", true)), "a.txt");
+  } finally {
+    Date.now = now;
+    Object.assign(READ_LIMIT, limit);
+  }
 });
 
 await test("a folder with only a submodule opens as an empty folder, not as one that isn't there", async () => {

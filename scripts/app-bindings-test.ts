@@ -1366,7 +1366,7 @@ await test("import jobs: an R2 body that stalls or trickles past its time is cut
   // ... and a body that trickles past totalMs
   let n = 0;
   const trickle = new ReadableStream({ pull: async (c) => (await new Promise((r) => setTimeout(r, 20)), c.enqueue(new Uint8Array([n++]))) });
-  await assert.rejects(new Response(guardedBody(trickle, 1000, 150)).arrayBuffer(), /wasn't through in/);
+  await assert.rejects(new Response(guardedBody(trickle, 30_000, 150)).arrayBuffer(), /wasn't through in/);
   const ok = new Uint8Array(await new Response(guardedBody(new Response("whole").body!, 1000, 1000)).arrayBuffer());
   assert.equal(new TextDecoder().decode(ok), "whole");
 })
