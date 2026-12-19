@@ -80,7 +80,7 @@ const now = new Date().toISOString();
 const PEOPLE: Record<string, string> = { ann: "ann@example.com", bob: "bob@example.com", eve: "eve@example.com" };
 for (const [id, email] of Object.entries(PEOPLE)) {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id[0].toUpperCase() + id.slice(1), email, now, now);
-  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, 'acme', 'full', ?, 'Claude', ?)`).run(`g-${id}`, id, `cl-${id}`, now);
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, 'acme', 'full', ?, 'Cursor', ?)`).run(`g-${id}`, id, `cl-${id}`, now);
 }
 const SLUGS = ["acme", "beta", "gamma", "later"] as const;
 type Co = (typeof SLUGS)[number];
@@ -591,6 +591,31 @@ await test("/dashboard: above the companies, an icon per network that can be con
   assert.match(html, /<span>Reconnect<\/span>/);
   main.prepare("UPDATE social_account SET last_error = NULL WHERE account_id = '1003'").run();
   main.prepare("DELETE FROM social_account WHERE account_id = '1004'").run();
+});
+
+await test("no new Bluesky while the AI they used last is Claude (mcp-claude.ts): no icon and no link, on the dashboard and after an invite; one connected before stays, without a way to sign in again", async () => {
+  const used = (name: string, at: string) => main.prepare("UPDATE mcp_grant SET client_name = ?, last_used_at = ? WHERE id = 'g-bob'").run(name, at);
+  const shown = async () => icons(section(await (await get("/dashboard", "bob")).text()));
+  const connect = (from = "") => post("/api/account/socials", "bob", `network=bluesky${from}`);
+  used("Claude", "2026-12-19T10:00:00.000Z");
+  assert.deepEqual(await shown(), ["Connect LinkedIn", "Connect X", "Connect TikTok", "Connect Mastodon"]);
+  assert.deepEqual([(await connect()).status, (await connect("&from=start")).status], [400, 400]);
+  assert.equal((await post("/api/account/socials", "bob", "network=x")).status, 303, "the others as before");
+  // Another AI used after it
+  main.prepare("INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, last_used_at) VALUES ('g-bob2', 'bob', 'acme', 'full', 'cl-bob2', 'Cursor', ?, '2026-12-19T11:00:00.000Z')").run(now);
+  assert.ok((await shown()).includes("Connect Bluesky"));
+  assert.equal((await connect()).status, 303);
+  main.prepare("DELETE FROM mcp_grant WHERE id = 'g-bob2'").run();
+  // Connected before: it stays, with Disconnect
+  await saveAccount(env, "user:bob", "bluesky", { owner: { kind: "user" }, profile: { id: "did:plc:bob", handle: "bob.bsky.social", name: "Bob" }, tokens: { access: "a", refresh: "r" }, grantId: "", connectedBy: "bob" } as any);
+  assert.ok((await shown()).includes("Bluesky: @bob.bsky.social, connected"));
+  main.prepare("UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'user:bob'").run();
+  const html = section(await (await get("/dashboard", "bob")).text());
+  assert.match(html, /can't be connected again through Claude for now/);
+  assert.match(html, />Disconnect</);
+  assert.doesNotMatch(html, /name="network" value="bluesky"/);
+  main.prepare("DELETE FROM social_account WHERE company_id = 'user:bob'").run();
+  used("Cursor", now);
 });
 
 main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('dan', 'Dan', 'dan@example.com', 1, ?, ?), ('fay', 'Fay', 'fay@example.com', 1, ?, ?)`).run(now, now, now, now);

@@ -4,14 +4,16 @@
 // twice refused a connector that "acts on a platform through a personal
 // session". Until Bluesky's own sign-in (OAuth) is built, a Claude connection
 // opens no page that asks for it: connectSocial, the social link, a
-// colleague's invite, the panel, and the setup page (connect-setup.ts) when
-// the founder's connection used last is Claude's. An account connected before
+// colleague's invite, the panel, and, when the person's connection used last
+// is Claude's, the setup page (connect-setup.ts) and the icons of their own
+// accounts (account-socials.ts: the dashboard, the step after an invite). An account connected before
 // keeps working: posts, inbox, disconnect. Links made before keep their
 // networks until they expire. Telegram's bot token and Discord's webhook are
 // not a person's session: they stay. ChatGPT's own rules: mcp-chatgpt.ts.
 import { chatGptNetworks, type ClientHints } from "./mcp-chatgpt";
 import { CLAUDE_APP_IDS } from "./client-ids";
 import type { Grant } from "./mcp-oauth";
+import type { Env } from "../platform/types";
 
 const APP_PASSWORD_NETWORKS = ["bluesky"];
 
@@ -23,6 +25,18 @@ export const isClaudeClient = (grant: Pick<Grant, "client_id" | "client_name">, 
   (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id) ||
   /^https:\/\/claude\.(ai|com)\//.test(grant.client_id || "") ||
   [grant.client_name, hints.clientInfoName, hints.userAgent].some((n) => typeof n === "string" && /^claude\b/i.test(n.trim()));
+
+/** Somebody's own connection used last: pages of ours outside a chat go by it
+ *  (connect-setup.ts makes its link with it, account-socials.ts) */
+export async function lastGrant(env: Pick<Env, "DB">, userId: string): Promise<{ id: string; claude: boolean } | null> {
+  const row = await env.DB.prepare(
+    `SELECT id, client_id, client_name FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL AND client_id <> 'agent-trial' ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 1`
+  )
+    .bind(userId)
+    .first<{ id: string; client_id: string; client_name: string }>()
+    .catch(() => null);
+  return row ? { id: row.id, claude: isClaudeClient(row) } : null;
+}
 
 /** Which of these networks a Claude connection may open a page for */
 export const claudeNetworks = <T extends string>(networks: readonly T[]): T[] => networks.filter((n) => !APP_PASSWORD_NETWORKS.includes(n));
