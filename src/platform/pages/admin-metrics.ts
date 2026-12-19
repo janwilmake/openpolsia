@@ -491,6 +491,8 @@ export interface MoneyWeek {
 // The ledger's kinds that are money (the rest of the credit was given)
 const PAID_IN = "('topup', 'recharge', 'monthly', 'refund', 'dispute', 'dispute_won')";
 const GIVEN = "('card_bonus', 'adjustment', 'expiry')";
+/** Moved to the ad balance and back (credit-lots.ts CREDIT_TO_ADS): neither paid in nor used */
+const MOVED = "('ads_balance')";
 const weekOf = (col: string) => `date(${col}, 'weekday 0', '-6 days')`;
 
 export async function moneyByWeek(db: D1Database, now = Date.now(), weeks = 8): Promise<MoneyWeek[]> {
@@ -502,7 +504,7 @@ export async function moneyByWeek(db: D1Database, now = Date.now(), weeks = 8): 
     all<{ w: string; n: number }>(`SELECT ${weekOf("created_at")} AS w, SUM(amount_usd) AS n FROM revenue_event WHERE created_at >= ? GROUP BY w`),
     all<{ w: string; paid: number; used: number }>(
       `SELECT ${weekOf("created_at")} AS w, SUM(CASE WHEN kind IN ${PAID_IN} THEN amount_micros ELSE 0 END) / 1e6 AS paid,
-              -SUM(CASE WHEN kind IN ${PAID_IN} OR kind IN ${GIVEN} THEN 0 ELSE amount_micros END) / 1e6 AS used
+              -SUM(CASE WHEN kind IN ${PAID_IN} OR kind IN ${GIVEN} OR kind IN ${MOVED} THEN 0 ELSE amount_micros END) / 1e6 AS used
          FROM wallet_ledger WHERE created_at >= ? GROUP BY w`
     ),
     all<{ w: string; currency: string; n: number }>(

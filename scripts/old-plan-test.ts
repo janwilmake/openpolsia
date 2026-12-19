@@ -49,7 +49,7 @@ function setup() {
     INSERT INTO "company" (id, user_id, slug, active) VALUES ('c1', 'u1', 'acme', 1);
     INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, stripe_subscription_id, subscribed_company_count) VALUES ('u1', 'cus_1', 'active', 'sub_old', 1);
   `);
-  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0094_pricing_v3.sql", "0095_monthly_topup.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0094_pricing_v3.sql", "0095_monthly_topup.sql", "0081_ads.sql", "0083_ads_balance.sql", "0089_ads_risk.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
   const stmt = (sql: string, args: any[] = []): any => ({
     bind: (...a: any[]) => stmt(sql, a.map((x) => (x === undefined ? null : x))),
     first: async () => (db.prepare(sql).get(...args) as any) ?? null,

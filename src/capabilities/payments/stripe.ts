@@ -1,6 +1,7 @@
 import Stripe from "stripe";
 import type { Env } from "../../platform/types";
-import { handleWalletEvent } from "./wallet-stripe";
+import { handleWalletEvent, paymentOf } from "./wallet-stripe";
+import { walletDispute } from "../ads/ads";
 import { handleDomainSaleEvent } from "../domains/domain-sales";
 
 export function getStripe(env: Env): Stripe {
@@ -103,6 +104,12 @@ export async function handleWebhook(
     return Response.json({ error: "Domain event not handled, retry" }, { status: 500 });
   }
   if (domainEvent) return Response.json({ received: true });
+  // A disputed payment for usage credit stops the ads it may have paid for, before the wallet books it
+  if (event.type === "charge.dispute.created" || (event.type === "charge.dispute.closed" && event.data.object.status === "lost")) {
+    const o = event.data.object as any;
+    const payment = await paymentOf(env, o, typeof o.charge === "string" ? o.charge : o.charge?.id);
+    if (payment) await walletDispute(env, { id: String(o.id), payment, lost: event.type === "charge.dispute.closed" });
+  }
   // The usage wallet's top-ups, recharges, their refunds and disputes
   // and the monthly top-up's subscription (wallet-stripe.ts)
   await handleWalletEvent(env, event as unknown as { type: string; data: { object: any } });

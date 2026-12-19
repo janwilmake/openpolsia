@@ -188,9 +188,9 @@ export async function founderStanding(env: RiskEnv, userId: string, now = Date.n
   };
 }
 
-/** Card top-ups of the founder in the window, less what was refunded, with open ones (cents, USD). */
+/** Card top-ups of the founder (and usage credit moved to ads: a card may have paid it) in the window, less what was refunded, with open ones (cents, USD). */
 export const CARD_USED_SQL = (user: string, cut: string, openCut: string) =>
-  `(SELECT COALESCE(SUM(amount_cents - refunded_cents), 0) FROM ad_topup WHERE user_id = ${user} AND COALESCE(method, 'card') = 'card'
+  `(SELECT COALESCE(SUM(amount_cents - refunded_cents), 0) FROM ad_topup WHERE user_id = ${user} AND COALESCE(method, 'card') IN ('card', 'wallet')
      AND ((status = 'paid' AND paid_at > ${cut}) OR (status = 'open' AND created_at > ${openCut})))`;
 
 export async function cardUsedCents(db: D1Database, userId: string, now = Date.now()): Promise<number> {

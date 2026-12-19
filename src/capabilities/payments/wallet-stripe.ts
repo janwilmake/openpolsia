@@ -196,7 +196,7 @@ export const walletStripe = {
  *  else read from its charge at Stripe (only when the ledger has wallet
  *  payments at all, so other products' refunds cost no call; a Stripe error
  *  throws). */
-async function paymentOf(env: WalletEnv, o: any, chargeId: unknown): Promise<string | null> {
+export async function paymentOf(env: WalletEnv, o: any, chargeId: unknown): Promise<string | null> {
   const named = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
   if (named) return named;
   if (typeof chargeId !== "string" || !chargeId.startsWith("ch_") || !env.STRIPE_SECRET_KEY) return null;

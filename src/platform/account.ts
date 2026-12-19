@@ -47,7 +47,7 @@
 // domain purchases, ad KYC and sanctions records), as the law asks.
 // The wallet's unused credit (not credit we gave) is refunded to its
 // payments two days later, newest first (refundClosedWallets: one try, a
-// failure alerts the owner); the ad balance by the ads' own rule once the
+// failure alerts the owner; again when credit comes back from ads later); the ad balance by the ads' own rule once the
 // company's ads ended (ads-balance.ts refundEnded).
 import { teamLinksOff, teamShrank } from "./team-shrank";
 import { reserveDailyLimit } from "./caps";
@@ -64,10 +64,10 @@ import { companyAccounts, disconnectTheirAccounts, forgetPersonalAccounts } from
 import { personalPosts, personalScope } from "../capabilities/social/personal";
 import { closePhone, phoneConfigured } from "../capabilities/phone/phone";
 import { getStripe } from "../capabilities/payments/stripe";
-import { MICROS, money, walletNumbers } from "../capabilities/payments/wallet";
+import { MICROS, debitRefund, money, walletNumbers } from "../capabilities/payments/wallet";
 import { endPayer, paysFor } from "../capabilities/payments/payer";
 import { PAYER_GRACE_DAYS } from "../capabilities/payments/payer-of";
-import { expiryRule, lotsOf, refundableOf } from "../capabilities/payments/credit-lots";
+import { WALLET_REFUND_DELAY_MS, expiryRule, lotsOf, refundableOf } from "../capabilities/payments/credit-lots";
 
 export const EXPORT_PATH = "/account/export/";
 export const DELETE_PATH = "/account/delete/";
@@ -83,8 +83,6 @@ const DOC_CHARS_PER_COMPANY = 5_000_000;
 const DOC_CHARS_TOTAL = 20_000_000;
 /** The tool-call log rows in an export (30 days are kept) */
 const CALLS_MAX = 5000;
-/** The wallet refund waits this long after a deletion (usage booked, a recharge in flight settled, an open top-up Checkout (24 hours) paid or expired) */
-export const WALLET_REFUND_DELAY_MS = 2 * 86400_000;
 /** A deletion cut off is finished by the hourly cron after this long, at most this many tries */
 const RESUME_AFTER_MS = 15 * 60_000;
 const RESUME_MAX = 6;
@@ -190,10 +188,10 @@ export const accountStripe = {
     }));
   },
   /** A wallet payment as Stripe has it: what was received and refunded (cents). */
-  async walletPayment(env: Env, paymentIntent: string): Promise<{ received: number; refunded: number }> {
+  async walletPayment(env: Env, paymentIntent: string): Promise<{ received: number; refunded: number; charge?: string | null }> {
     const pi = (await getStripe(env).paymentIntents.retrieve(paymentIntent, { expand: ["latest_charge"] })) as any;
     const charge = typeof pi.latest_charge === "object" && pi.latest_charge ? pi.latest_charge : null;
-    return { received: Number(pi.amount_received) || 0, refunded: Number(charge?.amount_refunded) || 0 };
+    return { received: Number(pi.amount_received) || 0, refunded: Number(charge?.amount_refunded) || 0, charge: charge?.id ? String(charge.id) : null };
   },
   /** A refund of a wallet payment (the webhook's charge.refunded debits the ledger). */
   async refund(env: Env, paymentIntent: string, cents: number, key: string, userId: string): Promise<string> {
@@ -913,25 +911,38 @@ export async function walletRefundPlan(
 /** The unused bought credit of a deleted account back to its payments
  *  (walletRefundPlan). With VAT on top, its share of the payment. The
  *  ledger is debited by Stripe's charge.refunded (wallet-stripe.ts). Cents
- *  refunded. */
+ *  refunded. The key has what the payment refunded before: a second run
+ *  (below) is another refund, the same try twice isn't. A refund Stripe has and the
+ *  ledger doesn't (a late webhook) is booked first, as the webhook books it
+ *  (the same ref, so once), or it would count as unused and go back twice. */
 export async function refundWallet(env: Env, userId: string): Promise<number> {
   let total = 0;
-  for (const p of (await walletRefundPlan(env.DB, userId, env)).payments) {
+  let plan = await walletRefundPlan(env.DB, userId, env);
+  const pays = new Map<string, Awaited<ReturnType<typeof accountStripe.walletPayment>>>();
+  for (const p of plan.payments) {
+    const pay = await accountStripe.walletPayment(env, p.stripe_id);
+    pays.set(p.stripe_id, pay);
+    if (pay.charge && pay.refunded > 0) await debitRefund(env.DB, { paymentIntent: p.stripe_id, charge: pay.charge, refundedCents: pay.refunded, paidCents: pay.received });
+  }
+  // Read again, also when nothing was booked here: the webhook may have booked it meanwhile
+  plan = await walletRefundPlan(env.DB, userId, env);
+  for (const p of plan.payments) {
     const wantCents = Math.floor(p.micros / CENT);
     if (wantCents < 1) continue;
-    const pay = await accountStripe.walletPayment(env, p.stripe_id);
+    const pay = pays.get(p.stripe_id) ?? (await accountStripe.walletPayment(env, p.stripe_id));
     const creditCents = Math.floor(p.credit / CENT);
     let cents = pay.received > creditCents && creditCents > 0 ? Math.floor((wantCents * pay.received) / creditCents) : wantCents;
     cents = Math.min(cents, pay.received - pay.refunded);
     if (cents < 1) continue;
-    await accountStripe.refund(env, p.stripe_id, cents, `wallet-close:${userId}:${p.stripe_id}`, userId);
+    await accountStripe.refund(env, p.stripe_id, cents, `wallet-close:${userId}:${p.stripe_id}:${pay.refunded}`, userId);
     total += cents;
   }
   return total;
 }
 
 /** Deleted accounts whose wallet refund is due: one try each (claimed
- *  first, so two runs never refund twice); a failure alerts the owner. */
+ *  first, so two runs never refund twice); a failure alerts the owner. Due
+ *  again when credit came back from ads after it (ads-balance.ts returnToWallet). */
 export async function refundClosedWallets(env: Env, now = Date.now()): Promise<number> {
   const due = await rows<{ user_id: string }>(
     env.DB,
@@ -944,7 +955,7 @@ export async function refundClosedWallets(env: Env, now = Date.now()): Promise<n
     if (!claimed) continue;
     try {
       const cents = env.STRIPE_SECRET_KEY ? await refundWallet(env, user_id) : 0;
-      await env.DB.prepare(`UPDATE account_deletion SET wallet_refund_cents = ?, wallet_refund_note = ? WHERE user_id = ?`).bind(cents, env.STRIPE_SECRET_KEY ? "refunded" : "no Stripe key", user_id).run();
+      await env.DB.prepare(`UPDATE account_deletion SET wallet_refund_cents = COALESCE(wallet_refund_cents, 0) + ?, wallet_refund_note = ? WHERE user_id = ?`).bind(cents, env.STRIPE_SECRET_KEY ? "refunded" : "no Stripe key", user_id).run();
       n++;
     } catch (e) {
       const msg = String((e as Error)?.message || e).slice(0, 300);

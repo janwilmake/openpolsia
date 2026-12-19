@@ -114,7 +114,7 @@ function freshDb() {
     INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada'), ('u2', NULL);
     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01'), ('g2', 'u2', 'c3', 'full', 'cl', 'Claude', '2026-01-01');
   `);
-  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0132_company_trash.sql", "0022_files.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8").split("-- The confirm links")[0]);
+  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0132_company_trash.sql", "0022_files.sql", "0081_ads.sql", "0083_ads_balance.sql", "0089_ads_risk.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8").split("-- The confirm links")[0]);
   return { db, d1: fakeD1(db) };
 }
 
@@ -931,6 +931,25 @@ await test("webhook: a top-up is credited once per PaymentIntent (session comple
   assert.equal(forged.status, 400);
   assert.equal(await balance(d1), 39);
   assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 3);
+});
+
+await test("webhook: a dispute of a wallet payment whose credit went to ads holds the founder's ads, lost it bans them; one that was won does neither", async () => {
+  const { db, d1 } = freshDb();
+  const { env } = envOf(d1);
+  db.exec(`CREATE TABLE IF NOT EXISTS ad_kyc (user_id TEXT PRIMARY KEY, status TEXT, verified_at TEXT, updated_at TEXT)`);
+  pi("pi_ads", { cents: 5000 });
+  await webhook(env, "payment_intent.succeeded", { id: "pi_ads", metadata: { op_kind: TOPUP_KIND } });
+  assert.equal(await balance(d1), 50);
+  const o = { id: "dp_ads", object: "dispute", payment_intent: "pi_ads", amount: 5000 };
+  db.prepare(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, paid_at, method) VALUES ('wallet:t', 'c1', 'u1', 3000, 'usd', 'paid', 'x', 'x', 'wallet')`).run();
+  assert.equal((await webhook(env, "charge.dispute.closed", { ...o, id: "dp_won", status: "won" })).status, 200);
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM ad_hold")[0].n, 0);
+  assert.equal((await webhook(env, "charge.dispute.created", o)).status, 200);
+  assert.deepEqual(q(db, "SELECT user_id, cleared_at FROM ad_hold").map((r: any) => ({ ...r })), [{ user_id: "u1", cleared_at: null }]);
+  assert.equal(await balance(d1), 0, "and the wallet booked it");
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM ad_ban")[0].n, 0);
+  assert.equal((await webhook(env, "charge.dispute.closed", { ...o, status: "lost" })).status, 200);
+  assert.match(q(db, "SELECT reason FROM ad_ban WHERE user_id = 'u1'")[0].reason, /lost dispute on usage credit/);
 });
 
 await test("webhook: refunds (partial, then more; replays) and disputes debit a top-up; below zero freezes spending; a won dispute credits back", async () => {
