@@ -16,11 +16,12 @@
 //    (MAY_BE_DEFAULT_SQL: grokmake.com for the app on www.grokmake.com; the
 //    founder's makeDefault can still pick it). Without a default the company
 //    sends from its shared address; the website put on a domain with email
-//    later makes that one the default (domains.ts promoteSiteMailDomain). When Resend timed out or says the domain
-//    is registered already, a domain of that name in our own Resend account
-//    that no row owns is deleted and made again, never adopted (it may still
-//    be verified with an earlier owner's DKIM; a new one has new keys, so
-//    new DNS records). A delete at Resend that fails is queued
+//    later makes that one the default (domains.ts promoteSiteMailDomain). What an earlier
+//    set-up left of that name in our own Resend account is deleted before the
+//    new one is made, never adopted (it may still be verified with an earlier
+//    owner's DKIM; a new one has new keys, so new DNS records). A verified one
+//    that no set-up of ours made stays: the set-up is refused and the owner
+//    gets an alert (clearAtResend). A delete at Resend that fails is queued
 //    (mail_domain_orphan) and tried again by the cron until Resend confirms,
 //    so nothing lingers at Resend without a row. Another company's claim that never got
 //    verified can be taken over by a company that proves the domain: its
@@ -66,8 +67,8 @@
 //    hold a slot too: a founder has at most one waiting for its records at
 //    a time (all their companies together; WAITING_SQL).
 // The Resend account must hold nothing but these and the brands' own
-// domains: createAtResend deletes a same-name domain no row owns, before it
-// makes the new one.
+// domains: a verified one made there by hand stops a founder's set-up of
+// that name (clearAtResend).
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { requireDpa } from "../../platform/subprocessors";
@@ -176,7 +177,7 @@ export async function cleanMailDomain(input: unknown): Promise<{ domain: string 
   const n = normalizeHostname(input);
   if ("error" in n) return { error: n.error.replace(/www\.mybusiness\.com/g, "mybusiness.com") };
   // Never the platform's own domains: they are in the same Resend account,
-  // and createAtResend deletes a same-name domain there that no row owns
+  // and clearAtResend deletes an unverified one there that no row owns
   if (isSharedMailDomain(n.hostname)) return { error: "That domain belongs to the platform: use your own domain." };
   const z = await findZone(n.hostname);
   if (!z.found) return { error: `We can't find ${z.zone} in DNS. Check the spelling.` };
@@ -482,58 +483,92 @@ export async function retryOrphans(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADM
   }
 }
 
-/** Delete every domain of that name in our own Resend account that no row
- *  owns; how many there were. */
-async function clearAtResend(
-  env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">,
-  domain: string
-): Promise<{ ok: true; deleted: number } | { ok: false; status: number; message: string }> {
-  const found = await findAtResend(env.RESEND_API_KEY, domain);
-  if (!found) return { ok: false, status: 502, message: "the list of domains couldn't be read" };
-  // All of them first: nothing is deleted when a row owns one
+/** The row a set-up made for itself; it's still ours while the Resend id is empty. */
+interface Claim {
+  companyId: string;
+  domain: string;
+  createdAt: string;
+}
+
+/** Why createAtResend made nothing: Resend's own refusal, a domain at Resend
+ *  that someone uses, our claim that went meanwhile, or only "not now". */
+type NotMade = { ok: false; why: "refused" | "in_use" | "superseded" | "later"; status: number; message: string };
+
+const later = (message: string): NotMade => ({ ok: false, why: "later", status: 502, message });
+
+/** Statuses at Resend of a domain that can't send (yet). Any other one, or
+ *  one we don't know, may be in use. */
+const NOT_SENDING = new Set(["not_started", "pending", "failed"]);
+
+/** Delete what earlier set-ups left of that name in our own Resend account;
+ *  how many there were. Only a leftover goes: one queued to be deleted
+ *  (mail_domain_orphan), or one that never got verified, and no row owns it.
+ *  A verified one without a row was made by hand and may be sending: the
+ *  owner hears it, and nothing is deleted. */
+async function clearAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">, claim: Claim): Promise<{ ok: true; deleted: number } | NotMade> {
+  const found = await findAtResend(env.RESEND_API_KEY, claim.domain);
+  if (!found) return later("the list of domains couldn't be read");
+  const look = (id: string) =>
+    env.DB.prepare(
+      `SELECT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND domain = ?2 AND created_at = ?3 AND resend_domain_id IS NULL) AS ours,
+              EXISTS (SELECT 1 FROM mail_domain WHERE resend_domain_id = ?4) AS owned,
+              EXISTS (SELECT 1 FROM mail_domain_orphan WHERE resend_domain_id = ?4) AS queued`
+    )
+      .bind(claim.companyId, claim.domain, claim.createdAt, id)
+      .first<{ ours: number; owned: number; queued: number }>();
+  // All of them first: nothing is deleted when one of them is in use
   for (const d of found) {
-    const owned = await env.DB.prepare(`SELECT 1 AS ok FROM mail_domain WHERE resend_domain_id = ?`).bind(d.id).first();
-    if (owned) return { ok: false, status: 409, message: "owned by a row" };
+    const l = await look(d.id);
+    if (!l || l.owned || !(l.queued || NOT_SENDING.has(String(d.status)))) {
+      await alertOwner(
+        env,
+        `mail_domain_in_use:${claim.domain}`,
+        "⚠️ A founder's email domain is already in our Resend account",
+        `<p>A founder tried to set up email on ${escapeHtml(claim.domain)}, but our Resend account has that domain already (id ${escapeHtml(d.id)}, status ${escapeHtml(String(d.status))}) and no set-up here made it. We deleted nothing. If nobody uses it, delete it in the Resend dashboard; then the founder can try again.</p>`
+      ).catch(() => null);
+      return { ok: false, why: "in_use", status: 409, message: "in use at Resend without a set-up of ours" };
+    }
   }
   for (const d of found) {
-    if (!(await deleteAtResend(env, d.id, domain))) return { ok: false, status: 502, message: "the old domain couldn't be deleted" };
+    // Our claim may be taken over meanwhile: then this can be the new
+    // owner's, whose row doesn't have the id yet
+    const l = await look(d.id);
+    if (!l?.ours || l.owned) return { ok: false, why: "superseded", status: 409, message: "the claim went meanwhile" };
+    if (!(await deleteAtResend(env, d.id, claim.domain))) return later("the old domain couldn't be deleted");
   }
   return { ok: true, deleted: found.length };
 }
 
-/** Create the domain at Resend. One of that name may be in our own account
- *  already (an earlier attempt, or a delete that failed). It's never adopted:
- *  it may still be verified with an earlier owner's DKIM keys. And it goes
- *  BEFORE the new one is made: Resend accepts a second one of the same name
- *  and keeps signing with the old one's key, so every email fails DKIM; and
- *  deleting the old one afterwards makes the domain bounce incoming mail for
- *  some minutes (both seen on 19 Dec 2026). When Resend timed out or says
- *  it's registered already, we look once more, delete and make it again.
- *  So the Resend account must hold only the platform's own domains
- *  (openpolsia.com, openpolsia.app: cleanMailDomain refuses every shared
- *  domain) and companies' domains: any other domain there (one of Jan's,
- *  say) would be deleted when a founder sets up a domain of that name. */
-async function createAtResend(
-  env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">,
-  domain: string,
-  receive: boolean
-): Promise<{ ok: true; data: ResendDomain } | { ok: false; status: number; message: string }> {
-  const before = await clearAtResend(env, domain);
+/** Create the domain at Resend. An earlier set-up may have left one of that
+ *  name in our own account (a delete that failed, a request that timed out).
+ *  It's never adopted: it may still be verified with an earlier owner's DKIM
+ *  keys. And it goes BEFORE the new one is made: Resend accepts a second one
+ *  of the same name and keeps signing with the old one's key, so every email
+ *  fails DKIM; and deleting the old one afterwards makes the domain bounce
+ *  incoming mail for some minutes (both seen on 19 Dec 2026). When Resend
+ *  timed out or says it's registered already, we look once more, delete and
+ *  make it again. */
+async function createAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">, claim: Claim, receive: boolean): Promise<{ ok: true; data: ResendDomain } | NotMade> {
+  const before = await clearAtResend(env, claim);
   if (!before.ok) return before;
-  const body = { name: domain, capabilities: { sending: "enabled", receiving: receive ? "enabled" : "disabled" } };
-  const created = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
-  if (created.ok && created.data?.id) return { ok: true, data: created.data };
-  const status = created.ok ? 502 : created.status;
-  const message = created.ok ? "no domain id" : created.message;
-  const registered = /registered already|already (been )?registered|already exists/i.test(message);
-  if (!(registered || status === 0 || status >= 500)) return { ok: false, status, message };
-  const after = await clearAtResend(env, domain);
+  const body = { name: claim.domain, capabilities: { sending: "enabled", receiving: receive ? "enabled" : "disabled" } };
+  const make = async (): Promise<{ ok: true; data: ResendDomain } | (NotMade & { registered: boolean })> => {
+    const r = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
+    if (r.ok && r.data?.id) return { ok: true, data: r.data };
+    const message = r.ok ? "no domain id" : r.message;
+    return { ok: false, why: "refused", status: r.ok ? 502 : r.status, message, registered: /registered already|already (been )?registered|already exists/i.test(message) };
+  };
+  const first = await make();
+  if (first.ok || !(first.registered || first.status === 0 || first.status >= 500)) return first;
+  const after = await clearAtResend(env, claim);
   if (!after.ok) return after;
-  // Deleted just now, and Resend may still call the name taken: one more try
-  if (!before.deleted && !after.deleted) return { ok: false, status, message };
-  const again = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
-  if (again.ok && again.data?.id) return { ok: true, data: again.data };
-  return { ok: false, status: again.ok ? 502 : again.status, message: again.ok ? "no domain id" : again.message };
+  // Nothing of that name in our account. Deleted just now: Resend may still
+  // call the name taken, so one more try. Not after a timeout: the domain may
+  // be made and not listed yet, and a second try would make it twice
+  if (!after.deleted && !(first.registered && before.deleted)) return first;
+  const again = await make();
+  // Still taken right after our own delete: not another account's
+  return again.ok || !again.registered ? again : later("still registered after our delete");
 }
 
 /** SQL: a domain of any company of the founder of company ?1 that still
@@ -691,16 +726,20 @@ export async function createMailDomain(
     return late;
   }
 
-  const created = await createAtResend(env, domain, receive);
+  const created = await createAtResend(env, { companyId, domain, createdAt: now }, receive).catch((e) => later(String(e)));
   if (!created.ok) {
     await unclaim();
-    const { status, message } = created;
+    const { why, status, message } = created;
+    if (why === "in_use") {
+      return { ok: false, error: `${domain} is already in use for email on our side, outside this company, so we left it as it is. We've been told and will look at it.`, status: 409 };
+    }
+    if (why === "superseded") return { ok: false, error: "Something changed while we set it up. Please try again.", status: 409 };
     if (isDomainLimitError(status, message)) {
       await limitAlert(env, use, `A founder tried to set up email on their own domain, but Resend refused: the plan's domains are all used. Resend said: ${message}`);
       return { ok: false, error: UNAVAILABLE, status: 503 };
     }
     console.log("resend domain create failed", status, message.slice(0, 120));
-    if (/registered already|already (been )?registered|already exists/i.test(message)) {
+    if (why === "refused" && /registered already|already (been )?registered|already exists/i.test(message)) {
       // Not in our account (we looked): another Resend account has it
       return { ok: false, error: `${domain} is already used with another Resend account. Remove it from that account first.`, status: 409 };
     }
@@ -709,8 +748,8 @@ export async function createMailDomain(
   const resendId = String(created.data.id).slice(0, 100);
   const records = parseRecords(domain, created.data);
   // The row must take the Resend domain; otherwise nothing may stay at Resend
-  const saved = await env.DB.prepare(`UPDATE mail_domain SET resend_domain_id = ?, records = ? WHERE company_id = ? AND domain = ? AND resend_domain_id IS NULL`)
-    .bind(resendId, JSON.stringify(records), companyId, domain)
+  const saved = await env.DB.prepare(`UPDATE mail_domain SET resend_domain_id = ?, records = ? WHERE company_id = ? AND domain = ? AND resend_domain_id IS NULL AND created_at = ?`)
+    .bind(resendId, JSON.stringify(records), companyId, domain, now)
     .run()
     .then((r) => r.meta.changes > 0)
     .catch((e) => {
