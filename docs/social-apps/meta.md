@@ -55,7 +55,7 @@ Each callback checks Meta's `signed_request` with that app's secret, deletes eve
 | Instagram (Unified Login) | Instagram | `comments`, `mentions`, `messages` |
 | Threads | Threads | `replies`, `mentions` |
 
-All of it set on 19 December 2026 (Threads: the objects Moderate and Interaction, with also `delete` and `publish`, which we ignore). **Meta sends real events only once the app is published**, also for testers; before that only the dashboard's test events. **Threads sends none until our permissions have Advanced Access** (Meta's Threads webhooks page; a real reply on 19 December 2026 indeed didn't come). Until then the cron asks Threads for replies and mentions itself, every 15 minutes, for the companies in `META_TEST_COMPANIES` only (`inbox-threads-read.ts`); once that is unset it reads nothing and the webhook takes over: **check a real Threads reply right after the approval.**
+All of it set on 19 December 2026 (Threads: the objects Moderate and Interaction, with also `delete` and `publish`, which we ignore). **Meta sends real events only once the app is published**, also for testers; before that only the dashboard's test events. **Threads sends none until our permissions have Advanced Access** (Meta's Threads webhooks page; a real reply on 19 December 2026 indeed didn't come). Until then the cron asks Threads for replies and mentions itself, every 15 minutes, for the companies in `META_TEST_COMPANIES` only (`inbox-threads-read.ts`); once that is unset it reads nothing and the webhook takes over.
 
 Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Threads needs nothing per account. Each event is checked against its own app's secret (`X-Hub-Signature-256`; Pages and Instagram: the Meta app's, Threads: its own) before it is read.
 
@@ -146,6 +146,6 @@ If Meta writes that the Google sign-in asked for a code, reply with a fresh code
 ## After approval
 
 1. Jan: App Mode → **Live**.
-2. Claude: delete `META_TEST_COMPANIES` (every company can connect), and set the three networks to `everyone` in `src/platform/business-fit.ts`; then the public pages that still say "waiting for Meta" or "soon": `src/platform/pages/capabilities.ts`, `guides.ts` and `for-doors.ts`.
+2. Claude: first see a real Threads reply arrive by the webhook (the log), then delete `META_TEST_COMPANIES`, which also stops reading Threads ourselves (every company can connect), and set the three networks to `everyone` in `src/platform/business-fit.ts`; then the public pages that still say "waiting for Meta" or "soon": `src/platform/pages/capabilities.ts`, `guides.ts` and `for-doors.ts`.
 3. Claude: keys stay as set; `META_LOGIN_CONFIG_ID` only if a Facebook Login for Business configuration is used (then its permissions must include all the Page permissions above: they replace our scope).
 4. Claude: one approved post and one reply per network from Firmkit's own accounts; founders connected before get a hint to connect again (`socialMedia accounts` shows it).

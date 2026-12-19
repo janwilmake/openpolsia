@@ -8,7 +8,7 @@
 import { registerInboxProvider } from "./inbox-providers";
 import { blueskyInbox } from "./inbox-bluesky";
 import { facebookInbox, instagramInbox, threadsInbox } from "./inbox-meta";
-import { pollThreads } from "./inbox-threads-read";
+import { pollThreads, threadsPolls } from "./inbox-threads-read";
 import { mastodonInbox } from "./inbox-mastodon";
 import { telegramInbox } from "./inbox-telegram";
 import { xInbox } from "./inbox-x";
@@ -21,5 +21,5 @@ let loaded = false;
 export function loadInboxProviders(): void {
   if (loaded) return;
   loaded = true;
-  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox, gbpInbox, instagramInbox, facebookInbox, { ...threadsInbox, poll: pollThreads }, whatsappInbox, ...unipileInboxProviders()]) registerInboxProvider(p);
+  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox, gbpInbox, instagramInbox, facebookInbox, { ...threadsInbox, poll: pollThreads, polls: threadsPolls }, whatsappInbox, ...unipileInboxProviders()]) registerInboxProvider(p);
 }

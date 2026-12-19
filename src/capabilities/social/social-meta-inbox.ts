@@ -52,7 +52,9 @@ const TEXT_MAX = 4000;
 export const metaInboxDeps = {
   // Looked up when called, not when this module loads (no import-order trap with the core)
   ingest: (env: Env, companyId: string, msgs: InboxMessage[]) => ingestSocialMessages(env, companyId, msgs),
-  now: () => Date.now()
+  now: () => Date.now(),
+  /** How long a delivery waits for its senders' names, all together */
+  namesMs: 4000
 };
 
 // ---------- Outside text ----------
@@ -371,11 +373,24 @@ async function accountsFor(db: D1Database, n: MetaNetwork, to: string): Promise<
 
 /** Senders looked up per company and delivery, at most */
 const MAX_NAMES = 5;
+/** The names for a whole delivery, all companies at once, within namesMs:
+ *  Meta got its 200 and sends nothing again, and what runs after it is cut
+ *  off at about 30 seconds, so filing never waits for a slow answer. */
+async function nameAll(env: Env, byCompany: Map<string, Map<string, InboxMessage>>): Promise<void> {
+  const wait = { over: false };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all([...byCompany].map(([companyId, msgs]) => nameSenders(env, companyId, [...msgs.values()], wait).catch(() => {}))),
+    new Promise<void>((done) => (timer = setTimeout(done, metaInboxDeps.namesMs)))
+  ]);
+  clearTimeout(timer);
+  wait.over = true;
+}
 /** Meta's DM events say who wrote only as a number: their name (Messenger)
  *  or username and name (Instagram), asked once per sender and delivery, for
  *  the inbox to show. Best effort: without it (not allowed, not public, no
  *  answer) the message is filed as it is. */
-async function nameSenders(env: Env, companyId: string, list: InboxMessage[]): Promise<void> {
+async function nameSenders(env: Env, companyId: string, list: InboxMessage[], wait: { over: boolean }): Promise<void> {
   const unnamed = new Map<string, InboxMessage[]>();
   for (const m of list) if (m.kind === "dm" && !m.authorName && !m.authorHandle && ID.test(m.authorId)) unnamed.set(`${m.accountKey}:${m.authorId}`, [...(unnamed.get(`${m.accountKey}:${m.authorId}`) || []), m]);
   await Promise.all(
@@ -386,6 +401,8 @@ async function nameSenders(env: Env, companyId: string, list: InboxMessage[]): P
       if (typeof token !== "string") return;
       const r = await get(`${fbGraph(env)}/${msgs[0].authorId}`, { fields: row.network === "instagram" ? "name,username" : "name", ...(await metaAuth(env, row.network, token)) });
       if (r.status !== 200) return void console.log("meta sender name not read", row.network, r.status, Number(r.json?.error?.code) || 0);
+      // Too late: the messages are being filed as they were
+      if (wait.over) return;
       for (const m of msgs) {
         m.authorName = cleanName(r.json?.name) || null;
         m.authorHandle = row.network === "instagram" ? handleOf(r.json?.username) : null;
@@ -416,10 +433,10 @@ export async function fileMetaWebhook(env: Env, payload: unknown, allowed: Set<M
       msgs.set(`${m.network}:${m.kind}:${m.externalId}`, m);
     }
   }
+  await nameAll(env, byCompany);
   let messages = 0;
   for (const [companyId, msgs] of byCompany) {
     const list = [...msgs.values()];
-    await nameSenders(env, companyId, list).catch(() => {});
     messages += list.length;
     for (let k = 0; k < list.length; k += MAX_INGEST) {
       await metaInboxDeps.ingest(env, companyId, list.slice(k, k + MAX_INGEST)).catch((e) => console.error("meta inbox ingest failed", String((e as Error)?.name || "error").slice(0, 60)));
