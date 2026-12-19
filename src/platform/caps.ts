@@ -63,6 +63,9 @@ export const DAILY_CAPS = {
   /** Posts read back from X for their numbers (social-posts.ts; X bills
    *  each read; cached an hour, also STATS_FETCHES_PER_DAY per company) */
   x_read: 5000,
+  /** DM events read from X (inbox-x-dm.ts; X lists $0.010 each, so at most
+   *  about $30 a day; also X_DM_READS_PER_DAY per company) */
+  x_dm_read: 3000,
   /** Emails to founders whose scheduled post failed (social-posts.ts,
    *  company-do.ts; once per card and failure) */
   social_email: 1000,

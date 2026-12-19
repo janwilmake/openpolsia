@@ -92,7 +92,7 @@ export default {
     return Response.json((await stub[method](...args)) ?? null);
   }
 };`;
-const built = await build({ stdin: { contents: SOURCE, resolveDir: process.cwd(), loader: "js" }, bundle: true, format: "esm", platform: "browser", conditions: ["workerd", "worker"], write: false, external: ["cloudflare:*", "node:*"], loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary" }, logLevel: "error", minify: true, keepNames: true });
+const built = await build({ stdin: { contents: SOURCE, resolveDir: process.cwd(), loader: "js" }, bundle: true, format: "esm", platform: "browser", conditions: ["workerd", "worker"], write: false, external: ["cloudflare:*", "node:*"], loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary", ".wasm": "binary" }, logLevel: "error", minify: true, keepNames: true });
 const mf = new Miniflare({
   workers: [
     {

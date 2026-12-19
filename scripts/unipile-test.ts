@@ -696,7 +696,7 @@ await test("through the inbox's core: replySocial makes a card, sendSocialReply 
   assert.equal(sent("POST", "/api/v1/chats/chat-9/messages").length, before + 1);
   // A DM to the commenter: they never wrote the account, so the inbox refuses
   const dm = await sendSocialReply(env, co.sql, "c1", { messageId: commentId, mode: "dm", text: "Hi" });
-  assert.match((dm as any).error, /a DM goes only to someone who wrote to it first/);
+  assert.match((dm as any).error, /a DM goes only to someone who wrote to this account first/);
   // The account disconnected: nothing sent
   main.prepare("UPDATE unipile_account SET status = 'disconnected' WHERE account_key = ?").run(liKey);
   const gone = await sendSocialReply(env, co.sql, "c1", { messageId: commentId, mode: "reply", text: "Thanks" });

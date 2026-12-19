@@ -49,7 +49,7 @@ export default {
     return env.COMPANY.get(env.COMPANY.idFromName("c1")).fetch(new Request("https://do/app-email?shape=" + u.searchParams.get("shape"), { method: "POST", body, duplex: "half" }));
   }
 };`;
-const worker = (await build({ stdin: { contents: SOURCE, resolveDir: process.cwd(), loader: "js" }, define: { APPS: JSON.stringify(APPS) }, bundle: true, format: "esm", write: false, external: ["cloudflare:workers", "node:*"], loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary" }, logLevel: "error" })).outputFiles[0].text;
+const worker = (await build({ stdin: { contents: SOURCE, resolveDir: process.cwd(), loader: "js" }, define: { APPS: JSON.stringify(APPS) }, bundle: true, format: "esm", write: false, external: ["cloudflare:workers", "node:*"], loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary", ".wasm": "binary" }, logLevel: "error" })).outputFiles[0].text;
 const mf = new Miniflare({
   workers: [
     {

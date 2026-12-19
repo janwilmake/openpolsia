@@ -1,0 +1,37 @@
+# X: DMs (X Chat)
+
+Posts, replies and mentions on X are live. DMs are built and off. X moved DMs to X Chat (end-to-end encrypted); the old DM endpoints stop on 31 December 2026 and only `/2/chat/*` stays. Code: `src/capabilities/social/inbox-x-dm.ts`, `xchat-kit.ts`, `xchat-config.ts`, X's own encryption kit in `src/vendor/chat-xdk/`. Test: `node scripts/check.mjs xchat`. X's documentation: https://docs.x.com/xchat (Connected apps).
+
+## How it works
+
+- X has no review for this: an app with "Read and write and Direct message" permission, and an X Chat key of **the X account that owns the app**.
+- A founder connects X and allows DMs. From then on X's apps also lock each new 1:1 chat key for our app's key, so our server can read and answer. The founder never gives a key or a PIN.
+- So the owner's key, together with a founder's token, opens that founder's chats. It is only a secret of the Worker. The same account can't be one founders' customers write to: an owner can't be a connected account of its own app.
+- A chat from before the connection can't be read: the inbox says someone wrote. It can be read after their next message made a new key, or after an answer from here (that makes one).
+- What X doesn't give at a poll is tried again (one chat) or waits (X as a whole), and the account's note says so; more than 110 messages in one chat within an hour: the oldest aren't read, with a note.
+- Only the founder's own sign-in asks for DMs: a colleague's or contributor's never does.
+- Not covered: edits people make later, groups, attachments (the inbox says there is one), message requests (the founder accepts them in X; the account's note says so).
+
+## Switches
+
+Off until all four are set on prod: `X_CHAT_KEYS` (the key, 64 bytes in base64: secret), `X_CHAT_KEY_VERSION`, `X_CHAT_OWNER_ID`, `X_CHAT_APP_ID` (the app's numeric id, not the client id). Any of them gone turns DMs off again: no DM scopes asked, nothing read or sent, mentions and posts go on.
+
+## Jan only
+
+1. **Choose the X account that owns the app.** Today the app "Firmkit" (33715119) is under Jan's own developer account. Advice: a separate X account only for the app (e.g. `@firmkit_app`), never Jan's own (a new key there breaks its old chats, and its key would be on our server) and not `@firmkit_ai` (it could then not answer its own DMs here).
+2. With that account: sign in to https://console.x.com, accept the developer terms, buy a little credit.
+3. Say yes to Claude making the app's keys there (client ID and secret, the X Chat key).
+
+## Claude, after that
+
+1. In the new account's project: an app "Firmkit", type web app, permission **Read and write and Direct message**, the three callbacks `https://<site>/connect/x/callback` (firmkit.ai, firmkit.cc, openpolsia.com).
+2. Make the X Chat key on this machine with the kit (`generateKeypairs`, `exportKeys`), register its public half (`POST /2/users/{owner}/public_keys`, the owner's own token), and put the private half on prod straight from the script, never printed. **No script for this yet.**
+3. `X_CLIENT_ID` and `X_CLIENT_SECRET` of the new app on prod, then the four switches. **Every founder connects X again**: tokens of the old app stop working with the new client. Tell the founders who have X connected first.
+4. Test with Firmkit's own account: a DM from another account, read it in the inbox, answer it, see it on their side. Check on the live API what is assumed from the documentation: the conversation list's `start_time` goes by the last message, event ids are in order of time, a conversation id has the lower user id first; and look at Cloudflare's limits per cron run (requests, D1 queries) with many busy accounts.
+5. Read X's usage page: the listed prices are $0.010 per DM event read and $0.015 per DM sent, and X doesn't say whether `/2/chat/*` uses them. Limits: 200 DM events read a day per company (`X_DM_READS_PER_DAY`), 3,000 for the platform (`x_dm_read`, about $30 at that price), 10 answers a day per account.
+
+## Before it opens to founders
+
+- The sign-in asks for DMs of whatever X account is connected, also a founder's own. Decide whether reading DMs should be a choice of its own.
+- The privacy paragraph ([README](README.md), "Before the first submission") must be live: it names messages.
+- Texts that say X has no DMs: `skills/grow/social.md` ("X DMs are answered in the X app"), `src/platform/pages/guides.ts` (INBOX_NETWORKS and the networks line), `src/platform/pages/compare.ts`, `src/platform/pages/capabilities.ts`, `src/platform/business-fit.ts`; and the exception for X in `scripts/social-inbox-test.ts` (public pages promise DMs only where they work).

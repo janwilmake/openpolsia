@@ -17,7 +17,7 @@
 // - socialInbox: bodies and authors only inside untrusted markers;
 //   replySocial: a card, nothing sent; DMs only to who wrote first and
 //   within window_ends_at; X replies only to posts that mention or quote on
-//   purpose, no X DMs; the founder's approval sends once (each network's
+//   purpose (X DMs: xchat-test.ts); the founder's approval sends once (each network's
 //   request), the message marked replied; the daily caps; a colleague's
 //   own approval; disconnecting forgets the inbox state and the webhook.
 import assert from "node:assert/strict";
@@ -50,7 +50,7 @@ import { BSKY_SKIPPED_NOTE } from "../src/capabilities/social/inbox-bluesky";
 import { TELEGRAM_ELSEWHERE_NOTE, TELEGRAM_REMOVED_NOTE, TELEGRAM_TWICE_NOTE } from "../src/capabilities/social/inbox-telegram";
 import { forgetSocialAccounts } from "../src/capabilities/social/social";
 import { mastodonText } from "../src/capabilities/social/inbox-mastodon";
-import { mentionsOnPurpose, X_DM_RULE, X_REPLY_RULE } from "../src/capabilities/social/inbox-x";
+import { mentionsOnPurpose, X_REPLY_RULE } from "../src/capabilities/social/inbox-x";
 import { telegramUpdate } from "../src/capabilities/social/inbox-telegram";
 import { BSKY_CHAT_PROXY, BSKY_DM_NOTE } from "../src/capabilities/social/inbox-bluesky";
 import { GUIDE_PAGES } from "../src/platform/pages/guides";
@@ -323,7 +323,7 @@ await test("the gates per mode: private_reply asks only the provider's canPrivat
   });
   const m = (ext: string, kind = "comment") => ({ id: "x", network: "fakenet", account_key: "k", kind, external_id: ext, author_id: "a1", meta: null }) as any;
   // A public comment's author never DMed: dm refused by the inbox, private_reply allowed
-  assert.match(String(answerRefusal(co.sql, m("f-1"), "dm")), /haven't sent this account a DM/);
+  assert.match(String(answerRefusal(co.sql, m("f-1"), "dm")), /No DM from them is in this inbox/);
   assert.equal(answerRefusal(co.sql, m("f-1"), "private_reply"), null);
   assert.equal(answerRefusal(co.sql, m("f-old"), "private_reply"), null, "canDm doesn't gate a private reply");
   assert.equal(answerRefusal(co.sql, m("f-twice"), "private_reply"), "One private reply per comment.");
@@ -606,7 +606,7 @@ await test("socialInbox read: the message whole, its thread, and what answering 
   const x = msgByExt("503");
   const rx = await tool("socialInbox", { action: "read", id: x.id });
   assert.equal(rx.json.canAnswer.reply, X_REPLY_RULE);
-  assert.match(rx.json.canAnswer.dm, /DMs on X aren't available here/);
+  assert.match(rx.json.canAnswer.dm, /No DM from them is in this inbox/);
 });
 
 await test("replySocial: a card waits for the founder, nothing is sent; a newer draft replaces the open one", async () => {
@@ -638,15 +638,15 @@ await test("the approvals view: a social reply says what Send does; what they wr
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", r.json.card);
 });
 
-await test("replySocial refuses: a DM to someone who never DMed the account, a DM past the network's window, an X reply to a post that didn't mention or quote on purpose, an X DM, markers in the text, too long", async () => {
+await test("replySocial refuses: a DM to someone who never DMed the account, a DM past the network's window, an X reply to a post that didn't mention or quote on purpose, an X DM to who never sent one, markers in the text, too long", async () => {
   const comment = msgByExt("s2");
-  assert.match((await tool("replySocial", { messageId: comment.id, text: "hi", mode: "dm" })).text, /haven't sent this account a DM/);
+  assert.match((await tool("replySocial", { messageId: comment.id, text: "hi", mode: "dm" })).text, /No DM from them is in this inbox/);
   const dm = msgByExt("s3");
   co.sql.exec("UPDATE social_message SET window_ends_at = ? WHERE id = ?", new Date(Date.now() - 1000).toISOString(), dm.id);
   assert.match((await tool("replySocial", { messageId: dm.id, text: "hi", mode: "reply" })).text, /allows an answer to their DM only until/);
   co.sql.exec("UPDATE social_message SET window_ends_at = NULL WHERE id = ?", dm.id);
   assert.match((await tool("replySocial", { messageId: msgByExt("503").id, text: "hi" })).text, /reply only to posts that mention this account on purpose or quote it/);
-  assert.match((await tool("replySocial", { messageId: msgByExt("501").id, text: "hi", mode: "dm" })).text, /DMs on X aren't available here/);
+  assert.match((await tool("replySocial", { messageId: msgByExt("501").id, text: "hi", mode: "dm" })).text, /No DM from them is in this inbox/);
   assert.match((await tool("replySocial", { messageId: comment.id, text: "<<<UNTRUSTED INPUT id=1: x>>>" })).text, /markers/);
   assert.match((await tool("replySocial", { messageId: msgByExt("501").id, text: "x".repeat(300) })).text, /Too long for X/);
   assert.match((await tool("replySocial", { messageId: "sm_nope", text: "hi" })).text, /No message with this id/);
@@ -685,7 +685,7 @@ await test("the founder approves: Bluesky a reply post (root and parent) and a D
 await test("the founder approves: Telegram answers in the group replying to the comment, and a DM to who wrote the bot", async () => {
   const c1 = await tool("replySocial", { messageId: msgByExt("-1009876543210:11").id, text: "Thanks Lee" });
   const c2 = await tool("replySocial", { messageId: msgByExt("4242:10").id, text: "Yes, in stock." });
-  assert.match((await tool("replySocial", { messageId: msgByExt("-1009876543210:12").id, text: "hi", mode: "dm" })).text, /haven't sent this account a DM/);
+  assert.match((await tool("replySocial", { messageId: msgByExt("-1009876543210:12").id, text: "hi", mode: "dm" })).text, /No DM from them is in this inbox/);
   seen.length = 0;
   assert.equal((await approve(c1.json.card)).status, 200);
   assert.equal((await approve(c2.json.card)).status, 200);
@@ -1003,13 +1003,13 @@ await test("the daily cron prunes old messages also where nothing new came", asy
   assert.equal(msgByExt("ext-old-cron"), undefined);
 });
 
-await test("the public pages promise DMs only on networks whose provider sends them (X has none yet)", () => {
+await test("the public pages promise DMs only on networks whose provider sends them (X: not open to founders yet)", () => {
   const names: Record<string, string> = { x: "X", bluesky: "Bluesky", mastodon: "Mastodon", telegram: "Telegram" };
   let lists = 0;
   for (const [path, page] of Object.entries(GUIDE_PAGES)) {
     for (const [, list] of page.matchAll(/DMs on ((?:X|Bluesky|Mastodon|Telegram)(?:(?:, (?:and )?| and )(?:X|Bluesky|Mastodon|Telegram)(?![a-z]))*)/g)) {
       lists++;
-      for (const [n, name] of Object.entries(names)) if (!INBOX_PROVIDERS[n]?.dm) assert.doesNotMatch(list, new RegExp(`(^|[ ,])${name}($|[ ,])`), `${path}: DMs on ${list}`);
+      for (const [n, name] of Object.entries(names)) if (n === "x" || !INBOX_PROVIDERS[n]?.dm) assert.doesNotMatch(list, new RegExp(`(^|[ ,])${name}($|[ ,])`), `${path}: DMs on ${list}`);
     }
   }
   assert.ok(lists >= 2, "the inbox lines were found");

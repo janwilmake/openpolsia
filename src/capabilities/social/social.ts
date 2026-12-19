@@ -138,6 +138,7 @@ import { forgetSocialAccountData, queueSocialForget } from "./social-retention";
 import { forgetPostRule } from "./post-rule";
 import { approvedMedia } from "./approved-media";
 import { GBP_NOT_AVAILABLE } from "./social-gbp";
+import { xchatConfig } from "./xchat-config";
 import {
   X_MEDIA_RECONNECT,
   altOf,
@@ -207,12 +208,17 @@ export const SOCIAL_SCOPES = {
   // Post (with images: media.write), read the account's own id and
   // username, and a refresh token. Connections made before media.write was
   // asked for post text only until connected again (X_MEDIA_RECONNECT).
-  // No dm.* yet: the social inbox doesn't do X DMs (inbox-x.ts), and an app
-  // without DM access may refuse the sign-in
+  // DMs (X_DM_SCOPES) only once they are on (xScopes): an app without DM
+  // access may refuse the sign-in
   x: "tweet.read tweet.write users.read offline.access media.write",
   // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
   tiktok: "user.info.basic,video.publish"
 } as const;
+/** X DMs (inbox-x-dm.ts): asked on connect only while they are on, and only of
+ *  the founder: a colleague's or contributor's DMs are never read, and with
+ *  the scopes X would make their chats open with our key */
+export const X_DM_SCOPES = "dm.read dm.write";
+export const xScopes = (env: Partial<Env>, founder: boolean) => (founder && xchatConfig(env) ? `${SOCIAL_SCOPES.x} ${X_DM_SCOPES}` : SOCIAL_SCOPES.x);
 
 const FETCH_MS = 15_000;
 const LINK_TOKEN = /^opsc_[A-Za-z0-9_-]{43}$/;
@@ -1107,28 +1113,43 @@ export async function accessToken(env: Env, row: AccountRow, force = false): Pro
   if ("error" in t) {
     // Another post may have renewed it a moment ago (X's refresh tokens work once)
     const now = await accountByKey(env.DB, row.company_id, row.account_key);
-    if (now && now.account_id === row.account_id && now.updated_at !== row.updated_at && now.token_enc !== row.token_enc) return accessToken(env, now);
+    if (now && now.account_id === row.account_id && now.updated_at !== row.updated_at && now.token_enc !== row.token_enc) {
+      Object.assign(row, { token_enc: now.token_enc, refresh_enc: now.refresh_enc, expires_at: now.expires_at, refresh_expires_at: now.refresh_expires_at, updated_at: now.updated_at });
+      return accessToken(env, row);
+    }
     if (t.reconnect) await markReconnect(env.DB, row);
     return { error: t.reconnect ? reconnectLine(row.network) : t.error };
   }
   const updated = new Date().toISOString();
+  const tokenEnc = await seal(secret, row.company_id, tokenName(row.network, "token"), t.access);
+  const refreshEnc = await seal(secret, row.company_id, tokenName(row.network, "refresh"), t.refresh!);
   await env.DB.prepare(
     // Only the same account as read: one the founder replaced meanwhile keeps its own tokens
-    `UPDATE social_account SET token_enc = ?, refresh_enc = ?, expires_at = ?, refresh_expires_at = COALESCE(?, refresh_expires_at), updated_at = ?
-     WHERE company_id = ? AND network = ? AND account_id = ? AND updated_at = ?`
+    // (its refresh token tells: another run that lost this renewal may have
+    // marked the row "reconnect" a moment ago, which isn't true any more)
+    `UPDATE social_account SET token_enc = ?, refresh_enc = ?, expires_at = ?, refresh_expires_at = COALESCE(?, refresh_expires_at), updated_at = ?,
+       last_error = CASE WHEN last_error = 'reconnect' THEN NULL ELSE last_error END
+     WHERE company_id = ? AND network = ? AND account_id = ? AND (updated_at = ? OR refresh_enc = ?)`
   )
     .bind(
-      await seal(secret, row.company_id, tokenName(row.network, "token"), t.access),
-      await seal(secret, row.company_id, tokenName(row.network, "refresh"), t.refresh!),
+      tokenEnc,
+      refreshEnc,
       t.expiresAt ?? null,
       t.refreshExpiresAt ?? null,
       updated,
       row.company_id,
       row.network,
       row.account_id,
-      row.updated_at
+      row.updated_at,
+      row.refresh_enc
     )
     .run();
+  // The row in hand has them too: its next call in the same run would else
+  // renew with the refresh token just used (X's work once) and lose the connection
+  row.token_enc = tokenEnc;
+  row.refresh_enc = refreshEnc;
+  row.expires_at = t.expiresAt ?? null;
+  if (t.refreshExpiresAt) row.refresh_expires_at = t.refreshExpiresAt;
   row.updated_at = updated;
   return t.access;
 }

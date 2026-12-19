@@ -11,20 +11,18 @@
 //   itself): canReply says so otherwise. A reply is a post in reply
 //   (social.ts xReplyPost), billed (about $0.015): the platform's x_post
 //   cap and SOCIAL_REPLIES_PER_DAY.
-// - DMs: X moved them to X Chat (/2/chat/*, end-to-end encrypted; the
-//   legacy DM endpoints end 31 December 2026). Sending or reading needs the
-//   Chat XDK's keys (docs.x.com/xchat): not here yet, so no X DMs are read
-//   and canDm says to answer in the X app. dm.read and dm.write are asked
-//   on connect already (social.ts SOCIAL_SCOPES.x).
+// - DMs: X Chat, in inbox-x-dm.ts, only once its keys are set. The cursor is
+//   then JSON {n: the newest mention, and XDmCursor's}; before, the plain id.
 import { capDay, releaseDailyAmount, reserveDailyAmount, DAILY_CAPS } from "../../platform/caps";
 import type { Env } from "../../platform/types";
 import { InboxError, type InboxProvider } from "./inbox-providers";
+import { readXDms, sendXDm, xDmCursor, X_DM_WAITS, type XDmCursor } from "./inbox-x-dm";
+import { xchatConfig } from "./xchat-config";
 import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { X_API, X_HANDLE, accessToken, call, markReconnect, xReplyPost, type AccountRow } from "./social";
 
 export const X_PER_POLL = 20;
 export const X_REPLY_RULE = "X lets apps reply only to posts that mention this account on purpose or quote it: answer this one in the X app.";
-export const X_DM_RULE = "X DMs are end-to-end encrypted now (X Chat) and can't be answered from here yet: answer in the X app.";
 const ID = /^\d{1,25}$/;
 
 /** Whether the text names the account on purpose: an @mention after the
@@ -72,11 +70,23 @@ async function readMentions(env: Env, row: AccountRow, since: string | null, pag
   return r.json;
 }
 
+/** The stored cursor: a plain mention id, or with DMs the JSON of both */
+export function xCursor(stored: string | null): { n: string | null; dm: XDmCursor | null } {
+  if (!stored || stored[0] !== "{") return { n: stored, dm: null };
+  try {
+    const c = JSON.parse(stored);
+    return { n: typeof c?.n === "string" && ID.test(c.n) ? c.n : null, dm: xDmCursor(c) };
+  } catch {
+    return { n: null, dm: null };
+  }
+}
+
 export const xInbox: InboxProvider = {
   network: "x",
   pollEveryMs: 60 * 60_000,
-  async poll(env, row, since) {
-    if (!ID.test(row.account_id)) return { messages: [], cursor: since };
+  async poll(env, row, stored) {
+    if (!ID.test(row.account_id)) return { messages: [], cursor: stored };
+    const { n: since, dm: dmSince } = xCursor(stored);
     // Each post read is billed: the platform's day takes the most a page reads, the rest given back
     const day = capDay();
     const data: any[] = [];
@@ -105,7 +115,9 @@ export const xInbox: InboxProvider = {
     // Stopped before the cursor (the pages or the day's reads ran out): X
     // pages only back from the newest, so the older ones of this burst are
     // skipped, and the note says so
-    if (newest) await setInboxNote(env, row, since && (page || (capped && data.length)) ? X_SKIPPED_NOTE : null);
+    const skipped = since && (page || (capped && data.length)) ? X_SKIPPED_NOTE : null;
+    const chat = xchatConfig(env);
+    if (newest && !chat) await setInboxNote(env, row, skipped);
     const out: InboxMessage[] = [];
     // Newest first: read oldest first
     for (const t of [...data].reverse()) {
@@ -137,16 +149,30 @@ export const xInbox: InboxProvider = {
       });
     }
     // The place read up to: X's newest, also when every post read was left out (never read again)
-    return { messages: out, cursor: newest || since };
+    const mentions = newest || since;
+    if (!chat) return { messages: out, cursor: dmSince ? JSON.stringify({ n: mentions, ...dmSince }) : mentions };
+    // DMs: their trouble never loses the mentions read above
+    let dms: Awaited<ReturnType<typeof readXDms>> | null = null;
+    try {
+      dms = await readXDms(env, row, chat, dmSince);
+      await setInboxNote(env, row, skipped || dms.note);
+    } catch (e) {
+      // The connection's own trouble is said by the account (reconnect) already
+      console.log("x dms failed", e instanceof InboxError ? "connection" : String((e as Error)?.name || "error").slice(0, 60));
+      if (!(e instanceof InboxError)) await setInboxNote(env, row, X_DM_WAITS);
+    }
+    const cursor = dms?.cursor ?? dmSince;
+    return { messages: [...out, ...(dms?.messages ?? [])], cursor: cursor ? JSON.stringify({ n: mentions, ...cursor }) : mentions };
   },
   canReply(msg: SocialMessage) {
     const m = metaOf(msg);
     return m.mentioned === true || m.quoted === true ? null : X_REPLY_RULE;
   },
-  canDm() {
-    return X_DM_RULE;
+  async dm(env, row, msg, text) {
+    return sendXDm(env, row, msg, text);
   },
   async reply(env, row, msg, text) {
+    if (msg.kind === "dm") return sendXDm(env, row, msg, text);
     if (!ID.test(msg.external_id)) throw new InboxError("X: the post this answers isn't known.");
     const p = await xReplyPost(env, row, text, msg.external_id);
     if ("error" in p) throw new InboxError(p.error);

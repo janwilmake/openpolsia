@@ -153,6 +153,7 @@ import {
   OAUTH_STATE_TTL_MS,
   SOCIAL_CONNECT_PATH,
   SOCIAL_SCOPES,
+  xScopes,
   TIKTOK,
   X_API,
   accountByKey,
@@ -462,7 +463,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
             client_id: env.X_CLIENT_ID!,
             redirect_uri: redirectUri,
             state: st,
-            scope: SOCIAL_SCOPES.x,
+            scope: xScopes(env, !invited && !contributor),
             code_challenge: b64url(await sha256(verifier!)),
             code_challenge_method: "S256"
           });

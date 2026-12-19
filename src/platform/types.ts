@@ -293,6 +293,14 @@ export interface Env {
   LINKEDIN_PAGES_CLIENT_SECRET?: string;
   X_CLIENT_ID?: string;
   X_CLIENT_SECRET?: string;
+  /** X DMs (inbox-x-dm.ts, docs/social-apps/x.md), off until all four are
+   *  set: the X Chat key of the X account that owns our X app (the kit's
+   *  exportKeys(), base64; it opens founders' X chats: a secret), the
+   *  version X gave it, that account's numeric id, and the app's numeric id */
+  X_CHAT_KEYS?: string;
+  X_CHAT_KEY_VERSION?: string;
+  X_CHAT_OWNER_ID?: string;
+  X_CHAT_APP_ID?: string;
   /** Meta's networks (social-meta.ts), each off until its pair is set.
    *  Facebook Pages: the Meta app (Facebook Login); META_LOGIN_CONFIG_ID
    *  when the app uses Facebook Login for Business (its configuration's
