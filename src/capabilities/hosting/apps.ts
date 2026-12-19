@@ -241,6 +241,7 @@ import {
   runCpu,
   type SandboxCpu,
   APP_DAILY_REQUESTS,
+  APP_EMAIL,
   notFound,
   websiteNotLive,
   tooManyVisits,
@@ -313,6 +314,8 @@ import {
   RESTORE_OP,
   oldRuntimeFtsHint,
   SCHEDULED_OP,
+  EMAIL_OP,
+  EMAIL_MIN_RUNTIME,
   SIGNUP_HEADER,
   QUERY_MAX_ROWS,
   QUERY_MAX_BYTES,
@@ -6577,6 +6580,109 @@ export class CompanyApps {
     }
   }
 
+  // ----- Mail to an app (email/app-email.ts sends it here) -----
+
+  /** Whether an app's live version can take the company's email: why not, or
+   *  what has to happen first (its runtime is older than email). */
+  mailTarget(name: string): { note?: string } | { error: string } {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a) return { error: noApp(name) };
+    if (a.disabled_at) return { error: `${offLine(a)}.` };
+    const v = this.version(a.production_version);
+    if (!v) return { error: `${a.name} isn't live: promoteApp first.` };
+    if (v.kind !== "worker") return { error: `${a.name} is a static app: only a worker app (index.js) has an email handler.` };
+    return runtimeAtLeast(this.runtimeOf(v).id, EMAIL_MIN_RUNTIME)
+      ? {}
+      : { note: `${a.name}'s live version is from before apps could get email: deploy it again (deployApp, promoteApp). Its mail goes to the inbox until then.` };
+  }
+
+  /** The line in an app's log about an email that the company inbox has
+   *  instead. `rule`: the address or catch-all that sent it here, never the
+   *  sender's text. */
+  async emailKept(name: string, rule: string, why: string, level: "warn" | "error" = "warn"): Promise<void> {
+    if (!validAppName(name) || !this.app(name)) return;
+    await this.recordLogs(name, "production", [{ at: Date.now(), level, text: `email for ${rule}: in the company inbox instead: ${why}`, status: null }]);
+  }
+
+  /**
+   * One email for an app's email handler, in its live version only: the
+   * internal EMAIL_OP through its wrapper (`body`: the operation's body,
+   * streamed on), as a cron's run in its sandbox or App "main", with its
+   * env, secrets and limits; its console lines are in the app's logs,
+   * starting with "email: ". It counts as a request of the app (the free
+   * plan's day, the budget, the metering). ok: the app took it (rejected:
+   * setReject). Not ok, for whatever reason: the company inbox gets it, and
+   * the app's log says why. `built`: not the original message.
+   */
+  async deliverEmail(name: string, rule: string, body: ReadableStream<Uint8Array> | null, built = false): Promise<{ ok: boolean; rejected?: true }> {
+    const env: AppEnv = "production";
+    const kept = async (why: string, level: "warn" | "error" = "warn") => {
+      await body?.cancel().catch(() => {}); // (already read: nothing)
+      await this.emailKept(name, rule, why, level);
+      return { ok: false };
+    };
+    const target = this.mailTarget(name);
+    if ("error" in target) return kept(target.error);
+    if (target.note) return kept(target.note);
+    const rec = await this.record(name, env);
+    const a = this.app(name);
+    const v = rec.version ? this.version(rec.version.id) : undefined;
+    if (!a || !v) return kept("the app changed just now.");
+    if (this.moveOut.copying(name)) return kept("the app is moving to another company.");
+    if (!rec.version!.loaderId) return kept("the app's code needs a saved card to run.");
+    if (rec.budget) return kept("the company's monthly budget for apps is reached.");
+    this.writeRequests();
+    const daily = APP_DAILY_REQUESTS[rec.tier];
+    if (rec.overLimit || (Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily))) return kept("the app's free requests for today are used up.");
+    if (rec.tier !== "paid" && !(await this.takeAccountRequest().catch(() => true))) return kept("the free requests of the owner's companies for today are used up.");
+    const ask = (content: BodyInit | null) =>
+      new Request("https://openpolsia.internal/__openpolsia/email", {
+        method: "POST",
+        headers: { [OP_HEADER]: EMAIL_OP, "Content-Type": "application/octet-stream" },
+        body: content,
+        redirect: "manual",
+        duplex: "half"
+      } as RequestInit);
+    const main: ObjectRef = { cls: MAIN_CLASS, name: MAIN_OBJECT };
+    const lines: CapturedLog[] = [];
+    const started = Date.now();
+    let facet = !!v.has_app_class;
+    const run = (async (): Promise<Record<string, any>> => {
+      const send = async (request: Request, obj?: ObjectRef) => {
+        const res = await runCaptured(() => this.runInSandbox(a, env, v, request, undefined, obj), request, lines);
+        return (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status} without a result.` }))) as Record<string, any>;
+      };
+      // "entry": "default": its email handler, else App "main"'s
+      if (this.entryDefault(v)) facet = !!(await send(ask('{"probe":true}\n'))).noHandler;
+      return send(ask(body), facet ? main : undefined);
+    })().catch((e): Record<string, any> => ({ ok: false, error: String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 2000) }));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const out = await Promise.race([
+      run,
+      new Promise<Record<string, any>>((r) => (timer = setTimeout(() => r({ ok: false, late: true, error: `Stopped after ${cronDuration(this.emailRunMs)} (the limit of one email).` }), this.emailRunMs + APP_EMAIL.graceMs)))
+    ]);
+    clearTimeout(timer);
+    const ms = Date.now() - started;
+    for (const l of lines) l.text = `email: ${l.text}`;
+    if (built) lines.unshift({ at: started, level: "warn", text: "email: the original message couldn't be had: the app got its text and HTML, without attachments", status: null });
+    await this.recordLogs(name, env, lines);
+    // Metered as a cron's run: a class App's on its AppHost
+    if (!facet) this.usage.add(name, { requests: 1, cpu_ms: tracedCpu(this.state.exports) ? EDGE_CPU_MS : Math.min(Math.max(ms, 1), CPU_CHARGE_MAX_MS) });
+    if (out.ok !== true) {
+      const error = String(out.error || "The email handler failed.");
+      // (No handler, an unreadable email, a full database: not the app's error)
+      if (!out.noHandler && !out.unread) await this.recordError(name, env, `email: ${error}`);
+      return kept(error.split("\n")[0].slice(0, 300), "error");
+    }
+    const rejected = typeof out.rejected === "string";
+    await this.recordLogs(name, env, [{ at: Date.now(), level: "info", text: `email for ${rule}: ${rejected ? `refused by the app (setReject: ${out.rejected.replace(/\s+/g, " ").slice(0, 300)}), not kept, no bounce` : "handled by the app"} in ${ms}ms`, status: null }]);
+    return { ok: true, ...(rejected ? { rejected: true as const } : {}) };
+  }
+
+  /** How long an email handler may run, whatever its wrapper does (which
+   *  stops it at the same limit, APP_EMAIL.graceMs earlier; tests shorten it). */
+  private emailRunMs: number = APP_EMAIL.runMs;
+
   /** Send one Stripe event to an app environment's webhook path, signed in
    *  Stripe's format with the app's own secret (env.STRIPE_WEBHOOK_SECRET),
    *  through the same door as the AI's requests (a preview with its token).
@@ -6799,9 +6905,10 @@ export class CompanyApps {
     // leaves the key out and is tried again a minute later)
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(name, env, payments);
-    // With "entry": "default" a request (not an internal operation) goes to
-    // the default export, as at the edge; it reaches App "main" itself
-    const toDefault = this.entryDefault(v) && !request.headers.has(OP_HEADER);
+    // With "entry": "default" a request (not an internal operation but an
+    // email) goes to the default export, as at the edge; it reaches App
+    // "main" itself
+    const toDefault = this.entryDefault(v) && (!request.headers.has(OP_HEADER) || request.headers.get(OP_HEADER) === EMAIL_OP);
     const target = obj || (v.has_app_class && !toDefault ? { cls: MAIN_CLASS, name: MAIN_OBJECT } : null);
     let res: Response;
     if (target) res = await this.runOnHost(a, env, v, request, target, script);

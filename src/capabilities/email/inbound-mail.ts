@@ -59,7 +59,8 @@
 // arrives, and a reply goes out from it, mail.ts replyFromFor). The
 // company's routing rules (mail-routes.ts) decide first: drop (not kept),
 // forward to a confirmed outside address (forwardInbound, guarded there),
-// or the inbox (the default, and whenever a forward can't go). Resend
+// an app's email handler (mailToApp, app-email.ts), or the inbox (the
+// default, and whenever a forward or the app can't take it). Resend
 // retries webhooks: the
 // email id is claimed in D1 (mail_inbound_seen) first, so it's handled once;
 // when something fails before it's stored, the claim is given back and the
@@ -74,7 +75,8 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
 import { companiesForRecipients, listMailDomains } from "./mail-domain";
 import { FORWARD_KIND } from "./mail-forward";
-import { FORWARDS_PER_DAY, routeFor } from "./mail-routes";
+import { APP_MAILS_PER_DAY, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
+import { deliverToApp, emailKept, endAppMail, startAppMail } from "./app-email";
 import { companyAddresses } from "../../platform/hosts";
 import { companyBrand, type Brand } from "../../platform/brand";
 import { mailBody } from "../../platform/ideas/mime";
@@ -772,6 +774,8 @@ export interface ResendReceivedEmail {
   message_id?: string | null;
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
   attachments?: { filename?: string | null; content_id?: string | null; content_disposition?: string | null }[] | null;
+  /** Where the original message is, for an hour (app-email.ts) */
+  raw?: { download_url?: string | null } | null;
 }
 
 /** The InboundMail of an email from Resend's receiving API, for one recipient. */
@@ -808,10 +812,81 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 
-/** Mail a routing rule forwarded or dropped never reaches the inbox. When a
- *  person wrote it (not automated, not the company's team), the company
- *  still reads it once for a clear stop (outreach.ts readStop), which blocks
- *  wherever the answer went. Never throws. */
+/** One email from Resend's receiving API; throws when it can't be read. */
+async function receivedEmail(env: Pick<Env, "RESEND_API_KEY">, id: string): Promise<ResendReceivedEmail> {
+  const res = await fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(id)}`, {
+    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}` }
+  });
+  if (!res.ok) throw new Error(`receiving API ${res.status}`);
+  return (await res.json()) as ResendReceivedEmail;
+}
+
+/** How long the webhook waits for an app's handler before it answers Resend
+ *  (which gives it about 15 s); the rest goes on in waitUntil */
+const APP_ANSWER_MS = 10_000;
+
+/** An email whose rule sends it to an app, written down by startAppMail:
+ *  the app takes it, or the inbox gets it. Never throws: what fails here
+ *  leaves its row, and sweepAppMail puts the email in the inbox. */
+async function mailToApp(env: Env, company: Company, email: ResendReceivedEmail, mail: InboundMail, to: { id: string; app: string; rule: string }, waitUntil?: (p: Promise<unknown>) => void): Promise<void> {
+  const ref = { company: company.id, app: to.app, rule: to.rule };
+  try {
+    let out: Awaited<ReturnType<typeof deliverToApp>> = { taken: false };
+    if (!(await reserveDailyLimit(env.DB, `mail_app:${company.id}`, APP_MAILS_PER_DAY))) await emailKept(env, ref, `the company's ${APP_MAILS_PER_DAY} emails to apps for today are used up (UTC).`);
+    else {
+      try {
+        out = await deliverToApp(env, ref, email, mail);
+      } catch (e) {
+        console.log("mail to app failed, to the inbox", String(e).slice(0, 120));
+        await emailKept(env, ref, "OpenPolsia couldn't finish handing it over.");
+      }
+    }
+    if (!out.taken) await handleInboundMail(env, company, mail, { background: true, waitUntil });
+    await endAppMail(env.DB, to.id, company.id);
+    if (!out.taken) return;
+    await heardOutside(env, company, mail);
+    // As for a forward: its sender wrote to the company (not an automated mail, not the team)
+    const who = out.rejected ? "" : fromAuthenticated(mail);
+    if (who && !isAutomatedEmail(mail.headers, mail.envelopeFrom ?? who, await ownAddresses(env.DB, company), mail.subject) && !(await teamSender(env.DB, company, mail))) {
+      await outreachDoor(env, company.id).outreachContact(who, "forward");
+    }
+  } catch (e) {
+    console.log("mail to app not settled", String(e).slice(0, 120));
+  }
+}
+
+/** Every 15 minutes: emails whose app run was cut off (a server restarted)
+ *  go to the company inbox. Given up after a day of tries. */
+export async function sweepAppMail(env: Env, waitUntil?: (p: Promise<unknown>) => void, now = Date.now()): Promise<number> {
+  const { results } = await env.DB.prepare(`SELECT email_id, company_id, address, app, at, tries FROM mail_app_run WHERE at < ? ORDER BY at LIMIT 50`)
+    .bind(new Date(now - 5 * 60_000).toISOString())
+    .all<{ email_id: string; company_id: string; address: string; app: string; at: string; tries: number }>();
+  let n = 0;
+  for (const r of results || []) {
+    try {
+      // One sweep at a time has it
+      const mine = await env.DB.prepare(`UPDATE mail_app_run SET at = ?, tries = tries + 1 WHERE email_id = ? AND company_id = ? AND at = ? RETURNING email_id`)
+        .bind(new Date(now).toISOString(), r.email_id, r.company_id, r.at)
+        .first();
+      if (!mine) continue;
+      const company = await env.DB.prepare(`SELECT id, slug, user_id FROM "company" WHERE id = ?`).bind(r.company_id).first<Company>();
+      if (company && r.tries < 96) {
+        await handleInboundMail(env, company, fromResend(await receivedEmail(env, r.email_id), r.address), { background: true, waitUntil });
+        await emailKept(env, { company: company.id, app: r.app, rule: r.address.slice(r.address.lastIndexOf("@") + 1) }, "its run was cut off (OpenPolsia restarted); the app may have handled part of it.");
+        n++;
+      } else if (company) console.error("mail to app: given up on an email", r.email_id);
+      await endAppMail(env.DB, r.email_id, r.company_id);
+    } catch (e) {
+      console.log("mail to app: not swept yet", String(e).slice(0, 120));
+    }
+  }
+  return n;
+}
+
+/** Mail a routing rule forwarded, dropped or gave to an app never reaches
+ *  the inbox. When a person wrote it (not automated, not the company's
+ *  team), the company still reads it once for a clear stop (outreach.ts
+ *  readStop), which blocks wherever the answer went. Never throws. */
 async function heardOutside(env: Pick<Env, "DB" | "COMPANY_DO">, company: Pick<Company, "id" | "slug" | "user_id">, mail: InboundMail): Promise<void> {
   try {
     const from = addressIn(mail.from) || mail.envelopeFrom || "";
@@ -865,11 +940,7 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
 
   let email: ResendReceivedEmail;
   try {
-    const res = await fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(id)}`, {
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}` }
-    });
-    if (!res.ok) throw new Error(`receiving API ${res.status}`);
-    email = (await res.json()) as ResendReceivedEmail;
+    email = await receivedEmail(env, id);
   } catch (e) {
     console.log("resend received email fetch failed", String(e).slice(0, 120));
     for (const t of mine) await unclaim(t.company_id);
@@ -888,6 +959,14 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
       });
       if (route?.action === "drop") {
         await heardOutside(env, company, mail);
+        continue;
+      }
+      if (route?.action === "app" && route.app && (await startAppMail(env.DB, id, company.id, t.address, route.app))) {
+        const work = mailToApp(env, company, email, mail, { id, app: route.app, rule: route.rule }, waitUntil);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        waitUntil?.(work);
+        await (waitUntil ? Promise.race([work, new Promise((r) => (timer = setTimeout(r, APP_ANSWER_MS)))]) : work);
+        clearTimeout(timer);
         continue;
       }
       if (route?.action === "forward" && route.forwardTo && route.confirmed) {

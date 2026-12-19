@@ -102,6 +102,7 @@ const CALLS: [string, Record<string, unknown>, string, Record<string, unknown>][
   ["buyDomain", { action: "buy", domain: "x.com", years: 2 }, "checkDomain", { name: "x.com", years: 2, buy: true }],
   ["buyDomain", { action: "transferOut", domain: "x.com" }, "domains", { action: "transferOut", domain: "x.com" }],
   ["setupEmail", { action: "address", domain: "x.com", address: "info", goesTo: "inbox" }, "setMailRoute", { domain: "x.com", address: "info", action: "inbox" }],
+  ["setupEmail", { action: "address", domain: "x.com", address: "orders", goesTo: "app", app: "crm" }, "setMailRoute", { domain: "x.com", address: "orders", action: "app", app: "crm" }],
   ["sendNewsletter", { action: "test", id: "n" }, "sendToList", { id: "n", test: true }],
   ["sendNewsletter", { action: "send", id: "n" }, "sendToList", { id: "n" }],
   ["setupPayments", {}, "setupPayments", {}],

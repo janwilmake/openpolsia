@@ -27,7 +27,7 @@ import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, unacceptedTerms, versionPage } from "./platform/terms-versions";
 import { sendDailyReport } from "./platform/monitor";
-import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
+import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen, sweepAppMail } from "./capabilities/email/inbound-mail";
 import { mailTestId, pruneMailTests, recordMailTest } from "./capabilities/email/mail-test";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
@@ -475,6 +475,8 @@ const worker = {
       ctx.waitUntil(payerSweep(env).then((r) => (r.ended || r.paused) && console.log("payers ended", r.ended, "paused", r.paused)).catch((e) => console.log("payer sweep failed", String(e).slice(0, 120))));
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
+      // Emails whose run in an app was cut off: to the company inbox (inbound-mail.ts)
+      ctx.waitUntil(sweepAppMail(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("mail to apps, cut off and kept", n)).catch((e) => console.log("mail to apps sweep failed", String(e).slice(0, 120))));
       // ... and old payment links on a founder's own account that should be off (stripe-owner.ts)
       // ... a company whose own account is ready stops sharing it, and then the invites that waited go out (mcp-members.ts)
       ctx.waitUntil(

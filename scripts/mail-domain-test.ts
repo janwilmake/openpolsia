@@ -132,6 +132,7 @@ function setupDb() {
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0182_mail_to_app.sql"), "utf8"));
   // The copy 0064 kept (mail_domain_v1) dropped: nothing here needs it
   db.exec(readFileSync(join(ROOT, "migrations/0135_drop_v1_tables.sql"), "utf8"));
   // Email paused while the owner lacks the gate (mailDomainGate)
@@ -1967,7 +1968,7 @@ await test("routing: a drop rule keeps nothing; a forward waits for the destinat
   receivedEmail = receivedFrom("buyer@shop.example", { id: "e-8" });
   await handleResendInbound(webhookRequest(inbound("e-8", ["hello@acme.io"]), "m-8"), env);
   assert.deepEqual(stored().slice(4), ["hello@acme.io"]);
-  assert.deepEqual(await routeFor(env.DB, "c1", "random@acme.io"), { action: "drop", forwardTo: null, confirmed: false, rule: "*@acme.io" });
+  assert.deepEqual(await routeFor(env.DB, "c1", "random@acme.io"), { action: "drop", forwardTo: null, confirmed: false, app: null, rule: "*@acme.io" });
 
   // A forward that bounces hard: the destination has to confirm again
   const bounce = JSON.stringify({ type: "email.bounced", data: { email_id: "out-1", to: ["me@gmail.example"], bounce: { type: "Permanent", subType: "General" }, tags: [{ name: "op_company", value: "c1" }, { name: "op_kind", value: "forward" }] } });
@@ -1982,7 +1983,7 @@ await test("routing caps and refusals: own and shared domains, another company's
   assert.match(await err({ domain: "beta.io", address: "x", action: "drop" }), /isn't one of this company's email domains/);
   assert.match(await err({ domain: "acme.com", address: "x@acme.io", action: "drop" }), /isn't an address on acme\.com/);
   assert.match(await err({ domain: "acme.com", address: "a+b", action: "drop" }), /no \+tag/);
-  assert.match(await err({ domain: "acme.com", address: "x", action: "reject" }), /inbox, forward or drop/);
+  assert.match(await err({ domain: "acme.com", address: "x", action: "reject" }), /inbox, forward, app or drop/);
   assert.match(await err({ domain: "acme.com", address: "x", action: "forward" }), /forwardTo/);
   assert.match(await err({ domain: "acme.com", address: "x", action: "forward", forwardTo: "me@acme.io" }), /own email domains/);
   assert.match(await err({ domain: "acme.com", address: "x", action: "forward", forwardTo: "acme@openpolsia.app" }), /shared domain/);

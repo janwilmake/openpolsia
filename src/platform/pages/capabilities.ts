@@ -130,7 +130,8 @@ export const CAPABILITIES: Capability[] = [
       ["Send", "From the company's address, up to 20 emails a day per company (200 once you have paid), to customers, sign-ups, people who wrote to you and, a few a day, people who contacted you elsewhere.", ["sendMail"]],
       ["No cold email", "First emails to prospects go from your own mailbox, through your own Google or Microsoft connection in your AI.", []],
       ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (with a saved card).", ["setupEmail", "emailSetupStatus"]],
-      ["Email from apps", "Confirmations, booking invites and attachments, sent by your apps; every one logged.", ["appLogs"]]
+      ["Email from apps", "Confirmations, booking invites and attachments, sent by your apps; every one logged.", ["appLogs"]],
+      ["Email to apps", "Point an address on your domain at your app: its code gets each email, as a Cloudflare Worker does. What it can't handle goes to the inbox.", ["setupEmail"]]
     ],
     asks: [
       { id: "inbox", prompt: "Any customer email waiting? Draft the replies." },

@@ -26,5 +26,5 @@ export default {
 ```
 
 - The object named "main" is the one, with the data, visitors had before; switching back loses nothing.
-- testApp, webhooks and curl take the same way; queryAppDb and changeAppData stay with App "main". Crons run scheduled() of the default export, else of class App.
+- testApp, webhooks and curl take the same way; queryAppDb and changeAppData stay with App "main". Crons run scheduled() and mail runs email() of the default export, else of class App.
 - `caches.default` and `caches.open()` work there too, per data centre: purge doesn't reach them.

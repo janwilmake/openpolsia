@@ -4,14 +4,16 @@
 //
 // - A rule for the exact address (mail_route; sales@ also matches
 //   sales+anything@): "inbox" (the company inbox, as before), "forward" (to
-//   one confirmed outside address) or "drop" (not kept).
+//   one confirmed outside address), "app" (a live worker app's
+//   email(message, env, ctx) handler, app-email.ts; migration 0182) or
+//   "drop" (not kept).
 // - No rule: the domain's catch-all (mail_domain.catch_all): inbox (the
-//   default for every domain), forward or drop.
+//   default for every domain), forward, app or drop.
 // Resend accepts every message at its MX, so nothing can be refused while
 // the sender waits: "drop" is the only way to refuse, and it sends no
 // bounce (a bounce to a forged sender is backscatter, which hurts the
 // shared sending account). Jan asked for "reject" and "off" too: both are
-// "drop" here.
+// "drop" here, and so is an app's message.setReject.
 //
 // Forwarding (forwardInbound in inbound-mail.ts sends it): only to an
 // address that confirmed it (mail_forward_dest): setMailRoute emails it a
@@ -39,10 +41,11 @@ import { escapeHtml, type Env } from "../../platform/types";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { companyBrand } from "../../platform/brand";
+import { MAIN_APP } from "../hosting/app-serve";
 import { isSharedMailDomain, sendPlatformEmail, singleAddress } from "./mail";
 import { getMailDomain, listMailDomains, pruneForwardDests, type MailDomainRow } from "./mail-domain";
 
-export const ROUTE_ACTIONS = ["inbox", "forward", "drop"] as const;
+export const ROUTE_ACTIONS = ["inbox", "forward", "app", "drop"] as const;
 export type RouteAction = (typeof ROUTE_ACTIONS)[number];
 
 /** Rules per domain */
@@ -57,6 +60,8 @@ export const FORWARD_CONFIRM_EVERY_MS = 10 * 60_000;
 export const FORWARD_CONFIRM_TTL_MS = 7 * 86400_000;
 /** Forwarded emails per company and UTC day (the rest goes to the inbox) */
 export const FORWARDS_PER_DAY = 100;
+/** Emails to apps per company and UTC day (the rest goes to the inbox) */
+export const APP_MAILS_PER_DAY = 1000;
 export const FORWARD_CONFIRM_PATH = "/mail-forward/confirm";
 
 export interface MailRouteRow {
@@ -65,6 +70,8 @@ export interface MailRouteRow {
   company_id: string;
   action: RouteAction;
   forward_to: string | null;
+  /** With app: its name */
+  app: string | null;
   created_at: string;
 }
 
@@ -106,12 +113,12 @@ export function routeKey(address: unknown, domain: string): { localPart: string 
 /** What happens to mail for `address` (on one of the company's own
  *  domains): its rule (the exact part before the @, else without its
  *  +tag), else the domain's catch-all. forward: the destination and
- *  whether it confirmed. null: not one of the company's domains. */
+ *  whether it confirmed; app: the app's name. null: not one of the company's domains. */
 export async function routeFor(
   db: D1Database,
   companyId: string,
   address: string
-): Promise<{ action: RouteAction; forwardTo: string | null; confirmed: boolean; rule: string } | null> {
+): Promise<{ action: RouteAction; forwardTo: string | null; confirmed: boolean; app: string | null; rule: string } | null> {
   const a = String(address || "").trim().toLowerCase();
   const at = a.lastIndexOf("@");
   if (at < 1) return null;
@@ -121,9 +128,9 @@ export async function routeFor(
   if (!row) return null;
   const plain = local.includes("+") ? local.slice(0, local.indexOf("+")) : local;
   const { results } = await db
-    .prepare(`SELECT local_part, action, forward_to FROM mail_route WHERE company_id = ? AND domain = ? AND local_part IN (?, ?)`)
+    .prepare(`SELECT local_part, action, forward_to, app FROM mail_route WHERE company_id = ? AND domain = ? AND local_part IN (?, ?)`)
     .bind(companyId, domain, local, plain)
-    .all<{ local_part: string; action: string; forward_to: string | null }>();
+    .all<{ local_part: string; action: string; forward_to: string | null; app: string | null }>();
   const rule = results.find((r) => r.local_part === local) || results.find((r) => r.local_part === plain);
   const action = (rule ? rule.action : row.catch_all) as RouteAction;
   const forwardTo = rule ? rule.forward_to : row.catch_all_forward;
@@ -133,11 +140,14 @@ export async function routeFor(
     const d = await db.prepare(`SELECT status FROM mail_forward_dest WHERE company_id = ? AND address = ?`).bind(companyId, forwardTo).first<{ status: string }>();
     confirmed = d?.status === "verified";
   }
-  return { action: known, forwardTo: known === "forward" ? forwardTo : null, confirmed, rule: rule ? `${rule.local_part}@${domain}` : `*@${domain}` };
+  return { action: known, forwardTo: known === "forward" ? forwardTo : null, confirmed, app: known === "app" ? (rule ? rule.app : row.catch_all_app) : null, rule: rule ? `${rule.local_part}@${domain}` : `*@${domain}` };
 }
 
+/** Whether an app's live version can take email (CompanyApps.mailTarget) */
+export type AppCheck = (app: string) => { note?: string } | { error: string };
+
 /** The rules of the company's domains (or one), for listMailRoutes. */
-export async function listMailRoutes(db: D1Database, companyId: string, domain?: string | null) {
+export async function listMailRoutes(db: D1Database, companyId: string, domain?: string | null, appCheck?: AppCheck) {
   const rows = (await listMailDomains(db, companyId)).filter((r) => r.status !== "failed" && (!domain || r.domain === String(domain).toLowerCase()));
   const { results: routes } = await db
     .prepare(`SELECT * FROM mail_route WHERE company_id = ? ORDER BY domain, local_part LIMIT 1000`)
@@ -145,14 +155,20 @@ export async function listMailRoutes(db: D1Database, companyId: string, domain?:
     .all<MailRouteRow>();
   const dests = await forwardDests(db, companyId);
   const destStatus = (a: string | null) => (a ? (dests.find((d) => d.address === a)?.status === "verified" ? "confirmed" : "waiting for its confirmation (mail goes to the inbox until then)") : undefined);
+  // An app that can't take its mail now: the inbox gets it
+  const toApp = (app: string | null) => {
+    const c = app && appCheck ? appCheck(app) : {};
+    const why = "error" in c ? `${c.error} Its mail goes to the inbox until then.` : c.note;
+    return { app, ...(why ? { note: why } : {}) };
+  };
   return {
     domains: rows.map((r) => ({
       domain: r.domain,
       receiving: r.status === "verified" && r.receiving === 1,
-      catchAll: { action: r.catch_all, ...(r.catch_all_forward ? { forwardTo: r.catch_all_forward, forward: destStatus(r.catch_all_forward) } : {}) },
+      catchAll: { action: r.catch_all, ...(r.catch_all_forward ? { forwardTo: r.catch_all_forward, forward: destStatus(r.catch_all_forward) } : {}), ...(r.catch_all === "app" ? toApp(r.catch_all_app) : {}) },
       rules: routes
         .filter((x) => x.domain === r.domain)
-        .map((x) => ({ address: `${x.local_part}@${x.domain}`, action: x.action, ...(x.forward_to ? { forwardTo: x.forward_to, forward: destStatus(x.forward_to) } : {}) }))
+        .map((x) => ({ address: `${x.local_part}@${x.domain}`, action: x.action, ...(x.forward_to ? { forwardTo: x.forward_to, forward: destStatus(x.forward_to) } : {}), ...(x.action === "app" ? toApp(x.app) : {}) }))
     })),
     forwardAddresses: dests.map((d) => ({ address: d.address, confirmed: d.status === "verified" }))
   };
@@ -167,19 +183,21 @@ type RouteEnv = Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string 
 
 /** Set the rule of one address on one of the company's domains ("*": the
  *  catch-all). forward: to an outside address, which gets a confirmation
- *  email when it hasn't confirmed yet (until then mail goes to the inbox). */
+ *  email when it hasn't confirmed yet (until then mail goes to the inbox).
+ *  app: to a live worker app (default the website, "site"). */
 export async function setMailRoute(
   env: RouteEnv,
   companyId: string,
-  input: { domain: unknown; address: unknown; action: unknown; forwardTo?: unknown }
-): Promise<({ ok: true; rule: string; action: RouteAction; forwardTo?: string; confirmation?: string }) | Fail> {
+  input: { domain: unknown; address: unknown; action: unknown; forwardTo?: unknown; app?: unknown },
+  appCheck?: AppCheck
+): Promise<({ ok: true; rule: string; action: RouteAction; forwardTo?: string; confirmation?: string; app?: string; note?: string }) | Fail> {
   const domain = typeof input.domain === "string" ? input.domain.trim().toLowerCase().replace(/^www\./, "") : "";
   const row = domain ? await getMailDomain(env.DB, companyId, domain) : null;
   if (!row || row.status === "failed") return { ok: false, error: `${domain || "That"} isn't one of this company's email domains (emailSetupStatus lists them).`, status: 404 };
   const key = routeKey(input.address, row.domain);
   if ("error" in key) return { ok: false, error: key.error, status: 400 };
   const action = String(input.action || "").toLowerCase();
-  if (!(ROUTE_ACTIONS as readonly string[]).includes(action)) return { ok: false, error: "action is inbox, forward or drop.", status: 400 };
+  if (!(ROUTE_ACTIONS as readonly string[]).includes(action)) return { ok: false, error: "action is inbox, forward, app or drop.", status: 400 };
   let forwardTo: string | null = null;
   if (action === "forward") {
     // Only once the domain is proven (verified): a confirmation email names it
@@ -190,6 +208,14 @@ export async function setMailRoute(
     if (isSharedMailDomain(fd)) return { ok: false, error: "Forward to an outside address, not to one on a shared domain.", status: 400 };
     // Never back to one of the company's own domains (a loop)
     if ((await listMailDomains(env.DB, companyId)).some((r) => r.domain === fd)) return { ok: false, error: `${fd} is one of this company's own email domains: give it its own rule instead of a forward.`, status: 400 };
+  }
+  let app: string | null = null;
+  let note: string | undefined;
+  if (action === "app") {
+    app = (typeof input.app === "string" && input.app.trim().toLowerCase()) || MAIN_APP;
+    const c = appCheck ? appCheck(app) : { error: "Apps aren't available here." };
+    if ("error" in c) return { ok: false, error: c.error, status: 409 };
+    note = c.note;
   }
   const rule = key.localPart === "*" ? `*@${row.domain}` : `${key.localPart}@${row.domain}`;
 
@@ -221,17 +247,17 @@ export async function setMailRoute(
     if (dest?.status !== "verified") confirmation = await sendForwardConfirm(env, companyId, forwardTo, row.domain);
   }
   if (key.localPart === "*") {
-    await env.DB.prepare(`UPDATE mail_domain SET catch_all = ?, catch_all_forward = ? WHERE company_id = ? AND domain = ?`).bind(action, forwardTo, companyId, row.domain).run();
+    await env.DB.prepare(`UPDATE mail_domain SET catch_all = ?, catch_all_forward = ?, catch_all_app = ? WHERE company_id = ? AND domain = ?`).bind(action, forwardTo, app, companyId, row.domain).run();
   } else {
     await env.DB.prepare(
-      `INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, created_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(domain, local_part) DO UPDATE SET action = excluded.action, forward_to = excluded.forward_to WHERE mail_route.company_id = excluded.company_id`
+      `INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, app, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(domain, local_part) DO UPDATE SET action = excluded.action, forward_to = excluded.forward_to, app = excluded.app WHERE mail_route.company_id = excluded.company_id`
     )
-      .bind(row.domain, key.localPart, companyId, action, forwardTo, new Date().toISOString())
+      .bind(row.domain, key.localPart, companyId, action, forwardTo, app, new Date().toISOString())
       .run();
   }
   await pruneForwardDests(env.DB, companyId).catch(() => null);
-  return { ok: true, rule, action: action as RouteAction, ...(forwardTo ? { forwardTo } : {}), ...(confirmation ? { confirmation } : {}) };
+  return { ok: true, rule, action: action as RouteAction, ...(forwardTo ? { forwardTo } : {}), ...(confirmation ? { confirmation } : {}), ...(app ? { app } : {}), ...(note ? { note } : {}) };
 }
 
 /** Remove the rule of one address (its mail follows the catch-all again);
@@ -243,7 +269,7 @@ export async function removeMailRoute(db: D1Database, companyId: string, input: 
   const key = routeKey(input.address, row.domain);
   if ("error" in key) return { ok: false, error: key.error, status: 400 };
   if (key.localPart === "*") {
-    await db.prepare(`UPDATE mail_domain SET catch_all = 'inbox', catch_all_forward = NULL WHERE company_id = ? AND domain = ?`).bind(companyId, row.domain).run();
+    await db.prepare(`UPDATE mail_domain SET catch_all = 'inbox', catch_all_forward = NULL, catch_all_app = NULL WHERE company_id = ? AND domain = ?`).bind(companyId, row.domain).run();
   } else {
     const r = await db.prepare(`DELETE FROM mail_route WHERE company_id = ? AND domain = ? AND local_part = ?`).bind(companyId, row.domain, key.localPart).run();
     if (!r.meta.changes) return { ok: false, error: `${key.localPart}@${row.domain} has no rule (its mail follows the catch-all).`, status: 404 };
@@ -354,6 +380,7 @@ export async function handleForwardConfirm(request: Request, env: Pick<Env, "DB"
 }
 
 /** The routing of a row as the domain page and mailDomainStatus show it. */
-export function catchAllText(row: Pick<MailDomainRow, "catch_all" | "catch_all_forward">): string {
+export function catchAllText(row: Pick<MailDomainRow, "catch_all" | "catch_all_forward" | "catch_all_app">): string {
+  if (row.catch_all === "app") return `app ${row.catch_all_app}`;
   return row.catch_all === "forward" && row.catch_all_forward ? `forward to ${row.catch_all_forward}` : row.catch_all || "inbox";
 }

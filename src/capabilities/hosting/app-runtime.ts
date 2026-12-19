@@ -11,7 +11,9 @@
 //   LOG_CAPTURE_JS and app-logs.ts) and hand them to the company DO with the
 //   response, in LOG_HEADER / EXC_HEADER.
 // - Both answer the internal "scheduled" operation (SCHEDULED_JS): a run of
-//   the app's scheduled handler for one of its crons (app-crons.ts).
+//   the app's scheduled handler for one of its crons (app-crons.ts); and
+//   the internal "email" operation (EMAIL_JS, since r40): one email for the
+//   app's email handler (email/app-email.ts).
 // - runtimeModuleSource(): "./__openpolsia.js", a helper module an app may
 //   import: serveFiles(request) serves the app's own files (as a static app
 //   would). A sign-up form's /signup is the app's own code (the signup-form
@@ -79,7 +81,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r39";
+export const RUNTIME_VERSION = "r40";
 
 export * from "./runtime-api";
 import {
@@ -102,6 +104,7 @@ import {
   QUERY_MAX_ROWS,
   QUERY_MAX_BYTES,
   SCHEDULED_OP,
+  EMAIL_OP,
   SCRIPT_OP,
   RESTORE_OP,
   MOVE_EXPORT_OP,
@@ -281,35 +284,76 @@ async function __scheduled(request, call) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
   const event = { type: "scheduled", name: String(body.name || ""), cron: String(body.cron || ""), scheduledTime: Number(body.scheduledTime) || Date.now(), noRetry: function () {} };
-  const limit = Number(body.timeoutMs) > 0 ? Number(body.timeoutMs) : 0;
   let out;
   if (typeof call !== "function") out = { ok: false, error: ${JSON.stringify(NO_SCHEDULED_HANDLER)}, noHandler: true };
-  else {
-    const pending = [];
-    let error = null;
-    let closed = false;
-    const waitUntil = function (p) { if (!closed) pending.push(Promise.resolve(p)); };
-    const work = (async () => {
-      try {
-        await call(event, waitUntil);
-        while (pending.length) {
-          for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") throw r.reason;
-        }
-      } catch (e) {
-        error = e;
+  else out = await __limited((waitUntil) => call(event, waitUntil), body.timeoutMs, "one cron run");
+  return __attachLogs(new Response(JSON.stringify(out), { headers: { "content-type": "application/json" } }));
+}
+/** A handler with its waitUntil work, at most ms long: {ok}, or {ok: false,
+ *  error, late?}. An error is in the logs too. */
+async function __limited(call, ms, what) {
+  const limit = Number(ms) > 0 ? Number(ms) : 0;
+  const pending = [];
+  let error = null;
+  let closed = false;
+  const waitUntil = function (p) { if (!closed) pending.push(Promise.resolve(p)); };
+  const work = (async () => {
+    try {
+      await call(waitUntil);
+      while (pending.length) {
+        for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") throw r.reason;
       }
-    })();
-    const late = limit ? await __cronLate(work, limit) : (await work, false);
-    closed = true;
-    if (late) {
-      out = { ok: false, late: true, error: "Stopped after " + __cronDuration(limit) + " (the limit of one cron run)." };
-    } else if (error) {
-      let text = "Error";
-      try { text = __str(error); } catch (x) {}
-      if (text.length > 4000) text = text.slice(0, 4000) + "... (" + text.length + " characters)";
-      try { __push("exception", text); } catch (x) {}
-      out = { ok: false, error: __wf(text).slice(0, 3000) };
-    } else out = { ok: true };
+    } catch (e) {
+      error = e || new Error("The handler threw " + String(e) + ".");
+    }
+  })();
+  const late = limit ? await __cronLate(work, limit) : (await work, false);
+  closed = true;
+  if (late) return { ok: false, late: true, error: "Stopped after " + __cronDuration(limit) + " (the limit of " + what + ")." };
+  if (!error) return { ok: true };
+  let text = "Error";
+  try { text = __str(error); } catch (x) {}
+  if (text.length > 4000) text = text.slice(0, 4000) + "... (" + text.length + " characters)";
+  try { __push("exception", text); } catch (x) {}
+  return { ok: false, error: __wf(text).slice(0, 3000) };
+}
+`;
+
+const NO_EMAIL_HANDLER = "This app has no email handler: export default { async email(message, env, ctx) { ... } }, or a method async email(message) { ... } in class App.";
+const NO_EMAIL_SEND = "isn't available here. To forward an address, set it to forward (setupEmail address, goesTo forward); to send or answer, use Resend's API with env.RESEND_KEY (\"email\": true in openpolsia.json).";
+
+/** The email operation inside the app's sandbox (both wrappers; EMAIL_OP
+ *  has its body): the app's email handler gets a message like Cloudflare
+ *  Email Routing's (from, to, headers, raw, rawSize, setReject). `call` as
+ *  for a cron's run. Answers {ok, rejected?} or {ok: false, error}: the
+ *  platform keeps the email then. */
+const EMAIL_JS = `async function __email(request, call) {
+  let out, meta, all, at;
+  try {
+    all = new Uint8Array(await request.arrayBuffer());
+    at = all.indexOf(10);
+    meta = JSON.parse(new TextDecoder().decode(all.subarray(0, at)));
+  } catch (e) { meta = null; }
+  if (typeof call !== "function") out = { ok: false, error: ${JSON.stringify(NO_EMAIL_HANDLER)}, noHandler: true };
+  else if (!meta) out = { ok: false, unread: true, error: "The email couldn't be read." };
+  else if (meta.probe) out = { ok: true };
+  else {
+    const raw = all.subarray(at + 1);
+    const headers = new Headers();
+    for (const h of meta.headers || []) {
+      try { headers.append(h[0], h[1]); } catch (e) {
+        try { headers.append(h[0], String(h[1]).replace(/[^\\x20-\\x7e]/g, "?")); } catch (x) {}
+      }
+    }
+    let rejected = null;
+    const message = {
+      from: String(meta.from || ""), to: String(meta.to || ""), headers, raw: new Response(raw).body, rawSize: raw.byteLength, canBeForwarded: false,
+      setReject(reason) { rejected = reason === undefined ? "" : String(reason); },
+      async forward() { throw new Error(${JSON.stringify("message.forward() " + NO_EMAIL_SEND)}); },
+      async reply() { throw new Error(${JSON.stringify("message.reply() " + NO_EMAIL_SEND)}); }
+    };
+    out = await __limited((waitUntil) => call(message, waitUntil), meta.timeoutMs, "one email");
+    if (out.ok && rejected !== null) out.rejected = __wf(rejected).slice(0, 1000);
   }
   return __attachLogs(new Response(JSON.stringify(out), { headers: { "content-type": "application/json" } }));
 }
@@ -1720,6 +1764,14 @@ function __wrapObject(Base, cls) {
         let res;
         if (size > LIMIT) res = json({ ok: false, error: "This app's database is full: its crons pause until data is deleted (runAppScript)." });
         else res = await __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
+        res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
+        return __withUsage(res);
+      }
+      // An email for the app (email/app-email.ts): kept by the platform while the database is full
+      if (op === "${EMAIL_OP}") {
+        let res;
+        if (size > LIMIT) res = json({ ok: false, error: "This app's database is full: it takes no email until data is deleted (runAppScript)." });
+        else res = await __email(request, typeof this.email === "function" ? (message, waitUntil) => this.email(message, this.env, { waitUntil, passThroughOnException() {} }) : null);
         res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
         return __withUsage(res);
       }
@@ -3528,6 +3580,11 @@ if (typeof target === "function") {
     async fetch(request) {
       __bindCtx(request, this.ctx);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
+      if (request.headers.get("${OP_HEADER}") === "${EMAIL_OP}") return __email(request, typeof this.email === "function" ? (message, waitUntil) => {
+        // (this.ctx is this email's own: its waitUntil work is part of the run too)
+        try { Object.defineProperty(this.ctx, "waitUntil", { value: waitUntil, configurable: true }); } catch (e) {}
+        return this.email(message, this.env, { waitUntil, passThroughOnException() {}, props: this.ctx && this.ctx.props, cache: this.ctx && this.ctx.cache });
+      } : null);
       // (its env was made before the request: no calls in the numbers)
       const t = __timed(request, null);
       if (t) request = t.request;
@@ -3544,6 +3601,7 @@ if (typeof target === "function") {
       const e = __envFor(t ? t.env : env);
       __ctxCache(ctx, env);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props, cache: ctx && ctx.cache }) : null);
+      if (request.headers.get("${OP_HEADER}") === "${EMAIL_OP}") return __email(request, target && typeof target.email === "function" ? (message, waitUntil) => target.email(message, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props, cache: ctx && ctx.cache }) : null);
       let res;
       try {
         if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");
@@ -3611,6 +3669,7 @@ ${classes.includes(QUEUE_CLASS) ? `${QUEUE_STORE_JS.replace("__QUEUE_CONSUMERS__
 ${Object.keys(r2).length ? R2_JS : ""}
 ${LOG_CAPTURE_JS}
 ${SCHEDULED_JS}
+${EMAIL_JS}
 ${SCRIPT_OPS_JS}
 ${MOVE_OPS_JS}
 const LIMIT = ${o.soft}, HARD = ${o.hard};

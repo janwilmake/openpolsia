@@ -1990,6 +1990,17 @@ export class CompanyDO extends DurableObject<Env> {
         )
       );
     }
+    // --- Mail to an app (internal: email/app-email.ts): the email for its
+    // handler (EMAIL_OP's body, streamed on), and a line in its log when the
+    // company inbox has it instead ---
+    if (url.pathname === "/app-email" && request.method === "POST") {
+      return Response.json(await this.apps.deliverEmail(url.searchParams.get("app") || "", url.searchParams.get("rule") || "", request.body, request.headers.has("x-mail-built")));
+    }
+    if (url.pathname === "/app-email/kept" && request.method === "POST") {
+      const b = await request.json<{ why?: unknown }>().catch(() => ({}) as { why?: unknown });
+      await this.apps.emailKept(url.searchParams.get("app") || "", url.searchParams.get("rule") || "", String(b.why || ""));
+      return Response.json({ ok: true });
+    }
     if (url.pathname === "/phone/changed" && request.method === "POST") {
       // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts)
       forgetSwitch();

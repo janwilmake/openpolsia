@@ -134,6 +134,8 @@ export interface MailDomainRow {
   /** Mail to an address without a rule (mail-routes.ts) */
   catch_all: string;
   catch_all_forward: string | null;
+  /** With catch_all app: its name (migration 0182) */
+  catch_all_app: string | null;
   /** When we wrote its DMARC policy, once (mail-dns.ts) */
   dmarc_set_at?: string | null;
   /** The DMARC value meant while the old host's is gone and ours not in yet (mail-dns.ts) */
