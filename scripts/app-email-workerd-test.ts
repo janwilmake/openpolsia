@@ -31,9 +31,9 @@ export class Company extends DurableObject {
   async fetch(request) {
     const shape = new URL(request.url).searchParams.get("shape");
     if (shape === "refuses") { await request.body.cancel().catch(() => {}); return Response.json({ ok: false, error: "refused" }); }
-    const appClass = shape === "app";
-    const worker = this.env.LOADER.get(shape, () => ({ compatibilityDate: "2026-11-01", mainModule: WRAPPER_MODULE, env: {}, modules: { "index.js": { js: APPS[shape] }, [WRAPPER_MODULE]: { js: wrapperSource({ soft: 1e9, hard: 2e9, classes: appClass ? ["App"] : [], appClass, entry: "index.js" }) } } }));
-    const target = appClass ? this.ctx.facets.get("App:main", () => ({ class: worker.getDurableObjectClass("App") })) : worker.getEntrypoint();
+    const appClass = shape === "app" || shape === "full";
+    const worker = this.env.LOADER.get(shape, () => ({ compatibilityDate: "2026-11-01", mainModule: WRAPPER_MODULE, env: {}, modules: { "index.js": { js: APPS[appClass ? "app" : shape] }, [WRAPPER_MODULE]: { js: wrapperSource({ soft: shape === "full" ? 1 : 1e9, hard: 2e9, classes: appClass ? ["App"] : [], appClass, entry: "index.js" }) } } }));
+    const target = appClass ? this.ctx.facets.get(shape, () => ({ class: worker.getDurableObjectClass("App") })) : worker.getEntrypoint();
     const res = await target.fetch(new Request("https://openpolsia.internal/__openpolsia/email", { method: "POST", headers: { [OP_HEADER]: EMAIL_OP }, body: request.body, duplex: "half" }));
     return Response.json({ ...(await res.json()), logs: parseLogHeader(res.headers.get(LOG_HEADER)).map((l) => l.text) });
   }
@@ -89,7 +89,11 @@ try {
       assert.deepEqual([late.ok, late.late], [false, true]);
     });
   }
-  await test("no handler, or an object that doesn't read the message: an answer, not a hang", async () => {
+  await test("no handler, a full database, or an object that doesn't read the message: an answer, not a hang", async () => {
+    const full = await send("full", "a@x.example", 5_000_000);
+    assert.equal(full.ok, false);
+    assert.match(full.error, /database is full/);
+    assert.deepEqual(full.logs, [], "its handler didn't run");
     assert.equal((await send("none", "a@x.example", 5_000_000)).noHandler, true);
     assert.equal((await send("refuses", "a@x.example", 5_000_000)).error, "refused");
   });
