@@ -20,7 +20,7 @@
 //   button asks the founder's AI in the chat, which then shows the risk.
 import type { Env } from "../../platform/types";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
-import { chatGptNetworks } from "../../mcp/mcp-chatgpt";
+import { networksFor } from "../../mcp/mcp-claude";
 import { NETWORK_LABEL, companyAccounts, type AccountRow, type SocialNetwork } from "./social";
 import { linkConnectable, ownAccount, whoOf } from "./social-link";
 import { UNIPILE_LABEL, UNIPILE_OFFERED, unipileConnectOn, unipileMonthly } from "./unipile";
@@ -86,10 +86,10 @@ const rowText = (r: SocialRow) =>
       : `${r.label}: ${r.again ? "connect again" : "not connected"} (no account yet? ${r.signUp})`;
 
 /** connectSocial with nothing else, for a company the caller may see. */
-export async function socialAppCall(env: Env, x: { company: { id: string; slug: string; name: string }; panel: boolean; chatgpt?: boolean }): Promise<McpCallAnswer> {
+export async function socialAppCall(env: Env, x: { company: { id: string; slug: string; name: string }; panel: boolean; chatgpt?: boolean; claude?: boolean }): Promise<McpCallAnswer> {
   const all = socialRows(env, await companyAccounts(env.DB, x.company.id));
-  // ChatGPT: no row to connect a network with a pasted password (mcp-chatgpt.ts)
-  const rows = x.chatgpt ? all.filter((r) => r.state === "connected" || chatGptNetworks([r.network]).length) : all;
+  // ChatGPT and Claude: no row to connect a network they open no page for (mcp-claude.ts networksFor)
+  const rows = all.filter((r) => r.state === "connected" || networksFor(x, [r.network]).length);
   const open = rows.filter((r) => r.state === "connect").map((r) => r.network);
   const connected = rows.filter((r) => r.state === "connected").length;
   const unipile = unipileConnectOn(env) ? { networks: UNIPILE_OFFERED.map((n) => UNIPILE_LABEL[n]), price: `${unipileMonthly()} a month per account` } : null;
@@ -100,6 +100,8 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   const text = [
     `Social accounts of ${x.company.name}:`,
     ...rows.map((r) => `- ${rowText(r)}`),
+    // Stopped working, and no button for it here (mcp-claude.ts)
+    ...(x.claude ? all.filter((r) => r.again && !rows.includes(r)).map((r) => `- ${r.label}: the connection stopped working; it can be connected again with another AI app (not Claude or ChatGPT)`) : []),
     x.panel
       ? open.length
         ? "A panel shows the founder these rows: each button opens the social link, where they (on any device) or someone they send it to connect. Nothing to do until they say they're done; socialMedia accounts then shows what is connected."

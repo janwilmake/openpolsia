@@ -6,6 +6,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { aiStepOf, alive, dashboardPlace, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { connectPage, connectPost } from "../src/platform/connect-setup";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
 import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
 import { signedInPage } from "../src/platform/pages/account-pages";
@@ -568,6 +569,28 @@ await test("/connect's rows: a check for what is done, one button for what isn't
     // (a long name without a space, for the phone picture)
     if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, `connect-${b.id}-long.html`), signedInPage({ title: "Set up", brand: b, email: "a@example.com", body: connectBody(view({ company: { id: "c1", slug: "x", name: "Supercalifragilisticexpialidociouspotterystudio" + "x".repeat(30) } }), b), scripts: [], approvals: 0 }));
   }
+});
+
+await test("/connect with Claude as the connection used last: no Bluesky button, a POST for it refused; with another AI it is there", async () => {
+  const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('ubs', 'ubs', 'bsky@example.com', 1, ?, ?)`).run(at(9), at(9));
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, source_input, created_at) VALUES ('cbs', 'ubs', 'Bsky Co', 'bsky-co', 'agent', '', ?)`).run(at(9));
+  const grant = (id: string, client: string, used: string) =>
+    main.prepare(`INSERT INTO mcp_grant (id, user_id, preset, client_id, client_name, created_at, last_used_at) VALUES (?, 'ubs', 'full', ?, ?, ?, ?)`).run(id, client, "AI", at(9), used);
+  grant("g-other", "dcr_other", at(5));
+  const e = { ...env, BETTER_AUTH_SECRET: "x".repeat(40) } as any;
+  const page = async () => {
+    const r = await connectPage(e, { userId: "ubs", url: new URL("https://firmkit.ai/connect?company=bsky-co"), brand: BRANDS.firmkit, routines: { clients: [] } as any });
+    assert.ok("body" in r);
+    return r.body;
+  };
+  const post = (network: string) => connectPost(e, { userId: "ubs", fields: new URLSearchParams({ company: "cbs", network }), origin: "https://firmkit.ai" });
+  assert.match(await page(), /bluesky/i);
+  assert.match(JSON.stringify(await post("bluesky")), /"to":"\/connect\/bluesky\//);
+  grant("g-claude", "https://claude.ai/oauth/mcp-oauth-client-metadata", at(1));
+  assert.doesNotMatch(await page(), /bluesky/i);
+  assert.match(JSON.stringify(await post("bluesky")), /can't be connected through Claude for now/);
+  assert.match(JSON.stringify(await post("mastodon")), /"to":"\/connect\/mastodon\//, "the others stay");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

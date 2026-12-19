@@ -39,7 +39,7 @@ export interface Capability {
 export const NETWORK_STATUS: { id: string; status: "live" | "review"; note: string }[] = [
   { id: "linkedin", status: "live", note: "Your profile. A company page waits for LinkedIn's approval" },
   { id: "x", status: "live", note: "Posts, threads and images" },
-  { id: "bluesky", status: "live", note: "With an app password, never your own" },
+  { id: "bluesky", status: "live", note: "With an app password, never your own; for now not from Claude or ChatGPT" },
   { id: "mastodon", status: "live", note: "Any server: you type yours" },
   { id: "telegram", status: "live", note: "A channel, through your own bot" },
   { id: "discord", status: "live", note: "A channel, through its webhook" },

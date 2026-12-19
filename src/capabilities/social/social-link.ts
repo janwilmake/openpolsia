@@ -42,7 +42,8 @@ import { brandOf, type Brand } from "../../platform/brand";
 import { companyWithRole, withMembers } from "../../platform/members";
 import { connectableByAnyone } from "../../platform/business-fit";
 import { liveGrant } from "../../mcp/grants";
-import { chatGptNetworks, chatGptRefusal } from "../../mcp/mcp-chatgpt";
+import { chatGptRefusal } from "../../mcp/mcp-chatgpt";
+import { claudeRefusal, networksFor } from "../../mcp/mcp-claude";
 import { readCapped } from "../../mcp/mcp-secret";
 import { NETWORK_FORM_ACTION, SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { activeOwnDomains, appAddress, websiteAddress } from "../hosting/app-address";
@@ -445,9 +446,9 @@ export function socialLinkTools(ctx: ToolContext) {
           };
         }
         const asked = networks?.length ? SOCIAL_NETWORKS.filter((n) => networks.includes(n)) : [...DEFAULT_LINK_NETWORKS];
-        // No page that asks for a password or a token from ChatGPT (mcp-chatgpt.ts)
-        const wanted = ctx.mcp.chatgpt ? chatGptNetworks(asked) : asked;
-        if (asked.length && !wanted.length) return { error: chatGptRefusal(ctx.mcp.origin, "socialLink") };
+        // No page that asks for a password from ChatGPT or Claude (mcp-claude.ts networksFor)
+        const wanted = networksFor(ctx.mcp, asked);
+        if (asked.length && !wanted.length) return { error: ctx.mcp.chatgpt ? chatGptRefusal(ctx.mcp.origin, "socialLink") : claudeRefusal(ctx.mcp.origin) };
         if (!wanted.length) return { error: "networks: one or more networks." };
         let chosen: { id: string; slug: string; name: string }[] = [];
         if (companies?.length) {
@@ -501,6 +502,7 @@ export function socialLinkTools(ctx: ToolContext) {
           link: id,
           businesses: chosen.map((c) => ({ company: c.slug, name: c.name })),
           networks: wanted,
+          ...(ctx.mcp.claude && networks?.length && wanted.length < asked.length ? { leftOut: claudeRefusal(ctx.mcp.origin) } : {}),
           ...(comingNow.length ? { coming: comingNow, comingNote: "Not open to everyone yet (each network's app review): the page shows them as coming, and they can be connected once it is." } : {}),
           expiresAt: new Date(expires).toISOString(),
           ...(replaced.length ? { replaced: replaced.map((r) => r.id) } : {}),

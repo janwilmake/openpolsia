@@ -21,7 +21,7 @@ import { blueskyHandle, blueskyRef, blueskyReplyPost, blueskySession, call, mark
 
 export const BSKY_CHAT_PROXY = "did:web:api.bsky.chat#bsky_chat";
 export const BSKY_DM_NOTE =
-  "Bluesky DMs aren't read: this app password doesn't allow DMs. In Bluesky: Settings → Privacy and security → App passwords → Add, with \"Allow access to your direct messages\" on; then connectSocial bluesky again with it.";
+  "Bluesky DMs aren't read: this connection doesn't allow DMs. They are once the founder connects Bluesky again (connectSocial) with access to direct messages on.";
 const DAY_MS = 86400_000;
 /** DM conversations read per poll at most (each one more request), the
  *  oldest news first: the rest at the next poll */

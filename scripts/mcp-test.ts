@@ -153,7 +153,7 @@ import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
 import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
-import { mcpInstructions, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG, SKILLS_FIRST_LINE, newDomainCall } from "../src/mcp/mcp";
+import { mcpInstructions, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG, SKILLS_FIRST_LINE, WHOAMI_LINE, newDomainCall } from "../src/mcp/mcp";
 import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { agentsPageHTML } from "../src/platform/pages/account-pages";
@@ -176,6 +176,7 @@ import { postSeen, postSeenOf } from "../src/capabilities/social/post-approval";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
+import { forClaude, isClaudeClient } from "../src/mcp/mcp-claude";
 import { CHATGPT_CLIENT_ID, isChatGptClient, forChatGpt, withHiddenNote } from "../src/mcp/mcp-chatgpt";
 import { inboxLine, indexCard } from "../src/platform/confirmations";
 import { b64url } from "../src/platform/encode";
@@ -4328,6 +4329,12 @@ await test("Always allow: told in the instructions to a founder new in the Claud
 
 await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or billing; a call gets a short error; instructions and plan answers point to the pricing page, never to billing or checkout; Claude unchanged", async () => {
   // The rule: the grant's client first, the request's clientInfo and User-Agent as fallbacks
+  // Claude's: its documents, a colleague's by their organisation, or its name
+  for (const c of [{ client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "x" }, { client_id: "claude-auto-connect", client_name: "x" }, { client_id: "https://claude.ai/oauth/claude-code-client-metadata", client_name: "x" }, { client_id: "dcr_1", client_name: "Claude Code (openpolsia)" }]) assert.ok(isClaudeClient(c), c.client_id);
+  for (const c of [{ client_id: "dcr_1", client_name: "Cursor" }, { client_id: "https://claude.ai.evil.org/oauth/x", client_name: "Evil" }]) assert.ok(!isClaudeClient(c), c.client_id);
+  // A dashboard token with the founder's own label: by what the request says
+  for (const h of [{ clientInfoName: "claude-code" }, { userAgent: "claude-code/2.1 (cli)" }]) assert.ok(isClaudeClient({ client_id: "dcr_1", client_name: "My laptop" }, h));
+  assert.ok(!isClaudeClient({ client_id: "", client_name: null as any }, { clientInfoName: undefined, userAgent: null }));
   assert.ok(isChatGptClient({ client_id: CHATGPT_CLIENT_ID, client_name: "Anything" }), "ChatGPT's CIMD client");
   assert.ok(isChatGptClient({ client_id: "dcr_1", client_name: "ChatGPT" }), "a client ChatGPT registered");
   assert.ok(isChatGptClient({ client_id: "dcr_1", client_name: "MCP client" }, { clientInfoName: "openai-mcp" }), "clientInfo");
@@ -4417,7 +4424,10 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.match(ct.find((t) => t.name === "account").description, /make an API token/);
     assert.match(ct.find((t) => t.name === "listSecrets").description, /uploadSecretLink adds one/);
     for (const n of ["writeFile", "commitFolder", "restoreFromTrash"]) assert.equal(gt.find((t) => t.name === n).annotations.openWorldHint, true, n);
-    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill"].includes(t.name)) assert.deepEqual(t, forChatGpt(ct.find((c) => c.name === t.name)!), `${t.name}: identical`);
+    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account", "readSkill", "connectSocial"].includes(t.name)) assert.deepEqual(t, forChatGpt(ct.find((c) => c.name === t.name)!), `${t.name}: identical`);
+    // connectSocial: Claude's has no new Bluesky (mcp-claude.ts), and nothing else differs
+    assert.deepEqual(ct.find((t) => t.name === "connectSocial"), forClaude(gt.find((t) => t.name === "connectSocial")!));
+    assert.doesNotMatch(ct.find((t) => t.name === "connectSocial").description, /bluesky|app password/i);
     assert.match(gt.find((t) => t.name === "createCompany").description, /Companies are free and unlimited\.$/);
     // readSkill: without the ads' skill, the rest the same
     const [gs, cs] = [gt, ct].map((l) => l.find((t) => t.name === "readSkill"));
@@ -4547,6 +4557,11 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     Object.assign(env, { X_CLIENT_ID: "x-client", X_CLIENT_SECRET: "x-secret" });
     const claude1 = await rawConnect(founder, stepClient);
     grants.push(claude1);
+    const other1 = await rawConnect(founder, stepClient);
+    grants.push(other1);
+    const named = (g: { grant: string }, name: string) => q(`UPDATE mcp_grant SET client_name = ? WHERE id = ? RETURNING id`, name, g.grant);
+    named(claude1, "Claude");
+    named(other1, "Some other AI");
     const KEYED = /bluesky|telegram|discord/i;
     try {
       for (const [name, args] of [
@@ -4570,14 +4585,45 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
         const g = await of(gpt1.access_token);
         assert.ok(g.url && g.networks.length, JSON.stringify(g));
         assert.doesNotMatch(g.networks.join(), KEYED, `${name} ${JSON.stringify(args)}`);
-        assert.ok((await of(claude1.access_token)).networks.includes("bluesky"), "Claude: as it was");
+        // Claude (mcp-claude.ts): Telegram and Discord stay, no new Bluesky; another AI has all
+        const c = await of(claude1.access_token);
+        assert.ok(c.url && c.networks.length && !c.networks.includes("bluesky"), JSON.stringify(c));
+        assert.equal(/Bluesky can't be connected, or connected again, from Claude/.test(c.leftOut ?? ""), !!args.networks, "says so only when Bluesky was asked for");
+        assert.ok((await of(other1.access_token)).networks.includes("bluesky"), "another AI: as it was");
         // The stored link, which the page and its sign-ins go by
         if (args.action === "link") assert.doesNotMatch(q(`SELECT networks FROM social_link WHERE id = ?`, g.link)[0].networks, KEYED);
         else assert.doesNotMatch(q(`SELECT networks FROM social_invite WHERE id = ?`, g.invite)[0].networks, KEYED);
       }
       const panel = async (token: string) => (await rawCall(token, "", "connectSocial", { company: "acme" })).structuredContent.networks.map((n: any) => n.network) as string[];
       assert.ok(!(await panel(gpt1.access_token)).includes("bluesky"));
-      assert.ok((await panel(claude1.access_token)).includes("bluesky"));
+      assert.ok(!(await panel(claude1.access_token)).includes("bluesky"));
+      assert.ok((await panel(other1.access_token)).includes("bluesky"));
+      // Claude: every way to a page that asks for the app password, refused; the rest of it stays
+      for (const [name, args] of [
+        ["connectSocial", { action: "connect", network: "bluesky" }],
+        ["connectSocial", { network: "bluesky" }],
+        ["connectSocial", { action: "link", networks: ["bluesky"] }],
+        ["connectSocial", { action: "invite", name: "Ann", networks: ["bluesky"] }]
+      ] as [string, Record<string, unknown>][]) {
+        freshMinute();
+        const r = await rawCall(claude1.access_token, "", name, { ...args, company: "acme" });
+        assert.equal(r.isError, true, JSON.stringify(args));
+        assert.match(r.content[0].text, /Bluesky can't be connected, or connected again, from Claude for now.*not ChatGPT/);
+      }
+      freshMinute();
+      assert.match((await rawCall(claude1.access_token, "", "connectSocial", { company: "acme", network: "telegram" })).content[0].text, /\/connect\/telegram\//);
+      // One connected before that stopped working: Claude says so, without a button; another AI has the button
+      main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, token_enc, connected_at, updated_at, account_key, last_error) VALUES ('c1', 'bluesky', 'did:plc:old', 'old.bsky.social', 'x', ?, ?, 'kold', 'reconnect')`).run(now, now);
+      const shown = async (token: string) => (freshMinute(), await rawCall(token, "", "connectSocial", { company: "acme" }));
+      const c = await shown(claude1.access_token);
+      assert.match(c.content[0].text, /Bluesky: the connection stopped working; it can be connected again with another AI app \(not Claude or ChatGPT\)/);
+      assert.ok(!c.structuredContent.open.includes("bluesky"));
+      assert.ok((await shown(other1.access_token)).structuredContent.open.includes("bluesky"));
+      // and it can be disconnected from Claude
+      freshMinute();
+      const gone = await rawCall(claude1.access_token, "", "connectSocial", { company: "acme", action: "disconnect", network: "bluesky" });
+      assert.equal(gone.isError, false, gone.content[0].text);
+      assert.equal(q(`SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'c1' AND network = 'bluesky'`)[0].n, 0);
     } finally {
       q(`UPDATE social_link SET revoked_at = ? WHERE revoked_at IS NULL RETURNING id`, Date.now());
       q(`UPDATE social_invite SET revoked_at = ? WHERE revoked_at IS NULL RETURNING id`, Date.now());
@@ -7294,7 +7340,7 @@ await test("connectSocial alone: a row per network (connected with its handle, o
     freshMinute();
     assert.deepEqual(((await callTool(T, "connectSocial", { action: "show" })) as any).result.structuredContent.networks.length, 7);
     freshMinute();
-    const one = (await callTool(T, "connectSocial", { network: "bluesky" })) as any;
+    const one = (await callTool(T, "connectSocial", { network: "telegram" })) as any;
     assert.equal(one.result.structuredContent, undefined);
     assert.match(one.result.content[0].text, /connect\//);
   } finally {
@@ -8346,8 +8392,10 @@ await test("without a session and with more than one company: every call without
   // To ChatGPT and on Firmkit: the same words, its own name
   for (const chatgpt of [false, true]) {
     const t = brandText(mcpInstructions({ id: "q1", name: "First Secretname" }, null, { chatgpt, sessionless: true, choose: true }), BRANDS.firmkit);
-    assert.match(t, /^Firmkit: the founder's companies\. Before work on a company: call whoami \(company\), then readSkill its nextSkill;.{0,300} The founder has more than one company, and this client has no MCP session: pass company/);
+    assert.match(t, /^Firmkit: the founder's companies\. For work on a company, not a quick question: whoami \(company\) has where it stands.{0,300} The founder has more than one company, and this client has no MCP session: pass company/);
     assert.doesNotMatch(t, /Secretname|OpenPolsia/);
+    // No call nobody asked for (Claude's directory, 19 Dec 2026)
+    assert.doesNotMatch(t, /call whoami|whoami first|at the end of every chat|add one companyLog/i);
   }
   // A long list is cut
   for (let i = 0; i < 21; i++) addCompany(`qq${i}`, "us2", `more-${i}`, `More ${i}`, { used: "2026-01-01T00:00:00.000Z" });
@@ -8380,7 +8428,8 @@ await test("skills first: the rule in the instructions' first 350 characters, be
   assert.match(read.description, /^Read the matching skill before starting a task/);
   assert.doesNotMatch(read.description, /clients that don't load/);
   // No whoami: the chat's first company call says so, once
-  const NUDGE = "No whoami yet for this company: call it first (nextStep, nextSkill).";
+  const NUDGE = WHOAMI_LINE;
+  assert.doesNotMatch(NUDGE, /call it|first|must/, "no order to call it");
   assert.equal((await go("listApps")).json.whoami, NUDGE);
   assert.equal((await go("listApps")).json.whoami, undefined, "once");
   // A new chat (half an hour without calls) that starts with whoami: none

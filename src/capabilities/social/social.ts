@@ -1915,7 +1915,7 @@ const networkSchema = z
 const MINUTES = CONNECT_LINK_TTL_MS / 60_000;
 /** What the founder does on a connect link, where it isn't "sign in and allow posting" */
 const CONNECT_HOW: Partial<Record<SocialNetwork, string>> = {
-  bluesky: "enter their Bluesky handle and an app password (Bluesky: Settings → Privacy and security → App passwords)",
+  bluesky: "enter their Bluesky handle and an app password (Bluesky: Settings → Privacy and security → App passwords; for DMs in the inbox with \"Allow access to your direct messages\" on)",
   mastodon: "type their Mastodon server (e.g. mastodon.social), sign in there and allow posting",
   linkedin_page: "sign in at LinkedIn as an administrator of the company's page, allow posting and pick the page"
 };
