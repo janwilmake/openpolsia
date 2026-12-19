@@ -269,12 +269,15 @@ await test("off until each app's id and secret are set: connectSocial, disconnec
   setKeys(true);
 });
 
-await test("META_TEST_COMPANIES: only those companies get a link, an invite and a connected account; a link or sign-in made before it stops; other networks and connected accounts stay", async () => {
+await test("META_TEST_COMPANIES: only those companies get a link and an invite; a link, an invite or a sign-in made before it stops; other networks stay", async () => {
   const linkedin = async () => (await tool("connectSocial", { network: "linkedin" })).json.error ?? "";
   const before = await linkedin();
   // Made while it was open, used after the switch
   const early = (await tool("connectSocial", { network: "threads" })).json.url as string;
   const started = await go("facebook");
+  const invite = (await tool("inviteSocial", { name: "Anna", networks: ["threads"] })).json.url as string;
+  const invitePage = async () => (await call(invite)).text();
+  assert.match(await invitePage(), /value="threads"/);
   for (const list of ["", "c2, c3"]) {
     env.META_TEST_COMPANIES = list;
     for (const network of ["threads", "instagram", "facebook"]) assert.match((await tool("connectSocial", { network })).json.error, /^Not available yet: /, network);
@@ -283,6 +286,7 @@ await test("META_TEST_COMPANIES: only those companies get a link, an invite and 
     assert.equal((await tool("inviteSocial", { name: "Anna", networks: ["instagram", "facebook"] })).isError, true);
     assert.equal(await linkedin(), before, "another network isn't touched");
   }
+  assert.ok(!/value="threads"/.test(await invitePage()), "an invite sent before: no longer offered");
   assert.equal((await call(early, { headers: { cookie: founder } })).status, 503);
   seen.length = 0;
   assert.equal((await callback("facebook", started.to.searchParams.get("state")!)).status, 503);
@@ -290,7 +294,7 @@ await test("META_TEST_COMPANIES: only those companies get a link, an invite and 
   env.META_TEST_COMPANIES = "c9, c1";
   for (const network of ["threads", "instagram", "facebook"]) assert.equal((await tool("connectSocial", { network })).isError, false, network);
   delete env.META_TEST_COMPANIES;
-  main.exec("DELETE FROM social_connect_link; DELETE FROM social_oauth_state");
+  main.exec("DELETE FROM social_connect_link; DELETE FROM social_oauth_state; DELETE FROM social_invite");
 });
 
 // ---------- Threads ----------
@@ -515,6 +519,11 @@ await test("Facebook pick: another account, a cross-site post and a Page not lis
   assert.equal((await pick(`choice=${choice}&page=200000000000002`, other)).status, 400, "not another account's choice");
   assert.equal((await pick(`choice=${choice}&page=200000000000002`, founder, "cross-site")).status, 403);
   assert.equal((await pick(`choice=${choice}&page=200000000000003`)).status, 400, "a Page that wasn't offered");
+  // Signed in before META_TEST_COMPANIES left this company out: nothing stored
+  env.META_TEST_COMPANIES = "c2";
+  assert.equal((await pick(`choice=${choice}&page=200000000000002`)).status, 503);
+  assert.equal(acct("facebook"), undefined);
+  delete env.META_TEST_COMPANIES;
   assert.equal(q("SELECT COUNT(*) AS n FROM social_page_choice")[0].n, 1, "none of those used the choice");
   const r = await pick(`choice=${choice}&page=200000000000002`);
   assert.equal(r.status, 200);

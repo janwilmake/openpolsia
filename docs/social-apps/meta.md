@@ -57,7 +57,7 @@ Each callback checks Meta's `signed_request` with that app's secret, deletes eve
 
 Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Threads needs nothing per account. Each event is checked against its own app's secret (`X-Hub-Signature-256`; Pages and Instagram: the Meta app's, Threads: its own) before it is read.
 
-**Claude, before the recording:** `META_APP_ID`, `META_APP_SECRET`, `INSTAGRAM_LOGIN_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN` and `META_INBOX=1` on prod; migrations `0141_social_inbox.sql` and `0142_meta_inbox.sql` applied. **`META_TEST_COMPANIES` goes on first**: the ids (comma-separated) of "Firmkit Review" and "Firmkit". Only those companies can then connect Instagram, Facebook and Threads; everyone else still reads "pending approval", since Meta would refuse them.
+**Claude, before the recording:** `META_APP_ID`, `META_APP_SECRET`, `INSTAGRAM_LOGIN_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN` and `META_INBOX=1` on prod; migrations `0141_social_inbox.sql` and `0142_meta_inbox.sql` applied. **`META_TEST_COMPANIES` goes on first**: the ids (comma-separated) of "Firmkit Review" and "Firmkit". Until "Firmkit Review" exists (section 2) only Firmkit's; its id is added before Jan connects. Only those companies can then connect Instagram, Facebook and Threads; everyone else still reads "pending approval", since Meta would refuse them.
 
 ## 2. Test accounts (20 min)
 
@@ -143,6 +143,6 @@ If Meta writes that the Google sign-in asked for a code, reply with a fresh code
 ## After approval
 
 1. Jan: App Mode → **Live**.
-2. Claude: delete `META_TEST_COMPANIES` (every company can connect), and set the three networks to `everyone` in `src/platform/business-fit.ts`.
+2. Claude: delete `META_TEST_COMPANIES` (every company can connect), and set the three networks to `everyone` in `src/platform/business-fit.ts`; then the public pages that still say "waiting for Meta" or "soon": `src/platform/pages/capabilities.ts`, `guides.ts` and `for-doors.ts`.
 3. Claude: keys stay as set; `META_LOGIN_CONFIG_ID` only if a Facebook Login for Business configuration is used (then its permissions must include all the Page permissions above: they replace our scope).
 4. Claude: one approved post and one reply per network from Firmkit's own accounts; founders connected before get a hint to connect again (`socialMedia accounts` shows it).

@@ -893,6 +893,8 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     .bind(id, ...actors, network, Date.now())
     .first<ChoiceRow>();
   if (!row) return state("Not connected", `This choice expired, was used, or isn't yours. ${again}`, 400);
+  // Signed in before META_TEST_COMPANIES was set: nothing stored (the choice expires by itself)
+  if (isMetaNetwork(network) && !connectOpen(env, network, row.company_id)) return state("Not available yet", notAvailable(network), 503);
   let kept: unknown = null;
   try {
     kept = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, PAGES_NAME(network), row.pages_enc)) || "null");
