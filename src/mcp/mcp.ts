@@ -612,12 +612,13 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   const isInitialize = msg.method === "initialize";
   // A ChatGPT connection (mcp-chatgpt.ts): without the Stripe API and
   // billing tools; the plan answers point to the pricing page
-  const chatgpt = isChatGptClient(grant, {
+  const hints = {
     clientInfoName: isInitialize ? msg.params?.clientInfo?.name : msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name,
     userAgent: request.headers.get("user-agent")
-  });
+  };
+  const chatgpt = isChatGptClient(grant, hints);
   // A Claude connection (mcp-claude.ts): no page that asks for Bluesky's app password
-  const claude = !chatgpt && isClaudeClient(grant);
+  const claude = !chatgpt && isClaudeClient(grant, hints);
   // A modern request: served statelessly (no session), its headers must
   // match its body
   const modern = !!version && MCP_MODERN_VERSIONS.includes(version) && !isInitialize;

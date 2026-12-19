@@ -123,10 +123,10 @@ async function sessionCookie(userId: string): Promise<string> {
   return `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
 }
 
-function connect(userId: string, client = "cl"): { token: string; grant: string } {
+function connect(userId: string, client = "cl", name = "Claude"): { token: string; grant: string } {
   const grant = "g_" + userId + "_" + crypto.randomUUID().slice(0, 8);
   const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
-  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', ?, 'Claude', ?)`, grant, userId, client, nowIso);
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', ?, ?, ?)`, grant, userId, client, name, nowIso);
   const hash = createHash("sha256").update("mcp:" + token).digest("hex");
   run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`, hash, grant, client, ORIGIN + "/mcp", Date.now() + 3600_000, Date.now());
   return { token, grant };
@@ -247,7 +247,7 @@ addCompany("c1", "u1", "Acme", "acme");
 addCompany("c2", "u2", "Felt Works", "felt-works");
 run(`UPDATE "company" SET description = 'Hats, mail hats@example.com' WHERE id = 'c1'`);
 run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'admin', 'u1', ?)`, nowIso);
-const ada = connect("u1");
+const ada = connect("u1", "cl", "Cursor"); // (from Claude, /connect has no Bluesky: founder-step-test)
 const bo = connect("u2");
 const cy = connect("u3");
 const live = (company: string) => run(`INSERT OR REPLACE INTO company_app (company_id, name, live) VALUES (?, 'site', 1)`, company);

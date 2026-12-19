@@ -100,6 +100,8 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
   const text = [
     `Social accounts of ${x.company.name}:`,
     ...rows.map((r) => `- ${rowText(r)}`),
+    // Stopped working, and no button for it here (mcp-claude.ts)
+    ...(x.claude ? all.filter((r) => r.again && !rows.includes(r)).map((r) => `- ${r.label}: the connection stopped working; it can be connected again with another AI app (not Claude or ChatGPT)`) : []),
     x.panel
       ? open.length
         ? "A panel shows the founder these rows: each button opens the social link, where they (on any device) or someone they send it to connect. Nothing to do until they say they're done; socialMedia accounts then shows what is connected."

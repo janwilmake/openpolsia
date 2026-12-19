@@ -98,7 +98,7 @@ export async function connectPost(env: Env, o: { userId: string; fields: URLSear
   const last = await lastGrant(env, o.userId);
   const grant = last && (await usableGrant(env, last.id)) ? last.id : null;
   if (!last || !grant) return { error: "Connect your AI first: the link is made for it.", company: back };
-  if (!networksFor(last, [network]).length) return { error: `${NETWORK_LABEL[network]} can't be connected through Claude for now. Another AI app connected to your account can.`, company: back };
+  if (!networksFor(last, [network]).length) return { error: `${NETWORK_LABEL[network]} can't be connected through Claude for now. Another AI app connected to your account can (not ChatGPT).`, company: back };
   if (!(await reserveDailyLimit(env.DB, `social_connect_links:${grant}`, CONNECT_LINKS_PER_DAY))) return { error: `${CONNECT_LINKS_PER_DAY} connect links today is the most. Try again tomorrow.`, company: back };
   const made = await createConnectLink(env.DB, o.origin, { grantId: grant, companyId: company.id, network });
   return { to: made.path };

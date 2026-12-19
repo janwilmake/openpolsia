@@ -4332,6 +4332,9 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
   // Claude's: its documents, a colleague's by their organisation, or its name
   for (const c of [{ client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "x" }, { client_id: "claude-auto-connect", client_name: "x" }, { client_id: "https://claude.ai/oauth/claude-code-client-metadata", client_name: "x" }, { client_id: "dcr_1", client_name: "Claude Code (openpolsia)" }]) assert.ok(isClaudeClient(c), c.client_id);
   for (const c of [{ client_id: "dcr_1", client_name: "Cursor" }, { client_id: "https://claude.ai.evil.org/oauth/x", client_name: "Evil" }]) assert.ok(!isClaudeClient(c), c.client_id);
+  // A dashboard token with the founder's own label: by what the request says
+  for (const h of [{ clientInfoName: "claude-code" }, { userAgent: "claude-code/2.1 (cli)" }]) assert.ok(isClaudeClient({ client_id: "dcr_1", client_name: "My laptop" }, h));
+  assert.ok(!isClaudeClient({ client_id: "", client_name: null as any }, { clientInfoName: undefined, userAgent: null }));
   assert.ok(isChatGptClient({ client_id: CHATGPT_CLIENT_ID, client_name: "Anything" }), "ChatGPT's CIMD client");
   assert.ok(isChatGptClient({ client_id: "dcr_1", client_name: "ChatGPT" }), "a client ChatGPT registered");
   assert.ok(isChatGptClient({ client_id: "dcr_1", client_name: "MCP client" }, { clientInfoName: "openai-mcp" }), "clientInfo");
@@ -4585,7 +4588,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
         // Claude (mcp-claude.ts): Telegram and Discord stay, no new Bluesky; another AI has all
         const c = await of(claude1.access_token);
         assert.ok(c.url && c.networks.length && !c.networks.includes("bluesky"), JSON.stringify(c));
-        assert.equal(/can't be connected from Claude/.test(c.leftOut ?? ""), !!args.networks, "says so only when Bluesky was asked for");
+        assert.equal(/Bluesky can't be connected, or connected again, from Claude/.test(c.leftOut ?? ""), !!args.networks, "says so only when Bluesky was asked for");
         assert.ok((await of(other1.access_token)).networks.includes("bluesky"), "another AI: as it was");
         // The stored link, which the page and its sign-ins go by
         if (args.action === "link") assert.doesNotMatch(q(`SELECT networks FROM social_link WHERE id = ?`, g.link)[0].networks, KEYED);
@@ -4605,12 +4608,22 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
         freshMinute();
         const r = await rawCall(claude1.access_token, "", name, { ...args, company: "acme" });
         assert.equal(r.isError, true, JSON.stringify(args));
-        assert.match(r.content[0].text, /can't be connected from Claude for now/);
+        assert.match(r.content[0].text, /Bluesky can't be connected, or connected again, from Claude for now.*not ChatGPT/);
       }
       freshMinute();
-      assert.doesNotMatch((await rawCall(claude1.access_token, "", "connectSocial", { company: "acme", network: "telegram" })).content[0].text, /from Claude for now/);
+      assert.match((await rawCall(claude1.access_token, "", "connectSocial", { company: "acme", network: "telegram" })).content[0].text, /\/connect\/telegram\//);
+      // One connected before that stopped working: Claude says so, without a button; another AI has the button
+      main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, token_enc, connected_at, updated_at, account_key, last_error) VALUES ('c1', 'bluesky', 'did:plc:old', 'old.bsky.social', 'x', ?, ?, 'kold', 'reconnect')`).run(now, now);
+      const shown = async (token: string) => (freshMinute(), await rawCall(token, "", "connectSocial", { company: "acme" }));
+      const c = await shown(claude1.access_token);
+      assert.match(c.content[0].text, /Bluesky: the connection stopped working; it can be connected again with another AI app \(not Claude or ChatGPT\)/);
+      assert.ok(!c.structuredContent.open.includes("bluesky"));
+      assert.ok((await shown(other1.access_token)).structuredContent.open.includes("bluesky"));
+      // and it can be disconnected from Claude
       freshMinute();
-      assert.doesNotMatch((await rawCall(claude1.access_token, "", "connectSocial", { company: "acme", action: "disconnect", network: "bluesky" })).content[0].text, /from Claude for now/, "one connected before can go");
+      const gone = await rawCall(claude1.access_token, "", "connectSocial", { company: "acme", action: "disconnect", network: "bluesky" });
+      assert.equal(gone.isError, false, gone.content[0].text);
+      assert.equal(q(`SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'c1' AND network = 'bluesky'`)[0].n, 0);
     } finally {
       q(`UPDATE social_link SET revoked_at = ? WHERE revoked_at IS NULL RETURNING id`, Date.now());
       q(`UPDATE social_invite SET revoked_at = ? WHERE revoked_at IS NULL RETURNING id`, Date.now());
