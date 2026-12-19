@@ -53,6 +53,7 @@ import { mastodonText } from "../src/capabilities/social/inbox-mastodon";
 import { mentionsOnPurpose, X_DM_RULE, X_REPLY_RULE } from "../src/capabilities/social/inbox-x";
 import { telegramUpdate } from "../src/capabilities/social/inbox-telegram";
 import { BSKY_CHAT_PROXY, BSKY_DM_NOTE } from "../src/capabilities/social/inbox-bluesky";
+import { GUIDE_PAGES } from "../src/platform/pages/guides";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -1000,6 +1001,18 @@ await test("the daily cron prunes old messages also where nothing new came", asy
   assert.ok(msgByExt("ext-old-cron"));
   assert.ok((await pruneSocialInboxes(env)) >= 1);
   assert.equal(msgByExt("ext-old-cron"), undefined);
+});
+
+await test("the public pages promise DMs only on networks whose provider sends them (X has none yet)", () => {
+  const names: Record<string, string> = { x: "X", bluesky: "Bluesky", mastodon: "Mastodon", telegram: "Telegram" };
+  let lists = 0;
+  for (const [path, page] of Object.entries(GUIDE_PAGES)) {
+    for (const [, list] of page.matchAll(/DMs on ((?:X|Bluesky|Mastodon|Telegram)(?:(?:, (?:and )?| and )(?:X|Bluesky|Mastodon|Telegram)(?![a-z]))*)/g)) {
+      lists++;
+      for (const [n, name] of Object.entries(names)) if (!INBOX_PROVIDERS[n]?.dm) assert.doesNotMatch(list, new RegExp(`(^|[ ,])${name}($|[ ,])`), `${path}: DMs on ${list}`);
+    }
+  }
+  assert.ok(lists >= 2, "the inbox lines were found");
 });
 
 await test("a deleted company: its social_inbox rows go and our Telegram webhooks are dropped", async () => {

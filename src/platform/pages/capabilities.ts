@@ -282,7 +282,7 @@ export const CAPABILITIES: Capability[] = [
     ic: "social",
     colors: ["#ffb4a3", "#c2413a", "#33090a"],
     title: "Social posts your AI drafts, you approve | OpenPolsia",
-    description: "Your AI drafts posts for LinkedIn, X, Bluesky, Mastodon, Telegram and Discord, and answers comments and DMs; each goes out from your own account when you approve it.",
+    description: "Your AI drafts posts for LinkedIn, X, Bluesky, Mastodon, Telegram and Discord, and answers to comments and DMs where the network allows it; each goes out from your own account when you approve it.",
     h1: "Posts your AI drafts. Out when you approve.",
     bullets: ["Your own accounts, connected once", "LinkedIn, X, Bluesky, Mastodon, Telegram, Discord", "You say yes to each post; schedule it if you like"],
     mock: {
