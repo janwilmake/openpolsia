@@ -49,7 +49,7 @@ export const SOCIAL_APP_TOOL: McpToolDef = {
   name: SOCIAL_APP_NAME,
   title: "Social Accounts to Connect",
   description:
-    "A panel for the founder with a tile per network (LinkedIn, X, Bluesky, TikTok, Threads, Instagram, Facebook Page), connected or not, one button each that opens the social link (one page where they, on any device, or someone they send it to, connect), and the network's own sign-up for one they have no account on. Without a panel the same rows come as text. Once one is connected: draft 3 launch posts as post cards.",
+    "A panel for the founder with a tile per network (LinkedIn, X, Bluesky, TikTok, Threads, Instagram, Facebook Page), connected or not, one button each that opens the social link (one page where they, on any device, or someone they send it to, connect), and the network's own sign-up for one they have no account on. Without a panel the same rows come as text.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   _meta: { ui: { resourceUri: SOCIAL_URI, visibility: ["model", "app"] }, "ui/resourceUri": SOCIAL_URI }

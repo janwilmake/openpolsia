@@ -45,7 +45,7 @@ const hints = (t: McpToolDef) => (t as any).annotations as { readOnlyHint: boole
 // Claude's directory refused the connector for both on 19 Dec 2026
 await test("no tool text orders a call the request doesn't need, or says only a click runs a live payment (confirmAction takes a yes in the chat too)", () => {
   const texts = (o: unknown): string[] => (Array.isArray(o) ? o.flatMap(texts) : o && typeof o === "object" ? Object.entries(o).flatMap(([k, v]) => (k === "description" && typeof v === "string" ? [v] : texts(v))) : []);
-  const orders = /call this first|first thing in a chat|(at|once at) the (start|end) of every (chat|session|request)|always call/i;
+  const orders = /call this first|first thing in a chat|(at|once at) the (start|end) of every (chat|session|request)|always call|before starting a task|update it unasked|without being asked|use it after \w+, before|read it before/i;
   for (const t of listed) for (const d of texts(t)) assert.doesNotMatch(d, orders, t.name);
   const say = (n: string) => listed.find((t) => t.name === n)!.description;
   assert.doesNotMatch(say("stripeWrite"), /never runs here|only (their|the founder's) click/);
