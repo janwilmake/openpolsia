@@ -558,7 +558,20 @@ await test("... Ann can, on the post's confirm link from her own AI: at once, an
   assert.match(r.data.approvalUrl, /\/mcp\/approve\/opap_/, r.text);
   const from = seen.length;
   main.exec(`CREATE TABLE IF NOT EXISTS funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', company_id TEXT, first_at TEXT NOT NULL, last_at TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, kind, feature))`);
-  const { html, text } = await click("ann", r.data.approvalUrl);
+  // D1 doesn't answer "is it the first post?": the post must not wait for it, the card is kept first (a restart in between would post it twice)
+  let answer: (v: { u: string }) => void = () => {};
+  const slow = new Promise<{ u: string }>((ok) => (answer = ok));
+  let asked = 0;
+  env.DB = { ...DB, batch: DB.batch?.bind(DB), prepare: (sql: string) => (/NOT EXISTS .*'first_post'/.test(sql) ? (asked++, { bind: () => ({ first: () => slow }) }) : DB.prepare(sql)) };
+  const clicked = await Promise.race([click("ann", r.data.approvalUrl), new Promise<null>((ok) => setTimeout(() => ok(null), 3000))]);
+  env.DB = DB;
+  assert.equal(asked, 1);
+  assert.ok(clicked, "the post waits for D1");
+  const { html, text } = clicked;
+  assert.equal(status(id), "done", "kept before D1 answered");
+  assert.deepEqual(q("SELECT user_id FROM funnel_event WHERE kind = 'first_post'"), []);
+  answer({ u: "bob" });
+  await new Promise((ok) => setTimeout(ok, 50));
   assert.deepEqual(q("SELECT user_id, company_id, hits FROM funnel_event WHERE kind = 'first_post'"), [{ user_id: "bob", company_id: "gamma", hits: 1 }], "the company's first post out: its owner's step moves on (founder-step.ts firstPostOut)");
   assert.match(html, /Music Usage Confirmation/, "TikTok's consent line before the click");
   assert.match(text, /Posted/);

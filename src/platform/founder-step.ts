@@ -247,7 +247,11 @@ function firstPostOpen(m: Milestones, n: Now, now: number): "social" | "post" | 
   const from = [m.company, m.connected ?? n.since].filter((d): d is string => !!d).sort().at(-1);
   if (m.posted || n.client || !from || now - Date.parse(from) >= FIRST_POST_DAYS * DAY) return null;
   const step = m.social ? "post" : m.socialAsked ? null : "social";
-  return step && n.later?.step === step && Date.parse(n.later.until) > now ? null : step;
+  const later = n.later && Date.parse(n.later.until) > now ? n.later : null;
+  if (!step || later?.step === step) return null;
+  // "Later" to a step after it, that day: past the post already (only the last "later" is kept)
+  const past = later && !["card", "payForm", "social"].includes(later.step) && Date.parse(later.until) - LATER_DAYS * DAY >= Date.parse(from);
+  return past ? null : step;
 }
 
 export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boolean } = {}): Place {
@@ -667,6 +671,17 @@ export async function stepLater(db: D1Database, userId: string, step: string, no
 export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<void> {
   const f = (await founders(env, { user: userId, now }))?.get(userId);
   if (f) await keepStep(env.DB, f, now);
+}
+
+/** The same for a company's owner, whoever changed it (an admin who connected
+ *  its account), and for one more person. Never throws. */
+export async function refreshOwner(env: Pick<Env, "DB" | "WAITLIST">, companyId: string | null, also: string | null = null): Promise<void> {
+  try {
+    const c = companyId ? await env.DB.prepare(`SELECT user_id AS u FROM "company" WHERE id = ?`).bind(companyId).first<{ u: string }>() : null;
+    for (const u of new Set([c?.u, also])) if (u) await refreshStep(env, u);
+  } catch (e) {
+    console.error("step not refreshed", String(e).slice(0, 120));
+  }
 }
 
 /** Is the first day's post still open in this company (without: the one used

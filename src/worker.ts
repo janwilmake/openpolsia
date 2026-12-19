@@ -1193,6 +1193,8 @@ const worker = {
       if (request.method === "POST") {
         const fields = new URLSearchParams(await request.text().catch(() => ""));
         const out = await connectPost(env, { userId: session.user.id, fields, origin: connectOrigin(env, url) });
+        // The link asked for: their next step moves on now
+        if ("to" in out) ctx.waitUntil(refreshStep(env, session.user.id).catch((e) => console.error("step not refreshed", String(e).slice(0, 120))));
         if ("to" in out) return new Response(null, { status: 303, headers: { Location: out.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
         error = out.error;
         if (out.company) url.searchParams.set("company", out.company);

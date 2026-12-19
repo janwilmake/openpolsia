@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, founders, placeNow, placeOf, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, founders, placeNow, placeOf, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { connectPage, connectPost } from "../src/platform/connect-setup";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
 import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
@@ -140,6 +140,12 @@ await test("the first post on the first day (Jan, 19 Dec 2026): before the page 
   assert.equal(go({ social: at(0.1) }, later("social")), "post", "connected after all: the post");
   assert.equal(go({ social: at(0.1) }, later("post")), "live");
   assert.equal(go({}, later("social", at(0.01))), "social");
+  // Then "later" to the step after it, the same day: the post doesn't come back (only the last "later" is kept)
+  assert.equal(go({}, later("live", at(-20.95))), "live");
+  assert.equal(go({ social: at(0.1) }, later("live", at(-20.95))), "live");
+  // One said before the first day, or to the card before it: the post is still there
+  assert.equal(go({}, later("live", at(-5))), "social");
+  assert.equal(go({}, later("card", at(-20.95))), "social");
   // A client's company: never a post from the maker's own accounts first
   assert.equal(go({}, { client: true }), "live");
   assert.equal(go({ company: at(200) }), "social");
@@ -433,6 +439,12 @@ await test("the first day, kept rows: a post that went out moves the step at onc
   // Connected, then out: known at once, not at the hourly run, also when that run didn't ask this company
   put("social_account", { company_id: "c-rob", network: "linkedin", account_id: "r1", token_enc: "x", connected_at: at(0.1), updated_at: at(0.1) });
   await refreshStep(env, "rob", NOW);
+  assert.equal(await on(), "post");
+  // An admin who connected it: the owner's step, whoever else is asked for; an unknown company: nothing, no error
+  main.exec(`UPDATE founder_step SET companies = '{"c-rob":{"step":"social","m":{}}}' WHERE user_id = 'rob'`);
+  const real = Date.now;
+  Date.now = () => NOW;
+  try { await refreshOwner(env, "c-rob", "nobody"), await refreshOwner(env, "no-such-company"), await refreshOwner(env, null); } finally { Date.now = real; }
   assert.equal(await on(), "post");
   await firstPostOut(env, "c-rob", NOW);
   assert.equal(await on(), "live");

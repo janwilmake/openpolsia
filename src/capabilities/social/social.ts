@@ -1831,8 +1831,10 @@ async function postTikTok(env: Env, row: AccountRow, text: string, payload: Reco
  *  video and settings; Meta's media). docs: the company's image documents. */
 export async function publishPost(env: Env, companyId: string, channel: string, text: string, payload: Record<string, unknown> = {}, docs?: DocLookup, card?: PostedCard): Promise<Posted> {
   const out = await publishTo(env, companyId, channel, text, payload, docs, card);
-  // The company's first post: the founder's next step moves on (founder-step.ts)
-  if ("url" in out) await firstPostOut(env, companyId);
+  // The company's first post: the founder's next step moves on (founder-step.ts).
+  // Never awaited: the card keeps the post's URL right after this (cards.ts),
+  // and a restart before it would post it a second time
+  if ("url" in out) firstPostOut(env, companyId).catch((e) => console.error("first post not kept", String(e).slice(0, 120)));
   return out;
 }
 
