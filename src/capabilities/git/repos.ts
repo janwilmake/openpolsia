@@ -63,6 +63,7 @@ import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
 import { paywall, type PaywallFeature } from "../../platform/paywall";
 import { filesRepoRoute } from "./files-repo";
+import { within } from "../hosting/app-copies";
 
 /** Repos per company while the owner doesn't pass the card gate
  *  (pricing.ts); none once they do (Jan, 9 Dec 2026) */
@@ -1420,16 +1421,20 @@ const unlisted = (r: RepoRow) => !!r.last_commit && !!r.tree_sha && r.files === 
 
 /** Lists this DO made itself (so a cut one says so), by repo and commit */
 const recounted = new Set<string>();
-/** The lists being made, by repo and commit */
-const listing = new Map<string, Promise<void>>();
+/** The longest one list or head read may take: one that never answers
+ *  (Artifacts, or an object reset in the middle) holds nothing up for longer */
+export const READ_LIMIT = { listMs: 120_000, headMs: 10_000 };
+/** The lists being made, by repo and commit, and until when they count */
+const listing = new Map<string, { made: Promise<void>; until: number }>();
 /** Put the files of the row's last commit in the row: one more than
  *  MAX_COMMIT_FILES means the list was cut off. Needs no lock: it
  *  writes only while that is still the last commit. */
 function listFiles(ctx: RepoCtx, row: RepoRow): Promise<void> {
   const key = row.artifact_name + ":" + row.last_commit;
   const busy = listing.get(key);
-  if (busy) return busy;
-  const made = withRepo(ctx.artifacts!, row.artifact_name, (r) => treeFiles(r, row.artifact_name, row.tree_sha!, MAX_COMMIT_FILES + 1))
+  if (busy && busy.until > Date.now()) return busy.made;
+  const read = withRepo(ctx.artifacts!, row.artifact_name, (r) => treeFiles(r, row.artifact_name, row.tree_sha!, MAX_COMMIT_FILES + 1));
+  const made: Promise<void> = within(read, READ_LIMIT.listMs)
     .then((t) => {
       recounted.add(key);
       ctx.sql.exec(
@@ -1441,25 +1446,34 @@ function listFiles(ctx: RepoCtx, row: RepoRow): Promise<void> {
         row.last_commit
       );
     })
-    .finally(() => listing.delete(key));
-  listing.set(key, made);
+    .finally(() => {
+      if (listing.get(key)?.made === made) listing.delete(key);
+    });
+  listing.set(key, { made, until: Date.now() + READ_LIMIT.listMs });
   return made;
 }
 
 /** When a list failed, by repo: the pages try again after a minute */
 const listFailed = new Map<string, number>();
-/** The lists the pages asked for, made one after the other: many repos
- *  pushed at once don't read all their folders at the same time */
-const listQueue = new Set<string>();
-let lastList: Promise<void> = Promise.resolve();
+/** The lists the pages asked for, per company made one after the other:
+ *  many repos pushed at once don't read all their folders at the same
+ *  time. Per company, as objects of several can share this memory; and only
+ *  until a time, as a queue whose object was reset never goes on. */
+const listQueues = new Map<string, { last: Promise<void>; until: number }>();
+/** The repos in those queues, and until when they count */
+const listQueued = new Map<string, number>();
 /** For the pages: listFiles without waiting for it (they read the folder
  *  they show: filesAt) */
 function listLater(ctx: RepoCtx, row: RepoRow | undefined) {
   if (!row || !unlisted(row) || !ctx.artifacts) return;
   const { name, artifact_name: key } = row;
-  if (listQueue.has(key) || Date.now() - (listFailed.get(key) || 0) < 60_000) return;
-  listQueue.add(key);
-  lastList = lastList.then(async () => {
+  const at = Date.now();
+  if ((listQueued.get(key) || 0) > at || at - (listFailed.get(key) || 0) < 60_000) return;
+  const q = listQueues.get(ctx.companyId);
+  const running = q && q.until > at ? q : null;
+  const until = (running ? running.until : at) + READ_LIMIT.listMs;
+  listQueued.set(key, until);
+  const last = (running ? running.last : Promise.resolve()).then(async () => {
     try {
       // Its commit now; deleted or listed meanwhile: nothing to do
       const now = getRow(ctx.sql, name);
@@ -1469,9 +1483,11 @@ function listLater(ctx: RepoCtx, row: RepoRow | undefined) {
       listFailed.set(key, Date.now());
       console.log("repo files not listed", errText(e));
     } finally {
-      listQueue.delete(key);
+      if (listQueued.get(key) === until) listQueued.delete(key);
+      if (listQueues.get(ctx.companyId)?.last === last) listQueues.delete(ctx.companyId);
     }
   });
+  listQueues.set(ctx.companyId, { last, until });
 }
 
 /** The pages' head reads that run now, by repo: a page joins one instead of
@@ -1555,7 +1571,8 @@ async function freshRow(ctx: RepoCtx, row: RepoRow): Promise<RepoRow> {
   let fresh: RepoRow | undefined = row;
   let sync = syncing.get(key);
   if (!sync && row.push_until && !locks.has(key)) sync = readHead(key, () => syncIfPushed(ctx, row.name));
-  if (sync) fresh = (await sync.catch(() => undefined)) || row;
+  // One that takes too long: the row as it is
+  if (sync) fresh = (await within(sync, READ_LIMIT.headMs).catch(() => undefined)) || row;
   fresh = recount(ctx, fresh);
   listLater(ctx, fresh);
   return fresh;
