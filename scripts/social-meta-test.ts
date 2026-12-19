@@ -383,7 +383,7 @@ const igSignIn = (s: Seen): Response | null => {
   if (p === "/v27.0/oauth/access_token" && a.redirect_uri?.endsWith("/connect/instagram/callback")) return Response.json({ access_token: igToken, token_type: "bearer" });
   if (p === "/v27.0/debug_token" && !igDebug) return Response.json({ error: { code: 2 } }, { status: 500 });
   if (p === "/v27.0/debug_token") return Response.json({ data: { app_id: "fb-app", is_valid: true, scopes: igPerms, expires_at: igExpires, user_id: igTokenUser } });
-  if (p === "/v27.0/me" && a.access_token === igToken) return Response.json(igMe);
+  if (p === "/v27.0/me" && a.access_token === igToken) return Response.json(igMe, { status: igMe.error ? 400 : 200 });
   if (p === "/v27.0/me/assigned_instagram_accounts") return Response.json({ data: igAccounts });
   return null;
 };
@@ -474,7 +474,8 @@ await test("Instagram: /me without a number as id: connected all the same, the o
     for (const [me, user, owner] of [
       [{ client_business_id: "900000000000001", id: "AbC-secret_id" }, "26000000000000002", "26000000000000002"],
       [{ client_business_id: "900000000000001" }, undefined, null],
-      [{}, "not a number", null]
+      [{}, "not a number", null],
+      [{ error: { code: 100, message: "no such field" } }, undefined, null]
     ] as const) {
       igMe = me;
       igTokenUser = user;
@@ -487,8 +488,9 @@ await test("Instagram: /me without a number as id: connected all the same, the o
     console.log = log;
   }
   const said = logs.filter((l) => l.startsWith("instagram sign-in"));
-  assert.equal(said.length, 3);
-  assert.match(said[0], /me: client_business_id=digits\(15\) id=text\(13\) token: .*scopes=list\(2\)/);
+  assert.equal(said.length, 4);
+  assert.match(said[3], /me \(400\): error=object/);
+  assert.match(said[0], /me \(200\): client_business_id=digits\(15\) id=text\(13\) token: .*scopes=list\(2\)/);
   assert.ok(!/AbC|90000|26000|17841|ig-bisu|acme/.test(said.join()), "no values");
   // Without an owner: Meta's deletion callback finds it by the account's id
   const gone = await metaUserGone(env, signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: IG_USER }));

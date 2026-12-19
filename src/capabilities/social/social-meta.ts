@@ -285,9 +285,8 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
     // Who the token is (not the Instagram account), as ownerId. Meta doesn't say
     // it is a number, and on 19 Dec 2026 it answered without one: then
     // debug_token's user, or none. Only Meta's deletion callback uses it, which
-    // matches on the account's id too
+    // matches on the account's id too, so no answer here stops nobody
     const me = await get(`${g}/me`, { fields: "id,client_business_id", ...auth });
-    if (me.status !== 200) return noProfile(me);
     // What was allowed and until when: Meta says it of the token
     const app = `${k.id}|${k.secret}`;
     const about = await get(`${g}/debug_token`, { input_token: t.access, access_token: app, appsecret_proof: await proof(k.secret, app) });
@@ -297,7 +296,7 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
       return { error: `Instagram didn't say what was allowed (${about.status || "no answer"}): try again.` };
     }
     const ownerId = [idOf(me.json?.id), idOf(d.user_id)].find((v) => ID.test(v)) ?? "";
-    if (!ID.test(idOf(me.json?.id))) console.log("instagram sign-in: /me has no number as id", `me: ${shapeOf(me.json)}`, `token: ${shapeOf(d)}`);
+    if (!ID.test(idOf(me.json?.id))) console.log("instagram sign-in: /me has no number as id", `me (${me.status}): ${shapeOf(me.json)}`, `token: ${shapeOf(d)}`);
     const granted: string[] = d.scopes.map(String);
     if (!granted.includes("instagram_content_publish")) return { error: "Instagram didn't allow posting: connect again and allow it." };
     const ends = Number(d.expires_at);
