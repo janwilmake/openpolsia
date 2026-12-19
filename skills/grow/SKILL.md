@@ -1,6 +1,6 @@
 ---
 name: grow
-description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for a waitlist with referrals, short links with QR codes for print, forms and surveys, a customer list for follow-up, and a sales pipeline for a team (leads by stage, owners, outreach, replies and bookings). Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, or asks for a waitlist, a short link, a QR code, a survey or a form (feedback, a quote request, a registration), a customer list or CRM, a sales pipeline, leads or deals, or who to follow up."
+description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, find what holds the business back and what competitors have that it doesn't, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for a waitlist with referrals, short links with QR codes for print, forms and surveys, a customer list for follow-up, and a sales pipeline for a team (leads by stage, owners, outreach, replies and bookings). Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, how they compare with competitors, or for a waitlist, a short link, a QR code, a survey or a form (feedback, a quote request, a registration), a customer list or CRM, a sales pipeline, leads or deals, or who to follow up."
 ---
 
 # Grow
@@ -24,13 +24,26 @@ Rules:
 - `listApprovals` with decided: true shows which posts and emails the founder did (decided cards).
 - Write last week's results into the log, next to last week's goal.
 
-## 2. Choose
+## 2. Where the business stands
+
+Don't take what the founder does now as given and polish it: first find what holds the business back. `readFile` the document "Market research". Missing, older than three months, or the offer changed: make it now, before you choose, with your own web search (about ten minutes of work; never hold up this week's step for it).
+
+- **How customers find them.** From FIRM.md, else ask the founder: where did the last customers come from? Then search as a customer would: the company's name, and what they sell with the town, or the problem it solves. Does the company show up, and who does instead? Also its reviews (where, how many, the newest) and the last post on its social pages. Customers nearby: its listing on Google Maps.
+- **Competitors.** The three to five such a customer sees first, next to each other: how they get found, reviews, offer and price, proof of their work, how easy it is to buy, book or get a quote.
+- **The gap.** What most of them have and this company doesn't. Then one or two things few of them do that fit this founder's strengths and that one person can do. No real gap: say so.
+- **What holds it back now**, one of these, with why: people don't find them, don't trust them, don't get the offer, can't buy or ask easily, or don't come back.
+
+Only what you saw, each fact with its link and date. What you couldn't open (a map, reviews) is "not checked", never "they have none": ask the founder to look. No web search in this app: say so, ask the founder who customers compare them with, and leave the rest "unknown". Learn from competitors, never copy their text or images. Save it with `writeFile` as "Market research", and tell the founder the gap and what holds them back in at most four lines.
+
+## 3. Choose
+
+Start from what holds the business back, not from the easiest fix on the page. The best step may be outside OpenPolsia, such as a free Google Business Profile, or asking the last five customers for an honest review (nothing in return, never only the happy ones): propose it and write the texts for it. Something broken (a form that doesn't save, an error) goes first.
 
 One or two small experiments, each with a concrete goal, for example "10 sign-ups from LinkedIn this week" or "home page sign-up rate from 2% to 4%". Favour what worked. Every link you hand out gets ?ref=<channel> (https://<website>/?ref=linkedin): `socialMedia shareLinks` makes them, with the post filled in.
 
 With the founder in the chat: propose them in two lines each and ask which one; name the page fixes that go live with it, so their pick is the yes for those.
 
-## 3. Do
+## 4. Do
 
 - Yourself: the small copy or page fixes the founder's pick named (`writeFile`, `deployApp`, `testApp`, then `promoteApp`; tell the founder afterwards). Bigger changes (a redesign, a new offer or price, a new app) only after the founder's yes. Research with your own web search.
 - Images for a page or a post: the founder's own or ones you may use, uploaded with `uploadFiles` or `uploadLink` to apps/site/images/, or saved by their public address (`writeFile` with fromUrl). Give an image's URL for a post only after the next `deployApp` "site".
@@ -51,11 +64,11 @@ Tested apps the founder's experiments can use; each file has the code to copy ex
 - customers.md (its code: customers-app.md): one customer list for follow-up (the app "customers", only the founder signs in): Stripe's buyers by themselves, sign-ups and others you import, notes, the last contact and the next step with its date, a Due view, a CSV and a Monday email.
 - pipeline.md (its code: pipeline-app.md, pipeline-views.md, pipeline-api.md): a sales pipeline for a team (the app "pipeline", the company's own CRM): companies, contacts, leads by stage with an owner, the next step and fields from config.js; a board, a list with filters, Due; outreach, replies and bookings move leads once you file them as events.
 
-## 4. Log
+## 5. Log
 
 Add this week to the "Growth log" (`writeFile` with its id): hypothesis, action, goal metric, result (filled in next week). End with two lines for the founder: "Tried X, result Y. N cards wait for you."
 
-## 5. Verdict
+## 6. Verdict
 
 On day 14 after "Started:" and every 4 weeks after the last verdict, add a "Verdict" to the log: keep going, adjust or pivot, with the numbers and an honest reason. A pivot keeps the sign-up list and the website's address.
 
