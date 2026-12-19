@@ -50,8 +50,8 @@ export interface PersonalAccount {
   posted: { company: string; posts: { url: string; words: string | null; on: string; asked: string | null; approved: string | null }[] }[];
 }
 /** The networks with one of their accounts, or where one can be connected now;
- *  last those that wait for the network's approval (soon: only shown) */
-export type PersonalSocials = { network: string; label: string; connectable: boolean; soon?: boolean; accounts: PersonalAccount[] }[];
+ *  last those only shown: they wait for the network's approval (soon) */
+export type PersonalSocials = { network: string; label: string; connectable: boolean; soon: boolean; accounts: PersonalAccount[] }[];
 
 /** The newest posts read (all accounts), and shown per account and company */
 const POSTS_READ = 100;
@@ -89,6 +89,7 @@ export async function personalSocials(env: Env, userId: string): Promise<Persona
     network,
     label: NETWORK_LABEL[network],
     connectable: connectable(network),
+    soon: comingSoon(network),
     accounts: rows
       .filter((r) => r.network === network)
       .map((r) => ({
@@ -101,7 +102,7 @@ export async function personalSocials(env: Env, userId: string): Promise<Persona
   }));
   return [
     ...all.filter((n) => n.connectable || n.accounts.length),
-    ...all.filter((n) => !n.connectable && !n.accounts.length && comingSoon(n.network)).map((n) => ({ ...n, soon: true }))
+    ...all.filter((n) => !n.connectable && !n.accounts.length && n.soon)
   ];
 }
 

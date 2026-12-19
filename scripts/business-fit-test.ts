@@ -174,7 +174,7 @@ await test("a type: covered, the gaps with companions' links, how to add one in 
   assert.equal(out.gaps[4].use[0].beta, true, "Square is beta");
   assert.equal(out.gaps[4].meanwhile, "a QR code to a payment link");
   assert.equal(out.gaps[1].use.length, 0, "Google Business: no companion");
-  assert.ok(out.gaps[2].networks.includes("TikTok: private posts only until TikTok's audit"), "social: each network's status");
+  assert.ok(out.gaps[2].networks.includes("TikTok: test accounts only until TikTok's app review; then private posts until its audit"), "social: each network's status");
   assert.equal(sms.use[0].claude, "https://claude.ai/directory/c6474f8f-481d-4258-b34b-fee34f346f8d");
   assert.equal(sms.use[1].grok, "https://grok.com/marketplace/plugins/bird/bird");
   assert.match(out.addAs, /^Give the founder the companion's link for the AI they use, one click: claude .*grok .*Only without one: the url as a custom connector \(Claude: Customize → Connectors → \+ Add → Add custom connector; Grok: grok\.com\/connectors/);

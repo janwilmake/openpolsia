@@ -36,8 +36,14 @@ import { pollSocialInboxes } from "../src/capabilities/social/inbox";
 import { socialRows } from "../src/capabilities/social/social-app";
 import { socialsInChat, startForMember } from "../src/platform/start-flow";
 import { brandOfHost } from "../src/platform/brand";
+import { GAPS } from "../src/platform/business-fit";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+// TikTok as it will be once its app review passes (business-fit.ts says no today): its sign-in stays tested
+const tiktokStatus = GAPS["social-networks"].networks!.find((n) => n.ids.includes("tiktok"))!;
+const tiktokOpen = tiktokStatus.everyone;
+tiktokStatus.everyone = true;
+
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -594,17 +600,23 @@ await test("/dashboard: above the companies, an icon per network that can be con
 });
 
 await test("coming soon: the networks that wait for an approval come last, named, in no button and no colour; one connected there shows as connected; a company's networks never", async () => {
+  tiktokStatus.everyone = tiktokOpen;
   const soon = (html: string) => [...html.matchAll(/<li class="soon">([\s\S]*?)<\/li>/g)].map((m) => m[1]);
   const html = section(await (await get("/dashboard", "bob")).text());
-  assert.deepEqual(soon(html).map((li) => li.match(/aria-label="([^"]+)"/)?.[1]), ["Threads: coming soon", "Instagram: coming soon", "Pinterest: coming soon"]);
+  assert.deepEqual(soon(html).map((li) => li.match(/aria-label="([^"]+)"/)?.[1]), ["TikTok: coming soon", "Threads: coming soon", "Instagram: coming soon", "Pinterest: coming soon"]);
   assert.ok(soon(html).every((li) => li.includes(">coming soon</small>") && !/<button|<form|class="mk"|--c:/.test(li)), "nothing to click, no plus, no brand colour");
   assert.ok(html.indexOf('class="soon"') > html.lastIndexOf('class="mk"'), "after the ones that work");
-  assert.equal((await post("/api/account/socials", "bob", "network=instagram")).status, 400, "nor by hand");
+  for (const n of ["instagram", "tiktok"]) assert.equal((await post("/api/account/socials", "bob", `network=${n}`)).status, 400, "nor by hand");
   await saveAccount(env, "user:bob", "pinterest", { owner: { kind: "user" }, profile: { id: "pin-bob", handle: "bob", name: "Bob" }, tokens: { access: "a", refresh: "r" }, grantId: "", connectedBy: "bob" } as any);
   const some = section(await (await get("/dashboard", "bob")).text());
-  assert.equal(soon(some).length, 2);
+  assert.equal(soon(some).length, 3);
+  main.prepare("UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'user:bob'").run();
+  const again = section(await (await get("/dashboard", "bob")).text());
+  assert.match(again, /can't be connected again until Pinterest approves our app/);
+  assert.doesNotMatch(again, /through Claude for now/);
   assert.ok(icons(some).some((n) => /^Pinterest: .*(connected|reconnect)$/.test(n)));
   main.prepare("DELETE FROM social_account WHERE company_id = 'user:bob'").run();
+  tiktokStatus.everyone = true;
 });
 
 await test("no new Bluesky while the AI they used last is Claude (mcp-claude.ts): no icon and no link, on the dashboard and after an invite; one connected before stays, without a way to sign in again", async () => {
