@@ -12,6 +12,7 @@ import { setConfirmInChat } from "./confirm-switch";
 import { FOR_CHAT, STEPUP_CLEAR, useStepup, verifyHref } from "./stepup";
 import { deleteIntro, introInput, saveIntro } from "./founder-intro";
 import { MAIL_STEPS_ACCOUNT_TEXT, setMailSteps } from "./mail-steps";
+import { ACCOUNT_SOCIALS_API, changeAccountSocials } from "../capabilities/social/account-socials";
 import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 
 export const ACCOUNT_EXPORT_API = "/api/account/export";
@@ -99,6 +100,18 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     if (typeof on !== "boolean") return Response.json({ ok: false, error: "Try again." }, { status: 400 });
     await setMailSteps(env.DB, session.user.id, on, MAIL_STEPS_ACCOUNT_TEXT);
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  // "Personal socials" (account-socials.ts): a form's button, on to the
+  // connect page or back here
+  if (p === ACCOUNT_SOCIALS_API) {
+    if (request.method !== "POST") return pageOf("Not here", "Use the icons on your dashboard (/dashboard).", 405);
+    const session = await auth.api.getSession({ headers: request.headers });
+    if (!session) return signInRedirect(request, "/dashboard");
+    const body = await request.text().catch(() => "");
+    const r = await changeAccountSocials(env, session.user.id, url.origin, new URLSearchParams(body.length <= 500 ? body : ""));
+    if ("error" in r) return pageOf("Not connected", r.error, r.status);
+    return new Response(null, { status: 303, headers: { Location: r.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   }
 
   if (!p.startsWith(DELETE_PATH)) return null;

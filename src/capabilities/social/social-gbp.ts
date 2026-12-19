@@ -53,6 +53,7 @@
 import { b64url, sha256 } from "../../platform/encode";
 import { reserveDailyLimit } from "../../platform/caps";
 import type { Env } from "../../platform/types";
+import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import { mediaLink, resolveMedia, type DocLookup } from "./social-meta";
 import { call, cleanName, form, linkInText, markReconnect, mediaOf, reconnectLine, refused, tokensOf, type Answer, type Posted } from "./social-http";
@@ -285,14 +286,14 @@ export async function publishGbp(env: Env, row: AccountRow, text: string, payloa
   if (long) return { error: long };
   const place = placeOf(row);
   if (!place) return { error: reconnectLine(GBP_LABEL) };
-  const photo = await gbpPhoto(env, row.company_id, payload, docs);
+  const photo = await gbpPhoto(env, usedIn(row), payload, docs);
   if (photo && "error" in photo) return photo;
   const link = linkInText(text, payload.link);
   const body = {
     summary: text,
     topicType: "STANDARD",
     ...(link ? { callToAction: { actionType: "LEARN_MORE", url: link } } : {}),
-    ...(photo ? { media: [{ mediaFormat: "PHOTO", sourceUrl: await mediaLink(env, row.company_id, photo) }] } : {})
+    ...(photo ? { media: [{ mediaFormat: "PHOTO", sourceUrl: await mediaLink(env, usedIn(row), photo) }] } : {})
   };
   const budget = await gbpBudget(env, row.company_id, "gbp_write");
   if (budget) return { error: budget };

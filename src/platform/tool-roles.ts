@@ -1,6 +1,7 @@
 // The permission matrix (members.ts says who may do what): the least role
 // each tool call needs. Only /mcp reads it (mcp.ts), so it is in the
 // Worker's second part (app-part-test.ts), apart from members.ts.
+import { whose } from "../capabilities/social/personal";
 import type { Role } from "./members";
 
 /** "self": the caller's own account (listCompanies, billing, the wallet,
@@ -194,6 +195,9 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   if (name === "stripeWrite") return args.mode === "test" ? "member" : "owner";
   if (name === "stripeRule") return args.action === "revoke" ? "admin" : "owner";
   if (name === "postRule") return args.action === "revoke" ? "admin" : "owner";
+  // A personal account is the person's own to connect (social/personal.ts);
+  // the link's page lets a member connect no other (social-connect.ts)
+  if (name === "connectSocial" && typeof args.network === "string" && args.inbox === undefined && args.personal !== false && whose(args.network) !== "company") return "member";
   // Live code and live data: admins and the owner (members.ts). A member's
   // deploy is a preview; the live database changes by a script or an
   // import only by an admin's or the owner's hand (a production cron run is

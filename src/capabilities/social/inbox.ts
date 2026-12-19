@@ -303,13 +303,16 @@ export function pruneInboxMessages(sql: any, now = Date.now()): number {
  *  Companies done. */
 export async function pruneSocialInboxes(env: Env, page = 500): Promise<number> {
   if (!env?.DB || !env.COMPANY_DO) return 0;
-  const SOURCES = [
+  // ... and the companies that post from their people's personal accounts (personal.ts): the numbers read for those
+  const PERSONAL = ` UNION SELECT c.id FROM "company" c JOIN social_account s ON s.company_id = 'user:' || c.user_id UNION SELECT m.company_id FROM company_member m JOIN social_account s ON s.company_id = 'user:' || m.user_id`;
+  const TABLES = [
     `SELECT company_id FROM social_account UNION SELECT company_id FROM social_inbox UNION SELECT company_id FROM whatsapp_sender UNION SELECT company_id FROM unipile_account`,
     `SELECT company_id FROM social_account UNION SELECT company_id FROM social_inbox UNION SELECT company_id FROM unipile_account`,
     `SELECT company_id FROM social_account UNION SELECT company_id FROM social_inbox UNION SELECT company_id FROM whatsapp_sender`,
     `SELECT company_id FROM social_account UNION SELECT company_id FROM social_inbox`,
     `SELECT company_id FROM social_account`
   ];
+  const SOURCES = [...TABLES.map((t) => t + PERSONAL), ...TABLES];
   let source = 0;
   let after = "";
   let n = 0;
@@ -413,15 +416,15 @@ export interface InboxState {
 /** The company's switch (account_key '*', enabled 0: nothing is read) */
 export const COMPANY_SWITCH = "*";
 /** Whether an account (a, with its social_inbox row i) is read: never a
- *  colleague's personal account (phase 1: no consent of theirs), a
+ *  colleague's or member's personal account (social/personal.ts), a
  *  Telegram bot only once turned on (connectSocial inbox: its webhook takes
  *  the bot's updates), the founder's others unless turned off; and not when
  *  the company's switch is off. */
-export const READ_SQL = `a.owner_kind != 'colleague' AND COALESCE(i.enabled, CASE WHEN a.network = 'telegram' THEN 0 ELSE 1 END) = 1
+export const READ_SQL = `a.owner_kind = 'founder' AND COALESCE(i.enabled, CASE WHEN a.network = 'telegram' THEN 0 ELSE 1 END) = 1
          AND NOT EXISTS (SELECT 1 FROM social_inbox o WHERE o.company_id = a.company_id AND o.account_key = '*' AND o.enabled = 0)`;
 /** The same for one account in code */
 export function inboxReads(a: Pick<AccountRow, "owner_kind" | "network">, enabled: number | null | undefined, companyOn: boolean): boolean {
-  if (!companyOn || a.owner_kind === "colleague") return false;
+  if (!companyOn || a.owner_kind !== "founder") return false;
   return enabled === null || enabled === undefined ? a.network !== "telegram" : enabled === 1;
 }
 

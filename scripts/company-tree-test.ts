@@ -494,7 +494,7 @@ await test("/dashboard: each company's social accounts (logo and handle, to the 
     };
     const a1 = row("a1");
     assert.match(a1, /<span class="soc"><a href="https:\/\/x\.com\/agency_hq" target="_blank" rel="noopener" title="X"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="[^"]+"\/><\/svg>@agency_hq<\/a>/);
-    assert.ok(a1.includes(`<span title="LinkedIn"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd"`), "a LinkedIn member: no profile address, no link");
+    assert.ok(a1.includes(`<span title="LinkedIn"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="`), "a LinkedIn member: no profile address, no link");
     assert.ok(a1.includes(">Ada &lt;b&gt;Founder&lt;/b&gt;</span>") && !html.includes("Ada <b>Founder"), "the network's name escaped");
     assert.ok(a1.includes(`<a class="dim" href="https://bsky.app/profile/agency.bsky.social" target="_blank" rel="noopener" title="Bluesky: connect again">`), "to connect again: dim");
     assert.ok(a1.includes(`href="https://mastodon.social/@agency" target="_blank" rel="noopener" title="Mastodon">`));

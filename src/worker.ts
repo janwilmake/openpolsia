@@ -143,6 +143,7 @@ import { loadSanctionLists, ofacStaleAlert, screenAll } from "./capabilities/ads
 import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 import { handleAccountRoutes } from "./platform/account-routes";
+import { personalSocials } from "./capabilities/social/account-socials";
 import { introOf } from "./platform/founder-intro";
 import { confirmInChatOn, pruneConfirmCodes } from "./platform/confirm-switch";
 import { mayEmailSteps } from "./platform/mail-steps";
@@ -1295,7 +1296,7 @@ const worker = {
         const [step, clients] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => [])]) : [null, []];
         return html(companyPageHTML({ ...page, company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, forward, signups, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
-      const [companies, loose, clients, ideas, last, founder, country] = await Promise.all([
+      const [companies, loose, clients, ideas, last, founder, country, socials] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
@@ -1305,7 +1306,12 @@ const worker = {
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null),
         dashboardPlace(env, session.user.id),
-        stripeCountryFor(env.DB, session.user.id, countryOf(request))
+        stripeCountryFor(env.DB, session.user.id, countryOf(request)),
+        // Their own social accounts, on top (account-socials.ts): our database only
+        personalSocials(env, session.user.id).catch((e) => {
+          console.error("personal socials not read", String(e).slice(0, 120));
+          return null;
+        })
       ]);
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;
@@ -1321,7 +1327,7 @@ const worker = {
       const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand, Date.now(), langOf(request)));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, socials, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- "later" on the dashboard's Next line: that step hidden a few weeks (founder-step.ts) ---

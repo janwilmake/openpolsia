@@ -11,6 +11,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
 import { late } from "../late";
+import type { AccountsGone } from "../capabilities/social/account-cards";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 import { ensureLog } from "./company-log-table";
 import type { PassMaterial, passWrite } from "./context-pass";
@@ -1063,11 +1064,17 @@ export class CompanyDO extends DurableObject<Env> {
     // Who decided it (their agent's decideCard), in the card and its answer
     if (op !== "edit" && out.status === 200 && out.body.card && typeof by === "string") {
       markDecidedBy(this.ctx.storage.sql, String(id), by, "mcp");
+      await this.personalApproved(company.id, id, by);
       if (out.body.card.status !== "pending") out.body.card = { ...out.body.card, decided_by: by.slice(0, 320) };
     }
     // A post just scheduled: the alarm comes for it
     if (out.body.card?.status === "scheduled") await this.ensureAlarm();
     return out;
+  }
+
+  /** Its posts from somebody's personal account: their page says who approved (social/personal.ts) */
+  private async personalApproved(companyId: string, id: string, by?: string): Promise<void> {
+    await (await late()).personalPostApproved(this.env.DB, companyId, String(id), by).catch(() => {});
   }
 
   /** A colleague's approval link (social-team.ts, after the worker checked
@@ -1148,6 +1155,7 @@ export class CompanyDO extends DurableObject<Env> {
     const { companyRequest, linkCardDecision } = await late();
     await this.ensureInit();
     const out = await linkCardDecision({ sql: this.ctx.storage.sql, deps: await this.founderCardDeps(companyRequest(company)), id: String(id), decision, by, via, seen, markOnly });
+    if (out.status === 200) await this.personalApproved(company.id, id, by);
     // A post just scheduled: the alarm comes for it
     if (out.body.card?.status === "scheduled") await this.ensureAlarm();
     this.onTaskData("card");
@@ -1412,6 +1420,23 @@ export class CompanyDO extends DurableObject<Env> {
       this.onTaskData("apps");
     }
     return out;
+  }
+
+  /** Accounts stop here (social.ts stopPersonalIn): the posts scheduled on
+   *  them are cancelled, and the chat says so. How many. */
+  async socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: AccountsGone): Promise<number> {
+    if (!this.hasApps()) return 0;
+    await this.ensureInit();
+    const { n, note } = (await late()).accountsLeft(this.ctx.storage.sql, accounts, who, why);
+    if (note) await this.teamNote(note);
+    return n;
+  }
+
+  /** An account goes on here under another key (social.ts takeOverProfiles) */
+  async socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number> {
+    if (!this.hasApps()) return 0;
+    await this.ensureInit();
+    return (await late()).renameAccountOnCards(this.ctx.storage.sql, a);
   }
 
   async mcpAccountNote(what: string, actor?: string): Promise<void> {

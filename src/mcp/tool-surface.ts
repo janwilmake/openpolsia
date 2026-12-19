@@ -374,13 +374,13 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "connectSocial",
     title: "Connect Social Accounts",
-    intro: "Show the founder which social media accounts to connect or create, connect one (LinkedIn, Instagram, Facebook, X, TikTok and more), let a colleague connect theirs, give a freelancer one link to connect the accounts of the founder's businesses, or disconnect one. Every connection is through the network's official API.",
+    intro: "Show the founder which social media accounts to connect or create, connect one, their own or the company's (LinkedIn, Instagram, Facebook, X, TikTok and more), let a colleague connect theirs, give a freelancer one link to connect the accounts of the founder's businesses, or disconnect one. Every connection is through the network's official API.",
     first: "connect",
     bare: "show",
     // show first: its view (MCP app) is the listed tool's; it counts as a change, as its button makes the social link
     acts: { show: { tool: "socialAccountsApp", changes: true }, connect: { tool: "connectSocial" }, pick: { tool: "pickSocialAccount" }, invite: { tool: "inviteSocial" }, link: { tool: "socialLink" }, disconnect: { tool: "disconnectSocial" } },
     args: {
-      network: "linkedin: the founder's profile; linkedin_page: a company page; instagram: a professional account; facebook: a Page. disconnect: the founder's own account there"
+      network: "linkedin: the founder's profile; linkedin_page: a company page; instagram: a professional account; facebook: a Page. disconnect: the company's account there, else the founder's own"
     }
   },
   // Comments, mentions and DMs (social/inbox.ts): reading apart from answering

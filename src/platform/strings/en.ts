@@ -5,6 +5,8 @@
 // are emphasised. Button and menu names inside Claude, ChatGPT and the
 // other apps are written as the visitor sees them there.
 
+import { ALL_SHARED_WITH, SHARED_ENDS } from "../../capabilities/social/personal";
+
 export const en = {
   landing: {
     title: "{brand}: AI that runs your company while you sleep",
@@ -83,6 +85,15 @@ export const en = {
   },
   start: {
     back: "Back"
+  },
+  // After joining a company by an invite, once (/start/socials); connect and connected also name the dashboard's icons
+  socials: {
+    title: "Add your socials to {company}",
+    shared: `${ALL_SHARED_WITH} ${SHARED_ENDS}`,
+    skip: "Skip",
+    go: "Continue",
+    connect: "Connect {network}",
+    connected: "{network}: {who}, connected"
   },
   ai: {
     title: "Which AI do you use?",

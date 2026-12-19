@@ -158,6 +158,33 @@ const check = (name, ok, detail) => {
       m.dashboardHTML({ email, companies: [] }).includes('href="/start">Get started</a>')
   );
   {
+    // Their own social accounts (pages/personal-socials.ts)
+    const acc = (who, o = {}) => ({ key: "k1", who, url: "https://x.com/ann", again: false, posted: [], ...o });
+    const socials = (accounts) => [{ network: "linkedin", label: "LinkedIn", connectable: true, accounts: [] }, { network: "x", label: "X", connectable: true, accounts }];
+    const at = (accounts, companies = [company], more = {}) => m.dashboardHTML({ email, companies, socials: socials(accounts), ...more });
+    const posted = [{ company: "Acme <b>", posts: [{ url: "https://x.com/i/status/1", words: "Hi <i>all</i>", on: "2026-12-18", asked: "bob@example.com", approved: "ann@example.com" }, { url: "javascript:alert(1)", words: null, on: "2026-12-17", asked: null, approved: null }] }];
+    const on = at([acc("@ann", { posted }), acc("@two", { key: "k2" })]);
+    check(
+      "dashboard: personal socials above the companies, also with none; each network a button with a name; nothing without its data",
+      [at([]), at([], [])].every((h) => h.indexOf('id="socials"') > 0 && h.indexOf('id="socials"') < h.indexOf("<h1>Companies") && h.includes('value="linkedin" aria-label="Connect LinkedIn"') && h.includes('value="x" aria-label="Connect X"')) &&
+        !html.includes('id="socials"') &&
+        !m.dashboardHTML({ email, companies: [company], socials: [] }).includes('id="socials"')
+    );
+    check(
+      "dashboard: a connected one says so in words, opens its accounts, each post by its first words, its date and people under it, all escaped; only https links",
+      on.includes('popovertarget="soc-x" aria-label="X: @ann, @two, connected"') &&
+        on.includes('<b>Acme &lt;b&gt;</b><span class="po"><a href="https://x.com/i/status/1" target="_blank" rel="noopener">Hi &lt;i&gt;all&lt;/i&gt;</a></span><small>2026-12-18, bob@example.com, approved by ann@example.com</small><span class="po">Post</span><small>2026-12-17</small>') &&
+        !on.includes("javascript:alert") &&
+        (on.match(/name="key" value="k[12]">Disconnect</g) || []).length === 2 &&
+        on.includes(">Add another</button>")
+    );
+    const again = at([acc("@ann", { again: true })]);
+    check("dashboard: an account to sign in again says Reconnect on its icon", again.includes('class="si on again"') && again.includes("<span>Reconnect</span>") && again.includes('aria-label="X: @ann, reconnect"'));
+    const css = at([]).match(/<style>([\s\S]*?)<\/style>/)[1];
+    check("dashboard: the icons are 44px to tap, in colour on hover and keyboard focus, and have a dark look", /\.si\{[^}]*min-width:44px;height:44px/.test(css) && /\.si:focus-visible\{color:var\(--k\)\}/.test(css) && /\(hover:hover\)\{\.si:hover\{color/.test(css) && /prefers-color-scheme:dark\)\{\.si\{--k/.test(css));
+    check("account: a link to them, no second copy", m.accountPageHTML({ email }).includes('href="/dashboard#socials"') && !m.accountPageHTML({ email }).includes('id="socials"'));
+  }
+  {
     const sw = (on) => m.accountPageHTML({ email, confirmInChat: on }).match(/<label class="sw"><input[^>]*>[^<]*<\/label>/)?.[0] ?? "";
     check(
       "account: one switch, Confirm in the chat, off unless it is on, with the risk in one line",

@@ -9,7 +9,7 @@ Posts, replies and mentions on X are live. DMs are built and off. X moved DMs to
 - So the owner's key, together with a founder's token, opens that founder's chats. It is only a secret of the Worker. The same account can't be one founders' customers write to: an owner can't be a connected account of its own app.
 - A chat from before the connection can't be read: the inbox says someone wrote. It can be read after their next message made a new key, or after an answer from here (that makes one).
 - Each chat with news gets a row in `social_x_chat` (migration 0183, no text, no keys) and is read in turn, the longest waiting first. The row goes only once the inbox has its messages. What X doesn't give, or the day's reads don't cover, stays and comes later; the account's note says so. A chat X doesn't give for two weeks gets one line in the inbox that says so.
-- Only the founder's own sign-in asks for DMs: a colleague's or contributor's never does.
+- Only a founder's sign-in for the company's own account asks for DMs: a colleague's, a contributor's or a person's own account (connected once for all their companies) never does.
 - Not covered: edits people make later, groups, attachments (the inbox says there is one), message requests (the founder accepts them in X; the account's note says so).
 
 ## Switches
@@ -34,6 +34,6 @@ Off until all four are set on prod: `X_CHAT_KEYS` (the key, 64 bytes in base64: 
 
 ## Before it opens to founders
 
-- The sign-in asks for DMs of whatever X account is connected, also a founder's own. Decide whether reading DMs should be a choice of its own.
+- The sign-in asks for DMs of every X account connected as the company's, also when that is really a founder's own. Decide whether reading DMs should be a choice of its own.
 - The privacy paragraph ([README](README.md), "Before the first submission") must be live: it names messages.
 - Texts that say X has no DMs: `skills/grow/social.md` ("X DMs are answered in the X app"), `src/platform/pages/guides.ts` (INBOX_NETWORKS and the networks line), `src/platform/pages/compare.ts`, `src/platform/pages/capabilities.ts`, `src/platform/business-fit.ts`; and the exception for X in `scripts/social-inbox-test.ts` (public pages promise DMs only where they work).

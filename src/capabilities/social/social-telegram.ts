@@ -19,6 +19,7 @@
 //   (/revoke) or removes the bot from the channel.
 import { open } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
+import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
 import { call, cleanName, markReconnect, mediaOf, multipartStream, openMedia, postMultipart, reconnectLine, type FileParts, type Posted } from "./social-http";
@@ -101,7 +102,7 @@ export async function publishTelegram(env: Env, row: AccountRow, text: string, p
   const media = mediaOf(payload);
   let r;
   if (media.length) {
-    const f = await openMedia(env, row.company_id, media[0], docs);
+    const f = await openMedia(env, usedIn(row), media[0], docs);
     if ("error" in f) return { error: `payload.media: ${f.error}` };
     const bad = telegramMediaProblem(f);
     if (bad) return { error: bad };

@@ -72,6 +72,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
+import { whose } from "../src/capabilities/social/personal";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
@@ -148,7 +149,7 @@ const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0184_personal_socials"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -222,6 +223,8 @@ const site = { slug: "acme", sitesDomain: "openpolsia.app" };
 const caller: McpCaller = { userId: "u1", grantId: "g1", client: "Claude", origin: ORIGIN };
 const deps = () => ({ sql: co.sql, db: DB, env, apps: co.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true, mailDryRun: true });
 async function tool(name: string, args: Record<string, unknown> = {}) {
+  // The company's own account, as these are about (a person's own: personal-socials-test.ts): its link asks nothing
+  if (name === "connectSocial" && args.personal === undefined && args.inbox === undefined && whose(String(args.network)) === "either") args = { ...args, personal: false };
   const r: any = await mcpRunTool(mcpContext(deps(), caller), name, args);
   const text = r.content[0].text as string;
   let json: any = null;
@@ -230,6 +233,8 @@ async function tool(name: string, args: Record<string, unknown> = {}) {
   } catch {}
   return { isError: r.isError as boolean, text, json };
 }
+/** The page of a person's own account: Connect clicked */
+const mineGo = (link: string) => call(link, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: "whose=mine" });
 const founderDeps = (publisher = true): FounderCardDeps => ({
   sender: { sql: co.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme", mailDryRun: true, db: DB, companyId: "c1" } as any,
   site: async () => site,
@@ -348,7 +353,7 @@ await test("X: the link for the owner only: signed out to Google's sign-in and b
   xLink = r.json.url;
   assert.match(xLink, /^https:\/\/openpolsia\.com\/connect\/x\/opsc_/);
   assert.equal(r.json.replaces, false);
-  assert.match(r.json.note, /signed in to OpenPolsia as the company's owner/);
+  assert.match(r.json.note, /signed in to OpenPolsia and sign in at X/);
   // Signed out, not a browser opening a page (a link scanner, a prefetch):
   // the sign-in page, and no sign-in started (no verification row, no cookie)
   const verifications = () => q(`SELECT COUNT(*) AS n FROM "verification"`)[0].n;
@@ -482,8 +487,12 @@ await test("LinkedIn: to LinkedIn with its scopes (no PKCE: a confidential web a
   routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: "li-access-1", expires_in: 5184000, scope: "openid,profile,w_member_social" });
   routes["https://api.linkedin.com/v2/userinfo"] = () => Response.json({ sub: "AbC-123_x", name: "Jane Founder" });
   const link = (await tool("connectSocial", { network: "linkedin" })).json.url;
-  const go = await call(link, { headers: { cookie: founder } });
-  assert.equal(go.status, 302);
+  // A profile is the person's own: its page says who can use it, then goes on
+  const page = await call(link, { headers: { cookie: founder } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /<h1>Connect your LinkedIn<\/h1>[\s\S]*Every company you are in, now or later, can post from it and use it in full, and so can the other people in those companies\./);
+  const go = await mineGo(link);
+  assert.equal(go.status, 303);
   const to = new URL(go.headers.get("location")!);
   assert.equal(to.origin + to.pathname, "https://www.linkedin.com/oauth/v2/authorization");
   assert.equal(to.searchParams.get("scope"), "openid profile w_member_social");
@@ -494,7 +503,7 @@ await test("LinkedIn: to LinkedIn with its scopes (no PKCE: a confidential web a
   assert.equal((await call(`${ORIGIN}/connect/linkedin/callback?state=${xs}&code=c`, { headers: { cookie: founder } })).status, 400);
   const r = await call(`${ORIGIN}/connect/linkedin/callback?state=${to.searchParams.get("state")}&code=li-code`, { headers: { cookie: founder } });
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /Connected <b>Jane Founder<\/b> \(LinkedIn\) to <b>Acme<\/b>\./);
+  assert.match(await r.text(), /Connected <b>Jane Founder<\/b> \(LinkedIn\) to your account\./);
   assert.deepEqual(form(sent("https://www.linkedin.com/oauth/v2/accessToken").at(-1)!), {
     grant_type: "authorization_code",
     code: "li-code",
@@ -503,8 +512,12 @@ await test("LinkedIn: to LinkedIn with its scopes (no PKCE: a confidential web a
     client_secret: "li-secret"
   });
   const acct = q("SELECT * FROM social_account WHERE network = 'linkedin'")[0];
+  assert.deepEqual([acct.company_id, acct.owner_kind], ["user:u1", "user"], "with the person, not the company");
   assert.equal(acct.account_id, "AbC-123_x");
   assert.equal(acct.refresh_enc, null, "LinkedIn gives no refresh token to self-serve apps");
+  // From here on it is Acme's, as the profiles connected before 19 December 2026 still are (personal ones: personal-socials-test.ts)
+  main.exec("DELETE FROM social_account WHERE network = 'linkedin'");
+  await saveAccount(env, "c1", "linkedin", { profile: { id: "AbC-123_x", handle: null, name: "Jane Founder" }, tokens: { access: "li-access-1", refresh: null, expiresAt: Date.now() + 5184000_000 }, grantId: "g1", connectedBy: "u1" });
 });
 
 // ---------- Bluesky ----------
@@ -1164,7 +1177,7 @@ await test("LinkedIn Page: straight to LinkedIn with the page app's own client i
   assert.equal(to.searchParams.get("redirect_uri"), "https://openpolsia.com/connect/linkedin_page/callback");
   assert.match(to.searchParams.get("state")!, /^[A-Za-z0-9_-]{43}$/);
   // The member's profile state doesn't work for a page, nor the other way round
-  const li = new URL((await call((await tool("connectSocial", { network: "linkedin" })).json.url, { headers: { cookie: founder } })).headers.get("location")!).searchParams.get("state");
+  const li = new URL((await mineGo((await tool("connectSocial", { network: "linkedin" })).json.url)).headers.get("location")!).searchParams.get("state");
   assert.equal((await call(`${ORIGIN}/connect/linkedin_page/callback?state=${li}&code=c`, { headers: { cookie: founder } })).status, 400);
   assert.equal((await call(`${ORIGIN}/connect/linkedin/callback?state=${to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } })).status, 400);
 });

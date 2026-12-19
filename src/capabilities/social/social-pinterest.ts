@@ -26,6 +26,7 @@
 //   inbox; the board list waits only for the founder's pick
 //   (social-retention.ts).
 import type { Env } from "../../platform/types";
+import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
 import { b64, basic, call, cleanName, form, linkInText, markReconnect, mediaOf, openMedia, readAll, reconnectLine, refused, tokensOf, type Posted } from "./social-http";
@@ -132,7 +133,7 @@ export async function publishPinterest(
   const long = pinterestTooLong(text, payload);
   if (long) return { error: long };
   if (!ID.test(row.account_id)) return { error: reconnectLine(LABEL) };
-  const image = await pinterestImage(env, row.company_id, payload, docs);
+  const image = await pinterestImage(env, usedIn(row), payload, docs);
   if ("error" in image) return image;
   const link = linkInText(text, payload.link);
   const title = pinTitle(text, payload);

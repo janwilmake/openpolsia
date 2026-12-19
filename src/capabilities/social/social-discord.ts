@@ -19,6 +19,7 @@
 //   A webhook deleted in Discord: the next post asks to connect again.
 import { open } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
+import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
 import { call, cleanName, markReconnect, mediaOf, multipartStream, openMedia, postMultipart, reconnectLine, refused, type FileParts, type Posted } from "./social-http";
@@ -88,7 +89,7 @@ export async function publishDiscord(env: Env, row: AccountRow, text: string, pa
   const media = mediaOf(payload);
   let r;
   if (media.length) {
-    const f = await openMedia(env, row.company_id, media[0], docs);
+    const f = await openMedia(env, usedIn(row), media[0], docs);
     if ("error" in f) return { error: `payload.media: ${f.error}` };
     const bad = discordMediaProblem(f);
     if (bad) return { error: bad };

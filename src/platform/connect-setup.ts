@@ -7,7 +7,8 @@
 // - Socials: a button per network anyone can connect now (social-link.ts
 //   linkConnectable: none still waiting for the network's approval). A click
 //   (POST here, same origin) makes connectSocial's one-time link with the
-//   founder's own connection used last, and opens it: the network's sign-in.
+//   founder's own connection used last, and opens it: whose account it is,
+//   then the network's sign-in.
 // - Daily ideas: the dashboard's button (routines-button.ts), the message
 //   to their AI.
 // - Voice (a Claude connection only): Always allow (/help#voice) and
@@ -21,7 +22,7 @@ import { nextLine, ROUTINES_LINE, ROUTINES_SCRIPT, type RoutinesButton } from ".
 import { connectBody, SETUP_NETWORKS, type Owned } from "./pages/connect-rows";
 import type { Brand } from "./brand";
 import type { Env } from "./types";
-import { CONNECT_LINKS_PER_DAY, createConnectLink, isSocialNetwork, NETWORK_LABEL } from "../capabilities/social/social";
+import { CONNECT_LINKS_PER_DAY, createConnectLink, isSocialNetwork, NETWORK_LABEL, usableAccounts } from "../capabilities/social/social";
 import { linkConnectable } from "../capabilities/social/social-link";
 import { isClaudeClient, networksFor } from "../mcp/mcp-claude";
 
@@ -51,8 +52,8 @@ export async function connectPage(
   if (f && o.waitUntil) o.waitUntil(keepStep(env.DB, f).catch((e) => console.error("founder step not kept", String(e).slice(0, 120))));
   const facts = (f && setupFactsOf(f, company.id)) ?? { m: {}, confirmOn: false, ideasStopped: false };
   const voice = o.routines.clients.some((c) => c.ref === "claude");
-  const { results } = await env.DB.prepare(`SELECT DISTINCT network FROM social_account WHERE company_id = ?`).bind(company.id).all<{ network: string }>().catch(() => ({ results: [] as { network: string }[] }));
-  const connected = (results ?? []).map((r) => r.network).filter(isSocialNetwork);
+  // Their own accounts count too: connected once, in every company (social/personal.ts)
+  const connected = [...new Set((await usableAccounts(env.DB, company.id)).map((r) => r.network))];
   const ideas = await ideasStatus(env.DB, o.userId).catch(() => null);
   // Made with their connection used last: Claude's opens no page for Bluesky (mcp-claude.ts)
   const claude = !!(await lastGrant(env, o.userId))?.claude;

@@ -33,6 +33,7 @@
 //     plan's at the end of its paid period (a Stripe refusal on the first run stops everything: nothing was deleted);
 //  2. the wallet's auto-recharge off and its card forgotten;
 //  3. every connection revoked (agents stop at once);
+//     their own social accounts disconnected everywhere (social/personal.ts);
 //  4. others' companies left as the members tool's remove does (their
 //     social accounts disconnected, a note to the team), invites to them gone;
 //  5. each own company deleted for good (companies.ts), those in the trash
@@ -59,7 +60,8 @@ import { forgetPerson, removeFromTeam } from "./claude-org";
 import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
 import { revokeGrant } from "../mcp/mcp-oauth";
-import { disconnectTheirAccounts } from "../capabilities/social/social";
+import { companyAccounts, disconnectTheirAccounts, forgetPersonalAccounts } from "../capabilities/social/social";
+import { personalPosts, personalScope } from "../capabilities/social/personal";
 import { closePhone, phoneConfigured } from "../capabilities/phone/phone";
 import { getStripe } from "../capabilities/payments/stripe";
 import { MICROS, money, walletNumbers } from "../capabilities/payments/wallet";
@@ -427,6 +429,9 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // The emails about connecting: the welcome after the first connection, the one reminder (connect-welcome.ts, connect-reminder.ts)
       connectWelcome: cleanAll(await rows(db, `SELECT sent_at FROM connect_welcome WHERE user_id = ?`, userId)),
       connectReminder: cleanAll(await rows(db, `SELECT ai, sent_at FROM connect_reminder WHERE user_id = ?`, userId)),
+      // Their own social accounts (social/personal.ts), and what was posted from them
+      socials: cleanAll((await companyAccounts(db, personalScope(userId))) as unknown as Record<string, unknown>[], ["owner_email", "owner_id", "connected_by", "company_id", "grant_id"]),
+      socialPosts: await personalPosts(db, userId, 10_000).catch(() => []),
       // Email addresses confirmed for buying domains (registrant-email.ts): which address is a registrant contact, left out
       domainConfirms: cleanAll(await rows(db, `SELECT domain, created_at, sent_at, confirmed_at FROM registrant_email_link WHERE user_id = ? ORDER BY created_at`, userId)),
       // The waiting list: the number they left for a call, Jan's welcome (waitlist.ts)
@@ -687,6 +692,10 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   // 3. Every connection: agents stop now
   for (const g of await rows<{ id: string }>(db, `SELECT id FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL`, userId)) await revokeGrant(db, g.id);
 
+  // Their own social accounts (social/personal.ts), while their companies are
+  // still known: scheduled posts there are cancelled, the tokens revoked
+  await forgetPersonalAccounts(env, userId);
+
   // 4. Others' companies: left, as the members tool's remove (their social accounts go); those in the trash too
   const teams = await rows<{ id: string }>(db, `SELECT company_id AS id FROM company_member WHERE user_id = ?1 AND company_id NOT IN (SELECT id FROM ${OWN})`, userId);
   // (whole addresses only, any case: never part of another address)
@@ -803,6 +812,9 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM social_page_choice WHERE user_id = ?`,
     // Their social links (social-link.ts): a dead grant stops them already
     `DELETE FROM social_link WHERE user_id = ?`,
+    // Posts from somebody else's personal account stay on their list, not who asked or approved
+    `UPDATE social_personal_post SET asked_by = NULL WHERE asked_by = ?`,
+    `UPDATE social_personal_post SET approved_by = NULL WHERE approved_by = ?`,
     `DELETE FROM domain_oauth_state WHERE user_id = ?`,
     `DELETE FROM ad_oauth_state WHERE user_id = ?`,
     `DELETE FROM wallet WHERE user_id = ?`,

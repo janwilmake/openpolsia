@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setClock } from "./test-clock";
 import worker from "../src/worker";
+import { recordFunnel } from "../src/platform/paywall";
 import { BUILT_TOOLS, CARRY_MINUTES, CARRY_PER_IP_HOUR, deviceOf, inAppOf, startFunnel, systemOf } from "../src/platform/start-flow";
 import { classifyAgent } from "../src/capabilities/analytics/analytics";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
@@ -1427,6 +1428,11 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   assert.deepEqual(await steps(["tea@example.com"]), [1, 0, 0, 0, 0, 0, 0], "the owner");
   main.prepare(`UPDATE start_flow SET method = 'invite' WHERE user_id = ?`).run(tea);
   assert.deepEqual((await steps()).slice(1), [0, 0, 0, 0, 0, 0], "invited");
+  // Of the invited: who saw the step for their socials, what they did there, and who then reached an AI
+  const invited = async () => (await startFunnel(DB, 30)).invited;
+  assert.deepEqual(await invited(), { joined: 1, ai: 1, socials: { shown: 0, connected: 0, skipped: 0, continued: 0, ai: 0 } });
+  for (const feature of ["shown", "skipped"]) await recordFunnel(DB, tea, "start_socials", { feature });
+  assert.deepEqual(await invited(), { joined: 1, ai: 1, socials: { shown: 1, connected: 0, skipped: 1, continued: 0, ai: 1 } });
   // (a row from before 16 December 2026 has the questions' answer: it counts as before)
   main.prepare(`UPDATE start_flow SET method = 'idea' WHERE user_id = ?`).run(tea);
   // A week next to the one before: no day in both, and only what was reached by its end
