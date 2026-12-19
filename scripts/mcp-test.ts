@@ -7210,6 +7210,15 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     list = await (await get("/approvals", founder)).text();
     assert.match(list, /Waits, edited/);
     const seen1 = seenFor(list, w1);
+    // One card at a time: each goes on to the next (Later, the forms' next), the last to the first; a decision in the list comes back to it
+    const order = [...list.matchAll(/<section class="c more" id="(cf_[\w-]{16})">/g)].map((m) => m[1]);
+    assert.ok(order.length > 1 && order.includes(entryOf(w1).id));
+    assert.deepEqual([...list.matchAll(/class="later" href="#(cf_[\w-]{16})"/g)].map((m) => m[1]), [...order.slice(1), order[0]]);
+    assert.match(list, new RegExp(`${order.length} left<`));
+    assert.match(list, /<body class="ap">/);
+    assert.doesNotMatch(list, /<script/);
+    const older = await press(w1, founder, { decision: "approve", seen: old, next: "", n: "0" });
+    assert.equal(older.status, 409, "not decided: its own page says why, not the list");
     const went = await press(w1, founder, { decision: "approve", seen: seen1 });
     assert.equal(went.status, 200);
     assert.match(await went.text(), /Posted on X/);
@@ -7308,7 +7317,10 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
       assert.match(h, /can(?:'|&#0?39;)t go out as it is/, path);
       assert.match(h.split("go out as it is")[1], /value="reject"/, path);
     }
-    assert.equal((await press(w4, founder, { decision: "reject" })).status, 200);
+    const no = await press(w4, founder, { decision: "reject", next: entryOf(w1).id, n: "0" });
+    assert.equal(no.status, 303);
+    assert.equal(no.headers.get("location"), `/approvals?done=${entryOf(w4).id}&n=1#${entryOf(w1).id}`);
+    assert.match(await (await get(`/approvals?done=${entryOf(w4).id}&n=1`, founder)).text(), /<p class="done" role="status">Post: declined<\/p>/);
     assert.equal(c1Card(w4).status, "rejected");
     // Its row is nobody's: an account deleted after a handover takes no post along
     assert.equal(entryOf(w4).user_id, "");

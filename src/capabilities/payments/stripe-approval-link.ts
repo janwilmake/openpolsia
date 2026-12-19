@@ -49,6 +49,7 @@
 // standing permission always takes the passkey.
 // A single post's link needs no passkey and isn't in the inbox (an admin
 // decides it too); the posting rule, which lets the AI post from then on, does.
+import { approvalLook } from "../../platform/pages/approval-look";
 import { recordAudit } from "../../platform/audit";
 import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
@@ -211,7 +212,8 @@ export type ApprovalSource = { hash: string } | { confirmation: string };
 
 /** GET /mcp/approve/<token>: the confirm page for the signed-in founder it
  *  was made for. POST decision=approve|reject: the click (one use). */
-export async function handleApprovalLink(request: Request, env: Env, url: URL, auth: Auth, ctx?: ExecutionContext): Promise<Response> {
+export const handleApprovalLink = async (request: Request, env: Env, url: URL, auth: Auth, ctx?: ExecutionContext): Promise<Response> => approvalLook(await approvalLink(request, env, url, auth, ctx));
+async function approvalLink(request: Request, env: Env, url: URL, auth: Auth, ctx?: ExecutionContext): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
   const token = url.pathname.slice(APPROVAL_LINK_PATH.length);
   if (!TOKEN.test(token)) return pageOf("Unknown link", "This confirm link doesn't exist. Ask your agent for a new one.", 404);
