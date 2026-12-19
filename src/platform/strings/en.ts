@@ -93,7 +93,8 @@ export const en = {
     skip: "Skip",
     go: "Continue",
     connect: "Connect {network}",
-    connected: "{network}: {who}, connected"
+    connected: "{network}: {who}, connected",
+    soon: "coming soon"
   },
   ai: {
     title: "Which AI do you use?",

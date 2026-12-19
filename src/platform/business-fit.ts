@@ -232,7 +232,7 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
         { name: "Instagram", ids: ["instagram"], everyone: false, status: "built (posts, comments, DMs); Meta verifies our company first, then its app review" },
         { name: "Facebook Pages", ids: ["facebook"], everyone: false, status: "built (posts, comments, Messenger); Meta verifies our company first, then its app review" },
         { name: "Threads", ids: ["threads"], everyone: false, status: "test accounts only until Meta's app review" },
-        { name: "TikTok", ids: ["tiktok"], everyone: true, status: "private posts only until TikTok's audit" },
+        { name: "TikTok", ids: ["tiktok"], everyone: false, status: "test accounts only until TikTok's app review; then private posts until its audit" },
         { name: "YouTube", ids: ["youtube"], everyone: true, status: "up to 100 accounts until Google verifies the app; videos private until YouTube's audit" },
         { name: "Pinterest", ids: ["pinterest"], everyone: false, status: "built, tests only until Pinterest's full approval" },
         { name: "LinkedIn pages", ids: ["linkedin_page"], everyone: false, status: "built, LinkedIn's approval pending" }

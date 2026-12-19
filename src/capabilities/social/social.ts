@@ -883,6 +883,34 @@ export const accountChannel = (row: Pick<AccountRow, "network" | "account_key">)
 export const accountPerson = (row: AccountRow): string | null =>
   row.owner_kind === "colleague" ? cleanLabel(row.label) || "colleague" : row.owner_kind === "user" ? cleanLabel(row.user_name) || cleanLabel(String(row.user_email || "").split("@")[0]) || "a member" : null;
 
+/** A post on somebody's own TikTok is theirs alone to approve: TikTok wants
+ *  the person whose account it is to agree to each post. row: the account
+ *  it goes out on; approver: the id of the user who approved it. Null: go
+ *  ahead (they did, or it isn't a person's own TikTok). Checked before
+ *  anything is posted or scheduled (socialPublisher cantPost) and again on
+ *  the very account right before it posts (publishPost), so every way to
+ *  approve passes it; an unknown approver is never the person. */
+export async function tiktokOwnYes(db: D1Database, companyId: string, row: AccountRow | null, approver: string | null | undefined): Promise<{ name: string; line: string } | null> {
+  const person = row?.network === "tiktok" ? userOfScope(row.company_id) : null;
+  if (!row || !person || person === approver) return null;
+  const name = accountPerson(row) || "a member";
+  const role = (await db.prepare(`SELECT role FROM company_member WHERE company_id = ? AND user_id = ?`).bind(companyId, person).first<{ role: string }>().catch(() => null))?.role;
+  const how =
+    role === "member"
+      ? `${name} is a member here, and members can't approve posts: the owner makes them an admin first.`
+      : `${name} does it with their own AI (listApprovals), which gives them the post's confirm link.`;
+  return { name, line: `Only ${name} can approve a post on ${name}'s own TikTok account. ${how}` };
+}
+/** The same for the channels a card posts on. by: who proposed it; more: it goes to other networks too */
+export async function othersTiktok(db: D1Database, companyId: string, channels: string[], by: string | null | undefined, approver: string | null | undefined, more = channels.length > 1): Promise<{ name: string; line: string } | null> {
+  for (const ch of channels) {
+    if (channelNetwork(ch) !== "tiktok") continue;
+    const theirs = await tiktokOwnYes(db, companyId, await channelAccount(db, companyId, ch, by), approver);
+    if (theirs) return more ? { ...theirs, line: `${theirs.line} Its other networks wait with it: to post those now, propose a card without TikTok.` } : theirs;
+  }
+  return null;
+}
+
 /** How a channel reads (on cards and in results): the company's own
  *  account its network ("LinkedIn"); another of its own with its handle (or
  *  key); a colleague's or a member's with their name ("LinkedIn (Anna)");
@@ -1810,6 +1838,9 @@ export async function publishPost(env: Env, companyId: string, channel: string, 
   const row = await channelAccount(env.DB, companyId, channel, card?.proposed_by);
   if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected${isAccountChannel(channel) ? ` as ${channel} (socialMedia accounts)` : " (connectSocial)"}.` };
   if (row.last_error === "reconnect") return { error: reconnectLine(network) };
+  // The account as it is now, whoever it was when the post was approved
+  const theirs = await tiktokOwnYes(env.DB, companyId, row, card?.approver);
+  if (theirs) return { error: theirs.line };
   if (network === "tiktok") {
     const missing = tiktokMissing(payload);
     if (missing) return { error: missing };
@@ -1823,8 +1854,9 @@ export async function publishPost(env: Env, companyId: string, channel: string, 
   return out;
 }
 
-/** The card a post is from (cards.ts): its id, who proposed it, and who approved it when that is known already */
-export type PostedCard = { id?: string; proposed_by?: string | null; decided_by?: string | null };
+/** The card a post is from (cards.ts): its id, who proposed it, and who approved it when that is known already
+ *  (approver: their user id, what tiktokOwnYes goes by: an email can change) */
+export type PostedCard = { id?: string; proposed_by?: string | null; decided_by?: string | null; approver?: string | null };
 
 /** One text from this account, by its network's own API. */
 async function postFrom(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted> {
@@ -1999,6 +2031,11 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     cantPost: async (channel, text, payload) => {
       const network = netOf(channel);
       if (!network) return null;
+      if (network === "tiktok") {
+        const id = await companyId();
+        const theirs = id && (await othersTiktok(env.DB, id, [channel], by, card?.approver, Array.isArray(payload.channels) && payload.channels.length > 1));
+        if (theirs) return theirs.line;
+      }
       // Through Unipile: text only, checked before anything posts
       if (isAccountChannel(channel) && (mediaOf(payload).length || payload.video)) {
         const id = await companyId();
@@ -2257,7 +2294,9 @@ export function socialTools(ctx: ToolContext) {
                   : row.owner_email
                     ? `the founder; ${who} once they confirm their email (the invite email we sent)`
                     : `the founder (no email for ${who})`
-                : "the founder",
+                : person && network === "tiktok"
+                  ? `only ${person}`
+                  : "the founder",
               ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
               ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {}),
               ...(status === "connected" && !person && metaInboxHint(ctx.env, row) ? { inbox: metaInboxHint(ctx.env, row) } : {}),
@@ -2274,7 +2313,7 @@ export function socialTools(ctx: ToolContext) {
           accounts,
           ...(unipile ? { unipile } : {}),
           ...(invites.length ? { invites } : {}),
-          note: `A post card (requestApproval kind post) names its channels: a network (the company's own account there, else the personal one of the person you work for) or an account (its id). personal: a member's own account, in every company they are in; their daily limit counts over all of them. It is posted from connected accounts only when approved: by the founder, or for a colleague's account by that colleague (their email link); the rest stay links the founder posts by hand. A company posts at most ${COMPANY_POSTS_FACTOR} times an account's daily limit per network, over all its accounts.`
+          note: `A post card (requestApproval kind post) names its channels: a network (the company's own account there, else the personal one of the person you work for) or an account (its id). personal: a member's own account, in every company they are in; their daily limit counts over all of them. It is posted from connected accounts only when approved: by the founder, or for a colleague's account by that colleague (their email link), and on a member's own TikTok only by that member; the rest stay links the founder posts by hand. A company posts at most ${COMPANY_POSTS_FACTOR} times an account's daily limit per network, over all its accounts.`
         };
       }
     }),

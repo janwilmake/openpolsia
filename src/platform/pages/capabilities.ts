@@ -43,7 +43,7 @@ export const NETWORK_STATUS: { id: string; status: "live" | "review"; note: stri
   { id: "mastodon", status: "live", note: "Any server: you type yours" },
   { id: "telegram", status: "live", note: "A channel, through your own bot" },
   { id: "discord", status: "live", note: "A channel, through its webhook" },
-  { id: "tiktok", status: "review", note: "Videos; private posts only until TikTok's review" },
+  { id: "tiktok", status: "review", note: "Videos; test accounts only until TikTok's app review" },
   { id: "youtube", status: "review", note: "Videos; private, and up to 100 accounts, until Google has reviewed the app" },
   { id: "pinterest", status: "review", note: "Pins; tests only until Pinterest's full approval" },
   { id: "threads", status: "review", note: "Test accounts only until Meta's app review" },
@@ -308,13 +308,13 @@ export const CAPABILITIES: Capability[] = [
     ],
     facts: [
       ["Limits", "10 posts a day per account (Bluesky, Mastodon, Telegram and Discord 20; TikTok and YouTube 5); a company at most 3 accounts' worth per network"],
-      ["Approval", "Every post waits for your approval, unless you let your AI post on the networks you pick (a colleague's account and TikTok: always theirs or yours)"],
+      ["Approval", "Every post waits for your approval, unless you let your AI post on the networks you pick (never TikTok or a colleague's account). On somebody's own TikTok only they approve"],
       ["Media", "X, LinkedIn and Bluesky post images; Threads, Mastodon, Instagram and Facebook images or videos; TikTok and YouTube a video. From your files or dropped in the chat"],
       ["TikTok", "You choose who sees each video; comments, duets and stitches are off unless you turn them on"]
     ],
     faq: [
       ["Can my AI post without me?", "Only if you let it. A post waits as a card and your AI asks you first; you approve it by its link, or by your yes in the chat with Confirm in the chat on. You can also let it post on the networks you pick (only with your passkey), and stop that any time."],
-      ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Mastodon, Telegram and Discord. TikTok posts privately until TikTok has reviewed our app; YouTube videos stay private until Google has; Threads, Instagram, Facebook Pages, Pinterest and LinkedIn company pages wait for the networks' approval."],
+      ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Mastodon, Telegram and Discord. YouTube videos stay private until Google has reviewed our app; TikTok, Threads, Instagram, Facebook Pages, Pinterest and LinkedIn company pages wait for the networks' approval."],
       ["Does it schedule posts?", "Yes. A post can wait for a time you pick; you still approve it first, and you can move or delete it."]
     ]
   },

@@ -3,7 +3,8 @@
 // Grey with a plus: a button that starts the connection; in its colour with
 // a tick: connected, and on the dashboard it opens what there is (the name,
 // what was posted per company, Disconnect); "Reconnect" on it when the
-// network wants a new sign-in. Plain forms and the browser's own popover: no
+// network wants a new sign-in; "coming soon" under one that waits for the
+// network's approval: no button. Plain forms and the browser's own popover: no
 // script. networkIcon is every signed-in page's.
 import type { PersonalAccount, PersonalSocials } from "../../capabilities/social/account-socials";
 import { DEFAULT_LANG, fill, stringsOf, type Lang } from "../strings";
@@ -34,7 +35,7 @@ const PLUS = mark("M6 2.5v7M2.5 6h7");
 const TICK = mark("M2.5 6.5 5 9l4.5-5.5");
 
 /** One account behind its icon: who, what was posted from it, the way out */
-function account({ network, label, connectable }: PersonalSocials[number], a: PersonalAccount): string {
+function account({ network, label, connectable, soon }: PersonalSocials[number], a: PersonalAccount): string {
   const who = escapeHtml(a.who || label);
   const posted = a.posted
     .map(
@@ -50,7 +51,7 @@ function account({ network, label, connectable }: PersonalSocials[number], a: Pe
     .join("");
   const again = a.again && connectable ? `${POST}><button class="cta" name="network" value="${escapeHtml(network)}">Reconnect</button></form>` : "";
   return `<div class="pa"><strong>${https(a.url) ? `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${who}</a>` : who}</strong>
-${a.again && !connectable ? `<p class="hint">It can't be connected again through Claude for now. Another AI app can (not ChatGPT).</p>` : ""}${posted ? `<ul>${posted}</ul>` : `<p class="hint">No posts yet.</p>`}
+${a.again && !connectable ? `<p class="hint">${soon ? `It can't be connected again until ${escapeHtml(label)} approves our app.` : "It can't be connected again through Claude for now. Another AI app can (not ChatGPT)."}</p>` : ""}${posted ? `<ul>${posted}</ul>` : `<p class="hint">No posts yet.</p>`}
 <div class="btns">${again}${POST} onsubmit="return confirm('Disconnect it everywhere? Posts scheduled from it are cancelled.')"><button name="key" value="${escapeHtml(a.key)}">Disconnect</button></form></div></div>`;
 }
 
@@ -61,6 +62,7 @@ export function socialIcons(socials: PersonalSocials, o: { lang?: Lang; start?: 
   const items = socials.map((n) => {
     const label = escapeHtml(n.label);
     const icon = networkIcon(n.network);
+    if (n.soon && !n.accounts.length) return `<li class="soon"><span class="si" role="img" aria-label="${label}: ${escapeHtml(s.soon)}" title="${label}">${icon}</span><small aria-hidden="true">${escapeHtml(s.soon)}</small></li>`;
     if (!n.accounts.length) {
       const name = escapeHtml(fill(s.connect, { network: n.label }));
       return `<li>${POST}>${o.start ? `<input type="hidden" name="from" value="start">` : ""}<button class="si" name="network" value="${escapeHtml(n.network)}" aria-label="${name}" title="${name}"${colour(n.network)}>${icon}${PLUS}</button></form></li>`;
@@ -78,13 +80,15 @@ export function socialIcons(socials: PersonalSocials, o: { lang?: Lang; start?: 
 
 /** The dashboard's section, above the companies */
 export const personalSocialsHTML = (socials: PersonalSocials): string =>
-  socials.length ? `<section class="card" id="socials" aria-labelledby="socials-h"><h2 id="socials-h">Personal socials</h2>${socialIcons(socials)}</section>` : "";
+  socials.some((n) => n.connectable || n.accounts.length) ? `<section class="card" id="socials" aria-labelledby="socials-h"><h2 id="socials-h">Personal socials</h2>${socialIcons(socials)}</section>` : "";
 
 export const SOCIAL_ICONS_CSS = `
 /* Six fit on one row of a phone's dashboard card (305px at 375, 290 at 360) */
 .sis{list-style:none;display:flex;flex-wrap:wrap;gap:10px 8px;padding:0}
 @media (max-width:374px){.sis{column-gap:5px}}
 .sis li{margin:0}
+.sis .soon{display:grid;justify-items:center;gap:4px}
+.sis .soon small{font-size:10px;line-height:1.2;white-space:nowrap;color:var(--muted)}
 .si{--k:var(--c,var(--ink));position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;height:44px;padding:0 10px;border:1px solid var(--rule);border-radius:12px;background:transparent;color:var(--muted);font:600 13px var(--sans)}
 button.si{cursor:pointer}
 .si>svg{width:22px;height:22px;flex:none}
@@ -96,6 +100,9 @@ button.si{cursor:pointer}
 .si.again{border-color:var(--amber)}
 .si:focus-visible{outline:2px solid var(--forest);outline-offset:2px}
 @media (hover:hover){.si:hover{color:var(--k)}}
+/* Coming soon: never in its colour */
+.soon .si{--k:var(--muted)}
+.soon .si svg{opacity:.6}
 @media (prefers-color-scheme:dark){.si{--k:color-mix(in srgb,var(--c,var(--ink)) 72%,#fff)}}
 `;
 export const PERSONAL_SOCIALS_CSS = `${SOCIAL_ICONS_CSS}

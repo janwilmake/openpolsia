@@ -1055,11 +1055,12 @@ export class CompanyDO extends DurableObject<Env> {
    *  after the worker checked the grant and that its user owns the company:
    *  the dashboard's own path (founder-cards.ts), with the same headers. No
    *  live Stripe request runs from it (only
-   *  the founder's confirm link: stripe-approval-link.ts). */
-  async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string): Promise<FounderCardAnswer> {
+   *  the founder's confirm link: stripe-approval-link.ts). by: who decides
+   *  (their email), approver: their user id (social.ts tiktokOwnYes). */
+  async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string, approver?: string): Promise<FounderCardAnswer> {
     const { companyRequest, founderCard, mcpFounderDeps } = await late();
     await this.ensureInit();
-    const deps = mcpFounderDeps(await this.founderCardDeps(companyRequest(company)));
+    const deps = { ...mcpFounderDeps(await this.founderCardDeps(companyRequest(company))), approver };
     const out = await founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
     // Who decided it (their agent's decideCard), in the card and its answer
     if (op !== "edit" && out.status === 200 && out.body.card && typeof by === "string") {
@@ -1151,10 +1152,10 @@ export class CompanyDO extends DurableObject<Env> {
    *  has an account, so it is marked as posted). Only cards of the
    *  link-only actions, and post cards. seen: a post as its page showed it
    *  (mcpPostSeen); cards.ts checks it next to the post's claim. */
-  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string, via: "link" | "chat" = "link", seen?: string, markOnly?: boolean): Promise<FounderCardAnswer> {
+  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string, via: "link" | "chat" = "link", seen?: string, markOnly?: boolean, approver?: string): Promise<FounderCardAnswer> {
     const { companyRequest, linkCardDecision } = await late();
     await this.ensureInit();
-    const out = await linkCardDecision({ sql: this.ctx.storage.sql, deps: await this.founderCardDeps(companyRequest(company)), id: String(id), decision, by, via, seen, markOnly });
+    const out = await linkCardDecision({ sql: this.ctx.storage.sql, deps: { ...(await this.founderCardDeps(companyRequest(company))), approver }, id: String(id), decision, by, via, seen, markOnly });
     if (out.status === 200) await this.personalApproved(company.id, id, by);
     // A post just scheduled: the alarm comes for it
     if (out.body.card?.status === "scheduled") await this.ensureAlarm();

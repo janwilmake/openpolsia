@@ -1,6 +1,6 @@
 # TikTok: the Content Posting API audit (Direct Post)
 
-Today TikTok takes only private posts from private accounts through our app (`unaudited_client_can_only_post_to_private_accounts`). The audit lifts that. Code: `src/capabilities/social/social.ts` (TikTok section: `creatorInfo`, `postTikTok`, `tiktokOptions`), `src/platform/cards.ts` (`TikTokSettings`, `tiktokMissing`, `tiktokConsent`), the approval card in `src/mcp/mcp-apps.ts`.
+Until the production app review passes, production runs on the sandbox keys: only the accounts on the sandbox's test list can connect (anyone else gets TikTok's `non_sandbox_target` error), so TikTok shows as "coming soon" (`everyone: false` in `src/platform/business-fit.ts`). Also after it, TikTok takes only private posts from private accounts through our app (`unaudited_client_can_only_post_to_private_accounts`). The audit lifts that. Code: `src/capabilities/social/social.ts` (TikTok section: `creatorInfo`, `postTikTok`, `tiktokOptions`), `src/platform/cards.ts` (`TikTokSettings`, `tiktokMissing`, `tiktokConsent`), the approval card in `src/mcp/mcp-apps.ts`.
 
 App facts: scopes `user.info.basic,video.publish`; Direct Post with `FILE_UPLOAD` (the video from the company's files, sent in chunks); redirect URI `https://firmkit.cc/connect/tiktok/callback` (the only site registered with TikTok: `TIKTOK_SITE`); domain firmkit.cc verified; terms `https://firmkit.ai/terms`, privacy `https://firmkit.ai/privacy`.
 
@@ -12,7 +12,7 @@ App facts: scopes `user.info.basic,video.publish`; Direct Post with `FILE_UPLOAD
 
 ## 0. Production keys (Claude)
 
-After the production review: `TIKTOK_CLIENT_KEY` and `TIKTOK_CLIENT_SECRET` switched to the production pair from the clipboard, then one private post from Firmkit's TikTok to check. Accounts connected with the sandbox keys connect again (`connectSocial tiktok`).
+After the production review: `TIKTOK_CLIENT_KEY` and `TIKTOK_CLIENT_SECRET` switched to the production pair from the clipboard, `everyone: true` for TikTok in `src/platform/business-fit.ts`, then one private post from Firmkit's TikTok to check. Accounts connected with the sandbox keys connect again (`connectSocial tiktok`).
 
 ## 1. How we meet TikTok's UX rules
 
@@ -29,6 +29,7 @@ TikTok checks the posting screen against its content sharing guidelines. Ours is
 | Branded content can't be private | Refused on the card ("Branded content can't be private on TikTok.") |
 | Consent line before posting | The card: "By posting, you agree to TikTok's Music Usage Confirmation." (+ "Branded Content Policy" with branded content) |
 | Preview what is posted; the user can edit the caption | The card shows the video and the caption; the founder changes it in the chat (`decideApproval edit`) |
+| The creator themselves agrees to each post | A post on a person's own TikTok is approved only by that person, signed in as themselves or through their own AI. Teammates can propose, edit or reject it; their approval is refused and says whose it needs. Checked on our server when it is approved and again on the account right before it goes out, so also for a scheduled post (`tiktokOwnYes` in `social.ts`). A TikTok connected as the company's own is approved by the people who run the company. No posting rule covers TikTok |
 | Explicit user action to post; no auto-posting | Only the founder's Approve posts. A scheduled post is approved with its time shown on the card ("Posts Tue 9:00 (Europe/Amsterdam)"); `creator_info` and the settings are checked again at that time, and a mismatch sends the card back to the founder |
 | Tell the user it may take a few minutes | The card: "It may take a few minutes to show on the profile."; the post's link when TikTok gives it |
 | AI-generated content label | `is_aigc` ("labeled AI-generated") when the founder says so |
@@ -37,7 +38,7 @@ TikTok checks the posting screen against its content sharing guidelines. Ours is
 ## 2. Audit form answers (paste)
 
 - **Company:** Wilmake B.V. (Netherlands). Website `https://firmkit.ai` (the app's domain: `firmkit.cc`, the same service).
-- **What the app does:** *"Firmkit lets a small business run its own social accounts from its AI assistant (such as Claude). The owner connects their own TikTok account once. The assistant prepares a video post from the business's own files; the owner chooses who can see it, comments, Duet, Stitch and the commercial content disclosure, sees TikTok's consent line and the video, and only their Approve publishes it (now, or at a time they approved). We never choose the audience for them."*
+- **What the app does:** *"Firmkit lets a small business run its own social accounts from its AI assistant (such as Claude). The owner connects their own TikTok account once. The assistant prepares a video post from the business's own files; the owner chooses who can see it, comments, Duet, Stitch and the commercial content disclosure, sees TikTok's consent line and the video, and only their Approve publishes it (now, or at a time they approved). On a person's own TikTok account only that person can approve, never a teammate. We never choose the audience for them."*
 - **Why Direct Post:** the owner reviews the full post in Firmkit and approves it; posting to drafts would make them finish it in the TikTok app.
 - **Scopes:** `user.info.basic` (show which account is connected), `video.publish` (the approved video).
 - **Expected volume:** small businesses; at most 5 posts a day per TikTok account, however many of its owner's companies use it (`POSTS_PER_DAY.tiktok`), below TikTok's own per-creator cap.

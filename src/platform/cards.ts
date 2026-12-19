@@ -108,7 +108,7 @@ export const networksOf = (channels: readonly unknown[]): Channel[] => [...new S
 export interface PostPublisher {
   /** The same, for one card: who proposed it decides what a bare network
    *  means, and a post from somebody's personal account is noted with it */
-  for?(card: { id: string; proposed_by: string | null; decided_by?: string | null }): PostPublisher;
+  for?(card: { id: string; proposed_by: string | null; decided_by?: string | null; approver?: string | null }): PostPublisher;
   /** Which of these channels have a connected account */
   connected(channels: string[]): Promise<string[]>;
   /** Why this post can't go on this network as it is (too long; TikTok's
@@ -425,6 +425,8 @@ function normalizePayload(
     const declined = keepPosted ? lineMap(p._declined, ISO_TIME) : {};
     // The colleague who scheduled it (decidePostForAccounts): a new time asks again
     const approvedBy = keepPosted ? str(p._approvedBy, 40) : "";
+    // Who approved a scheduled post on TikTok (their user id: social.ts tiktokOwnYes)
+    const approver = keepPosted ? str(p._approver, 100) : "";
     // What the approval froze (code only): how each network took replies,
     // and for a scheduled post the accounts and media it was approved with
     const modes = keepPosted ? lineMap(p._replyMode, (u) => u === "chain" || u === "comment" || u === "none") : {};
@@ -451,6 +453,7 @@ function normalizePayload(
         ...(Object.keys(deleted).length ? { _deleted: deleted } : {}),
         ...(Object.keys(declined).length ? { _declined: declined } : {}),
         ...(approvedBy ? { _approvedBy: approvedBy } : {}),
+        ...(approver ? { _approver: approver } : {}),
         ...(Object.keys(modes).length ? { _replyMode: modes } : {}),
         ...(Object.keys(targets).length || p._targets ? { _targets: targets } : {}),
         ...(p._mediaHash && typeof p._mediaHash === "object" ? { _mediaHash: mediaHash } : {})
@@ -854,8 +857,9 @@ export async function decideCard(
    *  connected accounts (social.ts). Never given otherwise. same: is this
    *  payload still the post its confirm page showed (post-approval.ts
    *  postSeen)? Its media's fingerprints then, else null: one changed
-   *  since isn't posted or marked. */
-  post?: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<Record<string, string> | null> }
+   *  since isn't posted or marked. approver: the user id of who decides
+   *  (a post on somebody's own TikTok: only theirs, social.ts tiktokOwnYes) */
+  post?: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<Record<string, string> | null>; approver?: string }
 ): Promise<
   { card: Card; followUp?: { title: string; description: string }; reply?: Record<string, unknown> } | { error: string; card?: Card }
 > {
@@ -953,27 +957,27 @@ export async function decideCard(
  *  (nothing posted now); the company's alarm posts it then (postDueScheduled). */
 /** The publisher for this card (PostPublisher.for); who decided it only once
  *  it is (a scheduled one) */
-const publisherFor = (p: PostPublisher, row: any): PostPublisher => p.for?.({ id: String(row.id), proposed_by: (row.proposed_by as string) || null, decided_by: row.status === "scheduled" ? (row.decided_by as string) || null : null }) ?? p;
+const publisherFor = (p: PostPublisher, row: any, approver: unknown): PostPublisher => p.for?.({ id: String(row.id), proposed_by: (row.proposed_by as string) || null, approver: approver ? String(approver) : null, decided_by: row.status === "scheduled" ? (row.decided_by as string) || null : null }) ?? p;
 const POST_CHANGED = "The post changed since this page was opened: open the link again to read it as it is now.";
 async function approvePost(
   sql: any,
   slug: SiteRef,
   row: any,
   next: { body: string; payload: Record<string, unknown> },
-  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<Record<string, string> | null> },
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<Record<string, string> | null>; approver?: string },
   /** A colleague's approval (decidePostForAccounts): only their channels; who: their name */
   colleague?: { channels: string[]; who: string }
 ): Promise<{ card: Card } | { error: string; card?: Card }> {
   const id = row.id as string;
   const card = () => formatCard(getCard(sql, id), slug);
-  post = { ...post, publisher: publisherFor(post.publisher, row) };
+  post = { ...post, publisher: publisherFor(post.publisher, row, post.approver) };
   // From its confirm page: the post as the founder read it, its media too.
   // The claim below takes only this row's payload (AND payload = ?), so an
   // edit after this check can't slip in either
   const seen = post.same && (await post.same(row.payload));
   if (seen === null) return { error: POST_CHANGED, card: card() };
   // What a scheduled approval froze before is decided again now
-  const { _targets: _t, _mediaHash: _m, _firedAt: _f, ...fresh } = next.payload;
+  const { _targets: _t, _mediaHash: _m, _firedAt: _f, _approver: _a, ...fresh } = next.payload;
   next = { ...next, payload: fresh };
   const plan = await postPlan(next.payload, post, undefined, colleague?.channels);
   if ("error" in plan) return { error: plan.error, card: card() };
@@ -1001,6 +1005,8 @@ async function approvePost(
       targets[n] = account;
     }
     next.payload._targets = targets;
+    // ... and on somebody's own TikTok only when that is who approved it
+    if (post.approver && networksOf(plan.targets).includes("tiktok")) next.payload._approver = post.approver;
     const names = plan.targets.map((n) => post.publisher.label(n)).join(", ");
     const result = `Scheduled${colleague ? ` by ${colleague.who}` : ""}: posts ${when.label}${names ? ` on ${names}` : ""}.`;
     const moved = [...sql.exec(
@@ -1305,7 +1311,7 @@ export async function postDueScheduled(
       continue;
     }
     if (typeof payload.scheduledAt !== "string" || payload.scheduledAt > nowIso) continue;
-    const { scheduledAt, ...rest } = payload;
+    const { scheduledAt, _approver, ...rest } = payload;
     rest._firedAt = nowIso;
     const next = { body: row.body as string, payload: rest };
     const claimed = [...sql.exec("UPDATE card SET payload = ?, status = 'sending', result = NULL WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id", JSON.stringify(rest), id, row.payload)].length > 0;
@@ -1314,7 +1320,7 @@ export async function postDueScheduled(
     let out: { ok: true } | { error: string };
     try {
       const only = rest._targets && typeof rest._targets === "object" ? (rest._targets as Record<string, string>) : undefined;
-      const publisher = publisherFor(post.publisher, row);
+      const publisher = publisherFor(post.publisher, row, _approver);
       const plan = await postPlan(rest, { ...post, publisher }, only);
       out = "error" in plan ? plan : await postClaimed(sql, row.id, next, publisher, plan);
     } catch (e) {
@@ -1345,8 +1351,10 @@ export function nextScheduledPostAt(sql: any): number | null {
 }
 
 /** A scheduled post's new time (the founder's word), or none: back to the
- *  approvals (pending: approving again posts it now, or schedules it). */
-export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string | null, timeZone?: string): { card: Card; reapprove?: string } | { error: string } {
+ *  approvals (pending: approving again posts it now, or schedules it).
+ *  theirs: who alone approves it (somebody's own TikTok), when they aren't
+ *  the one who moves it: it waits for them again. */
+export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string | null, timeZone?: string, theirs?: string): { card: Card; reapprove?: string } | { error: string } {
   const row = getCard(sql, id);
   if (!row || row.kind !== "post") return { error: "No post card with this id (socialMedia posts lists them)." };
   if (row.status !== "scheduled") return { error: `This post isn't scheduled (it is ${row.status}).` };
@@ -1355,7 +1363,7 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
     payload = JSON.parse(row.payload || "{}");
   } catch {}
   if (at === null) {
-    const { scheduledAt: _s, _approvedBy: _a, ...rest } = payload;
+    const { scheduledAt: _s, _approvedBy: _a, _approver: _o, ...rest } = payload;
     const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), "Unscheduled: approve it to post it now, or give it a new time.", id)].length > 0;
     return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
   }
@@ -1364,13 +1372,13 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
   const when = postSchedule(checked.payload)!;
   // A colleague approved it for its old time: the new one waits for their
   // approval again (or the founder's), nothing frozen kept
-  const who = typeof payload._approvedBy === "string" ? payload._approvedBy : "";
+  const who = theirs || (typeof payload._approvedBy === "string" ? payload._approvedBy : "");
   if (who) {
-    const { _targets: _t, _mediaHash: _m, _approvedBy: _a, ...fresh } = checked.payload;
+    const { _targets: _t, _mediaHash: _m, _approvedBy: _a, _approver: _o, ...fresh } = checked.payload;
     const done = [...sql.exec(
       "UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id",
       JSON.stringify(fresh),
-      `Moved to ${when.label}: ${who} approved the old time, so it waits for approval again (theirs or yours).`,
+      `Moved to ${when.label}: ${theirs ? `it waits for ${who}'s approval again.` : `${who} approved the old time, so it waits for approval again (theirs or yours).`}`,
       id,
       row.payload
     )].length > 0;

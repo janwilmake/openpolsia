@@ -94,7 +94,7 @@ import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inbox
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { chatGptRefusal } from "./mcp-chatgpt";
 import { linkSite } from "../platform/brand";
-import { connectedChannels, forProposer, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
+import { connectedChannels, forProposer, NETWORK_LABEL, othersTiktok, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
 import { MAX_PER_DAY_LIMIT, POST_RULE_ACTION, RULE_NETWORKS, cleanRuleInput, ruleChannels, postRuleOf, postRuleUsedToday, revokePostRule, ruleGap, ruleText, usePostRule } from "../capabilities/social/post-rule";
@@ -486,7 +486,7 @@ export type McpAppCompany = Pick<McpCompany, "id" | "slug" | "name">;
 
 /** The company DO's RPC methods these tools use (company-do.ts). */
 export interface McpAppStub {
-  mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string): Promise<FounderCardAnswer>;
+  mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string, approver?: string): Promise<FounderCardAnswer>;
   mcpAppData(company: McpAppCompany, what: "cards", origin?: string): Promise<{ cards: Card[] }>;
   mcpAppData(company: McpAppCompany, what: "overview", origin?: string): Promise<DoOverview>;
   mcpAccountNote(what: string, actor?: string): Promise<void>;
@@ -1104,6 +1104,13 @@ async function byOf(x: AppToolContext): Promise<string | undefined> {
   return x.who ?? (await emailOf(x.env.DB, x.userId)) ?? undefined;
 }
 
+/** A post on somebody's own TikTok, and the caller isn't that person (or is
+ *  a member, who approves nothing): whose OK it needs */
+const theirYes = async (x: AppToolContext, c: Card, postsTo: string[] = []) =>
+  c.kind === "post" ? othersTiktok(x.env.DB, x.company.id, postsTo, c.proposed_by, x.company.role === "member" ? null : x.userId) : null;
+const heldFor = (v: CardView, theirs: Awaited<ReturnType<typeof theirYes>>): CardView =>
+  theirs && v.post ? { ...v, approve: { ...v.approve, does: theirs.line }, post: { ...v.post, hold: `Only ${theirs.name} can approve this: it goes out on their own TikTok.` } } : v;
+
 export async function runAppTool(x: AppToolContext, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
   if (!APP_TOOL_NAMES.includes(name)) return null;
   const bad = checkArgs(name, a);
@@ -1113,10 +1120,13 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
     case "pendingApprovals": {
       const { cards } = await x.stub.mcpAppData(company, "cards", x.origin);
       const conn = await connectedChannels(x.env, company.id);
-      const views = cards.map((c) => {
-        const its = forProposer(conn, c.proposed_by);
-        return cardView(c, x.origin, its.channels, its.labels);
-      });
+      const views = await Promise.all(
+        cards.map(async (c) => {
+          const its = forProposer(conn, c.proposed_by);
+          const view = cardView(c, x.origin, its.channels, its.labels);
+          return heldFor(view, await theirYes(x, c, view.postsTo));
+        })
+      );
       await withMediaLinks(x, company.id, cards.map((c, i) => [c, views[i]]));
       // Who decides (step 3): a member proposes; an admin decides all but the owner's
       const role = x.company.role;
@@ -1279,6 +1289,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const editedView = card.kind === "post" ? cardView(edited, x.origin, connected, conn.labels) : null;
   const postsTo = editedView?.postsTo || [];
   const posts = card.kind === "post" && (postsTo.length > 0 || !!(card.payload as any)?._posted);
+  const theirs = await theirYes(x, card, postsTo);
+  if (theirs && decision === "approve") return fail(`Not approved, nothing was posted. ${theirs.line}`);
   // A post the model approves (decision of 15 December 2026, post-rule.ts),
   // also one only marked as posted: only under the owner's posting rule,
   // for the owner's own AI, from the accounts the owner connected and the
@@ -1320,11 +1332,11 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     decision === "edit"
       ? { edits }
       : { action: decision === "approve" ? (card.kind === "post" && !posts ? "done" : "approve") : "reject", ...(edits ? { edits } : {}), ...(reply ? { answer: reply } : {}) };
-  const out = await x.stub.mcpFounderCard(company, id, decision === "edit" ? "edit" : "decide", input, await byOf(x));
+  const out = await x.stub.mcpFounderCard(company, id, decision === "edit" ? "edit" : "decide", input, await byOf(x), x.userId);
   if (out.status !== 200 || !out.body.card) {
     return fail(String(out.body.error || "That didn't work. Try again in a minute."));
   }
-  const view = cardView(out.body.card, x.origin, connected, conn.labels);
+  const view = heldFor(cardView(out.body.card, x.origin, connected, conn.labels), out.body.card.status === "pending" ? theirs : null);
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
   // A link-only card rejected here: its inbox entry closes too
   if (decision === "reject" && LINK_ONLY_ACTIONS.includes(action)) await closeCardConfirmation(x.env.DB, company.id, id, "declined");

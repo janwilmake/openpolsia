@@ -64,11 +64,11 @@ export async function postSeen(payload: Record<string, unknown>, publisher?: Pic
 
 /** The waiting post and what its page shows of it, from one read of the
  *  card (company-do.ts mcpPostSeen); null: it isn't waiting. */
-export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen>[1], id: string): Promise<{ card: Pick<Card, "payload">; shown: PostSeen | { error: string } } | null> {
-  const row = [...sql.exec("SELECT payload FROM card WHERE id = ? AND kind = 'post' AND status = 'pending'", id)][0] as { payload?: string } | undefined;
+export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen>[1], id: string): Promise<{ card: Pick<Card, "payload" | "proposed_by">; shown: PostSeen | { error: string } } | null> {
+  const row = [...sql.exec("SELECT payload, proposed_by FROM card WHERE id = ? AND kind = 'post' AND status = 'pending'", id)][0] as { payload?: string; proposed_by?: string | null } | undefined;
   if (!row) return null;
   const payload = JSON.parse(row.payload || "{}") as Record<string, unknown>;
-  return { card: { payload }, shown: await postSeen(payload, publisher) };
+  return { card: { payload, proposed_by: row.proposed_by || null }, shown: await postSeen(payload, publisher) };
 }
 
 const MEDIA_TTL_MS = 15 * 60_000;
