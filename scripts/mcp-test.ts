@@ -7072,6 +7072,19 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     const bare = (path: string, body?: string) => call(path, body === undefined ? { headers: { cookie: founder } } : { method: "POST", headers: sameSite(founder, { "content-type": "application/x-www-form-urlencoded" }), body });
     assert.doesNotMatch(await (await bare(link)).text(), /passkey/);
     assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = ?`, id)[0].n, 0);
+    // Planned for a time that passed while it waited: the page says so without Post; a click from before uses nothing up
+    const plan = (at: string | null) => companies.c1.sql.exec(at ? "UPDATE card SET payload = json_set(payload, '$.scheduledAt', ?) WHERE id = ?" : "UPDATE card SET payload = json_remove(payload, '$.scheduledAt') WHERE id = ?", ...(at ? [at, id] : [id]));
+    plan(new Date(Date.now() - 3600_000).toISOString());
+    const latePage = await (await openLink(link, founder)).text();
+    assert.match(latePage, /Its time \([^)]+\) has passed\. Tell your agent a new time, or to post it now/);
+    assert.doesNotMatch(latePage, /value="approve"/);
+    assert.match(latePage, /value="reject"/);
+    const lateClick = await clickPost(link, seenOf(latePage));
+    assert.equal(lateClick.status, 409);
+    assert.match(await lateClick.text(), /has passed[^]*Nothing was posted/);
+    assert.equal(tweets.length, 0);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_approval_link WHERE card_id = ? AND used_at IS NOT NULL`, id)[0].n, 0, "the link still works");
+    plan(null);
     const done = await clickPost(link, seenOf(again));
     const doneText = await done.text();
     assert.equal(done.status, 200, doneText.match(/<main>([^]*)<\/main>/)?.[1]);
