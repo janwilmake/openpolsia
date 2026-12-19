@@ -284,7 +284,7 @@ export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?
     "Page seen",
     "start_count step 'person': the landing page (any language) open in a browser in which someone moved the mouse, touched, scrolled or typed; told once per page load by the page's script, summed per UTC day and the host's brand. Not from one of our own pages. From 19 Dec 2026. Page loads, not people: who comes back counts again. Missed: who left without touching anything, or blocks scripts. Next to it: every page load with a browser's headers (step 'seen'), most of them scripts."
   ],
-  start: ["Start", "start_count step 'start': Start pressed signed out, summed per UTC day and brand. Clicks, not people. The home page's button (its sign-in window, or the link where none opens: detail 'interview') counts since 'Who comes' above started (December 2026); before that only /start did."],
+  start: ["Start", "start_count step 'start': Start pressed signed out, summed per UTC day and brand. Clicks, not people. The home page's button (detail 'interview'; since 20 December 2026 GO with a website or social filled in, or the link for who has none, so not to compare with the days before) counts since 'Who comes' above started (December 2026); before that only /start did."],
   signedUp: [
     "Signed up",
     "\"user\" rows made in the 7 UTC days, each once, by the day of the account. Steps below: via /start, the website (no signup_source.mcp_client, so also with no source cookie); left out: the AI sign-in (counted apart), accounts that joined by an invite made before them, eval and agent-trial accounts, and the admins."

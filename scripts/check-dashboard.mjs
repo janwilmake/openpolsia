@@ -1248,8 +1248,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // The landing page with its shared parts (pages/landing.ts)
   const lp = m.landingHTML(landing);
   check("landing page: every text filled in, the Claude app on a phone", !/<!--lp:|\{\{|\{brand\}|\{grokBot\}|\{claude\}/.test(lp) && lp.includes('<div class="device">'));
-  // (twice: the hero's, and the same in the bar a phone keeps at the bottom once it scrolled out of view)
-  check("landing page: one button, Start (sign in, then the interview: first-run.ts)", (lp.match(/class="cta[ "]/g) || []).length === 2 && lp.includes('<div class="sticky-start" id="sticky-start"><a class="cta start"') && lp.includes('<a class="cta start" href="/start/interview" data-sign-in data-next="/start/interview">') && !lp.includes('action="/waitlist"') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
+  // (GO, and Start in the bar a phone keeps at the bottom once the field scrolled out of view: back to it)
+  check("landing page: the website or social field (then sign in and the interview: first-run.ts), a link for who has none", (lp.match(/class="cta[ "]/g) || []).length === 2 && lp.includes('<div class="sticky-start" id="sticky-start"><a class="cta start" href="#w-url"') && lp.includes('<form class="join" method="post" action="/waitlist"') && lp.includes('<input type="hidden" name="to" value="interview">') && lp.includes('<p class="nobiz"><a href="/start/interview" data-sign-in data-next="/start/interview">') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
   const also = m.alsoWorksIn();
   const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
   const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);

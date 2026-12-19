@@ -490,7 +490,7 @@ export function llmsTxt(origin: string): string {
 - MCP server: https://openpolsia.com/mcp
 - Transport: Streamable HTTP. Sign-in: OAuth in the browser (the client registers itself; no API key).
 - It acts for the person who signs in. Ask them before you add it.
-- New here? Interview the person first (5 minutes, a 7-day plan, no connector needed): https://openpolsia.com/start.md
+- New here? Interview the person first (a 7-day plan, no connector needed): https://openpolsia.com/start.md
 `,
     brand
   );

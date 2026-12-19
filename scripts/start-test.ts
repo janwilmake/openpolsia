@@ -388,6 +388,9 @@ await test("the home page's field: sign-in, then the interview with the address 
   assert.deepEqual([res.status, res.headers.get("location")], [303, "/sign-in?next=%2Fstart%2Finterview"], "never the address in it");
   assert.equal(starts(), n + 1, "the funnel's Start");
   assert.deepEqual(await (await home(new Browser(), "hf-x.example", { accept: "application/json" })).json(), { ok: true, next: "/start/interview" }, "the page's script: where the window goes on to");
+  const m2 = starts();
+  await home(new Browser(), "hf-y.example", { "sec-fetch-site": "" });
+  assert.equal(starts(), m2, "not from our page: no Start");
   const end = await openLink(b, await emailLink(b, "hf-rose@example.com", "/start/interview"));
   assert.equal(end.path, "/start/interview");
   const id = userId("hf-rose@example.com");

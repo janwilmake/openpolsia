@@ -163,6 +163,16 @@ export interface Mine {
   email: string;
 }
 const MINE_MAX = 3;
+/** An address as the message names it. An AI reads the message, and a link
+ *  can come with a sign-in someone else started: no room for a sentence. Only
+ *  the site and a short, plain path (linkedin.com/in/ada; Facebook's
+ *  ?id=<number>); else the site alone. The whole address stays with the account */
+export function linkInMessage(link: string): string {
+  if (!URL.canParse(link)) return "";
+  const u = new URL(link);
+  const id = /^\?id=\d{1,20}(?:&|$)/.test(u.search) ? `?id=${u.searchParams.get("id")}` : "";
+  return u.origin + (u.pathname.length <= 80 && /^(?:[\w.@~+/-]|%[89A-F][0-9A-F])*$/i.test(u.pathname) ? u.pathname + id : "/");
+}
 export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, planCode?: string | null, me?: Mine | null): string => {
   const t = stringsOf(lang).interview;
   const site = `https://${brand.siteDomain}`;
@@ -174,7 +184,7 @@ export const interviewMessage = (brand: Brand, lang: Lang, ai?: InterviewAi, pla
   // The account's own address for the plan by email (plan-mail.ts): only for a signed-in founder
   const mail = planCode ? ` ${fill(t.emailPlan, { address: planAddress(brand, planCode) })}` : "";
   // Signed in: their own start.md (its fetch is counted); else the public one
-  const about = me ? [...(me.links.length ? [fill(t.mine, { links: me.links.slice(-MINE_MAX).join(", ") })] : []), ...(me.email ? [fill(t.account, { brand: brand.name, email: me.email })] : [])] : [];
+  const about = me ? [...(me.links.length ? [fill(t.mine, { links: me.links.slice(-MINE_MAX).map(linkInMessage).filter(Boolean).join(", ") })] : []), ...(me.email ? [fill(t.account, { brand: brand.name, email: me.email })] : [])] : [];
   return `${fill(t.message, { url: startSkillUrl(brand, planCode) })}${about.length ? `\n\n${about.join("\n")}\n\n` : " "}${connect}${mail}`;
 };
 
@@ -367,11 +377,11 @@ const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") ==
 
 /** Someone with a company of their own or in a team, or with an open
  *  invite: not here (the dashboard, as before). */
-async function elsewhere(env: Env, userId: string): Promise<boolean> {
-  if (!(await inNoCompany(env.DB, userId))) return true;
+async function elsewhere(env: Env, userId: string): Promise<"in" | "unread" | false> {
+  if (!(await inNoCompany(env.DB, userId))) return "in";
   // An open invite, whether the waiting list is on or not; a failed read: the dashboard, as before
   const s = await readStanding(env.DB, userId);
-  return s === null || s === "invited";
+  return s === null ? "unread" : s === "invited" && "in";
 }
 
 /** A person's own GET (no link preview, prefetch or crawler) */
@@ -581,7 +591,8 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
   if (p === FIRST_RUN_PATH) {
     const away = await elsewhere(env, userId);
     // The website or social from the home page's field: kept before the note below names it
-    const taken = await takeGiven(request, env, url, userId, !away);
+    // (standing not read now: the cookie stays for the next time)
+    const taken = away === "unread" ? null : await takeGiven(request, env, url, userId, !away);
     const end = (r: Response) => (taken && r.headers.append("Set-Cookie", taken), r);
     if (away) return end(see("/dashboard"));
     // In the admins' list, and Jan's welcome for a new account (waitlist.ts)

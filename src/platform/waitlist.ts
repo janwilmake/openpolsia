@@ -100,7 +100,7 @@ import type { Brand } from "./brand";
 import type { Look } from "./email-layout";
 import { sha256Hex } from "./encode";
 import { readFirstTouch, type FirstTouch } from "./signup-source";
-import { countField, countPressed, sourceOfNewAccount } from "./start-flow";
+import { countField, countPressed, fromOurPage, sourceOfNewAccount } from "./start-flow";
 import { EMAIL_TYPED } from "./email-typed";
 import { brandOf, brandOfHost } from "./brand";
 import type { Auth } from "./auth";
@@ -727,7 +727,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   // Signed in already: kept now, on to the page it was for
   const session = request.headers.has("cookie") ? await auth.api.getSession({ headers: request.headers }).catch(() => null) : null;
   // Signed out, from the home page: the funnel's Start, no one named
-  if (home && !session) await later(countPressed(env.DB, request, brandOfHost(url.hostname)));
+  if (home && !session && fromOurPage(request)) await later(countPressed(env.DB, request, brandOfHost(url.hostname)));
   if (json) return answer(session ? { go: next } : home ? { ok: true, next } : { ok: true }, 200, keep);
   return session ? see(next, [keep]) : toSignIn(url, [keep], next);
 }
