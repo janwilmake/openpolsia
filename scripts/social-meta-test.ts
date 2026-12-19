@@ -498,8 +498,8 @@ await test("Instagram: /me without a number as id: connected all the same, the o
   igTokenUser = undefined;
   assert.equal((await callback("instagram", (await go("instagram")).to.searchParams.get("state")!)).status, 200);
   assert.equal(acct("instagram").owner_id, IG_SYSTEM);
-  // (the links a founder may ask for in an hour are counted: these four don't count for the tests below)
-  main.exec("DELETE FROM social_connect_link WHERE network = 'instagram'");
+  // 20 connect links a day: the tests below need theirs
+  main.exec("DELETE FROM daily_cap WHERE kind LIKE 'social_connect_links:%'");
 });
 
 // ---------- Facebook: the Pages ----------
