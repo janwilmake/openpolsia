@@ -604,6 +604,10 @@ await test("a post: a yes in the chat is to the very account and the try they we
   try {
     const a = await ask();
     assert.match(a.what, /Posts on: LinkedIn \(Anna\)/);
+    // The post's link works a day; the chat's code for it stays 15 minutes
+    const left = (sql: string) => Number(q(sql)[0].t) - Date.now();
+    assert.ok(left(`SELECT MAX(expires_at) AS t FROM stripe_approval_link WHERE card_id = 'post1'`) > 23 * 3600_000);
+    assert.ok(left(`SELECT MAX(expires_at) AS t FROM confirm_chat_code`) <= 15 * 60_000);
     set("another", "Anna");
     assert.match((await confirm(ada, a.code)).raw, /It changed since the founder was asked/, "the same words, another account");
     set("bob", "Bob");

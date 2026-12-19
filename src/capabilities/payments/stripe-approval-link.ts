@@ -19,7 +19,8 @@
 // can't tell the founder's tap in the approvals view from the model's own
 // call. Rejecting, and revoking a rule, stay direct.
 //
-// The link: /mcp/approve/<token>, one use, APPROVAL_LINK_TTL_MS. Only the
+// The link: /mcp/approve/<token>, one use, APPROVAL_LINK_TTL_MS (a single
+// post's: POST_LINK_TTL_MS). Only the
 // token's SHA-256 is stored (stripe_approval_link, migration 0045). GET
 // shows the signed-in founder it was made for exactly what is sent (the
 // request, amounts with their currency, the Stripe ids, what each
@@ -75,6 +76,13 @@ import type { Env } from "../../platform/types";
 
 export const APPROVAL_LINK_PATH = "/mcp/approve/";
 export const APPROVAL_LINK_TTL_MS = 15 * 60_000;
+/** A single post's link: a day (Jan, 19 Dec 2026). It moves no money, opens only
+ *  for the signed-in founder it was made for, works once, and posts only what
+ *  its page showed (postSeen). The chat's code for it stays 15 minutes
+ *  (confirm-in-chat.ts): a yes must belong to what was just asked. */
+export const POST_LINK_TTL_MS = 24 * 3600_000;
+/** How long a link works, in words, for the answer that holds it */
+export const linkLasts = (minutes: number) => (minutes >= 120 ? `${Math.round(minutes / 60)} hours` : `${minutes} minutes`);
 /** Confirm links per connection and day */
 export const APPROVAL_LINKS_PER_DAY = 50;
 /** Card actions only a confirm link approves, never decideCard over MCP */
@@ -142,9 +150,9 @@ export async function makeApprovalLink(
   const now = Date.now();
   await db
     .prepare(`INSERT INTO stripe_approval_link (token_hash, grant_id, user_id, company_id, card_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .bind(await hashOf(token), o.grantId, o.userId, o.companyId, o.cardId, new Date(now).toISOString(), now + APPROVAL_LINK_TTL_MS)
+    .bind(await hashOf(token), o.grantId, o.userId, o.companyId, o.cardId, new Date(now).toISOString(), now + (o.post ? POST_LINK_TTL_MS : APPROVAL_LINK_TTL_MS))
     .run();
-  if (o.post) return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES };
+  if (o.post) return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: POST_LINK_TTL_MS / 60_000 };
   // It waits in the founder's inbox too (/approvals), for CONFIRM_TTL_MS
   await indexCard(db, { userId: o.userId, companyId: o.companyId, cardId: o.cardId, grantId: o.grantId }, now).catch((e) => console.error("confirmation not indexed", String(e).slice(0, 120)));
   const approvals = await inboxLine(db, o.userId, o.origin, o.grantId).catch(() => undefined);
@@ -244,7 +252,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     const row = await env.DB.prepare(`SELECT user_id, used_at FROM stripe_approval_link WHERE token_hash = ?`).bind(source.hash).first<{ user_id: string; used_at: number | null }>();
     if (!row || row.user_id !== userId) return pageOf("Unknown link", "This confirm link doesn't exist, or it is for another account.", 404);
     if (row.used_at) return pageOf("Link used", "This confirm link was used already: each works once.", 410);
-    return pageOf("Link expired", `Confirm links work ${MINUTES} minutes. Ask your agent for a new one, or approve it on ${url.origin}/approvals.`, 410);
+    return pageOf("Link expired", `This confirm link ran out: they work ${linkLasts(MINUTES)}, a post's ${linkLasts(POST_LINK_TTL_MS / 60_000)}. Ask your agent for a new one, or approve it on ${url.origin}/approvals.`, 410);
   };
 
   const link =
