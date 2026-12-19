@@ -1312,6 +1312,19 @@ await test("a repo with exactly as many files as a commit may have isn't cut off
   assert.deepEqual([page.repo.files, page.repo.filesCut], [5000, undefined]);
 });
 
+await test("a list the old code cut off at 5,000 is made again: every folder is back without a push", async () => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 5040; i++) files[`d${String(Math.floor(i / 250)).padStart(2, "0")}/f${i}`] = String(i);
+  const r = await pushedRepo(files);
+  // As the old code left it: the first 5,000 (d00 to d19), nothing of the rest, no mark
+  const tree = git(r.work, ["ls-tree", "-r", "HEAD"]).toString().trim().split("\n").map((l) => l.split(/[ \t]/));
+  const cut = JSON.stringify(Object.fromEntries(tree.slice(0, 5000).map(([, , hash, path]) => [path, hash])));
+  assert.ok(!cut.includes('"d20/'));
+  r.sql.exec("UPDATE repo SET last_commit = ?, tree_sha = ?, files = ?, exec = '[]' WHERE name = 'big'", git(r.work, ["rev-parse", "HEAD"]).toString().trim(), r.treeOf(""), cut);
+  assert.ok(namesOf(await hostRepoPage(r.ctx, "big", true)).includes("d20/"));
+  assert.equal(Object.keys(JSON.parse((await listed(r.sql))!)).length, 5001);
+});
+
 await test("a folder with only a submodule opens as an empty folder, not as one that isn't there", async () => {
   const r = await pushedRepo({ "a.txt": "a" });
   git(r.work, ["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},vendor/lib`]);

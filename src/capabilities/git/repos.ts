@@ -1418,6 +1418,8 @@ async function syncRow(ctx: RepoCtx, name: string): Promise<RepoRow | undefined>
 /** A commit whose files aren't in the row yet (after syncHead) */
 const unlisted = (r: RepoRow) => !!r.last_commit && !!r.tree_sha && r.files === null;
 
+/** Lists this DO made itself (so a cut one says so), by repo and commit */
+const recounted = new Set<string>();
 /** The lists being made, by repo and commit */
 const listing = new Map<string, Promise<void>>();
 /** Put the files of the row's last commit in the row: one more than
@@ -1429,6 +1431,7 @@ function listFiles(ctx: RepoCtx, row: RepoRow): Promise<void> {
   if (busy) return busy;
   const made = withRepo(ctx.artifacts!, row.artifact_name, (r) => treeFiles(r, row.artifact_name, row.tree_sha!, MAX_COMMIT_FILES + 1))
     .then((t) => {
+      recounted.add(key);
       ctx.sql.exec(
         "UPDATE repo SET files = ?, exec = ? WHERE name = ? AND artifact_name = ? AND last_commit = ? AND files IS NULL",
         JSON.stringify(Object.fromEntries(t.files)),
@@ -1533,6 +1536,17 @@ export async function refreshRepos(ctx: RepoCtx): Promise<void> {
   );
 }
 
+/** A list of exactly MAX_COMMIT_FILES may be one that was cut off there
+ *  (until 19 December 2026 the cut left no mark): emptied unless
+ *  this DO made it, so it's made again and then says whether there is more. */
+function recount(ctx: RepoCtx, row: RepoRow): RepoRow {
+  const key = row.artifact_name + ":" + row.last_commit;
+  if (!row.files || !row.tree_sha || !ctx.artifacts || recounted.has(key) || locks.has(row.artifact_name)) return row;
+  if (Object.keys(JSON.parse(row.files)).length !== MAX_COMMIT_FILES) return row;
+  ctx.sql.exec("UPDATE repo SET files = NULL, exec = NULL WHERE name = ? AND artifact_name = ? AND last_commit = ? AND files = ?", row.name, row.artifact_name, row.last_commit, row.files);
+  return getRow(ctx.sql, row.name) || row;
+}
+
 /** For the pages and repoHistory: the row, after syncIfPushed. While a
  *  commit or restore holds the repo's lock, the row as it is: a page
  *  doesn't wait for those. */
@@ -1542,6 +1556,7 @@ async function freshRow(ctx: RepoCtx, row: RepoRow): Promise<RepoRow> {
   let sync = syncing.get(key);
   if (!sync && row.push_until && !locks.has(key)) sync = readHead(key, () => syncIfPushed(ctx, row.name));
   if (sync) fresh = (await sync.catch(() => undefined)) || row;
+  fresh = recount(ctx, fresh);
   listLater(ctx, fresh);
   return fresh;
 }
