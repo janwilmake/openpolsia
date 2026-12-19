@@ -7299,6 +7299,16 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     const link: string = byModel.data.approvalUrl;
     assert.match(link, /^https:\/\/openpolsia\.com\/mcp\/approve\/opap_/);
     assert.equal(tweets.length, 0, "nothing posted");
+    // A post's link works a day (money and rules: 15 minutes, above), and stops then
+    assert.match(byModel.text, /give them this link \(one use, 24 hours\)/);
+    assert.equal(byModel.data.expiresInMinutes, 24 * 60);
+    const ends = Number(q(`SELECT expires_at FROM stripe_approval_link WHERE card_id = ?`, id)[0].expires_at);
+    assert.ok(Math.abs(ends - Date.now() - 24 * 3600_000) < 60_000);
+    main.prepare(`UPDATE stripe_approval_link SET expires_at = ? WHERE card_id = ?`).run(Date.now() - 1, id);
+    const ranOut = await openLink(link, founder);
+    assert.equal(ranOut.status, 410);
+    assert.match(await ranOut.text(), /they work 15 minutes, a post(&#39;|')s 24 hours/);
+    main.prepare(`UPDATE stripe_approval_link SET expires_at = ? WHERE card_id = ?`).run(ends, id);
     assert.equal(c1Card(id).status, "pending");
     assert.equal(JSON.parse(c1Card(id).payload).text, "We launched today");
     // The company DO's MCP path posts nothing either way for the model: only this link's click does

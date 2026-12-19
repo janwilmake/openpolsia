@@ -90,7 +90,7 @@ import { SECRET_REQUEST_ACTION } from "../platform/secrets";
 import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
-import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
+import { linkLasts, LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
 import { sellsOnly } from "../capabilities/payments/stripe-sell";
 import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inboxLine, settleConfirmation } from "../platform/confirmations";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
@@ -386,7 +386,7 @@ const TOOLS: McpToolDef[] = [
     title: "Decide a card",
     description:
       "One card from the founder's approvals.\n" +
-      "[approve] Does what the card says, as the founder's own click would: sends the email, restores the database. A post: posts it only when the founder's posting rule covers it (decideApproval postingRule); otherwise it gets the post's confirm link for the founder (one use, 15 minutes): their click posts it. A live Stripe request or an ad campaign only gets a confirm link for the founder: it runs once they confirm it. A live Stripe rule, a posting rule, and a handover, admin or delete waiting for the founder (an id cf_...) get one too: only their click, with their passkey, runs those.\n" +
+      "[approve] Does what the card says, as the founder's own click would: sends the email, restores the database. A post: posts it only when the founder's posting rule covers it (decideApproval postingRule); otherwise it gets the post's confirm link for the founder (one use, 24 hours): their click posts it. A live Stripe request or an ad campaign only gets a confirm link for the founder: it runs once they confirm it. A live Stripe rule, a posting rule, and a handover, admin or delete waiting for the founder (an id cf_...) get one too: only their click, with their passkey, runs those.\n" +
       "[reject] Closes the card.\n" +
       "[edit] Saves text without deciding.\n" +
       "[rules] Approving can email customers, post publicly or move real money: only on the founder's clear word for this card. A post: show the founder the text and where it goes and ask first; approve it without asking only when their posting rule covers it. tiktok, youtube, reddit: the founder's own choices, asked, never assumed.",
@@ -1353,7 +1353,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
       if ("error" in link) return fail(`Not posted: ${why}. ${link.error} The founder can approve it in the approvals view meanwhile.`);
       const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId, x.chatgpt);
       return answer(
-        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${!postsTo.length ? "Mark as posted" : view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The post also waits on ${inbox.inbox} until they decide: ${view.title} (id ${id}).`,
+        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${linkLasts(link.expiresInMinutes)}): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${!postsTo.length ? "Mark as posted" : view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The post also waits on ${inbox.inbox} until they decide: ${view.title} (id ${id}).`,
         { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
       );
     }
