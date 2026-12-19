@@ -1481,7 +1481,7 @@ await test("inbound: a customer's email and the founder's start their Claude rou
 
   // The founder: the founder_email routine, also now that the company AI is gone
   doCalls.length = 0;
-  await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { subject: "Launch the offer" }), "hello@acme.com"), { background: true, waitUntil });
+  await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { id: "e-2", subject: "Launch the offer" }), "hello@acme.com"), { background: true, waitUntil });
   await Promise.all(pending.splice(0));
   assert.equal(fires().length, 2);
   const ff = JSON.parse(fires()[1].body.text);
@@ -1494,14 +1494,14 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   assert.ok(doCalls.some((c) => c.path === "/emails" && c.body.origin === "founder"), "in the inbox");
 
   // Automated (our own address): nothing; without waitUntil the event is awaited
-  await handleInboundMail(env, company, fromResend(receivedFrom("hello@acme.com"), "hello@acme.com"));
+  await handleInboundMail(env, company, fromResend(receivedFrom("hello@acme.com", { id: "e-3" }), "hello@acme.com"));
   assert.equal(fires().length, 2);
   // A second customer email within 15 minutes waits (counted)
-  await handleInboundMail(env, company, fromResend(receivedFrom("other@shop.example"), "hello@acme.com"));
+  await handleInboundMail(env, company, fromResend(receivedFrom("other@shop.example", { id: "e-4" }), "hello@acme.com"));
   assert.equal(fires().length, 2);
   assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'email'`).get() as any).pending, 1);
   // The founder's address without DMARC pass: an email event, not founder_email
-  await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { authentication: { spf: "fail", dkim: "gray", dmarc: "fail" } }), "hello@acme.com"));
+  await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { id: "e-5", authentication: { spf: "fail", dkim: "gray", dmarc: "fail" } }), "hello@acme.com"));
   assert.equal(fires().length, 2);
   assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'email'`).get() as any).pending, 2);
   assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'founder_email'`).get() as any).pending, 0);

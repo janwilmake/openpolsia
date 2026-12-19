@@ -1688,6 +1688,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "copy_of", "TEXT"],
       // Its Message-ID: the owner's reply to its forward answers in its thread (owner-reply.ts)
       ["email", "message_id", "TEXT"],
+      // Resend's id of an inbound email: stored once (POST /emails)
+      ["email", "received_id", "TEXT"],
       ["chat_message", "source", "TEXT"],
       // The run a row belongs to (a chat turn, a task run of the old AI)
       ["chat_message", "run_id", "TEXT"],
@@ -1714,6 +1716,7 @@ export class CompanyDO extends DurableObject<Env> {
         sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
       }
     }
+    sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS email_received ON email (received_id) WHERE received_id IS NOT NULL");
     // (The company AI's tables stay as they are since step 9 of
     // research/mcp-only.md: task, chat_message, bash_net_log and the
     // document_rev triggers; listTasks still reads the founder's tasks.)
@@ -2162,17 +2165,18 @@ export class CompanyDO extends DurableObject<Env> {
         /** A copy of someone's own mailbox (inbound-mail.ts copiedFrom) */
         copy?: { of?: unknown; sent?: unknown };
         message_id?: string;
-        /** Resend's id of it (a UUID): its id here, so a second try of the
-         *  same email (inbound-mail.ts) finds it and stores nothing */
+        /** Resend's id of it: a second try of the same email
+         *  (inbound-mail.ts) finds it by this and stores nothing */
         received_id?: string;
       }>();
-      const id = body.received_id || crypto.randomUUID();
-      if (body.received_id && [...sql.exec("SELECT 1 FROM email WHERE id = ?", id)].length) return Response.json({ id, before: true });
+      const before = body.received_id && [...sql.exec("SELECT id FROM email WHERE received_id = ?", body.received_id)][0];
+      if (before) return Response.json({ id: before.id, before: true });
+      const id = crypto.randomUUID();
       const now = new Date().toISOString();
       const copyAddr = typeof body.copy?.of === "string" ? addressIn(body.copy.of) : "";
       const copy = copyAddr ? { of: copyAddr, sent: body.copy?.sent === true } : null;
       sql.exec(
-        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person, copy_of, message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person, copy_of, message_id, received_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
         // sent | founder | member (a colleague: internal, still untrusted
         // text for the AI) | external (from outside: untrusted for the AI)
@@ -2183,7 +2187,8 @@ export class CompanyDO extends DurableObject<Env> {
         // A person wrote it (not automated, not the founder): kept when needs_reply changes
         body.needs_reply ? 1 : 0,
         copy?.of || null,
-        typeof body.message_id === "string" && /^<[^<>\s]{1,250}>$/.test(body.message_id) ? body.message_id : null
+        typeof body.message_id === "string" && /^<[^<>\s]{1,250}>$/.test(body.message_id) ? body.message_id : null,
+        body.received_id || null
       );
       // A copy sent from the mailbox is the team's own mail to someone: no
       // contact, no answer to earlier outreach email

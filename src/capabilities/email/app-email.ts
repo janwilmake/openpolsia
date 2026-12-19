@@ -91,6 +91,16 @@ export function verdictHeaders(mail: Pick<InboundMail, "authentication" | "envel
 /** Headers only the receiving server may write */
 const SERVER_HEADERS = new Set(["authentication-results", "arc-authentication-results", "received-spf"]);
 
+/** Without the spaces, tabs and CRs at its end. Not trim(), which takes the
+ *  byte A0 too (the end of a raw "\u00e0"), and not /\s+$/, which takes
+ *  quadratic time on a long run in the middle. */
+function trimRight(line: string): string {
+  let n = line.length;
+  while (n && " \t\r".includes(line[n - 1])) n--;
+  return line.slice(0, n);
+}
+const trimLine = (line: string): string => trimRight(line).replace(/^[ \t]+/, "");
+
 /** A header field's first line: its name */
 const FIELD = /^([!-9;-~]+)[ \t]*:/;
 
@@ -102,8 +112,8 @@ export function cleanHead(head: Uint8Array, topFor: (from: string[]) => [string,
   const fields: { name: string; lines: string[] }[] = [];
   let field: { name: string; lines: string[] } | null = null;
   for (const raw of bytesToText(head).split("\n")) {
-    const line = raw.replace(/\r+$/, "").replace(/[\r\0]/g, " ");
-    if (!line.trim()) continue;
+    const line = trimRight(raw).replace(/[\r\0]/g, " ");
+    if (!trimLine(line)) continue;
     if (/^[ \t]/.test(line)) {
       field?.lines.push(line);
       continue;
@@ -113,7 +123,7 @@ export function cleanHead(head: Uint8Array, topFor: (from: string[]) => [string,
     if (field) fields.push(field);
   }
   const utf8 = new TextDecoder();
-  const unfolded = fields.map((f): [string, string] => [f.name, utf8.decode(textToBytes([f.lines[0].slice(f.lines[0].indexOf(":") + 1), ...f.lines.slice(1)].map((l) => l.trim()).join(" "))).trim()]);
+  const unfolded = fields.map((f): [string, string] => [f.name, utf8.decode(textToBytes([f.lines[0].slice(f.lines[0].indexOf(":") + 1), ...f.lines.slice(1)].map(trimLine).join(" "))).trim()]);
   const top = topFor(unfolded.filter(([n]) => n.toLowerCase() === "from").map(([, v]) => v));
   return {
     bytes: textToBytes([...top.map(([n, v]) => `${n}: ${v}`), ...fields.flatMap((f) => f.lines)].map((l) => l + "\r\n").join("")),
@@ -130,12 +140,31 @@ function base64Lines(text: string): string {
 }
 
 /** A header value: what isn't plain ASCII in it as RFC 2047 words (the
- *  addresses next to a name stay as they are) */
-const headerText = (value: string): string =>
-  value
-    .replace(/[\x00-\x1f\x7f]+\s*/g, " ")
-    .trim()
-    .replace(/[^\s<>"@,;:]*[^\x00-\x7f][^\s<>"@,;:]*(?: +[^\s<>"@,;:]*[^\x00-\x7f][^\s<>"@,;:]*)*/g, encodedWords);
+ *  addresses next to a name stay as they are); such words with only spaces
+ *  between them together. Word by word: a pattern over the whole value takes
+ *  quadratic time on a long one, and the sender chose it. */
+function headerText(value: string): string {
+  // [word, what is after it, word, ...]
+  const parts = value.replace(/[\x00-\x1f\x7f]+/g, " ").trim().split(/([ <>"@,;:]+)/);
+  let out = "";
+  let words = "";
+  let gap = "";
+  for (let i = 0; i < parts.length; i += 2) {
+    const plain = /^[\x00-\x7f]*$/.test(parts[i]);
+    if (words && (plain || gap.trim())) {
+      out += encodedWords(words);
+      words = "";
+    }
+    if (plain) out += gap + parts[i];
+    else if (words) words += gap + parts[i];
+    else {
+      out += gap;
+      words = parts[i];
+    }
+    gap = parts[i + 1] || "";
+  }
+  return out + (words && encodedWords(words)) + gap;
+}
 function encodedWords(v: string): string {
   const words: string[] = [];
   let part = "";

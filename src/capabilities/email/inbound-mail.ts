@@ -122,7 +122,8 @@ export interface InboundMail {
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
   /** Resend: its own top-level from (must be the founder too) */
   resendFrom?: string;
-  /** Resend's id of it: the inbox keeps it once (company-do.ts /emails) */
+  /** Resend's id of it: the inbox keeps it once, under an id of its own
+   *  (company-do.ts /emails) */
   receivedId?: string;
 }
 
@@ -621,8 +622,20 @@ export async function handleInboundMail(
     .json<{ id?: unknown; before?: unknown }>()
     .catch(() => null);
   const emailId = typeof answer?.id === "string" ? answer.id : "";
-  // In the inbox since an earlier try: no second routine, no second copy
-  if (answer?.before === true) return { fromFounder, automated };
+  // In the inbox since an earlier try of the same email (its answer was lost,
+  // or a sweep comes by again: sweepAppMail). What follows may have happened
+  // then or not, so both are written down (mail_inbound_seen, kept 7 days):
+  // - the routine before it starts, so at most once: a run acts on the
+  //   company, and a second one could do it twice. The other way round it
+  //   can be missed only when the server stops in between; the email waits
+  //   in the inbox for the next run
+  // - the owner's copy after it went, so a try cut short is made again; its
+  //   key is the stored email's id, the same each time, so it can't go out
+  //   twice (owner-mail.ts)
+  const before = answer?.before === true;
+  const did = (what: string) => `${mail.receivedId}:${company.id}:${what}`;
+  const note = (what: string) =>
+    env.DB.prepare(`INSERT INTO mail_inbound_seen (email_id, created_at) VALUES (?, ?) ON CONFLICT(email_id) DO NOTHING RETURNING email_id`).bind(did(what), new Date().toISOString()).first();
 
   // The founder's Claude routine for this kind of mail, when one is set
   // (routine-triggers.ts): the email's id and, for a customer, the sender's
@@ -630,7 +643,8 @@ export async function handleInboundMail(
   // with readMail, marked untrusted). founder_email only when the founder
   // check above passed (DMARC for the founder's domain); otherwise the mail
   // is an email event. Automated mail starts nothing.
-  if (!automated && !fromMember && !copy && env.BETTER_AUTH_SECRET) {
+  // (Not to be told whether it ran: yes on a first try, no on a later one)
+  if (!automated && !fromMember && !copy && env.BETTER_AUTH_SECRET && (!mail.receivedId || (await note("routine").then((r) => !!r, () => !before)))) {
     const event: RoutineEvent = fromFounder ? "founder_email" : "email";
     const sender = addressIn(mail.from) || mail.envelopeFrom || "unknown sender";
     const fired = routineEvent({ DB: env.DB, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET }, company.id, event, {
@@ -645,9 +659,12 @@ export async function handleInboundMail(
   // Also to the owner's own mailbox (owner-mail.ts), unless they turned that
   // off, or a rule sends this address elsewhere. It is in the inbox already:
   // what goes wrong here stops nothing
-  if (!automated && !fromFounder && !fromMember && !copy && !opts.ruled && emailId && env.RESEND_API_KEY && env.BETTER_AUTH_SECRET) {
+  if (!automated && !fromFounder && !fromMember && !copy && !opts.ruled && emailId && env.RESEND_API_KEY && env.BETTER_AUTH_SECRET && !(before && (await env.DB.prepare(`SELECT 1 AS x FROM mail_inbound_seen WHERE email_id = ?`).bind(did("owner")).first().catch(() => null)))) {
     const sent = forwardToOwner({ DB: env.DB, RESEND_API_KEY: env.RESEND_API_KEY, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, APP_MAIL_OFF: env.APP_MAIL_OFF }, company.id, mail, emailId).then(
-      (r) => console.log("mail to the owner:", r),
+      async (r) => {
+        console.log("mail to the owner:", r);
+        if (mail.receivedId) await note("owner").catch(() => null);
+      },
       (e) => console.error("mail to the owner failed", String(e).slice(0, 160))
     );
     if (opts.waitUntil) opts.waitUntil(sent);
@@ -812,7 +829,7 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
     references: headers.get("references") || "",
     authentication: e.authentication && typeof e.authentication === "object" ? e.authentication : { spf: null, dkim: null, dmarc: null },
     resendFrom: String(e.from || ""),
-    ...(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(String(e.id || "")) ? { receivedId: String(e.id).toLowerCase() } : {})
+    ...(typeof e.id === "string" && e.id ? { receivedId: e.id } : {})
   };
 }
 
@@ -824,7 +841,8 @@ async function receivedEmail(env: Pick<Env, "RESEND_API_KEY">, id: string): Prom
     headers: { Authorization: `Bearer ${env.RESEND_API_KEY}` }
   });
   if (!res.ok) throw new Error(`receiving API ${res.status}`);
-  return (await res.json()) as ResendReceivedEmail;
+  // (under the id we asked for: the inbox knows it by that one)
+  return { ...((await res.json()) as ResendReceivedEmail), id };
 }
 
 /** How long the webhook waits for the apps' handlers before it answers

@@ -61,6 +61,8 @@ export { createOrGetCustomer, getStripe } from "./capabilities/payments/stripe";
 // Google Places for apps (app-places.ts: AppGateway asks for it) and the live home page's speed (promoteApp)
 export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-places-api";
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
+// One email for an app's email handler (apps.ts deliverEmail)
+export { deliverEmail } from "./capabilities/hosting/app-email-run";
 // Old app versions judged by the company's history (apps.ts readTrust)
 export { judgeOldVersions, trustDryRun } from "./capabilities/hosting/app-trust";
 // A website's old sign-up forms, pointed at /signup (entry.ts, apps.ts)

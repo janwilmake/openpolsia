@@ -6613,86 +6613,15 @@ export class CompanyApps {
    * plan's day, the budget, the metering). ok: the app took it (rejected:
    * setReject). Not ok, for whatever reason: the company inbox gets it, and
    * the app's log says why. bytes: about its size; note: a warning for the
-   * app's log (it isn't the original message).
+   * app's log (it isn't the original message). In app-email-run.ts, behind
+   * late(): serving an app doesn't need it.
    */
   async deliverEmail(name: string, rule: string, body: ReadableStream<Uint8Array> | null, bytes: number, note?: string | null): Promise<{ ok: boolean; rejected?: true }> {
-    const kept = async (why: string, level: "warn" | "error" = "warn") => {
-      await body?.cancel().catch(() => {}); // (already read: nothing)
-      return this.emailKept(name, rule, why, level);
-    };
-    const target = this.mailTarget(name);
-    if ("error" in target) return kept(target.error);
-    if (target.note) return kept(target.note);
-    // Room for it (APP_EMAIL.atOnceBytes); one alone always fits
-    const inHand = () => this.emailBytes.get(name) || 0;
-    for (const until = Date.now() + this.emailQueueMs; inHand() && inHand() + bytes > APP_EMAIL.atOnceBytes; await new Promise((r) => setTimeout(r, 100)))
-      if (Date.now() >= until) return kept("the app has too many large emails in hand at once.");
-    this.emailBytes.set(name, inHand() + bytes);
-    return this.runEmail(name, rule, body, note, kept).finally(() => this.emailBytes.set(name, inHand() - bytes));
+    return (await late()).deliverEmail(this, this.email, { name, rule, body, bytes, note });
   }
-  private emailBytes = new Map<string, number>();
-  private emailQueueMs: number = APP_EMAIL.queueMs;
-
-  private async runEmail(name: string, rule: string, body: ReadableStream<Uint8Array> | null, note: string | null | undefined, kept: (why: string, level?: "warn" | "error") => Promise<{ ok: boolean }>): Promise<{ ok: boolean; rejected?: true }> {
-    const env: AppEnv = "production";
-    const rec = await this.record(name, env);
-    const a = this.app(name);
-    const v = rec.version ? this.version(rec.version.id) : undefined;
-    if (!a || !v) return kept("the app changed just now.");
-    if (this.moveOut.copying(name)) return kept("the app is moving to another company.");
-    if (!rec.version!.loaderId) return kept("the app's code needs a saved card to run.");
-    if (rec.budget) return kept("the company's monthly budget for apps is reached.");
-    this.writeRequests();
-    const daily = APP_DAILY_REQUESTS[rec.tier];
-    if (rec.overLimit || (Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily))) return kept("the app's free requests for today are used up.");
-    if (rec.tier !== "paid" && !(await this.takeAccountRequest().catch(() => true))) return kept("the free requests of the owner's companies for today are used up.");
-    const ask = (content: BodyInit | null) =>
-      new Request("https://openpolsia.internal/__openpolsia/email", {
-        method: "POST",
-        headers: { [OP_HEADER]: EMAIL_OP, "Content-Type": "application/octet-stream" },
-        body: content,
-        redirect: "manual",
-        duplex: "half"
-      } as RequestInit);
-    const main: ObjectRef = { cls: MAIN_CLASS, name: MAIN_OBJECT };
-    const lines: CapturedLog[] = [];
-    const started = Date.now();
-    let facet = !!v.has_app_class;
-    const run = (async (): Promise<Record<string, any>> => {
-      const send = async (request: Request, obj?: ObjectRef) => {
-        const res = await runCaptured(() => this.runInSandbox(a, env, v, request, undefined, obj), request, lines);
-        return (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status} without a result.` }))) as Record<string, any>;
-      };
-      // "entry": "default": its email handler, else App "main"'s
-      if (this.entryDefault(v)) facet = !!(await send(ask('{"probe":true}\n'))).noHandler;
-      return send(ask(body), facet ? main : undefined);
-    })().catch((e): Record<string, any> => ({ ok: false, error: String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 2000) }));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const out = await Promise.race([
-      run,
-      new Promise<Record<string, any>>((r) => (timer = setTimeout(() => r({ ok: false, late: true, error: `Stopped after ${cronDuration(this.emailRunMs)} (the limit of one email).` }), this.emailRunMs + APP_EMAIL.graceMs)))
-    ]);
-    clearTimeout(timer);
-    const ms = Date.now() - started;
-    for (const l of lines) l.text = `email: ${l.text}`;
-    if (note) lines.unshift({ at: started, level: "warn", text: `email: ${note}`, status: null });
-    await this.recordLogs(name, env, lines);
-    // Metered as a cron's run: a class App's on its AppHost
-    if (!facet) this.usage.add(name, { requests: 1, cpu_ms: tracedCpu(this.state.exports) ? EDGE_CPU_MS : Math.min(Math.max(ms, 1), CPU_CHARGE_MAX_MS) });
-    if (out.ok !== true) {
-      const error = String(out.error || "The email handler failed.");
-      // (No handler, an unreadable email, a full database: not the app's error)
-      if (!out.noHandler && !out.unread) await this.recordError(name, env, `email: ${error}`);
-      return kept(error.split("\n")[0].slice(0, 300), "error");
-    }
-    const rejected = typeof out.rejected === "string";
-    await this.recordLogs(name, env, [{ at: Date.now(), level: "info", text: `email for ${rule}: ${rejected ? `refused by the app (setReject: ${out.rejected.replace(/\s+/g, " ").slice(0, 300)}), not kept, no bounce` : "handled by the app"} in ${ms}ms`, status: null }]);
-    return { ok: true, ...(rejected ? { rejected: true as const } : {}) };
-  }
-
-  /** How long an email handler may run, whatever its wrapper does (which
-   *  stops it at the same limit, APP_EMAIL.graceMs earlier; tests shorten it). */
-  private emailRunMs: number = APP_EMAIL.runMs;
+  /** Bytes of the emails each app has in hand (APP_EMAIL.atOnceBytes), and
+   *  its limits (tests shorten them) */
+  private email = { inHand: new Map<string, number>(), queueMs: APP_EMAIL.queueMs as number, runMs: APP_EMAIL.runMs as number };
 
   /** Send one Stripe event to an app environment's webhook path, signed in
    *  Stripe's format with the app's own secret (env.STRIPE_WEBHOOK_SECRET),

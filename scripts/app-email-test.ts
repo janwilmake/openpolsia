@@ -366,7 +366,7 @@ await test("a handler that never ends: the inbox after the limit, whatever the a
   try {
     await t.deploy("site", { "index.js": handler("await new Promise(() => {});") });
     await t.route({ address: "orders", action: "app" });
-    (t.c.apps as any).emailRunMs = 50 - APP_EMAIL.graceMs;
+    (t.c.apps as any).email.runMs = 50 - APP_EMAIL.graceMs;
     await t.mail("e-1", "orders@acme.com");
     assert.equal(t.inbox.length, 1);
     assert.ok(t.logs().some((l) => /in the company inbox instead: Stopped after/.test(l)), t.logs().join("\n"));
@@ -792,7 +792,9 @@ await test("the sweep stores an email once, also when its row can't be deleted (
     t.db.prepare("INSERT INTO mail_app_run (email_id, company_id, address, app, at) VALUES (?, 'c1', 'a@acme.com', 'site', ?)").run(id, new Date().toISOString());
     for (let i = 1; i <= 4; i++) await sweepAppMail(t.env, undefined, Date.now() + i * 15 * 60_000);
     assert.equal((t.db.prepare("SELECT tries FROM mail_app_run").get() as any).tries, 4);
-    assert.deepEqual((st.db.prepare("SELECT id, subject FROM email").all() as any[]).map((r) => ({ ...r })), [{ id, subject: "\u00dcber" }]);
+    const rows = (st.db.prepare("SELECT id, received_id, subject FROM email").all() as any[]).map((r) => ({ ...r }));
+    assert.deepEqual(rows.map((r) => [r.received_id, r.subject]), [[id, "\u00dcber"]]);
+    assert.ok(rows[0].id !== id && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(rows[0].id), "under an id of our own: its first 8 characters name it");
     // Another email is another row
     const other = id.replace("0f9a", "1f9a");
     received[other] = resendMail(other);
@@ -801,6 +803,80 @@ await test("the sweep stores an email once, also when its row can't be deleted (
   } finally {
     t.cleanup();
   }
+});
+
+await test("a company's database from before: the column is added when its object wakes, old emails stay, and any form of Resend's id is kept once", async () => {
+  const st = fakeStorage() as any;
+  const wake = async () => {
+    const d: any = new (class extends (CompanyDO as any) {} as any)();
+    d.ctx = { storage: st, waitUntil: () => {}, id: { toString: () => "c1" }, facets: {} };
+    d.env = {};
+    await d.ensureInit();
+    return d;
+  };
+  await st.put({ companyId: "c1", companySlug: "acme", companyName: "Acme" });
+  // As main leaves it: the table without the column and its index
+  await wake();
+  st.db.exec("DROP INDEX email_received; ALTER TABLE email DROP COLUMN received_id;");
+  for (const n of [1, 2]) st.db.prepare("INSERT INTO email (id, subject, body, from_addr, to_addr, created_at) VALUES (?, 'Old', 'b', 'a@x.example', 'b@y.example', '2026-01-01')").run(`0000000${n}-1111-4111-8111-000000000000`);
+  const post = async (d: any, received_id?: string) =>
+    (await d.fetch(new Request("https://do/emails", { method: "POST", body: JSON.stringify({ subject: "New", body: "b", from_addr: "a@x.example", to_addr: "b@y.example", origin: "external", ...(received_id ? { received_id } : {}) }) }))).json();
+  let d = await wake();
+  const first = await post(d, "rcv_Not-A-UUID.1");
+  assert.ok(/^[0-9a-f]{8}-/.test(first.id) && !first.before);
+  // Awake again: nothing to add, and it still knows the email
+  d = await wake();
+  assert.deepEqual(await post(d, "rcv_Not-A-UUID.1"), { id: first.id, before: true });
+  assert.ok(!(await post(d, "rcv_Not-A-UUID.2")).before);
+  // Without one (Cloudflare's email, and mail the company sent): as many as come
+  const loose = [await post(d), await post(d)];
+  assert.ok(loose.every((r) => r.id && !r.before) && loose[0].id !== loose[1].id);
+  assert.equal((st.db.prepare("SELECT COUNT(*) AS n FROM email").get() as any).n, 6);
+  assert.throws(() => st.db.prepare("UPDATE email SET received_id = 'rcv_Not-A-UUID.1' WHERE subject = 'Old'").run(), /UNIQUE/, "also the database keeps it to one");
+});
+
+/** Its time, in ms */
+const took = (fn: () => unknown) => {
+  const at = performance.now();
+  fn();
+  return performance.now() - at;
+};
+
+await test("a header of 200 KB, whatever is in it, takes no time: every pattern on the sender's text is linear", () => {
+  const N = 200_000;
+  const long: Record<string, string> = {
+    word: "a".repeat(N),
+    "word, then a letter": "a".repeat(N) + "\u00e9",
+    letters: "\u00e9".repeat(N),
+    "letters apart": "\u00e9 ".repeat(N / 2),
+    "words and letters": "a \u00e9 ".repeat(N / 4),
+    CRs: "\r".repeat(N) + "x",
+    spaces: " ".repeat(N) + "x",
+    tabs: "\t".repeat(N) + "x",
+    NULs: "\0".repeat(N) + "x",
+    quotes: '"'.repeat(N),
+    brackets: "<".repeat(N),
+    ats: "a@".repeat(N / 2),
+    domain: "a@" + "a.".repeat(N / 2),
+    colons: ":".repeat(N),
+    lines: "\r\n ".repeat(N / 3)
+  };
+  for (const [what, text] of Object.entries(long)) {
+    for (const [where, fn] of [
+      ["builtMime", () => builtMime({ headers: { from: text, "x-a": text }, subject: text, text } as any, "o@acme.com")],
+      ["cleanHead", () => cleanHead(Buffer.from(`From: ${text}\r\nX-A${text}\r\n ${text}`), (from) => verdictHeaders({ authentication: { dmarc: "pass" }, envelopeFrom: text, resendFrom: text } as any, from))]
+    ] as const) {
+      // (about 0.1 s at most here; the old patterns took 17 to 40 s)
+      const ms = took(fn);
+      assert.ok(ms < 1_500, `${where}, ${what}: ${Math.round(ms)} ms`);
+    }
+  }
+});
+
+await test("cleanHead: raw UTF-8 that ends in the byte A0 stays whole", () => {
+  const r = cleanHead(Buffer.from("Subject: voil\u00e0 \r\n citt\u00e0\r\nX-B: 1"), () => []);
+  assert.deepEqual(r.headers, [["Subject", "voil\u00e0 citt\u00e0"], ["X-B", "1"]]);
+  assert.equal(new TextDecoder().decode(r.bytes), "Subject: voil\u00e0\r\n citt\u00e0\r\nX-B: 1\r\n");
 });
 
 await test("setupEmail test of an address that goes to an app, or is dropped: passed, and it says where its mail goes; kept by the inbox: as before; lost: failed", async () => {
@@ -847,9 +923,9 @@ await test("large messages at once: an app has at most 50 MB in hand; the next w
     const ran = () => t.logs().filter((l) => l === "log email: ran").length;
     // 25 MB each (also the guess when the size is unknown): two at once
     let most = 0;
-    const real = apps.runEmail;
+    const real = apps.runInSandbox;
     let now = 0;
-    apps.runEmail = async function (...a: unknown[]) {
+    apps.runInSandbox = async function (...a: unknown[]) {
       most = Math.max(most, ++now);
       return real.apply(this, a).finally(() => now--);
     };
@@ -857,21 +933,21 @@ await test("large messages at once: an app has at most 50 MB in hand; the next w
       apps.deliverEmail("site", "orders@acme.com", await emailOpBody(new Response("Subject: x\r\n\r\nx").body!, { from: "a@shop.example", to: "orders@acme.com", timeoutMs: 5_000 }, () => []), bytes);
     assert.deepEqual((await Promise.all([give(), give(), give(), give()])).map((r) => r.ok), [true, true, true, true], "the next ones wait for room");
     assert.deepEqual([most, ran()], [2, 4]);
-    assert.equal(apps.emailBytes.get("site"), 0, "and all of it is given back");
+    assert.equal(apps.email.inHand.get("site"), 0, "and all of it is given back");
     most = 0;
     await Promise.all(Array.from({ length: 6 }, () => give(100_000)));
     assert.equal(most, 6, "small ones don't wait");
     // No room in time: the inbox, and why in the log; another app has its own
-    apps.emailQueueMs = 20;
-    apps.emailBytes.set("site", 40 * 1024 * 1024);
-    apps.emailBytes.set("crm", 50 * 1024 * 1024);
+    apps.email.queueMs = 20;
+    apps.email.inHand.set("site", 40 * 1024 * 1024);
+    apps.email.inHand.set("crm", 50 * 1024 * 1024);
     await t.mail("e-1", "orders@acme.com", {}, RAW);
     assert.deepEqual([t.inbox.length, ran()], [0, 11], "a small one still fits");
-    apps.emailBytes.set("site", 50 * 1024 * 1024);
+    apps.email.inHand.set("site", 50 * 1024 * 1024);
     await t.mail("e-2", "orders@acme.com", {}, RAW);
     assert.deepEqual([t.inbox.length, ran()], [1, 11]);
     assert.ok(t.logs().some((l) => /too many large emails in hand at once/.test(l)));
-    assert.equal(apps.emailBytes.get("site"), 50 * 1024 * 1024);
+    assert.equal(apps.email.inHand.get("site"), 50 * 1024 * 1024);
   } finally {
     t.cleanup();
   }
@@ -880,6 +956,12 @@ await test("large messages at once: an app has at most 50 MB in hand; the next w
 await test("builtMime: a name in other letters is encoded, its address stays readable", () => {
   const m = new TextDecoder().decode(builtMime({ headers: { from: "J\u00fcrgen M\u00fcller <j@shop.example>" }, text: "T" } as any, "o@acme.com"));
   assert.match(m, /^from: =\?UTF-8\?B\?SsO8cmdlbiBNw7xsbGVy\?= <j@shop\.example>\r\n/);
+  // Letters next to each other are one word, with plain words between them two
+  const subject = (v: string) => /^subject: (.*(?:\r\n .*)*)/m.exec(new TextDecoder().decode(builtMime({ headers: { subject: v }, text: "T" } as any, "o@acme.com")))![1];
+  const word = (v: string) => `=?UTF-8?B?${Buffer.from(v).toString("base64")}?=`;
+  assert.equal(subject("caf\u00e9 cr\u00e8me, please: na\u00efve  \u00e9t\u00e9"), `${word("caf\u00e9 cr\u00e8me")}, please: ${word("na\u00efve  \u00e9t\u00e9")}`);
+  assert.equal(subject("a\u00a0b \u2028x"), word("a\u00a0b \u2028x"), "no raw space of another kind either");
+  assert.equal(subject("only plain, <words>"), "only plain, <words>");
 });
 
 await test("builtMime: header text can't start a line of its own; the form headers are ours", () => {
