@@ -27,7 +27,7 @@ import { CLAUDE_APP_IDS } from "../mcp/client-ids";
 import { TOOL_META } from "../mcp/mcp-tool-meta";
 import { notEvalUser } from "./evals";
 import { recordFunnel } from "./paywall";
-import { noStripeIn } from "../capabilities/payments/stripe-countries";
+import { noStripeIn } from "../capabilities/payments/no-stripe";
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";

@@ -21,7 +21,8 @@ import { getAccount, type StripeAccountRow } from "../capabilities/payments/stri
 import { ownerAccountFor, sharedOn, sharedRoute, type OwnerAccountRow } from "../capabilities/payments/stripe-owner";
 import { ONBOARDING_MINUTES } from "../capabilities/payments/stripe-tools";
 import { feeTextNow } from "../capabilities/payments/fee";
-import { STRIPE_SOURCE, countryName, noStripeIn, stripeCountryFor, stripeCountryOptions, stripeCountryRefusal } from "../capabilities/payments/stripe-countries";
+import { STRIPE_SOURCE, countryName, stripeCountryFor, stripeCountryOptions, stripeCountryRefusal } from "../capabilities/payments/stripe-countries";
+import { noStripeIn } from "../capabilities/payments/no-stripe";
 export { stripeCountryFor };
 import { countryLine } from "./pages/get-paid-button";
 export { GET_PAID_CSS, getPaidButton } from "./pages/get-paid-button";

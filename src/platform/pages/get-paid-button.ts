@@ -1,6 +1,7 @@
 // The dashboard's Get paid button and its CSS (the page: get-paid.ts),
 // apart so the dashboard's page code stays light.
-import { countryName, noStripeIn, type PayCountry } from "../../capabilities/payments/stripe-countries";
+import { countryName, type PayCountry } from "../../capabilities/payments/stripe-countries";
+import { noStripeIn } from "../../capabilities/payments/no-stripe";
 export type { PayCountry };
 import { GET_PAID_PATH } from "../founder-step";
 import { escapeHtml } from "../types";

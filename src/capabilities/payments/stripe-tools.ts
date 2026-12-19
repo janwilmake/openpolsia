@@ -62,7 +62,8 @@ import { localMethodsNote, localMethodsOn } from "./stripe-local-methods";
 import { isSharing, sharingBlocker } from "./stripe-sharing";
 import { liveAccountIdOf, makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, sellerError, sharedOn, sharedView, supportPhoneOf } from "./stripe-owner";
 import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
-import { countryName, NO_STRIPE_HINT, noStripeIn, stripeCountryFor, stripeCountryRefusal } from "./stripe-countries";
+import { countryName, stripeCountryFor, stripeCountryRefusal } from "./stripe-countries";
+import { NO_STRIPE_HINT, noStripeIn } from "./no-stripe";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
