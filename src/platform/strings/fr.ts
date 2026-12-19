@@ -299,7 +299,7 @@ Jan est toujours membre de votre entreprise, pour vous aider. Pour y mettre fin,
     curious: "Je suis curieux de savoir sur quoi vous travaillez.",
     askLink: "Vous avez un site ou des réseaux sociaux ? [Ajoutez-les ici] : {number}",
     call: "Le plus simple est un petit appel, en anglais : [choisissez un créneau ici] {call}, ou [laissez votre numéro ici] {number} et je vous appelle.",
-    interview: "Vous préférez commencer tout de suite ? En 5 minutes, [laissez votre propre IA vous interviewer] et faire un plan de 7 jours pour votre entreprise : {interview}",
+    interview: "Vous préférez commencer tout de suite ? [Laissez votre propre IA développer votre entreprise avec vous] : {interview}",
     bye: "À bientôt,"
   },
   interview: {

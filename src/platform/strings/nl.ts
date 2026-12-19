@@ -299,7 +299,7 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     curious: "Ik ben benieuwd waar je aan werkt.",
     askLink: "Heb je een website of socials? [Zet ze hier neer]: {number}",
     call: "Even bellen is het makkelijkst: [kies hier een tijd] {call}, of [laat hier je nummer achter] {number}, dan bel ik jou.",
-    interview: "Liever meteen beginnen? [Laat je eigen AI je in 5 minuten interviewen] en een 7-dagenplan voor je bedrijf maken: {interview}",
+    interview: "Liever meteen beginnen? [Laat je eigen AI je bedrijf samen met jou bouwen]: {interview}",
     bye: "Groet,"
   },
   interview: {

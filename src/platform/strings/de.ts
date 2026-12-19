@@ -299,7 +299,7 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     curious: "Ich bin neugierig, woran du arbeitest.",
     askLink: "Hast du eine Website oder Social-Media-Profile? [Trag sie hier ein]: {number}",
     call: "Am einfachsten ist ein kurzes Gespräch auf Englisch: [such dir hier eine Zeit aus] {call}, oder [lass hier deine Nummer da] {number}, dann rufe ich dich an.",
-    interview: "Lieber gleich loslegen? [Lass dich in 5 Minuten von deiner eigenen KI interviewen] und dir einen 7-Tage-Plan für dein Unternehmen machen: {interview}",
+    interview: "Lieber gleich loslegen? [Lass deine eigene KI dein Unternehmen mit dir aufbauen]: {interview}",
     bye: "Viele Grüße"
   },
   interview: {

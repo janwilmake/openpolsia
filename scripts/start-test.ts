@@ -360,7 +360,7 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.doesNotMatch(welcome.html, /<img|<table|el-/, "a plain letter");
   assert.equal(
     welcome.text,
-    "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up and left rose-bakery.example.com, thanks!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nRather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://openpolsia.com/start/interview\n\nCheers,\nJan\n"
+    "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up and left rose-bakery.example.com, thanks!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nRather start right away? Let your own AI build your business with you: https://openpolsia.com/start/interview\n\nCheers,\nJan\n"
   );
   const note = mailsTo("admin@example.com", before).at(-1)!;
   assert.equal(note.subject, "Waiting list: wl-wendy@example.com");
