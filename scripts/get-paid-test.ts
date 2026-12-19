@@ -231,6 +231,10 @@ await test("the dashboard: one Get paid; on the Next line when that is the step,
   assert.match(gh, /Stripe isn't in Ghana yet · <a href="\/get-paid\?pick=1">business in another country\?<\/a>/);
   assert.doesNotMatch(gh, /Stripe account in/);
   assert.doesNotMatch(head, /isn(&#39;|')t in/);
+  // Puerto Rico: Stripe takes it as United States. The form begun for another country: no line about theirs
+  assert.match(dash("pay", { country: { country: "PR", taken: false }, head: false }), /Stripe account in Puerto Rico/);
+  const begun = dash("payForm", { country: null, head: false });
+  assert.ok(/Finish it<\/a>/.test(begun) && !/Stripe isn(&#39;|')t in|Stripe account in/.test(begun));
   assert.equal(count(dash("form")), 0, "not an owner, or something to buy already");
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash-get-paid.html"), head);
 });

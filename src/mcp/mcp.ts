@@ -99,7 +99,7 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { aiStepOf, dashboardStep, firstPostWaits, inTime, refreshStep, setupOf, SETUP_WORDS, SOCIAL_ASKS, type Setup } from "../platform/founder-step";
+import { aiStepOf, dashboardStep, firstPostWaits, inTime, LOCAL_ORDERS_FILE, refreshStep, setupOf, SETUP_WORDS, SOCIAL_ASKS, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
 import { claudeHides, claudeRefusal, forClaude, isClaudeClient } from "./mcp-claude";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
@@ -753,6 +753,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // By scheme: skill:// is a skill's file, the rest an app's view
       if (uri.startsWith("skill://")) {
         skillUse("read");
+        if (uri.endsWith(`/${LOCAL_ORDERS_FILE}`)) ctx.waitUntil(recordFunnel(env.DB, grant.user_id, "orders_read"));
         return skillsAnswer(readSkillResource(uri, brand, chatgpt));
       }
       // Claude's sandbox origin, from the URL the connector was added with
@@ -1102,6 +1103,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const app = (args as Record<string, unknown>).app;
         ctx.waitUntil(recordFunnel(env.DB, worked?.owner_id || grant.user_id, "site_live", { feature: typeof app === "string" ? app : "", companyId }));
       }
+      // How to take orders without Stripe, read: a page put live after it ends that step (founder-step.ts "order")
+      if (ok && name === "readSkill" && (args as Record<string, unknown>).file === LOCAL_ORDERS_FILE) ctx.waitUntil(recordFunnel(env.DB, grant.user_id, "orders_read", { feature: companyId ?? "", companyId }));
       // The interview's plan saved in a company (first-run.ts FIRST_PLAN_FILE): the first run's last count
       if (ok && companyId && (name === "writeFile" || name === "editFile") && (args as Record<string, unknown>).title === FIRST_PLAN_FILE) {
         ctx.waitUntil(recordFunnel(env.DB, grant.user_id, "first_plan", { feature: "company", companyId }));

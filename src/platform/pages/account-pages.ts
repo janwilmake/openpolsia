@@ -745,7 +745,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  first-run.ts), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their own social accounts, on top (not when only passing) */ socials?: PersonalSocials | null; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their own social accounts, on top (not when only passing) */ socials?: PersonalSocials | null; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -764,7 +764,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   // Get paid's own step: its line says when Stripe isn't in their country
   const paid = !!step?.button && "href" in step.button && step.button.href === GET_PAID_PATH;
   // (its country line above it, as above the head's button)
-  const next = (paid && i.getPaid ? `<p class="gpn">${i.getPaid.forAll ? `${FOR_ALL_LINE}<br>` : ""}${countryLine(i.getPaid.country)}</p>` : "") + nextLine(step, i.routines, brand, i.step);
+  const next = (paid && i.getPaid ? `<p class="gpn">${[i.getPaid.forAll ? FOR_ALL_LINE : "", i.getPaid.country ? countryLine(i.getPaid.country) : ""].filter(Boolean).join("<br>")}</p>` : "") + nextLine(step, i.routines, brand, i.step);
   // Without a company: their AI goes on with it (the first message, the company); without an AI: Get started
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
@@ -868,7 +868,8 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
 export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
-  const next = nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
+  // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
+  const next = (i.step === "order" ? `<p class="gpn"><span class="gpc"><a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a></span></p>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
   const admin = c.role === "owner" || c.role === "admin";
   const own = c.domains
     .map(

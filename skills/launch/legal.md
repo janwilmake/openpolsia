@@ -11,7 +11,7 @@ Read the company's FIRM.md (`readFile`) and the website's files. Then ask the fo
 - Who buys: consumers, businesses or both. What: physical goods, digital content, a service, a subscription. Where: which countries.
 - The refund policy they want (at least the legal minimum below), and the country whose law applies (normally theirs).
 
-What you know already: hosting, visit counts and email go through OpenPolsia; payments through Stripe (`stripeStatus`). Check the website's files for anything else that sends visitors' data elsewhere: fonts or scripts from other domains (fonts.googleapis.com, CDNs), embedded videos, maps, chat widgets, analytics tags. Prefer removing them (self-host the font); otherwise name each in the privacy page. Only say "no cookies" when the code sets none.
+What you know already: hosting, visit counts and email go through OpenPolsia; payments through Stripe (`stripeStatus`), unless customers order and pay another way (local-orders.md): then say that way instead. Check the website's files for anything else that sends visitors' data elsewhere: fonts or scripts from other domains (fonts.googleapis.com, CDNs), embedded videos, maps, chat widgets, analytics tags. Prefer removing them (self-host the font); otherwise name each in the privacy page. Only say "no cookies" when the code sets none.
 
 ## 2. Build
 

@@ -719,6 +719,9 @@ await test("where Stripe takes no businesses: orders another way instead of Get 
   assert.match(ai.yes!, /without Stripe.*local-orders\.md/);
   assert.ok(!ai.link, "never Stripe's form");
 
+  // A client's company may be in another country than the founder
+  assert.equal(go({}, { noStripe: true, client: true }), "pay");
+
   // From the tables: the country they signed up from, and the recipe read before a page was put live
   for (const [id, country] of [["zim", "ZW"], ["ned", "NL"], ["nix", null]] as const) {
     user(id, 30), company(id, 29), live(id, 28);
@@ -733,13 +736,19 @@ await test("where Stripe takes no businesses: orders another way instead of Get 
   assert.deepEqual([await stepNow("zim"), await stepNow("ned"), await stepNow("nix")], ["order", "pay", "pay"], "no country known: as before");
   const o = { origin: "https://openpolsia.com", voice: false, pay: true };
   assert.deepEqual([(await setupOf(env, "zim", { ...o, company: "c-zim" }))?.open, (await setupOf(env, "ned", { ...o, company: "c-ned" }))?.open], [[], ["pay"]]);
-  // Another page put live, or the recipe only read: still open
+  // Payments begun with a country they named, its card still waiting: open setup, as the step says
+  call("zim", "setupPayments", 2);
+  assert.equal(await stepNow("zim"), "payForm");
+  assert.deepEqual((await setupOf(env, "zim", { ...o, company: "c-zim" }))?.open, ["pay"]);
+  main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-zim' AND tool = 'setupPayments'`);
+  // A page put live before the recipe was read, a preview, another company's page: still open
   call("zim", "promoteApp", 3, { args: '{"app":"site"}' });
-  call("zim", "readSkill", 1.5, { company_id: "", args: '{"skill":"launch","file":"local-orders.md"}' });
-  call("zim", "promoteApp", 0.3, { args: '{"app":"site"}' });
-  assert.equal(await stepNow("zim"), "order", "put live more than a day after reading it: something else");
+  await recordFunnel(DB, "zim", "orders_read", { feature: "c-zim", companyId: "c-zim", at: at(2.5) });
   call("zim", "deployApp", 1.4, { args: '{"name":"site"}' });
-  assert.equal(await stepNow("zim"), "order", "a preview isn't live");
+  put("company", { id: "c-zim2", user_id: "zim", name: "Zim 2", method: "describe", slug: "zim2", created_at: at(28) });
+  call("zim", "promoteApp", 1.35, { company_id: "c-zim2", args: '{"app":"site"}' });
+  assert.equal(await stepNow("zim"), "order");
+  assert.equal((await step("zim")).companies.get("c-zim2")!.milestones.order, undefined, "read for the first one");
   call("zim", "deployApp", 1.3, { args: '{"name":"site","goLive":true}' });
   assert.equal(await stepNow("zim"), null);
   // Kept when the calls are forgotten

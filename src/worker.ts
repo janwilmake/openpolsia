@@ -8,7 +8,7 @@ import { recordFunnel } from "./platform/paywall";
 import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, aloneIn, formIsForAll, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
 import { makeOwnerAccount } from "./capabilities/payments/stripe-owner";
 import { FOR_OWNER_ACCOUNT, STEPUP_CLEAR, useStepup, verifyHref } from "./platform/stepup";
-import { stripeCountryRefusal } from "./capabilities/payments/stripe-countries";
+import { noStripeIn, stripeCountryRefusal } from "./capabilities/payments/stripe-countries";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
@@ -1318,7 +1318,9 @@ const worker = {
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;
       const forAll = getPaidOn ? await formIsForAll(env, session.user.id, companies.filter((c) => c.role === "owner").map((c) => c.id)) : false;
-      const getPaidHere = getPaidOn ? { country, head: !(founder?.step && PAID_STEPS.includes(founder.step)), forAll } : undefined;
+      // (Stripe's form begun, for a country they picked: where they signed up from says nothing then)
+      const payCountry = founder?.milestones.payForm && noStripeIn(country.country) ? null : country;
+      const getPaidHere = getPaidOn ? { country: payCountry, head: !(founder?.step && PAID_STEPS.includes(founder.step)), forAll } : undefined;
       // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
       const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
       // On the waiting list (waitlist.ts): its block instead of Get started;

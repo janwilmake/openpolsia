@@ -1,6 +1,6 @@
 // The dashboard's Get paid button and its CSS (the page: get-paid.ts),
 // apart so the dashboard's page code stays light.
-import { countryName, type PayCountry } from "../../capabilities/payments/stripe-countries";
+import { countryName, noStripeIn, type PayCountry } from "../../capabilities/payments/stripe-countries";
 export type { PayCountry };
 import { GET_PAID_PATH } from "../founder-step";
 import { escapeHtml } from "../types";
@@ -8,7 +8,7 @@ import { escapeHtml } from "../types";
 /** "Stripe account in Netherlands · change": the list only on that click.
  *  Where Stripe takes no businesses it says that, and the same list */
 export function countryLine(c: PayCountry, pickHref = `${GET_PAID_PATH}?pick=1`): string {
-  if (!c.taken) return `<span class="gpc">Stripe isn't in ${escapeHtml(countryName(c.country))} yet · <a href="${escapeHtml(pickHref)}">business in another country?</a></span>`;
+  if (noStripeIn(c.country)) return `<span class="gpc">Stripe isn't in ${escapeHtml(countryName(c.country))} yet · <a href="${escapeHtml(pickHref)}">business in another country?</a></span>`;
   return `<span class="gpc">Stripe account in ${escapeHtml(countryName(c.country))} · <a href="${escapeHtml(pickHref)}">change</a></span>`;
 }
 
