@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { formIsForAll, getPaid } from "../src/platform/get-paid";
 import { STRIPE_COUNTRIES, stripeCountryRefusal, stripeTakes } from "../src/capabilities/payments/stripe-countries";
+import { noStripeIn } from "../src/capabilities/payments/no-stripe";
 import { dashboardHTML, signedInPage } from "../src/platform/pages/account-pages";
 import { BRANDS } from "../src/platform/brand";
 import { accountSecretsFor } from "../src/platform/secrets";
@@ -111,6 +112,11 @@ await test("a guess Stripe doesn't take (Ghana): never refused; the list with no
   assert.match(html, /<option value="" selected data-no=" ">Choose…<\/option><option value="GH" data-no="Stripe doesn(&#39;|')t take businesses in Ghana yet[^"]*Paystack[^"]*">Ghana<\/option>/);
   assert.match(html, /<p class="no" id="gpn" hidden><\/p><button class="cta" type="submit" id="gpb" disabled/);
   assert.match(html, /<option value="FR">France<\/option>/);
+  // The other way to take orders, under the list; not where Stripe works, or where only the form asks for another pick (Puerto Rico)
+  assert.match(html, /Stripe isn(&#39;|')t in your country yet: take orders another way\./);
+  assert.match(html, /local-orders\.md/);
+  assert.doesNotMatch(await body("dee"), /another way|local-orders/);
+  assert.deepEqual(["GH", "zw", "PR", "XX", "NL", "", null].map(noStripeIn), [true, true, false, false, false, false, false]);
   shots("get-paid-cameroon.html", html);
 });
 
@@ -221,10 +227,15 @@ await test("the dashboard: one Get paid; on the Next line when that is the step,
     assert.equal(count(h), 1, s);
     assert.match(h, /<p class="gpn"><span class="gpc">Stripe account in Netherlands · <a href="\/get-paid\?pick=1">change<\/a><\/span><\/p><div class="next">[\s\S]*href="\/get-paid">(Get paid|Finish it)<\/a>/);
   }
-  // Cloudflare's guess Stripe doesn't take: said as the guess, never refused here
+  // Where they signed up from isn't in Stripe's list: no "Stripe account in Ghana" (there is none), and the way on for a business elsewhere
   const gh = dash("form", { country: { country: "GH", taken: false }, head: true });
-  assert.match(gh, /Stripe account in Ghana · <a href="\/get-paid\?pick=1">change<\/a>/);
-  assert.doesNotMatch(gh, /isn(&#39;|')t in/);
+  assert.match(gh, /Stripe isn't in Ghana yet · <a href="\/get-paid\?pick=1">business in another country\?<\/a>/);
+  assert.doesNotMatch(gh, /Stripe account in/);
+  assert.doesNotMatch(head, /isn(&#39;|')t in/);
+  // Puerto Rico: Stripe takes it as United States. The form begun for another country: no line about theirs
+  assert.match(dash("pay", { country: { country: "PR", taken: false }, head: false }), /Stripe account in Puerto Rico/);
+  const begun = dash("payForm", { country: null, head: false });
+  assert.ok(/Finish it<\/a>/.test(begun) && !/Stripe isn(&#39;|')t in|Stripe account in/.test(begun));
   assert.equal(count(dash("form")), 0, "not an owner, or something to buy already");
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash-get-paid.html"), head);
 });

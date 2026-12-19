@@ -4665,7 +4665,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.equal(who.isError ?? false, false);
     assert.doesNotMatch(JSON.stringify(who), /\/connect\?|\\"setup\\"/);
     // (made again with the founder's step stored, as in production: Claude's has the page)
-    main.exec("CREATE TABLE founder_step (user_id TEXT, milestones TEXT, company_id TEXT, companies TEXT, step TEXT, updated_at INTEGER); CREATE TABLE ideas_state (user_id TEXT, stopped_at INTEGER)");
+    main.exec("CREATE TABLE founder_step (user_id TEXT, milestones TEXT, company_id TEXT, companies TEXT, step TEXT, updated_at INTEGER); CREATE TABLE ideas_state (user_id TEXT, stopped_at INTEGER); CREATE TABLE IF NOT EXISTS company_parent (company_id TEXT, user_id TEXT)");
     try {
       main.prepare("INSERT INTO founder_step (user_id, milestones, company_id, companies) VALUES ('u1', '{}', 'c1', ?)").run(JSON.stringify({ c1: { m: {} } }));
       freshMinute();

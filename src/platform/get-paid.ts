@@ -22,6 +22,7 @@ import { ownerAccountFor, sharedOn, sharedRoute, type OwnerAccountRow } from "..
 import { ONBOARDING_MINUTES } from "../capabilities/payments/stripe-tools";
 import { feeTextNow } from "../capabilities/payments/fee";
 import { STRIPE_SOURCE, countryName, stripeCountryFor, stripeCountryOptions, stripeCountryRefusal } from "../capabilities/payments/stripe-countries";
+import { noStripeIn } from "../capabilities/payments/no-stripe";
 export { stripeCountryFor };
 import { countryLine } from "./pages/get-paid-button";
 export { GET_PAID_CSS, getPaidButton } from "./pages/get-paid-button";
@@ -156,6 +157,8 @@ export async function getPaid(env: Env, o: { userId: string; name?: string | nul
   const body = `${head}<p><b>${name}</b>: Stripe needs a few details once, about ${ONBOARDING_MINUTES} minutes: your name, date of birth, address, phone, bank account and what you sell. Our fee is ${escapeHtml(fee)}; the rest goes to your bank.</p>${whose ? `\n<p class="gpw"><b>${whose}</b></p>` : ""}
 <form class="gpf" id="gpf" data-to="${onboard}"${go ? ' data-go="1"' : ""}>${country}
 <p class="no" id="gpn" hidden></p><button class="cta" type="submit" id="gpb"${pc.taken ? "" : " disabled"}>${go ? "Opening Stripe's form…" : "Open Stripe's form"}</button></form>`;
+  // Stripe takes no businesses where they signed up from: the other way to take orders, under the list
+  if (noStripeIn(pc.country)) return { body: `${body}${nextLine(STEPS.order, o.routines, o.brand)}`, scripts: [GET_PAID_SCRIPT, ROUTINES_SCRIPT] };
   return { body, scripts: [GET_PAID_SCRIPT] };
 }
 
