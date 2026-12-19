@@ -10,12 +10,13 @@ import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpInstructions, withCompanyArg, withoutPosts } from "../src/mcp/mcp";
 import { ALL_EDITIONS, editionIds, editionsOf, type EditionId, type EditionTool } from "../src/mcp/editions";
-import { DIRECTORY_ANSWER_TEXT, DIRECTORY_CARD_ACTIONS, DIRECTORY_CARD_KINDS, DIRECTORY_HIDDEN_TOOLS, DIRECTORY_LISTED_OUT, DIRECTORY_NAMES, DIRECTORY_SECTIONS, DIRECTORY_SKILL_TEXTS, DIRECTORY_TEXTS, directoryHides } from "../src/mcp/mcp-claude-directory";
+import { DIRECTORY_ANSWER_TEXTS, DIRECTORY_CARD_ACTIONS, DIRECTORY_CARD_KINDS, DIRECTORY_HIDDEN_TOOLS, DIRECTORY_LISTED_OUT, DIRECTORY_NAMES, DIRECTORY_SECTIONS, DIRECTORY_SKILL_TEXTS, DIRECTORY_TEXTS, directoryHides, withoutAds } from "../src/mcp/mcp-claude-directory";
 import { CLAUDE_DIRECTORY_PATH, MCP_PATH } from "../src/mcp/mcp-paths";
 import { listedTools, resolveCall, SURFACE } from "../src/mcp/tool-surface";
 import { SKILL_SOURCES, servedSkills, skillText } from "../src/mcp/mcp-skills";
 import { BRANDS } from "../src/platform/brand";
 import { CARD_KINDS } from "../src/platform/cards";
+import { CARD_HOW, PAID_THINGS } from "../src/platform/pricing";
 import { SEEN_STEPS } from "../src/platform/founder-step";
 
 let passed = 0;
@@ -226,8 +227,11 @@ await test("the directory: an answer that names a hidden tool says so; no next s
   assert.equal(editionsOf(["claude"]).noted(a, ORIGIN), a, "at /mcp: untouched");
   assert.deepEqual(SEEN_STEPS, ["social", "post"]);
   // whoami's line on what needs a card, without ads
-  const [from, to] = DIRECTORY_ANSWER_TEXT;
-  assert.ok(readFileSync(join(process.env.OP_ROOT || process.cwd(), "src/mcp/mcp-account.ts"), "utf8").includes(from));
+  const dirs = ["mcp/mcp-account.ts", "mcp/mcp-members.ts", "platform/pricing.ts", "capabilities/payments/billing-cycle.ts", "capabilities/payments/monthly-topup.ts"].map((f) => readFileSync(join(process.env.OP_ROOT || process.cwd(), "src", f), "utf8")).join("\n");
+  for (const line of DIRECTORY_ANSWER_TEXTS) assert.ok(dirs.includes(line), line);
+  for (const line of [CARD_HOW, PAID_THINGS]) assert.doesNotMatch(withoutAds(line), /\bads\b/);
+  assert.equal(withoutAds("our flyers, phone, ads and email"), "our flyers, phone, ads and email", "a founder's own words stay");
+  const from = DIRECTORY_ANSWER_TEXTS[0], to = "Worker apps, phone and email on an own domain";
   const w = { content: [{ type: "text" as const, text: `{"next":"${from} need a card"}` }], isError: false };
   assert.equal((e.noted(w, ORIGIN) as typeof w).content[0].text, `{"next":"${to} need a card"}`);
   assert.equal(editionsOf(["claude"]).noted(w, ORIGIN), w);

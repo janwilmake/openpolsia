@@ -9122,6 +9122,8 @@ await test("/claude/mcp: fewer tools than /mcp for the same founder; a post made
   // Approving in the chat, the founder's way by voice, works there
   const yes = await toolAt(FK_DIR, dir, "decideApproval", { id: idOf(plain), decision: "approve", answer: "Yes" });
   assert.equal(yes.isError, false, yes.content[0].text);
+  assert.match(yes.content[0].text, /Nothing else waits\./, "the count is of what it shows");
+  for (const name of ["whoami", "listCompanies", "wallet"]) assert.doesNotMatch(JSON.stringify((await toolAt(FK_DIR, dir, name)).content), /\bads\b/, name);
   assert.equal((await toolAt(FK_DIR, dir, "decideApproval", { id: idOf(post), decision: "reject" })).isError, false, "rejecting is fine");
   // The skills there: no ads, and no file about posts
   const skill = JSON.parse((await toolAt(FK_DIR, dir, "readSkill", { skill: "grow" })).content[0].text);

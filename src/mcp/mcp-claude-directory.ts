@@ -248,12 +248,20 @@ export function directorySkillFile(skill: string, path: string, text: string): s
 
 const ANSWER_NAMES = /\b(?:connectSocial|socialMedia|socialInbox|replySocial|changePost|useAppAsFounder|adsStatus|adCampaign|adBalance)\b/g;
 
-/** whoami's and listCompanies' line on what needs a card (mcp-account.ts) */
-export const DIRECTORY_ANSWER_TEXT = ["Worker apps, phone, ads and email on an own domain", "Worker apps, phone and email on an own domain"] as const;
-function withoutAds<T extends McpCallAnswer>(answer: T): T {
-  const [from, to] = DIRECTORY_ANSWER_TEXT;
-  if ("unknownTool" in answer || !answer.content.some((c) => c.type === "text" && c.text.includes(from))) return answer;
-  return { ...answer, content: answer.content.map((c) => (c.type === "text" ? { ...c, text: c.text.replace(from, to) } : c)) };
+/** Our own lines in answers on what needs a card: exactly these, so nothing
+ *  a founder wrote changes (editions-test.ts finds each in src/) */
+export const DIRECTORY_ANSWER_TEXTS: readonly string[] = [
+  "Worker apps, phone, ads and email on an own domain",
+  "worker apps, phone, ads and email on its own domain",
+  "(site, apps, phone number, ads, emails)",
+  "a phone number, ads, buying a domain",
+  "a phone number, ads, a domain bought here",
+  "a phone number, ads and more email"
+];
+export const withoutAds = (text: string): string => DIRECTORY_ANSWER_TEXTS.reduce((t, line) => t.replaceAll(line, line.replace(", ads", "")), text);
+function answerWithoutAds<T extends McpCallAnswer>(answer: T): T {
+  if ("unknownTool" in answer || !answer.content.some((c) => c.type === "text" && withoutAds(c.text) !== c.text)) return answer;
+  return { ...answer, content: answer.content.map((c) => (c.type === "text" ? { ...c, text: withoutAds(c.text) } : c)) };
 }
 
 export const CLAUDE_DIRECTORY_EDITION: Edition = {
@@ -266,7 +274,7 @@ export const CLAUDE_DIRECTORY_EDITION: Edition = {
   hiddenSkills: DIRECTORY_HIDDEN_SKILLS,
   skillFile: directorySkillFile,
   noted: (given, origin) => {
-    const answer = withoutAds(given);
+    const answer = answerWithoutAds(given);
     if ("unknownTool" in answer || (answer.isError && answer.content.some((c) => c.type === "text" && /^Not (?:in this version|decided here)/.test(c.text)))) return answer;
     const named = [...new Set(answer.content.flatMap((c) => (c.type === "text" ? (c.text.match(ANSWER_NAMES) ?? []) : [])))];
     if (!named.length) return answer;

@@ -1359,7 +1359,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.origin === "meeting" ? "a follow-up drafted from a call" : card.title)}${underRule ? " under your posting rule" : ""}`, x.actor).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };
-  const remaining = (await x.stub.mcpAppData(company, "cards")).cards.length;
+  const remaining = (await x.stub.mcpAppData(company, "cards")).cards.filter((c) => editionsOf(x.editions).showsCard(cardKindOf(c))).length;
   // A decision card: what follows is for this agent (founder-cards.ts)
   const follow = followUp
     ? `Follow-up for you: the card asked ${JSON.stringify(followUp.asked)}; it was ${followUp.decision}${followUp.answer ? ` with the answer ${JSON.stringify(followUp.answer)}` : ""}.${followUp.said ? ` The card said: ${followUp.said}` : ""}${Object.keys(followUp.payload).length ? ` Payload: ${JSON.stringify(followUp.payload)}` : ""}\nDo what follows from it with your tools when the founder wants it done.`
