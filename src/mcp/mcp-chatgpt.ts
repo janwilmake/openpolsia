@@ -16,6 +16,8 @@
 // them. The Allow page's shorter text does depend on who it is:
 // allowPageIsChatGpt, which a name in a document the client hosts can't pass.
 import { pricingUrl } from "../platform/billing-urls";
+import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
+import type { Edition } from "./editions";
 import type { Grant } from "./mcp-oauth";
 
 /** ChatGPT's OAuth client: its client ID metadata document (CIMD). The
@@ -175,3 +177,15 @@ export function forChatGpt<T extends { name: string; description?: string; input
     inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, skill: { ...skill, enum: skill.enum?.filter((s: string) => s !== "run-ads") } } }
   };
 }
+
+export const CHATGPT_EDITION: Edition = {
+  id: "chatgpt",
+  hiddenTools: CHATGPT_HIDDEN_TOOLS,
+  hides: chatGptHides,
+  refusal: chatGptRefusal,
+  // Its confirm page sells the ads (editing the text is no purchase)
+  hidesCard: (card, decision) => decision === "approve" && card.action === ADS_CAMPAIGN_ACTION,
+  forTool: forChatGpt,
+  hiddenSkills: ["run-ads"],
+  noted: withHiddenNote
+};

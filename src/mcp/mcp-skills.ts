@@ -22,7 +22,8 @@
 // protocol revision 2026-07-28; scanned connectors: 100 KB a file, 400 KB
 // a skill). The checks keep every skill far under that.
 import { sha256Hex } from "../platform/encode";
-import { DEFAULT_BRAND, brandText, type Brand, type BrandId } from "../platform/brand";
+import { DEFAULT_BRAND, brandText, type Brand } from "../platform/brand";
+import { editionsOf, type Editions } from "./editions";
 import { SKILL_NAMES, type SkillName } from "./mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../capabilities/hosting/signup-template";
 import startSkill from "../../skills/start-my-business/SKILL.md";
@@ -165,21 +166,26 @@ export function parseFrontmatter(text: string): Record<string, string> | null {
   return out;
 }
 
-const built = new Map<BrandId, Promise<ServedSkill[]>>();
+const built = new Map<string, Promise<ServedSkill[]>>();
+const EVERYTHING = editionsOf();
 
 /** The skills with their digests, in a brand (brand.ts: Firmkit's on
- *  firmkit.ai; the digests and sizes are of the bytes served there), made
- *  once per isolate and brand. */
-export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[]> {
-  let skills = built.get(brand.id);
+ *  firmkit.ai; the digests and sizes are of the bytes served there) and a
+ *  connection's editions (editions.ts: no run-ads in ChatGPT, where ads
+ *  aren't sold), made once per isolate for each. */
+export function servedSkills(brand: Brand = DEFAULT_BRAND, editions: Editions = EVERYTHING): Promise<ServedSkill[]> {
+  const key = `${brand.id} ${editions.skillsKey}`;
+  let skills = built.get(key);
   if (!skills) {
     skills = Promise.all(
-      SKILL_NAMES.map(async (name) => {
-        const sources = SKILL_SOURCES[name];
-        const frontmatter = parseFrontmatter(brandText(sources["SKILL.md"] ?? "", brand));
+      SKILL_NAMES.filter((name) => editions.hasSkill(name)).map(async (name) => {
+        const sources = Object.entries({ ...SKILL_SOURCES[name], ...SKILL_CODE_FILES[name] })
+          .map(([path, source]) => [path, editions.skillFile(name, path, source)] as const)
+          .filter((f): f is readonly [string, string] => f[1] !== null);
+        const frontmatter = parseFrontmatter(brandText(sources.find(([path]) => path === "SKILL.md")?.[1] ?? "", brand));
         if (!frontmatter || frontmatter.name !== name || !frontmatter.description) throw new Error(`skill ${name}: bad frontmatter`);
         const files = await Promise.all(
-          [...Object.entries(sources), ...Object.entries(SKILL_CODE_FILES[name] ?? {})].map(async ([path, source]) => {
+          sources.map(async ([path, source]) => {
             const text = brandText(source, brand);
             const bytes = new TextEncoder().encode(text);
             return { uri: skillUri(name, path), path, text, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) };
@@ -188,18 +194,14 @@ export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[
         return { name, uri: skillUri(name), frontmatter, files };
       })
     );
-    built.set(brand.id, skills);
-    skills.catch(() => built.delete(brand.id));
+    built.set(key, skills);
+    skills.catch(() => built.delete(key));
   }
   return skills;
 }
 
-/** A connection's skills. Ads aren't sold in ChatGPT (mcp-chatgpt.ts), so
- *  their skill isn't there. */
-const skillsFor = async (brand: Brand, chatgpt: boolean) => (await servedSkills(brand)).filter((s) => !chatgpt || s.name !== "run-ads");
-
-/** ... and how long to keep them: public, the same for everyone but ChatGPT */
-const cacheFor = (chatgpt: boolean) => (chatgpt ? { ...CACHE, cacheScope: "private" as const } : CACHE);
+/** How long to keep them: public, the same for everyone but an edition with its own */
+const cacheFor = (editions: Editions) => (editions.skillsKey ? { ...CACHE, cacheScope: "private" as const } : CACHE);
 
 const entry = (s: ServedSkill) => ({
   uri: s.uri,
@@ -212,32 +214,32 @@ const invalid = (message: string): SkillsAnswer => ({ error: { code: -32602, mes
 const short = (v: unknown) => String(v ?? "").slice(0, 200);
 
 /** skills/list and skills/get; null for any other method. */
-export async function skillsRequest(method: string, params: any, brand: Brand = DEFAULT_BRAND, chatgpt = false): Promise<SkillsAnswer | null> {
+export async function skillsRequest(method: string, params: any, brand: Brand = DEFAULT_BRAND, editions: Editions = EVERYTHING): Promise<SkillsAnswer | null> {
   if (method === "skills/list") {
     if (params?.cursor !== undefined && params?.cursor !== null) return invalid("Unknown cursor: the list has one page");
-    return { result: { skills: (await skillsFor(brand, chatgpt)).map(entry), ...cacheFor(chatgpt) } };
+    return { result: { skills: (await servedSkills(brand, editions)).map(entry), ...cacheFor(editions) } };
   }
   if (method === "skills/get") {
-    const s = (await skillsFor(brand, chatgpt)).find((x) => x.uri === params?.uri);
+    const s = (await servedSkills(brand, editions)).find((x) => x.uri === params?.uri);
     if (!s) return invalid(`No skill is served at ${short(params?.uri)}`);
-    return { result: { skill: entry(s), ...cacheFor(chatgpt) } };
+    return { result: { skill: entry(s), ...cacheFor(editions) } };
   }
   return null;
 }
 
 /** resources/read of a skill:// URI. */
-export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAND, chatgpt = false): Promise<SkillsAnswer> {
-  for (const s of await skillsFor(brand, chatgpt)) {
+export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAND, editions: Editions = EVERYTHING): Promise<SkillsAnswer> {
+  for (const s of await servedSkills(brand, editions)) {
     const f = s.files.find((x) => x.uri === uri);
-    if (f) return { result: { contents: [{ uri: f.uri, mimeType: mimeOf(f.path), text: f.text }], ...cacheFor(chatgpt) } };
+    if (f) return { result: { contents: [{ uri: f.uri, mimeType: mimeOf(f.path), text: f.text }], ...cacheFor(editions) } };
   }
   return invalid(`Unknown resource: ${short(uri)}`);
 }
 
 /** The skills' files for resources/list: a SKILL.md carries its skill's
  *  name and description. */
-export async function skillResources(brand: Brand = DEFAULT_BRAND, chatgpt = false): Promise<Record<string, unknown>[]> {
-  return (await skillsFor(brand, chatgpt)).flatMap((s) =>
+export async function skillResources(brand: Brand = DEFAULT_BRAND, editions: Editions = EVERYTHING): Promise<Record<string, unknown>[]> {
+  return (await servedSkills(brand, editions)).flatMap((s) =>
     s.files.map((f) =>
       f.path === "SKILL.md"
         ? { uri: f.uri, name: s.name, description: s.frontmatter.description, mimeType: "text/markdown", size: f.size }
@@ -248,8 +250,8 @@ export async function skillResources(brand: Brand = DEFAULT_BRAND, chatgpt = fal
 
 /** What readSkill answers (tools/skill.ts in the company DO; mcp.ts for a
  *  founder without a company, who needs start-my-business most). */
-export async function skillText(brand: Brand, skill?: string, file?: string, chatgpt = false): Promise<Record<string, unknown>> {
-  const skills = await skillsFor(brand, chatgpt);
+export async function skillText(brand: Brand, skill?: string, file?: string, editions: Editions = EVERYTHING): Promise<Record<string, unknown>> {
+  const skills = await servedSkills(brand, editions);
   if (!skill) {
     return {
       skills: skills.map((s) => ({ skill: s.name, for: s.frontmatter.description })),
@@ -257,7 +259,7 @@ export async function skillText(brand: Brand, skill?: string, file?: string, cha
     };
   }
   const s = skills.find((x) => x.name === skill);
-  if (!s) return { error: chatgpt && skill === "run-ads" ? "Not available in ChatGPT: starting or paying for ads. The founder can do it with another AI app connected to their account." : `No skill ${skill}.` };
+  if (!s) return { error: editions.ids.includes("chatgpt") && skill === "run-ads" ? "Not available in ChatGPT: starting or paying for ads. The founder can do it with another AI app connected to their account." : `No skill ${skill}.` };
   const path = String(file || "SKILL.md").replace(/^\.?\/+/, "").replace(new RegExp(`^${s.name}/`), "");
   const f = s.files.find((x) => x.path === path);
   const others = s.files.filter((x) => x.path !== "SKILL.md").map((x) => x.path);

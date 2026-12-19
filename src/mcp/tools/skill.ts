@@ -8,6 +8,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { brandOfHost } from "../../platform/brand";
 import { SKILL_NAMES } from "../mcp-stage";
+import { editionsOf } from "../editions";
 import { skillText } from "../mcp-skills";
 import { noteSkillUse } from "../mcp-skill-use";
 import type { ToolContext } from "./context";
@@ -26,7 +27,7 @@ export function readSkillTool(ctx: ToolContext) {
         host = ctx.mcp?.origin ? new URL(ctx.mcp.origin).hostname : "";
       } catch {}
       if (ctx.mcp?.grantId) await noteSkillUse(ctx.db, { id: ctx.mcp.grantId }, "tool");
-      return skillText(brandOfHost(host), skill, file, !!ctx.mcp?.chatgpt);
+      return skillText(brandOfHost(host), skill, file, editionsOf(ctx.mcp?.editions));
     }
   });
 }

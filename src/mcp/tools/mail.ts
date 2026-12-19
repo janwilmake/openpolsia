@@ -9,6 +9,7 @@ import { companyBrand } from "../../platform/brand";
 /** sendMail: the same email to the same address this soon is a retry */
 const DUPLICATE_MS = 10 * 60_000;
 import { COLD_MAIL_REFUSAL, CONTACTED_VIA_HINT, ELSEWHERE_LIMITS, blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
+import { cardKindOf, editionsOf } from "../editions";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
@@ -221,7 +222,7 @@ export function mailTools(ctx: ToolContext) {
         const fromOf = (c: any) => (c.origin === "meeting" ? "a follow-up card drafted from a call" : "a reply card drafted from a customer email");
         return {
           // An answer to a social message (social/inbox.ts) holds what they wrote and their handle
-          cards: listCards(sql, site()).map((c: any, _i: number, _a: any[], from = c.kind === "social_reply" ? "an answer card to a social message from outside" : fromOf(c)) =>
+          cards: listCards(sql, site()).filter((c) => editionsOf(ctx.mcp?.editions).showsCard(cardKindOf(c))).map((c: any, _i: number, _a: any[], from = c.kind === "social_reply" ? "an answer card to a social message from outside" : fromOf(c)) =>
             c.origin === "customer_email" || c.origin === "meeting" || c.kind === "social_reply"
               ? {
                   ...c,

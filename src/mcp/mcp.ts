@@ -80,7 +80,7 @@ import {
 } from "./mcp-account";
 import { COMPANY_TRASH_PREFIX } from "../platform/company-trash";
 import { UNIPILE_OFF, unipileConnectOn } from "../capabilities/social/unipile";
-import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, showsApps, type McpAppStub } from "./mcp-apps";
+import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, showsApps, viewTool, type McpAppStub } from "./mcp-apps";
 import { FILES_EXTENSION, SAVE_FILE, fileTransfersOn, loggedFiles, saveFileCall, saveFileTool, showsSaveFile, type SaveFileOutcome, type SaveFileStub } from "./mcp-file-transfer";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillText, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
@@ -90,7 +90,8 @@ import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { FIRST_PLAN_FILE } from "../platform/first-run";
 import { firstCompanyStep, onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
-import { CHATGPT_HIDDEN_TOOLS, chatGptHides, chatGptRefusal, isChatGptClient, withHiddenNote, forChatGpt } from "./mcp-chatgpt";
+import { editionIds, editionsOf, type EditionId } from "./editions";
+import { isMcpPath, MCP_PATH, type McpPath } from "./mcp-paths";
 import { pricingUrl } from "../platform/billing-urls";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
 import { offerConfirm } from "./confirm-in-chat";
@@ -99,9 +100,8 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { aiStepOf, dashboardStep, firstPostWaits, inTime, localOrdersRead, refreshStep, setupOf, SETUP_WORDS, SOCIAL_ASKS, type Setup } from "../platform/founder-step";
+import { aiStepOf, dashboardStep, firstPostWaits, inTime, localOrdersRead, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
-import { claudeHides, claudeRefusal, forClaude, isClaudeClient } from "./mcp-claude";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
@@ -245,6 +245,10 @@ export const NEXT_STEP_LINE =
 export const setupLine = (s: Pick<Setup, "open" | "link" | "company">, used = false): string =>
   `Setup still open in ${s.company.slug}${used ? " (the company used last)" : ""}: ${s.open.map((k) => SETUP_WORDS[k]).join(", ")}. After you've answered the founder's first message in this chat, say once, in one line, what's still open, with this link: ${s.link}. Never instead of the answer, never twice in a chat, not in a scheduled run. It is no question: it goes before nextStep's question and leaves out what that offers. whoami setup has the newest list (none: say nothing).`;
 
+/** Posts, in the Access paragraph; without them (an edition: editions.ts) */
+const POSTS_LINE = ` A post (requestApproval kind post, on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page, from accounts connected with connectSocial; a colleague's own, connectSocial invite, also needs that colleague's yes from their email) goes out only when the founder approves it (or at the scheduledAt they approved). Without a posting rule that covers it, ask the founder first: show the text and where it goes; decideApproval approve then only gives them the post's confirm link (signed in, they click Post). With the owner's posting rule (listApprovals shows it; only the owner turns it on, by a confirm link with their passkey after decideApproval postingRule when they ask, never by a yes in the chat) you may approve your own posts on its networks and tell them what went out, only as the owner's own AI and from the accounts the owner connected and the members' own: TikTok and any other account (one a teammate connected for the company, an invited colleague's) always wait for their own yes. socialMedia posts shows what went out, with its numbers; TikTok needs the founder's own choices per post (socialMedia accounts: ask, never assume).`;
+const NO_POSTS_LINE = " This version has no social accounts and no ads: for a post, write the text in the chat and the founder posts it themselves.";
+
 /** The preface every client gets with initialize: the founder's own agent
  *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
  *  A ChatGPT connection's (mcp-chatgpt.ts) names no hidden tool and points
@@ -267,9 +271,12 @@ export function mcpInstructions(
     choose = false,
     alwaysAllow = false,
     auto = false,
-    setup = null as Setup | null
+    setup = null as Setup | null,
+    editions = (chatgpt ? ["chatgpt"] : []) as readonly EditionId[]
   } = {}
 ): string {
+  const edition = editionsOf(editions);
+  const posts = !edition.lacks("posts");
   // The skill for the company's stage: without a company always the start;
   // with one, whoami's (null when it couldn't be read: whoami says it)
   const stage = company ? next : nextSkill(null);
@@ -289,7 +296,7 @@ export function mcpInstructions(
     : onboarding
       ? `The founder has no company yet. ${onboardingStep(onboarding)}`
       : `${firstCompanyStep()} Until then the company tools answer that a company is needed.`;
-  return [
+  const text = [
     // An agent trial (mcp-trial.ts): what it is and the claim link first
     ...(trial ? [trialInstructions(trial)] : []),
     `OpenPolsia: the founder's companies. ${SKILLS_FIRST_LINE} ${now} You are the founder's own agent: the tools act for the founder, on ${sessionless ? "the company each call names" : "this session's company"}; each company tool's answer names its company: check it.`,
@@ -297,7 +304,7 @@ export function mcpInstructions(
     // Early too: what the company still needs set up, once a chat (none open: nothing)
     ...(setup?.open.length && !trial && !auto ? [setupLine(setup, choose)] : []),
     // The skills early: a client may cut the instructions short
-    `Skills: the know-how for the founder's work: ${SKILL_NAMES.filter((s) => !chatgpt || s !== "run-ads").join(", ")} (readSkill without skill says what each is for; ${chatgpt ? "" : "run-ads is paid from the company's ad balance, each campaign confirmed by the founder; "}bookkeeping and compliance-pack are not tax or legal advice). Load the one that fits before you start that work; ${chatgpt ? "call" : "in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call"} readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
+    `Skills: the know-how for the founder's work: ${SKILL_NAMES.filter((s) => edition.hasSkill(s)).join(", ")} (readSkill without skill says what each is for; ${!edition.hasSkill("run-ads") ? "" : "run-ads is paid from the company's ad balance, each campaign confirmed by the founder; "}bookkeeping and compliance-pack are not tax or legal advice). Load the one that fits before you start that work; ${chatgpt ? "call" : "in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call"} readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
       stage ? `Now: ${stage.skill} (${stage.why.replace(/\.$/, "")}).` : "whoami says which one fits now (nextSkill)."
     }`,
     ...(trial || auto ? [] : [NEXT_STEP_LINE]),
@@ -307,7 +314,7 @@ export function mcpInstructions(
     ...(trialMadeAt ? [trialMadeNote(trialMadeAt)] : []),
     chatgpt
       ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, appLogs webhooks). Not from ChatGPT: adding an API key, token or password (never ask for one in the chat; manageSecret still moves and deletes what is there), and buying a domain, a phone number or ads: the founder does those outside ChatGPT. The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideApproval only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded, with who made it, in the company's activity (team activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`
-      : `Access: full: upload, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days; restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, with your steps for a key from another site as instructions (the link to where it's made, what to paste), or, for a new name, your shell sends it with curl; never ask for a value in the chat) and delete them (manageSecret delete), the company's own domain, its name, slug and description, and Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon) waits for the founder's approval: it answers with a card id and a confirm link: give the founder the link with one line on what it does; they open it signed in to OpenPolsia and confirm with their passkey, and it runs once. You can't approve it yourself (decideApproval only gives a fresh link). The same for a handover or an admin (manageTeam), a delete a restore doesn't undo (deleteCompany), releasing a number, closing the phone and turning a domain's renewal off: all on their approvals page (/approvals), across their companies. A passkey works 24 hours after they add it there: suggest it early. A post (requestApproval kind post, on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page, from accounts connected with connectSocial; a colleague's own, connectSocial invite, also needs that colleague's yes from their email) goes out only when the founder approves it (or at the scheduledAt they approved). Without a posting rule that covers it, ask the founder first: show the text and where it goes; decideApproval approve then only gives them the post's confirm link (signed in, they click Post). With the owner's posting rule (listApprovals shows it; only the owner turns it on, by a confirm link with their passkey after decideApproval postingRule when they ask, never by a yes in the chat) you may approve your own posts on its networks and tell them what went out, only as the owner's own AI and from the accounts the owner connected and the members' own: TikTok and any other account (one a teammate connected for the company, an invited colleague's) always wait for their own yes. socialMedia posts shows what went out, with its numbers; TikTok needs the founder's own choices per post (socialMedia accounts: ask, never assume). Limits still apply (emails a day, live refunds a day). Each change you make is recorded in the company's activity (team activity), which the founder doesn't read: tell them yourself what you changed.`,
+      : `Access: full: upload, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days; restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, with your steps for a key from another site as instructions (the link to where it's made, what to paste), or, for a new name, your shell sends it with curl; never ask for a value in the chat) and delete them (manageSecret delete), the company's own domain, its name, slug and description, and Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon) waits for the founder's approval: it answers with a card id and a confirm link: give the founder the link with one line on what it does; they open it signed in to OpenPolsia and confirm with their passkey, and it runs once. You can't approve it yourself (decideApproval only gives a fresh link). The same for a handover or an admin (manageTeam), a delete a restore doesn't undo (deleteCompany), releasing a number, closing the phone and turning a domain's renewal off: all on their approvals page (/approvals), across their companies. A passkey works 24 hours after they add it there: suggest it early.${posts ? POSTS_LINE : NO_POSTS_LINE} Limits still apply (emails a day, live refunds a day). Each change you make is recorded in the company's activity (team activity), which the founder doesn't read: tell them yourself what you changed.`,
     ...(auto ? [] : [ACCOUNT_LINE(chatgpt)]),
     MONEY_LINE(chatgpt),
     ...(chatgpt || trial || auto ? [] : [CONFIRM_LINE]),
@@ -322,7 +329,18 @@ export function mcpInstructions(
     chatgpt ? "What OpenPolsia covers: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and what it doesn't: tell the founder in 2-3 lines. Never say OpenPolsia covers a gap, or when it will." : "Other tools: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and which other MCP servers to add next to it for the rest: tell the founder in 2-3 lines. For something OpenPolsia can't do, businessFit with hit (the gap's id) names the companion to offer. To add one, give the founder its directory link for their AI (claude or grok, one click), its URL as a custom connector only when there is none. Never say OpenPolsia covers a gap, or when it will.",
     "Daily ideas: a message with a code in brackets, such as (K7F2), comes from the button in the founder's daily ideas email. Call startIdea with that code first: it has the whole idea and its company. dailyIdeas with offer true in an answer, or nextStep \"ideas\": they don't have this email yet. Once what they asked for is done, or you show them a first version (their first post, when nextStep is about it, goes first), offer it in one line (every morning you look at what happened in their companies and email them the next step; you change nothing but each company's numbers) and on a yes make the scheduled task now, the way the setup-routines skill says. Not now: offer one such email for tomorrow morning (sendIdeas with when). No: don't ask again in this chat; saveProfile dailyIdeas with on false only when they say they never want these emails. Otherwise don't bring it up (the setup line's one mention aside, and the last question of OpenPolsia's interview, start.md)."
   ].join("\n\n");
+  return posts ? text : withoutPosts(text);
 }
+
+/** The instructions' lines that name posts or ads only in passing, for an
+ *  edition without them; editions-test.ts: each is found, and none is left */
+const IN_PASSING: [from: string, to: string][] = [
+  [" or ends live payments or ads waits", " or ends live payments waits"],
+  ["a phone number, ads, buying a domain", "a phone number, buying a domain"],
+  ["(a posting rule and an app's live Stripe rule never have it)", "(an app's live Stripe rule never has it)"],
+  ["a post without their posting rule, a live Stripe request", "a live Stripe request"]
+];
+export const withoutPosts = (text: string): string => IN_PASSING.reduce((t, [from, to]) => t.replace(from, to), text);
 
 type JsonRpcId = string | number | null;
 const rpcResult = (id: JsonRpcId, result: unknown) => ({ jsonrpc: "2.0", id, result });
@@ -515,8 +533,8 @@ export function redactError(s: string, maskQuoted = false): string {
 /** 401: the metadata URL carries the request's ref (/mcp?ref=mcp-so), so
  *  the metadata names that address as the resource and the client's
  *  authorization request brings the ref along (mcp-oauth.ts, cleanRef) */
-function unauthorized(issuer: string, ref: string | null, error?: string, hint?: string): Response {
-  const params = [`resource_metadata="${resourceMetadataUrl(issuer, ref)}"`];
+function unauthorizedAt(path: McpPath, issuer: string, ref: string | null, error?: string, hint?: string): Response {
+  const params = [`resource_metadata="${resourceMetadataUrl(issuer, ref, path)}"`];
   if (error) params.push(`error="invalid_token"`, `error_description="${error.replace(/"/g, "'")}"`);
   // With agent trials on (mcp-trial.ts): how an agent without a browser
   // starts one, in the body only (OAuth clients follow the header)
@@ -533,7 +551,8 @@ export function mcpPageWanted(request: Request): boolean {
   return accept.includes("text/html") && !accept.includes("text/event-stream");
 }
 
-/** /mcp on the platform host. */
+/** /mcp on the platform host, and the addresses of the stores' editions
+ *  (mcp-paths.ts): the same server, less of it (editions.ts). */
 export async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   // The page in the host's brand (brand.ts): a static page, no request data
@@ -541,6 +560,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   if (request.method !== "POST") return reply({ error: "Use POST: this server answers with JSON only (no SSE stream)" }, 405, { Allow: "POST, OPTIONS" });
   if (!originAllowed(request.headers.get("origin"))) return reply({ error: "Origin not allowed" }, 403);
   const issuer = issuerOf(env, url);
+  const path = isMcpPath(url.pathname) ? url.pathname : MCP_PATH;
+  const unauthorized = (...a: [string, string | null, string?, string?]) => unauthorizedAt(path, ...a);
   // The brand of the host the client uses (brand.ts): its name in the
   // instructions, tool descriptions, skills and views. Tool results are
   // data and stay as they are; the app addresses in them are on this
@@ -554,9 +575,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   const ref = refOf(url);
   const auth = request.headers.get("authorization") || "";
   const m = auth.match(/^Bearer\s+(\S+)$/i);
-  const hint = trialHint(issuer);
+  // (a trial's token is for /mcp)
+  const hint = path === MCP_PATH ? trialHint(issuer) : undefined;
   if (!m) return unauthorized(issuer, ref, undefined, hint);
-  const found = await grantForAccessToken(env.DB, m[1], resourceOf(issuer));
+  const found = await grantForAccessToken(env.DB, m[1], resourceOf(issuer, path));
   // A trial token (optr_) that stopped: claimed, ended or expired
   const trialGone = "This agent trial was claimed by its founder or has ended. Connect again with sign-in (OAuth), without the trial token.";
   if ("error" in found) return unauthorized(issuer, ref, m[1].startsWith("optr_") ? trialGone : found.error, hint);
@@ -616,9 +638,11 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     clientInfoName: isInitialize ? msg.params?.clientInfo?.name : msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name,
     userAgent: request.headers.get("user-agent")
   };
-  const chatgpt = isChatGptClient(grant, hints);
-  // A Claude connection (mcp-claude.ts): no page that asks for Bluesky's app password
-  const claude = !chatgpt && isClaudeClient(grant, hints);
+  // What this connection gets, by its address and its client (editions.ts);
+  // chatgpt: also no text that sells (paywall.ts, paid-limits.ts)
+  const editions = editionsOf(editionIds(path, grant, hints));
+  const chatgpt = editions.ids.includes("chatgpt");
+  const claude = editions.ids.includes("claude");
   // A modern request: served statelessly (no session), its headers must
   // match its body
   const modern = !!version && MCP_MODERN_VERSIONS.includes(version) && !isInitialize;
@@ -687,7 +711,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // Which clients load the skills (mcp-skill-use.ts), off the request's path
   const skillUse = (kind: SkillUse, declared?: boolean) => ctx.waitUntil(noteSkillUse(env.DB, grant, kind, { declared }));
   const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
-  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, claude, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
+  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, claude, editions: editions.ids, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
   // Without a session: whether a call must name its company (companyChoices)
   const choicesFor = async (inSession: boolean) => (inSession || trial ? null : companyChoices(env.DB, grant));
   const mustChoose = async (inSession: boolean) => !!(await choicesFor(inSession));
@@ -702,9 +726,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // instructions of the founder's own AI: the session's company if it is
   // theirs, with several (choose) the one used last; not a trial's, a
   // colleague's by their Claude organisation, an eval's or a build connection's.
-  // Nor ChatGPT's: the setup page connects with pasted passwords too (mcp-chatgpt.ts)
+  // Nor ChatGPT's: the setup page connects with pasted passwords too (mcp-chatgpt.ts); nor an edition without social accounts: it connects those
   const setupFor = async (company: { id: string; role?: string } | null, choose: boolean, waitMs: number): Promise<Setup | null> =>
-    trial || auto || chatgpt || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
+    trial || auto || chatgpt || editions.lacks("posts") || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
       ? null
       : setupOf(env, grant.user_id, { company: choose ? null : company!.id, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt, waitMs });
   const startLimited = () => reply(rpcError(id, -32000, `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`), 429);
@@ -726,7 +750,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(started.company, choose, 800) }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, editions: editions.ids, origin: issuer, onboarding: started.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(started.company, choose, 800) }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -739,12 +763,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     case "skills/list":
     case "skills/get":
       skillUse(msg.method === "skills/list" ? "list" : "read");
-      return skillsAnswer(skillsRequest(msg.method, msg.params, brand, chatgpt) as Promise<SkillsAnswer>);
+      return skillsAnswer(skillsRequest(msg.method, msg.params, brand, editions) as Promise<SkillsAnswer>);
     // The MCP apps' views (ui://, mcp-apps.ts) and the skills' files
     // (skill://): static, the same for everyone
     case "resources/list":
       skillUse("list");
-      return skillsAnswer(skillResources(brand, chatgpt).then((resources) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)), ...resources], ...PRIVATE_CACHE } })));
+      return skillsAnswer(skillResources(brand, editions).then((resources) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)).filter((r) => editions.hasTool(r.name)), ...resources], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
@@ -754,14 +778,15 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (uri.startsWith("skill://")) {
         skillUse("read");
         ctx.waitUntil(localOrdersRead(env.DB, grant.user_id, { file: uri, asked: false }));
-        return skillsAnswer(readSkillResource(uri, brand, chatgpt));
+        return skillsAnswer(readSkillResource(uri, brand, editions));
       }
       // Claude's sandbox origin, from the URL the connector was added with
       // (this request's, without the query)
       const clientName = String(msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name ?? grant.client_name ?? "");
       // Off for now: Fastmail's views render in claude.ai without a domain
       const domain = CLAUDE_APP_DOMAIN && /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
-      const view = readAppResource(uri, issuer, domain, unipileConnectOn(env));
+      const its = viewTool(uri);
+      const view = its && !editions.hasTool(its) ? null : readAppResource(uri, issuer, domain, unipileConnectOn(env));
       // Which client read which view on which revision: whether a host that
       console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view, client: clientName.slice(0, 40) || null, version: version || null }));
       // As every other result: on 2026-07-28 a read MUST carry resultType,
@@ -796,7 +821,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const choose = await mustChoose(!!session);
       const next = state.company && allowed && !choose ? await stageOf(state.company.id, stubOf(state.company.id), caller(), files ? 300 : undefined) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: allowed ? await setupFor(state.company, choose, files ? 300 : 800) : null }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { chatgpt, editions: editions.ids, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: allowed ? await setupFor(state.company, choose, files ? 300 : 800) : null }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -805,19 +830,19 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones
-      const all = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => (!chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name)) && (t.name !== "connectUnipile" || unipileConnectOn(env)));
+      const all = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => editions.hasTool(t.name) && (t.name !== "connectUnipile" || unipileConnectOn(env)));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name) && !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
-      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args) => (!trial || trialArgsProblem(tool, args) === null) && !(chatgpt && chatGptHides(tool, args)))];
-      return done(inBrand({ tools: tools.map(withToolMeta).map((t) => (chatgpt ? forChatGpt(t) : claude ? forClaude(t) : t)) }), PRIVATE_CACHE);
+      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args) => (!trial || trialArgsProblem(tool, args) === null) && !editions.hides(tool, args))];
+      return done(inBrand({ tools: tools.map(withToolMeta).map((t) => editions.forTool(t)) }), PRIVATE_CACHE);
     }
     case "tools/call": {
       const called = msg.params?.name;
       const calledArgs = msg.params?.arguments ?? {};
       if (typeof called !== "string" || !called) return reply(rpcError(id, -32602, "params.name is required"));
       if (!calledArgs || typeof calledArgs !== "object" || Array.isArray(calledArgs)) return reply(rpcError(id, -32602, "params.arguments must be an object"));
-      const working = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg)].filter((t) => (!chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name)) && (t.name !== "connectUnipile" || unipileConnectOn(env)));
+      const working = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg)].filter((t) => editions.hasTool(t.name) && (t.name !== "connectUnipile" || unipileConnectOn(env)));
       // A listed tool with actions, as the tool that does the work
       // (tool-surface.ts): every check and log below goes by that one
       const { name: asked, args: askedArgs, shown, also, error: wrong } = resolveCall(called, calledArgs, working);
@@ -844,12 +869,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       let thrown: string | undefined;
       // A tool taken out (REMOVED_TOOLS): a short error, no call
       if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
-      // Not for ChatGPT (mcp-chatgpt.ts): a short error, no call
+      // Not in this connection's edition (editions.ts): a short error, no call
       // (by the tool that does the work: adCampaign's pause and stop are ads')
-      if (chatgpt && (chatGptHides(name, args) || chatGptHides(name, sentArgs))) {
-        return done({ content: [{ type: "text", text: chatGptRefusal(issuer, name) }], isError: true });
-      }
-      if (claude && (claudeHides(name, args) || claudeHides(name, sentArgs))) return done({ content: [{ type: "text", text: claudeRefusal(issuer) }], isError: true });
+      const notHere = editions.refusal(issuer, name, args, sentArgs);
+      if (notHere) return done({ content: [{ type: "text", text: notHere }], isError: true });
       // Not offered (unipile.ts UNIPILE_CONNECT), also to a chat's cached list
       if (name === "connectUnipile" && !unipileConnectOn(env)) return done({ content: [{ type: "text", text: UNIPILE_OFF }], isError: true });
       // A company tool's company argument: this call's company (else the request's)
@@ -989,7 +1012,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const actor = acting?.actor;
         const app =
           !own && target
-            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true, bound: isBoundGrant(grant), chatgpt, claude }, name, callArgs)
+            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true, bound: isBoundGrant(grant), chatgpt, claude, editions: editions.ids }, name, callArgs)
             : null;
         if (own) answer = own;
         else if (app) {
@@ -1019,7 +1042,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         } else if (name === "readSkill") {
           // No company yet: start-my-business is the guide to the first one
           skillUse("tool");
-          const out = await skillText(brand, callArgs.skill as string | undefined, callArgs.file as string | undefined, chatgpt);
+          const out = await skillText(brand, callArgs.skill as string | undefined, callArgs.file as string | undefined, editions);
           answer = { content: [{ type: "text", text: JSON.stringify(out, null, 1) }], isError: "error" in out };
         } else answer = companyTool ? noCompanyAnswer() : { unknownTool: true };
       } catch (e) {
@@ -1049,7 +1072,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       }
       // ChatGPT sees no pay text: a limit's "Paying lifts this limit" line
       // made where the client isn't known goes (paid-limits.ts)
-      if (chatgpt) answer = withHiddenNote(withoutPayLines(answer), issuer);
+      if (chatgpt) answer = withoutPayLines(answer);
+      // Names what this edition hasn't: says so (the texts are one for all)
+      answer = editions.noted(answer, issuer);
       // Every company tool's answer names its company: an agent whose chat
       // meant another one sees it
       if (worked && !badRef && !lostRefused && (companyTool || name === "members")) answer = namedAnswer(answer, worked);
@@ -1062,7 +1087,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       let offered = false;
       if (ownAI && (wentLive || name === "deployApp" || name === "whoami")) {
         try {
-          const ideas = await ideasForAnswer(env.DB, grant.user_id, name !== "whoami" || (await somethingBuilt(env.DB, grant.user_id)), Date.now(), () => firstPostWaits(env, grant.user_id, companyId));
+          const ideas = await ideasForAnswer(env.DB, grant.user_id, name !== "whoami" || (await somethingBuilt(env.DB, grant.user_id)), Date.now(), async () => !editions.lacks("posts") && firstPostWaits(env, grant.user_id, companyId));
           if (ideas.offer || name === "whoami") answer = withFields(answer, {}, { dailyIdeas: ideas });
           offered = !!ideas.offer;
         } catch (e) {
@@ -1147,13 +1172,15 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const fresh = async () => (await logged.catch(() => {}), await inTime(() => refreshStep(env, userId)), kept());
         const [running, was] = await Promise.all([inRun(env.DB, grant.id), wentLive || name === "testAppWrite" ? fresh() : kept()]);
         // "Connect" or "first message" can't be true while their AI calls: from before it did
-        const id = was === "connect" || was === "ask" ? await fresh() : was;
+        const now = was === "connect" || was === "ask" ? await fresh() : was;
+        // An edition without posts (editions.ts): the step that comes after them
+        const id = now && editions.lacks("posts") && SEEN_STEPS.includes(now) ? await inTime(() => stepPastPosts(env, userId, companyId)) : now;
         const step = !running && id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
         if (step) answer = withLine(answer, "nextStep", step);
       }
       // What the company still needs set up: the instructions' list
       // (setupLine), newest; nothing when all is done
-      if (ownAI && !chatgpt && !run && !fromView && companyId && name === "whoami" && !(await inRun(env.DB, grant.id))) {
+      if (ownAI && !chatgpt && !editions.lacks("posts") && !run && !fromView && companyId && name === "whoami" && !(await inRun(env.DB, grant.id))) {
         const setup = await setupOf(env, grant.user_id, { company: companyId, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt });
         if (setup?.open.length) answer = withLine(answer, "setup", { open: setup.open.map((k) => SETUP_WORDS[k]), link: setup.link });
       }

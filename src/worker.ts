@@ -113,7 +113,8 @@ import { pollUnipileInboxes } from "./capabilities/social/inbox-unipile";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
-import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
+import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
+import { isMcpPath } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, pruneDpa } from "./platform/company-dpa";
@@ -278,7 +279,7 @@ function wwwSiteOf(hostname: string): string | null {
  *  registered at Google and Microsoft, the API and webhooks, the admin
  *  (its passkeys are bound to the host), the social networks' callbacks (TikTok
  *  is registered on firmkit.cc only), the apps' sign-in broker, trials. */
-const FORMER_SITE_KEPT = ["/mcp", "/.well-known/", "/oauth/", "/api/", "/webhooks/", "/admin", "/connect/", "/app-auth/", "/trial"];
+const FORMER_SITE_KEPT = ["/mcp", "/claude/mcp", "/.well-known/", "/oauth/", "/api/", "/webhooks/", "/admin", "/connect/", "/app-auth/", "/trial"];
 const keptOnFormerSite = (path: string): boolean =>
   FORMER_SITE_KEPT.some((k) => (k.endsWith("/") ? path.startsWith(k) : path === k || path.startsWith(k + "/")));
 
@@ -330,7 +331,7 @@ function siteRobots(request: Request, res: Response): Response {
   const url = new URL(request.url);
   if (!siteBrandOf(url.hostname) || res.status === 101 || res.headers.has("x-robots-tag")) return res;
   if (!(res.headers.get("content-type") || "").toLowerCase().startsWith("text/html")) return res;
-  if (res.status === 200 && (PUBLIC_PATHS.has(url.pathname) || url.pathname === MCP_PATH)) return res;
+  if (res.status === 200 && (PUBLIC_PATHS.has(url.pathname) || isMcpPath(url.pathname))) return res;
   const out = new Response(res.body, res);
   out.headers.set("X-Robots-Tag", "noindex");
   return out;
@@ -725,7 +726,8 @@ const worker = {
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
     // browser (mcpPageWanted) signed in gets its connected agents, signed
     // out the landing page (a first visit: signup-source.ts) ---
-    if (url.pathname === MCP_PATH) return mcpPageWanted(request) ? withFirstTouch(request, url, await mcpBrowserPage(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
+    // (/mcp, and the addresses of the stores' editions: mcp-paths.ts)
+    if (isMcpPath(url.pathname)) return mcpPageWanted(request) ? withFirstTouch(request, url, await mcpBrowserPage(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
     // ... an agent's trial without a sign-in (JSON POSTs only, no cookies:
     // mcp-trial.ts)
     if (url.pathname === TRIAL_PATH) return handleTrialStart(request, env, url);

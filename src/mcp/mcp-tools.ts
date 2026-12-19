@@ -10,6 +10,7 @@
 // outside agent (MCP) deployed `blog` to preview", chat-note.ts), for
 // OpenPolsia support. A note never holds a secret's value or a Stripe
 // request's body.
+import type { EditionId } from "./editions";
 import { DOMAIN_VIEW_TOOLS, domainViewMeta } from "./domain-app";
 import { bashSummary } from "./tools/bash";
 import { asSchema } from "ai";
@@ -44,6 +45,8 @@ export interface McpCaller {
   chatgpt?: boolean;
   /** A Claude connection (mcp-claude.ts): no new Bluesky account */
   claude?: boolean;
+  /** Its editions (editions.ts): chatgpt and claude above are two of them */
+  editions?: readonly EditionId[];
   /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
    *  what trial-rules.ts allows, also when mcp.ts already checked */
   trial?: boolean;
@@ -153,6 +156,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       companyArg: caller.companyArg,
       chatgpt: caller.chatgpt,
       claude: caller.claude,
+      editions: caller.editions,
       trial: caller.trial,
       build: caller.build,
       seen: caller.seen,

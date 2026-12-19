@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, localOrdersRead, founders, placeNow, placeOf, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, localOrdersRead, founders, placeNow, placeOf, stepPastPosts, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { connectPage, connectPost } from "../src/platform/connect-setup";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
 import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
@@ -187,6 +187,18 @@ await test("daily ideas early (Jan, 18 Dec 2026): for 3 days once the page is li
   assert.equal(go({ live: at(1), payForm: at(0.5) }), "payForm");
   // Its own line for the founder's AI; the dashboard keeps its own button (no Next line)
   assert.deepEqual(aiStepOf("ideas", { origin: "https://openpolsia.com" }), { id: "ideas", next: "Every morning, your next step by email.", yes: "turn on my daily ideas." });
+});
+
+await test("without posts (Claude's directory, mcp/editions.ts): the step that comes after them, never none because of them; the dashboard keeps its own", async () => {
+  const go = (m: Milestones, n: Partial<Now> = {}) => [true, false].map((posts) => placeOf({ ...all, ...m }, { ...none, ...n }, { now: NOW, waitlist: true, posts }).step);
+  assert.deepEqual(go({ form: undefined }), ["social", "form"]);
+  assert.deepEqual(go({}), ["social", "ideas"]);
+  assert.deepEqual(go({ ideasOn: at(1) }), ["social", "pay"]);
+  assert.deepEqual(go({ ideasOn: at(1) }, { noStripe: true }), ["social", "order"]);
+  assert.deepEqual(go({ form: undefined, social: at(2) }), ["post", "form"], "connected on the website");
+  assert.deepEqual(go({ company: at(0.5), connected: at(0.6), live: at(0.4), form: undefined }), ["social", "form"], "the first day");
+  assert.deepEqual(go({ form: undefined, social: at(9), posted: at(8) }), ["form", "form"]);
+  assert.deepEqual(go({ live: undefined }, { live: false }), ["live", "live"]);
 });
 
 await test("voice: after a tested form, for a week, in Claude or Grok Bot; at once when they said it asks every time; done with both halves", () => {
@@ -766,6 +778,19 @@ await test("where Stripe takes no businesses: orders another way instead of Get 
   await founderStepTick(env, NOW);
   main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-zim'`);
   assert.equal((await step("zim")).companies.get("c-zim")!.milestones.order, at(1.3));
+});
+
+await test("without posts: worked out for one company, after \"later\" too", async () => {
+  user("few", 20);
+  grant("few", 19, { last_used_at: at(0.1) });
+  company("few", 19);
+  live("few", 18);
+  call("few", "whoami", 5);
+  assert.equal((await step("few")).companies.get("c-few")!.place.step, "social");
+  assert.equal(await stepPastPosts(env, "few", "c-few", NOW), "form");
+  assert.equal(await stepPastPosts(env, "few", "c-nobody", NOW), null);
+  put("founder_step", { user_id: "few", step: "form", milestones: "{}", later_step: "form", later_until: at(-5), updated_at: at(0) });
+  assert.equal(await stepPastPosts(env, "few", "c-few", NOW), null, "later said to it");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
