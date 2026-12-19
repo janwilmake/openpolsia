@@ -43,7 +43,7 @@ import {
   VERIFY_WINDOW_MS,
   type MailRecord
 } from "../src/capabilities/email/mail-domain";
-import { verifiedMailDomains, mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, ownDomainAddress, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
+import { verifiedMailDomains, mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, ownDomainAddress, RESERVED_LOCAL_PARTS, addressIn, singleAddress } from "../src/capabilities/email/mail";
 import { promoteSiteMailDomain } from "../src/capabilities/domains/domains";
 import { BRANDS, brandMail } from "../src/platform/brand";
 import { companyAddress } from "../src/platform/hosts";
@@ -297,6 +297,22 @@ const sent = (path: string) => calls.filter((c) => c.url.startsWith("https://api
 
 // --- State transitions ---
 
+await test("addresses in a text: the first one, the only one, and a long text takes no longer than its length", () => {
+  const first: [string, string][] = [
+    ["Ann <Ann@Example.com>", "ann@example.com"], ["x@y.co, <ann@example.com>", "ann@example.com"], ["ann@example.com bob@example.com", "ann@example.com"],
+    ["a@b@c.de", "b@c.de"], ["<a@b> c@d.ef", "c@d.ef"], ["a@.b", ""], ["a@b.", ""], ["@b.co", ""], ["no address", ""], ["", ""]
+  ];
+  for (const [text, want] of first) assert.equal(addressIn(text), want, text);
+  const only: [string, string][] = [["A@B.co", "a@b.co"], [" Ann <ann@b.co> ", "ann@b.co"], ["a@b.co, c@d.co", ""], ["a@b@c.de", ""], ["<a@b>", ""], ["a@b.co x", ""]];
+  for (const [text, want] of only) assert.equal(singleAddress(text), want, text);
+  const n = 100_000;
+  for (const text of ["x".repeat(2 * n), `a@${"x.".repeat(n)}<`, `<a@${"x.".repeat(n)}`, "a@".repeat(n), "<a@b".repeat(n), "<".repeat(2 * n)]) {
+    const at = Date.now();
+    addressIn(text);
+    singleAddress(text);
+    assert.ok(Date.now() - at < 1000, `${text.slice(0, 8)}...: ${Date.now() - at} ms`);
+  }
+});
 await test("evaluate: DKIM and an SPF record verified means sending works, before the receiving MX", () => {
   const recs = parseRecords("acme.com", { records: resendRecords(true, "verified", "pending") });
   assert.equal(recs.length, 4, "tracking left out");
