@@ -283,8 +283,8 @@ function firstPostOpen(m: Milestones, n: Now, now: number): "social" | "post" | 
   if (!step || later?.step === step) return null;
   // "Later" to a step after it, that day: past the post already (only the last "later" is kept)
   const said = later ? Date.parse(later.until) - LATER_DAYS * DAY : 0;
-  // (a built page comes before the post, and an idea's page in the first hour: "later" to the page then says nothing about the post)
-  const pageFirst = later?.step === "live" && (!!n.preview || (!n.existing && !!m.company && said < Date.parse(m.company) + PAGE_FIRST_MS));
+  // (an idea's page comes before its post in the first hour: "later" to the page then says nothing about the post)
+  const pageFirst = later?.step === "live" && !n.existing && !!m.company && said < Date.parse(m.company) + PAGE_FIRST_MS;
   const past = later && !pageFirst && !["card", "payForm", "social"].includes(later.step) && said >= Date.parse(from);
   return past ? null : step;
 }
@@ -308,8 +308,11 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     // The first post on the first day (Jan, 19 Dec 2026), once: a link to
     // connect an account made and not used, the next step comes
     const first = needsCard || halfPaid || o.posts === false ? null : firstPostOpen(m, n, now);
-    // A page built and still a preview: live first, one yes, and the post has its link ("later" to that: the post)
-    const built = !n.live && !!n.preview && !(n.later?.step === "live" && Date.parse(n.later.until) > now);
+    // A page built and still a preview: live first, one yes, and the post has
+    // its link. "Later" to it: past the post too (firstPostOpen), or the two
+    // would take turns, as only the last "later" is kept. (m.live: put live
+    // just now, and company_app not written yet)
+    const built = !n.live && !m.live && !!n.preview && !(n.later?.step === "live" && Date.parse(n.later.until) > now);
     if (first && !built && (n.live || n.existing || !m.company || now - Date.parse(m.company) >= PAGE_FIRST_MS)) return first === "post" ? ["post", m.social, m.postProposed] : ["social", m.company, m.live];
     if (!n.live) return ["live", m.company];
     if (needsCard) return ["card", n.paywall];
