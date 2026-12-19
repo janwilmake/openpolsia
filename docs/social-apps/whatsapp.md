@@ -6,7 +6,7 @@ Status: built, off. Until the values below are set, WhatsApp answers "Not availa
 
 ## Jan only
 
-1. **Business Verification** of Wilmake B.V. (the same one Meta's social review needs: do it once, [meta.md](meta.md)).
+1. **Business Verification** of Wilmake B.V.: done 18 December 2026.
 2. **Record the two videos** (scripts in the checklist, ~1 minute each, no audio) and submit App Review for `whatsapp_business_messaging` and `whatsapp_business_management`.
 3. **Approve Twilio's partner request** in the Meta app (WhatsApp → Partner Solutions → Accept) after the Twilio support ticket.
 
@@ -14,7 +14,7 @@ Status: built, off. Until the values below are set, WhatsApp answers "Not availa
 
 | # | Who | What | Minutes |
 |---|---|---|---|
-| 1 | Jan | Business Verification of the BV (Security Center), if not done | 15 |
+| 1 | Jan | Business Verification of the BV: done 18 December 2026 | 0 |
 | 2 | Jan | New Meta app "Firmkit" (type Business, the BV's portfolio), WhatsApp product → Become a Tech Provider → Independent Tech Provider. Basic settings: privacy `https://firmkit.ai/privacy`, terms `https://firmkit.ai/terms`, data deletion `https://firmkit.ai/privacy`, icon `public/logo-1024.png`, category Business. Facebook Login for Business → allowed JS SDK domains `https://openpolsia.com`, `https://firmkit.ai`; Login with the JavaScript SDK on. App Mode **Live** | 15 |
 | 3 | Jan | Twilio Console → Help → new ticket "Part 2: Connect your Meta app to the Twilio Partner Solution" with the Meta App ID. When Twilio answers: Meta app → WhatsApp → Partner Solutions → **Accept**, reply on the ticket, copy the Partner Solution ID | 10 |
 | 4 | Jan | Facebook Login for Business → Configurations → Create: WhatsApp Embedded Signup; WhatsApp Cloud API; only `whatsapp_business_management` and `whatsapp_business_messaging`. Copy the Configuration ID | 5 |

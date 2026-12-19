@@ -286,7 +286,8 @@ await test("the page: a row per business, a column per network, the brand info, 
   assert.equal(res.headers.get("cache-control"), "no-store");
   const csp = res.headers.get("content-security-policy")!;
   assert.match(csp, /frame-ancestors 'none'/);
-  assert.match(csp, /form-action 'self'/);
+  // The Connect form's answer redirects on to the network: the browser checks that too
+  assert.match(csp, /form-action 'self' https:;/);
   const nonce = csp.match(/script-src 'nonce-([A-Za-z0-9_-]+)'/)![1];
   assert.equal([...html.matchAll(/<script/g)].length, 1);
   assert.ok(html.includes(`<script nonce="${nonce}">`));

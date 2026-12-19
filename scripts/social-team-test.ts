@@ -384,6 +384,8 @@ await test("inviteSocial: a link for the colleague (MCP only, a name or an email
   assert.ok(Number(row.expires_at) - Date.now() > 6.9 * 86400_000);
   const page = await call(inviteUrl);
   assert.equal(page.status, 200);
+  // The button's answer redirects on to the network: the browser checks form-action on that too
+  assert.match(page.headers.get("content-security-policy") || "", /form-action 'self' https:;/);
   const html = await page.text();
   assert.match(html, /Acme invites you, Anna b, to connect your own social accounts/);
   assert.match(

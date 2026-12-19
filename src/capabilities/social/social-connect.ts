@@ -34,10 +34,9 @@
 //                                     account stored (social.ts saveAccount)
 //
 // The redirect URI is https://<brand site>/connect/<network>/callback, on
-// the host the founder opened the link on: openpolsia.com and firmkit.cc
-// (the URIs registered with each network's app; social.ts SOCIAL_SITES:
-// a link opened on firmkit.ai moves to firmkit.cc until firmkit.ai's are
-// registered too). TikTok has only
+// the host the founder opened the link on: openpolsia.com, firmkit.ai and
+// the former firmkit.cc (the URIs registered with each network's app;
+// social.ts SOCIAL_SITES). TikTok has only
 // firmkit.cc's registered (social.ts TIKTOK_SITE), so its links are made
 // there for every brand, and one opened on another brand's site is sent
 // there: the whole sign-in (the link, the state, the callback) is on
@@ -115,7 +114,7 @@ import { readCapped } from "../../mcp/mcp-secret";
 import { noteValue } from "../../mcp/mcp-tools";
 import { siteBrandOf } from "../../platform/brand";
 import { b64url, sha256, timingSafeEqual } from "../../platform/encode";
-import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
+import { NETWORK_FORM_HEADERS, SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { connectFormHTML, connectSignInHTML, connectedHTML, mastodonFormHTML, pagePickerHTML } from "./pages/social-connect";
 import { moreFormHTML } from "./pages/social-more-connect";
 import { isMoreForm, isMoreNetwork, moreAuthorizeUrl, moreFormCheck, moreSignIn, moreUsesPkce } from "./social-more";
@@ -217,14 +216,9 @@ const FORM_NETWORKS: SocialNetwork[] = ["bluesky", "mastodon", "telegram", "disc
 const PICK_NETWORKS: SocialNetwork[] = ["facebook", "instagram", "linkedin_page", "pinterest", "gbp"];
 
 /** A page of ours (Bluesky's form, a Page picker, a sign-in, one line of
- *  state): no form goes elsewhere */
+ *  state): no form goes elsewhere, but for those that lead to a network's
+ *  sign-in (Mastodon's, an invite: NETWORK_FORM_HEADERS) */
 const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
-/** Mastodon's form: it posts to us, and our answer sends the browser on to
- *  the founder's server, which CSP's form-action checks too */
-const MASTODON_FORM_HEADERS = {
-  ...SECRET_PAGE_HEADERS,
-  "Content-Security-Policy": SECRET_PAGE_HEADERS["Content-Security-Policy"].replace("form-action 'self'", "form-action 'self' https:")
-};
 
 interface LinkRow {
   token_hash: string;
@@ -336,7 +330,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const origin = connectOrigin(env, url);
   if (!origin) return state("Not allowed", "Open this link on the address your agent gave.", 400);
   // Only a site registered with the network (TikTok: firmkit.cc only;
-  // the others: not firmkit.ai yet, social.ts SOCIAL_SITES): the link moves there
+  // the others: social.ts SOCIAL_SITES): the link moves there
   if (socialLinkOrigin(origin, network) !== origin) {
     drop();
     return redirect(`${socialLinkOrigin(origin, network)}${url.pathname}`);
@@ -415,7 +409,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (network === "mastodon") {
     const minutesLeft = Math.ceil((Number(link.expires_at) - Date.now()) / 60_000);
     const form = (status: number, error?: string, instance?: string) =>
-      html(mastodonFormHTML({ label, companyName: owner.companyName, colleague: invited, contributor, minutesLeft, error, instance }), status, MASTODON_FORM_HEADERS);
+      html(mastodonFormHTML({ label, companyName: owner.companyName, colleague: invited, contributor, minutesLeft, error, instance }), status, NETWORK_FORM_HEADERS);
     if (read) return form(200);
     const body = await readCapped(request, 2048, 30_000);
     if ("error" in body) return form(400, "That took too long, or was too much. Try again.");
@@ -784,7 +778,8 @@ async function invitePage(request: Request, env: Env, url: URL, token: string): 
         error: o.error,
         done: o.done
       }),
-      status
+      status,
+      NETWORK_FORM_HEADERS
     );
   };
   if (read) return view(200, { code: await codeOf(url.searchParams.get("v")) });

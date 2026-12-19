@@ -191,8 +191,8 @@ async function reserveTeamEmail(db: D1Database, companyId: string): Promise<bool
 /** inviteSocial with an email: the invite goes there from us (our words
  *  only), with the code that proves the email when they use it. A letter
  *  sent for the founder whose AI asked (PlatformEmail.sentFor), as a team
- *  invite (invite-why.ts). The link stays on SOCIAL_SITES (firmkit.cc):
- *  the networks know that site. */
+ *  invite (invite-why.ts). The link is on one of SOCIAL_SITES: the
+ *  networks know those sites. */
 async function emailInvite(env: Env, db: D1Database, companyId: string, companyName: string, to: string, name: string, url: string, userId: string | undefined): Promise<{ sent: boolean; hash: string | null }> {
   if (!env.RESEND_API_KEY || !(await reserveTeamEmail(db, companyId))) return { sent: false, hash: null };
   const code = b64url(crypto.getRandomValues(new Uint8Array(32)));

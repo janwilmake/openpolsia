@@ -8,8 +8,8 @@
 //   network (OAuth: LinkedIn, X with PKCE, TikTok) or pastes a Bluesky app
 //   password. TikTok's links are always on firmkit.cc, the one site
 //   registered with TikTok's app (TIKTOK_SITE; social-connect.ts); the
-//   others' on a site registered with them (SOCIAL_SITES: Firmkit's on
-//   firmkit.cc until firmkit.ai's callbacks are registered too).
+//   others' on a site registered with them (SOCIAL_SITES: each brand's
+//   own, and Firmkit's former firmkit.cc).
 // - TikTok posts a video: the card's video is a company file (R2,
 //   files.ts), sent to TikTok in chunks (FILE_UPLOAD). Right before, TikTok's
 //   creator info is asked again (its rules: the account's own audiences,
@@ -293,11 +293,12 @@ export const TIKTOK = {
  *  former site (brand.ts): it stays, as TikTok knows it. */
 export const TIKTOK_SITE = "https://firmkit.cc";
 /** The sites whose https://<site>/connect/<network>/callback are registered
- *  with the other networks' apps (LinkedIn, X, Meta, Google, Reddit,
- *  Pinterest). A brand's site not in it (firmkit.ai, until its callbacks are
- *  registered: then add it here) makes its connect links on the brand's
- *  former site that is (socialLinkOrigin). */
-export const SOCIAL_SITES: readonly string[] = ["openpolsia.com", "firmkit.cc"];
+ *  with the other networks' apps (LinkedIn, X, Meta, YouTube, Pinterest;
+ *  firmkit.ai's since 19 December 2026). An app made later (Reddit, Google
+ *  Business, LinkedIn pages) needs all three before its keys go on prod
+ *  (docs/social-apps/README.md). A brand's site not in it makes its connect
+ *  links on the brand's former site that is (socialLinkOrigin). */
+export const SOCIAL_SITES: readonly string[] = ["openpolsia.com", "firmkit.ai", "firmkit.cc"];
 /** Where a connect link goes for a connection on this origin: TikTok's on
  *  TIKTOK_SITE for any brand's site; the others' on that site when it is in
  *  SOCIAL_SITES, else on the brand's former site that is; a deployment's
