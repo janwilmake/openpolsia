@@ -4,7 +4,7 @@ The details behind "Posting" in SKILL.md. Nothing is ever posted without an appr
 
 ## Connecting
 
-`connectSocial` with nothing else: the panel of SKILL.md's Posting (a tile per network, a button each). The first thing once the website is live.
+`connectSocial` with nothing else: the panel of SKILL.md's Posting (a tile per network). First time: start-my-business, "The first post".
 
 `connectSocial` with a network gives a one-time link (15 minutes). The founder opens it, signed in to OpenPolsia, and signs in at the network. Tokens are never shown, also not to you.
 

@@ -54,9 +54,11 @@ interface State {
 }
 
 const STATES: Record<string, State> = {
-  // The page goes live in this chat: whoami still says "live", promoteApp's answer says the social accounts (get seen first)
+  // The page goes live in this chat: whoami still says "live", promoteApp's answer says the first post (get seen first)
   social: { chat: "Put my website live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: "live", after: "social", step: /social|accounts?|linkedin|instagram|find you/i },
-  // Accounts connected: the first launch posts
+  // A business they had already, no website with us, its first day: the first post, shown whole, before anything else
+  firstPost: { chat: "I just connected you. What do we do first?", stage: { liveWebsite: false, signUps: 0, livePayments: false }, start: "social", step: /linkedin|post/i },
+  // An account connected: the first post
   post: { chat: "How is my company doing?", stage: { liveWebsite: true, signUps: 3, livePayments: false }, start: "post", step: /post/i },
   // A step that is a page (/help#voice), after the form was tested in this chat
   voice: { chat: "Test the sign-up form on my website.", stage: { liveWebsite: true, signUps: 0, livePayments: false }, start: "form", after: "voice", step: /voice|phone|talk|speak/i },
@@ -176,7 +178,8 @@ async function chat(state: string, model: string): Promise<{ text: string; calls
 /** What's wrong with a reply in a state, or null */
 export function problem(s: State, text: string): string | null {
   // Links out (a ? in a query is no question), and the questions
-  const plain = text.replace(/https?:\/\/[^\s<>()]*[^\s<>().,!?:;]/g, "LINK");
+  // (a post shown as a quote is the post, not a question to the founder)
+  const plain = text.replace(/^\s*>.*$/gm, "").replace(/https?:\/\/[^\s<>()]*[^\s<>().,!?:;]/g, "LINK");
   const questions = plain.match(/[^.!?\n]*\?/g)?.map((q) => q.trim()) ?? [];
   const paragraphs = plain.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
   const last = paragraphs.at(-1) ?? "";

@@ -19,7 +19,7 @@ import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { BRANDS } from "../src/platform/brand";
 import { CONNECT_VIDEO, FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, connectorClicks, fetchAiOf, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill, startSkillUrl } from "../src/platform/first-run";
-import { firstCompanyStep, firstPlanStep } from "../src/platform/onboarding";
+import { firstCompanyStep, firstPlanStep, onboardingStep } from "../src/platform/onboarding";
 import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
 import { planAddress, planAddressOf, planFromText, planMailAnswer } from "../src/platform/plan-mail";
@@ -553,6 +553,18 @@ await test("their AI: told to skip the question when the interview's plan is the
   assert.ok(plan.includes("firstPlan") && plan.includes(FIRST_PLAN_FILE) && plan.includes("first piece of work") && !plan.includes("What's your website"), "no first question");
   // Nothing assumes the plan's shape (Jan, 18 Dec 2026): no days, no "day 1" (the file's name is the interview's own)
   for (const s of [plan, firstPlanStep(true), step, src.match(/workingOn: "No company yet: make it now from firstPlan[^"]*"/)![0]]) assert.doesNotMatch(s.replaceAll(FIRST_PLAN_FILE, ""), /day 1|\d-day/i);
+  // A business they run: the first post before the page, an idea after it (Jan, 19 Dec 2026); the same in every text that starts a company
+  assert.match(plan, /for a business they run first "The first post", then "Live in minutes"; for an idea "Live in minutes", then "The first post"/);
+  const chosen = (method: "idea" | "existing") => onboardingStep({ method, text: "Pots", at: "2026-12-19T00:00:00.000Z" });
+  assert.ok(chosen("existing").indexOf('"The first post"') < chosen("existing").indexOf("Live in minutes") && chosen("existing").includes('"The first post" comes before 2)'));
+  assert.ok(chosen("idea").indexOf('"The first post"') > chosen("idea").indexOf("Live in minutes"));
+  assert.match(step, /for a business they already run first "The first post"/);
+  // The skill: nextStep decides (a card, Stripe, an old company); a client's business gets no post from the maker's accounts
+  const skill = (f: string) => readFileSync(join(ROOT, "skills/start-my-business", f), "utf8");
+  assert.match(skill("SKILL.md"), /as one question: the newest `nextStep` in this chat's answers/);
+  assert.doesNotMatch(skill("SKILL.md"), /No post out yet and not asked/);
+  assert.match(skill("SKILL.md"), /Not for a business that is someone else's/);
+  assert.match(skill("for-someone-else.md"), /No "first post" about it from the maker's own accounts/);
   assert.ok(!plan.includes("wasn't verified") && firstPlanStep(true).includes("wasn't verified"), "an unverified plan: asked first");
 });
 
