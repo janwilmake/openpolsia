@@ -174,6 +174,11 @@ let resendCreate: (body: any) => { status: number; json: any } = () => ({ status
 let receivedEmail: any = null;
 /** Resend: GET /domains lists these */
 let resendList: any[] = [];
+/** Resend: GET /domains fails; how many it gives a page at most */
+let resendListFails = false;
+let resendPage = 100;
+/** Runs when Resend's list is asked, once */
+let onResendList: (() => unknown) | null = null;
 /** Resend: DELETE /domains/:id fails */
 let resendDeleteFails = false;
 /** Cloudflare: existing records by name */
@@ -213,10 +218,25 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
       const r = resendCreate(body);
       return json(r.json, r.status);
     }
-    if (url.pathname === "/domains" && method === "GET") return json({ object: "list", has_more: false, data: resendList });
+    if (url.pathname === "/domains" && method === "GET") {
+      onResendList?.();
+      onResendList = null;
+      if (resendListFails) return json({ name: "application_error" }, 500);
+      // As Resend: at most limit a page, from the one after the cursor
+      const from = resendList.findIndex((d) => d.id === url.searchParams.get("after")) + 1;
+      const page = resendList.slice(from, from + Math.min(resendPage, Number(url.searchParams.get("limit") || 100)));
+      return json({ object: "list", has_more: from + page.length < resendList.length, data: page });
+    }
     if (/^\/domains\/[^/]+\/verify$/.test(url.pathname)) return json({ object: "domain", id: "x" });
-    if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "GET") return resendDomain ? json(resendDomain) : json({ name: "not_found" }, 404);
-    if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "DELETE") return resendDeleteFails ? json({ name: "application_error" }, 500) : json({ deleted: true });
+    if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "GET") {
+      const d = resendDomain || resendList.find((x) => url.pathname.endsWith("/" + x.id) && !x.gone);
+      return d ? json(d) : json({ name: "not_found" }, 404);
+    }
+    if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "DELETE") {
+      if (resendDeleteFails) return json({ name: "application_error" }, 500);
+      resendList = resendList.filter((d) => !url.pathname.endsWith("/" + d.id));
+      return json({ deleted: true });
+    }
     if (url.pathname === "/emails" && method === "POST") {
       const refused = resendSend(body);
       return refused ? json(refused.json, refused.status) : json({ id: "sent-" + calls.length });
@@ -248,6 +268,9 @@ function reset() {
   receivedEmail = null;
   resendList = [];
   resendDeleteFails = false;
+  resendListFails = false;
+  resendPage = 100;
+  onResendList = null;
   cfRecords = {};
   resendSend = () => null;
   resendCreate = (body) => ({
@@ -833,22 +856,27 @@ await test("routing: To and Cc only (not Bcc or received_for); two companies add
   assert.deepEqual(stored.map((c) => `${c.company} ${c.body.to_addr}`).sort(), ["c1 hello@acme.com", "c2 hi@beta.io"]);
 });
 
-await test("orphans at Resend: a timeout or 'registered already' adopts our own domain no row owns, or deletes and makes it again", async () => {
+await test("leftovers at Resend: deleted before the new one is made, and again after a timeout or 'registered already'; never adopted", async () => {
   reset();
   const db = setupDb();
   const { env } = envFor(db);
-  // POST timed out, but Resend made it (or it's an old one, still verified
-  // with an earlier owner's DKIM): never adopted, deleted and made again
+  // An old one, still verified with an earlier owner's DKIM, its delete
+  // queued; then the POST times out, but Resend made it: both deleted
+  db.prepare(`INSERT INTO mail_domain_orphan (resend_domain_id, domain, created_at) VALUES ('rd-old', 'acme.com', '2026-12-01')`).run();
   const normal = resendCreate;
   let tries = 0;
   resendCreate = (body) => {
-    if (++tries === 1) throw new Error("timeout");
+    if (++tries === 1) {
+      resendList.push({ id: "rd-late", name: "acme.com", status: "not_started" });
+      throw new Error("timeout");
+    }
     return normal({ ...body });
   };
   resendList = [{ id: "rd-old", name: "acme.com", status: "verified", capabilities: { sending: "enabled", receiving: "enabled" } }];
   let r = await createMailDomain(env, "c1", { domain: "acme.com" });
   assert.ok(r.ok, JSON.stringify(r));
   assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-old")), "the old one deleted");
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-late")), "the one of the timed out try too");
   assert.equal((await getMailDomain(env.DB, "c1"))!.resend_domain_id, "rd-acme.com", "a fresh one, not the old");
   assert.ok(!calls.some((c) => c.method === "GET" && c.url.endsWith("/domains/rd-old")), "never read to adopt");
 
@@ -862,11 +890,44 @@ await test("orphans at Resend: a timeout or 'registered already' adopts our own 
     if (posts === 1) return { status: 403, json: { name: "validation_error", message: "The beta.io domain has been registered already." } };
     return { status: 200, json: { id: "rd-new", name: body.name, capabilities: body.capabilities, records: resendRecords(false, "not_started") } };
   };
-  resendList = [{ id: "rd-stale", name: "beta.io", capabilities: { sending: "enabled", receiving: "enabled" } }];
+  resendList = [{ id: "rd-stale", name: "beta.io", status: "pending", capabilities: { sending: "enabled", receiving: "enabled" } }];
   r = await createMailDomain(env, "c2", { domain: "beta.io" });
   assert.ok(r.ok, JSON.stringify(r));
   assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-stale")));
   assert.equal((await getMailDomain(env.DB, "c2"))!.resend_domain_id, "rd-new");
+
+  // Resend accepts a second domain of the same name (and signs with the old
+  // one's key): every old one goes before the new one is made, also one on
+  // the second page
+  reset();
+  resendPage = 2;
+  resendList = [
+    { id: "rd-a", name: "acme.com", status: "failed" },
+    { id: "rd-x", name: "other.com" },
+    { id: "rd-y", name: "notacme.com" },
+    { id: "rd-b", name: "Acme.com", status: "not_started" }
+  ];
+  r = await createMailDomain(envFor(setupDb()).env, "c1", { domain: "acme.com" });
+  assert.ok(r.ok, JSON.stringify(r));
+  const atResend = calls.filter((c) => c.url.startsWith("https://api.resend.com/domains")).map((c) => `${c.method} ${new URL(c.url).pathname}`);
+  assert.deepEqual(
+    atResend.filter((c) => !c.startsWith("GET")),
+    ["DELETE /domains/rd-a", "DELETE /domains/rd-b", "POST /domains", "POST /domains/rd-acme.com/verify"]
+  );
+  assert.deepEqual(resendList.map((d) => d.id), ["rd-x", "rd-y"], "other domains stay");
+
+  // The list can't be read, or the old one can't be deleted: no second one is made
+  for (const broken of ["list", "delete"]) {
+    reset();
+    resendListFails = broken === "list";
+    resendDeleteFails = broken === "delete";
+    resendList = [{ id: "rd-a", name: "acme.com", status: "failed" }];
+    const eb = envFor(setupDb()).env;
+    r = await createMailDomain(eb, "c1", { domain: "acme.com" });
+    assert.ok(!r.ok && r.status === 502, JSON.stringify(r));
+    assert.ok(!calls.some((c) => c.method === "POST" && c.url.endsWith("/domains")), broken);
+    assert.equal(await getMailDomain(eb.DB, "c1"), null);
+  }
 
   // Registered in another Resend account (not in our list): said plainly
   reset();
@@ -889,6 +950,114 @@ await test("orphans at Resend: a timeout or 'registered already' adopts our own 
   r = await createMailDomain(e3, "c1", { domain: "acme.com" });
   assert.ok(!r.ok && r.status === 409);
   assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-acme.com")), "deleted at Resend");
+});
+
+await test("a domain at Resend that may be in use is never deleted: one made by hand, one a row owns, one of a newer claim", async () => {
+  const made = () => calls.filter((c) => c.method === "POST" && c.url === "https://api.resend.com/domains").length;
+  const deleted = () => calls.filter((c) => c.method === "DELETE").map((c) => c.url.split("/").pop());
+  // Made by hand (verified, or a status we don't know), next to a leftover: nothing goes, the owner hears it
+  for (const status of ["verified", "partially_verified", "temporary_failure", undefined]) {
+    reset();
+    resendList = [{ id: "rd-left", name: "acme.com", status: "failed" }, { id: "rd-hand", name: "acme.com", status }];
+    const { env } = envFor(setupDb());
+    const r = await createMailDomain(env, "c1", { domain: "acme.com" });
+    assert.ok(!r.ok && r.status === 409 && /already in use for email on our side/.test(r.error), JSON.stringify(r));
+    assert.deepEqual([made(), deleted()], [0, []], String(status));
+    assert.equal(await getMailDomain(env.DB, "c1"), null, "the claim goes");
+    assert.ok(calls.some((c) => c.url === "https://api.resend.com/emails" && /rd-hand/.test(c.body.html)), "the owner's alert");
+  }
+
+  // A row owns it (whatever its name there)
+  reset();
+  const db = setupDb();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'other.dev', 'rd-o', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
+  resendList = [{ id: "rd-o", name: "acme.com", status: "pending" }];
+  let r = await createMailDomain(envFor(db).env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && r.status === 409);
+  assert.deepEqual([made(), deleted()], [0, []]);
+
+  // Only still in the list, gone at Resend: no reason to refuse
+  reset();
+  resendList = [{ id: "rd-gone", name: "acme.com", status: "verified", gone: true }];
+  r = await createMailDomain(envFor(setupDb()).env, "c1", { domain: "acme.com" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual([made(), deleted()], [1, []]);
+
+  // Our claim is taken over and the new row has its id already: no alert
+  reset();
+  const db4 = setupDb();
+  resendList = [{ id: "rd-theirs", name: "acme.com", status: "verified" }];
+  onResendList = () => db4.prepare(`UPDATE mail_domain SET company_id = 'c2', resend_domain_id = 'rd-theirs' WHERE domain = 'acme.com'`).run();
+  r = await createMailDomain(envFor(db4).env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && /Something changed/.test(r.error), JSON.stringify(r));
+  assert.ok(!calls.some((c) => c.url === "https://api.resend.com/emails"), "no alert");
+
+  // Our claim is taken over while we set up: the new one at Resend is theirs
+  // (their row doesn't have its id yet)
+  reset();
+  const db2 = setupDb();
+  const e2 = envFor(db2).env;
+  resendList = [{ id: "rd-left", name: "acme.com", status: "failed" }];
+  onResendList = () => {
+    db2.prepare(`UPDATE mail_domain SET company_id = 'c2', created_at = '2030-01-01' WHERE domain = 'acme.com'`).run();
+    resendList.push({ id: "rd-theirs", name: "acme.com", status: "not_started" });
+  };
+  r = await createMailDomain(e2, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && /Something changed/.test(r.error), JSON.stringify(r));
+  assert.deepEqual([made(), deleted()], [0, []]);
+  assert.ok(await getMailDomain(e2.DB, "c2"), "their claim stays");
+
+  // Removed and set up again while the first one was at Resend: the first
+  // never puts its id in the second one's row
+  reset();
+  const db3 = setupDb();
+  const e3 = envFor(db3).env;
+  const normal = resendCreate;
+  resendCreate = (body) => {
+    db3.prepare(`UPDATE mail_domain SET created_at = '2030-01-01' WHERE domain = 'acme.com'`).run();
+    return normal(body);
+  };
+  r = await createMailDomain(e3, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && /Something changed/.test(r.error), JSON.stringify(r));
+  assert.equal((await getMailDomain(e3.DB, "c1"))!.resend_domain_id, null);
+  assert.deepEqual(deleted(), ["rd-acme.com"], "its own one goes");
+});
+
+await test("after our own delete: no second one after a timeout, no 'another account'; D1 failing frees the claim", async () => {
+  const posts = () => calls.filter((c) => c.method === "POST" && c.url === "https://api.resend.com/domains").length;
+  const left = [{ id: "rd-left", name: "acme.com", status: "failed" }];
+  // A timeout; Resend may have made it and not list it yet
+  reset();
+  resendList = [...left];
+  resendCreate = () => {
+    throw new Error("timeout");
+  };
+  let env = envFor(setupDb()).env;
+  let r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && r.status === 502);
+  assert.equal(posts(), 1);
+
+  // Still called taken, twice
+  reset();
+  resendList = [...left];
+  resendCreate = () => ({ status: 403, json: { name: "validation_error", message: "The acme.com domain has been registered already." } });
+  env = envFor(setupDb()).env;
+  r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && /try again later/.test(r.error), JSON.stringify(r));
+  assert.equal(posts(), 2);
+
+  // D1 fails in the check: nothing is deleted, and the founder can try again
+  reset();
+  resendList = [...left];
+  const db = setupDb();
+  db.exec(`ALTER TABLE mail_domain_orphan RENAME TO away`);
+  env = envFor(db).env;
+  r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && r.status >= 500, JSON.stringify(r));
+  assert.ok(!calls.some((c) => c.method === "DELETE"));
+  assert.equal(await getMailDomain(env.DB, "c1"), null);
+  db.exec(`ALTER TABLE away RENAME TO mail_domain_orphan`);
+  assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
 });
 
 await test("concurrent set-up by the same company: 'already being set up', not 'another company'", async () => {
