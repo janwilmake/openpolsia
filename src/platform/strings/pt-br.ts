@@ -297,7 +297,7 @@ Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique
     title: "Deixe sua IA entrevistar você",
     sub: "5 minutos. Ela olha seu negócio ou ideia, faz algumas perguntas e monta um plano de 7 dias. Sua IA faz o trabalho; você diz sim.",
     claudeHint: "Web, desktop ou app de celular",
-    grokBotHint: "Só se você tem o app do Grok Bot",
+    grokBotHint: "Só se você tiver o app do Grok Bot",
     message: "Leia {url} e siga: me entreviste sobre meu negócio e faça meu plano de 7 dias. Se não conseguir abrir esse link, não pare: me entreviste você mesmo, uma pergunta por vez, e depois faça o plano.",
     connectLink: "No fim, para salvar o plano e construir o dia 1, me dê este link para conectar o {brand}: {link}",
     connectSelf: "No fim, para salvar o plano e construir o dia 1, adicione para mim o servidor MCP do {brand}: {link}",
