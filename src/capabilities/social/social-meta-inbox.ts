@@ -153,7 +153,12 @@ export async function handleMetaWebhook(request: Request, env: Env, ctx: Pick<Ex
   const kind: MetaNetwork = p?.object === "page" ? "facebook" : p?.object === "instagram" ? "instagram" : "threads";
   // Signed by one of our apps, but not the one for this network: not filed (logged, to see a misconfiguration)
   if (!allowed.has(kind)) console.log("meta webhook: an event for", kind, "signed by another app's secret: not filed");
-  ctx.waitUntil(fileMetaWebhook(env, payload, allowed).catch((e) => console.error("meta webhook filing failed", String((e as Error)?.name || "error").slice(0, 60))));
+  ctx.waitUntil(
+    fileMetaWebhook(env, payload, allowed)
+      // Which network and how many, never what: shows that Meta delivers (after the approval: Threads)
+      .then((r) => console.log("meta webhook: filed", kind, r.messages))
+      .catch((e) => console.error("meta webhook filing failed", String((e as Error)?.name || "error").slice(0, 60)))
+  );
   return plain(200, "EVENT_RECEIVED");
 }
 

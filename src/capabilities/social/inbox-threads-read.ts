@@ -59,6 +59,8 @@ export async function pollThreads(env: Env, row: AccountRow): Promise<InboxMessa
     if (!m || (own && m.authorHandle?.toLowerCase() === own) || out.has(m.externalId)) return;
     out.set(m.externalId, { network: "threads", accountKey: row.account_key, ...m });
   };
+  // Read before the posts: a slow Threads doesn't leave them out each time
+  const mentions = hasMetaScope(row, "threads_manage_mentions") ? await read(`${row.account_id}/mentions`, FIELDS, PER_POST) : [];
   if (hasMetaScope(row, "threads_read_replies")) {
     const posts = (await read(`${row.account_id}/threads`, "id,timestamp", POSTS, true))
       .filter((p) => !(now - Date.parse(String(p?.timestamp || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2")) > POST_AGE_MS))
@@ -69,7 +71,7 @@ export async function pollThreads(env: Env, row: AccountRow): Promise<InboxMessa
       if (v?.is_reply_owned_by_me !== true) add("comment", v?.root_post ? v : { ...v, root_post: { id } });
     }
   }
-  if (hasMetaScope(row, "threads_manage_mentions")) for (const v of await read(`${row.account_id}/mentions`, FIELDS, PER_POST)) add("mention", v);
+  for (const v of mentions) add("mention", v); // after the replies: one that is both stays a reply
   // Oldest first, as a webhook would bring them
   return [...out.values()].sort((a, b) => a.receivedAt.localeCompare(b.receivedAt)).slice(-200);
 }

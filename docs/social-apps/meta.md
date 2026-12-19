@@ -146,6 +146,6 @@ If Meta writes that the Google sign-in asked for a code, reply with a fresh code
 ## After approval
 
 1. Jan: App Mode → **Live**.
-2. Claude: first see a real Threads reply arrive by the webhook (the log), then delete `META_TEST_COMPANIES`, which also stops reading Threads ourselves (every company can connect), and set the three networks to `everyone` in `src/platform/business-fit.ts`; then the public pages that still say "waiting for Meta" or "soon": `src/platform/pages/capabilities.ts`, `guides.ts` and `for-doors.ts`.
+2. Claude: first see a real Threads reply arrive by the webhook (`npx wrangler tail --env prod`: "meta webhook: filed threads 1"; the inbox alone proves nothing, we read it ourselves too), then delete `META_TEST_COMPANIES`, which also stops reading Threads ourselves (every company can connect), and set the three networks to `everyone` in `src/platform/business-fit.ts`; then the public pages that still say "waiting for Meta" or "soon": `src/platform/pages/capabilities.ts`, `guides.ts` and `for-doors.ts`.
 3. Claude: keys stay as set; `META_LOGIN_CONFIG_ID` only if a Facebook Login for Business configuration is used (then its permissions must include all the Page permissions above: they replace our scope).
 4. Claude: one approved post and one reply per network from Firmkit's own accounts; founders connected before get a hint to connect again (`socialMedia accounts` shows it).
