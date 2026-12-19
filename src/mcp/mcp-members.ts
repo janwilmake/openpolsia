@@ -87,6 +87,7 @@ import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { disconnectTheirAccounts, theirAccounts } from "../capabilities/social/social";
+import { JOIN_SHARES } from "../capabilities/social/personal";
 import { AGREED, CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
 import { billingUrl } from "../platform/billing-urls";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
@@ -198,7 +199,7 @@ export const MEMBERS_TOOL: McpToolDef = {
     `[activity] Who changed what, newest first, for a year (a member sees only their own). email, did, done: filters; before: the next page.\n` +
     `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. Role member unless the work is an admin's; role "owner" (the owner only): the handover in one step. Role admin or owner, a transfer, and role admin for a member wait for the founder's own confirm in their browser, with their passkey: the answer gives a confirm link for the founder, never the invite link; you can't confirm it.\n` +
     `[revoke] Withdraws an open invite or handover.\n` +
-    `[remove] Takes someone out (your own email: leave); their social accounts are disconnected. Removing someone or giving a lower role ends every sign-in to the company's own data in its apps (env.COMPANY; customers stay signed in). Someone who could deploy may have kept an app's AUTH_SECRET: redeploy its apps from reviewed code, or setAppEnabled signOutUsers.\n` +
+    `[remove] Takes someone out (your own email: leave); their social accounts stop there. Removing someone or giving a lower role ends every sign-in to the company's own data in its apps (env.COMPANY; customers stay signed in). Someone who could deploy may have kept an app's AUTH_SECRET: redeploy its apps from reviewed code, or setAppEnabled signOutUsers.\n` +
     `[role] Member or admin (the owner only).\n` +
     `[transfer] Hand the company to someone in the team; they accept on a link (${TRANSFER_TTL_MS / 86400_000} days), and choose whether the old owner stays as an admin.\n` +
     `[cancelTransfer] Withdraws the open handover.\n` +
@@ -267,7 +268,7 @@ function movesForOwner(c: HandoverCarries, origin: string) {
       ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Renewals come from their usage wallet from now on (they keep a card with auto-recharge); yours is no longer charged.` }
       : {}),
     ...(c.ownKeys ? { secrets: "Secrets on your account (not the company's) stop reaching its apps." } : {}),
-    you: "The new owner chooses on that page whether you stay as an admin. If not, you leave the team when they accept, and the social accounts you connected here are disconnected."
+    you: "The new owner chooses on that page whether you stay as an admin. If not, you leave the team when they accept, and your social accounts stop here."
   };
 }
 
@@ -753,7 +754,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         ...(linksEnded ? {} : { repoLinks: LINKS_LATER }),
         note: self
           ? `You left "${c.name}": this connection no longer reaches it.`
-          : `Their agent no longer reaches "${c.name}"${linksEnded ? `, and every repo clone and push link and preview address stopped (the team's too: make new ones with listRepos clone; listApps shows the new preview addresses)` : ""}.${disconnected ? ` ${disconnected} social account${disconnected === 1 ? "" : "s"} they connected ${disconnected === 1 ? "was" : "were"} disconnected.` : ""} Files, emails or keys they copied while in the team stay with them: replace secrets they could see.`
+          : `Their agent no longer reaches "${c.name}"${linksEnded ? `, and every repo clone and push link and preview address stopped (the team's too: make new ones with listRepos clone; listApps shows the new preview addresses)` : ""}.${disconnected ? ` ${disconnected} of their social accounts stopped here.` : ""} Files, emails or keys they copied while in the team stay with them: replace secrets they could see.`
       });
     }
 
@@ -984,7 +985,7 @@ async function stopsWith(db: D1Database, companyId: string, userId: string): Pro
       .catch(() => null)
   ]);
   const networks = [...new Set(accounts.map((a) => a.label))];
-  const parts = [networks.length ? `the social accounts they connected (${networks.join(", ")})` : "", routine ? "their AI's routines for it" : ""].filter(Boolean);
+  const parts = [networks.length ? `their social accounts (${networks.join(", ")})` : "", routine ? "their AI's routines for it" : ""].filter(Boolean);
   return parts.length ? parts.join(" and ") : null;
 }
 
@@ -1149,6 +1150,8 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
       const now = await auth.api.getSession({ headers: request.headers }).catch(() => null);
       const other = now && String(now.user.email || "").toLowerCase() !== row.email.toLowerCase() ? ` You're signed in as ${now.user.email}: this signs you out.` : "";
       return pageOf(`${owner ? "Take over" : "Join"} ${row.name}?`, `Sign in as ${row.email} to ${what}.${other}`, 200, {
+        // (this button joins at once; an owner invite's page says it after the sign-in)
+        ...(owner ? {} : { points: [JOIN_SHARES(row.name)] }),
         button: { label: owner ? "Sign in" : `Sign in and join ${row.name}`, action: url.pathname, intent: "email-signin", fields: { link } }
       });
     }
@@ -1236,6 +1239,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
       return pageOf(`Join ${r.name}?`, `${r.inviter || "Its owner"} invited you, ${user.email}, as ${article(role)}.`, 200, {
         points: [
           "You and your own AI see and change its documents, apps, email and data.",
+          JOIN_SHARES(r.name),
           role === "admin" ? "As an admin also its settings, domains, social accounts and members." : "Settings, members and money stay with its admins and owner.",
           (await invitedToPay(env, r.id)) ? "You may pay for it: you decide that on the next page. Joining is free." : "Its owner pays for it. Joining is free."
         ],
@@ -1383,7 +1387,7 @@ async function handoverPage(
   if (chat && (await unacceptedTerms(env.DB, user.id))) return pageOf(`Take over ${name}?`, `Open the link in the email from us: you agree to our terms there.`, 409);
   if (request.method === "GET" || (!chat && v.form?.get(AGREED) !== "1")) {
     const stops = await stopsWith(env.DB, companyId, v.fromUser);
-    const points = movesForNew(carries, from, url.origin);
+    const points = [...movesForNew(carries, from, url.origin), JOIN_SHARES(name)];
     return pageOf(`Take over ${name}?`, `${named(from)} hands it over to you, ${user.email}.`, 200, {
       points: chat ? [...points, `${named(from)} leaves the team${stops ? `: ${stops} stop` : ""}. To let them stay as an admin to help, use the link in the email instead.`] : points,
       button: {
@@ -1531,7 +1535,7 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
             text: [
               "Hi,",
               "",
-              `The handover is done: ${to.email} owns ${name} now, with its plan and billing. ${stays ? "You're an admin of it; they can change that." : "You're no longer in its team: your AI and the social accounts you connected no longer reach it."}`,
+              `The handover is done: ${to.email} owns ${name} now, with its plan and billing. ${stays ? "You're an admin of it; they can change that." : "You're no longer in its team: your AI no longer reaches it and your social accounts stopped there."}`,
               ...(domains.length ? ["", `${domains.join(", ")} renew${domains.length === 1 ? "s" : ""} from their wallet from now on: yours is no longer charged for ${domains.length === 1 ? "it" : "them"}.`] : []),
               "",
               "OpenPolsia"

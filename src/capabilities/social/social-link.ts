@@ -19,7 +19,8 @@
 //   connectSocial's links (social-connect.ts). The account is stored as the
 //   company's own (owner founder), only where the company has none there
 //   yet (the same account again only renews it): the contributor never
-//   replaces, disconnects, posts or reads anything. TikTok's sign-in is only
+//   replaces, disconnects, posts or reads anything. Never a LinkedIn
+//   profile: that is a person's own (personal.ts). TikTok's sign-in is only
 //   on firmkit.cc (social.ts TIKTOK_SITE): elsewhere its cell links to the
 //   same page there.
 // - Per business: the brand info to paste (name, bio, website, logo).
@@ -50,6 +51,7 @@ import { activeOwnDomains, appAddress, websiteAddress } from "../hosting/app-add
 import { sendPlatformEmail } from "../email/mail";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
+import { whose } from "./personal";
 import { socialLinkHTML, type GridBusiness, type GridCell } from "./pages/social-link";
 import { browserHash, inviteCookie } from "./social-team";
 import {
@@ -83,6 +85,9 @@ export const SOCIAL_LINK_ACTOR = "social link (contributor)";
 /** The networks a link asks for when the founder names none: a business's
  *  own pages (not the founder's personal LinkedIn; no bots or webhooks) */
 export const DEFAULT_LINK_NETWORKS: readonly SocialNetwork[] = ["instagram", "facebook", "tiktok", "x", "linkedin_page", "youtube", "pinterest", "threads", "bluesky", "gbp"];
+
+/** A link's networks: never a person's own (a link made before 19 December 2026 may name LinkedIn) */
+const linkNetworks = (stored: string): SocialNetwork[] => networkList(stored).filter((n) => whose(n) !== "person");
 
 const TOKEN = /^opsl_[A-Za-z0-9_-]{43}$/;
 export const isSocialLinkToken = (t: string) => TOKEN.test(t);
@@ -125,7 +130,7 @@ export async function openSocialLink(db: D1Database, id: string, companyId?: str
   if (companyId !== undefined && (!idList(row.companies).includes(companyId) || !(await companyWithRole(db, companyId, row.user_id, "admin", "c.id")))) {
     return { error: "This business isn't on the link.", status: 403 };
   }
-  if (network !== undefined && !networkList(row.networks).includes(network)) return { error: `${NETWORK_LABEL[network]} isn't asked for on this link.`, status: 400 };
+  if (network !== undefined && !linkNetworks(row.networks).includes(network)) return { error: `${NETWORK_LABEL[network]} isn't asked for on this link.`, status: 400 };
   return row;
 }
 
@@ -159,7 +164,7 @@ export const linkConnectable = (env: Partial<Env> | undefined, network: SocialNe
  *  (TikTok's cell on another site links to it there). */
 export async function linkGrid(env: Env, link: SocialLinkRow, origin: string, self: string): Promise<GridBusiness[]> {
   const out: GridBusiness[] = [];
-  const networks = networkList(link.networks);
+  const networks = linkNetworks(link.networks);
   for (const id of idList(link.companies).slice(0, MAX_LINK_COMPANIES)) {
     const c = await companyWithRole<CompanyRow & Record<string, unknown>>(env.DB, id, link.user_id, "admin", "c.*").catch(() => null);
     if (!c || !c.slug) continue;
@@ -245,7 +250,7 @@ export async function socialLinkPage(request: Request, env: Env, url: URL, origi
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
     const businesses = await linkGrid(env, link, origin, self);
     if (!businesses.length) return state("Nothing here", "None of the businesses on this link can be connected now.", 410);
-    const networks = networkList(link.networks).map((n) => ({ id: n, label: NETWORK_LABEL[n] }));
+    const networks = linkNetworks(link.networks).map((n) => ({ id: n, label: NETWORK_LABEL[n] }));
     const daysLeft = Math.max(1, Math.ceil((Number(link.expires_at) - Date.now()) / 86400_000));
     return html(socialLinkHTML({ businesses, networks, daysLeft, nonce, error }), status, gridHeaders(nonce));
   };
@@ -438,18 +443,18 @@ export function socialLinkTools(ctx: ToolContext) {
             links: links.map((l) => ({
               link: l.id,
               businesses: idList(l.companies).map((c) => names.get(c) || c),
-              networks: networkList(l.networks),
+              networks: linkNetworks(l.networks),
               connected: logOf(l.log).length,
               allConnected: !!l.done_at,
               expiresAt: new Date(Number(l.expires_at)).toISOString()
             }))
           };
         }
-        const asked = networks?.length ? SOCIAL_NETWORKS.filter((n) => networks.includes(n)) : [...DEFAULT_LINK_NETWORKS];
+        const asked = networks?.length ? SOCIAL_NETWORKS.filter((n) => networks.includes(n) && whose(n) !== "person") : [...DEFAULT_LINK_NETWORKS];
         // No page that asks for a password from ChatGPT or Claude (mcp-claude.ts networksFor)
         const wanted = networksFor(ctx.mcp, asked);
-        if (asked.length && !wanted.length) return { error: ctx.mcp.chatgpt ? chatGptRefusal(ctx.mcp.origin, "socialLink") : claudeRefusal(ctx.mcp.origin) };
-        if (!wanted.length) return { error: "networks: one or more networks." };
+        if (!asked.length) return { error: "A LinkedIn profile is a person's own: they connect it themselves (connectSocial linkedin). The company's page is linkedin_page." };
+        if (!wanted.length) return { error: ctx.mcp.chatgpt ? chatGptRefusal(ctx.mcp.origin, "socialLink") : claudeRefusal(ctx.mcp.origin) };
         let chosen: { id: string; slug: string; name: string }[] = [];
         if (companies?.length) {
           for (const ref of companies.slice(0, MAX_LINK_COMPANIES + 1)) {

@@ -29,6 +29,7 @@ import { open } from "../../platform/secrets";
 import { b64url, sha256 } from "../../platform/encode";
 import { FilesError } from "../files/files";
 import type { Env } from "../../platform/types";
+import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
 import { youtubeSettingsOf } from "./post-settings";
@@ -283,7 +284,7 @@ export async function publishYouTube(
   if (!y.privacyStatus) return { error: 'YouTube needs the founder\'s choice of who can see it: decideApproval youtube.privacyStatus "public", "unlisted" or "private", then approve.' };
   const long = youtubeTooLong(text, payload);
   if (long) return { error: long };
-  const video = await openMedia(env, row.company_id, String(payload.video || ""), docs);
+  const video = await openMedia(env, usedIn(row), String(payload.video || ""), docs);
   if ("error" in video) return { error: `payload.video: ${video.error}` };
   const bad = youtubeVideoProblem(video);
   if (bad) return { error: bad };

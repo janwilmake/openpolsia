@@ -29,6 +29,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { whose } from "../src/capabilities/social/personal";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
@@ -106,6 +107,8 @@ main
   .run(oldToken, oldRefresh, Date.now() + 3600_000, now, now);
 main.prepare(`INSERT INTO social_connect_link (token_hash, grant_id, company_id, network, created_at, expires_at) VALUES ('h-old', 'g1', 'c1', 'x', ?, ?)`).run(now, Date.now() + 60_000);
 migrate("0060_social_team");
+migrate("0072_members");
+migrate("0184_personal_socials");
 // The posting rule (post-rule.ts) after it, as in production; the old account was the founder's own sign-in
 main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
@@ -177,6 +180,8 @@ const env: any = {
 const deps = () => ({ sql: co.sql, db: DB, env, apps: co.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true, mailDryRun: false });
 const caller: McpCaller = { userId: "u1", grantId: "g1", client: "Claude", origin: ORIGIN };
 async function tool(name: string, args: Record<string, unknown> = {}, who: McpCaller = caller, d = deps()) {
+  // The company's own account, as these are about (a person's own: personal-socials-test.ts): its link asks nothing
+  if (name === "connectSocial" && args.personal === undefined && args.inbox === undefined && whose(String(args.network)) === "either") args = { ...args, personal: false };
   const r: any = await mcpRunTool(mcpContext(d, who), name, args);
   const text = r.content[0].text as string;
   let json: any = null;
@@ -484,39 +489,28 @@ await test("the colleague connects LinkedIn: a connect link bound to their brows
   assert.deepEqual(JSON.parse(q("SELECT used_networks FROM social_invite WHERE id = ?", inv)[0].used_networks), ["linkedin"]);
 });
 
-await test("the founder connects their own LinkedIn too: two LinkedIn accounts, listed with their owners; a colleague's account already connected is refused (its tokens revoked)", async () => {
-  liSub = "founder-li";
-  const r = await tool("connectSocial", { network: "linkedin" });
-  const go = await call(r.json.url, { headers: { cookie: founder } });
-  const st = new URL(go.headers.get("location")!).searchParams.get("state")!;
-  assert.equal((await call(`${ORIGIN}/connect/linkedin/callback?state=${st}&code=c`, { headers: { cookie: founder } })).status, 200);
-  const list = (await tool("listSocialAccounts")).json.accounts.filter((a: any) => a.network === "linkedin");
-  assert.deepEqual(
-    list.map((a: any) => [a.owner, !!a.default, a.approvedBy]),
-    [
-      ["founder", true, "the founder"],
-      ["Anna b", false, "the founder; Anna b once they confirm their email (the invite email we sent)"]
-    ]
-  );
-  // The founder signs in with Anna's LinkedIn: refused, not taken over
-  liSub = "anna-li";
-  const r2 = await tool("connectSocial", { network: "linkedin", add: true });
-  const go2 = await call(r2.json.url, { headers: { cookie: founder } });
-  const st2 = new URL(go2.headers.get("location")!).searchParams.get("state")!;
-  const before = sent("https://www.linkedin.com/oauth/v2/revoke").length;
-  const cb = await call(`${ORIGIN}/connect/linkedin/callback?state=${st2}&code=c`, { headers: { cookie: founder } });
-  assert.equal(cb.status, 409);
-  assert.match(await cb.text(), /connected to the company already, by Anna b/);
-  assert.equal(q("SELECT owner_kind FROM social_account WHERE account_id = 'anna-li'")[0].owner_kind, "colleague");
-  assert.equal(sent("https://www.linkedin.com/oauth/v2/revoke").length, before, "LinkedIn gave the stored account's own token again: never revoked");
-  // A new token for it: that one is revoked (never stored)
-  routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: "li-access-fresh", expires_in: 5184000, scope: "openid,profile,w_member_social" });
-  const r3 = await tool("connectSocial", { network: "linkedin", add: true });
-  const go3 = await call(r3.json.url, { headers: { cookie: founder } });
-  const st3 = new URL(go3.headers.get("location")!).searchParams.get("state")!;
-  assert.equal((await call(`${ORIGIN}/connect/linkedin/callback?state=${st3}&code=c`, { headers: { cookie: founder } })).status, 409);
-  assert.deepEqual(sent("https://www.linkedin.com/oauth/v2/revoke").slice(before).map((s) => form(s).token), ["li-access-fresh"]);
-  routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: `li-access-${liSub}`, expires_in: 5184000, scope: "openid,profile,w_member_social" });
+await test("the founder connects their own LinkedIn too: two LinkedIn accounts, listed with their owners; a colleague's account the founder signs in to stays the colleague's here, once", async () => {
+  const own = async (sub: string, add = false) => {
+    liSub = sub;
+    const r = await tool("connectSocial", { network: "linkedin", ...(add ? { add: true } : {}) });
+    const go = await call(r.json.url, formPost("whose=mine", founder));
+    const st = new URL(go.headers.get("location")!).searchParams.get("state")!;
+    return call(`${ORIGIN}/connect/linkedin/callback?state=${st}&code=c`, { headers: { cookie: founder } });
+  };
+  const listed = async () => (await tool("listSocialAccounts")).json.accounts.filter((a: any) => a.network === "linkedin").map((a: any) => [a.owner, a.approvedBy]);
+  assert.equal((await own("founder-li")).status, 200);
+  const annas = ["Anna b", "the founder; Anna b once they confirm their email (the invite email we sent)"];
+  assert.deepEqual(await listed(), [annas, ["u1", "the founder"]]);
+  // The founder signs in with Anna's LinkedIn: theirs too from now on, but here it stays Anna's, listed once
+  assert.equal((await own("anna-li", true)).status, 200);
+  assert.deepEqual(await listed(), [annas, ["u1", "the founder"]]);
+  assert.deepEqual(q("SELECT company_id, owner_kind FROM social_account WHERE account_id = 'anna-li' ORDER BY company_id"), [{ company_id: "c1", owner_kind: "colleague" }, { company_id: "user:u1", owner_kind: "user" }]);
+  // As the company's own it is refused, not taken over
+  const r = await saveAccount(env, "c1", "linkedin", { profile: { id: "anna-li", handle: null, name: "Someone" }, tokens: { access: "x" }, grantId: "g1", connectedBy: "u1" });
+  assert.match((r as { error: string }).error, /connected to the company already, by Anna b/);
+  // From here on the founder's is Acme's, as the profiles connected before 19 December 2026 still are (personal ones: personal-socials-test.ts)
+  main.exec("DELETE FROM social_account WHERE company_id = 'user:u1'");
+  await saveAccount(env, "c1", "linkedin", { profile: { id: "founder-li", handle: null, name: "Someone" }, tokens: { access: "li-access-founder-li", expiresAt: Date.now() + 5184000_000 }, grantId: "g1", connectedBy: "u1" });
 });
 
 await test("the invite: expired, withdrawn connection, another company's invite (stored there); a link's browser must match", async () => {
@@ -724,6 +718,7 @@ await test("stale writes: a founder's approval racing a colleague's decision los
   // While the approval reads the accounts, Anna turns it down for hers
   const racing = {
     ...real,
+    for: undefined,
     connected: async (chs: string[]) => {
       co.sql.exec("UPDATE card SET payload = json_set(payload, '$.channels', json('[\"x\"]'), '$._declined', json(?)) WHERE id = ?", JSON.stringify({ [anna]: new Date().toISOString() }), id);
       return real.connected(chs);

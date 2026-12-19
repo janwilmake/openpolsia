@@ -39,7 +39,7 @@ Products tab → **Community Management API** → Request access. Paste:
 - **Use case:** *"Firmkit lets a small business run its own social accounts from its AI assistant (such as Claude). An administrator of the company's LinkedIn Page connects it once. The assistant drafts posts for the Page; each post is published only when the administrator approves it in Firmkit, now or at the time they chose. We use w_organization_social to publish the approved post (text, images) and its first comment as the organization, and to delete a post when the administrator asks. We use r_organization_admin only to list the Pages the member administers, so they pick the one to connect. We don't read followers, members' data or messages, and we don't post without the administrator's approval."*
 - **Scopes:** `w_organization_social`, `r_organization_admin`.
 - **Volume:** small businesses; at most 10 posts a day per company and Page (`POSTS_PER_DAY`).
-- **Data:** the token (encrypted per company, never logged or shown), the Page's id and name. Deleted on disconnect or when the company is deleted; the token is revoked at LinkedIn.
+- **Data:** the token (encrypted for the company it belongs to, never logged or shown), the Page's id and name. Deleted on disconnect or when the company is deleted; the token is revoked at LinkedIn.
 
 When the first (development) tier is granted, Claude sets `LINKEDIN_PAGES_CLIENT_ID`, `LINKEDIN_PAGES_CLIENT_SECRET` (from the clipboard, Auth tab) and `LINKEDIN_PAGES=1`, so the demo can be recorded on prod.
 

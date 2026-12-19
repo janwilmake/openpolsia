@@ -37,7 +37,7 @@ English UI, captions, no audio. claude.ai with Firmkit.
 
 ## 3. Standard access (10 min)
 
-developers.pinterest.com → My apps → the app → **Upgrade** (Standard access): the same description, the video, expected volume "small businesses; at most 10 Pins a day per company (`POSTS_PER_DAY`)". About 1–2 weeks.
+developers.pinterest.com → My apps → the app → **Upgrade** (Standard access): the same description, the video, expected volume "small businesses; at most 10 Pins a day per Pinterest account (`POSTS_PER_DAY`)". About 1–2 weeks.
 
 ## After Standard
 

@@ -152,7 +152,7 @@ export function postRows(sql: any, connected: string[], opts: { card?: string; n
           ...(replies ? { replies } : {}),
           ...(errors[n] ? { error: errors[n] } : {})
         });
-      } else if (when && connected.includes(n)) rows.push({ ...base, status: "scheduled", at: when.at, when: when.label, url: null });
+      } else if (when && (connected.includes(n) || (!isAccountChannel(n) && p._targets?.[n]))) rows.push({ ...base, status: "scheduled", at: when.at, when: when.label, url: null });
       else if (errors[n]) rows.push({ ...base, status: "failed", at: c.decided_at || c.created_at, url: null, error: errors[n] });
     }
   }
@@ -343,13 +343,19 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
   }
   const notes: string[] = [];
   if (!refresh || !stale.length || !env?.DB) return notes;
-  // One batch per account (each reads with its own token)
+  const cards = new Map(([...sql.exec(`SELECT id, payload, proposed_by FROM card WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify([...new Set(stale.map((r) => r.card))]))] as any[]).map((c) => [String(c.id), { by: (c.proposed_by as string) || "", p: parse(c.payload) }]));
+  // One batch per account (each reads with its own token): its channel, and
+  // for a bare network whose card it is (social.ts channelAccount)
   const byChannel = new Map<string, PostRow[]>();
-  for (const r of stale) byChannel.set(r.channel, [...(byChannel.get(r.channel) || []), r]);
-  for (const [ch, list] of byChannel) {
+  for (const r of stale) {
+    const k = JSON.stringify([r.channel, isAccountChannel(r.channel) ? "" : cards.get(r.card)?.by || ""]);
+    byChannel.set(k, [...(byChannel.get(k) || []), r]);
+  }
+  for (const [k, list] of byChannel) {
+    const [ch, by] = JSON.parse(k) as [string, string];
     const n = channelNetwork(ch) || ch;
     if (!isSocialNetwork(n) || !socialAvailable(env, n)) continue;
-    const row = await channelAccount(env.DB, companyId, ch).catch(() => null);
+    const row = await channelAccount(env.DB, companyId, ch, by).catch(() => null);
     if (!row || row.last_error === "reconnect") continue;
     // The networks that give no numbers cost nothing to ask
     const free = n === "linkedin" || n === "linkedin_page" || n === "tiktok";
@@ -357,10 +363,9 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
       notes.push(`Numbers: ${STATS_FETCHES_PER_DAY} reads today, the most a day; the ones shown may be older.`);
       break;
     }
-    const cards = new Map(([...sql.exec(`SELECT id, payload FROM card WHERE id IN (${list.map(() => "?").join(", ")})`, ...list.map((r) => r.card))] as any[]).map((c) => [String(c.id), parse(c.payload)]));
     const refOf = new Map<PostRow, string>();
     for (const r of list) {
-      const p = cards.get(r.card) || {};
+      const p = cards.get(r.card)?.p || {};
       const ref = rootRef(n, String(p._posted?.[ch] || ""), p._refs?.[ch], row);
       if (ref) refOf.set(r, ref);
     }
@@ -526,7 +531,7 @@ export function socialPostTools(ctx: ToolContext) {
             continue;
           }
           // The account it was posted from (an account's channel), or the founder's own
-          const acct = await channelAccount(ctx.db, ctx.companyId, ch).catch(() => null);
+          const acct = await channelAccount(ctx.db, ctx.companyId, ch, row.proposed_by).catch(() => null);
           if (!acct && isAccountChannel(ch) && (await unipileByChannel(ctx.db, ctx.companyId, ch).catch(() => null))) {
             results[ch] = `posted through Unipile, which can't delete it: the founder deletes it on ${NETWORK_LABEL[n]} (${posted[ch]}).`;
             continue;

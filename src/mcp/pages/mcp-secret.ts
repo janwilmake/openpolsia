@@ -136,7 +136,8 @@ export function secretSignInHTML(v: { companyName: string; signedInAs?: string; 
   );
 }
 
-/** A page with one line: saved, used, expired, unknown or refused. */
-export function secretStateHTML(title: string, line: string): string {
-  return page(title, `<h1>${escapeHtml(title)}</h1><p class="can">${escapeHtml(line)}</p>`);
+/** A page with one line: saved, used, expired, unknown or refused. back:
+ *  a page of ours to go on from */
+export function secretStateHTML(title: string, line: string, back?: string | null): string {
+  return page(title, `<h1>${escapeHtml(title)}</h1><p class="can">${escapeHtml(line)}</p>${back ? `<p class="can"><a href="${escapeHtml(back)}">Go back</a></p>` : ""}`);
 }

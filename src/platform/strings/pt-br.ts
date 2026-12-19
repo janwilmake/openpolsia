@@ -74,6 +74,14 @@ export const ptBr: Strings = {
   start: {
     back: "Voltar"
   },
+  socials: {
+    title: "Conecte suas redes sociais à {company}",
+    shared: "Toda empresa em que você estiver, agora ou depois, pode publicar por elas e usá-las por completo, e as outras pessoas dessas empresas também. Para parar: desconecte a conta ou saia da empresa.",
+    skip: "Pular",
+    go: "Continuar",
+    connect: "Conectar {network}",
+    connected: "{network}: {who}, conectado"
+  },
   ai: {
     title: "Qual IA você usa?",
     other: "Outra",

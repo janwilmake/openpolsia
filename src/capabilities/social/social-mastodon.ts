@@ -47,6 +47,7 @@ import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
 import { companyTier } from "../../platform/plan";
 import { resolveMedia, type DocLookup, type MediaItem } from "./social-meta";
 import type { Env } from "../../platform/types";
+import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 
 /** read:notifications: the social inbox (inbox-mastodon.ts,
@@ -600,7 +601,7 @@ export async function publishMastodon(env: Env, row: AccountRow, text: string, m
   const info = (await instanceInfo(host)) || DEFAULT_INFO;
   const long = mastodonTooLong(text, info) || tooMany(media.length, info);
   if (long) return { error: long };
-  const items = media.length ? await resolveMedia(env, row.company_id, media, docs) : [];
+  const items = media.length ? await resolveMedia(env, usedIn(row), media, docs) : [];
   if ("error" in items) return items;
   const bad = mastodonMediaProblem(items, info);
   if (bad) return { error: bad };
@@ -611,7 +612,7 @@ export async function publishMastodon(env: Env, row: AccountRow, text: string, m
   const budget = { leftMs: items.some((m) => isVideo(m.contentType)) ? mastodonTiming.videoBudgetMs : mastodonTiming.imageBudgetMs };
   const ids: string[] = [];
   for (const m of items) {
-    const src = await mediaSource(env, row.company_id, m, maxBytes(m.contentType, info), docs);
+    const src = await mediaSource(env, usedIn(row), m, maxBytes(m.contentType, info), docs);
     if ("error" in src) return src;
     const id = await upload(host, token, m, src, budget);
     if (typeof id !== "string") return id.dead ? dead() : { error: id.error };
@@ -619,7 +620,7 @@ export async function publishMastodon(env: Env, row: AccountRow, text: string, m
   }
   // The same post approved again within the hour (a retry after no
   // answer) isn't posted twice: Mastodon keeps an Idempotency-Key an hour
-  const key = await sha256Hex(`mastodon-post:${row.company_id}:${row.account_id}:${text}:${media.join("\n")}`);
+  const key = await sha256Hex(`mastodon-post:${usedIn(row)}:${row.account_id}:${text}:${media.join("\n")}`);
   const r = await call(`${origin(host)}/api/v1/statuses`, {
     method: "POST",
     headers: { ...bearer(token), "Content-Type": "application/json", "Idempotency-Key": key },
@@ -655,7 +656,7 @@ export async function mastodonReply(env: Env, row: AccountRow, chain: string[], 
   if (!a) return { error: reconnectLine };
   const long = mastodonTooLong(text, (await instanceInfo(a.host)) || DEFAULT_INFO);
   if (long) return { error: long };
-  const key = await sha256Hex(`mastodon-reply:${row.company_id}:${row.account_id}:${parent}:${text}`);
+  const key = await sha256Hex(`mastodon-reply:${usedIn(row)}:${row.account_id}:${parent}:${text}`);
   const r = await call(`${origin(a.host)}/api/v1/statuses`, {
     method: "POST",
     headers: { ...bearer(a.token), "Content-Type": "application/json", "Idempotency-Key": key },

@@ -37,6 +37,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHmac } from "node:crypto";
+import { whose } from "../src/capabilities/social/personal";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
@@ -88,7 +89,7 @@ const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0184_personal_socials"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -177,6 +178,8 @@ const site = { slug: "acme", sitesDomain: "openpolsia.app" };
 const caller: McpCaller = { userId: "u1", grantId: "g1", client: "Claude", origin: ORIGIN };
 const deps = () => ({ sql: co.sql, db: DB, env, apps: co.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true, mailDryRun: true });
 async function tool(name: string, args: Record<string, unknown> = {}) {
+  // The company's own account, as these are about (a person's own: personal-socials-test.ts): its link asks nothing
+  if (name === "connectSocial" && args.personal === undefined && args.inbox === undefined && whose(String(args.network)) === "either") args = { ...args, personal: false };
   const r: any = await mcpRunTool(mcpContext(deps(), caller), name, args);
   const text = r.content[0].text as string;
   let json: any = null;

@@ -94,7 +94,7 @@ import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inbox
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { chatGptRefusal } from "./mcp-chatgpt";
 import { linkSite } from "../platform/brand";
-import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
+import { connectedChannels, forProposer, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
 import { MAX_PER_DAY_LIMIT, POST_RULE_ACTION, RULE_NETWORKS, cleanRuleInput, ruleChannels, postRuleOf, postRuleUsedToday, revokePostRule, ruleGap, ruleText, usePostRule } from "../capabilities/social/post-rule";
@@ -145,7 +145,8 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/overview-7.html": OVERVIEW_URI,
   "ui://openpolsia/delete-company-1.html": DELETE_URI,
   "ui://openpolsia/domain-1.html": DOMAIN_URI,
-  "ui://openpolsia/social-1.html": SOCIAL_URI
+  "ui://openpolsia/social-1.html": SOCIAL_URI,
+  "ui://openpolsia/social-2.html": SOCIAL_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
@@ -446,7 +447,7 @@ const TOOLS: McpToolDef[] = [
     title: "Posting rule",
     description:
       "Whether you may approve your own post cards without asking the founder each time (listApprovals shows the rule).\n" +
-      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's) always wait for their own approval.\n" +
+      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI, from the accounts the owner connected and the members' own: TikTok and any other account (one a teammate connected for the company, an invited colleague's) still need their own approval.\n" +
       "[stopPostingRule] Stops it at once: every post waits for the founder again.",
     inputSchema: {
       type: "object",
@@ -1112,7 +1113,10 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
     case "pendingApprovals": {
       const { cards } = await x.stub.mcpAppData(company, "cards", x.origin);
       const conn = await connectedChannels(x.env, company.id);
-      const views = cards.map((c) => cardView(c, x.origin, conn.channels, conn.labels));
+      const views = cards.map((c) => {
+        const its = forProposer(conn, c.proposed_by);
+        return cardView(c, x.origin, its.channels, its.labels);
+      });
       await withMediaLinks(x, company.id, cards.map((c, i) => [c, views[i]]));
       // Who decides (step 3): a member proposes; an admin decides all but the owner's
       const role = x.company.role;
@@ -1151,7 +1155,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
     case "connectUnipile":
       return connectUnipileCall(x.env, { userId: x.userId, grantId: x.grantId, origin: x.origin, companyId: company.id, panel: !!x.panel, fromView: !!x.fromView }, a);
     case SOCIAL_APP_NAME:
-      return socialAppCall(x.env, { company, panel: !!x.panel, chatgpt: x.chatgpt, claude: x.claude });
+      return socialAppCall(x.env, { company, userId: x.userId, panel: !!x.panel, chatgpt: x.chatgpt, claude: x.claude });
   }
   return null;
 }
@@ -1267,7 +1271,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
           : { body: text };
   // A post: approving posts it from the connected accounts (social.ts; the
   // DO checks again), or, with none, marks it as posted by the founder
-  const conn = card.kind === "post" ? await connectedChannels(x.env, company.id) : { channels: [] as string[], labels: {} as Record<string, string> };
+  const conn = card.kind === "post" ? await connectedChannels(x.env, company.id, card.proposed_by) : { channels: [] as string[], labels: {} as Record<string, string> };
   const connected = conn.channels;
   // As the card will be once this call's edits are in (a subreddit named
   // with the approval makes Reddit post from the account)
@@ -1277,7 +1281,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const posts = card.kind === "post" && (postsTo.length > 0 || !!(card.payload as any)?._posted);
   // A post the model approves (decision of 15 December 2026, post-rule.ts),
   // also one only marked as posted: only under the owner's posting rule,
-  // for the owner's own AI, on accounts the owner connected. Otherwise its
+  // for the owner's own AI, from the accounts the owner connected and the
+  // members' own. Otherwise its
   // edits are saved and the founder gets the post's confirm link: their
   // click (or their yes in the chat: confirmInChat) posts it, as it is then
   let underRule = false;

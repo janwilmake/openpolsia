@@ -315,7 +315,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8
 main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
 // The founder's social accounts (social.ts; scripts/social-test.ts checks them)
 main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
-for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team", "0149_social_link"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team", "0149_social_link", "0184_personal_socials"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 // The outreach lists and the shared breaker first contacts check (outreach.ts)
 main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
@@ -7072,7 +7072,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     const ask = await tool("postRule", { action: "allow", networks: ["linkedin"] });
     assert.equal(ask.isError, false, ask.text);
     assert.match(ask.text, /^Not on yet: only the owner turns on a posting rule\. Give the founder this link/);
-    assert.match(ask.text, /the owner's own AI may approve its own post cards on LinkedIn, from the accounts the owner connected, until the owner stops it/);
+    assert.match(ask.text, /the owner's own AI may approve its own post cards on LinkedIn, from the accounts the owner connected and the members' own, until the owner stops it/);
     assert.equal(q("SELECT COUNT(*) AS n FROM post_rule")[0].n, 0, "nothing on yet");
     const ruleCard = (await tool("pendingApprovals")).data.cards.find((c: any) => c.id === ask.data.cardId);
     assert.equal(ruleCard.tag, "Posting rule");
@@ -7112,7 +7112,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.equal((await clickLink(all.data.approvalUrl, founder)).status, 200);
     assert.deepEqual(q("SELECT networks, max_per_day FROM post_rule WHERE company_id = 'c1'"), [{ networks: "[]", max_per_day: 1 }]);
     const shown = await tool("pendingApprovals");
-    assert.match(shown.text, /Posting rule: on, the owner's own AI may approve its own post cards on every network but TikTok, at most 1 a day, from the accounts the owner connected, until the owner stops it .* \(0 used today\)\./);
+    assert.match(shown.text, /Posting rule: on, the owner's own AI may approve its own post cards on every network but TikTok, at most 1 a day, from the accounts the owner connected and the members' own, until the owner stops it .* \(0 used today\)\./);
     assert.deepEqual({ ...shown.data.postingRule, since: "" }, { networks: [], maxPerDay: 1, usedToday: 0, since: "" });
     const notes = accountNotes.length;
     const posted = await tool("decideCard", { id: id2, decision: "approve" });
@@ -7306,7 +7306,7 @@ await test("the app tools without a company answer that one is needed", async ()
 
 // ---------- connectSocial alone: the social accounts panel (social-app.ts, mcp-apps/social.html) ----------
 
-await test("connectSocial alone: a row per network (connected with its handle, or a sign-up link), the social link for the buttons; with a network still the one-time link", async () => {
+await test("connectSocial alone: a row per network (connected with its handle, or a sign-up link), its one-time link for the buttons, which says whose the account is", async () => {
   main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, token_enc, connected_at, updated_at, account_key) VALUES ('c1', 'bluesky', 'did:plc:x', 'acme.bsky.social', 'x', ?, ?, 'k1')`).run(now, now);
   try {
     freshMinute();
@@ -7329,12 +7329,12 @@ await test("connectSocial alone: a row per network (connected with its handle, o
     assert.match(text, /- X: in review/);
     assert.deepEqual(s.open, []);
     assert.match(text, /Give the founder these rows/);
-    // X's app set: its button; a client without views gets the social link to make
+    // X's app set: its button; a client without views asks which one first
     Object.assign(env, { X_CLIENT_ID: "x-client", X_CLIENT_SECRET: "x-secret" });
     freshMinute();
     const withX = (await callTool(T, "connectSocial", {})) as any;
     assert.deepEqual(withX.result.structuredContent.open, ["x"]);
-    assert.match(withX.result.content[0].text, /This client shows no panel: .*connectSocial link with companies \["acme"\] and networks \["x"\]/);
+    assert.match(withX.result.content[0].text, /This client shows no panel: .*connectSocial network gives its link, one at a time/);
     assert.match(text, /draft 3 launch posts .*as post cards/);
     // The same with action show; a network still gives its one-time link
     freshMinute();

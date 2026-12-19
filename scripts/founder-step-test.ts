@@ -376,6 +376,21 @@ await test("steps per company: a second company starts at its own first step; no
   main.exec(`DELETE FROM founder_step WHERE user_id = 'max'; DELETE FROM social_account WHERE company_id = 'c-max2'; DELETE FROM funnel_event WHERE user_id = 'max'; DELETE FROM company_app WHERE company_id IN ('c-max', 'c-max2'); DELETE FROM mcp_grant WHERE user_id = 'max'; DELETE FROM "company" WHERE user_id = 'max'; DELETE FROM "user" WHERE id = 'max'`);
 });
 
+await test("their own social accounts (social/personal.ts) count in every company of theirs, also a new one, from the day it was made; a member's too, not after they left", async () => {
+  user("pia", 9), company("pia", 8), live("pia", 7);
+  put("social_account", { company_id: "user:pia", network: "x", account_id: "p1", token_enc: "x", connected_at: at(6), updated_at: at(6), account_key: "kp1", owner_kind: "user" });
+  put("company", { id: "c-pia2", user_id: "pia", name: "Second", method: "describe", slug: "second", created_at: at(2) });
+  const f = await step("pia");
+  assert.deepEqual([f.companies.get("c-pia")!.milestones.social, f.companies.get("c-pia2")!.milestones.social], [at(6), at(2)]);
+  user("quy", 9), company("quy", 8), live("quy", 7);
+  assert.equal((await step("quy")).milestones.social, undefined);
+  put("company_member", { company_id: "c-quy", user_id: "pia", role: "member", created_at: at(3) });
+  assert.equal((await step("quy")).milestones.social, at(3));
+  main.exec(`DELETE FROM company_member WHERE user_id = 'pia'`);
+  assert.equal((await step("quy")).milestones.social, undefined);
+  main.exec(`DELETE FROM social_account WHERE company_id = 'user:pia'; DELETE FROM funnel_event WHERE user_id IN ('pia', 'quy'); DELETE FROM company_app WHERE company_id IN ('c-pia', 'c-quy'); DELETE FROM founder_step WHERE user_id IN ('pia', 'quy'); DELETE FROM "company" WHERE user_id IN ('pia', 'quy'); DELETE FROM "user" WHERE id IN ('pia', 'quy')`);
+});
+
 await test("the founder's own milestones reach every company, also the kept ones the tables forgot: voice set up once, a first message sent once", async () => {
   // Kim set up voice 50 days ago in A (Always allow seen: 3 calls in 10 s; Confirm in the chat on); kept by the hourly run
   user("kim", 60), grant("kim", 59), company("kim", 58), live("kim", 57), call("kim", "testAppWrite", 56);

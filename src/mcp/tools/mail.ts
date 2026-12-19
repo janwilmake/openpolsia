@@ -9,10 +9,10 @@ import { companyBrand } from "../../platform/brand";
 /** sendMail: the same email to the same address this soon is a retry */
 const DUPLICATE_MS = 10 * 60_000;
 import { COLD_MAIL_REFUSAL, CONTACTED_VIA_HINT, ELSEWHERE_LIMITS, blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
-import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
+import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
-import { postImagesAtProposal } from "../../capabilities/social/social";
+import { nameAccounts, postImagesAtProposal } from "../../capabilities/social/social";
 import { docImage } from "../../capabilities/social/social-meta";
 import { siteOf, type ToolContext } from "./context";
 import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
@@ -129,7 +129,7 @@ export function mailTools(ctx: ToolContext) {
             channels: z
               .array(z.string())
               .optional()
-              .describe(`post: networks (${POST_CHANNELS.join(", ")}: the founder's own account) or account ids (socialMedia accounts). Default all but tiktok, youtube, pinterest, telegram, discord, gbp; instagram only with media`),
+              .describe(`post: networks (${POST_CHANNELS.join(", ")}: the company's account, else the founder's own) or account ids (socialMedia accounts). Default all but tiktok, youtube, pinterest, telegram, discord, gbp; instagram only with media`),
             video: z.string().optional().describe("post on tiktok or youtube: a company file (MP4, MOV or WebM)"),
             youtube: z
               .object({
@@ -179,6 +179,12 @@ export function mailTools(ctx: ToolContext) {
           .describe("Kind-specific data; decision/other: any small fields, e.g. {price}")
       }),
       execute: async ({ kind, title, body, payload }) => {
+        // A network the company has no account on: whose personal one it is (social/personal.ts)
+        if (kind === "post" && Array.isArray(payload.channels) && payload.channels.length) {
+          const named = await nameAccounts(ctx.env, ctx.companyId, payload.channels, cardProposer());
+          if ("error" in named) return named;
+          payload = { ...payload, channels: named.channels };
+        }
         // Images for X, Bluesky and LinkedIn: each network's rules, now
         const images = kind === "post" ? await postImagesAtProposal(ctx.env, ctx.companyId, payload as Record<string, unknown>, (p) => docImage(sql, p)) : {};
         if ("error" in images) return images;

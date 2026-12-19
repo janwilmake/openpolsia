@@ -504,7 +504,7 @@ await test("invite page: Join makes them a member, once; the log says so", async
   const page = await call(ORIGIN + path, { headers: { cookie } });
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.match(html, /Join Acme\?/);
+  assert.match(html, /Join Acme\?[\s\S]*Acme can use the social accounts you connect to your account\.[\s\S]*<button/);
   assert.match(html, /owner@example\.com invited you, bob@example\.com, as a member\./);
   assert.match(html, /<form method="post" action="\/invite\/opiv_/);
   const join = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
@@ -1194,7 +1194,7 @@ await test("transfer: the click moves it: owner, roles, wallet, Stripe onboardin
   const page = await (await call(ORIGIN + path, { headers: { cookie } })).text();
   assert.match(page, /Take over Acme\?/);
   assert.match(page, /Companies are free\. From now on you pay for what it uses/);
-  assert.match(page, /<button type="submit" class="primary">Take over Acme<\/button>/);
+  assert.match(page, /Acme can use the social accounts you connect to your account\.[\s\S]*<button type="submit" class="primary">Take over Acme<\/button>/);
   mails.length = 0;
   walletFinals.length = 0;
   const done = await takeOver(path, cookie);
@@ -1729,7 +1729,7 @@ await test("takeover, not ticked: the old owner is out of the team in the same s
   main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, connected_at, updated_at, grant_id, owner_kind) VALUES ('c30', 'x', '7', 'h', 'n', 'x', ?, ?, ?, 'founder'), ('c30', 'bluesky', 'did:other', 'h', 'n', 'x', ?, ?, 'someone', 'founder')`).run(nowIso, nowIso, maker.grant, nowIso, nowIso);
   main.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c30', 'email', 'trig', 'x', ?, ?, ?)`).run(maker.grant, nowIso, nowIso);
   const cookie = await sessionCookie("u131");
-  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /If not, they leave the team: the social accounts they connected \(X\) and their AI(&#39;|')s routines for it stop\./);
+  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /If not, they leave the team: their social accounts \(X\) and their AI(&#39;|')s routines for it stop\./);
   mails.length = 0;
   linksOff.length = 0;
   const done = await takeOver(path, cookie, false);
@@ -1906,6 +1906,7 @@ await test("email link: opening it (a mail scanner too) only shows a button; ano
     const html = await page.text();
     assert.match(html, /Join Echo\?/);
     assert.match(html, /Sign in as erin@example\.net to join Echo\.</);
+    assert.match(html, /Echo can use the social accounts you connect to your account\./);
     const raw = new URL(erinLink).searchParams.get("link")!;
     assert.match(html, new RegExp(`<form method="post" action="${erinInvite}"><input type="hidden" name="link" value="${raw}"><div class="actions"><button type="submit" class="primary" name="intent" value="email-signin">Sign in and join Echo</button>`));
     assert.equal(page.headers.get("referrer-policy"), "no-referrer");

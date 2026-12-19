@@ -74,6 +74,14 @@ export const nl: Strings = {
   start: {
     back: "Terug"
   },
+  socials: {
+    title: "Voeg je socials toe aan {company}",
+    shared: "Elk bedrijf waar je in zit, nu of later, kan ermee posten en ze volledig gebruiken, en de andere mensen in die bedrijven kunnen dat ook. Stoppen? Koppel het account los of verlaat het bedrijf.",
+    skip: "Overslaan",
+    go: "Verder",
+    connect: "{network} koppelen",
+    connected: "{network}: {who}, gekoppeld"
+  },
   ai: {
     title: "Welke AI gebruik je?",
     other: "Andere",

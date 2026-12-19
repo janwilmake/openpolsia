@@ -7,6 +7,8 @@
 import { brandText, inConfig, type Brand } from "../brand";
 import { AGREED_FIELD, SIGN_IN_CHOICES_CSS, signInChoices } from "./sign-in-choices";
 import { DEFAULT_LANG, LANG_MENU_CSS, agreeHTML, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
+import type { PersonalSocials } from "../../capabilities/social/account-socials";
+import { SOCIAL_ICONS_CSS, socialIcons } from "./personal-socials";
 import { PLAN_STEPS, type StartPlan } from "../start-hooks";
 import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
 import { IN_BROWSER, LOGOS_CSS, MARK, claudeAddUrl, esc, icon, logo } from "./site-kit";
@@ -219,6 +221,22 @@ export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">,
 
 /** "You're in Acme", above the steps of someone who joined it */
 const joined = (v: StartView, s: Strings) => (v.joined ? `<p class="in">${icon("check")}<span>${esc(fill(s.done.joined, { company: v.joined }))}</span></p>` : "");
+
+/** /start/socials: after joining a company by an invite, once: the icons of
+ *  the dashboard's Personal socials. Connecting one comes back here. */
+export function socialsPageHTML(v: StartView, o: { company: string; socials: PersonalSocials }): string {
+  const s = stringsOf(v.lang);
+  const title = fill(s.socials.title, { company: o.company });
+  const some = o.socials.some((n) => n.accounts.length);
+  return shell(
+    v,
+    title,
+    `${joined(v, s)}<h1>${esc(title)}</h1>${socialIcons(o.socials, { lang: v.lang, start: true })}
+<p class="note" style="margin:22px 0">${esc(s.socials.shared)}</p>
+<form method="post" action="/start/socials"><button class="btn${some ? "" : " plain"}" type="submit">${esc(some ? s.socials.go : s.socials.skip)}</button></form>`,
+    { css: SOCIAL_ICONS_CSS }
+  );
+}
 
 /** /start/ai: which AI. more: the ones under Other */
 export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }): string {

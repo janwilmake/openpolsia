@@ -77,17 +77,17 @@ const linkedVersion = (path: string, print = "") => (print.startsWith("doc:") ? 
 
 /** Where approving a post card posts it now (as mcp-apps.ts cardView), and
  *  whether it only marks it as posted. */
-export async function postTargets(env: Env, companyId: string, card: Pick<Card, "payload">): Promise<{ postsTo: string[]; posted: string[]; labels: Record<string, string>; markOnly: boolean }> {
+export async function postTargets(env: Env, companyId: string, card: Pick<Card, "payload"> & { proposed_by?: string | null }): Promise<{ postsTo: string[]; posted: string[]; labels: Record<string, string>; markOnly: boolean }> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
   const posted = p._posted && typeof p._posted === "object" ? Object.keys(p._posted) : [];
   const unfinished = (ch: string) => !!(p._errors && typeof p._errors === "object" && p._errors[ch]);
-  const conn = await connectedChannels(env, companyId);
+  const conn = await connectedChannels(env, companyId, card.proposed_by);
   const postsTo = channels.filter((ch) => conn.channels.includes(ch) && (!posted.includes(ch) || unfinished(ch)) && postsFromAccount(channelNetwork(ch) || ch, p));
   return { postsTo, posted, labels: conn.labels, markOnly: !postsTo.length && !posted.length };
 }
 
-export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload">, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
+export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload"> & { proposed_by?: string | null }, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
   const { postsTo, posted, labels, markOnly } = await postTargets(env, company.id, card);

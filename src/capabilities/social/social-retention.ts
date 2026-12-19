@@ -52,6 +52,7 @@
 // - Meta's private-reply claims (meta_private_reply): ids only, 8 days.
 import { alertOwner } from "../../platform/owner-alert";
 import { escapeHtml, type Env } from "../../platform/types";
+import { USABLE_SCOPES } from "./personal";
 
 /** The most days data read from a network is kept */
 export const SOCIAL_KEEP_DAYS = 30;
@@ -316,13 +317,15 @@ export function keepOnlySocialData(sql: any, live: LiveSocial, apply: boolean, n
 
 const noTable = (e: unknown, t: string) => new RegExp(`no such table: (main\\.)?${t}`, "i").test(String((e as Error)?.message ?? e));
 
-/** A company's connected accounts (social_account; Unipile's not
+/** The accounts a company uses (social_account: its own, and its people's
+ *  personal ones, whose posts' numbers it reads; Unipile's not
  *  disconnected; its WhatsApp sender while on). Throws when D1 doesn't
  *  answer: then nothing is deleted for it. */
 export async function liveSocial(db: D1Database, companyId: string): Promise<LiveSocial> {
   const keys = new Set<string>();
   const channels = new Set<string>();
-  const { results } = await db.prepare(`SELECT network, account_key FROM social_account WHERE company_id = ?`).bind(companyId).all<{ network: string; account_key: string }>();
+  const read = (scopes: string) => db.prepare(`SELECT network, account_key FROM social_account WHERE company_id IN ${scopes}`).bind(companyId).all<{ network: string; account_key: string }>();
+  const { results } = await read(USABLE_SCOPES("?1")).catch((e) => (noTable(e, "company_member") ? read("(?1)") : Promise.reject(e)));
   for (const r of results || []) {
     keys.add(r.account_key);
     channels.add(r.network);

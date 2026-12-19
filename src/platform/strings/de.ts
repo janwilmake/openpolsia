@@ -74,6 +74,14 @@ export const de: Strings = {
   start: {
     back: "Zurück"
   },
+  socials: {
+    title: "Füge deine Social-Media-Konten zu {company} hinzu",
+    shared: "Jedes Unternehmen, in dem du bist, jetzt oder später, kann darüber posten und sie voll nutzen, und die anderen Personen in diesen Unternehmen können das auch. Zum Beenden: Konto trennen oder das Unternehmen verlassen.",
+    skip: "Überspringen",
+    go: "Weiter",
+    connect: "{network} verbinden",
+    connected: "{network}: {who}, verbunden"
+  },
   ai: {
     title: "Welche KI nutzt du?",
     other: "Andere",

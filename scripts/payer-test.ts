@@ -1226,12 +1226,12 @@ await test("someone new: invited to pay by the owner's AI, joins, adds a card, a
   assert.match(page.html, /You're in Acme/);
   assert.match(page.html, /1\. Your card/);
   // And the steps for their own AI aren't lost on the way
-  assert.match(page.html, /<a href="\/start\/ai">Work on Acme with your own AI<\/a>/);
+  assert.match(page.html, /<a href="\/start\/socials">Work on Acme with your own AI<\/a>/);
   assert.match((await w.post("nora", "/pay/c1", { op: "card", amount: "10" })).location, /checkout\.stripe/);
   await w.card("nora", 10, "visa NORACARD");
   assert.equal((await w.accept("nora", "15")).location, "/pay/c1?done=on");
   assert.equal((await w.payer()).userId, "nora");
-  assert.match((await w.get("nora", "/pay/c1?done=on")).html, /<a href="\/start\/ai">/);
+  assert.match((await w.get("nora", "/pay/c1?done=on")).html, /<a href="\/start\/socials">/);
   // A database hiccup while joining: the right and the way on stay
   const h = await fresh();
   const i = await h.tool("olive", "members", { action: "invite", email: "nora@new.example", billing: true, company: "acme", why: "" });

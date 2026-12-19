@@ -5,17 +5,18 @@
 // - The posting rule: one per company, set by the owner, for the owner's
 //   own AI only (an admin's AI still gives a link). It covers the networks
 //   the rule names (none named: every network), optionally at most
-//   maxPerDay a day, and only accounts the owner connected themselves
-//   (ruleChannels). One switch, no more.
+//   maxPerDay a day, and only accounts the owner connected themselves, or
+//   a member connected as their own (personal.ts: the company may use those
+//   in full) (ruleChannels). One switch, no more.
 // - Their yes for that one post: decideApproval approve on a post without a
 //   rule that covers it gives the founder a confirm link for the post
 //   (stripe-approval-link.ts: the page shows the post, Post or Reject), and
 //   with "Confirm in the chat" on (confirm-in-chat.ts) their yes in the chat
 //   presses it. Also a post with no connected account (Mark as posted).
 // Never covered by the rule: TikTok (TikTok asks for the creator's consent
-// on each post, tiktokConsent), and any account the owner didn't connect:
-// someone else's in the team, a colleague's (connectSocial invite) and
-// every one through Unipile (a person's own login).
+// on each post, tiktokConsent), and any other account the owner didn't
+// connect: the company's that someone else connected, a colleague's
+// (connectSocial invite) and every one through Unipile (a person's own login).
 //
 // Setting the rule: decideApproval postingRule (postRule allow) makes a card
 // (POST_RULE_ACTION) that only the owner's confirm link approves
@@ -28,7 +29,7 @@
 // afterTransfer), and counts only while user_id is still the owner.
 import { capDay, reserveDailyLimit } from "../../platform/caps";
 import { createCard, networksOf, POST_CHANNELS, type Card, type CardActions, type SiteRef } from "../../platform/cards";
-import { NETWORK_LABEL, type SocialNetwork } from "./social";
+import { NETWORK_LABEL, accountChannel, usableAccounts, type SocialNetwork } from "./social";
 import type { Env } from "../../platform/types";
 
 export const POST_RULE_ACTION = "post_rule";
@@ -86,7 +87,7 @@ export function cleanRuleInput(a: { networks?: unknown; maxPerDay?: unknown }): 
 
 /** What a rule lets the AI do, in one line. */
 export function ruleText(r: { networks: string[]; maxPerDay: number | null }): string {
-  return `the owner's own AI may approve its own post cards on ${r.networks.length ? names(r.networks) : "every network but TikTok"}${r.maxPerDay ? `, at most ${r.maxPerDay} a day` : ""}, from the accounts the owner connected, until the owner stops it (TikTok and anyone else's account still need their own approval)`;
+  return `the owner's own AI may approve its own post cards on ${r.networks.length ? names(r.networks) : "every network but TikTok"}${r.maxPerDay ? `, at most ${r.maxPerDay} a day` : ""}, from the accounts the owner connected and the members' own, until the owner stops it (TikTok and any other account still need their own approval)`;
 }
 
 /** The owner's click on the rule's confirm link (company-do.ts founderCardDeps). */
@@ -116,15 +117,16 @@ export async function forgetPostRule(db: D1Database, companyId: string): Promise
 
 /** The channels the rule can cover: accounts the rule's owner connected
  *  themselves (connected_by, and the MCP connection that made the link),
- *  and a network's bare channel when its default account is one of them.
- *  Never an account someone else in the team connected (an admin's own
- *  profile), a colleague's (connectSocial invite), one a freelancer
+ *  and a network's bare channel when its default account is one of them;
+ *  and the personal accounts of the people in the company (personal.ts).
+ *  Never a company account someone else in the team connected, a colleague's (connectSocial invite), one a freelancer
  *  connected by a social link (stored with the owner's grant) or any through Unipile
  *  (its login is a person's own: unipile_account isn't read here). */
 export async function ruleChannels(db: D1Database, companyId: string, ownerId: string): Promise<string[]> {
   try {
     const { results } = await db
       .prepare(
+        // connected_by only with the connection that made its link
         `SELECT a.network, a.account_key, a.owner_kind, CASE WHEN a.connected_by = g.user_id THEN g.user_id END AS by_user FROM social_account a LEFT JOIN mcp_grant g ON g.id = a.grant_id
           WHERE a.company_id = ? ORDER BY a.owner_kind = 'colleague', a.network, a.rowid`
       )
@@ -140,7 +142,13 @@ export async function ruleChannels(db: D1Database, companyId: string, ownerId: s
       if (first) out.push(r.network);
       out.push(`${r.network}:${r.account_key}`);
     }
-    return out;
+    // A bare network on their card too, when the company has no account of its own there
+    for (const r of await usableAccounts(db, companyId)) {
+      if (r.owner_kind !== "user") continue;
+      out.push(accountChannel(r));
+      if (!defaults.has(r.network)) out.push(r.network);
+    }
+    return [...new Set(out)];
   } catch {
     return [];
   }
@@ -151,7 +159,7 @@ export async function ruleChannels(db: D1Database, companyId: string, ownerId: s
 export function ruleGap(r: PostRule, postsTo: string[], covered: string[]): string | null {
   const nets: string[] = networksOf(postsTo);
   if (nets.includes("tiktok")) return "a post on TikTok always needs the founder's own approval (TikTok asks for it on each post)";
-  if (postsTo.some((ch) => !covered.includes(ch))) return "it posts on an account the owner didn't connect themselves (someone else's in the team, a colleague's, one connected by a social link or through Unipile, or one from before posting rules: the owner can connect it again), so the founder approves it";
+  if (postsTo.some((ch) => !covered.includes(ch))) return "it posts on an account the owner didn't connect themselves (the company's that someone else connected, a colleague's, one connected by a social link or through Unipile, or one from before posting rules: the owner can connect it again), so the founder approves it";
   const out = r.networks.length ? nets.filter((n) => !r.networks.includes(n)) : [];
   if (out.length) return `the founder's posting rule doesn't cover ${names(out)}`;
   return null;

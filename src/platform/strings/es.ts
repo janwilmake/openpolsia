@@ -74,6 +74,14 @@ export const es: Strings = {
   start: {
     back: "Volver"
   },
+  socials: {
+    title: "Conecta tus redes sociales a {company}",
+    shared: "Todas las empresas en las que estés, ahora o más adelante, pueden publicar desde ellas y usarlas por completo, y las demás personas de esas empresas también. Para dejarlo: desconecta la cuenta o sal de la empresa.",
+    skip: "Omitir",
+    go: "Continuar",
+    connect: "Conectar {network}",
+    connected: "{network}: {who}, conectado"
+  },
   ai: {
     title: "¿Qué IA usas?",
     other: "Otra",
