@@ -2,7 +2,7 @@
 
 Reviews (and replying to them) in the social inbox, and updates posted to the profile. Code: `src/capabilities/social/social-gbp.ts`, `inbox-gbp.ts`. Off ("Not available yet: Google Business Profile API access pending") until `GBP_CLIENT_ID` and `GBP_CLIENT_SECRET` are set. Callback `https://<host>/connect/gbp/callback`; scope `https://www.googleapis.com/auth/business.manage`.
 
-The full checklist (quota check, the access form, the client, quota limits, what isn't built) is **[docs/gbp-api-access.md](../gbp-api-access.md)**. Status (19 December 2026): the APIs aren't enabled in the project and there is no mail from Google about a request, so treat access as not asked yet.
+The full checklist (quota check, the access form, the client, quota limits, what isn't built) is **[docs/gbp-api-access.md](../gbp-api-access.md)**. Status (19 December 2026): access is not asked yet. The account management API is enabled in the project (the other two aren't yet). The form asks for a Google account that owns or manages a verified Business Profile, active for 60+ days; ours has none, so that comes first.
 
 ## Jan only
 
