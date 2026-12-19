@@ -2,7 +2,10 @@
 // interview (first-run.ts: opened their AI from /start/interview, clicked
 // Claude's Add button, or saved a plan) but never connected an AI. Their
 // plan waits in the chat or in first_plan; the single step is the connect
-// page of their own AI (addLinkFor), then "I connected" in that chat.
+// page of their own AI (addLinkFor), then "I connected" in that chat. When
+// no AI ever read their interview (no start_fetched), there is no plan to
+// connect for: the step is the interview page itself (19 Dec: 5 of the 6
+// founders who tapped an AI's button had no read).
 //
 // Who: a signed-in account with an interview_ai or interview_connect event
 // (funnel_event) or a first_plan, no connection (mcp_grant, but agent
@@ -18,7 +21,7 @@
 import { brandOf, type Brand } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { clientLabel, WELCOME_REPLY_TO } from "./connect-welcome";
-import { addPath, connectAiOf, CONNECT_PATH, type InterviewAi } from "./first-run";
+import { addPath, connectAiOf, CONNECT_PATH, FIRST_RUN_PATH, type InterviewAi } from "./first-run";
 import { notEvalUser } from "./evals";
 import { noOpenInvite } from "./onboarding";
 import { DEFAULT_LANG, fill, isLang, langTag, stringsOf, type Lang } from "./strings";
@@ -67,30 +70,35 @@ export async function addLinkFor(env: Pick<Env, "DB"> | D1Database, userId: stri
 }
 
 /** How far they got: a saved plan (first_plan), the plan in their chat
- *  (they clicked Claude's Add button: interview_connect), or only the
- *  interview opened (interview_ai is counted when its button is clicked,
- *  so it may not be finished) */
-export type ReminderStage = "plan" | "chat" | "started";
+ *  (they clicked Claude's Add button: interview_connect), the interview
+ *  read by their AI (start_fetched; it may not be finished), or only the
+ *  AI's button clicked (interview_ai) with no read we saw: not begun, as
+ *  far as we know (a cached copy or a pasted interview isn't seen, so the
+ *  email also says what to do with a plan they already have) */
+export type ReminderStage = "plan" | "chat" | "started" | "unread";
 
 /** The reminder, in their language. ai: their AI's name, null: not known */
 export function reminderEmail(brand: Brand, lang: Lang, o: { ai: string | null; link: string; stage: ReminderStage; stop: string }): { subject: string; text: string; look: Look } {
   const t = stringsOf(lang).connectMail;
   const v = { brand: brand.name, ai: o.ai ?? t.yourAi };
-  const button = fill(t.reminderButton, v);
+  const button = o.stage === "unread" ? t.reminderBeginButton : fill(t.reminderButton, v);
   const stop = `${t.stop}: ${o.stop}`;
   const [subject, first] =
     o.stage === "plan"
       ? [t.reminderPlanSubject, `${t.reminderPlan} ${fill(t.reminderStep, v)}`]
       : o.stage === "chat"
         ? [t.reminderSubject, `${fill(t.reminderInChat, v)} ${fill(t.reminderStep, v)}`]
-        : [t.reminderStartedSubject, fill(t.reminderStarted, v)];
+        : o.stage === "started"
+          ? [t.reminderStartedSubject, fill(t.reminderStarted, v)]
+          : [t.reminderBeginSubject, t.reminderBegin];
+  const then = o.stage === "unread" ? fill(t.reminderBeginThen, v) : fill(t.reminderThen, { said: t.iConnected });
   return {
     subject,
     text: `${first}
 
 ${button}: ${o.link}
 
-${fill(t.reminderThen, { said: t.iConnected })}
+${then}
 
 Jan
 
@@ -100,7 +108,7 @@ ${stop}
   };
 }
 
-type Row = { user_id: string; email: string; brand: string | null; lang: string | null; has_plan: number; in_chat: number };
+type Row = { user_id: string; email: string; brand: string | null; lang: string | null; has_plan: number; in_chat: number; was_read: number };
 
 export async function sendConnectReminders(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET">, now = Date.now()): Promise<number> {
   if (!env.RESEND_API_KEY || !env.BETTER_AUTH_SECRET) return 0;
@@ -114,7 +122,8 @@ export async function sendConnectReminders(env: Pick<Env, "DB" | "RESEND_API_KEY
            ) GROUP BY user_id
          )
          SELECT l.user_id, u.email, u.brand, COALESCE(pc.lang, sf.lang) AS lang, EXISTS (SELECT 1 FROM first_plan p WHERE p.user_id = l.user_id) AS has_plan,
-                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'interview_connect') AS in_chat
+                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'interview_connect') AS in_chat,
+                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'start_fetched') AS was_read
            FROM last l JOIN "user" u ON u.id = l.user_id LEFT JOIN plan_mail_code pc ON pc.user_id = l.user_id LEFT JOIN start_flow sf ON sf.user_id = l.user_id
           WHERE l.at <= ?1 AND l.at >= ?2
             AND u.emailVerified = 1 AND u.email IS NOT NULL AND u.email NOT LIKE '%@trial.invalid' AND ${notEvalUser("l.user_id")}
@@ -149,8 +158,9 @@ export async function sendConnectReminders(env: Pick<Env, "DB" | "RESEND_API_KEY
     }
     const lang: Lang = isLang(r.lang) ? r.lang : DEFAULT_LANG;
     const stop = await stopUrl(env.BETTER_AUTH_SECRET, r.user_id, brand);
-    const stage: ReminderStage = r.has_plan ? "plan" : r.in_chat ? "chat" : "started";
-    const mail = reminderEmail(brand, lang, { ai: ai ? AI_NAMES[ai] : null, link: addUrl(brand, ai), stage, stop });
+    const stage: ReminderStage = r.has_plan ? "plan" : r.in_chat ? "chat" : r.was_read ? "started" : "unread";
+    const link = stage === "unread" ? `https://${brand.siteDomain}${FIRST_RUN_PATH}` : addUrl(brand, ai);
+    const mail = reminderEmail(brand, lang, { ai: ai ? AI_NAMES[ai] : null, link, stage, stop });
     const got = await platformEmailOutcome(
       env.RESEND_API_KEY,
       { to: r.email, ...mail, brand, replyTo: WELCOME_REPLY_TO, textIsData: true, headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } },

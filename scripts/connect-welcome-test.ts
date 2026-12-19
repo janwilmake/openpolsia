@@ -258,15 +258,32 @@ Stop these reminders: https://firmkit.ai/weekly-review/stop/u.sig
   const none = reminderEmail(b, "en", { ai: null, link: "https://firmkit.ai/add", stage: "chat", stop: "https://x.example/s" });
   assert.equal(none.subject, "Start on your plan");
   assert.match(none.text, /^Your plan is in your chat with your AI\. Connect Firmkit and start on it with your AI\.\n\nConnect Firmkit: https:\/\/firmkit\.ai\/add\n/);
-  // Only the interview opened (counted on the button's click): it may not be finished, so nothing claims it is
+  // The interview read by their AI: it may not be finished, so nothing claims it is
   const started = reminderEmail(b, "en", { ai: "Claude", link: "https://firmkit.ai/add/claude", stage: "started", stop: "https://x.example/s" });
   assert.equal(started.subject, "Your plan is one step away");
   assert.match(started.text, /^Finish your interview with Claude, then connect Firmkit and start on your plan\.\n\nConnect Firmkit: https:\/\/firmkit\.ai\/add\/claude\n\nThen say "I connected" in the same chat\.\n/);
   assert.doesNotMatch(started.text, /saved|is done|is in your chat/);
+  // Only the button clicked, no read seen: the interview itself, and what to do with a plan they do have
+  const unread = reminderEmail(b, "en", { ai: "Claude", link: "https://firmkit.ai/start/interview", stage: "unread", stop: "https://x.example/s" });
+  assert.equal(unread.subject, "Let your AI make your plan");
+  assert.equal(
+    unread.text,
+    `Your AI asks you a few questions about your business or idea and makes a plan with you. Tap the button, choose Claude or Grok Bot and press send.
+
+Start the interview: https://firmkit.ai/start/interview
+
+Already have your plan in a chat? Ask there for the link to connect Firmkit.
+
+Jan
+
+Stop these reminders: https://x.example/s
+`
+  );
+  assert.deepEqual(unread.look.button, { label: "Start the interview", url: "https://firmkit.ai/start/interview" });
   const nl = reminderEmail(b, "nl", { ai: "Grok Bot", link: "https://firmkit.ai/add/grok-bot", stage: "plan", stop: "https://x.example/s" });
   assert.equal(nl.subject, "Je plan staat klaar");
   assert.match(nl.text, /^Je plan is bewaard\. Koppel Firmkit en begin er met Grok Bot aan\.\n\nKoppel Firmkit: https:\/\/firmkit\.ai\/add\/grok-bot\n\nZeg daarna "Ik heb gekoppeld" in dezelfde chat\.\n\nJan\n\nStop deze herinneringen: /);
-  for (const lang of LANG_CODES) for (const stage of ["plan", "chat", "started"] as const) {
+  for (const lang of LANG_CODES) for (const stage of ["plan", "chat", "started", "unread"] as const) {
     const r = reminderEmail(b, lang, { ai: null, link: "https://firmkit.ai/add", stage, stop: "https://x.example/s" });
     assert.doesNotMatch(r.text + r.subject + r.look.button!.label, /\{\w+\}/, lang);
   }
@@ -300,7 +317,7 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
   founder("r-back"); event("r-back", "interview_ai", "claude", T - 9 * DAY); plan("r-back", T - 2 * DAY);
   founder("r-conn"); event("r-conn", "interview_ai", "claude", T - 2 * DAY);
   main.prepare(`INSERT INTO mcp_grant (id, user_id, preset, client_id, client_name, created_at, revoked_at) VALUES ('g-rconn', 'r-conn', 'full', 'dcr-y', 'Claude', ?, ?)`).run(iso(T - DAY), iso(T - HOUR));
-  founder("r-token"); event("r-token", "interview_ai", "claude", T - 2 * DAY);
+  founder("r-token"); event("r-token", "interview_ai", "claude", T - 2 * DAY); event("r-token", "start_fetched", "claude", T - 2 * DAY);
   main.prepare(`INSERT INTO mcp_grant (id, user_id, preset, client_id, client_name, created_at) VALUES ('g-rtok', 'r-token', 'full', 'connection-token', 'Genspark (token)', ?)`).run(iso(T - DAY));
   founder("r-stop"); event("r-stop", "interview_ai", "claude", T - 2 * DAY);
   main.prepare(`INSERT INTO weekly_review_stop (user_id, at) VALUES ('r-stop', ?)`).run(iso(T));
@@ -316,14 +333,15 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
   main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_1', 'h1', 'c-rco', 'R-INV@example.com', 'member', 'r-co', ?, ?)`).run(iso(T - DAY), T + 30 * DAY);
   founder("r-invold"); event("r-invold", "interview_ai", "claude", T - 2 * DAY);
   main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_2', 'h2', 'c-rco', 'r-invold@example.com', 'member', 'r-co', ?, ?)`).run(iso(T - 9 * DAY), T - DAY);
-  founder("r-de"); event("r-de", "interview_ai", "claude", T - 2 * DAY);
+  founder("r-de"); event("r-de", "interview_ai", "claude", T - 2 * DAY); event("r-de", "start_fetched", "claude", T - 2 * DAY);
+  founder("r-unread", { brand: "firmkit" }); event("r-unread", "interview_ai", "grok-bot", T - 2 * DAY);
   main.prepare(`INSERT INTO start_flow (user_id, started_at, lang, updated_at) VALUES ('r-de', ?, 'de', ?)`).run(iso(T), iso(T));
 
   resend = [];
   const sent = await sendConnectReminders(env, T);
   const to = resend.map((r) => r.body.to[0]).sort();
-  assert.deepEqual(to, ["r-back", "r-claude", "r-de", "r-grok", "r-invold", "r-mailed", "r-nl", "r-token"].map((id) => `${id}@example.com`), "an open invite: not this; an expired one: as anyone");
-  assert.equal(sent, 8);
+  assert.deepEqual(to, ["r-back", "r-claude", "r-de", "r-grok", "r-invold", "r-mailed", "r-nl", "r-token", "r-unread"].map((id) => `${id}@example.com`), "an open invite: not this; an expired one: as anyone");
+  assert.equal(sent, 9);
   const of = (id: string) => resend.find((r) => r.body.to[0] === `${id}@example.com`)!;
 
   const c = of("r-claude");
@@ -347,8 +365,12 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
   assert.equal(of("r-nl").body.subject, "Je plan staat klaar");
   assert.match(of("r-nl").body.text, /Koppel OpenPolsia: https:\/\/openpolsia\.com\/add\/grok-bot\n\nZeg daarna "Ik heb gekoppeld" in dezelfde chat\./);
   assert.match(of("r-nl").body.html, /<html lang="nl"/);
-  assert.equal(of("r-de").body.subject, "Dein Plan ist nur einen Schritt entfernt", "the start flow's language; only opened");
+  assert.equal(of("r-de").body.subject, "Dein Plan ist nur einen Schritt entfernt", "the start flow's language; read, not finished as far as we know");
   assert.match(of("r-de").body.text, /^Beende dein Interview mit Claude, verbinde dann OpenPolsia und fang mit deinem Plan an\./);
+  assert.equal(of("r-unread").body.subject, "Let your AI make your plan", "no AI read it: the interview, not the connect page");
+  assert.match(of("r-unread").body.text, /\n\nStart the interview: https:\/\/firmkit\.ai\/start\/interview\n\nAlready have your plan in a chat\? /);
+  assert.ok(!of("r-unread").body.text.includes("/add"), "not the connect page");
+  assert.match(of("r-unread").body.html, /<a href="https:\/\/firmkit\.ai\/start\/interview"[^>]*>Start the interview<\/a>/, "the button");
   assert.deepEqual(main.prepare(`SELECT ai FROM connect_reminder WHERE user_id IN ('r-claude', 'r-grok', 'r-mailed') ORDER BY user_id`).all().map((r: any) => r.ai), ["claude", "grok-bot", null]);
 
   // The next hour: the early one's day has passed; nobody twice

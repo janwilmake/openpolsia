@@ -229,6 +229,8 @@ await test("the message the buttons fill in: only start.md's address, in every l
       // A version of the text in the link's path, so an AI's cached older start.md isn't used (18 Dec);
       // in the path, not a ?v=: Claude's web fetch drops the query
       assert.ok(m.includes(startSkillUrl(brand)) && new RegExp(`https://${brand.siteDomain.replace(/\./g, "\\.")}/start-[0-9a-f]{8}\\.md\\b`).test(m) && !m.includes("?v="), `${lang}: versioned link`);
+      // An AI that can't open the link interviews by itself: the founder has nothing to paste (19 Dec)
+      if (lang === "en") assert.ok(m.includes("don't stop: interview me yourself") && !/paste/i.test(m), "goes on without the link");
       assert.ok(m.includes(`https://${brand.siteDomain}/add`) && !m.includes(`https://${brand.siteDomain}/add/`), `${lang}: the copied message connects through the choice of AI`);
       for (const ai of ["claude", "grok-bot"] as const) {
         const mine = interviewMessage(brand, lang, ai);
