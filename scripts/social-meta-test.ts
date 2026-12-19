@@ -269,6 +269,30 @@ await test("off until each app's id and secret are set: connectSocial, disconnec
   setKeys(true);
 });
 
+await test("META_TEST_COMPANIES: only those companies get a link, an invite and a connected account; a link or sign-in made before it stops; other networks and connected accounts stay", async () => {
+  const linkedin = async () => (await tool("connectSocial", { network: "linkedin" })).json.error ?? "";
+  const before = await linkedin();
+  // Made while it was open, used after the switch
+  const early = (await tool("connectSocial", { network: "threads" })).json.url as string;
+  const started = await go("facebook");
+  for (const list of ["", "c2, c3"]) {
+    env.META_TEST_COMPANIES = list;
+    for (const network of ["threads", "instagram", "facebook"]) assert.match((await tool("connectSocial", { network })).json.error, /^Not available yet: /, network);
+    const rows = (await tool("listSocialAccounts")).json.accounts.filter((a: any) => ["threads", "instagram", "facebook"].includes(a.network));
+    assert.ok(rows.length === 3 && rows.every((a: any) => /pending approval/.test(a.status)));
+    assert.equal((await tool("inviteSocial", { name: "Anna", networks: ["instagram", "facebook"] })).isError, true);
+    assert.equal(await linkedin(), before, "another network isn't touched");
+  }
+  assert.equal((await call(early, { headers: { cookie: founder } })).status, 503);
+  seen.length = 0;
+  assert.equal((await callback("facebook", started.to.searchParams.get("state")!)).status, 503);
+  assert.equal(seen.length, 0, "no token fetched");
+  env.META_TEST_COMPANIES = "c9, c1";
+  for (const network of ["threads", "instagram", "facebook"]) assert.equal((await tool("connectSocial", { network })).isError, false, network);
+  delete env.META_TEST_COMPANIES;
+  main.exec("DELETE FROM social_connect_link; DELETE FROM social_oauth_state");
+});
+
 // ---------- Threads ----------
 
 const THREADS_USER = "17841400000000001";

@@ -310,6 +310,10 @@ export interface Env {
    *  secret Meta shows in its use case's settings. META_API_VERSION
    *  (vNN.N) overrides the Graph API version of Instagram and Facebook. */
   META_APP_ID?: string;
+  /** Until Meta's app review is done: the company ids (comma-separated) that
+   *  may connect Instagram, Facebook and Threads (social.ts connectOpen).
+   *  Empty: none. Delete it once approved: then every company can. */
+  META_TEST_COMPANIES?: string;
   META_APP_SECRET?: string;
   META_LOGIN_CONFIG_ID?: string;
   META_API_VERSION?: string;
