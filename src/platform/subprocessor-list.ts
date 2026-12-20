@@ -39,6 +39,10 @@ export interface Subprocessor extends Detail {
 const LISTED = "2026-12-13";
 /** Announced by email on 16 December 2026 (notice move-subprocessors-2027-01, 30 days) */
 const NOTICED = "2027-01-16";
+/** The registrar of the endings Cloudflare doesn't have: a separate controller
+ *  like Cloudflare's registrar, so not under the 30 days' notice of dpa.html
+ *  §5 (sub-processors); named before founders can buy one (OPENPROVIDER_OPEN; Jan, 20 Dec 2026) */
+const OPENPROVIDER_LISTED = "2026-12-20";
 
 const DETAILS: readonly Detail[] = [
   // ----- Our sub-processors (dpa.html §5): they process the data only for us -----
@@ -62,6 +66,7 @@ const DETAILS: readonly Detail[] = [
   // ----- Separate controllers (Jan, 15 Dec 2026): not our sub-processors; each decides on the data under its own
   // terms. Listed apart on the page. The switch still turns off those with an `off` (unchanged) -----
   { id: "cloudflare-registrar", row: "cloudflare-registrar", controller: true, uses: "Domains bought here: the registrant's contact details, under the registrar's and the registry's own terms", region: "US; the registry's country", listedFrom: LISTED, off: null, stays: "the registrant's own details, not its customers' data" },
+  { id: "openprovider", row: "openprovider", controller: true, uses: "Domains bought or moved here with an ending Cloudflare doesn't have (such as .nl or .eu): the registrant's contact details and, where the registry asks for it, the company's number, under the registrar's and the registry's own terms", region: "Netherlands; the registry's country", listedFrom: OPENPROVIDER_LISTED, off: null, stays: "the registrant's own details, not its customers' data" },
   { id: "google-signin", row: "google-signin", controller: true, uses: "Sign-in with Google, yours and your apps' customers', under Google's own terms", region: "US", listedFrom: LISTED, off: "Sign-in with Google in its apps (email links still work)" },
   { id: "google-ads", row: "ads", controller: true, uses: "Only when a company runs ads: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under each network's advertiser terms. A customer list uploaded for an audience would make the network our sub-processor; we don't offer that", region: "US", listedFrom: LISTED, off: "New ads on Google" },
   { id: "meta-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Meta" },

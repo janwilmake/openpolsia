@@ -206,7 +206,7 @@ await test("the list: unique ids, each row's text and region once, Cloudflare an
   assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare", "anthropic", "openai", "google-ai"], "flip dpa as DPAs are signed: then change this line");
 });
 
-await test("/security: every processor in its table, or waiting for its 30 days' notice; today exactly the rows of 13 December", async () => {
+await test("/security: every processor in its table, or waiting for its 30 days' notice; today exactly the rows of 13 December and Openprovider", async () => {
   const html = readFileSync(join(ROOT, "public/security.html"), "utf8");
   assert.ok(html.includes("{{SUBPROCESSORS}}"), "the table's rows come from subprocessors.ts");
   assert.doesNotMatch(html, /<td>(Twilio|Resend|Stripe)<\/td>/, "no row written by hand");
@@ -220,14 +220,15 @@ await test("/security: every processor in its table, or waiting for its 30 days'
     if (on) assert.ok(table.includes(s.name), `${s.id} on /security`);
     else console.log(`     not on the page yet (${s.listedFrom ?? "no notice sent"}): ${s.id}`);
   }
-  // Changing the published list takes 30 days' notice by email (dpa.html §5): these are the rows of 13 December 2026,
+  // Changing the published list takes 30 days' notice by email (dpa.html §5): these are the rows of 13 December 2026
+  // and Openprovider, a separate controller (from 20 December 2026, with the release),
   // the separate controllers (Jan, 15 Dec 2026) apart under their own heading, after the sub-processors
   const rows = [...table.matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(rows, ["Cloudflare", "Anthropic, OpenAI, Google", "Stripe", "Resend", "Twilio", "Cloudflare Registrar and the registry", "Google", "Google Ads, Meta, Snap, Microsoft Advertising"]);
+  assert.deepEqual(rows, ["Cloudflare", "Anthropic, OpenAI, Google", "Stripe", "Resend", "Twilio", "Cloudflare Registrar and the registry", "Openprovider and the registry", "Google", "Google Ads, Meta, Snap, Microsoft Advertising"]);
   const heading = table.indexOf(`<tr><th colspan="3">${CONTROLLERS_HEADING}</th></tr>`);
   assert.ok(heading > table.indexOf("<td>Twilio") && heading < table.indexOf("Cloudflare Registrar"), "the controllers apart, under their heading");
   for (const s of SUBPROCESSORS) if (s.controller && table.includes(`<td>${s.name}`)) assert.ok(table.indexOf(`<td>${s.name}`, heading) > heading, `${s.id}: under the controllers' heading`);
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.controller).map((s) => s.id).sort(), ["cloudflare-registrar", "google-ads", "google-apis", "google-signin", "meta-ads", "microsoft-ads", "microsoft-signin", "snap-ads", "tiktok-ads"]);
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.controller).map((s) => s.id).sort(), ["cloudflare-registrar", "google-ads", "google-apis", "google-signin", "meta-ads", "microsoft-ads", "microsoft-signin", "openprovider", "snap-ads", "tiktok-ads"]);
   assert.ok(!SUBPROCESSORS.some((s) => /deepgram/i.test(s.id + s.name)), "Deepgram: Cloudflare-hosted on Workers AI, under Cloudflare's DPA");
   assert.match(table, /Workers AI[^<]*Deepgram/, "Cloudflare's row says it hosts Deepgram's models");
   assert.match(table, /Separate controllers/);
@@ -235,10 +236,12 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   // the ones the email of 16 December 2026 announced, 30 days ahead
   // (notice move-subprocessors-2027-01): from 16 January 2027
   const at = (iso: string) => [...subprocessorRows(Date.parse(iso)).matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), ["whatsapp", "microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"]));
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["whatsapp", "2027-01-16"], ["openprovider", "2026-12-20"], ...["microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"])]);
   assert.ok(!at("2099-01-01").some((r) => /Claude/.test(r)), "our own Claude isn't a sub-processor (Jan, 20 Dec 2026)");
   const today = rows.filter((r) => !r.startsWith("W (") && !r.startsWith("Wilmake"));
   const firstController = today.indexOf("Cloudflare Registrar and the registry");
+  // Openprovider, the second registrar: a separate controller next to the first (dpa.html §5)
+  assert.deepEqual(at("2026-12-19T23:59:59Z"), today.filter((r) => !r.startsWith("Openprovider")));
   assert.deepEqual(at("2027-01-15T23:59:59Z"), today, "the list doesn't change before the day");
   const later = [...today.slice(0, firstController), "Meta (WhatsApp)", ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
   assert.deepEqual(at("2027-01-16T00:00:00Z"), later);
