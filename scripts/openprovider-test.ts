@@ -866,7 +866,11 @@ await test("who may hold one: .eu and .fr only in Europe, .fr and .at with a fir
   assert.match((await why("nieuw.eu", { country: "CH", state: "ZH" }))!, /holder with an address in the EU/);
   assert.match((await why("nieuw.fr", { country: "GB", state: "Kent" }))!, /or Switzerland/);
   assert.match((await why("nieuw.fr", { name: "A. Lovelace", organization: "Acme" }))!, /first name in full/);
-  for (const name of ["A Lovelace", "J.P. Huber", "J.P Huber"]) assert.match((await why("nieuw.at", { name }))!, /first name in full/, name);
+  for (const name of ["A Lovelace", "J.P. Huber", "J.P Huber", "J-P. Huber", "J.-P. Huber"]) assert.match((await why("nieuw.at", { name }))!, /first name in full/, name);
+  for (const name of ["Bo Li", "Al Novak", "Jan-Peter Huber", "Li Huber"]) {
+    assert.equal(await why("nieuw.at", { name }), undefined, name);
+    db.exec("DELETE FROM domain_registration");
+  }
   assert.match((await why("nieuw.fr", {}))!, /companies only/);
   assert.equal(await why("nieuw.fr", { country: "RE", state: "Reunion", organization: "Acme" }), undefined);
   db.exec("DELETE FROM domain_registration");

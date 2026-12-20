@@ -49,7 +49,7 @@ export interface Ending {
 export const ENDINGS: Record<string, Ending> = {
   nl: { registry: "SIDN", termsUrl: "https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants", moveIn: true },
   eu: { registry: "EURid", termsUrl: "https://eurid.eu/en/document-repository/", holderIn: EEA, after: "EURid may email the holder to check who they are: answer in time, or the domain is suspended and can be deleted, without a refund." },
-  be: { registry: "DNS Belgium", termsUrl: "https://www.dnsbelgium.be/en/terms-and-conditions-be-domain-names", after: "DNS Belgium may ask the holder to prove who they are: within 14 days, or the domain is deleted, without a refund." },
+  be: { registry: "DNS Belgium", termsUrl: "https://www.dnsbelgium.be/en/terms-and-conditions-be-domain-names", after: "DNS Belgium may ask the holder to prove who they are: the domain only works after that, and without an answer within 14 days it is deleted, without a refund." },
   de: {
     registry: "DENIC",
     termsUrl: "https://www.denic.de/en/domain-terms-and-conditions/",
@@ -65,9 +65,9 @@ export const ENDINGS: Record<string, Ending> = {
     companyOnly: true,
     after: "Afnic may ask the holder to prove who they are: without an answer the domain is blocked."
   },
-  at: { registry: "nic.at", termsUrl: "https://www.nic.at/en/terms", fullName: true, zoneFirst: true, after: "nic.at may want proof of who the holder is: we email you then, answer within 21 days, or the domain is lost, without a refund." },
-  ch: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH may ask the holder to prove their details: without an answer the domain is revoked, without a refund." },
-  li: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH may ask the holder to prove their details: without an answer the domain is revoked, without a refund." },
+  at: { registry: "nic.at", termsUrl: "https://www.nic.at/en/terms", fullName: true, zoneFirst: true, after: "nic.at may want proof of who the holder is: they email the holder, or we email you. Answer within 21 days, or the domain is lost, without a refund." },
+  ch: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
+  li: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
   pl: { registry: "NASK", termsUrl: "https://www.dns.pl/en/pl_domain_name_regulations", zoneFirst: true, after: "NASK emails the holder a standard message about an agreement within 30 days: nothing to do." },
   cz: { registry: "CZ.NIC", termsUrl: "https://www.nic.cz/en/domains/for-holders/rules-and-policies/", fullName: true, after: "CZ.NIC may email the holder to check their details: without an answer the domain is cancelled." },
   si: { registry: "Register.si", termsUrl: "https://www.register.si/en/general-terms/", zoneFirst: true }
@@ -371,7 +371,7 @@ export function holderProblem(c: RegistrantContact, domain: string): string | nu
   if (!r) return null;
   if (r.holderIn && !r.holderIn.includes(c.countryCode.toUpperCase())) return `A ${r.ending} domain needs a holder with an address in ${r.holderIn.includes("CH") ? "the EU, Iceland, Liechtenstein, Norway or Switzerland" : "the EU, Iceland, Liechtenstein or Norway"}.`;
   if (r.companyOnly && !c.organization) return `A ${r.ending} domain is sold here to companies only: fill in the organization.`;
-  if (r.fullName && /^(\p{L}\.)*\p{L}?\.?$/u.test(c.name.trim().split(/\s+/)[0])) return `Write the holder's first name in full: the ${r.ending} registry doesn't take initials.`;
+  if (r.fullName && /^\p{L}\.?([.-]+\p{L}\.?)*$/u.test(c.name.trim().split(/\s+/)[0])) return `Write the holder's first name in full: the ${r.ending} registry doesn't take initials.`;
   if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return `The ${r.ending} registry wants a street address, not a PO box.`;
   if (!streetParts(c.street)) return `Write the street with its house number, like "Kerkstraat 12 A": Openprovider needs it.`;
   return null;
