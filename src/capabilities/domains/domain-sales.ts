@@ -1406,10 +1406,10 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
   const madeZone = (id: string) => env.DB.prepare(`UPDATE domain_registration SET zone_id = ? WHERE id = ?`).bind(id, c.id).run();
   const r = await registerDomain(env, sandbox, { domain: c.domain, years: c.years, contact, madeZone });
   if (r.ok && r.result) {
-    // Taken by the registry, so nobody had it: what other companies left on
-    // the name goes now, also while the registry still works on it
-    // (connecting does the same again, also when this didn't succeed)
-    if (!sandbox && atOpenprovider(c.domain)) await releaseClaims(env, c, { until: new Date(Date.now() + 3600_000).toISOString(), again: false }).catch((e) => console.log("claims not released yet", String(e).slice(0, 120)));
+    // Registered, so nobody had it: what other companies left on the name
+    // goes now. Still busy: not yet, the registry can refuse it (connecting
+    // does the same once it is registered)
+    if (!sandbox && atOpenprovider(c.domain) && r.result.state === "succeeded") await releaseClaims(env, c, { until: new Date(Date.now() + 3600_000).toISOString(), again: false }).catch((e) => console.log("claims not released yet", String(e).slice(0, 120)));
     return afterWorkflow(env, c, r.result);
   }
   // Unreachable, 5xx, 408, 429: it may have started, or not; the tick reads
