@@ -319,6 +319,10 @@ export interface Env {
    *  may connect Instagram, Facebook and Threads (social.ts connectOpen).
    *  Empty: none. Delete it once approved: then every company can. */
   META_TEST_COMPANIES?: string;
+  /** Until Firmkit's own live test of Google Business Profile is done: the
+   *  company ids (comma-separated) that may connect it (social.ts
+   *  connectOpen). Empty: none. Delete it to open it to every company. */
+  GBP_TEST_COMPANIES?: string;
   META_APP_SECRET?: string;
   META_LOGIN_CONFIG_ID?: string;
   META_API_VERSION?: string;

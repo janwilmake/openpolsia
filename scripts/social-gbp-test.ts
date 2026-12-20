@@ -283,6 +283,24 @@ await test("Google Business Profile is off until GBP_CLIENT_ID and GBP_CLIENT_SE
   setKeys(true);
 });
 
+await test("GBP_TEST_COMPANIES: only those companies can connect it (our own live test first); unset, every company", async () => {
+  const NA = "Not available yet: Google Business Profile API access pending.";
+  env.GBP_TEST_COMPANIES = "other";
+  const r = await tool("connectSocial", { network: "gbp" });
+  assert.equal(r.isError, true);
+  assert.ok(r.json.error.startsWith(NA), r.json.error);
+  assert.equal((await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "gbp").status, NA);
+  assert.equal((await pickInChatEarly()).json.error, NA, "the chat's pick too");
+  env.GBP_TEST_COMPANIES = "other, c1";
+  assert.equal((await tool("connectSocial", { network: "gbp" })).isError, false);
+  assert.equal((await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "gbp").status, "not connected");
+  env.GBP_TEST_COMPANIES = undefined;
+  assert.equal((await tool("connectSocial", { network: "gbp" })).isError, false);
+});
+function pickInChatEarly() {
+  return tool("pickSocialAccount", { location: "9001" });
+}
+
 // ---------- Sign-in and the location ----------
 
 await test("sign-in: straight to Google with PKCE S256, offline access, the one scope and the exact redirect URI; an unticked permission stores nothing", async () => {

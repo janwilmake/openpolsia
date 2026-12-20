@@ -1101,7 +1101,7 @@ export function gbpPickTools(ctx: ToolContext) {
         const env = ctx.env;
         const userId = ctx.mcp?.userId;
         if (!env || !userId) return { error: "Picking a location is for connected agents (MCP) only." };
-        if (!socialAvailable(env, "gbp")) return { error: notAvailable("gbp") };
+        if (!connectOpen(env, "gbp", ctx.companyId)) return { error: notAvailable("gbp") };
         const row = await env.DB.prepare(
           `SELECT id, user_id, link_hash, company_id, owner_id, pages_enc, expires_at FROM social_page_choice WHERE network = 'gbp' AND user_id = ? AND company_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1`
         )
