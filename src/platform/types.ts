@@ -229,13 +229,11 @@ export interface Env {
    *  one advertiser per ad account, so every other company needs an account
    *  of its own there. Unset: nobody's ads use a shared account. */
   ADS_SHARED_ACCOUNT_COMPANY?: string;
-  /** The ad balance (ads-balance.ts): the BV's own Stripe account (secret
-   *  key, publishable key, its webhook's secret for /api/webhooks/ads-stripe).
-   *  ADS_STRIPE_TAX "1": VAT by Stripe Tax on the monthly invoices. */
+  /** Ads' identity checks and fraud warnings (ads-balance.ts, ads-kyc.ts): the BV's own Stripe account (secret
+   *  key, publishable key, its webhook's secret for /api/webhooks/ads-stripe). */
   ADS_STRIPE_SECRET_KEY?: string;
   ADS_STRIPE_PUBLISHABLE_KEY?: string;
   ADS_STRIPE_WEBHOOK_SECRET?: string;
-  ADS_STRIPE_TAX?: string;
   /** The ads' person keys (ads-risk.ts: ID, cards, email hashed with it). Never rotated: a new one unlinks every ban */
   ADS_PERSON_SECRET?: string;
   /** Google Ads: the service account's JSON key (secret) of the Cloud

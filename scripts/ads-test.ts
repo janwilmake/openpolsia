@@ -14,7 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { createTopUp, refundTopUps, refundEnded, topUpFromWallet, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany, balanceView } from "../src/capabilities/ads/ads-balance";
+import { campaignMoney, payCampaign, returnUnused, sweepUnused, markEnded, setBusinessNumbers, closeMonth, closeMonths, balanceView } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
 import { handleAdsAdmin } from "../src/capabilities/ads/ads-admin";
 import { handleMetaMedia } from "../src/capabilities/social/social-meta";
@@ -196,14 +196,14 @@ function fresh(walletUsd = 500, walletAgeDays = 10) {
     INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES ('ofac', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('ofac_alt', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('eu', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('uk', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('un', '2026-01-01T00:00:00.000Z', 1, '${now}');
   `);
   setPaid(db, "u1");
-  // The company's ad balance at the BV (ads-balance.ts), paid some days ago
+  // Held for the company's ads already (ads-balance.ts): its campaigns reserve from it first, then from the founder's balance
   if (walletUsd) db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', ?, 'topup:cs_test', ?)`).run(walletUsd * 1_000_000, new Date(Date.now() - walletAgeDays * DAY).toISOString());
   const r2 = new FakeR2();
   r2.objects.set("c1/files/ads/hero.jpg", { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), contentType: "image/jpeg" });
   return { db, d1: fakeD1(db), r2 };
 }
 const balance = (db: DatabaseSync) => Number((db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS b FROM ad_balance_ledger WHERE user_id = 'u1' AND company_id = 'c1'`).get() as any).b) / 1e6;
-/** The ad balance: the campaign's reservation, then all of it back, once */
+/** The ads ledger: the campaign's reservation, then all of it back, once */
 const reservedThenReleased = (d: { db: DatabaseSync }) => {
   const l = ledger(d.db);
   assert.deepEqual(l.map((x) => x.kind), ["reserve", "release"]);
@@ -223,6 +223,8 @@ function env(d: ReturnType<typeof fresh>, more: Record<string, string> = {}) {
     BETTER_AUTH_SECRET: "test-auth-secret",
     ADS: "acme,beta",
     ADS_SHARED_ACCOUNT_COMPANY: "c1",
+    ADS_STRIPE_SECRET_KEY: "sk_test_bv",
+    BV_FROM: "2026-01-01T00:00:00Z",
     GOOGLE_ADS_SA_JSON: SA,
     GOOGLE_ADS_LOGIN_CUSTOMER_ID: "6346555786",
     GOOGLE_ADS_CUSTOMER_ID: "6154542647",
@@ -249,7 +251,7 @@ interface Call {
 const formOf = (x: Call) => new Response(x.raw, { headers: { "content-type": String(x.headers.get("content-type")) } }).formData();
 let calls: Call[] = [];
 const emails: any[] = [];
-const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string; card?: { fingerprint: string; funding: string }; docNumber?: string; customers?: any[] } = { calls: [], refunds: [] };
+const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string; card?: { fingerprint: string; funding: string }; docNumber?: string } = { calls: [], refunds: [] };
 /** A Stripe-signed webhook request for the BV's endpoint */
 async function stripeHook(event: unknown, secret = "whsec_bv"): Promise<Request> {
   const payload = JSON.stringify(event);
@@ -487,13 +489,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const f = new URLSearchParams(req.method === "POST" ? body : url.search.slice(1));
     stripe.calls.push({ method: req.method, path: url.pathname, form: f, key: req.headers.get("idempotency-key") });
     const p = url.pathname;
-    if (p === "/v1/customers/search") return Response.json({ data: stripe.customers || [] });
-    if (p === "/v1/customers/cus_found") return Response.json({ id: "cus_found" });
-    if (p === "/v1/customers") return Response.json({ id: "cus_bv1" });
     if (p === "/v1/identity/verification_sessions") return Response.json({ id: "vs_1", url: "https://verify.stripe.com/x" });
     if (p === "/v1/identity/verification_sessions/vs_1") return Response.json({ id: "vs_1", status: "verified", verified_outputs: stripe.identity, last_verification_report: { document: { issuing_country: stripe.docCountry || "NL", ...(stripe.docNumber ? { number: stripe.docNumber } : {}) } } });
     if (p === "/v1/identity/verification_sessions/vs_1/redact") return Response.json({ id: "vs_1", redaction: { status: "processing" } });
-    if (p.startsWith("/v1/customers/") && p.endsWith("/tax_ids")) return Response.json({ id: "txi_1" });
     if (p === "/v1/checkout/sessions") return Response.json({ id: `cs_${stripe.calls.length}`, url: "https://checkout.stripe.com/c/pay/x" });
     if (p === "/v1/refunds" && req.method === "POST") {
       const r = { id: `re_${stripe.refunds.length + 1}`, amount: Number(f.get("amount")), payment_intent: f.get("payment_intent"), status: "succeeded", metadata: { ads_pending: f.get("metadata[ads_pending]") } };
@@ -503,15 +501,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json(r);
     }
     if (p === "/v1/refunds" && req.method === "GET") return Response.json({ data: stripe.refunds.filter((r) => !url.searchParams.get("payment_intent") || r.payment_intent === url.searchParams.get("payment_intent")) });
-    if (p === "/v1/invoices/search") return Response.json({ data: [] });
-    if (p === "/v1/invoices") return Response.json({ id: "in_1", status: "draft" });
-    if (p === "/v1/invoiceitems") return Response.json({ id: `ii_${stripe.calls.length}` });
-    if (p === "/v1/invoices/in_1/lines") return Response.json({ data: [] });
-    if (p === "/v1/invoices/in_1" && req.method === "GET") return Response.json({ id: "in_1", status: "draft", customer: "cus_bv1" });
     if (p.startsWith("/v1/payment_intents/")) return Response.json({ id: p.split("/").pop(), metadata: p.includes("ads") ? { ads_topup: "1" } : {}, latest_charge: { id: "ch_x", payment_method_details: { type: "card", card: stripe.card || { fingerprint: "fp_test", funding: "credit" } } } });
-    if (p === "/v1/invoiceitems" && req.method === "GET") return Response.json({ data: [], has_more: false });
-    if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", status: "open", total: 1310, total_excluding_tax: 1100 });
-    if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid", total: 1310, total_excluding_tax: 1100 });
     return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
   }
   if (url.hostname === "api.resend.com") {
@@ -661,7 +651,7 @@ await test("Google, ADS_LIVE off: approval reserves the total cap, makes the cam
   const e = env(d);
   const row = await approved(e);
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.match((out as any).result, /paused, \$110\.00 reserved.*go live once we enable them/);
+  assert.match((out as any).result, /paused, \$110\.00 set aside from your balance.*go live once we enable them/);
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.status, "paused");
   assert.equal(c.pause_reason, "waiting");
@@ -701,7 +691,7 @@ await test("the wallet short: nothing reserved or made, approved with the reason
   const e = env(d);
   const row = await approved(e);
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.match((out as any).result, /Approved\. It didn't launch yet: The ad balance has \$50\.00; this campaign reserves \$110\.00/);
+  assert.match((out as any).result, /Approved\. It didn't launch yet: The balance has \$0\.00 that can pay for ads, and this campaign needs \$60\.00/);
   assert.equal(calls.filter((x) => x.url.hostname === "googleads.googleapis.com").length, 0);
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.status, "approved");
@@ -851,7 +841,7 @@ await test("Meta: our EUR account at a fixed rate (budgets in EUR cents, spend b
   const e = env(d);
   const row = await approved(e, metaDraft);
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.match((out as any).result, /reserved/);
+  assert.match((out as any).result, /set aside/);
   let c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.match(c.last_error || "", /waits for our Facebook Page/);
   const adset = new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/adsets"))!.body);
@@ -999,7 +989,7 @@ await test("Google Performance Max: one atomic Mutate, everything PAUSED, Maximi
   net.googleTextAssets = [];
   // Approved: reserved, made PAUSED, waits (ADS_LIVE off)
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.match((out as any).result, /reserved/);
+  assert.match((out as any).result, /set aside/);
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.status, "paused");
   assert.equal(c.pause_reason, "waiting");
@@ -1171,7 +1161,7 @@ await test("Snapchat: the admin's code gives a refresh token stored sealed; an a
   const snapDraft = { ...googleDraft, network: "snapchat", headlines: ["Invoices done in 5 minutes"], descriptions: [], keywords: undefined, image: "ads/hero.jpg", dailyBudgetUsd: 10 };
   const row = await approved(e, snapDraft);
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.match((out as any).result, /reserved/);
+  assert.match((out as any).result, /set aside/);
   assert.equal(net.snapRefresh, "snap-refresh-from-code", "the stored refresh token is used");
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.status, "paused");
@@ -1408,7 +1398,7 @@ await test("Meta video: sent by our signed link once its bytes match the approva
   const r2 = await approved(e2, { ...meta, headlines: ["Hi"], videos: ["ads/story.mp4"] });
   net.metaVideoStatus["701"] = "error";
   const o2 = await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
-  assert.match((o2 as any).result, /^Approved, but it didn't start: Meta refused the video ads\/story\.mp4: Unsupported video codec\. Export the video again \(MP4, H\.264\) and propose a new campaign with it\. The campaign is stopped; its reservation went back to the ad balance\.$/);
+  assert.match((o2 as any).result, /^Approved, but it didn't start: Meta refused the video ads\/story\.mp4: Unsupported video codec\. Export the video again \(MP4, H\.264\) and propose a new campaign with it\. The campaign is stopped; its money went back to the founder's balance\.$/);
   const c2 = (await getCampaign(e2.DB, "c1", r2.id))!;
   assert.equal(c2.status, "closed");
   assert.equal(c2.pause_reason, "video");
@@ -1783,7 +1773,7 @@ await test("Microsoft: the admin's code gives a refresh token stored sealed, rol
   // The first access token expired at once: a refresh with the stored token, which rolls
   await new Promise((r) => setTimeout(r, 1100));
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.match((out as any).result, /reserved/, JSON.stringify(out));
+  assert.match((out as any).result, /set aside/, JSON.stringify(out));
   assert.deepEqual(ms.refreshes.slice(0, 1), ["ms-refresh-1"]);
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.deepEqual(JSON.parse(c.ext), { account: "189418403", campaign: "5551", adGroup: "5552", ad: "5553", targets: "1" });
@@ -1824,182 +1814,41 @@ await test("Microsoft: the admin's code gives a refresh token stored sealed, rol
   setRatesForTests(null);
 });
 
-// ---------- The ad balance (the BV's Stripe) ----------
+// ---------- VAT, and the month's end ----------
 
-await test("the ad balance: a top-up by the BV's Checkout (a deposit, no VAT), credited once from the signed webhook; the $5,000 cap per founder; refunds within 14 days to the card, booked once; a dispute freezes and pauses; ending refunds the rest; a former owner's balance goes back", async () => {
-  reset();
-  stripe.calls = [];
-  stripe.refunds = [];
-  const d = fresh(0);
-  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1" });
-  // Only the owner, within the cap
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u2", usd: 100, returnOrigin: "https://openpolsia.com" })) as any).error, /Only the company's owner/);
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 5 })) as any).error, /amountUsd: 10 to 2000/);
-  const t = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "https://openpolsia.com", method: "card" });
-  assert.ok(t.ok, (t as any).error);
-  const cs = stripe.calls.find((x) => x.path === "/v1/checkout/sessions")!.form;
-  assert.equal(cs.get("line_items[0][price_data][unit_amount]"), "20000");
-  assert.equal(cs.get("line_items[0][price_data][currency]"), "usd");
-  assert.equal(cs.get("payment_method_types[0]"), "card");
-  assert.equal(cs.get("payment_method_options[card][request_three_d_secure]"), "any", "3D Secure on every card top-up");
-  assert.equal(cs.get("metadata[ads_topup]"), "1");
-  assert.match(String(cs.get("payment_intent_data[description]")), /VAT is invoiced monthly on use/);
-  assert.equal(cs.get("customer"), "cus_bv1");
-  const sid = (d.db.prepare(`SELECT id FROM ad_topup`).get() as any).id;
-  // The cap counts open top-ups too
-  d.db.prepare(`UPDATE ad_topup SET amount_cents = 490000 WHERE id = ?`).run(sid);
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "x", method: "ideal" })) as any).error, /At most \$5000/);
-  d.db.prepare(`UPDATE ad_topup SET amount_cents = 20000 WHERE id = ?`).run(sid);
-  // A forged webhook does nothing; the signed one credits once
-  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: sid, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 20000, payment_intent: "pi_1" } } }, "whsec_wrong"), e)).status, 400);
-  assert.equal(balance(d.db), 0);
-  const paid = { type: "checkout.session.completed", data: { object: { id: sid, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 20000, payment_intent: "pi_1" } } };
-  assert.equal((await handleAdsStripeWebhook(await stripeHook(paid), e)).status, 200);
-  await handleAdsStripeWebhook(await stripeHook(paid), e);
-  assert.equal(balance(d.db), 200);
-  // Fresh money doesn't run ads at once (cleared funds), but reserves
-  const row = await approved(e);
-  await approveCampaign(e, "c1", row.id, row.spec_hash);
-  const c = (await getCampaign(e.DB, "c1", row.id))!;
-  assert.equal(c.funding, "balance");
-  assert.equal(c.pause_reason, "waiting");
-  assert.equal(balance(d.db), 90);
-  // Refund within 14 days: only what is unused, to the card, booked once (the webhook sees the same refund)
-  const r = await refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true });
-  assert.equal(r.refundedUsd, 90);
-  assert.equal(stripe.refunds[0].payment_intent, "pi_1");
-  assert.equal(stripe.refunds[0].amount, 9000);
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refunded", data: { object: { id: "ch_1", payment_intent: "pi_1" } } }), e);
-  assert.equal(balance(d.db), 0, "one debit per refund");
-  // Older than 14 days: nothing now (only when the service ends)
-  d.db.prepare(`UPDATE ad_topup SET paid_at = '2026-01-01T00:00:00.000Z'`).run();
-  d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'adjustment', 50000000, 'adj:1', '2026-01-01')`).run();
-  assert.equal((await refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true })).refundedUsd, 0);
-  // A dispute: debited, frozen, running campaigns paused, nothing launches or refunds
-  d.db.prepare(`UPDATE ad_campaign SET status = 'active', live = 1, pause_reason = NULL WHERE id = ?`).run(row.id);
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_1", payment_intent: "pi_1", amount: 20000 } } }), e);
-  assert.equal((await getCampaign(e.DB, "c1", row.id))!.pause_reason, "dispute");
-  await assert.rejects(refundTopUps(e, "c1", "u1", { reason: "ended", recentOnly: false }), /frozen/);
-  // Won: credited back, unfrozen by a person (here: the test)
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.closed", data: { object: { id: "dp_1", payment_intent: "pi_1", status: "won" } } }), e);
-  d.db.exec(`UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
-  // Ending: every campaign stops; once closed, the rest goes back to the top-ups (any age)
-  await markEnded(e.DB, "c1", "ended by the founder");
-  await stopCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder");
-  await adsTick(e, Date.now() + 4 * DAY);
-  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "closed");
-  // The top-up's unrefunded $110 went back to its card; the $50 admin adjustment has no card to go to
-  assert.equal(balance(d.db), 50);
-  assert.deepEqual(stripe.refunds.map((x) => x.amount), [9000, 11000]);
-  assert.ok(stripe.refunds.length >= 2);
-  // A new campaign can't reserve after the end
-  const r2 = await approved(e);
-  assert.match(((await approveCampaign(e, "c1", r2.id, r2.spec_hash)) as any).result, /ended or its ad balance is frozen/);
-  // A former owner's balance (the company changed owner): back to their card, never the new owner's to spend
-  reset();
-  stripe.refunds = [];
-  const d2 = fresh(0);
-  const e2 = env(d2, { ADS_STRIPE_SECRET_KEY: "sk_test_bv" });
-  d2.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_old', 'c1', 'u1', 30000, 'usd', 'paid', 'pi_old', '2026-01-01', '2026-01-01');
-    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 300000000, 'topup:cs_old', '2026-01-01');
-    UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
-  await adsTick(e2);
-  assert.deepEqual(stripe.refunds.map((x) => [x.payment_intent, x.amount]), [["pi_old", 30000]]);
-  assert.equal(balance(d2.db), 0);
-});
-
-await test("the review's cases: two top-ups at once can't pass the cap; a refund cut off after Stripe took it is booked once (webhook or sweep); a failed refund goes back on the balance; a dispute before its top-up is retried; a deleted company's ads stop and its balance is refunded", async () => {
-  reset();
-  stripe.calls = [];
-  stripe.refunds = [];
-  const d = fresh(0);
-  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv" });
-  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 3000000000, 'topup:cs_big', '2026-01-01')`);
-  const both = await Promise.all([createTopUp(e, { companyId: "c1", userId: "u1", usd: 1500, returnOrigin: "x" }), createTopUp(e, { companyId: "c1", userId: "u1", usd: 1500, returnOrigin: "x" })]);
-  assert.equal(both.filter((x) => x.ok).length, 1, "only one fits under $5,000");
-  // A refund cut off after Stripe took it: the pending debit stays, the webhook renames it (one debit)
-  d.db.exec(`DELETE FROM ad_balance_ledger; DELETE FROM ad_topup;
-    INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_a', 'c1', 'u1', 10000, 'usd', 'paid', 'pi_a', '${new Date().toISOString()}', '${new Date().toISOString()}');
-    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 100000000, 'topup:cs_a', '${new Date().toISOString()}')`);
-  stripe.cutOff = true;
-  await assert.rejects(refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true }));
-  stripe.cutOff = false;
-  assert.equal(balance(d.db), 0, "the pending debit stays (Stripe may have refunded)");
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refunded", data: { object: { id: "ch_a", payment_intent: "pi_a" } } }), e);
-  assert.equal(balance(d.db), 0, "booked once, not twice");
-  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE kind = 'refund'`).get() as any).n, 1);
-  // It failed at the bank later: back on the balance, once
-  const failed = { type: "charge.refund.updated", data: { object: { ...stripe.refunds[0], status: "failed" } } };
-  await handleAdsStripeWebhook(await stripeHook(failed), e);
-  await handleAdsStripeWebhook(await stripeHook(failed), e);
-  assert.equal(balance(d.db), 100);
-  // A dispute that comes before its top-up was credited: Stripe sends it again (not a 200)
-  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_x", payment_intent: "pi_ads_unknown", amount: 100 } } }), e)).status, 500);
-  // ... a dispute on another charge of the BV's: not ours, answered
-  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_y", payment_intent: "pi_other", amount: 100 } } }), e)).status, 200);
-  // A top-up whose row kept its claim id (the rename was cut off): found by the claim in the session, credited
-  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at) VALUES ('pending:abc', 'c1', 'u1', 1000, 'usd', 'open', '${new Date().toISOString()}')`);
-  const before0 = balance(d.db);
-  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: "cs_lost", metadata: { ads_topup: "1", ads_claim: "pending:abc" }, payment_status: "paid", amount_total: 1000, payment_intent: "pi_lost" } } }), e)).status, 200);
-  assert.equal(balance(d.db), before0 + 10);
-  // ... and one with no row at all: Stripe is asked to send it again
-  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: "cs_none", metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 1000 } } }), e)).status, 500);
-  d.db.exec(`DELETE FROM ad_topup WHERE id = 'cs_lost'; DELETE FROM ad_balance_ledger WHERE ref = 'topup:cs_lost'`);
-  // The company is deleted: its ads end, the balance goes back to its card
-  await endCompanyAds(e, "c1", "company deleted");
-  d.db.exec(`DELETE FROM "company" WHERE id = 'c1'`);
-  const before = stripe.refunds.length;
-  await adsTick(e);
-  assert.deepEqual(stripe.refunds.slice(before).map((x) => [x.payment_intent, x.amount]), [["pi_a", 10000]]);
-  assert.equal(balance(d.db), 0);
-});
-
-await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with a VAT number 0, outside the EU 0), charged with it; the monthly invoice has media and fee lines with the ads tax code, Stripe Tax on, paid out of band, once", async () => {
+await test("no VAT on ads (it was paid with the credit): network cost + 10%, also in the Netherlands with VAT on credit; the month's end fixes what ran, cost and fee apart, once, without Stripe", async () => {
   reset();
   stripe.calls = [];
   const d = fresh(500);
-  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_TAX: "1" });
-  assert.equal(await vatBpsFor(e, "c1"), 2100);
-  d.db.exec(`UPDATE company_identity SET country = 'DE' WHERE company_id = 'c1'`);
-  assert.equal(await vatBpsFor(e, "c1"), 2100, "an EU consumer: Dutch VAT");
-  assert.ok((await setBusinessNumbers(e.DB, "c1", { vatNumber: "de 123456789", registrationNumber: "HRB 1234" })).ok);
-  assert.equal(await vatBpsFor(e, "c1"), 0, "reverse charge");
-  d.db.exec(`UPDATE company_identity SET country = 'US' WHERE company_id = 'c1'`);
-  assert.equal(await vatBpsFor(e, "c1"), 0);
-  assert.equal(await vatBpsFor(env(d), "c1"), 0, "no Stripe Tax: no VAT");
-  d.db.exec(`UPDATE company_identity SET country = 'NL' WHERE company_id = 'c1'; DELETE FROM ad_profile`);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", STRIPE_TAX: "1" });
+  assert.ok((await setBusinessNumbers(e.DB, "c1", { registrationNumber: "12345678" })).ok);
   const row = await approved(e);
   await approveCampaign(e, "c1", row.id, row.spec_hash);
   d.db.prepare(`UPDATE ad_campaign SET live = 1 WHERE id = ?`).run(row.id);
   net.googleSpend = 10_000_000;
   await adsTick(e);
-  const c = (await getCampaign(e.DB, "c1", row.id))!;
-  assert.equal(c.vat_bps, 2100);
-  assert.equal(c.charged_micros, Math.round(10_000_000 * 1.1 * 1.21));
-  // Nothing to invoice until the month is over; the first reading in January keeps December's
-  assert.equal(await invoiceCompany(e, "c1", "2026-11"), null);
-  d.db.exec(`DELETE FROM ad_invoice`);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.charged_micros, 11_000_000);
+  // Nothing before the month is over; the first reading in January keeps December's
+  assert.equal(await closeMonth(e.DB, "c1", "2026-11"), null);
   const jan = Date.parse("2027-01-01T01:00:00Z");
   net.googleSpend = 12_000_000;
   await adsTick(e, jan);
   const snap = d.db.prepare(`SELECT period, billable_micros FROM ad_campaign_period WHERE campaign_id = ?`).all(row.id).map((r: any) => ({ ...r }));
   assert.deepEqual(snap, [{ period: "2026-12", billable_micros: 10_000_000 }], "December's, not January's");
-  const inv = await invoiceCompany(e, "c1", "2026-12", jan);
-  assert.deepEqual(inv, { invoice: "in_1", mediaUsd: 10, feeUsd: 1 });
-  const create = stripe.calls.find((x) => x.path === "/v1/invoices")!.form;
-  assert.equal(create.get("automatic_tax[enabled]"), "true");
-  assert.equal(create.get("currency"), "usd", "the balance is in dollars (the BV account defaults to euros)");
-  assert.equal(create.get("collection_method"), "send_invoice");
-  const items = stripe.calls.filter((x) => x.path === "/v1/invoiceitems" && x.method === "POST").map((x) => x.form);
-  assert.deepEqual(items.map((f) => f.get("amount")), ["1000", "100"]);
-  assert.ok(items.every((f) => f.get("tax_code") === "txcd_10701000" && f.get("tax_behavior") === "exclusive"));
-  assert.equal(stripe.calls.find((x) => x.path === "/v1/invoices/in_1/pay")!.form.get("paid_out_of_band"), "true");
-  assert.equal(await invoiceCompany(e, "c1", "2026-12", jan), null, "invoiced once");
-  // The VAT reserved (21% of $11 = $2.31) above what Stripe Tax charged ($2.10) went back
-  assert.equal(Number((d.db.prepare(`SELECT amount_micros FROM ad_balance_ledger WHERE kind = 'vat_back'`).get() as any).amount_micros), 210_000);
-  // The lines carry what a retry needs (metadata), and a retry of a claimed invoice books nothing new
-  assert.ok(items.every((f) => f.get("metadata[ads_campaign]") === row.id));
+  // Cut off half-way: nothing of it is booked; the next day does it all
+  const broken = { ...e, DB: { ...e.DB, prepare: (s: string) => e.DB.prepare(s), batch: async () => { throw new Error("gone"); } } } as any;
+  assert.equal(await closeMonths(broken, jan), 0);
+  assert.deepEqual([d.db.prepare(`SELECT COUNT(*) AS n FROM ad_invoice`).get(), (await getCampaign(e.DB, "c1", row.id))!.invoiced_micros].map((x: any) => x.n ?? x), [0, 0]);
+  // Two runs at the same moment: one
+  assert.equal((await closeMonths(e, jan)) + (await closeMonths(e, jan)), 1);
+  assert.deepEqual({ ...(d.db.prepare(`SELECT period, media_micros, fee_micros, total_cents, tax_cents, status FROM ad_invoice`).get() as any) }, { period: "2026-12", media_micros: 10_000_000, fee_micros: 1_000_000, total_cents: 1100, tax_cents: 0, status: "paid" });
+  assert.deepEqual({ ...(d.db.prepare(`SELECT campaign_id, media_cents, fee_cents, upto_micros FROM ad_invoice_line`).get() as any) }, { campaign_id: row.id, media_cents: 1000, fee_cents: 100, upto_micros: 10_000_000 });
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.invoiced_micros, 10_000_000);
+  assert.equal(await closeMonth(e.DB, "c1", "2026-12"), null, "once");
+  // January's: only what ran since
+  await adsTick(e, Date.parse("2027-02-01T01:00:00Z"));
+  assert.deepEqual(await closeMonth(e.DB, "c1", "2027-01"), { mediaUsd: 2, feeUsd: 0.2 });
+  assert.ok(!stripe.calls.some((c) => /invoice|customer/.test(c.path)), "no invoice of its own: the purchase of the credit has it");
 });
 
 // ---------- The confirm page, the declarations, the email (PR B) ----------
@@ -2036,7 +1885,7 @@ await test("the confirm page: seller, price with VAT, the ad-library notice, the
   assert.match(rec.declarations, /sanctions list/);
   assert.equal(rec.ip, "203.0.113.9");
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.match((out as any).result, /reserved/);
+  assert.match((out as any).result, /set aside/);
   assert.equal(emails.length, 1);
   assert.match(emails[0].subject, /Your ad campaign "Invoices NL": approved/);
   assert.match(emails[0].text, /Model withdrawal form/);
@@ -2044,16 +1893,16 @@ await test("the confirm page: seller, price with VAT, the ad-library notice, the
   assert.match(emails[0].text, /KvK 42216559/);
   assert.ok((d.db.prepare(`SELECT emailed_at FROM ad_approval WHERE campaign_id = ?`).get(row.id) as any).emailed_at);
   // A business: no consumer box, the Google guide line
-  d.db.exec(`INSERT INTO ad_profile (company_id, registration_number, updated_at) VALUES ('c1', '12345678', 'x')`);
+  d.db.exec(`INSERT INTO ad_profile (company_id, registration_number, updated_at) VALUES ('c1', '12345678', 'x') ON CONFLICT(company_id) DO UPDATE SET registration_number = '12345678'`);
   const v2 = (await adsApprovalView(e.DB, { id: "c1", name: "Acme" }, card))!;
   assert.equal(v2.consumer, false);
   assert.doesNotMatch(adsApprovalPageHTML((t, b) => b, v2, "/x"), /start_now/);
-  // UK consumers: no ads (the page, the click, the top-up)
+  // UK consumers: no ads (the page, the click, the payment)
   d.db.exec(`DELETE FROM ad_profile; UPDATE company_identity SET country = 'GB' WHERE company_id = 'c1'`);
   const v3 = (await adsApprovalView(e.DB, { id: "c1", name: "Acme" }, card))!;
   assert.match(adsApprovalPageHTML((t, b) => b, v3, "/x"), /businesses only/);
   assert.match(((await click("decision=approve&declare=yes&start_now=yes")) as any).error, /businesses only/);
-  assert.match(((await createTopUp(env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv" }), { companyId: "c1", userId: "u1", usd: 100, returnOrigin: "x" })) as any).error, /businesses only/);
+  assert.match(((await campaignMoney(env(d), { companyId: "c1", userId: "u1", micros: 100e6 })) as any).error, /businesses only/);
   // A job ad reaches all adults
   d.db.exec(`UPDATE company_identity SET country = 'NL' WHERE company_id = 'c1'`);
   const job = await draftCampaign(e, company, { ...googleDraft, category: "job", ageMin: 30 });
@@ -2132,14 +1981,14 @@ await test("KYC before the first campaign (a verified live Stripe Connect accoun
   const r2 = await approved(e);
   assert.match(((await approveCampaign(e, "c1", r2.id, r2.spec_hash)) as any).result, /sanctions check needs a person/);
   assert.equal((d.db.prepare(`SELECT frozen_reason FROM ad_profile WHERE company_id = 'c1'`).get() as any).frozen_reason, "sanctions");
-  await assert.rejects(refundTopUps(e, "c1", "u1", { reason: "ended", recentOnly: false }), /frozen/);
+  await assert.rejects(returnUnused(e, "c1", "u1", { reason: "ended" }), /frozen/);
   // A person clears it: not raised again for the same pair
   d.db.exec(`UPDATE ad_sanction_hit SET status = 'cleared'; UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
   assert.ok((await screenFounder(e, "u1", "c1")).ok);
   // Blocked countries: the identity's
   d.db.exec(`UPDATE "user" SET name = 'Ada' WHERE id = 'u1'; DELETE FROM ad_sanction_hit; UPDATE ad_profile SET frozen_at = NULL; UPDATE company_identity SET country = 'RU'`);
   assert.match(((await screenFounder(e, "u1", "c1")) as any).why, /Russia/);
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 50, returnOrigin: "x" })) as any).error, /Russia/);
+  assert.match(((await campaignMoney(e, { companyId: "c1", userId: "u1", micros: 50e6 })) as any).error, /Russia/);
 });
 
 await test("OFAC interim: the EU, UN and UK lists are required, OFAC isn't; a pushed SDN.CSV (multi-line records), ALT.CSV or SDN.XML loads and screens; only OFAC's lists are pushed; a daily admin alert while OFAC is stale", async () => {
@@ -2268,10 +2117,10 @@ await test("tiers rise with history: none before the ID check, €20 a day and �
   assert.equal((await founderStanding(e, "u1")).tier, 1);
   d.db.exec(`DELETE FROM ad_strike`);
   // A dispute ever: Tier 1 and the €50 card limit
-  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'dispute', -1000000, 'dispute:dp_old', '2026-01-01')`);
+  d.db.exec(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'dispute', -1000000, 'dispute:dp_old', '2026-01-01')`);
   st = await founderStanding(e, "u1");
   assert.deepEqual([st.tier, st.cardCapEur], [1, 50]);
-  d.db.exec(`DELETE FROM ad_balance_ledger WHERE kind = 'dispute'; DELETE FROM ad_campaign WHERE id = 'adc_h2'`);
+  d.db.exec(`DELETE FROM wallet_ledger WHERE kind = 'dispute'; DELETE FROM ad_campaign WHERE id = 'adc_h2'`);
   // Tier 1 at launch: the company's daily budgets together within €20, the founder's open money within €200
   const big = await approved(e, { ...googleDraft, dailyBudgetUsd: 25, totalCapUsd: 100 });
   assert.match(((await approveCampaign(e, "c1", big.id, big.spec_hash)) as any).result, /Tier 1: a company's running campaigns may spend €20/);
@@ -2287,72 +2136,6 @@ await test("tiers rise with history: none before the ID check, €20 a day and �
   // The tools show it
   d.db.exec(`UPDATE ad_kyc SET status = 'verified'`);
   assert.equal(((await adsStatus(e, company)) as any).limits.tier, 1);
-});
-
-await test("funding: iDEAL and bank transfers in euros first (no limit of their own), cards within the founder's card limit with 3D Secure, no prepaid cards; a bank transfer waits, then credits; refunds in the payment's currency", async () => {
-  reset();
-  stripe.calls = [];
-  stripe.refunds = [];
-  const d = fresh(0);
-  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv" });
-  d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date().toISOString()}'; DELETE FROM ad_campaign WHERE id = 'adc_history'`);
-  // A new founder: €50 by card (about $55)
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 100, returnOrigin: "x", method: "card" })) as any).error, /Card top-ups are limited to €50.*iDEAL/);
-  const c1 = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 50, returnOrigin: "x", method: "card" });
-  assert.ok(c1.ok);
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 10, returnOrigin: "x", method: "card" })) as any).error, /limited to €50/, "the open card top-up counts");
-  // iDEAL by default in the Netherlands: in euros at the ECB's rate
-  // (a new session)
-  const i1 = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 100, returnOrigin: "x" });
-  assert.ok(i1.ok && i1.method === "ideal" && i1.chargeEur === 90.91, JSON.stringify(i1));
-  let cs = stripe.calls.filter((x) => x.path === "/v1/checkout/sessions").at(-1)!.form;
-  assert.deepEqual([cs.get("payment_method_types[0]"), cs.get("line_items[0][price_data][currency]"), cs.get("line_items[0][price_data][unit_amount]")], ["ideal", "eur", "9091"]);
-  // A bank transfer: the customer's balance, a Dutch IBAN
-  // (a new session)
-  const b1 = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "x", method: "bank_transfer" });
-  assert.ok(b1.ok);
-  cs = stripe.calls.filter((x) => x.path === "/v1/checkout/sessions").at(-1)!.form;
-  assert.deepEqual([cs.get("payment_method_types[0]"), cs.get("payment_method_options[customer_balance][funding_type]"), cs.get("payment_method_options[customer_balance][bank_transfer][type]"), cs.get("payment_method_options[customer_balance][bank_transfer][eu_bank_transfer][country]")], ["customer_balance", "bank_transfer", "eu_bank_transfer", "NL"]);
-  const rows = d.db.prepare(`SELECT id, method, charge_currency, charge_cents, amount_cents FROM ad_topup ORDER BY created_at`).all() as any[];
-  const [card, ideal, bank] = rows;
-  // The bank transfer: instructions shown (unpaid: waits, counted in the cap), then paid
-  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: bank.id, metadata: { ads_topup: "1" }, payment_status: "unpaid", amount_total: bank.charge_cents, payment_intent: "pi_bank" } } }), e);
-  assert.equal((d.db.prepare(`SELECT status FROM ad_topup WHERE id = ?`).get(bank.id) as any).status, "awaiting");
-  assert.equal(balance(d.db), 0);
-  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.async_payment_succeeded", data: { object: { id: bank.id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: bank.charge_cents, payment_intent: "pi_bank" } } }), e);
-  assert.equal(balance(d.db), 200, "credited in dollars");
-  // iDEAL paid: credited $100 for €90.91
-  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: ideal.id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 9091, payment_intent: "pi_ideal" } } }), e);
-  assert.equal(balance(d.db), 300);
-  // A prepaid card: refused, refunded whole, nothing credited; the refund webhook books nothing
-  stripe.card = { fingerprint: "fp_pre", funding: "prepaid" };
-  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: card.id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 5000, payment_intent: "pi_card" } } }), e);
-  assert.equal((d.db.prepare(`SELECT status, card_funding FROM ad_topup WHERE id = ?`).get(card.id) as any).status, "refused");
-  assert.equal(stripe.refunds.at(-1).payment_intent, "pi_card");
-  assert.ok(!stripe.refunds.at(-1).amount, "the whole payment (no amount)");
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refunded", data: { object: { id: "ch_card", payment_intent: "pi_card" } } }), e);
-  assert.equal(balance(d.db), 300);
-  assert.match(JSON.stringify((await balanceView(e, "c1", "u1")).topUpsWaiting), /refused/);
-  // A credit card: credited, its fingerprint kept as a key
-  stripe.card = { fingerprint: "fp_ok", funding: "credit" };
-  const c2 = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 20, returnOrigin: "x", method: "card" });
-  assert.ok(c2.ok, (c2 as any).error);
-  const c2id = (d.db.prepare(`SELECT id FROM ad_topup WHERE amount_cents = 2000`).get() as any).id;
-  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: c2id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 2000, payment_intent: "pi_card2" } } }), e);
-  assert.equal(balance(d.db), 320);
-  d.db.prepare(`UPDATE ad_topup SET paid_at = ? WHERE id = ?`).run(new Date(Date.now() + 1000).toISOString(), c2id); // (the newest)
-  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_person_key WHERE user_id = 'u1' AND kind = 'card'`).get() as any).n, 2);
-  // Refunds within 14 days: each in its payment's currency (newest first: the card's $20, then the iDEAL's euros)
-  stripe.refunds = [];
-  const r = await refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true, maxMicros: 70_000_000 });
-  assert.equal(r.refundedUsd, 70);
-  assert.deepEqual(stripe.refunds.map((x) => [x.payment_intent, x.amount]), [["pi_card2", 2000], ["pi_ideal", 4545]]);
-  // The webhook later: the same refunds, booked once, the top-up's total in dollars
-  stripe.refunds = stripe.refunds.filter((x) => x.payment_intent === "pi_ideal"); // (Stripe lists one charge's refunds)
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refunded", data: { object: { id: "ch_ideal", payment_intent: "pi_ideal" } } }), e);
-  assert.equal(balance(d.db), 250);
-  assert.equal((d.db.prepare(`SELECT refunded_cents FROM ad_topup WHERE id = ?`).get(ideal.id) as any).refunded_cents, 5000);
-  stripe.card = undefined;
 });
 
 await test("automatic stops: a dispute or a fraud warning stops every campaign of the founder (Tier 0 until a person clears it), a lost dispute bans the person (their ID, cards and email under any account); 2 rejected ads in 7 days stop them; spend over 1.5x the daily budget pauses", async () => {
@@ -2401,7 +2184,7 @@ await test("automatic stops: a dispute or a fraud warning stops every campaign o
   assert.equal((await getCampaign(e.DB, "c1", b.id))!.status, "paused");
   assert.equal((await founderStanding(e, "u1")).tier, 0);
   assert.match(((await resumeCampaign(e, (await getCampaign(e.DB, "c1", b.id))!)) as any).error, /person's review/);
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 50, returnOrigin: "x" })) as any).error, /review/);
+  assert.match(((await campaignMoney(e, { companyId: "c1", userId: "u1", micros: 50e6 })) as any).error, /review/);
   // An admin clears it: the founder resumes what was only paused
   const admin = (body: unknown) => handleAdsAdmin(new Request("https://openpolsia.com/admin/api/ads/campaign", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), e, new URL("https://openpolsia.com/admin/api/ads/campaign"), { userId: "u1", label: "token:t1" });
   assert.equal((await (await admin({ action: "hold-clear", user: "u1" }))!.json()).cleared, 1);
@@ -2421,13 +2204,14 @@ await test("automatic stops: a dispute or a fraud warning stops every campaign o
   // Resumed by an admin: today's spend counts from now (the next tick doesn't pause it again)
   await adsTick(e);
   assert.equal((await getCampaign(e.DB, "c1", b.id))!.status, "active");
-  // A dispute: every campaign of the founder paused, the balance frozen, held
-  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_d', 'c1', 'u1', 10000, 'usd', 'paid', 'pi_d', '2026-01-01', '2026-01-01')`);
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_9", payment_intent: "pi_d", amount: 10000 } } }), e);
+  // A dispute of a payment for the balance that paid for ads (the wallet's webhook): every campaign of the founder paused, held
+  d.db.exec(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 100000000, 'pi:pi_d', 'pi_d', '2026-01-01'), ('u1', 'topup', 100000000, 'pi:pi_w', 'pi_w', '2026-01-01');
+    INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, paid_at, method) VALUES ('wallet:adc_d', 'c1', 'u1', 10000, 'usd', 'paid', '2026-01-01', '2026-01-01', 'wallet')`);
+  await walletDispute(e, { id: "dp_9", payment: "pi_d", lost: false });
   assert.equal((await getCampaign(e.DB, "c1", b.id))!.pause_reason, "dispute");
   assert.equal((d.db.prepare(`SELECT reason FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get() as any).reason.includes("disputed"), true);
   // Lost: the person is banned; another account of theirs (the same email, Gmail dots aside) too
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.closed", data: { object: { id: "dp_9", payment_intent: "pi_d", status: "lost" } } }), e);
+  await walletDispute(e, { id: "dp_9", payment: "pi_d", lost: true });
   assert.match(String((await founderStanding(e, "u1")).why), /lost dispute/);
   d.db.exec(`UPDATE "user" SET email = 'ada.lovelace+ads@gmail.com' WHERE id = 'u1'`);
   await recordKey(e, "u1", "email", "ada.lovelace+ads@gmail.com");
@@ -2447,69 +2231,36 @@ await test("automatic stops: a dispute or a fraud warning stops every campaign o
   await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u2" } } } }), e);
   assert.match((d.db.prepare(`SELECT status, reason FROM ad_kyc WHERE user_id = 'u2'`).get() as any).reason, /banned from ads/);
   stripe.docNumber = undefined;
-  // A fraud warning: frozen and held
+  // A fraud warning on a payment for the balance: every campaign paused, held; on another charge of the BV's: nothing
   d.db.exec(`DELETE FROM ad_ban; DELETE FROM ad_hold; UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
-  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_w', 'c1', 'u1', 10000, 'usd', 'paid', 'pi_w', '2026-01-01', '2026-01-01')`);
+  d.db.exec(`UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = '${b.id}'`);
+  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "radar.early_fraud_warning.created", data: { object: { id: "issfr_0", payment_intent: "pi_other", charge: "ch_o" } } }), e)).status, 200);
+  assert.equal(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get(), undefined);
+  // (an unsigned one does nothing)
+  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "radar.early_fraud_warning.created", data: { object: { id: "issfr_1", payment_intent: "pi_w" } } }, "whsec_wrong"), e)).status, 400);
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.status, "active");
   await handleAdsStripeWebhook(await stripeHook({ type: "radar.early_fraud_warning.created", data: { object: { id: "issfr_1", payment_intent: "pi_w", charge: "ch_w" } } }), e);
-  assert.equal((d.db.prepare(`SELECT frozen_reason FROM ad_profile WHERE company_id = 'c1'`).get() as any).frozen_reason, "fraud warning");
+  assert.deepEqual([(await getCampaign(e.DB, "c1", b.id))!.status, (await getCampaign(e.DB, "c1", b.id))!.pause_reason], ["paused", "fraud"]);
   assert.ok(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get());
   // A network's suspension or warning recorded by an admin: held too (the suspension test covers the account)
   const ban = await (await admin({ action: "ban", user: "u2", reason: "fake documents" }))!.json();
   assert.equal(ban.banned, true);
   assert.match(String((await (await admin({ action: "standing", user: "u2" }))!.json()).banned), /fake documents/);
 });
-await test("the fraud rules' review cases: a refused card's refund that failed is sent again on the retry; a ban stops the same person's other account on the next tick; a bank transfer that never comes is cancelled; a failed bank-transfer refund isn't put back; a redelivered fraud warning after a person cleared it changes nothing; Microsoft's review", async () => {
+await test("the fraud rules' review cases: a ban stops the same person's other account on the next tick; a redelivered fraud warning after a person cleared it changes nothing; Microsoft's review", async () => {
   reset();
   stripe.calls = [];
   stripe.refunds = [];
   const d = fresh(500);
   const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.ai", RESEND_API_KEY: "re_test" });
-  // A prepaid card whose refund fails at Stripe: the webhook asks for a retry; the retry refunds (once)
-  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, method) VALUES ('cs_pre', 'c1', 'u1', 3000, 'usd', 'open', '${new Date().toISOString()}', 'card')`);
-  stripe.card = { fingerprint: "fp_pre2", funding: "prepaid" };
-  const prepaid = { type: "checkout.session.completed", data: { object: { id: "cs_pre", metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 3000, payment_intent: "pi_pre" } } };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (i: any, init?: any) => {
-    const r = new Request(i, init);
-    return r.method === "POST" && r.url.endsWith("/v1/refunds") ? Response.json({ error: { message: "temporary" } }, { status: 500 }) : realFetch(i, init);
-  }) as typeof fetch;
-  assert.equal((await handleAdsStripeWebhook(await stripeHook(prepaid), e)).status, 500);
-  globalThis.fetch = realFetch;
-  assert.equal((d.db.prepare(`SELECT status FROM ad_topup WHERE id = 'cs_pre'`).get() as any).status, "refused", "never credited");
-  assert.equal(stripe.refunds.length, 0);
-  assert.equal((await handleAdsStripeWebhook(await stripeHook(prepaid), e)).status, 200);
-  assert.deepEqual(stripe.refunds.map((r) => r.payment_intent), ["pi_pre"]);
-  await handleAdsStripeWebhook(await stripeHook(prepaid), e);
-  assert.equal(stripe.refunds.length, 1, "refunded once");
-  assert.equal(balance(d.db), 500);
-  // A failed refund of a refused top-up: an admin hears of it, nothing goes on the balance
-  emails.length = 0;
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refund.updated", data: { object: { id: stripe.refunds[0].id, status: "failed", payment_intent: "pi_pre", amount: 3000 } } }), e);
-  assert.equal(balance(d.db), 500);
-  assert.ok(emails.some((m) => m.subject === "Ads: a refund failed"));
-  stripe.card = undefined;
-  // A bank transfer's refund that failed: not back on the ad balance (Stripe keeps it on the cash balance)
-  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at, method, charge_currency, charge_cents, refunded_cents) VALUES ('cs_bt', 'c1', 'u1', 11000, 'usd', 'paid', 'pi_bt', '2026-01-01', '2026-01-01', 'bank_transfer', 'eur', 10000, 11000);
-    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'refund', -110000000, 'refund:re_bt', '2026-01-02')`);
-  const before = balance(d.db);
-  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refund.updated", data: { object: { id: "re_bt", status: "failed", payment_intent: "pi_bt", amount: 10000 } } }), e);
-  assert.equal(balance(d.db), before);
-  // A bank transfer that never came: counted in the cap at any age, then cancelled after 14 days
-  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, method) VALUES ('cs_wait', 'c1', 'u1', 450000, 'usd', 'awaiting', 'pi_wait', '${new Date(Date.now() - 20 * DAY).toISOString()}', 'bank_transfer')`);
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 600, returnOrigin: "x" })) as any).error, /At most \$5000/);
-  await adsTick(e);
-  assert.ok(stripe.calls.some((c) => c.path === "/v1/payment_intents/pi_wait/cancel"));
-  assert.equal((d.db.prepare(`SELECT status FROM ad_topup WHERE id = 'cs_wait'`).get() as any).status, "expired");
-  assert.ok((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 600, returnOrigin: "x" })).ok);
   // A fraud warning: held; cleared by a person; the same warning again changes nothing
-  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_f', 'c1', 'u1', 1000, 'usd', 'paid', 'pi_f', '2026-01-01', '2026-01-01')`);
+  d.db.exec(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 10000000, 'pi:pi_f', 'pi_f', '2026-01-01')`);
   const efw = { type: "radar.early_fraud_warning.created", data: { object: { id: "issfr_9", payment_intent: "pi_f" } } };
   await handleAdsStripeWebhook(await stripeHook(efw), e);
   assert.ok(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get());
-  d.db.exec(`UPDATE ad_hold SET cleared_at = '${new Date().toISOString()}'; UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
+  d.db.exec(`UPDATE ad_hold SET cleared_at = '${new Date().toISOString()}'`);
   await handleAdsStripeWebhook(await stripeHook(efw), e);
   assert.equal(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get(), undefined);
-  assert.equal((d.db.prepare(`SELECT frozen_at FROM ad_profile WHERE company_id = 'c1'`).get() as any).frozen_at, null);
   // A ban of another account of the same person: this account's running campaign stops on the next tick
   const r = await approved(e);
   await approveCampaign(e, "c1", r.id, r.spec_hash);
@@ -2548,25 +2299,6 @@ await test("Microsoft's review: Disapproved is rejected", async () => {
   net.msEditorial = "Disapproved";
   assert.deepEqual(await NETWORKS.microsoft.review!(e, { external_id: "189418403" } as any, ext), { rejected: true });
   net.msEditorial = undefined;
-});
-await test("the company's Stripe customer: one made before (its id lost here) is found and brought up to date, never a second one; a search that fails fails the top-up", async () => {
-  reset();
-  stripe.calls = [];
-  const d = fresh(0);
-  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv" });
-  stripe.customers = [{ id: "cus_found" }];
-  assert.ok((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 20, returnOrigin: "x", method: "card" })).ok);
-  assert.ok(stripe.calls.some((c) => c.path === "/v1/customers/cus_found" && c.form.get("name") === "Acme B.V."));
-  assert.ok(!stripe.calls.some((c) => c.path === "/v1/customers"), "no second customer");
-  assert.equal((d.db.prepare(`SELECT stripe_customer FROM ad_profile WHERE company_id = 'c1'`).get() as any).stripe_customer, "cus_found");
-  stripe.customers = undefined;
-  // The search failing: no customer made, the top-up refused (tried again later)
-  d.db.exec(`UPDATE ad_profile SET stripe_customer = NULL`);
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (i: any, init?: any) => (new Request(i, init).url.includes("/v1/customers/search") ? Response.json({ error: { message: "rate limited" } }, { status: 429 }) : realFetch(i, init))) as typeof fetch;
-  await assert.rejects(createTopUp(e, { companyId: "c1", userId: "u1", usd: 20, returnOrigin: "x", method: "card" }), /rate limited/);
-  globalThis.fetch = realFetch;
-  assert.ok(!stripe.calls.some((c) => c.path === "/v1/customers"));
 });
 // ---------- PR D part 2: the landing page, notices, reports ----------
 
@@ -2866,17 +2598,15 @@ await test("reports per network: lifetime and per month (the month's end less th
   mk("g1", "google", 30_000_000, 33_000_000, 3000, 90);
   mk("m1", "meta", 10_000_000, 11_000_000, 5000, 40);
   // Month-end numbers: October (g1 20 spent, 2000 impressions, 60 clicks); November (g1 30, m1 10)
-  // m1 was reserved with 21% VAT: its charge holds VAT, which isn't our fee
-  d.db.exec(`UPDATE ad_campaign SET vat_bps = 2100, charged_micros = 13310000 WHERE id = 'm1'`);
   d.db.exec(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros, spent_micros, charged_micros, impressions, clicks, has_numbers) VALUES
-    ('g1', '2026-10', 20000000, 20000000, 22000000, 2000, 60, 1), ('g1', '2026-11', 30000000, 30000000, 33000000, 3000, 90, 1), ('m1', '2026-11', 10000000, 10000000, 13310000, 5000, 40, 1)`);
+    ('g1', '2026-10', 20000000, 20000000, 22000000, 2000, 60, 1), ('g1', '2026-11', 30000000, 30000000, 33000000, 3000, 90, 1), ('m1', '2026-11', 10000000, 10000000, 11000000, 5000, 40, 1)`);
   // A campaign whose October row is from before the numbers were kept: not in November's report, named
   mk("g2", "google", 50_000_000, 55_000_000, 9000, 300);
   d.db.exec(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros) VALUES ('g2', '2026-10', 40000000), ('g2', '2026-11', 45000000)`);
   const life = await adsReport(e, "c1");
   const g = life.byNetwork.find((x) => x.network === "google")!;
   assert.deepEqual([g.networkCostUsd, g.feeUsd, g.impressions, g.clicks, g.accounts], [80, 8, 12000, 390, ["acct-google"]]);
-  assert.equal(life.byNetwork.find((x) => x.network === "meta")!.feeUsd, 1, "VAT apart from the fee");
+  assert.equal(life.byNetwork.find((x) => x.network === "meta")!.feeUsd, 1);
   assert.equal(life.totals.networkCostUsd, 90);
   const nov = await adsReport(e, "c1", undefined, "2026-11");
   const gn = nov.byNetwork.find((x) => x.network === "google")!;
@@ -2995,7 +2725,7 @@ await test("a campaign confirmed in the chat: with the switch on, what the page 
   assert.match(rec.user_agent, /^Confirmed in the chat/);
 });
 
-// ---------- Usage credit to the ad balance (topUpFromWallet) ----------
+// ---------- The founder's balance pays for the campaigns (payCampaign, returnUnused) ----------
 
 /** Wallet lines of u1, the first made `days` ago (each next one a minute later) */
 function credit(d: ReturnType<typeof fresh>, lines: [kind: string, usd: number, days: number][]) {
@@ -3009,93 +2739,333 @@ const walletUsd = (d: ReturnType<typeof fresh>) => Number((d.db.prepare(`SELECT 
 /** The BV's account: both made under it (BV_FROM long ago) */
 const bvEnv = (d: ReturnType<typeof fresh>, more: Record<string, string> = {}) => env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", BV_FROM: "2026-01-01T00:00:00Z", STRIPE_TAX: "", ...more });
 const paidLeft = async (d: ReturnType<typeof fresh>) => (await walletRefundPlan(d.d1, "u1")).micros / 1e6;
-const move = (e: any, usd: number, now?: number) => topUpFromWallet(e, { companyId: "c1", userId: "u1", usd }, now);
+let nth = 0;
+/** Pays for a campaign of $usd (each call another one, or the one named) */
+const pay = (e: any, usd: number, now?: number, campaignId = `adc_t${++nth}`) => payCampaign(e, { companyId: "c1", userId: "u1", campaignId, micros: usd * 1e6, note: "x" }, now);
+/** What the campaigns reserved and didn't release (USD) */
+const setAside = (d: ReturnType<typeof fresh>) => 0 - Number((d.db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE user_id = 'u1' AND kind IN ('reserve', 'release')`).get() as any).n) / 1e6;
+/** A closed campaign's unused part, as closeCampaign books it before it goes on to the balance */
+const unused = (d: ReturnType<typeof fresh>, usd: number, campaign: string, at = new Date().toISOString()) => void d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'release', ?, ?, ?)`).run(usd * 1e6, `release:${campaign}`, at);
+const back = (e: any, campaignId?: string) => returnUnused(e, "c1", "u1", { reason: "not used", campaignId });
 
-await test("usage credit to ads: only for an account with the BV, not with VAT on credit, and only the owner's", async () => {
+await test("one balance: the founder confirms, the total cap leaves their balance and is set aside; the campaign closes, what it didn't use is on the balance again; no payment page, no refund, no second balance", async () => {
+  reset();
+  stripe.calls = [];
+  stripe.refunds = [];
   const d = fresh(0);
+  const e = bvEnv(d, { ADS_LIVE: "1" });
+  credit(d, [["topup", 200, 10]]);
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.funding, c.reserved_micros], ["active", "balance", 110e6], c.last_error || "");
+  assert.deepEqual([walletUsd(d), setAside(d), balance(d.db)], [90, 110, 0]);
+  const view = (await balanceView(e, "c1", "u1")) as any;
+  assert.deepEqual([view.setAsideForCampaignsUsd, view.canPayForAdsUsd, view.onItsWayBackUsd], [110, 90, undefined]);
+  // Launched again (a retry): paid once
+  assert.deepEqual(await payCampaign(e, { companyId: "c1", userId: "u1", campaignId: row.id, micros: 110e6, note: "x" }), { ok: true, dup: true });
+  assert.equal(walletUsd(d), 90);
+  net.googleSpend = 10_000_000;
+  await adsTick(e);
+  await stopCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder");
+  assert.equal(walletUsd(d), 90, "not before the network's numbers are final");
+  await adsTick(e, Date.now() + 4 * DAY);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "closed");
+  assert.deepEqual([walletUsd(d), balance(d.db)], [189, 0], "$10 + 10% spent");
+  await adsTick(e, Date.now() + 5 * DAY);
+  assert.equal(walletUsd(d), 189, "once");
+  assert.equal(await paidLeft(d), 189, "paid credit again: refundable as before");
+  assert.equal(stripe.refunds.length, 0);
+  assert.ok(!stripe.calls.some((x) => /checkout|refunds|payment_intents/.test(x.path)), "no payment or refund at Stripe");
+});
+
+await test("one balance: a launch the network refuses gives everything back at once; a former owner's unused money goes to their own balance, never the new owner's", async () => {
+  reset();
+  const d = fresh(0);
+  const e = bvEnv(d);
   credit(d, [["topup", 100, 10]]);
+  assert.ok((await pay(e, 50, undefined, "adc_f")).ok);
+  d.db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  unused(d, 30, "adc_f");
+  await adsTick(e);
+  assert.deepEqual([walletUsd(d), balance(d.db)], [80, 0]);
+  assert.equal(Number((d.db.prepare(`SELECT COUNT(*) AS n FROM wallet_ledger WHERE user_id = 'u2'`).get() as any).n), 0);
+  // Never launched: all of it
+  const d2 = fresh(0);
+  const e2 = bvEnv(d2);
+  credit(d2, [["topup", 200, 10]]);
+  const row = await approved(e2);
+  await approveCampaign(e2, "c1", row.id, row.spec_hash);
+  assert.equal(walletUsd(d2), 90);
+  await stopCampaign(e2, (await getCampaign(e2.DB, "c1", row.id))!, "founder");
+  await adsTick(e2, Date.now() + 4 * DAY);
+  assert.deepEqual([walletUsd(d2), balance(d2.db)], [200, 0]);
+});
+
+await test("one balance: a return that was cut off reaches the balance with the cron; an admin's correction stays for the next campaign", async () => {
+  const d = fresh(0);
+  const e = bvEnv(d);
+  credit(d, [["topup", 100, 10]]);
+  assert.ok((await pay(e, 60, undefined, "adc_v")).ok);
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'release', 7000000, 'release:adc_old', 'x'), ('c1', 'u1', 'adjustment', 20000000, 'adj:1', 'x')`);
+  assert.equal(await sweepUnused(e), 1);
+  assert.deepEqual([walletUsd(d), balance(d.db)], [47, 20]);
+  assert.equal(await sweepUnused(e, Date.now() + DAY), 0);
+  // The next campaign uses the $20 first, then the balance
+  assert.ok((await pay(e, 50)).ok);
+  assert.deepEqual([walletUsd(d), balance(d.db)], [17, 0]);
+});
+
+await test("a launch the network keeps refusing: the founder hears that the money stays set aside, and a day after the approval it comes back by itself", async () => {
+  reset();
+  emails.length = 0;
+  const d = fresh(0);
+  const e = bvEnv(d, { RESEND_API_KEY: "re_test" });
+  credit(d, [["topup", 200, 10]]);
+  const row = await approved(e);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: any) => (new Request(i, init).url.includes("googleads.googleapis.com") ? Response.json({ error: { message: "backend error" } }, { status: 500 }) : realFetch(i, init))) as typeof fetch;
+  try {
+    const out = (await approveCampaign(e, "c1", row.id, row.spec_hash)) as any;
+    assert.match(out.result, /didn't launch yet: .*Its \$110\.00 stays set aside for another try; not launched within 24 hours of the approval, it comes back to the balance by itself/);
+    assert.equal(walletUsd(d), 90);
+    await adsTick(e, Date.now() + 3600_000);
+    assert.deepEqual([(await getCampaign(e.DB, "c1", row.id))!.status, walletUsd(d)], ["approved", 90], "the day isn't over");
+    await adsTick(e, Date.now() + 25 * 3600_000);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason, walletUsd(d), balance(d.db)], ["closed", "launch", 200, 0]);
+  assert.ok(emails.some((m) => m.subject.includes("didn't start") && /goes back to your balance/.test(m.text)));
+});
+
+await test("a launch cut off right after the money left: the next tick records it; shown as set aside", async () => {
+  reset();
+  const d = fresh(0);
+  const e = bvEnv(d);
+  credit(d, [["topup", 200, 10]]);
+  const row = await approved(e);
+  // The worker stops when the launch records the reservation
+  const dies = { ...e, DB: { ...e.DB, batch: (l: any[]) => e.DB.batch(l), prepare: (s: string) => { if (/^UPDATE ad_campaign SET reserved_micros/.test(s)) throw new Error("gone"); return e.DB.prepare(s); } } };
+  await approveCampaign(dies, "c1", row.id, row.spec_hash).catch(() => null);
+  assert.equal(walletUsd(d), 90);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.reserved_micros, 0);
+  d.db.exec(`UPDATE ad_campaign SET status = 'launching', updated_at = '2026-01-01' WHERE id = '${row.id}'`);
+  await adsTick(e);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.reserved_micros, c.user_id, c.funding], ["approved", 110e6, "u1", "balance"]);
+  assert.equal(((await balanceView(e, "c1", "u1")) as any).setAsideForCampaignsUsd, 110);
+  await stopCampaign(e, c, "founder");
+  assert.deepEqual([walletUsd(d), balance(d.db)], [200, 0]);
+});
+
+await test("a correction we gave: spent first, and once a campaign used it, it holds back nothing of the founder's own money", async () => {
+  const d = fresh(0);
+  const e = bvEnv(d);
+  credit(d, [["topup", 300, 10]]);
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'adjustment', 50000000, 'adj:g', 'x')`);
+  assert.ok((await pay(e, 100, undefined, "adc_ga")).ok);
+  assert.equal(walletUsd(d), 250, "$50 of it is the gift");
+  // It didn't run: the founder's $50 back, the gift stays for the next one
+  unused(d, 100, "adc_ga");
+  await back(e, "adc_ga");
+  assert.deepEqual([walletUsd(d), balance(d.db)], [300, 50]);
+  // The next one spends it all; one more that never runs gives everything back
+  assert.ok((await pay(e, 100, undefined, "adc_gb")).ok);
+  assert.ok((await pay(e, 100, undefined, "adc_gc")).ok);
+  assert.equal(walletUsd(d), 150);
+  unused(d, 100, "adc_gc");
+  await back(e, "adc_gc");
+  assert.deepEqual([walletUsd(d), balance(d.db)], [250, 0]);
+  // One taken back again holds nothing
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'adjustment', -5000000, 'adj:a', 'x'), ('c1', 'u1', 'adjustment', 5000000, 'adj:b', 'x')`);
+  assert.ok((await pay(e, 50, undefined, "adc_gd")).ok);
+  unused(d, 50, "adc_gd");
+  await back(e, "adc_gd");
+  assert.deepEqual([walletUsd(d), balance(d.db)], [250, 0]);
+  // A correction the other way: the real reason, before the founder is asked
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'adjustment', -5000000, 'adj:n', 'x')`);
+  assert.match(((await campaignMoney(e, { companyId: "c1", userId: "u1", micros: 50e6 })) as any).error, /below zero: write to support/);
+});
+
+await test("a launch cut off while it was switched on at the network: off there before anything else, its spend read, its money back only when the numbers are final; when the network won't take it off, it counts as running", async () => {
+  reset();
+  const d = fresh(0);
+  const e = bvEnv(d, { ADS_LIVE: "1" });
+  credit(d, [["topup", 200, 10]]);
+  const real = NETWORKS.google.setStatus;
+  const asked: boolean[] = [];
+  let offFails = false;
+  // On, but its answer is lost
+  NETWORKS.google.setStatus = (async (_e: any, _a: any, _x: any, on: boolean) => {
+    asked.push(on);
+    if (on || offFails) throw new Error("timeout");
+  }) as any;
+  try {
+    const row = await approved(e);
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    let c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, c.live, asked], ["approved", 1, [true, false]], "switched off at once");
+    // A day later: stopped, its numbers read (it ran for a moment), the rest back after the settle days
+    net.googleSpend = 2_000_000;
+    const t1 = Date.now() + 25 * 3600_000;
+    await adsTick(e, t1);
+    c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, c.charged_micros, walletUsd(d)], ["stopped", 2_200_000, 90]);
+    await adsTick(e, t1 + 4 * DAY);
+    assert.deepEqual([(await getCampaign(e.DB, "c1", row.id))!.status, walletUsd(d)], ["closed", 197.8]);
+    // The worker stopped right there, and the network refuses to switch it off: running for us, so every stop works
+    net.googleSpend = 0;
+    const two = await approved(e);
+    await approveCampaign(e, "c1", two.id, two.spec_hash);
+    offFails = true;
+    d.db.exec(`UPDATE ad_campaign SET status = 'launching', live = 1, updated_at = '2026-01-01' WHERE id = '${two.id}'`);
+    await adsTick(e);
+    c = (await getCampaign(e.DB, "c1", two.id))!;
+    assert.deepEqual([c.status, c.live], ["active", 1]);
+    assert.ok(c.launched_at);
+  } finally {
+    NETWORKS.google.setStatus = real;
+  }
+});
+
+await test("a stop cut off before the money went back, nothing made at the network: the next tick gives it back", async () => {
+  reset();
+  const d = fresh(0);
+  const e = bvEnv(d);
+  credit(d, [["topup", 200, 10]]);
+  const row = await approved(e);
+  assert.ok((await pay(e, 110, undefined, row.id)).ok);
+  d.db.exec(`UPDATE ad_campaign SET status = 'stopped', stopped_at = 'x', live = 0, ext = '{}', reserved_micros = 110000000, user_id = 'u1', funding = 'balance' WHERE id = '${row.id}'; DELETE FROM ad_account`);
+  await adsTick(e);
+  assert.deepEqual([(await getCampaign(e.DB, "c1", row.id))!.status, walletUsd(d)], ["closed", 200]);
+});
+
+await test("a dispute booked while a campaign was being paid: the next tick stops the ads, once (not again after a person cleared it)", async () => {
+  reset();
+  const d = fresh(0);
+  const e = bvEnv(d, { ADS_LIVE: "1" });
+  credit(d, [["topup", 100, 10], ["topup", 200, 9]]);
+  // Stripe's message looked before the campaign was paid, and is booked after
+  await walletDispute(e, { id: "dp_r", payment: "pi_w0", lost: false });
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  await debitDispute(d.d1, { paymentIntent: "pi_w0", dispute: "dp_r", cents: 10000 });
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
+  await adsTick(e);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["paused", "dispute"]);
+  assert.match((d.db.prepare(`SELECT reason FROM ad_hold WHERE user_id = 'u1'`).get() as any).reason, /\(dp_r\)/);
+  d.db.exec(`UPDATE ad_hold SET cleared_at = '${new Date(Date.now() + 1000).toISOString()}'; UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = '${row.id}'`);
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
+});
+
+await test("what may pay for ads: only an account with the BV, also with VAT on the credit, and only the owner's balance", async () => {
+  const d = fresh(0);
   // Made before the BV took accounts, and before every older one moves
   d.db.exec(`UPDATE "user" SET createdAt = '2026-03-01T00:00:00Z' WHERE id = 'u1'`);
   const older = bvEnv(d, { BV_FROM: "2026-12-16T00:00:00Z" });
   credit(d, [["topup", 100, 400]]);
-  assert.match(((await move(older, 50, Date.parse("2026-12-20T23:59:00Z"))) as any).error, /with Wilmake B\.V\., from 21 December 2026/);
-  assert.match(((await move(bvEnv(d, { BV_FROM: "" }), 50)) as any).error, /with Wilmake B\.V\./, "nothing was sold yet: W's");
-  assert.match(((await move(bvEnv(d, { STRIPE_TAX: "1" }), 50)) as any).error, /VAT was already paid/);
-  assert.match(((await topUpFromWallet(bvEnv(d), { companyId: "c1", userId: "u2", usd: 50 })) as any).error, /Only the company's owner/);
-  assert.equal(walletUsd(d), 100);
-  assert.equal(balance(d.db), 0);
-  const r = await move(older, 50, Date.parse("2026-12-21T00:00:00Z"));
+  assert.match(((await pay(older, 50, Date.parse("2026-12-20T23:59:00Z"))) as any).error, /with Wilmake B\.V\., from 21 December 2026/);
+  assert.match(((await pay(bvEnv(d, { BV_FROM: "" }), 50)) as any).error, /with Wilmake B\.V\./, "nothing was sold yet: W's");
+  assert.ok((await campaignMoney(bvEnv(d, { STRIPE_TAX: "1" }), { companyId: "c1", userId: "u1", micros: 50e6 })).ok, "VAT was paid with the credit: ads add none");
+  assert.match(((await pay(bvEnv(d, { ADS_STRIPE_SECRET_KEY: "" }), 50)) as any).error, /isn't set up yet/);
+  assert.match(((await payCampaign(bvEnv(d), { companyId: "c1", userId: "u2", campaignId: "adc_o", micros: 50e6, note: "x" })) as any).error, /balance of the company's owner/);
+  assert.deepEqual([walletUsd(d), setAside(d)], [100, 0]);
+  const r = await pay(older, 50, Date.parse("2026-12-21T00:00:00Z"));
   assert.ok(r.ok, JSON.stringify(r));
-  assert.deepEqual([walletUsd(d), balance(d.db)], [50, 50]);
+  assert.deepEqual([walletUsd(d), setAside(d)], [50, 50]);
 });
 
-await test("usage credit to ads: never a bonus, nor credit paid in the last days; the bonus stays and isn't refundable", async () => {
+await test("what may pay for ads: never a bonus, nor credit paid in the last days; the bonus stays and isn't refundable", async () => {
   const d = fresh(0);
   const e = bvEnv(d);
   credit(d, [["card_bonus", 30, 20], ["topup", 50, 10], ["topup", 40, 1]]);
   assert.equal(await paidLeft(d), 90);
-  assert.match(((await move(e, 51)) as any).error, /has \$50\.00 that can go to ads/);
-  assert.ok((await move(e, 50)).ok);
+  assert.match(((await pay(e, 51)) as any).error, /has \$50\.00 that can pay for ads, and this campaign needs \$51\.00.*3 days after the payment.*wallet topup/);
+  assert.ok((await pay(e, 50, undefined, "adc_b")).ok);
   assert.equal(await paidLeft(d), 40, "the paid credit went, not the bonus: what can be refunded to a card fell by all of it");
   // Spent since (the bonus first), then back: to the paid credit it came from
   d.db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'phone', -20000000, 'phone:x', ?)`).run(new Date().toISOString());
   assert.equal(await paidLeft(d), 40);
-  assert.equal((await refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true })).refundedUsd, 50);
+  unused(d, 50, "adc_b");
+  assert.equal((await back(e, "adc_b")).returnedUsd, 50);
   assert.equal(await paidLeft(d), 90);
   assert.deepEqual([walletUsd(d), balance(d.db)], [100, 0]);
 });
 
-await test("usage credit to ads: cleared at once, in the card limit, once when asked twice at the same time", async () => {
+await test("the limit: a new founder's ads use €50 of the balance per 120 days; the answer says how far the total cap must come down; what came back counts no more; two at once can't pass it", async () => {
   const d = fresh(0);
   const e = bvEnv(d);
   credit(d, [["topup", 100, 10]]);
-  // A new founder: €50 (about $55) of cards and credit together
   d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date().toISOString()}'; DELETE FROM ad_campaign WHERE id = 'adc_history'`);
-  assert.match(((await move(e, 60)) as any).error, /limited to €50/);
-  const two = await Promise.all([move(e, 30), move(e, 30)]);
+  assert.match(((await pay(e, 60)) as any).error, /limit for ads: €50 \(about \$55\.00\) per 120 days, \$0\.00 of it used\. The limit rises with history\. Lower the total cap to at most \$55\.00\./);
+  const two = await Promise.all([pay(e, 30, undefined, "adc_1"), pay(e, 30, undefined, "adc_2")]);
   assert.equal(two.filter((r) => r.ok).length, 1, JSON.stringify(two));
-  assert.deepEqual([walletUsd(d), balance(d.db)], [70, 30]);
-  assert.ok(await balanceCleared(d.d1, "c1", "u1", ADS.holdDays), "no second wait for credit that waited in the wallet");
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 30, returnOrigin: "x", method: "card" })) as any).error, /limited to €50/, "the moved credit counts for cards too");
+  assert.deepEqual([walletUsd(d), setAside(d)], [70, 30]);
+  assert.ok(await balanceCleared(d.d1, "c1", "u1", ADS.holdDays), "no second wait for credit that waited on the balance");
+  assert.match(((await pay(e, 30)) as any).error, /\$30\.00 of it used/);
+  const first = two[0].ok ? "adc_1" : "adc_2";
+  unused(d, 20, first);
+  assert.equal((await back(e, first)).returnedUsd, 20);
+  assert.ok((await pay(e, 30)).ok, "$10 used, $30 more");
   // Not what the apps hold
-  d.db.exec(`INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('c1', '2026-12', 'u1', 60000000, 0, 0, '2026-12-01T00:00:00Z')`);
-  assert.ok(!(await move(e, 20)).ok);
-  assert.equal(walletUsd(d), 70);
+  const d2 = fresh(0);
+  credit(d2, [["topup", 70, 10]]);
+  d2.db.exec(`INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('c1', '2026-12', 'u1', 60000000, 0, 0, '2026-12-01T00:00:00Z')`);
+  assert.ok(!(await pay(bvEnv(d2), 20)).ok);
+  assert.equal(walletUsd(d2), 70);
 });
 
-await test("usage credit to ads: frozen or ended takes nothing; unused, it goes back to the wallet and no payment is refunded", async () => {
+await test("the same campaign asked twice at the same moment is paid once", async () => {
+  const d = fresh(0);
+  const e = bvEnv(d);
+  credit(d, [["topup", 100, 10]]);
+  const two = await Promise.all([pay(e, 30, undefined, "adc_s"), pay(e, 30, undefined, "adc_s")]);
+  assert.ok(two.some((r) => r.ok), JSON.stringify(two));
+  assert.deepEqual([walletUsd(d), setAside(d), balance(d.db)], [70, 30, 0]);
+});
+
+await test("frozen or ended pays for nothing; what isn't used goes back once, also after the end, and not while frozen", async () => {
   reset();
   stripe.refunds = [];
   const d = fresh(0);
   const e = bvEnv(d);
   credit(d, [["topup", 100, 10]]);
   d.db.exec(`INSERT INTO ad_profile (company_id, frozen_at, updated_at) VALUES ('c1', 'x', 'x')`);
-  assert.match(((await move(e, 50)) as any).error, /frozen/);
+  assert.match(((await pay(e, 50)) as any).error, /frozen/);
   d.db.exec(`UPDATE ad_profile SET frozen_at = NULL`);
-  assert.ok((await move(e, 50)).ok);
-  // A campaign used $20 of it
-  d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'reserve', -20000000, 'reserve:x', ?)`).run(new Date().toISOString());
-  const both = await Promise.all([refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true }), refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true })]);
-  assert.equal(both[0].refundedUsd + both[1].refundedUsd, 30, "once");
+  assert.ok((await pay(e, 50, undefined, "adc_e")).ok);
+  assert.equal((await back(e)).returnedUsd, 0, "reserved: nothing to give back");
+  unused(d, 30, "adc_e");
+  d.db.exec(`UPDATE ad_profile SET frozen_at = 'x'`);
+  await assert.rejects(back(e), /frozen/);
+  assert.equal(await sweepUnused(e), 0);
+  d.db.exec(`UPDATE ad_profile SET frozen_at = NULL`);
+  const both = await Promise.all([back(e), back(e)]);
+  assert.equal(both[0].returnedUsd + both[1].returnedUsd, 30, "once");
   assert.deepEqual([walletUsd(d), balance(d.db)], [80, 0]);
   assert.equal((d.db.prepare(`SELECT refunded_cents AS n FROM ad_topup`).get() as any).n, 3000);
-  // Ended later, with $5 released by a campaign: the cron brings it back as well
-  d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'release', 5000000, 'release:x', ?)`).run(new Date().toISOString());
+  // Ended later, with $5 still to come: the cron brings it back as well
+  unused(d, 5, "adc_e2");
   await markEnded(d.d1, "c1", "ended by the founder");
-  assert.match(((await move(e, 20)) as any).error, /ended/);
-  await refundEnded(e);
+  assert.match(((await pay(e, 20)) as any).error, /ended/);
+  await sweepUnused(e);
   assert.deepEqual([walletUsd(d), balance(d.db)], [85, 0]);
   assert.equal(stripe.refunds.length, 0);
 });
 
-await test("usage credit to ads: a disputed wallet payment stops the founder's ads; lost, they are banned; without moved credit nothing happens", async () => {
+await test("a disputed payment for the balance stops the founder's ads; lost, they are banned; without ads nothing happens; a past dispute lowers their tier", async () => {
   const d = fresh(0);
   const e = bvEnv(d);
   credit(d, [["topup", 100, 10]]);
   const held = () => Number((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get() as any).n);
   await walletDispute(e, { id: "dp_0", payment: "pi_w0", lost: false });
   assert.equal(held(), 0);
-  assert.ok((await move(e, 50)).ok);
+  assert.equal((await founderStanding(e, "u1")).tier, 3);
+  assert.ok((await pay(e, 50)).ok);
   await walletDispute(e, { id: "dp_1", payment: "pi_other", lost: false });
   assert.equal(held(), 0, "another payment");
   await walletDispute(e, { id: "dp_1", payment: "pi_w0", lost: false });
@@ -3104,11 +3074,12 @@ await test("usage credit to ads: a disputed wallet payment stops the founder's a
   // Cleared by a person, then Stripe sends it again (booked by the wallet meanwhile)
   d.db.exec(`UPDATE ad_hold SET cleared_at = 'x'`);
   await debitDispute(d.d1, { paymentIntent: "pi_w0", dispute: "dp_1", cents: 10000 });
+  assert.equal((await founderStanding(e, "u1")).tier, 1, "a dispute ever: Tier 1");
   await walletDispute(e, { id: "dp_1", payment: "pi_w0", lost: false });
   assert.equal(held(), 0);
   await walletDispute(e, { id: "dp_1", payment: "pi_w0", lost: true });
   assert.equal(held(), 1);
-  assert.match(((await move(e, 10)) as any).error, /aren't possible for this account/);
+  assert.match(((await pay(e, 10)) as any).error, /aren't possible for this account/);
   // A person lifts the ban, and Stripe sends the lost dispute again: not banned again; another lost one: yes
   d.db.exec(`UPDATE ad_ban SET lifted_at = 'x', lifted_by = 'jan'; UPDATE ad_hold SET cleared_at = 'x'`);
   await walletDispute(e, { id: "dp_1", payment: "pi_w0", lost: true });
@@ -3118,22 +3089,22 @@ await test("usage credit to ads: a disputed wallet payment stops the founder's a
   assert.equal(held(), 1);
 });
 
-/** The env whose database something happens to just before the next batch (the move's or the return's own transaction) */
+/** The env whose database something happens to just before the next batch (the payment's or the return's own transaction) */
 const before = (e: any, what: () => void) => {
   let todo: (() => void) | null = what;
   return { ...e, DB: { prepare: (s: string) => e.DB.prepare(s), batch: async (l: any[]) => (todo?.(), (todo = null), e.DB.batch(l)) } };
 };
 
-await test("usage credit to ads: none while a dispute of a wallet payment is open or lost; won, it can again", async () => {
+await test("no ads while a payment for the balance is disputed or the dispute was lost; won, they can again", async () => {
   const d = fresh(0);
   const e = bvEnv(d);
   credit(d, [["topup", 100, 10], ["topup", 100, 9]]);
   await debitDispute(d.d1, { paymentIntent: "pi_w0", dispute: "dp_9", cents: 10000 });
-  assert.match(((await move(e, 50)) as any).error, /disputed at the bank/);
-  assert.deepEqual([walletUsd(d), balance(d.db)], [100, 0]);
+  assert.match(((await pay(e, 50)) as any).error, /disputed at the bank/);
+  assert.deepEqual([walletUsd(d), setAside(d)], [100, 0]);
   await creditDisputeWon(d.d1, { dispute: "dp_9" });
-  assert.ok((await move(e, 50)).ok);
-  // Booked between the check and the move's reading of the ledger: the statement itself refuses it
+  assert.ok((await pay(e, 50)).ok);
+  // Booked between the check and the payment's reading of the ledger: the statement itself refuses it
   const two = fresh(0);
   const e2 = bvEnv(two);
   credit(two, [["topup", 100, 10], ["topup", 100, 9]]);
@@ -3147,39 +3118,41 @@ await test("usage credit to ads: none while a dispute of a wallet payment is ope
       }
     }
   };
-  assert.match(((await move(racing, 50)) as any).error, /Nothing was moved/);
-  assert.deepEqual([walletUsd(two), balance(two.db)], [100, 0]);
+  assert.ok(!(await pay(racing, 50)).ok);
+  assert.deepEqual([walletUsd(two), setAside(two)], [100, 0]);
 });
 
-await test("usage credit to ads: each check holds in the transaction itself (something changes after it was checked)", async () => {
+await test("paying for a campaign: each check holds in the transaction itself (something changes after it was checked), and nothing is left half-done", async () => {
   const now = new Date().toISOString();
   const cases: [string, string][] = [
     ["the ledger changed", `INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'card_bonus', 1000000, 'b:1', '${now}')`],
     ["the apps drew it", `INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('c1', '2026-12', 'u1', 60000000, 0, 0, '${now}')`],
-    ["the cap per founder", `INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c9', 'u1', 'topup', 4960000000, 'topup:x', '${now}')`],
-    ["the card limit", `INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, paid_at, method) VALUES ('cs_x', 'c9', 'u1', 108000, 'usd', 'paid', '${now}', '${now}', 'card')`],
-    ["frozen", `INSERT INTO ad_profile (company_id, frozen_at, updated_at) VALUES ('c1', 'x', 'x')`],
-    ["ended", `INSERT INTO ad_profile (company_id, ended_at, updated_at) VALUES ('c1', 'x', 'x')`]
+    ["the cap per founder", `INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c9', 'u1', 'adjustment', 4960000000, 'adj:x', '${now}')`],
+    ["the limit", `INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, paid_at, method) VALUES ('wallet:x', 'c9', 'u1', 108000, 'usd', 'paid', '${now}', '${now}', 'wallet')`],
+    ["frozen", `INSERT INTO ad_profile (company_id, frozen_at, updated_at) VALUES ('c1', 'x', 'x') ON CONFLICT(company_id) DO UPDATE SET frozen_at = 'x'`],
+    ["ended", `INSERT INTO ad_profile (company_id, ended_at, updated_at) VALUES ('c1', 'x', 'x') ON CONFLICT(company_id) DO UPDATE SET ended_at = 'x'`],
+    ["what was held already went", `INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'reserve', -10000000, 'reserve:other', '${now}')`]
   ];
   for (const [what, sql] of cases) {
     const d = fresh(0);
     credit(d, [["topup", 100, 10]]);
-    const r = await move(before(bvEnv(d), () => d.db.exec(sql)), 50);
-    assert.match((r as any).error || "moved", /Nothing was moved/, what);
+    if (what.startsWith("what was held")) d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'adjustment', 10000000, 'adj:h', '2026-01-01')`);
+    const r = await pay(before(bvEnv(d), () => d.db.exec(sql)), 50, undefined, "adc_r");
+    assert.match((r as any).error || "paid", /Nothing was paid/, what);
     assert.equal(Number((d.db.prepare(`SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'ads_balance'`).get() as any).n), 0, what);
-    assert.equal(balance(d.db), 0, what);
-    assert.equal(Number((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_topup WHERE method = 'wallet'`).get() as any).n), 0, what);
+    assert.equal(Number((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE ref IN ('reserve:adc_r', 'topup:wallet:adc_r')`).get() as any).n), 0, what);
+    assert.equal(Number((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_topup WHERE id = 'wallet:adc_r'`).get() as any).n), 0, what);
   }
 });
 
-await test("usage credit to ads: not credit that expired and isn't booked yet", async () => {
+await test("what may pay for ads: not credit that expired and isn't booked yet", async () => {
   const d = fresh(0);
   credit(d, [["topup", 100, 10]]);
   const late = Date.parse("2028-02-02T00:00:00Z");
-  assert.match(((await move(bvEnv(d), 50, late)) as any).error, /has \$0\.00 that can go to ads/);
+  assert.match(((await pay(bvEnv(d), 50, late)) as any).error, /has \$0\.00 that can pay for ads/);
 });
 
-await test("unused usage credit back: each check holds in the transaction itself", async () => {
+await test("what wasn't used, back to the balance: each check holds in the transaction itself", async () => {
   for (const [what, sql] of [
     ["a campaign reserved it", `INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'reserve', -50000000, 'reserve:r', 'x')`],
     ["it went back already", `UPDATE ad_topup SET refunded_cents = 5000`]
@@ -3187,9 +3160,10 @@ await test("unused usage credit back: each check holds in the transaction itself
     const d = fresh(0);
     const e = bvEnv(d);
     credit(d, [["topup", 100, 10]]);
-    assert.ok((await move(e, 50)).ok);
-    const r = await refundTopUps(before(e, () => d.db.exec(sql)), "c1", "u1", { reason: "within14days", recentOnly: true });
-    assert.equal(r.refundedUsd, 0, what);
+    assert.ok((await pay(e, 50, undefined, "adc_c")).ok);
+    unused(d, 50, "adc_c");
+    const r = await back(before(e, () => d.db.exec(sql)), "adc_c");
+    assert.equal(r.returnedUsd, 0, what);
     assert.equal(walletUsd(d), 50, what);
     assert.equal(Number((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE kind = 'credit_back'`).get() as any).n), 0, what);
   }
@@ -3199,8 +3173,7 @@ await test("usage credit back from ads after the account was deleted and its wal
   const d = fresh(0);
   const e = { ...bvEnv(d), STRIPE_SECRET_KEY: "sk_test_w" } as any;
   credit(d, [["topup", 100, 10]]);
-  assert.ok((await move(e, 50)).ok);
-  d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'reserve', -50000000, 'reserve:h', 'x')`).run();
+  assert.ok((await pay(e, 50, undefined, "h")).ok);
   // Handed over, then the account deleted
   const t0 = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
@@ -3218,7 +3191,7 @@ await test("usage credit back from ads after the account was deleted and its wal
     // A day later the campaign settles: $40 unused
     const t1 = t0 + WALLET_REFUND_DELAY_MS + DAY;
     d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'release', 40000000, 'release:h', ?)`).run(iso(t1));
-    await refundEnded(e, t1);
+    await sweepUnused(e, t1);
     assert.equal(walletUsd(d), 40);
     assert.equal(await refundClosedWallets(e, t1 + 3600_000), 0, "not at once: the first refund may not be booked yet");
     assert.equal(await refundClosedWallets(e, t1 + WALLET_REFUND_DELAY_MS + 1), 1);
@@ -3238,10 +3211,9 @@ await test("the same, while Stripe's webhook for the first refund never came: wh
     const d = fresh(0);
     const e = { ...bvEnv(d), STRIPE_SECRET_KEY: "sk_test_w" } as any;
     credit(d, [["topup", 100, 10]]);
-    assert.ok((await move(e, 50)).ok);
+    assert.ok((await pay(e, 50, undefined, "h")).ok);
     // $10 of the $50 was spent on ads
-    d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'reserve', -50000000, 'reserve:h', 'x')`).run();
-    const t0 = Date.now();
+      const t0 = Date.now();
     const iso = (ms: number) => new Date(ms).toISOString();
     d.db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
     d.db.prepare(`INSERT INTO account_deletion (user_id, brand, started_at, done_at, wallet_refund_after) VALUES ('u1', 'openpolsia', ?, ?, ?)`).run(iso(t0), iso(t0), iso(t0 + WALLET_REFUND_DELAY_MS));
@@ -3257,7 +3229,7 @@ await test("the same, while Stripe's webhook for the first refund never came: wh
       await refundClosedWallets(e, t0 + WALLET_REFUND_DELAY_MS + 1);
       const t1 = t0 + WALLET_REFUND_DELAY_MS + DAY;
       d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'release', 40000000, 'release:h', ?)`).run(iso(t1));
-      await refundEnded(e, t1);
+      await sweepUnused(e, t1);
       await refundClosedWallets(e, t1 + WALLET_REFUND_DELAY_MS + 1);
       assert.deepEqual(out, [(5000 * cents) / 10000, (4000 * cents) / 10000], "$90 of the $100, with its VAT");
       // The webhook after all: the first refund is booked already, only the second is new

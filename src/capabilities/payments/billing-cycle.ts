@@ -18,7 +18,7 @@
 // - The website, sign-ups, inbound email and calls and the founder's
 //   customers' Stripe payments never pause here.
 // Only while pricing v3 is on: before it nothing here runs.
-import { LIFECYCLE, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
+import { LIFECYCLE, SHOWN_USE_SQL, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
 import { MONTH_LIMIT, SPENT, spendLimits, usdText } from "./agent-spend";
 import { allowanceOf, expiringView } from "./wallet";
 import { monthlyView } from "./monthly-topup";
@@ -219,11 +219,11 @@ export async function statementOf(db: D1Database, userId: string, month: string)
     (
       await db
         .prepare(
-          `SELECT COALESCE(c.name, l.company_id, 'Purchases') AS name, -SUM(l.amount_micros) AS micros FROM wallet_ledger l LEFT JOIN "company" c ON c.id = l.company_id
-            WHERE l.user_id = ? AND l.kind IN ${SPEND_KINDS_SQL} AND l.created_at >= ? AND l.created_at < ? GROUP BY l.company_id ORDER BY micros DESC`
+          `SELECT COALESCE(c.name, l.company_id, 'Purchases') || CASE WHEN l.kind = 'ads_balance' THEN ', ads (less what came back)' ELSE '' END AS name, l.kind = 'ads_balance' AS ads, -SUM(l.amount_micros) AS micros FROM wallet_ledger l LEFT JOIN "company" c ON c.id = l.company_id
+            WHERE l.user_id = ? AND l.kind IN ${SHOWN_USE_SQL} AND l.created_at >= ? AND l.created_at < ? GROUP BY l.company_id, ads ORDER BY micros DESC`
         )
         .bind(userId, from, to)
-        .all<{ name: string; micros: number }>()
+        .all<{ name: string; ads: number; micros: number }>()
         .catch(() => null)
     )?.results ?? [];
   const card = await db
@@ -231,7 +231,7 @@ export async function statementOf(db: D1Database, userId: string, month: string)
     .bind(userId, from, to)
     .first<{ c: number }>()
     .catch(() => null);
-  const companies = rows.map((r) => ({ name: r.name, usd: Math.round(Number(r.micros) / 10_000) / 100 })).filter((r) => r.usd > 0);
+  const companies = rows.map((r) => ({ name: r.name, usd: Math.round(Number(r.micros) / 10_000) / 100, ads: !!r.ads })).filter((r) => r.usd > 0 || (r.ads && r.usd < 0)).map(({ name, usd }) => ({ name, usd }));
   if (card?.c) companies.push({ name: "Bought by your AI on your card", usd: Number(card.c) / 100 });
   const costUsd = Math.round(companies.reduce((a, c) => a + c.usd, 0) * 100) / 100;
   const earnedUsd = Math.round((await builderEarned(db, userId, month)).reduce((a, e) => a + e.micros, 0) / 10_000) / 100;
@@ -245,7 +245,7 @@ async function statements(env: NoticeEnv, month: string, now: number, pay: strin
     (
       await db
         .prepare(
-          `SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN ${SPEND_KINDS_SQL} AND created_at >= ?1 AND created_at < ?2
+          `SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN ${SHOWN_USE_SQL} AND created_at >= ?1 AND created_at < ?2
            UNION SELECT DISTINCT builder_user_id FROM builder_share WHERE month = ?3 AND share_micros > 0
            LIMIT ?4`
         )
@@ -258,7 +258,7 @@ async function statements(env: NoticeEnv, month: string, now: number, pay: strin
     if (!(await claim(db, u.user_id, "statement", month, now))) continue;
     const s = await statementOf(db, u.user_id, month);
     if (!s.companies.length && !s.earnedUsd) continue;
-    const money = (n: number) => `$${n.toFixed(2)}`;
+    const money = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(2)}`;
     const lines = [
       `Your statement for ${month}:`,
       "",

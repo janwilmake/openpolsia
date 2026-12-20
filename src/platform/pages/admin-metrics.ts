@@ -491,7 +491,7 @@ export interface MoneyWeek {
 // The ledger's kinds that are money (the rest of the credit was given)
 const PAID_IN = "('topup', 'recharge', 'monthly', 'refund', 'dispute', 'dispute_won')";
 const GIVEN = "('card_bonus', 'adjustment', 'expiry')";
-/** Moved to the ad balance and back (credit-lots.ts CREDIT_TO_ADS): neither paid in nor used */
+/** Taken by ad campaigns and given back (credit-lots.ts CREDIT_TO_ADS): neither paid in nor used */
 const MOVED = "('ads_balance')";
 const weekOf = (col: string) => `date(${col}, 'weekday 0', '-6 days')`;
 

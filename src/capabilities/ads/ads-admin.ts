@@ -7,8 +7,8 @@
 //        launch, validate (Google's validateOnly: the network checks it, nothing made but Performance Max's text assets), pause, resume, stop,
 //        read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
-//        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
-//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason, ref};
+//        end-service {company, reason: stopped|error} (campaigns stop, what they didn't use goes back to the founder's balance);
+//        probe (Microsoft: the signed-in user, its roles and accounts); month-end {company, period}; balance-adjust {company, usd, reason, ref};
 //        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; kyc-decide {user, decision: verified|failed|reset};
 //        sanctions-upload {source: ofac|ofac_alt, text}: OFAC's file pushed from outside Workers (scripts/ofac-push.mjs), then everyone screened;
 //        stripe-webhook-events;
@@ -55,7 +55,7 @@ import { ADS_STRIPE_EVENTS } from "./ads-stripe-hook";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from "./ads-risk";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
-import { bvStripe, createTopUp, invoiceCompany } from "./ads-balance";
+import { bvStripe, closeMonth } from "./ads-balance";
 import { loadSanctionLists, loadSanctionText, ofacState, redactKyc, screenAll } from "./ads-kyc";
 
 /** The networks whose token comes from an admin's sign-in: their
@@ -237,33 +237,27 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       // Microsoft: who the signed-in user is and what it may use (nothing changed)
       return json(await msProbe(e));
     }
-    if (action === "topup") {
-      // A payment link for the company's owner to add money to its ad balance (as adBalance topup; for checks)
-      const company = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; user_id: string }>();
-      if (!company) return json({ error: "No such company" }, 404);
-      return json(await createTopUp(e as any, { companyId: company.id, userId: company.user_id, usd: Number(b.usd), returnOrigin: url.origin, ...(b.method ? { method: b.method } : {}) }).catch((err) => ({ ok: false, error: String((err as Error)?.message || err).slice(0, 300) })));
-    }
     if (action === "balance-adjust") {
-      // An admin's correction of a company's ad balance (our error, a test): booked once per call, with its reason; never refunded to a card
+      // An admin's correction of what a company's ads hold (our error, a test): booked once per call, with its reason; it pays for the next campaign, never goes to the founder's balance
       const company = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; user_id: string }>();
       const cents = Math.round(Number(b.usd) * 100);
       const reason = String(b.reason || "").trim().slice(0, 200);
       const key = String(b.ref || "");
       if (!company || !Number.isFinite(cents) || !cents || Math.abs(cents) > 100000 || !reason || !/^[A-Za-z0-9_-]{6,64}$/.test(key)) return json({ error: "company, usd (not 0, at most 1000 either way), reason and ref (your own id for this correction: a retry books it once)" }, 400);
       const prof = await env.DB.prepare(`SELECT frozen_at, ended_at FROM ad_profile WHERE company_id = ?`).bind(company.id).first<{ frozen_at: string | null; ended_at: string | null }>();
-      if (prof?.frozen_at || prof?.ended_at) return json({ error: "The ad balance is frozen or the service ended" }, 400);
+      if (prof?.frozen_at || prof?.ended_at) return json({ error: "The company's ads are frozen or the service ended" }, 400);
       const r = await env.DB.prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, note, created_at) VALUES (?, ?, 'adjustment', ?, ?, ?, ?)`)
         .bind(company.id, company.user_id, cents * 10_000, `adjust:${company.id}:${key}`, `${reason} (${actor.label})`, new Date().toISOString())
         .run();
       return json({ adjusted: r.meta?.changes ? cents / 100 : 0, ...(r.meta?.changes ? {} : { note: "booked before with this ref" }) });
     }
-    if (action === "invoice") {
-      // A company's invoice for a month now (the cron does it in the first days of the next month)
+    if (action === "month-end") {
+      // What a company's ads ran for in a month, fixed now (the cron does it in the first days of the next month)
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
       const period = String(b.period || "");
       if (!company || !/^\d{4}-\d{2}$/.test(period)) return json({ error: "company and period (YYYY-MM)" }, 400);
       try {
-        return json({ invoice: await invoiceCompany(e as any, company.id, period) });
+        return json({ month: await closeMonth(env.DB, company.id, period) });
       } catch (err) {
         return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
       }

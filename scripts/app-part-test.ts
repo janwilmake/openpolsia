@@ -22,7 +22,7 @@ import { build, type Metafile } from "esbuild";
 // where every sandbox is built (apps.ts trusted), and what a version runs
 // without is said wherever it shows (never silent), 5 KB; judging the old
 // versions by the company's history went behind late() (app-trust.ts)
-// 1316: credit moved to the ad balance and back (19 Dec 2026, #793): the walk
+// 1316: credit that ad campaigns take and give back (19 Dec 2026, #793): the walk
 // over a wallet's lots (credit-lots.ts) knows it, 1 KB. That walk is here
 // because wallet.ts and billing-cycle.ts are; the two that only a daily cron
 // and the wallet tool ask (expireCredits, expiringView) could go behind late()

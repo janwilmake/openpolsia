@@ -14,7 +14,7 @@
 // - Lists: the EU, UN, UK and US (OFAC SDN) lists, loaded daily as
 //   normalized names. The founder, their verified name, the business and
 //   the advertiser are screened at every launch and daily. A possible match
-//   pauses everything and freezes the ad balance (no refund) until an admin
+//   pauses everything and freezes the ads' money (nothing goes back) until an admin
 //   decides: a person, never the code alone (GDPR art. 22).
 // - The gate (interim, decided by Claude; Jan confirms in TODO.md): the EU,
 //   UN and UK lists are required (they bind a Dutch BV). OFAC's servers
@@ -533,7 +533,7 @@ export async function screenName(db: D1Database, name: string): Promise<{ source
 /**
  * Screen a founder (their account name, verified name, the company's
  * identity and advertiser) and refuse what is blocked. A possible match:
- * an open hit, the founder's ad balances frozen and their campaigns paused
+ * an open hit, the money of the founder's ads frozen and their campaigns paused
  * by the caller, the owner told. "clear" | "blocked" (with why).
  */
 export async function screenFounder(env: Pick<Env, "DB"> & Partial<Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">>, userId: string, companyId: string | null, extra: string[] = [], now = Date.now()): Promise<{ ok: true } | { ok: false; why: string; hit: boolean }> {
@@ -564,7 +564,7 @@ export async function screenFounder(env: Pick<Env, "DB"> & Partial<Pick<Env, "AD
         .bind(nowIso(now), userId)
         .run();
       if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
-        await sendOwnerEmail(env as any, "Ads: a possible sanctions match to review", `<p>A screening found a possible match: <b>${escape(n)}</b> against <b>${escape(matched)}</b> (user ${escape(userId)}). The founder's ads are paused and the ad balance frozen. Decide in the admin (ads sanctions).</p>`).catch(() => {});
+        await sendOwnerEmail(env as any, "Ads: a possible sanctions match to review", `<p>A screening found a possible match: <b>${escape(n)}</b> against <b>${escape(matched)}</b> (user ${escape(userId)}). The founder's ads are paused and their money frozen. Decide in the admin (ads sanctions).</p>`).catch(() => {});
       return { ok: false, why: "A sanctions check needs a person's review: the ads are paused meanwhile.", hit: true };
     }
   }

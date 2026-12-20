@@ -705,7 +705,7 @@ const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ?
 /** Card actions only the owner approves or edits (multiplayer step 3):
  *  money and the live Stripe account, which is the owner's identity (a live
  *  request, verification, an app's live rule, live branding), an ad
- *  campaign (paid from the owner's ad balance) and the posting rule (the
+ *  campaign (paid from the owner's balance) and the posting rule (the
  *  owner's consent for the company's accounts: post-rule.ts). Admins up to a limit: not
  *  yet (TODO.md, Jan). */
 export const OWNER_CARD_ACTIONS: readonly string[] = [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION];
@@ -928,7 +928,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       case STRIPE_SHARED_LINK_ACTION:
         return a("Payment link (old kind)", "Approve", "A card of before 17 December 2026: it can't run any more. Reject it and send the request again with stripeWrite live.", { money: true });
       case ADS_CAMPAIGN_ACTION:
-        return a("Ad campaign", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there reserves the total cap from the company's ad balance and launches the campaign.`, { money: true });
+        return a("Ad campaign", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there sets the total cap aside from your balance and launches the campaign.`, { money: true });
       case STRIPE_APP_RULE_ACTION:
         return a("Live Stripe rule", "Allow", `Opens a confirm page on ${linkSite(origin).host} (signed in): Allow there lets ${p._app} ${p.allows || "send this kind of request"} in live mode, for every customer, until revoked (decideApproval stopAllowing).`, {
           confirmReject: true,
@@ -1226,7 +1226,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (decision !== "reject" && cardApprover(card) === "owner" && !(x.company.role === "owner" && (ownersOwnAI(x) || LINK_ONLY_ACTIONS.includes(action)))) {
     return fail(
       action === ADS_CAMPAIGN_ACTION
-        ? "This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideApproval). You can reject it."
+        ? "This ad campaign is paid from the owner's balance: only the owner approves it (their own agent's decideApproval). You can reject it."
         : action === POST_RULE_ACTION
           ? "A posting rule is the owner's consent for the company's accounts: only the owner allows it (their own confirm link). You can reject it."
           : "This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideApproval). You can reject it."
@@ -1267,7 +1267,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     }
     if (action === ADS_CAMPAIGN_ACTION) {
       return answer(
-        `Not approved here: an ad campaign is approved only by the founder in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the campaign and click Confirm; it then reserves the total cap from the ad balance and launches. Confirming needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
+        `Not approved here: an ad campaign is approved only by the founder in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the campaign and click Confirm; it then sets the total cap aside from their balance and launches. Confirming needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
         { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true, approvals: inbox }
       );
     }

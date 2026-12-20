@@ -1,34 +1,37 @@
-// The BV's Stripe webhook (its own account and secret: ADS_STRIPE_WEBHOOK_SECRET),
-// POST /api/webhooks/ads-stripe, the signature checked: top-ups credited
-// (a bank transfer once it arrives; a prepaid card refused), refunds and
-// disputes booked (ads-balance.ts). A dispute or an early fraud warning
-// freezes the company's ad balance and stops every campaign of the founder
-// at once, Tier 0 until a person decides (Firmkit company files: research/ads-legal.md "Fraud
-// rules"); a lost dispute bans the person from ads.
+// The BV's Stripe webhook for ads (ADS_STRIPE_WEBHOOK_SECRET), POST
+// /api/webhooks/ads-stripe, the signature checked: the founder's identity
+// check (ads-kyc.ts), and Stripe's early fraud warnings. Ads are paid from
+// the founder's balance (ads-balance.ts), whose payments are on the same
+// Stripe account: a fraud warning on one stops every campaign of theirs at
+// once, Tier 0 until a person decides (Firmkit company files:
+// research/ads-legal.md "Fraud rules"). Disputes of those payments come with
+// the wallet's own webhook (stripe.ts, ads.ts walletDispute).
 import type { Env } from "../../platform/types";
 import { verifyStripeSignature } from "../payments/stripe-connect";
-import { bookDispute, bookFraudWarning, bookRefunds, creditTopUp, eventOwner, refundUpdated, type BalanceEnv } from "./ads-balance";
+import type { BalanceEnv } from "./ads-balance";
 import { holdAndStop } from "./ads";
-import { banPerson, linkedUsers } from "./ads-risk";
 import { kycEvent } from "./ads-kyc";
 
 export const ADS_STRIPE_HOOK_PATH = "/api/webhooks/ads-stripe";
 
 /** What the BV's webhook endpoint listens to (admin stripe-webhook-events sets them). */
 export const ADS_STRIPE_EVENTS = [
-  "checkout.session.completed",
-  "checkout.session.async_payment_succeeded",
-  "checkout.session.async_payment_failed",
-  "checkout.session.expired",
-  "charge.refunded",
-  "charge.refund.updated",
-  "charge.dispute.created",
-  "charge.dispute.closed",
   "radar.early_fraud_warning.created",
   "identity.verification_session.verified",
   "identity.verification_session.requires_input",
   "identity.verification_session.canceled"
 ];
+
+/** An early fraud warning on a payment for a founder's balance: their ads stop and wait for a person (once per
+ *  warning, also when a person cleared it and Stripe sends it again). A payment that isn't the wallet's: nothing. */
+async function fraudWarning(env: BalanceEnv, w: { id?: string; payment_intent?: string | { id?: string } }): Promise<void> {
+  const pi = typeof w.payment_intent === "string" ? w.payment_intent : w.payment_intent?.id;
+  if (!pi || !w.id) return;
+  const who = await env.DB.prepare(`SELECT user_id FROM wallet_ledger WHERE ref = 'pi:' || ?`).bind(pi).first<{ user_id: string }>();
+  if (!who) return;
+  if (await env.DB.prepare(`SELECT 1 AS x FROM ad_hold WHERE user_id = ? AND instr(reason, ?) > 0`).bind(who.user_id, `(${w.id})`).first()) return;
+  await holdAndStop(env, who.user_id, "fraud", `Stripe's early fraud warning on a payment for the balance (${w.id})`);
+}
 
 export async function handleAdsStripeWebhook(request: Request, env: Env): Promise<Response> {
   const e = env as unknown as BalanceEnv;
@@ -44,44 +47,9 @@ export async function handleAdsStripeWebhook(request: Request, env: Env): Promis
   const o = event?.data?.object || {};
   try {
     switch (event?.type) {
-      case "checkout.session.completed":
-      case "checkout.session.async_payment_succeeded":
-        if (o?.metadata?.ads_topup === "1") await creditTopUp(e, o);
+      case "radar.early_fraud_warning.created":
+        await fraudWarning(e, o);
         break;
-      case "checkout.session.async_payment_failed":
-        if (o?.metadata?.ads_topup === "1") await e.DB.prepare(`UPDATE ad_topup SET status = 'failed' WHERE id = ? AND status IN ('open', 'awaiting')`).bind(String(o.id)).run();
-        break;
-      case "checkout.session.expired":
-        if (o?.metadata?.ads_topup === "1") await e.DB.prepare(`UPDATE ad_topup SET status = 'expired' WHERE id = ? AND status = 'open'`).bind(String(o.id)).run();
-        break;
-      case "charge.refunded":
-        await bookRefunds(e, o);
-        break;
-      case "charge.refund.updated":
-        await refundUpdated(e, o);
-        break;
-      case "charge.dispute.created": {
-        // Every campaign of the founder stops at once, Tier 0 until a person decides: before the dispute
-        // is booked (a retry that finds it booked did both; a redelivery after a person cleared it does nothing)
-        const who = await eventOwner(e.DB, o?.payment_intent, `dispute:${String(o.id)}`);
-        if (who && !who.seen) await holdAndStop(e, who.userId, "dispute", `a top-up of the ad balance is disputed at the bank (${String(o.id)})`);
-        await bookDispute(e, o, false);
-        break;
-      }
-      case "charge.dispute.closed": {
-        const d = await bookDispute(e, o, true);
-        // Lost: the person is banned from ads, and every account that shares their ID, a card or their email stops
-        if (d && o?.status === "lost") {
-          await banPerson(e.DB, d.userId, `a lost dispute on the ad balance (${String(o.id)})`, "stripe");
-          for (const u of await linkedUsers(e.DB, d.userId)) await holdAndStop(e, u, "banned", `banned from ads: a lost dispute (${String(o.id)})`);
-        }
-        break;
-      }
-      case "radar.early_fraud_warning.created": {
-        const w = await bookFraudWarning(e, o);
-        if (w?.isNew) await holdAndStop(e, w.userId, "fraud", `Stripe's early fraud warning on a top-up of the ad balance (${String(o.id)})`);
-        break;
-      }
       case "identity.verification_session.verified":
       case "identity.verification_session.requires_input":
       case "identity.verification_session.canceled":

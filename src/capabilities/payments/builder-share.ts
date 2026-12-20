@@ -16,7 +16,7 @@
 //   * the usage markup: company_usage markup_usd (the 10% above the
 //     included amount, written by the company DO each few minutes);
 //   * phone: 10/110 of what the wallet paid for numbers, calls and texts;
-//   * ads: the fee on paid ad invoices (ad_invoice.fee_micros);
+//   * ads: the fee on what ran (ad_invoice.fee_micros: ads-balance.ts closeMonth);
 //   * domains: the margin of purchases and renewals (amount - cost).
 //   A monthly figure (markup, phone, ads) counts for the part of the month
 //   inside the window.
