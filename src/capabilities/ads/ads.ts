@@ -10,9 +10,9 @@
 //   their click on a confirm link (stripe-approval-link.ts): it approves
 //   exactly what the card says (spec_hash).
 // - approved, then launched at once (the card's action; adCampaign launch
-//   retries): the total cap is RESERVED from the company's ad balance at
-//   the BV first (ads-balance.ts: one ledger row, only when the balance
-//   covers it), then the
+//   retries): the total cap is RESERVED from the
+//   founder's balance first (ads-balance.ts payCampaign: all or nothing,
+//   only when the balance covers it), then the
 //   account and the campaign are made at the network, every object PAUSED.
 //   With ADS_LIVE on (and no kill switch, and the balance cleared: none of
 //   least ADS.holdDays old) it is switched on: active. Otherwise it stays
@@ -22,15 +22,14 @@
 //   from the network; what it used of the reservation (the network's cost
 //   plus our fee, never more than reserved) kept on the row. Stopped at the
 //   cap (ADS.capMarginHours early: networks report late) or the end date;
-//   paused when the ad balance went below zero (a refund or dispute
-//   took credit back), when the kill switch (ADS_KILL) is on, or when
+//   paused when a payment for the balance is disputed, when the kill switch (ADS_KILL) is on, or when
 //   ADS_LIVE is off. What the network spent past the reservation is ours
 //   (overage_micros), never the founder's.
 // - stopped: switched off at the network; ADS.settleDays later (at once
 //   when it never ran) closed: the unused reservation goes back to the
-//   ad balance (one ledger row) and the campaign is removed at the network.
-// The first test campaigns reserved from W's usage wallet (funding
-// "wallet"); theirs goes back there. New ones never touch the wallet.
+//   founder's balance and the campaign is removed at the network.
+// The first test campaigns reserved from the wallet directly (funding
+// "wallet"); new ones go through the ads ledger (funding "balance").
 import { requireDpa, type SubprocessorId } from "../../platform/subprocessors";
 import { billingState } from "../payments/billing-cycle";
 import type { Env } from "../../platform/types";
@@ -46,7 +45,7 @@ import { FilesError, MAX_FILE_BYTES, ScopedFiles } from "../files/files";
 import { mediaLink } from "../social/social-meta";
 import { mp4Details } from "../social/social-youtube";
 import { chargeWallet, MICROS, money } from "../payments/wallet";
-import { balanceCleared, balanceOf, adProfile, expireAwaiting, refundEnded, reserveFromBalance, releaseToBalance, sweepPendingRefunds, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
+import { balanceCleared, balanceOf, adProfile, payCampaign, releaseToBalance, returnUnused, sweepUnused, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertAdmins, alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
@@ -216,8 +215,8 @@ const PAUSE_TEXT: Record<string, string> = {
   founder: "paused by the founder",
   waiting: "made at the network and paused: ads go live once we enable them; then resume it",
   cap: "its total cap was reached",
-  wallet: "the ad balance went below zero (a refund or dispute): add money, then resume it",
-  frozen: "the ad balance is frozen while a check runs",
+  wallet: "what was set aside for the company's ads went below zero: write to support",
+  frozen: "the company's ads are frozen while a check runs",
   kill: "ads are switched off platform-wide for now",
   end: "its end date passed",
   start: "it starts on its start date",
@@ -230,8 +229,8 @@ const PAUSE_TEXT: Record<string, string> = {
   rejected: "the network rejected its ad: change it and propose a new campaign",
   overspend: `it spent more than ${AD_OVERSPEND_X}x its daily budget today; support checks it with the network`,
   strikes: `${AD_STRIKES} ads were rejected within ${AD_STRIKE_DAYS} days: every campaign waits for a person's review`,
-  dispute: "a payment of the ad balance is disputed at the bank: every campaign waits for a person's review",
-  fraud: "the bank warned of fraud on a payment of the ad balance: every campaign waits for a person's review",
+  dispute: "a payment for the balance is disputed at the bank: every campaign waits for a person's review",
+  fraud: "the bank warned of fraud on a payment for the balance: every campaign waits for a person's review",
   suspended: "a network suspended or warned this advertiser: every campaign waits for a person's review",
   banned: "ads aren't possible for this account",
   landing: "its landing page changed after approval: change it back, or propose a new campaign",
@@ -385,7 +384,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   const daily = Math.round(Number(pick(input.dailyBudgetUsd, before ? before.daily_budget_cents / 100 : undefined)) * 100);
   const total = Math.round(Number(pick(input.totalCapUsd, before ? before.total_cap_cents / 100 : undefined)) * 100);
   if (!Number.isFinite(daily) || daily < ADS.minDailyUsd * 100 || daily > ADS.maxDailyUsd * 100) return { ok: false, error: `dailyBudgetUsd: what the network may spend a day, ${ADS.minDailyUsd} to ${ADS.maxDailyUsd} (you pay network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies).` };
-  if (!Number.isFinite(total) || total < ADS.minTotalUsd * 100 || total > ADS.maxTotalUsd * 100) return { ok: false, error: `totalCapUsd: the most this campaign costs in total (fee and VAT included), reserved from the company's ad balance, ${ADS.minTotalUsd} to ${ADS.maxTotalUsd}.` };
+  if (!Number.isFinite(total) || total < ADS.minTotalUsd * 100 || total > ADS.maxTotalUsd * 100) return { ok: false, error: `totalCapUsd: the most this campaign costs in total (fee and VAT included), set aside from the founder's balance, ${ADS.minTotalUsd} to ${ADS.maxTotalUsd}.` };
   if (total < withFee(daily, ADS_FEE_BPS)) return { ok: false, error: "totalCapUsd must cover at least one day: the daily budget plus our fee." };
   // Snapchat's lifetime spend cap is at least $20 at the network (our fee on top)
   if (network === "snapchat" && total < withFee(2000, ADS_FEE_BPS)) return { ok: false, error: `totalCapUsd: at least ${money(withFee(2000, ADS_FEE_BPS) / 100)} on Snapchat ($20 at the network, the least Snapchat takes, plus our fee).` };
@@ -560,7 +559,7 @@ export function cardLines(row: CampaignRow): [string, string][] {
     ["Network", AD_NETWORK_LABEL[row.network]],
     ["Campaign", row.name],
     ["Budget", `${money(row.daily_budget_cents / 100)} a day at the network; you pay network spend + ${fee}%`],
-    ["Total cap", `${money(row.total_cap_cents / 100)}, fee and VAT included: reserved from the company's ad balance at launch; what isn't used goes back`],
+    ["Total cap", `${money(row.total_cap_cents / 100)}, fee and VAT included: set aside from the owner's balance at launch; what isn't used goes back to it`],
     ["Dates", `${row.start_date || "from launch"} to ${row.end_date || "the cap"}`],
     ["Countries", s.countries.join(", ")],
     ["Ages", `${s.ageMin}+`],
@@ -625,8 +624,8 @@ export async function approveCampaign(env: AdsEnv, companyId: string, id: string
 
 const launchText = (row: CampaignRow) =>
   row.status === "active"
-    ? `Approved and live on ${AD_NETWORK_LABEL[row.network]}: ${money(row.reserved_micros / MICROS)} reserved from the ad balance.`
-    : `Approved: made on ${AD_NETWORK_LABEL[row.network]} and paused, ${money(row.reserved_micros / MICROS)} reserved from the ad balance. Ads go live once we enable them.`;
+    ? `Approved and live on ${AD_NETWORK_LABEL[row.network]}: ${money(row.reserved_micros / MICROS)} set aside from your balance.`
+    : `Approved: made on ${AD_NETWORK_LABEL[row.network]} and paused, ${money(row.reserved_micros / MICROS)} set aside from your balance. Ads go live once we enable them.`;
 
 // ---------- Launch ----------
 
@@ -635,7 +634,7 @@ async function openReserved(db: D1Database, where: string, bind: unknown[]): Pro
   return Number(r?.n) || 0;
 }
 
-/** Cleared funds: the ad balance is covered without money added in the
+/** Cleared funds: what is held for the company's ads is covered without money added in the
  *  last ADS.holdDays (a stolen card's top-up can't pay for ads that go live
  *  at once). The first test campaigns (funding "wallet"): always. */
 async function cleared(db: D1Database, row: { company_id: string; user_id: string | null; funding?: string }, now: number): Promise<boolean> {
@@ -680,7 +679,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now (nothing launches); try again later." };
   // Ended or frozen: nothing launches, also a launch that already holds its reservation
   const prof = await adProfile(db, companyId);
-  if (prof?.ended_at || prof?.frozen_at) return { ok: false, error: "The ads service of this company has ended or its ad balance is frozen: nothing launches." };
+  if (prof?.ended_at || prof?.frozen_at) return { ok: false, error: "The ads service of this company has ended or is frozen: nothing launches." };
   const net = NETWORKS[row.network];
   const why = net.unavailable(env) || net.unavailableFor?.(env, companyId);
   if (why) return { ok: false, error: `${net.label} isn't available: ${why}` };
@@ -744,12 +743,8 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     if (!row.reserved_micros) {
       // The VAT it is reserved with (Stripe Tax charges it on the monthly invoice)
       const vat = await vatBpsFor(env as BalanceEnv, companyId);
-      const r = await reserveFromBalance(db, { companyId, userId: company.user_id, campaignId: id, micros: total, note: `${row.name} (${AD_NETWORK_LABEL[row.network]})`, now });
-      if (r === "closed") return fail("The ads service of this company has ended or its ad balance is frozen: nothing launches.");
-      if (r === "short") {
-        const bal = (await balanceOf(db, companyId, company.user_id)) / MICROS;
-        return fail(`The ad balance has ${money(Math.max(0, bal))}; this campaign reserves ${money(total / MICROS)} (its total cap). Add money with adBalance topup, then launch again.`);
-      }
+      const r = await payCampaign(env as BalanceEnv, { companyId, userId: company.user_id, campaignId: id, micros: total, note: `${row.name} (${AD_NETWORK_LABEL[row.network]})` }, now);
+      if (!r.ok) return fail(r.error);
       await setRow(db, id, { reserved_micros: total, user_id: company.user_id, funding: "balance", vat_bps: vat }, ["launching"], now);
     }
     // 2. The account and the campaign, paused
@@ -813,7 +808,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       const why = `${e.message.slice(0, 400)} Export the video again (MP4, H.264) and propose a new campaign with it.`;
       const out = await fail(why);
       await endForVideo(env, (await getCampaign(db, companyId, id))!, why, now);
-      return { ...out, error: `${why} The campaign is stopped; its reservation went back to the ad balance.`, stopped: true as const };
+      return { ...out, error: `${why} The campaign is stopped; its money went back to the founder's balance.`, stopped: true as const };
     }
     return fail(`${String((e as Error)?.message || e).slice(0, 400)}`);
   }
@@ -832,7 +827,7 @@ async function endForVideo(env: AdsEnv, row: CampaignRow, why: string, now: numb
     "",
     why,
     "",
-    "Nothing was spent: its reservation went back to your ad balance."
+    "Nothing was spent: its money went back to your balance."
   ]).catch(() => {});
 }
 
@@ -899,9 +894,9 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   const ok = await eligible(env, row.company_id);
   if (!ok.ok) return ok;
   if (row.user_id && row.funding === "balance") {
-    if ((await balanceOf(env.DB, row.company_id, row.user_id)) < 0) return { ok: false, error: "The ad balance is below zero: add money first (adBalance topup)." };
+    if ((await balanceOf(env.DB, row.company_id, row.user_id)) < 0) return { ok: false, error: "What was set aside for this company's ads is below zero: write to support." };
     const p = await adProfile(env.DB, row.company_id);
-    if (p?.frozen_at || p?.ended_at) return { ok: false, error: "The ad balance is frozen or the ads service ended: it can't run." };
+    if (p?.frozen_at || p?.ended_at) return { ok: false, error: "The ads of this company are frozen or its ads service ended: it can't run." };
   }
   if (row.user_id && row.user_id !== ok.company.user_id) return { ok: false, error: "The company changed owner since it was approved: stop it." };
   if (!(await cleared(env.DB, row, now))) return { ok: false, error: `Money added in the last ${ADS.holdDays} days doesn't pay for ads yet (cleared funds); try again then.` };
@@ -947,8 +942,8 @@ export async function stopCampaign(env: AdsEnv, read: CampaignRow, reason: strin
 }
 
 /** A stopped campaign's last numbers read, the unused reservation back to
- *  the ad balance (once: its ledger ref; the first test campaigns: the
- *  usage wallet), and the campaign removed at the network. */
+ *  the ads ledger (once: its ref; the first test campaigns: straight to the
+ *  usage wallet), from there to the founder's balance, and the campaign removed at the network. */
 export async function closeCampaign(env: AdsEnv, row: CampaignRow, now = Date.now()): Promise<void> {
   if (row.status !== "stopped") return;
   const account = await accountOf(env.DB, row);
@@ -957,8 +952,11 @@ export async function closeCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   const fresh = (await getCampaign(env.DB, row.company_id, row.id))!;
   const back = Math.max(0, fresh.reserved_micros - fresh.charged_micros);
   if (back > 0 && fresh.user_id) {
-    if (fresh.funding === "balance") await releaseToBalance(env.DB, { companyId: fresh.company_id, userId: fresh.user_id, campaignId: fresh.id, micros: back, note: `${fresh.name} (unused, back)`, now });
-    else await chargeWallet(env.DB, { userId: fresh.user_id, companyId: fresh.company_id, kind: "ads", micros: -back, ref: `ads:release:${fresh.id}`, note: `ads: ${fresh.name} (unused, back)`, prepaid: false, now });
+    if (fresh.funding === "balance") {
+      await releaseToBalance(env.DB, { companyId: fresh.company_id, userId: fresh.user_id, campaignId: fresh.id, micros: back, note: `${fresh.name} (unused, back)`, now });
+      // ... and on to the founder's balance (cut off or refused here: the cron's sweepUnused)
+      await returnUnused(env as BalanceEnv, fresh.company_id, fresh.user_id, { reason: `${fresh.name}: not used`.slice(0, 200), campaignId: fresh.id }, now).catch((e) => console.error("ads: unused money not returned yet", fresh.id, String((e as Error)?.message || e).slice(0, 200)));
+    } else await chargeWallet(env.DB, { userId: fresh.user_id, companyId: fresh.company_id, kind: "ads", micros: -back, ref: `ads:release:${fresh.id}`, note: `ads: ${fresh.name} (unused, back)`, prepaid: false, now });
   }
   let err: string | null = null;
   if (account && ext.campaign) {
@@ -1068,7 +1066,7 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   if (person && (await billingState(env as Parameters<typeof billingState>[0], person, now))?.adsStop) return void (await pauseCampaign(env, r, "billing", now));
   if (gross(r, r.spent_micros) >= capLine(r)) {
     await stopCampaign(env, r, "cap", now);
-    return tell(env, r, "Your ad campaign reached its cap", [`The campaign "${r.name}" on ${AD_NETWORK_LABEL[r.network]} used its total cap (${money(r.total_cap_cents / 100)}) and stopped. What it didn't use goes back to the company's ad balance in ${ADS.settleDays} days, once the network's numbers are final.`]);
+    return tell(env, r, "Your ad campaign reached its cap", [`The campaign "${r.name}" on ${AD_NETWORK_LABEL[r.network]} used its total cap (${money(r.total_cap_cents / 100)}) and stopped. What it didn't use goes back to your balance in ${ADS.settleDays} days, once the network's numbers are final.`]);
   }
   // More than 1.5x the daily budget since the UTC day began: paused, support looks
   const todayMicros = r.spend_day === dayOf(now) ? r.spent_micros - r.spend_day_start_micros : 0;
@@ -1083,7 +1081,7 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
     if (p?.frozen_at) return void (await pauseCampaign(env, r, "frozen", now));
     if ((await balanceOf(env.DB, r.company_id, r.user_id)) < 0) {
       await pauseCampaign(env, r, "wallet", now);
-      return tell(env, r, "Your ads are paused", [`The campaign "${r.name}" is paused: the company's ad balance went below zero (a refund or dispute took money back). Add money, then ask your AI to resume it.`]);
+      return tell(env, r, "Your ads are paused", [`The campaign "${r.name}" is paused: what was set aside for the company's ads went below zero. Write to support.`]);
     }
   }
 }
@@ -1154,8 +1152,7 @@ export async function holdAndStop(env: AdsEnv, userId: string, reason: "dispute"
 }
 
 /** A wallet payment disputed at the bank while its founder moved usage credit
- *  to ads (ads-balance.ts topUpFromWallet): as a dispute on an ad top-up
- *  (ads-stripe-hook.ts). Their ads stop and wait for a person; lost, they are
+ *  to ads (ads-balance.ts payCampaign): their ads stop and wait for a person; lost, they are
  *  banned from ads. Before the wallet books it (stripe.ts): a redelivery after
  *  a person cleared it does nothing. */
 export async function walletDispute(env: AdsEnv, d: { id: string; payment: string; lost: boolean }, now = Date.now()): Promise<void> {
@@ -1298,13 +1295,10 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
     }
     await launchCampaign(launchEnv, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
   }
-  // Ended ads services (and former owners' balances): the rest refunded once their campaigns closed
-  await sweepPendingRefunds(env as BalanceEnv, now).catch((e) => console.error("ads: pending refund sweep failed", String((e as Error)?.message || e).slice(0, 200)));
   // Landing pages (read hourly; a few per tick, the longest unread first: they render in-process)
   await landingTick(env, now).catch((e) => console.error("ads: landing pages not read", String((e as Error)?.message || e).slice(0, 200)));
-  // Bank transfers that never came: cancelled, out of the cap
-  await expireAwaiting(env as BalanceEnv, now).catch((e) => console.error("ads: awaiting top-ups not expired", String((e as Error)?.message || e).slice(0, 200)));
-  await refundEnded(env as BalanceEnv, now).catch((e) => console.error("ads: ended refunds failed", String((e as Error)?.message || e).slice(0, 200)));
+  // What no campaign has reserved goes back to the founder's balance (a return cut off, a former owner's)
+  await sweepUnused(env as BalanceEnv, now).catch((e) => console.error("ads: unused money not swept", String((e as Error)?.message || e).slice(0, 200)));
   return { checked, failed };
 }
 
@@ -1548,7 +1542,7 @@ async function approvedVideo(env: AdsEnv, companyId: string, ref: AdVideoRef): P
   };
 }
 
-/** A company's campaigns on the ad balance that ran in a month (YYYY-MM): launched before its end, not closed before its start. */
+/** A company's campaigns paid from the balance that ran in a month (YYYY-MM): launched before its end, not closed before its start. */
 async function campaignsInMonth(db: D1Database, companyId: string, period: string): Promise<CampaignRow[]> {
   const [y, m] = period.split("-").map(Number);
   if (!y || !m) return [];
@@ -1570,7 +1564,7 @@ async function campaignsInMonth(db: D1Database, companyId: string, period: strin
  *  out of a month's report and named, never counted from zero. */
 export async function adsReport(env: AdsEnv, companyId: string, id?: string, period?: string, now = Date.now()) {
   const all = id ? [await getCampaign(env.DB, companyId, id)].filter((r): r is CampaignRow => !!r) : period ? await campaignsInMonth(env.DB, companyId, period) : await listCampaigns(env.DB, companyId);
-  // A month: only the ad balance's campaigns keep month-end numbers
+  // A month: only campaigns paid through the ads ledger keep month-end numbers
   const rows = all.filter((r) => r.launched_at && (!period || r.funding === "balance"));
   type Nums = { spent: number; charged: number; impressions: number; clicks: number; conversions: number };
   const live = (r: CampaignRow): Nums => ({ spent: r.spent_micros, charged: r.charged_micros, impressions: r.impressions, clicks: r.clicks, conversions: r.conversions });

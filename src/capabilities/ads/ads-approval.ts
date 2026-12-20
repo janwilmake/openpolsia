@@ -149,7 +149,7 @@ export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?
     ...o.lines.map(([k, v]) => `- ${k}: ${v}`),
     "",
     `Seller: ${seller}.`,
-    `Price: the network's charge + ${ADS_FEE_BPS / 100}% + VAT where it applies, at most ${o.capUsd}; ${o.capUsd} is reserved from ${u.company}'s ad balance when the campaign starts. You'll get an invoice each month for what ran.`,
+    `Price: the network's charge + ${ADS_FEE_BPS / 100}% + VAT where it applies, at most ${o.capUsd}; ${o.capUsd} is set aside from your balance when the campaign starts, and what it doesn't use comes back to it. You'll get an invoice each month for what ran.`,
     "",
     "Your declarations: I declare that:",
     ...decl.map((d) => `- ${d}`),
@@ -191,7 +191,7 @@ export function adsApprovalPageHTML(page: (title: string, body: string) => strin
 <p><strong>${escapeHtml(v.title)}</strong></p>
 <ul class="gone">${v.rows.map(([k, val]) => row(k, val)).join("")}</ul>
 <div class="box"><p><strong>Seller:</strong> ${escapeHtml(ADS_SELLER.name)} (KvK ${escapeHtml(ADS_SELLER.kvk)}), the Netherlands. We buy the ads from ${escapeHtml(v.network)} in our own name and run them on our own ad account.</p>
-<p><strong>Price:</strong> what ${escapeHtml(v.network)} charges us + ${ADS_FEE_BPS / 100}% + VAT where it applies, at most <strong>${escapeHtml(v.capUsd)} in total</strong>. We reserve ${escapeHtml(v.capUsd)} from ${escapeHtml(v.companyName)}'s ad balance now. What the campaign doesn't use goes back when it ends. You can pause or stop it at any time.</p>
+<p><strong>Price:</strong> what ${escapeHtml(v.network)} charges us + ${ADS_FEE_BPS / 100}% + VAT where it applies, at most <strong>${escapeHtml(v.capUsd)} in total</strong>. We set ${escapeHtml(v.capUsd)} aside from your balance now. What the campaign doesn't use comes back to your balance after it ends. You can pause or stop it at any time.</p>
 <p><strong>Shown on each ad:</strong> for <strong>${escapeHtml(v.advertiser)}</strong> · paid for by <strong>${escapeHtml(ADS_SELLER.name)}</strong>. The ad, these names and its targeting are published in the network's public ad library until at least a year after the ad last runs.</p></div>
 <form method="post" action="${escapeHtml(action)}">
 <input type="hidden" name="status" value="${escapeHtml(statusKey(v))}">

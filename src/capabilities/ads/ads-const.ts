@@ -28,16 +28,16 @@ export const ADS_SELLER = {
   support: "support@firmkit.ai"
 } as const;
 
-/** The ad balance (ads-balance.ts): one top-up (USD), and the most held per
- *  founder account across its companies; refundable this many days after a
- *  top-up (else only when the service ends, when we stop it, or our error). */
+/** Ad money (ads-balance.ts), paid from the founder's balance: the most
+ *  their campaigns may hold of it together (USD). topUpMinUsd, topUpMaxUsd
+ *  and refundDays are only named in the description of the adBalance tool,
+ *  which stays as it is while Claude and OpenAI review our tools (20 Dec
+ *  2026); they go with that text. */
 export const AD_BALANCE = {
   topUpMinUsd: 10,
   topUpMaxUsd: 2000,
   capPerFounderUsd: 5000,
   refundDays: 14,
-  /** A bank transfer not arrived after this many days: its payment is cancelled (it counts in the cap until then) */
-  awaitDays: 14,
   /** Stripe's product tax code for advertising services */
   taxCode: "txcd_10701000"
 } as const;
@@ -48,7 +48,7 @@ export const ADS = {
   maxDailyUsd: 200,
   /** Up to this daily budget (USD) a campaign lets the network's AI pick the audience by default: Google Performance Max, Meta Advantage+ */
   automatedMaxDailyUsd: 50,
-  /** A campaign's total cap: the most the wallet pays for it, fee included (USD) */
+  /** A campaign's total cap: the most the founder's balance pays for it, fee included (USD) */
   minTotalUsd: 10,
   maxTotalUsd: 2000,
   /** Reserved at once for one company's open campaigns, and for every company together (USD) */
@@ -90,11 +90,9 @@ export const AD_TIERS = [
   { tier: 3, dailyEur: 200, openEur: 2000, days: 90, settledEur: 1000 }
 ] as const;
 
-/** Card money (chargebacks for 120 days or more): what card top-ups of the
- *  last 120 days may add up to per founder, by history. iDEAL and bank
- *  transfers (no chargebacks) have no limit of their own. No prepaid cards;
- *  3D Secure asked on every card top-up. (No auto-recharge of the ad balance
- *  is built; when it is, Tier 3 only.) */
+/** What ads may use of a founder's balance per 120 days, by history: a card
+ *  may have paid it, and a card payment can be charged back that long while
+ *  the ads already ran. */
 export const AD_CARD_CAP = [
   { eur: 50, days: 0, settledEur: 0 },
   { eur: 250, days: 60, settledEur: 0 },

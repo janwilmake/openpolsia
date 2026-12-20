@@ -229,7 +229,7 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
   const p = url.pathname;
   if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
-  // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
+  // The BV's Stripe webhook for ads (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
   // Meta's deauthorize and data deletion callbacks: server to server, the
   // signed_request is their proof (social-meta.ts)
@@ -1020,7 +1020,7 @@ const worker = {
       if (hook) return hook;
     }
 
-    // --- The BV's Stripe webhook: the ad balance (no auth, signature verified; ads-stripe-hook.ts) ---
+    // --- The BV's Stripe webhook for ads (no auth, signature verified; ads-stripe-hook.ts) ---
     if (url.pathname === ADS_STRIPE_HOOK_PATH && request.method === "POST") return handleAdsStripeWebhook(request, env);
 
     // --- Stripe webhook (no auth, signature verified) ---

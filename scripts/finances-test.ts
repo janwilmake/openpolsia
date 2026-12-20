@@ -2,7 +2,7 @@
 // every company the founder owns, or one (?company=), what recurs (domains
 // at the price the renewal charges, numbers at their stored monthly price,
 // the monthly top-up, the old plan), the total (fees a month and a year),
-// payments (the wallet's, domains by card, the ad balance, the old plan),
+// payments (the wallet's, domains by card, the old plan),
 // wallet use per month, the companies' live sales, money in for one
 // company, the CSV, alerts, and never another founder's company or a
 // payment someone else made. Fake data only.
@@ -139,10 +139,12 @@ function freshDb() {
   led("u1", "spend", -0.1, thisMonth(2), "c4");
   led("u2", "topup", 99, thisMonth(1));
   led("u2", "spend", -9, thisMonth(2), "c3");
-  // The ad balance: Ada's top-up for Acme (a reservation is no payment), Bob's
+  // Ads, paid from the wallet: one running for Acme ($20 set aside, $5 used), one closed, Bob's own (no payments)
   db.exec(`
-    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES
-      ('c1', 'u1', 'topup', 50000000, 'topup:1', '${thisMonth(2)}'), ('c1', 'u1', 'reserve', -20000000, 'reserve:1', '${thisMonth(3)}'), ('c3', 'u2', 'topup', 70000000, 'topup:2', '${thisMonth(2)}');
+    INSERT INTO ad_campaign (id, company_id, user_id, network, name, status, spec, spec_hash, daily_budget_cents, total_cap_cents, fee_bps, funding, reserved_micros, charged_micros, created_at, updated_at) VALUES
+      ('adc_1', 'c1', 'u1', 'google', 'a', 'active', '{}', 'h', 500, 2000, 1000, 'balance', 20000000, 5000000, 'x', 'x'),
+      ('adc_2', 'c1', 'u1', 'google', 'b', 'closed', '{}', 'h', 500, 2000, 1000, 'balance', 20000000, 5000000, 'x', 'x'),
+      ('adc_3', 'c3', 'u2', 'google', 'c', 'active', '{}', 'h', 500, 2000, 1000, 'balance', 70000000, 0, 'x', 'x');
     INSERT INTO revenue_event (id, created_at, user_id, amount_usd, kind) VALUES ('in_ada', '${lastMonthStart}', 'u1', 50, 'subscription'), ('in_bob', '${lastMonthStart}', 'u2', 50, 'subscription');
     INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, created_at, updated_at) VALUES
       ('ch_1', 'c1', 'live', 'eur', 12000, 2000, 1000, '${thisMonth(2)}', '${now}'),
@@ -248,14 +250,13 @@ await test("a failed domain renewal: 'failed' with its end date and a Retry butt
   assert.ok((await text(await open(envOf(d2), "/billing?company=acme"))).includes(form("forgithub.test")));
 });
 
-await test("payments: the wallet's top-ups, domains by card, the ad balance, the old plan; not a wallet renewal, a bonus, a reservation, a payment before the handover or another founder's", async () => {
+await test("payments: the wallet's top-ups, domains by card, the old plan; not a wallet renewal, a bonus, ads, a payment before the handover or another founder's", async () => {
   const html = await text(await open(env, "/billing"));
   const pays = html.slice(html.indexOf("<h3>Payments"), html.indexOf("<h3>Wallet use"));
   const lines = [...pays.matchAll(/<tr><td>(\d{4}-\d{2}-\d{2}) ([^<]+?)(?: <small>([^<]+)<\/small>)?<\/td><td>([^<]+)<\/td><\/tr>/g)].map((m) => [m[2], m[3] || "", m[4]]);
   assert.deepEqual(
     lines.map((l) => l.join(" | ")).sort(),
     [
-      "Ad balance top-up | Acme | $50.00",
       "Auto-recharge |  | $20.00",
       "Company plan |  | $50.00",
       "Wallet top-up |  | $20.00",
@@ -292,7 +293,7 @@ await test("one company (?company=acme, or its id): its own items, payments and 
     assert.match(html, /<span class="k">Used this month<\/span><b class="big">\$4\.47<\/b>/);
     assert.match(html, /<dt>Sales this month<\/dt><dd class="lines">€120\.00<\/dd>/);
     assert.match(html, /<dt>Fees<\/dt><dd class="lines">\$1\.27\/mo<br>\$\d+\.\d\d\/yr<\/dd>/, "fees a month and a year on two lines, nothing cut off");
-    assert.match(html, /<dt>Ad balance<\/dt><dd>\$30\.00<\/dd>/);
+    assert.match(html, /<dt>Set aside for ads<\/dt><dd>\$15\.00<\/dd>/);
     assert.deepEqual(rowOf(html, /^Sales$/), ["Sales", "€120.00", "€170.00"]);
     assert.deepEqual(rowOf(html, /^Refunds$/), ["Refunds", "-€20.00", "-€20.00"]);
     assert.deepEqual(rowOf(html, /^Our fee$/), ["Our fee", "-€10.00", "-€15.00"]);

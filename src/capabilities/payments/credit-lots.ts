@@ -33,8 +33,8 @@ export const BONUS_KINDS = ["adjustment", "plan_credit", "card_bonus"] as const;
  *  2026: was 24 months, so nobody loses credit before 1 Feb 2028). */
 export const CREDIT_VALID = { months: 12, from: "2027-02-01T00:00:00.000Z" } as const;
 
-/** Credit moved to a company's ad balance (-) and back (+): ads-balance.ts
- *  topUpFromWallet. Takes from paid lots first, so a bonus never becomes
+/** Credit a company's ad campaign took (-) and gave back (+): ads-balance.ts
+ *  payCampaign. Takes from paid lots first, so a bonus never becomes
  *  ads money while the paid credit stays refundable to a card. */
 export const CREDIT_TO_ADS = "ads_balance";
 
