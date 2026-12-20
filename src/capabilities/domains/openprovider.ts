@@ -79,6 +79,11 @@ export interface Ending {
     holder?: string;
   };
 }
+/** What every holder of a domain there accepts, next to the registry's terms:
+ *  each ending's page at openprovider.help/books/domains asks for an
+ *  agreement between the provider and the holder, and links this text (last
+ *  changed 7 January 2021, read 20 December 2026) */
+export const OP_AGREEMENT = { name: "General registration agreement", url: "https://doc.openprovider.eu/Registration_Agreement", changed: "2021-01-07" };
 /** No code to read there: making a new one shows it */
 const RESET = "reset the authorization code (there is none to read: the reset makes it).";
 const OFF_CONTRACT = "the reseller contract for it isn't signed, because of its terms (20 December 2026)";
@@ -513,15 +518,16 @@ const REGISTER: Record<string, Register> = {
   BG: { form: /^\d{9}$/, like: "123456789" },
   CH: UID,
   CY: { form: /^(?:HE|ΗΕ)(\d{1,6})$/, like: "HE 123456", as: (m) => `HE ${m[1]}` },
-  CZ: { form: /^\d{8}$/, like: "12345678" },
+  // (IČO, also as the VAT number: CZ and the same 8 digits)
+  CZ: { form: /^(?:I[ČC]O?|CZ)?(\d{8})$/, like: "12345678", as: (m) => m[1] },
   DE: { form: /^(?:AMTSGERICHT\D*?)?(HRA|HRB|GNR|GSR|PR|VR)(\d{1,6})([A-Z]{0,3})(?:,?(?:AMTSGERICHT|REGISTERGERICHT)\D*|\(\D*\))?$/, like: "HRB 12345", as: (m) => [m[1].replace(/^G(N|S)R$/, (x) => (x === "GNR" ? "GnR" : "GsR")), m[2], m[3]].filter(Boolean).join(" ") },
   DK: { form: /^(?:CVR(?:NR)?|DK)?(\d{8})$/, like: "12345678", as: (m) => m[1] },
-  EE: { form: /^\d{8}$/, like: "12345678" },
+  EE: { form: /^(?:EE)?(\d{8})$/, like: "12345678", as: (m) => m[1] },
   // (a company's NIF begins with a letter, a person's with digits or K L M X Y Z)
   ES: { form: /^[A-HJNP-SUVW]\d{7}[A-Z0-9]$/, like: "B12345678" },
-  FI: { form: /^(\d{7})(\d)$/, like: "1234567-8", as: (m) => `${m[1]}-${m[2]}` },
+  FI: { form: /^(?:FI)?(\d{7})(\d)$/, like: "1234567-8", as: (m) => `${m[1]}-${m[2]}` },
   // (SIREN, also from a SIRET: the company's number and 5 digits of the branch)
-  FR: { form: /^(\d{9})(\d{5})?$/, like: "123456789", as: (m) => m[1] },
+  FR: { form: /^(?:SIREN|SIRET(?=\d{14}$))?(\d{9})(\d{5})?$/, like: "123456789", as: (m) => m[1] },
   // (letters of Companies House only: a national insurance number has two, 6 digits and one more)
   GB: { form: /^(\d{8}|(AC|CE|CS|FC|GE|GS|IC|IP|LP|NC|NF|NI|NL|NP|OC|OE|PC|RC|RS|SA|SC|SE|SF|SG|SI|SL|SO|SP|SR|SZ|ZC)\d{6}|R0\d{6})$/, like: "01234567" },
   GR: { form: /^\d{12}$/, like: "123456789000" },
@@ -544,14 +550,14 @@ const REGISTER: Record<string, Register> = {
   NL: { form: /^(?:KVK(?:NR|NUMMER)?)?(\d{8})$/, like: "12345678 (the KVK number)", as: (m) => m[1] },
   NO: { form: /^(?:NO|ORGNR)?([89]\d{8})(?:MVA)?$/, like: "912345678", as: (m) => m[1] },
   // (KRS or REGON; not the NIP, which a person has too)
-  PL: { form: /^(0\d{9}|\d{9}|\d{14})$/, like: "0000123456 (KRS)" },
+  PL: { form: /^(?:(?:KRS)?(0\d{9})|(?:REGON)?(\d{9}|\d{14}))$/, like: "0000123456 (KRS)", as: (m) => m[1] || m[2] },
   PT: { form: /^(5\d|6\d|9[0189])\d{7}$/, like: "501234567" },
   // (F: a person's business; without the letter it could be a CNP)
   RO: { form: /^([JC]\d{1,2}\/\d{1,6}\/\d{4}|[JC]\d{13})$/, like: "J40/1234/2020", raw: true },
   // (with the hyphen, or the registry refuses it; a person's has a month in the middle, under 20)
   SE: { form: /^(\d\d[2-9]\d{3})(\d{4})$/, like: "556677-8899", as: (m) => `${m[1]}-${m[2]}` },
   SI: { form: /^\d{7}(\d{3})?$/, like: "1234567" },
-  SK: { form: /^\d{8}$/, like: "12345678" }
+  SK: { form: /^(?:I[ČC]O?)?(\d{8})$/, like: "12345678", as: (m) => m[1] }
 };
 
 /** The numbers an ending asks, from what was typed: written as the registry
@@ -561,7 +567,7 @@ export function holderNumbers(domain: string, country: string, typed: { registra
   const asks = endingOf(domain)?.numbers || [];
   const c = country.toUpperCase();
   const out: Pick<RegistrantContact, "registrationNumber" | "vatNumber"> = {};
-  const text = (v: unknown) => String(v ?? "").toUpperCase().replace(/[\s.:]/g, "").replace(/[–—]/g, "-").slice(0, 60);
+  const text = (v: unknown) => String(v ?? "").normalize("NFC").toUpperCase().replace(/[\s.:]/g, "").replace(/[–—]/g, "-").slice(0, 60);
   if (asks.includes("vat")) {
     const typedVat = text(typed.vat);
     // (Hungary's as it is written at home: the kind of VAT payer and the county
@@ -622,7 +628,7 @@ export function holderProblem(c: RegistrantContact, domain: string): string | nu
   // Left out by holderNumbers: not typed, not a company's, or from a country whose form we don't know
   const ask = (what: string, like: string | undefined) =>
     like
-      ? `Fill in the company's ${what} as it is written in ${country}, like ${like}: the ${r.ending} registry asks for it. A person's id or tax number isn't taken.`
+      ? `Fill in the company's ${what} as it is written in ${country}, like ${like}: the ${r.ending} registry asks for it. Not a person's id or tax number.`
       : `A ${r.ending} domain can't be bought here yet for a company in ${country}: its registry asks for the company's ${what}, and we can't check one from there.`;
   if (r.numbers?.includes("registration") && !c.registrationNumber) return ask("registration number", REGISTER[country]?.like);
   if (r.numbers?.includes("vat") && !c.vatNumber) return ask("VAT number", VAT[country]?.[1]);

@@ -91,7 +91,7 @@ import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { CONFIRM_DAYS, askRegistrant, registrantProof, registrantState, type RegistrantProof } from "./registrant-email";
-import { OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, SIGN_CONTRACT, ZONE_NEW, atOpenprovider, endingOf, holderNumbers, holderProblem, numbersAsked, offSale, opBalance, openproviderOpen, opNotStarted, registrarCompany, registrarOf } from "./openprovider";
+import { OP_AGREEMENT, OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, SIGN_CONTRACT, ZONE_NEW, atOpenprovider, endingOf, holderNumbers, holderProblem, numbersAsked, offSale, opBalance, openproviderOpen, opNotStarted, registrarCompany, registrarOf } from "./openprovider";
 import {
   addDns,
   checkDomains,
@@ -191,11 +191,12 @@ const KINDS = new Set([PURCHASE_KIND, RENEWAL_KIND, RENEWAL_CHARGE_KIND, RENEWAL
 export const DRA_URL = "https://www.cloudflare.com/domain-registration-agreement/";
 export const REGISTRANT_RIGHTS_URL = "https://www.icann.org/resources/pages/benefits-2013-09-16-en";
 /** What the founder agreed to, stored with the purchase: the DRA's address
- *  and our purchase page's terms (bump when that text changes) */
+ *  (at Openprovider: the registry's terms and its own agreement) and our
+ *  purchase page's terms (bump when that text changes) */
 export const AGREEMENT_VERSION = `${DRA_URL} + purchase-terms-2026-12-18`;
 const agreementOf = (domain: string) => {
   const r = endingOf(domain);
-  return r ? `${r.termsUrl} + purchase-terms${r.ending.replace(".", "-")}-2026-12-21` : AGREEMENT_VERSION;
+  return r ? `${r.termsUrl} + ${OP_AGREEMENT.url} (${OP_AGREEMENT.changed}) + purchase-terms${r.ending.replace(".", "-")}-2026-12-22` : AGREEMENT_VERSION;
 };
 const DAY = 86_400_000;
 
@@ -514,7 +515,7 @@ export function regView(r: RegRow, now = Date.now(), billing = false) {
     registeredAt: day(r.registered_at),
     expiresAt: day(r.expires_at),
     autoRenew: r.auto_renew === null ? null : r.auto_renew === 1,
-    cloudflareStatus: r.cf_status || undefined,
+    cloudflareStatus: r.cf_status && !ownMark(r.cf_status) ? r.cf_status : undefined,
     renewal:
       r.state !== "registered" || !r.expires_at
         ? undefined
@@ -1442,6 +1443,15 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
   // (a zone made for this purchase: its own to remove when it fails, dropZone)
   const madeZone = (id: string) => env.DB.prepare(`UPDATE domain_registration SET zone_id = ? WHERE id = ?`).bind(id, c.id).run();
   const r = await registerDomain(env, sandbox, { domain: c.domain, years: c.years, contact, madeZone });
+  // Since when its zone isn't ready: from the first try that said so, not from
+  // the payment (the tries before may have been about something else)
+  let zoneSince = c.cf_status?.startsWith(ZONE_SINCE) ? c.cf_status.slice(ZONE_SINCE.length) : null;
+  if (r.error?.code === ZONE_NEW && !c.cf_status) {
+    zoneSince = now;
+    await env.DB.prepare(`UPDATE domain_registration SET cf_status = ? WHERE id = ? AND cf_status IS NULL`).bind(ZONE_SINCE + now, c.id).run();
+  } else if (r.error?.code !== ZONE_NEW && zoneSince) {
+    await env.DB.prepare(`UPDATE domain_registration SET cf_status = NULL WHERE id = ? AND cf_status = ?`).bind(c.id, c.cf_status).run();
+  }
   if (r.ok && r.result) {
     // Registered, so nobody had it: what other companies left on the name
     // goes now. Still busy: not yet, the registry can refuse it (connecting
@@ -1453,12 +1463,12 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
   // (after a day it does: the zone can't be made)
   if (r.error?.code === ZONE_NEW && (!c.paid_at || Date.now() - Date.parse(c.paid_at) < DAY)) {
     // (the next try normally finds it: an hour on, something is wrong with it)
-    if (c.paid_at && Date.now() - Date.parse(c.paid_at) > ZONE_LATE_MS)
+    if (zoneSince && Date.now() - Date.parse(zoneSince) > ZONE_LATE_MS)
       await alertOwner(
         env,
         `domain_zone:${c.id}`,
         `Domain ${c.domain}: paid, its DNS zone isn't ready after an hour`,
-        `<p>${escapeHtml(c.domain)} (company ${escapeHtml(c.company_id)}) was paid on ${escapeHtml(c.paid_at)}. Nothing is asked at Openprovider until its zone has an address: ${escapeHtml(r.error.message || "")}</p><p>Look at the zone in the registrar's Cloudflare account, and whether CF_REGISTRAR_TOKEN may still edit DNS. Tried again every 15 minutes; after a day the founder is refunded.</p>`,
+        `<p>${escapeHtml(c.domain)} (company ${escapeHtml(c.company_id)}) was paid on ${escapeHtml(c.paid_at || "?")}; its zone was first tried on ${escapeHtml(zoneSince)}. Nothing is asked at Openprovider until its zone has an address: ${escapeHtml(r.error.message || "")}</p><p>Look at the zone in the registrar's Cloudflare account, and whether CF_REGISTRAR_TOKEN may still edit DNS. Tried again every 15 minutes; after a day the founder is refunded.</p>`,
         DAY
       );
     await env.DB.prepare(`UPDATE domain_registration SET attempts = attempts - 1 WHERE id = ? AND state = 'registering'`).bind(c.id).run();
@@ -1488,6 +1498,12 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
   return giveUp(env, c, r.error?.message || `${registrarOf(c.domain)} refused the registration`);
 }
 
+/** Marks of our own in cf_status, of an order at Openprovider before it has a
+ *  status there: no clear answer came to it; its zone isn't ready since then. */
+const NO_ANSWER = "no_answer";
+const ZONE_SINCE = "zone_since:";
+const ownMark = (s: string) => s === NO_ANSWER || s.startsWith(ZONE_SINCE);
+
 /** In the reason of a purchase that failed on our own contract (failReason, contractMissing) */
 export const CONTRACT_WHY = "isn't signed yet: that is our mistake, nothing is wrong with your details";
 
@@ -1496,6 +1512,9 @@ export const CONTRACT_WHY = "isn't signed yet: that is our mistake, nothing is w
  * Cloudflare whether the domain is in our account after all (registered by
  * an earlier try): then it is registered, not refunded. When Cloudflare
  * can't say (not exactly a 404), nothing is decided: the tick asks again.
+ * At Openprovider, after an order without an answer: a name that is taken
+ * now may be ours, only not listed yet. Never refunded then: the owner looks,
+ * and the tick goes on looking for it.
  */
 async function giveUp(env: Env, row: RegRow, why: string): Promise<void> {
   if (row.attempts >= 1) {
@@ -1506,6 +1525,21 @@ async function giveUp(env: Env, row: RegRow, why: string): Promise<void> {
     if (g.status !== 404) {
       await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ?`).bind(`${why} (not refunded yet: ${registrarOf(row.domain)} didn't say whether it is registered)`.slice(0, 300), nowIso(), row.id).run();
       return;
+    }
+    if (atOpenprovider(row.domain) && row.cf_status === NO_ANSWER) {
+      const q = await quote(env, row.domain, row.years, row.sandbox === 1);
+      if (!q.ok || !q.available) {
+        await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ?`).bind(`${why} (not refunded: an order got no answer, so it may be ours)`.slice(0, 300), nowIso(), row.id).run();
+        if (q.ok)
+          await alertOwner(
+            env,
+            `domain_maybe_ours:${row.id}`,
+            `Domain ${row.domain}: paid, taken now, and maybe ours`,
+            `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}): we ordered it at Openprovider and got no answer. The name is taken now, and our account doesn't list it. So it isn't refunded by itself.</p><p>Look in the Openprovider control panel, or ask their support. Is it ours: nothing to do once the list shows it, we look again about every half hour. Is it someone else's: refund the payment in Stripe${row.payment_intent_id ? ` (${escapeHtml(row.payment_intent_id)})` : ""} and tell the founder.</p>`,
+            DAY
+          );
+        return;
+      }
     }
   }
   return refundPurchase(env, row, why);
@@ -1578,8 +1612,11 @@ export async function followRegistration(env: Env, row: RegRow, now = Date.now()
       if (now - Date.parse(row.missing_since) < DOMAIN_SALES.followAfterMs) return;
       if (row.cf_status === "requested" || row.cf_status === "waiting") return refundPurchase(env, row, `${registrarOf(row.domain)} took the request, then the registry didn't register it`);
     }
-    const back = await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', updated_at = ? WHERE id = ? AND state = 'registering' AND registering_at = ? RETURNING *`)
-      .bind(nowIso(now), row.id, row.registering_at)
+    // (its order has no outcome we know of, also when we were cut off in the
+    // middle: remembered for good, so a name that is taken then isn't refunded
+    // blind, giveUp)
+    const back = await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', cf_status = COALESCE(?4, cf_status), updated_at = ?1 WHERE id = ?2 AND state = 'registering' AND registering_at = ?3 RETURNING *`)
+      .bind(nowIso(now), row.id, row.registering_at, atOpenprovider(row.domain) ? NO_ANSWER : null)
       .first<RegRow>();
     if (back) await registerPaid(env, back);
     return;
@@ -3103,17 +3140,18 @@ export async function requestTransferOut(env: Env, o: { companyId: string; domai
   if (row.sandbox) return { ok: false, error: "Sandbox domains can't be transferred." };
   const lock = row.registered_at && !atOpenprovider(row.domain) ? Date.parse(row.registered_at) + DOMAIN_SALES.transferLockDays * DAY : 0;
   if (lock > now) return { ok: false, error: `New domains can't move to another registrar for 60 days (ICANN): from ${new Date(lock).toISOString().slice(0, 10)}.` };
+  const holder = endingOf(row.domain)?.code?.holder;
   // A request that stalled (transferOutDays): asking again starts it anew
-  if (transferringOut(row, now)) return { ok: true };
+  if (transferringOut(row, now)) return { ok: true, ...(holder ? { note: holder } : {}) };
   await env.DB.prepare(`UPDATE domain_registration SET transfer_state = 'requested', transfer_requested_at = ?1, updated_at = ?1 WHERE id = ?2`).bind(nowIso(now), row.id).run();
   const due = new Date(now + DOMAIN_SALES.transferDays * DAY).toISOString().slice(0, 10);
   const contact = JSON.parse(row.contact) as RegistrantContact;
   // Where the code comes from something else than a click in the control panel
   const rules = endingOf(row.domain);
   // Only its registry gives the code, to the holder: nothing for the owner to send
-  if (rules?.code?.holder) {
-    await emailFounder(env, row, `${row.domain}: transfer requested`, [`We got your request to move ${row.domain} to another registrar. ${rules.code.holder}`, "Until it has moved, nothing changes."], `domain-transfer-${row.id}-${now}`);
-    return { ok: true, note: rules.code.holder };
+  if (holder) {
+    await emailFounder(env, row, `${row.domain}: transfer requested`, [`We got your request to move ${row.domain} to another registrar. ${holder}`, "Until it has moved, nothing changes."], `domain-transfer-${row.id}-${now}`);
+    return { ok: true, note: holder };
   }
   await alertOwner(
     env,

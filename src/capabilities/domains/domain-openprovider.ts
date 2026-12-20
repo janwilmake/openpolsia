@@ -25,14 +25,14 @@ import { recordAudit } from "../../platform/audit";
 import { reserveDailyLimit } from "../../platform/caps";
 import { importRegistration } from "./domain-admin";
 import { cleanBuyName, emailFounder, isoOf, liveReg, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
-import { ENDINGS, endingOf, OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, OP_NOT_SENT, OP_TOO_EARLY, SIGN_CONTRACT, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
+import { ENDINGS, OP_AGREEMENT, endingOf, OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, OP_NOT_SENT, OP_TOO_EARLY, SIGN_CONTRACT, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
 import { domainRenewalFee, getRegistrarDomain, getRegistration, registrarConfigured } from "./registrar";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const iso = (now = Date.now()) => new Date(now).toISOString();
 
-export const TRANSFER_IN_AGREEMENT = `${ENDINGS.nl.termsUrl} + transfer-in-2026-12-21`;
+export const TRANSFER_IN_AGREEMENT = `${ENDINGS.nl.termsUrl} + ${OP_AGREEMENT.url} (${OP_AGREEMENT.changed}) + transfer-in-2026-12-22`;
 /** Requests a company may send a day (a wrong code is asked again) */
 export const TRANSFERS_IN_PER_DAY = 10;
 /** Asked without an answer: after this long, not found at Openprovider means it didn't start */

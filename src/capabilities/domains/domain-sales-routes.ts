@@ -302,11 +302,13 @@ async function render(
       card: saved && !sandboxOn(env) && !taxOn(env) && q.ok && q.available ? ((await savedCard(env, user.id).catch(() => null))?.label ?? null) : null
     };
   }
-  // Moving a domain in (only once the registrar for it is set)
+  // Moving a domain in (only once the registrar for it is set). Moves that
+  // run or just failed stay on the page when the ending isn't open any more
   const moveName = o.transfer ?? url.searchParams.get("transfer");
   const endings = transferInEndings(env, user.email);
-  const moveIn = endings.length
-    ? { endings: dotted(endings), view: moveName ? await transferInView(env, company.id, moveName, endings) : null, open: await companyTransfersIn(env.DB, company.id) }
+  const moves = await companyTransfersIn(env.DB, company.id);
+  const moveIn = endings.length || moves.length
+    ? { endings: dotted(endings), view: moveName && endings.length ? await transferInView(env, company.id, moveName, endings) : null, open: moves }
     : null;
   const renewName = url.searchParams.get("renew");
   const renewRow = renewName ? regs.find((r) => r.domain === renewName && r.state === "registered") : null;

@@ -6,7 +6,7 @@
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, marginText, maxYears, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
-import { endingOf, registrarCompany } from "../openprovider";
+import { OP_AGREEMENT, endingOf, registrarCompany } from "../openprovider";
 import type { TransferInRow, TransferInView } from "../domain-openprovider";
 import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
@@ -65,6 +65,7 @@ export interface SalesPageInput {
   buy?: BuyView | null;
   renew?: { domain: string; cents: number; expiresAt: string | null; tax?: boolean } | null;
   /** Moving a domain in from another registrar; null: not offered */
+  /** endings: the open ones (".nl"); "": none, so only the moves */
   moveIn?: { endings: string; view: TransferInView | null; open: Pick<TransferInRow, "domain" | "state" | "error">[] } | null;
   regs: RegItem[];
   /** The company's details box: its values (saved or empty), whether saved */
@@ -173,7 +174,7 @@ function buySection(companyId: string, b: BuyView): string {
 <li>Moving it to another registrar: ${cc ? "at any time" : `possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN)`}; ${cc?.code?.holder ? e(cc.code.holder) : `ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.`}</li>
 <li>${cc ? `The holder's details go to Openprovider and ${cc.registry}, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link.${cc.before ? " " + cc.before : ""}${cc.after ? " " + cc.after : ""}${cc.zoneFirst ? " Registering can take up to half an hour." : ""}${cc.live ? ` After that your website is on it: ${cc.live}.` : ""}` : "WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days."} <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
 </ul>
-<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${cc ? `I agree to the <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">terms of ${e(cc.registry)}</a> for holders of a ${cc.ending} domain${cc.agree ? `, and that ${e(cc.agree)}` : ""}. In a client's name: the client agreed to this too.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>`;
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${cc ? `I agree to the <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">terms of ${e(cc.registry)}</a> for holders of a ${cc.ending} domain and to ${opAgreement}${cc.agree ? `, and that ${e(cc.agree)}` : ""}. In a client's name: the client agreed to this too.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>`;
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
 <p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
@@ -240,15 +241,19 @@ function renewSection(companyId: string, r: NonNullable<SalesPageInput["renew"]>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(r.domain)}/renew"><button type="submit">Pay on Stripe</button></form></div>`;
 }
 
+/** The agreement every holder there accepts, linked */
+const opAgreement = `Openprovider's <a href="${OP_AGREEMENT.url}" target="_blank" rel="noopener">${OP_AGREEMENT.name}</a>`;
+
 /** Moving a domain in from another registrar: the name first, then its form
  *  (price, transfer code, agreement), and the moves that are running or failed. */
 function moveInSection(companyId: string, m: NonNullable<SalesPageInput["moveIn"]>): string {
   const id = encodeURIComponent(companyId);
   const v = m.view;
   const running = m.open
-    .map((r) => `<div class="box"><div class="rg-head"><h2>${e(r.domain)}</h2><span class="pill ${r.state === "failed" ? "bad" : "off"}">${r.state === "failed" ? "Not moved" : "Moving in"}</span></div><p class="rg-line">${r.state === "failed" ? e(r.error || "The move didn't go through.") : "We email you when it is done. The website and email keep working."}</p>${r.state === "failed" ? `<div class="rg-acts"><a href="/dashboard/${id}/domains?transfer=${encodeURIComponent(r.domain)}">Try again</a></div>` : ""}</div>`)
+    .map((r) => `<div class="box"><div class="rg-head"><h2>${e(r.domain)}</h2><span class="pill ${r.state === "failed" ? "bad" : "off"}">${r.state === "failed" ? "Not moved" : "Moving in"}</span></div><p class="rg-line">${r.state === "failed" ? e(r.error || "The move didn't go through.") : "We email you when it is done. The website and email keep working."}</p>${r.state === "failed" && m.endings.split(", ").includes(endingOf(r.domain)?.ending || "-") ? `<div class="rg-acts"><a href="/dashboard/${id}/domains?transfer=${encodeURIComponent(r.domain)}">Try again</a></div>` : ""}</div>`)
     .join("");
   const ask = `<form method="GET" action="/dashboard/${id}/domains"><div class="row one"><label>Your domain<input name="transfer" required maxlength="253" placeholder="mybakery${e(m.endings.split(",")[0])}" value="${e(v?.domain || "")}"></label></div><button type="submit">Go on</button></form>`;
+  if (!m.endings) return running;
   if (!v) return `${running}<details class="box"><summary><b>Move a domain here</b> <span class="muted">${e(m.endings)}, from another registrar</span></summary><p class="muted">Free. The website and email keep working, and so does the end date at the registry.</p>${ask}</details>`;
   if (v.problem)
     return `${running}<div class="box"><h2>Move ${e(v.domain)} here</h2><p>${e(v.problem)}</p>${
@@ -260,7 +265,7 @@ function moveInSection(companyId: string, m: NonNullable<SalesPageInput["moveIn"
 <p class="muted">Free. The website and email keep working, the holder stays the same, and so does the end date at the registry. That can be earlier than the date your registrar shows: some pay the registry per month or quarter. From then on it renews for ${price} a year excl. VAT (Openprovider's price + ${DOMAIN_SALES.marginBps / 100}%), from your usage wallet, about 35 days before the end. If it ends within 5 weeks, that renewal is taken right after the move.</p>
 <form method="POST" action="/api/company/${id}/registrations/transfer-in" autocomplete="off"><input type="hidden" name="domain" value="${e(v.domain)}"><input type="hidden" name="price" value="${v.renewalCents}">
 <div class="row one"><label>Transfer code, from your registrar (auth code, verhuiscode)<input name="code" required maxlength="128" autocomplete="off" spellcheck="false"></label></div>
-<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I am the holder of ${e(v.domain)}, or the holder asked me to do this. I move it to Openprovider (the registrar), under <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">${e(cc.registry)}'s terms for ${e(cc.ending)} holders</a>.${cc.agree ? ` The holder agrees to them, and that ${e(cc.agree)}.` : ""} It renews every year for ${price} until I turn that off.</label>
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I am the holder of ${e(v.domain)}, or the holder asked me to do this. I move it to Openprovider (the registrar), under <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">${e(cc.registry)}'s terms for ${e(cc.ending)} holders</a> and ${opAgreement}. The holder agrees to both${cc.agree ? `, and that ${e(cc.agree)}` : ""}. It renews every year for ${price} until I turn that off.</label>
 <button type="submit">Move it here</button></form></div>`;
 }
 
