@@ -21,6 +21,7 @@ import { mayMoveSql } from "../../platform/company-lock";
 import { pricingV3BillingOn } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, TRANSFERRING_OUT, connectBought, getReg, nextRenewalPriceCents, regView, transferringOut, type DnsRow, type RegRow } from "./domain-sales";
+import { registrarOf } from "./openprovider";
 import { setAutoRenew } from "./registrar";
 import { FOUNDER_ROW, TWIN_SQL, promotePrimary, twinHostname } from "./domains";
 import { ADDED_BY_APP } from "./hostname";
@@ -177,7 +178,7 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
   const exp = row.expires_at;
   const paid = !!exp && row.renewal_paid_for === exp;
   if (!on) {
-    if (paid) return { ok: false, error: `This year's renewal of ${row.domain} is paid already: it renews at Cloudflare. Turn auto-renew off after it renewed (the end date moves on), or reply to one of our emails to cancel it with a refund.` };
+    if (paid) return { ok: false, error: `This year's renewal of ${row.domain} is paid already: it renews at ${registrarOf(row.domain)}. Turn auto-renew off after it renewed (the end date moves on), or reply to one of our emails to cancel it with a refund.` };
   } else {
     if (transferringOut(row, now)) return { ok: false, error: TRANSFERRING_OUT };
     if (exp && Date.parse(exp) <= now) return { ok: false, error: `${row.domain} ended on ${day(exp)}: reply to one of our emails to get it back.` };
@@ -196,7 +197,7 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
   const offAt = on ? null : row.auto_renew_off_at || nowIso(now);
   if ((row.auto_renew === 1) === on && (row.auto_renew_off_at || null) === offAt) return { ok: true, domain: row.domain, autoRenew: on, unchanged: true };
   const r = await setAutoRenew(env, row.sandbox === 1, row.domain, on);
-  if (!r.ok && on) return { ok: false, error: `Cloudflare didn't change it (${r.error?.message || r.status}). Try again in a minute.` };
+  if (!r.ok && on) return { ok: false, error: `${registrarOf(row.domain)} didn't change it (${r.error?.message || r.status}). Try again in a minute.` };
   await env.DB.prepare(`UPDATE domain_registration SET auto_renew = ?, auto_renew_off_at = ?, updated_at = ? WHERE id = ?`).bind(on ? 1 : 0, offAt, nowIso(now), row.id).run();
   const fresh = (await getReg(env.DB, row.id)) || row;
   const v = regView(fresh, now, pricingV3BillingOn(env));

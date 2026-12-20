@@ -186,6 +186,8 @@ const codeHash = (code: string, grantId: string) => sha256Hex(`mcp-delete-code:$
 /** The first call's answer (first: why it is shown again). */
 async function ask(env: Env, who: DeleteCaller, c: Co, first?: string): Promise<Record<string, unknown>> {
   const { goes, again, keeps, mark } = await whatGoes(env, c, who.userId);
+  // (said now, not after the founder's yes)
+  if (keeps.moving.length) return { error: `${keeps.moving[0]} is moving here from another registrar: ${c.name} can be deleted once it is here. Nothing was deleted.` };
   const code = b64url(crypto.getRandomValues(new Uint8Array(6)));
   await env.DB.prepare(`INSERT INTO company_delete_code (code_hash, grant_id, user_id, company_id, shown, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
     .bind(await codeHash(code, who.grantId), who.grantId, who.userId, c.id, mark, Date.now() + CODE_MS)

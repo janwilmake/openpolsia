@@ -6,6 +6,8 @@
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { DOMAIN_SALES, DRA_URL, MARGIN_TEXT, REGISTRANT_RIGHTS_URL, STATE_HINT, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
+import { NL_TERMS_URL, type TransferInRow, type TransferInView } from "../domain-openprovider";
+import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
 import { accountNav } from "../../../platform/pages/account-nav";
 import { DASHBOARD_CSS, siteFooter } from "../../../platform/pages/account-pages";
@@ -55,6 +57,8 @@ export interface SalesPageInput {
   notice?: { ok: boolean; text: string; again?: string } | null;
   buy?: BuyView | null;
   renew?: { domain: string; cents: number; expiresAt: string | null; tax?: boolean } | null;
+  /** Moving a domain in from another registrar; null: not offered */
+  moveIn?: { endings: string; view: TransferInView | null; open: Pick<TransferInRow, "domain" | "state" | "error">[] } | null;
   regs: RegItem[];
   /** The company's details box: its values (saved or empty), whether saved */
   identity?: { values: Partial<CompanyIdentity>; saved: boolean; open?: boolean } | null;
@@ -215,6 +219,29 @@ function renewSection(companyId: string, r: NonNullable<SalesPageInput["renew"]>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(r.domain)}/renew"><button type="submit">Pay on Stripe</button></form></div>`;
 }
 
+/** Moving a domain in from another registrar: the name first, then its form
+ *  (price, transfer code, agreement), and the moves that are running or failed. */
+function moveInSection(companyId: string, m: NonNullable<SalesPageInput["moveIn"]>): string {
+  const id = encodeURIComponent(companyId);
+  const v = m.view;
+  const running = m.open
+    .map((r) => `<div class="box"><div class="rg-head"><h2>${e(r.domain)}</h2><span class="pill ${r.state === "failed" ? "bad" : "off"}">${r.state === "failed" ? "Not moved" : "Moving in"}</span></div><p class="rg-line">${r.state === "failed" ? e(r.error || "The move didn't go through.") : "We email you when it is done. The website and email keep working."}</p>${r.state === "failed" ? `<div class="rg-acts"><a href="/dashboard/${id}/domains?transfer=${encodeURIComponent(r.domain)}">Try again</a></div>` : ""}</div>`)
+    .join("");
+  const ask = `<form method="GET" action="/dashboard/${id}/domains"><div class="row one"><label>Your domain<input name="transfer" required maxlength="253" placeholder="mybakery.nl" value="${e(v?.domain || "")}"></label></div><button type="submit">Go on</button></form>`;
+  if (!v) return `${running}<details class="box"><summary><b>Move a domain here</b> <span class="muted">${e(m.endings)}, from another registrar</span></summary><p class="muted">Free. The website and email keep working, and so does the end date at the registry.</p>${ask}</details>`;
+  if (v.problem)
+    return `${running}<div class="box"><h2>Move ${e(v.domain)} here</h2><p>${e(v.problem)}</p>${
+      v.needsDns ? `<p class="muted">Ask your AI: "Move the DNS of ${e(v.domain)} to Firmkit". It gives you 2 nameservers to set at your registrar. Then come back to this page.</p>` : ask
+    }</div>`;
+  const price = usd(v.renewalCents!);
+  return `${running}<div class="box"><h2>Move ${e(v.domain)} here</h2>
+<p class="muted">Free. The website and email keep working, the holder stays the same, and so does the end date at the registry. That can be earlier than the date your registrar shows: some pay the registry per month or quarter. From then on it renews for ${price} a year excl. VAT (Openprovider's price + ${DOMAIN_SALES.marginBps / 100}%), from your usage wallet, about 35 days before the end. If it ends within 5 weeks, that renewal is taken right after the move.</p>
+<form method="POST" action="/api/company/${id}/registrations/transfer-in" autocomplete="off"><input type="hidden" name="domain" value="${e(v.domain)}"><input type="hidden" name="price" value="${v.renewalCents}">
+<div class="row one"><label>Transfer code, from your registrar (auth code, verhuiscode)<input name="code" required maxlength="128" autocomplete="off" spellcheck="false"></label></div>
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I am the holder of ${e(v.domain)}, or the holder asked me to do this. I move it to Openprovider (the registrar), under <a href="${e(NL_TERMS_URL)}" target="_blank" rel="noopener">SIDN's terms for .nl holders</a>, and it renews every year for ${price} until I turn that off.</label>
+<button type="submit">Move it here</button></form></div>`;
+}
+
 /** The words of a registration's state, for its chip */
 const STATE_WORDS: Record<string, string> = {
   checkout: "Waiting for payment",
@@ -284,7 +311,7 @@ function regSection(companyId: string, item: RegItem, retry = false, brandName =
     v.expiresAt ? `Ends ${v.expiresAt}` : "",
     v.autoRenew === null ? "" : `auto-renew ${v.autoRenew ? "on" : "off"}`,
     renewal,
-    v.cloudflareStatus && v.cloudflareStatus !== "active" ? `Cloudflare: ${v.cloudflareStatus}` : ""
+    v.cloudflareStatus && v.cloudflareStatus !== "active" ? `${registrarOf(v.domain)}: ${v.cloudflareStatus}` : ""
   ].filter(Boolean);
   const lines: string[] = [];
   if (facts.length) lines.push(`<p class="rg-line">${facts.map((f, n) => (n ? e(f) : e(f.charAt(0).toUpperCase() + f.slice(1)))).join(" · ")}</p>`);
@@ -341,7 +368,7 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
 <p class="crumb"><a href="/dashboard">Companies</a> / <a href="${dashboard}">${e(i.company.name)}</a> /</p>
 <div class="head" style="margin-bottom:4px"><h1>Domains</h1></div>
 <p class="hint"><a href="${dashboard}/domain?app=site">Own domain settings</a></p>
-${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${list}${identitySection(i.company.id, i.identity)}
+${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${i.moveIn?.view ? moveInSection(i.company.id, i.moveIn) : ""}${list}${i.moveIn && !i.moveIn.view ? moveInSection(i.company.id, i.moveIn) : ""}${identitySection(i.company.id, i.identity)}
 </main>
 <footer class="wrap">${siteFooter(brand)}</footer>
 </body></html>`;
