@@ -1045,7 +1045,7 @@ await test("auto-recharge: below the threshold one recharge (two checks at once 
 
 // ---------- VAT on our own sales (STRIPE_TAX, Stripe mocked) ----------
 
-await test("STRIPE_TAX off: checkouts and recharges as before (no tax parameters, no calculation)", async () => {
+await test("STRIPE_TAX off: checkouts and recharges as before (no tax parameters)", async () => {
   const { checkoutTaxParams } = await import("../src/capabilities/payments/stripe-tax");
   const { topUpSessionParams, rechargeParams } = await import("../src/capabilities/payments/wallet-stripe");
   const brand = { name: "Firmkit" } as any;
@@ -1054,25 +1054,20 @@ await test("STRIPE_TAX off: checkouts and recharges as before (no tax parameters
   const top = topUpSessionParams({}, { customer: "cus_ada", cents: 2500, userId: "u1", saveCard: false, returnUrl: "https://firmkit.cc/dashboard", brand });
   assert.deepEqual(top.line_items[0].price_data, { currency: "usd", unit_amount: 2500, product_data: { name: "Firmkit usage credit" } });
   assert.equal((top as any).automatic_tax, undefined);
-  const rc = rechargeParams({ customer: "cus_ada", paymentMethod: "pm_1", cents: 2000, userId: "u1", key: "rc_1", brand }, null);
+  const rc = rechargeParams({ customer: "cus_ada", paymentMethod: "pm_1", cents: 2000, userId: "u1", key: "rc_1", brand });
   assert.equal(rc.amount, 2000);
-  assert.equal((rc as any).hooks, undefined);
-  // The recharge asks for no calculation
   const { d1, db } = freshDb();
   const { env } = envOf(d1);
-  let calcs = 0;
-  walletStripe.taxCalculation = async () => (calcs++, { id: "taxcalc_x", amountTotal: 0 });
-  walletStripe.recharge = async (_env, o, tax) => pi("pi_notax", { cents: o.cents, kind: RECHARGE_KIND, claim: o.key, ...(tax ? { amount_received: tax.amountTotal } : {}) });
+  walletStripe.recharge = async (_env, o) => pi("pi_notax", { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
   await credit(d1, 3, "pi_seed_nt");
   db.prepare("UPDATE wallet SET auto_on = 1, payment_method_id = 'pm_1', auto_month_max_cents = 10000").run();
   assert.equal(await rechargeNow(env, "u1"), "charged");
-  assert.equal(calcs, 0);
   assert.equal(await balance(d1), 23);
 });
 
-await test("STRIPE_TAX on: top-ups' Checkout adds VAT (billing address, tax ids, reverse charge), exclusive prices with the SaaS tax code; a recharge links a calculation and is charged credit + VAT; the credit and refunds never count the VAT", async () => {
+await test("STRIPE_TAX on: top-ups' Checkout adds VAT (billing address, tax ids, reverse charge), exclusive prices with the SaaS tax code; the credit and refunds never count the VAT", async () => {
   const { checkoutTaxParams, SAAS_TAX_CODE } = await import("../src/capabilities/payments/stripe-tax");
-  const { topUpSessionParams, rechargeParams } = await import("../src/capabilities/payments/wallet-stripe");
+  const { topUpSessionParams, topUpOnCard } = await import("../src/capabilities/payments/wallet-stripe");
   const { debitRefund } = await import("../src/capabilities/payments/wallet");
   const brand = { name: "Firmkit" } as any;
   const on = { STRIPE_TAX: "1" };
@@ -1083,31 +1078,18 @@ await test("STRIPE_TAX on: top-ups' Checkout adds VAT (billing address, tax ids,
   assert.deepEqual(top.line_items[0].price_data, { currency: "usd", unit_amount: 2500, product_data: { name: "Firmkit usage credit", tax_code: "txcd_10103001" }, tax_behavior: "exclusive" });
   for (const [k, v] of Object.entries(taxParams)) assert.deepEqual((top as any)[k], v, k);
   assert.equal(top.metadata.credit_cents, "2500", "the credit is the price without VAT");
-  const rc = rechargeParams({ customer: "cus_ada", paymentMethod: "pm_1", cents: 2000, userId: "u1", key: "rc_1", brand }, { id: "taxcalc_1", amountTotal: 2420 });
-  assert.equal(rc.amount, 2420, "credit + 21% VAT");
-  assert.deepEqual((rc as any).hooks, { inputs: { tax: { calculation: "taxcalc_1" } } }, "linked: Stripe records the transaction and refund reversals");
-  assert.equal(rc.metadata.credit_cents, "2000");
-  assert.equal(rc.metadata.tax_calculation, "taxcalc_1");
-
-  // A recharge: the calculation under the claim's key, then the charge; $20 credited for $24.20 paid
+  // A recharge: $20 credited for $24.20 paid (the invoice itself: the next test)
   const { d1, db } = freshDb();
   const { env } = envOf(d1, on);
-  const calcs: any[] = [];
-  walletStripe.taxCalculation = async (_env, o) => (calcs.push(o), { id: `taxcalc_${o.key}`, amountTotal: Math.round(o.cents * 1.21) });
-  const sent: any[] = [];
-  walletStripe.recharge = async (_env, o, tax) => {
-    sent.push({ o, tax });
-    const p = pi("pi_tax1", { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
-    p.amount_received = tax!.amountTotal;
+  const taxed = (id: string, o: any) => {
+    const p = pi(id, { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
+    p.amount_received = Math.round(o.cents * 1.21);
     return p;
   };
+  walletStripe.recharge = async (_env, o) => taxed("pi_tax1", o);
   await credit(d1, 3, "pi_seed_t");
   db.prepare("UPDATE wallet SET auto_on = 1, payment_method_id = 'pm_1', auto_month_max_cents = 10000").run();
   assert.equal(await rechargeNow(env, "u1"), "charged");
-  assert.equal(calcs.length, 1);
-  assert.deepEqual({ customer: calcs[0].customer, cents: calcs[0].cents }, { customer: "cus_ada", cents: 2000 });
-  assert.equal(calcs[0].key, sent[0].o.key, "the claim's key: a retry sends the same calculation");
-  assert.equal(sent[0].tax.amountTotal, 2420);
   assert.equal(await balance(d1), 23, "$20 of credit, not $24.20");
   // Refunds: the share of the credit (refunded × credit / paid), never the VAT
   let r = await debitRefund(d1, { paymentIntent: "pi_tax1", charge: "ch_tax1", refundedCents: 1210, paidCents: 2420 });
@@ -1128,32 +1110,167 @@ await test("STRIPE_TAX on: top-ups' Checkout adds VAT (billing address, tax ids,
   await webhook(env, "charge.dispute.created", { id: "dp_other", object: "dispute", payment_intent: "pi_not_ours", charge: "ch_other", amount: 1000 });
   assert.equal(await balance(d1), 28, "another product's dispute: nothing, and no Stripe read");
 
-  // No address saved to tax by: the saved card's country
-  const noAddress = Object.assign(new Error("We could not determine the customer's tax location"), { type: "StripeInvalidRequestError", code: "customer_tax_location_invalid" });
-  const byCountry: any[] = [];
-  walletStripe.taxCalculation = async (_env, o) => {
-    if (!o.country) throw noAddress;
-    byCountry.push(o);
-    return { id: `taxcalc_${o.country}`, amountTotal: Math.round(o.cents * 1.21) };
+  // The invoice can't be made. A top-up by a yes: Stripe's page. A recharge Stripe surely refused: charged without VAT, and we hear of it, so the wallet never runs dry for a tax fault
+  db.exec("CREATE TABLE IF NOT EXISTS alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL)");
+  const calls: boolean[] = [];
+  let status = 400;
+  walletStripe.recharge = async (_env, o) => {
+    calls.push(!!o.noVat);
+    if (o.noVat) return pi("pi_novat", { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
+    throw Object.assign(new Error("No address"), { code: "customer_tax_location_invalid", statusCode: status, notCharged: true });
   };
-  walletStripe.cardCountry = async (_env, pm) => (pm === "pm_1" ? "NL" : null);
-  walletStripe.recharge = async (_env, o, tax) => {
-    sent.push({ o, tax });
-    const p = pi(`pi_rc_country${sent.length}`, { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
-    p.amount_received = tax!.amountTotal;
-    return p;
-  };
+  const alerts = () => (db.prepare("SELECT kind FROM alert_log ORDER BY kind").all() as { kind: string }[]).map((a) => a.kind.split(":")[0]);
+  assert.equal(await topUpOnCard(env, "u1", 2500, "yes_1"), "page");
   await drawHold(d1, "c1", monthOf(Date.now()), 26 * M);
-  assert.equal(await rechargeNow(env, "u1"), "charged");
-  assert.deepEqual([byCountry.length, byCountry[0].country, sent.at(-1).tax.id], [1, "NL", "taxcalc_NL"]);
-  // Neither an address nor a card country: auto-recharge off, one email
-  emails.length = 0;
-  walletStripe.cardCountry = async () => null;
-  await drawHold(d1, "c2", monthOf(Date.now()), 20 * M);
-  assert.equal(await rechargeNow(env, "u1"), "failed");
-  assert.equal((await walletSettings(d1, "u1")).autoOn, false);
-  assert.equal(emails.filter((e) => /Auto-recharge failed/.test(e.subject)).length, 1);
-  assert.match(emails.find((e) => /Auto-recharge failed/.test(e.subject))!.text, /no billing address or card country for VAT/);
+  // Unclear (Stripe's own error): not charged another way, the same key again later
+  status = 500;
+  calls.length = 0;
+  assert.equal(await rechargeNow(env, "u1"), "skipped");
+  assert.deepEqual([calls, alerts()], [[false], ["recharge_no_invoice"]]);
+  status = 400;
+  calls.length = 0;
+  assert.equal(await rechargeNow(env, "u1", Date.now() + 16 * 60_000), "charged");
+  assert.deepEqual([calls, alerts()], [[false, true], ["recharge_no_invoice", "recharge_no_vat"]]);
+  assert.equal((await walletSettings(d1, "u1")).autoOn, true, "never off for our fault");
+});
+
+await test("a saved card charged with VAT: one Stripe invoice (VAT on top, our metadata on the payment before it is paid), voided when the card is declined, never paid twice by a retry", async () => {
+  const { invoiceCharge } = await import("../src/capabilities/payments/invoice-charge");
+  // Stripe as far as it goes: an idempotency key answers as the first time
+  const fake = (o: { address?: any; card?: any; rate?: number; due?: number; decline?: boolean; lostPay?: boolean; noLocation?: boolean; metaFails?: boolean; needs3ds?: boolean; lostFinal?: boolean } = {}) => {
+    const log: string[] = [];
+    const keys = new Map<string, any>();
+    const payment: any = { id: "pi_inv", status: "requires_payment_method", metadata: {} };
+    const inv: any = { id: "in_1", items: 0, status: "draft" };
+    let address = o.address ?? null;
+    let lost = o.lostPay;
+    const once = async (k: any, what: string, run: () => any) => {
+      const key = k?.idempotencyKey;
+      assert.ok(key, `${what}: a key`);
+      if (!keys.has(key)) {
+        log.push(what);
+        keys.set(key, await run());
+      }
+      return keys.get(key);
+    };
+    const api: any = {
+      customers: { retrieve: async () => ({ id: "cus_ada", address }), update: async (_id: string, p: any) => (log.push(`address ${JSON.stringify(p.address)}`), (address = p.address)) },
+      paymentMethods: { retrieve: async () => o.card ?? { card: { country: "NL" } } },
+      invoices: {
+        create: (p: any, k: any) => once(k, "invoice", () => (assert.deepEqual([p.automatic_tax, p.auto_advance, p.pending_invoice_items_behavior], [{ enabled: true }, false, "exclude"]), inv)),
+        finalizeInvoice: async (_id: string, _p: any, k: any) => {
+          const out = await once(k, "finalize", () => {
+            if (o.noLocation) throw Object.assign(new Error("location"), { type: "StripeInvalidRequestError", code: "customer_tax_location_invalid", statusCode: 400 });
+            const total = Math.round(inv.items * (1 + (o.rate ?? 0.21)));
+            return Object.assign(inv, { status: "open", total, amount_due: o.due ?? total, payments: { data: [{ payment: { payment_intent: "pi_inv" } }] } });
+          });
+          if (o.lostFinal) throw Object.assign(new Error("connection"), { type: "StripeConnectionError" });
+          return out;
+        },
+        pay: async (_id: string, p: any, k: any) => {
+          const out = await once(k, "pay", () => {
+            assert.equal(payment.metadata.user_id, "u1", "the webhook knows it before it is paid");
+            assert.deepEqual(p, { payment_method: "pm_1", off_session: true });
+            if (o.needs3ds) throw Object.assign(new Error("requires action"), { type: "StripeInvalidRequestError", code: "invoice_payment_intent_requires_action", statusCode: 400 });
+            if (o.decline) throw Object.assign(new Error("declined"), { type: "StripeCardError", code: "card_declined" });
+            payment.status = "succeeded";
+            payment.amount_received = inv.total;
+            return inv;
+          });
+          if (lost) {
+            lost = false;
+            throw Object.assign(new Error("connection"), { type: "StripeConnectionError" });
+          }
+          return out;
+        },
+        voidInvoice: async () => {
+          assert.equal(inv.status, "open", "only an open invoice is voided");
+          payment.status = "canceled";
+          return log.push("void"), inv;
+        },
+        del: async () => (assert.equal(inv.status, "draft"), log.push("delete"), inv)
+      },
+      invoiceItems: { create: (p: any, k: any) => once(k, "item", () => (assert.deepEqual([p.invoice, p.tax_behavior, p.tax_code], ["in_1", "exclusive", "txcd_10103001"]), (inv.items += p.amount))) },
+      paymentIntents: {
+        update: async (_id: string, p: any) => {
+          if (o.metaFails) throw Object.assign(new Error("connection"), { type: "StripeConnectionError" });
+          assert.notEqual(payment.status, "succeeded", "a paid one isn't changed");
+          return Object.assign(payment.metadata, p.metadata);
+        },
+        retrieve: async () => payment
+      }
+    };
+    return { api, log, payment };
+  };
+  const o = { customer: "cus_ada", paymentMethod: "pm_1", cents: 2000, description: "Firmkit usage credit", metadata: { op_kind: RECHARGE_KIND, user_id: "u1", credit_cents: "2000" }, key: "rc_1", taxCode: "txcd_10103001" };
+  const steps = ["invoice", "item", "finalize", "pay"];
+  let s = fake({ address: { country: "NL" } });
+  let p = await invoiceCharge(s.api, o);
+  assert.deepEqual([p.status, p.amount_received, p.metadata.credit_cents, p.metadata.tax_cents, p.metadata.invoice], ["succeeded", 2420, "2000", "420", "in_1"]);
+  assert.deepEqual(s.log, steps);
+  // Reverse charge, or outside the EU: no VAT, still an invoice
+  s = fake({ address: { country: "DE" }, rate: 0 });
+  p = await invoiceCharge(s.api, o);
+  assert.deepEqual([p.amount_received, p.metadata.tax_cents], [2000, "0"]);
+  // No address saved: the card's
+  s = fake();
+  await invoiceCharge(s.api, o);
+  assert.equal(s.log[0], 'address {"country":"NL"}');
+  s = fake({ card: { billing_details: { address: { country: "US", postal_code: "94103" } }, card: { country: "US" } } });
+  await invoiceCharge(s.api, o);
+  assert.equal(s.log[0], 'address {"country":"US","postal_code":"94103"}');
+  // The postal code without a country on the card's address: both kept
+  s = fake({ card: { billing_details: { address: { country: null, postal_code: "94103" } }, card: { country: "US" } } });
+  await invoiceCharge(s.api, o);
+  assert.equal(s.log[0], 'address {"country":"US","postal_code":"94103"}');
+  // None at all, a country that isn't enough (nothing saved), or Stripe can't place it: nothing charged, and said so
+  for (const bad of [fake({ card: {} }), fake({ card: { card: { country: "US" } } }), fake({ address: { country: "US" }, noLocation: true })]) {
+    await assert.rejects(invoiceCharge(bad.api, o), (e: any) => e.notCharged === true && e.code === "customer_tax_location_invalid");
+    assert.ok(!bad.log.includes("pay") && !bad.log.includes("void") && !bad.log.some((l) => l.startsWith("address")));
+  }
+  // Declined: no open invoice left
+  s = fake({ address: { country: "NL" }, decline: true });
+  await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.type === "StripeCardError" && !e.notCharged);
+  assert.deepEqual(s.log, [...steps, "void"]);
+  // 3D Secure needed: the same
+  s = fake({ address: { country: "NL" }, needs3ds: true });
+  await assert.rejects(invoiceCharge(s.api, o));
+  assert.deepEqual(s.log, [...steps, "void"]);
+  // Our metadata didn't get on the payment: not paid; voided, unless the same key comes again for it
+  s = fake({ address: { country: "NL" }, metaFails: true });
+  await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.notCharged === true);
+  assert.deepEqual(s.log, ["invoice", "item", "finalize", "void"]);
+  s = fake({ address: { country: "NL" }, metaFails: true });
+  await assert.rejects(invoiceCharge(s.api, { ...o, retries: true }));
+  assert.deepEqual(s.log, ["invoice", "item", "finalize"]);
+  // An old credit at Stripe would pay part of it: not charged
+  s = fake({ address: { country: "NL" }, due: 1000 });
+  await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.notCharged === true);
+  assert.deepEqual(s.log, ["invoice", "item", "finalize", "void"]);
+  // Paid, but the answer got lost: the same key again is the same payment
+  s = fake({ address: { country: "NL" }, lostPay: true });
+  await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.type === "StripeConnectionError" && !e.notCharged);
+  p = await invoiceCharge(s.api, o);
+  assert.deepEqual([p.status, p.amount_received], ["succeeded", 2420]);
+  assert.deepEqual(s.log, steps, "paid once");
+  assert.equal(p.metadata.credit_cents, "2000", "booked by what it was for");
+  // The same key again for an invoice that was voided: said as surely not charged, so the fallback runs
+  s = fake({ address: { country: "NL" }, decline: true });
+  await assert.rejects(invoiceCharge(s.api, o));
+  await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.notCharged === true && e.statusCode === 400);
+  // Refused at the finalize: no draft left
+  s = fake({ address: { country: "NL" }, noLocation: true });
+  await assert.rejects(invoiceCharge(s.api, o));
+  assert.deepEqual(s.log, ["invoice", "item", "finalize", "delete"]);
+  // Finalized, but the answer got lost: voided all the same, so nobody can pay it later for nothing
+  s = fake({ address: { country: "NL" }, lostFinal: true });
+  await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.notCharged === true);
+  assert.deepEqual(s.log, ["invoice", "item", "finalize", "void"]);
+  // Paid by its holder with a slow method before the same key came again: not charged, and the webhook will know it
+  s = fake({ address: { country: "NL" } });
+  s.payment.status = "processing";
+  assert.equal((await invoiceCharge(s.api, o)).status, "processing");
+  assert.deepEqual([s.log, s.payment.metadata.user_id], [["invoice", "item", "finalize"], "u1"]);
 });
 
 await test("wallet low (auto-recharge off): one email a month, only for a wallet that had credit", async () => {

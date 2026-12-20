@@ -105,9 +105,12 @@ export async function companyRevenue(db: D1Database, companyId: string, month: s
   const adsUsd = ((await one(`SELECT fee_micros AS n FROM ad_invoice WHERE company_id = ? AND period = ? AND status = 'paid'`, companyId, month)) / MICROS) * part;
   const domainUsd =
     (await one(
-      `SELECT SUM(CASE WHEN p.kind = 'refund' THEN -(p.amount_cents - COALESCE(p.cost_cents, 0)) ELSE p.amount_cents - COALESCE(p.tax_cents, 0) - COALESCE(p.cost_cents, 0) END) AS n
+      `SELECT SUM(CASE WHEN p.kind = 'refund' THEN -(p.amount_cents - COALESCE(p.tax_cents, 0) - COALESCE(p.cost_cents, 0)) ELSE p.amount_cents - COALESCE(p.tax_cents, 0) - COALESCE(p.cost_cents, 0) END) AS n
          FROM domain_payment p JOIN domain_registration r ON r.id = p.registration_id
-        WHERE r.company_id = ? AND p.state = 'succeeded' AND p.created_at >= ? AND p.created_at < ?`,
+        WHERE r.company_id = ? AND p.state = 'succeeded' AND p.created_at >= ? AND p.created_at < ?
+          -- A payment that never counted (a second one for the same year): its refund doesn't either
+          AND (p.kind != 'refund' OR p.payment_intent_id IS NULL OR EXISTS (
+            SELECT 1 FROM domain_payment c WHERE c.kind != 'refund' AND c.state = 'succeeded' AND c.payment_intent_id IN (p.payment_intent_id, REPLACE(p.payment_intent_id, ':back', ''))))`,
       companyId,
       iso(a),
       iso(b)

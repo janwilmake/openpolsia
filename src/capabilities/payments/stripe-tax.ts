@@ -21,3 +21,7 @@ export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
     customer_update: { address: "auto", name: "auto" }
   };
 }
+
+// A charge of a saved card by an invoice (invoice-charge.ts, loaded only then), its errors:
+/** Thrown before this call asked the card (an earlier one with the same key may have). */
+export const notCharged = (e: unknown): boolean => (e as { notCharged?: boolean } | null)?.notCharged === true;
