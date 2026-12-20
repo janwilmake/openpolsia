@@ -170,7 +170,7 @@ export async function askRegistrant(
           "",
           COVERS,
           "",
-          `The link works ${CONFIRM_DAYS} days. After the purchase, Cloudflare (the registrar) emails you a link of its own: click that one too.`,
+          `The link works ${CONFIRM_DAYS} days.${atOpenprovider(o.domain) ? "" : " After the purchase, Cloudflare (the registrar) emails you a link of its own: click that one too."}`,
           "",
           "Not yours, or you don't know this? Ignore this email: without your click, this domain isn't bought with your address.",
           "",

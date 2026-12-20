@@ -7,6 +7,7 @@ import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, marginText, maxYears, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
 import { ENDINGS, endingOf, registrarCompany } from "../openprovider";
+import { needsOrganization } from "../registrar";
 import type { TransferInRow, TransferInView } from "../domain-openprovider";
 import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
@@ -155,7 +156,7 @@ function buySection(companyId: string, b: BuyView): string {
 <li>Price: ${marginText(q.domain)}${cc ? "; a renewal follows their price in euros" : ", the same each year"}${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
 <li>Moving it to another registrar: ${cc ? "at any time" : `possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN)`}; ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
-<li>${cc ? `The holder's details go to Openprovider and ${cc.registry}, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link. ${cc.registry} may email the holder afterwards to check who they are: answer it in time, or the domain is suspended.${cc.ending === ".de" ? " A holder outside Germany names someone in Germany who receives legal papers, when DENIC asks for it." : ""}` : "WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days."} <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
+<li>${cc ? `The holder's details go to Openprovider and ${cc.registry}, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link.${cc.after ? " " + cc.after : ""}${cc.zoneFirst ? " Registering can take up to half an hour." : ""}` : "WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days."} <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
 </ul>
 <label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${cc ? `I agree to the <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">terms of ${e(cc.registry)}</a> for holders of a ${cc.ending} domain.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>`;
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
@@ -187,7 +188,7 @@ ${buy}
 <div class="row one"><label>Term<select name="years">${options}</select></label></div>
 ${choice("Yours")}
 <p class="muted" style="margin-top:12px">Registrant (the domain is theirs: these details go to the registrar and the registry)</p>
-<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>Organization (optional)<input name="organization" maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
+<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>${needsOrganization(q.domain) ? "Organization (or your own full name)" : "Organization (optional)"}<input name="organization"${needsOrganization(q.domain) ? " required" : ""} maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
 <div class="row"><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email" value="${f("email")}"></label><label>Phone, with country code<input name="phone" required maxlength="30" autocomplete="tel" placeholder="+31 6 12345678" value="${f("phone")}"></label></div>
 <div class="row one"><label>Street and number<input name="street" required maxlength="200" autocomplete="street-address" value="${f("street")}"></label></div>
 <div class="row"><label>City<input name="city" required maxlength="100" autocomplete="address-level2" value="${f("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" autocomplete="postal-code" value="${f("postal_code")}"></label></div>

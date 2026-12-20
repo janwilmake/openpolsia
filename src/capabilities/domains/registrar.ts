@@ -24,7 +24,7 @@
 // Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
 import type { Env } from "../../platform/types";
 import { CNAME_TARGET } from "./domain-guide";
-import { atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
+import { ZONE_NEW, atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -204,18 +204,20 @@ export const needsOrganization = (domain: string): boolean => domain.toLowerCase
  *  founder is the registrant; WHOIS privacy where the registry allows it;
  *  auto-renew on (domain-sales.ts charges the founder before Cloudflare
  *  does, and turns it off when that fails). */
-export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact }): Promise<CfAnswer<Workflow>> {
+export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact; madeZone?: (id: string) => Promise<unknown> }): Promise<CfAnswer<Workflow>> {
   if (!sandbox && atOpenprovider(o.domain)) {
     // Its DNS is ours: the zone first, for its nameservers
     const f = await findRegistrarZone(env, o.domain);
     const made = f.ok && !f.zone ? await createZone(env, o.domain) : null;
+    if (made?.result?.id) await o.madeZone?.(made.result.id);
     const z = (f.ok && f.zone) || made?.result;
     if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { message: `Its DNS zone couldn't be made right now (${(!f.ok && f.error) || made?.error?.message || "no nameservers"}).` } };
     // .de: the registry wants an address in the zone before it registers the name. The record connecting it makes anyway
     if (endingOf(o.domain)?.zoneFirst) {
       const have = await listDns(env, z.id);
       const at = have.ok && (have.result || []).some((r) => r.name.toLowerCase() === o.domain && ["A", "AAAA", "CNAME"].includes(r.type));
-      if (!have.ok || (!at && !(await addDns(env, z.id, { type: "CNAME", name: o.domain, content: CNAME_TARGET, proxied: false, ttl: 1 })).ok)) return { ok: false, status: 503, result: null, error: { message: "Its DNS zone isn't ready yet." } };
+      if (!have.ok || (!at && !(await addDns(env, z.id, { type: "CNAME", name: o.domain, content: CNAME_TARGET, proxied: false, ttl: 1 })).ok)) return { ok: false, status: 503, result: null, error: { code: ZONE_NEW, message: "Its DNS zone isn't ready yet." } };
+      if (made || !at) return { ok: false, status: 503, result: null, error: { code: ZONE_NEW, message: "Its DNS zone was made just now: the next try registers it." } };
     }
     return opRegister(env, { domain: o.domain, contact: o.contact, nameServers: z.name_servers });
   }
