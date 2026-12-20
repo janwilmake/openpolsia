@@ -190,17 +190,17 @@ function event(userId: string, kind: string, feature: string, at: number) {
 
 await test("with a saved plan: their plan's first message, in their language, and one line that it waits; without: as before", () => {
   const m = welcomeEmail("Firmkit", "Claude", "claude", { lang: "en" });
-  assert.equal(planMessage("Firmkit", "en"), "I connected Firmkit. Read my plan and start on it.");
+  assert.equal(planMessage("Firmkit", "en"), "I installed Firmkit. Read my plan and start on it.");
   assert.equal(m.subject, "You're connected: here's your first message");
   assert.match(m.text, /^You added Firmkit to Claude\. Your plan is waiting\. Your first message is ready: open Claude and tap send\./);
   const url = "https://claude.ai/new?q=" + encodeURIComponent(planMessage("Firmkit", "en")).replace(/\.$/, "%2E");
   assert.deepEqual(m.look, { lang: "en", button: { label: "Start in Claude", url } });
-  assert.ok(m.text.includes(`Start in Claude: ${url}\n`) && m.text.includes(`"I connected Firmkit. Read my plan and start on it."`));
+  assert.ok(m.text.includes(`Start in Claude: ${url}\n`) && m.text.includes(`"I installed Firmkit. Read my plan and start on it."`));
   assert.ok(!m.text.includes(firstMessage("Firmkit")), "not the generic one");
   const nl = welcomeEmail("OpenPolsia", "Grok Bot", null, { lang: "nl" });
   assert.equal(nl.subject, "Je bent gekoppeld: dit is je eerste bericht");
   assert.ok(nl.text.startsWith("Je hebt OpenPolsia aan Grok Bot gekoppeld. Je plan ligt klaar."));
-  assert.ok(nl.text.includes(`"Ik heb OpenPolsia gekoppeld. Lees mijn plan en begin eraan."`));
+  assert.ok(nl.text.includes(`"Ik heb OpenPolsia geïnstalleerd. Lees mijn plan en begin eraan."`));
   assert.ok(nl.look.button!.url.startsWith("https://cursor.com/grok-bot/link/v1/prompt?text=Ik%20heb%20OpenPolsia"));
   assert.equal(nl.look.lang, "nl");
   const paste = welcomeEmail("Firmkit", "your AI", null, { lang: "nl" });
@@ -228,16 +228,16 @@ await test("the hourly run: a founder with a plan gets it in the language of the
   resend = [];
   assert.equal(await sendConnectWelcomes(env, W), 3);
   const of = (to: string) => resend.find((r) => r.body.to[0] === to)!.body;
-  assert.ok(of("planner@example.com").text.includes("Ik heb Firmkit gekoppeld. Lees mijn plan en begin eraan."));
+  assert.ok(of("planner@example.com").text.includes("Ik heb Firmkit geïnstalleerd. Lees mijn plan en begin eraan."));
   assert.match(of("planner@example.com").html, /href="https:\/\/claude\.ai\/new\?q=Ik%20heb%20Firmkit/);
   assert.match(of("planner@example.com").html, /<html lang="nl"/);
-  assert.ok(of("planen@example.com").text.includes("Ich habe OpenPolsia verbunden."), "no code: the start flow's language");
+  assert.ok(of("planen@example.com").text.includes("Ich habe OpenPolsia installiert."), "no code: the start flow's language");
   assert.ok(of("noplan@example.com").text.includes(firstMessage("OpenPolsia")), "no plan: the generic message, in English");
 });
 
 // ---------- The reminder: the interview, no connection ----------
 
-await test("the reminder's text: what they get, one step (their AI's page), then \"I connected\"; signed Jan, a stop link", () => {
+await test("the reminder's text: what they get, one step (their AI's page), then \"I installed it\"; signed Jan, a stop link", () => {
   const b = brandOf("firmkit");
   const m = reminderEmail(b, "en", { ai: "Claude", link: "https://firmkit.ai/add/claude", stage: "plan", stop: "https://firmkit.ai/weekly-review/stop/u.sig" });
   assert.equal(m.subject, "Your plan is ready");
@@ -247,7 +247,7 @@ await test("the reminder's text: what they get, one step (their AI's page), then
 
 Connect Firmkit: https://firmkit.ai/add/claude
 
-Then say "I connected" in the same chat.
+Then say "I installed it" in the same chat.
 
 Jan
 
@@ -261,7 +261,7 @@ Stop these reminders: https://firmkit.ai/weekly-review/stop/u.sig
   // The interview read by their AI: it may not be finished, so nothing claims it is
   const started = reminderEmail(b, "en", { ai: "Claude", link: "https://firmkit.ai/add/claude", stage: "started", stop: "https://x.example/s" });
   assert.equal(started.subject, "Your plan is one step away");
-  assert.match(started.text, /^Finish your interview with Claude, then connect Firmkit and start on your plan\.\n\nConnect Firmkit: https:\/\/firmkit\.ai\/add\/claude\n\nThen say "I connected" in the same chat\.\n/);
+  assert.match(started.text, /^Finish your interview with Claude, then connect Firmkit and start on your plan\.\n\nConnect Firmkit: https:\/\/firmkit\.ai\/add\/claude\n\nThen say "I installed it" in the same chat\.\n/);
   assert.doesNotMatch(started.text, /saved|is done|is in your chat/);
   // Only the button clicked, no read seen: the interview itself, and what to do with a plan they do have
   const unread = reminderEmail(b, "en", { ai: "Claude", link: "https://firmkit.ai/start/interview", stage: "unread", stop: "https://x.example/s" });
@@ -282,14 +282,14 @@ Stop these reminders: https://x.example/s
   assert.deepEqual(unread.look.button, { label: "Start the interview", url: "https://firmkit.ai/start/interview" });
   const nl = reminderEmail(b, "nl", { ai: "Grok Bot", link: "https://firmkit.ai/add/grok-bot", stage: "plan", stop: "https://x.example/s" });
   assert.equal(nl.subject, "Je plan staat klaar");
-  assert.match(nl.text, /^Je plan is bewaard\. Koppel Firmkit en begin er met Grok Bot aan\.\n\nKoppel Firmkit: https:\/\/firmkit\.ai\/add\/grok-bot\n\nZeg daarna "Ik heb gekoppeld" in dezelfde chat\.\n\nJan\n\nStop deze herinneringen: /);
+  assert.match(nl.text, /^Je plan is bewaard\. Koppel Firmkit en begin er met Grok Bot aan\.\n\nKoppel Firmkit: https:\/\/firmkit\.ai\/add\/grok-bot\n\nZeg daarna "Ik heb het geïnstalleerd" in dezelfde chat\.\n\nJan\n\nStop deze herinneringen: /);
   for (const lang of LANG_CODES) for (const stage of ["plan", "chat", "started", "unread"] as const) {
     const r = reminderEmail(b, lang, { ai: null, link: "https://firmkit.ai/add", stage, stop: "https://x.example/s" });
     assert.doesNotMatch(r.text + r.subject + r.look.button!.label, /\{\w+\}/, lang);
   }
 });
 
-await test("the strings: every language has them all, with the same blanks, and its \"I connected\" is the one the /add pages say", () => {
+await test("the strings: every language has them all, with the same blanks, and its \"I installed it\" is the one the /add pages say", () => {
   const blanks = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(",");
   for (const lang of LANG_CODES) {
     const t = LANGS[lang].connectMail, en = LANGS.en.connectMail;
@@ -299,7 +299,7 @@ await test("the strings: every language has them all, with the same blanks, and 
       // Nothing assumes the plan's shape: no days, no "day 1" (Jan, 18 Dec 2026)
       assert.doesNotMatch(t[k], /\b(day|dag|tag|jour|día|dia) 1\b|\d/i, `${lang} ${k}: no plan shape`);
     }
-    assert.ok(fill(LANGS[lang].interview.addBack, { ai: "Claude" }).endsWith(t.iConnected), `${lang}: the same "I connected" as /add`);
+    assert.ok(fill(LANGS[lang].interview.addBack, { ai: "Claude" }).endsWith(t.iInstalled), `${lang}: the same "I installed it" as /add`);
   }
 });
 
@@ -365,7 +365,7 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
   assert.match(of("r-mailed").body.text, /with your AI\./);
   assert.match(of("r-token").body.text, /\/add\/claude\n/, "a connection token isn't a connection");
   assert.equal(of("r-nl").body.subject, "Je plan staat klaar");
-  assert.match(of("r-nl").body.text, /Koppel OpenPolsia: https:\/\/openpolsia\.com\/add\/grok-bot\n\nZeg daarna "Ik heb gekoppeld" in dezelfde chat\./);
+  assert.match(of("r-nl").body.text, /Koppel OpenPolsia: https:\/\/openpolsia\.com\/add\/grok-bot\n\nZeg daarna "Ik heb het geïnstalleerd" in dezelfde chat\./);
   assert.match(of("r-nl").body.html, /<html lang="nl"/);
   assert.equal(of("r-de").body.subject, "Dein Plan ist nur einen Schritt entfernt", "the start flow's language; read, not finished as far as we know");
   assert.match(of("r-de").body.text, /^Beende dein Interview mit Claude, verbinde dann OpenPolsia und fang mit deinem Plan an\./);

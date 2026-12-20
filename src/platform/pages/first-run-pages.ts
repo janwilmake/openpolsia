@@ -119,7 +119,7 @@ ${PERSON(v.lang)}`,
 }
 
 /** One AI's connect page (first-run.ts ADD_PATHS): 4 steps, the last one
- *  back to the same chat to say "I connected" (the interview then goes on).
+ *  back to the same chat to say "I installed it" (the interview then goes on).
  *  Claude: Jan's video when there is one, and the button to Claude's form
  *  (counted). Grok Bot adds it itself; the message to ask it, to copy. */
 export function connectPageHTML(v: FirstRunView, o: { ai: "claude" | "grok-bot"; video: ConnectVideo | null; mcpUrl: string }): string {

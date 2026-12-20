@@ -80,7 +80,7 @@ export const CHATGPT_PATH = "/start/interview/chatgpt";
  *  signed in with a known one (connectAiOf), straight on to its page. Old
  *  links to it (emails, chats) keep working. ?choose: always the choice. */
 export const CONNECT_PATH = "/add";
-/** Each AI's page: 4 steps, the last one back to the same chat to say "I connected" */
+/** Each AI's page: 4 steps, the last one back to the same chat to say "I installed it" */
 export const addPath = (ai: InterviewAi): string => `${CONNECT_PATH}/${ai}`;
 const ADD_AI = /^\/add\/(claude|grok-bot)$/;
 /** Claude's page's button: counted, then Claude's own Add connector form, filled in */

@@ -327,7 +327,7 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     addGrokBot2: "Toca Authorize en la tarjeta que muestra, en unos 10 minutos.",
     addGrokBot3: "Inicia sesión en {brand} si te lo pide y toca Allow.",
     addGrokBotAsk: "Añade este servidor MCP: {link}",
-    addBack: "Vuelve al mismo chat con {ai} y di: Ya lo conecté",
+    addBack: "Vuelve al mismo chat con {ai} y di: Ya lo instalé",
     addButton: "Añadir a Claude",
     send: "Se abre con el primer mensaje ya escrito. Pulsa enviar.",
     other: "¿Otra IA? Copia este mensaje",
@@ -354,7 +354,7 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     welcomeSays: "Dice:",
     welcomePaste: "Pega esto en un chat nuevo para empezar:",
     welcomeEnd: "Tu IA lee tu plan y lo pone en marcha contigo. ¿Te atascas? Solo responde a este correo.",
-    planMessage: "Conecté {brand}. Lee mi plan y empieza.",
+    planMessage: "Instalé {brand}. Lee mi plan y empieza.",
     reminderPlanSubject: "Tu plan está listo",
     reminderPlan: "Tu plan está guardado.",
     reminderSubject: "Empieza tu plan",
@@ -368,7 +368,7 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     reminderStep: "Conecta {brand} y ponlo en marcha con {ai}.",
     reminderButton: "Conectar {brand}",
     reminderThen: "Luego di \"{said}\" en el mismo chat.",
-    iConnected: "Ya lo conecté",
+    iInstalled: "Ya lo instalé",
     yourAi: "tu IA",
     stop: "Dejar de recibir estos recordatorios"
   }

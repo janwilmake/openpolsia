@@ -40,8 +40,8 @@ export function firstCompanyStep(): string {
 
 /** What the agent does first for a founder with no company who saved a plan
  *  after OpenPolsia's interview (whoami firstPlan): go on with that plan,
- *  not the first question. "I connected", "Read my plan and start on it"
- *  (connect-welcome.ts) and "say I connected" (the /add pages) lead here.
+ *  not the first question. "I installed <brand>. Read my plan and start on it"
+ *  (connect-welcome.ts) and "I installed it" (the interview, the /add pages) lead here.
  *  Nothing here assumes the plan's shape (days, a "day 1"): what they saved
  *  is their context, whatever it holds (Jan, 18 Dec 2026). The file it is
  *  saved as is the interview's own (first-run.ts FIRST_PLAN_FILE).
