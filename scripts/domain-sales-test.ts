@@ -944,8 +944,8 @@ await test("daily reconcile: a registration in the account without a live purcha
   cf.registrations.set("stray.com", { status: "active", expires_at: new Date(Date.now() + 365 * DAY).toISOString(), auto_renew: true, created_at: new Date().toISOString() });
   cf.registrations.delete("mybakery.com");
   assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: ["mybakery.com"], complete: true, unclaimed: 0 });
-  const alert = emails.find((m) => m.to === "owner@op.example" && /Domains: 1 in Cloudflare without a row here, 1 purchases not in Cloudflare/.test(m.subject))!;
-  assert.match(alert.html!, /stray\.com/);
+  const alert = emails.find((m) => m.to === "owner@op.example" && /Domains: 1 at the registrar without a row here, 1 purchases not at their registrar/.test(m.subject))!;
+  assert.ok(/stray\.com \(Cloudflare\)/.test(alert.html!) && /mybakery\.com \(Cloudflare\)/.test(alert.html!) && !/\(Openprovider\)/.test(alert.html!), alert.html);
   // No result_info: the list may be cut short, so nothing is called missing
   cf.listMode = "none";
   assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: [], complete: false, unclaimed: 0 });

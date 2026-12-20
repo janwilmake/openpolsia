@@ -48,6 +48,8 @@ import {
   type Quote,
   failReason,
   ownFault,
+  beingChecked,
+  CHECKING,
   type RegRow
 } from "./domain-sales";
 import { confirmedFor, registrantState } from "./registrant-email";
@@ -212,6 +214,7 @@ export function purchaseNotice(row: RegRow, pending = false, now = Date.now(), c
       ? { ok: true, text: `The payment for ${domain} is being confirmed: this page updates in a minute. Don't pay again.` }
       : { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
   }
+  if (beingChecked(row)) return { ok: true, text: `Paid. ${domain}: ${CHECKING}` };
   if (row.state === "paid" || row.state === "registering") {
     const before = endingOf(domain)?.before;
     return { ok: true, text: before ? `Paid. ${domain} is being registered${box}. ${before}` : `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };

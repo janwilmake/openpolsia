@@ -516,6 +516,8 @@ export function regView(r: RegRow, now = Date.now(), billing = false) {
     expiresAt: day(r.expires_at),
     autoRenew: r.auto_renew === null ? null : r.auto_renew === 1,
     cloudflareStatus: r.cf_status && !ownMark(r.cf_status) ? r.cf_status : undefined,
+    // Ordered without an answer, its tries used up: not "Registering" for days
+    ...(beingChecked(r) ? { checking: CHECKING } : {}),
     renewal:
       r.state !== "registered" || !r.expires_at
         ? undefined
@@ -1303,6 +1305,18 @@ export async function handleDomainSaleEvent(env: Env, event: { type: string; dat
       if (!pay) return false;
       const row = await getReg(env.DB, pay.registration_id);
       const ours = await env.DB.prepare(`SELECT 1 FROM domain_payment WHERE payment_intent_id = ? AND kind = 'refund' LIMIT 1`).bind(pi).first().catch(() => null);
+      // Refunded in full by hand while it has no answer: closed, never ordered
+      const closed = row && event.type === "charge.refunded" && !ours && o.refunded === true && (await closeRefundedOrder(env, row.id, "refunded by hand in Stripe", { id: String(o.refunds?.data?.[0]?.id || o.id || "manual"), cents: Number(o.amount_refunded) || row.price_cents, pi }));
+      if (closed) {
+        await alertOwner(
+          env,
+          `domain_closed:${row.id}`,
+          `Domain ${row.domain}: refunded by hand, the order is closed`,
+          `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}): ${escapeHtml(pi)} was refunded in Stripe while the order had no answer. It is closed: not looked for, ordered or emailed about any more. If ${registrarOf(row.domain)} lists it later, the daily check names it as a domain without a row here.</p>`,
+          60_000
+        );
+        return true;
+      }
       if (row && !(event.type === "charge.refunded" && ours)) {
         await alertOwner(
           env,
@@ -1477,15 +1491,18 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
   // Unreachable, 5xx, 408, 429: it may have started, or not; the tick reads
   // its status (after followAfterMs) before anything else. Never a refund here.
   if (transient(r.status)) {
+    // Closed meanwhile (refunded by hand, closeRefundedOrder): nothing to say or write
+    const cur = await env.DB.prepare(`SELECT state FROM domain_registration WHERE id = ?`).bind(c.id).first<{ state: string }>();
+    if (cur?.state !== "registering") return;
     if (r.error?.code !== undefined && OP_NO_BALANCE.has(r.error.code))
       await alertOwner(env, "openprovider_balance_buy", `Openprovider balance too low: ${c.domain} is paid, not registered`, `<p>Top it up in the Openprovider control panel. Tried ${DOMAIN_SALES.maxAttempts} times, about 15 minutes apart, then the founder is refunded.</p>`, 3600_000);
     else if (atOpenprovider(c.domain))
-      await alertOwner(env, `domain_first_try:${c.id}`, `Domain ${c.domain}: paid, not registered yet`, `<p>${escapeHtml(r.error?.message || "Openprovider gave no answer")}. Tried again about every 15 minutes, ${DOMAIN_SALES.maxAttempts} times, then the founder is refunded.</p>`, DAY);
+      await alertOwner(env, `domain_first_try:${c.id}`, `Domain ${c.domain}: paid, not registered yet`, `<p>${escapeHtml(r.error?.message || "Openprovider gave no answer")}. Looked for and tried again about every 15 minutes, ${DOMAIN_SALES.maxAttempts} times. Then the founder is refunded if the name is still free; if it is taken, or can't be checked, it may be ours: you get another email.</p>`, DAY);
     // A clear no: nothing started there, so no look for it first (followRegistration)
     if (opNotStarted(r.error?.code)) return later(r.error!.message || "not registered yet");
     // No clear answer: it may be registered after all, so its zone stays
-    if (r.error?.code === undefined) await env.DB.prepare(`UPDATE domain_registration SET zone_id = NULL WHERE id = ?`).bind(c.id).run();
-    await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ?`).bind((r.error?.message || "no answer").slice(0, 300), nowIso(), c.id).run();
+    if (r.error?.code === undefined) await env.DB.prepare(`UPDATE domain_registration SET zone_id = NULL WHERE id = ? AND state = 'registering'`).bind(c.id).run();
+    await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ? AND state = 'registering'`).bind((r.error?.message || "no answer").slice(0, 300), nowIso(), c.id).run();
     return;
   }
   // Ours to solve, not the founder's: they hear that, the owner what to do
@@ -1503,6 +1520,39 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
 const NO_ANSWER = "no_answer";
 const ZONE_SINCE = "zone_since:";
 const ownMark = (s: string) => s === NO_ANSWER || s.startsWith(ZONE_SINCE);
+/** The admin refunds an order that really got no answer (POST
+ *  /admin/api/domains/order-close): as an automatic refund (refundPurchase:
+ *  Stripe, the founder's email), so it is never closed unpaid. */
+export async function refundLostOrder(env: Env, domain: string): Promise<RegRow | null> {
+  const row = await env.DB.prepare(`SELECT * FROM domain_registration WHERE domain = ? AND state IN ('paid', 'registering') AND cf_status = ? AND sandbox = 0 ORDER BY created_at DESC LIMIT 1`).bind(domain, NO_ANSWER).first<RegRow>();
+  if (!row) return null;
+  await refundPurchase(env, row, "we couldn't find out whether the registrar registered it, so we stopped and refunded it");
+  return getReg(env.DB, row.id);
+}
+
+/** An order without an answer whose tries are used up: we look whether it is
+ *  ours (giveUp), so the founder reads that, not "Registering" */
+export const beingChecked = (r: Pick<RegRow, "state" | "cf_status" | "attempts">): boolean => (r.state === "paid" || r.state === "registering") && r.cf_status === NO_ANSWER && r.attempts >= DOMAIN_SALES.maxAttempts;
+export const CHECKING = "We ordered it and got no clear answer, so we are checking with the registrar whether it was registered. You aren't charged twice: if it isn't yours, your payment is refunded.";
+
+/**
+ * An order that really got no answer from the registrar (cf_status
+ * no_answer: paid or registering, looked for and not found; beingChecked is
+ * one of these), whose founder was refunded in full by hand in Stripe
+ * (charge.refunded). Closed: not looked at, alerted or ordered again. Null:
+ * no such order (one waiting for our balance, say, isn't closed this way).
+ */
+export async function closeRefundedOrder(env: Env, rowId: string, how: string, refund: { id: string; cents: number; pi: string }): Promise<RegRow | null> {
+  const now = nowIso();
+  const closed = await env.DB.prepare(
+    `UPDATE domain_registration SET state = 'refunded', error = ?1, refund_id = COALESCE(?2, refund_id), refunded_at = ?3, missing_since = NULL, updated_at = ?3
+     WHERE id = ?4 AND state IN ('paid', 'registering') AND cf_status = ?5 RETURNING *`
+  )
+    .bind(`not registered: ${how}`.slice(0, 300), refund?.id ?? null, now, rowId, NO_ANSWER)
+    .first<RegRow>();
+  if (closed) await addPayment(env.DB, { reg: closed, kind: "refund", state: "succeeded", cents: refund.cents, pi: refund.pi, note: how });
+  return closed;
+}
 
 /** In the reason of a purchase that failed on our own contract (failReason, contractMissing) */
 export const CONTRACT_WHY = "isn't signed yet: that is our mistake, nothing is wrong with your details";
@@ -1530,14 +1580,18 @@ async function giveUp(env: Env, row: RegRow, why: string): Promise<void> {
       const q = await quote(env, row.domain, row.years, row.sandbox === 1);
       if (!q.ok || !q.available) {
         await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ?`).bind(`${why} (not refunded: an order got no answer, so it may be ours)`.slice(0, 300), nowIso(), row.id).run();
-        if (q.ok)
-          await alertOwner(
-            env,
-            `domain_maybe_ours:${row.id}`,
-            `Domain ${row.domain}: paid, taken now, and maybe ours`,
-            `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}): we ordered it at Openprovider and got no answer. The name is taken now, and our account doesn't list it. So it isn't refunded by itself.</p><p>Look in the Openprovider control panel, or ask their support. Is it ours: nothing to do once the list shows it, we look again about every half hour. Is it someone else's: refund the payment in Stripe${row.payment_intent_id ? ` (${escapeHtml(row.payment_intent_id)})` : ""} and tell the founder.</p>`,
-            DAY
-          );
+        // (one key: at most a day apart, whichever it is)
+        await alertOwner(
+          env,
+          `domain_maybe_ours:${row.id}`,
+          q.ok ? `Domain ${row.domain}: paid, taken now, and maybe ours` : `Domain ${row.domain}: paid, maybe ours, and its name can't be checked`,
+          `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}): we ordered it at Openprovider and got no answer. ${
+            q.ok ? "The name is taken now, and our account doesn't list it." : `Whether the name is free can't be checked now (${escapeHtml(q.error)}), and our account doesn't list it.`
+          } So it isn't refunded by itself, and the founder reads that we are checking.</p><p>Look in the Openprovider control panel, or ask their support. Is it ours: nothing to do once the list shows it, we look again about every half hour. Is it someone else's: refund the payment in Stripe${
+            row.payment_intent_id ? ` (${escapeHtml(row.payment_intent_id)})` : ""
+          } and tell the founder: the refund closes the order, nothing is checked, emailed or ordered for it after that. Or let us refund it the usual way (Stripe, and the founder's email), which closes it too: POST /admin/api/domains/order-close {"domain": "${escapeHtml(row.domain)}"}.</p>`,
+          DAY
+        );
         return;
       }
     }
@@ -1656,7 +1710,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
       await alertOwner(
         env,
         `domain_orphan:${row.id}`,
-        `Domain ${row.domain} is registered on our card, but its purchase is ${cur?.state || "gone"}`,
+        `Domain ${row.domain} is registered ${atOpenprovider(row.domain) ? "in our Openprovider account" : "on our card"}, but its purchase is ${cur?.state || "gone"}`,
         `<p>${registrarOf(row.domain)} registered ${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}), while our purchase row is "${escapeHtml(cur?.state || "missing")}"${cur?.refund_id ? `, refunded (${escapeHtml(cur.refund_id)})` : ""}. Decide: charge the founder again, or turn auto-renew off at the registrar.</p>`,
         60_000
       );
@@ -2961,13 +3015,15 @@ export async function reconcileRegistrations(env: Env, now = Date.now()): Promis
   orphans.sort();
   missing.sort();
   if (orphans.length || missing.length) {
+    // Each with its registrar: both are in the lists
+    const at = (s: string) => escapeHtml(s.replace(/^\S+/, (d) => `${d} (${registrarOf(d)})`));
     await alertOwner(
       env,
       "domain_reconcile",
-      `Domains: ${orphans.length} in Cloudflare without a row here, ${missing.length} purchases not in Cloudflare`,
-      `${orphans.length ? `<p>In Domain Registration with no row here, registered this week or renewing on our card soon: ${orphans.map(escapeHtml).join(", ")}. Import it (POST /admin/api/domains/import) or turn auto-renew off.</p>` : ""}${
-        missing.length ? `<p>Registered here, not listed by Cloudflare: ${missing.map(escapeHtml).join(", ")}</p>` : ""
-      }${complete ? "" : "<p>Cloudflare's list didn't give a matching total, so purchases missing from it aren't checked.</p>"}${unclaimed ? `<p>${unclaimed} more unclaimed (moved in): GET /admin/api/domains/unclaimed.</p>` : ""}`,
+      `Domains: ${orphans.length} at the registrar without a row here, ${missing.length} purchases not at their registrar`,
+      `${orphans.length ? `<p>At the registrar (Cloudflare's Domain Registration, or Openprovider) with no row here, registered this week or renewing on our account soon: ${orphans.map(at).join(", ")}. Import it (POST /admin/api/domains/import) or turn auto-renew off.</p>` : ""}${
+        missing.length ? `<p>Registered here, not listed by their registrar: ${missing.map(at).join(", ")}</p>` : ""
+      }${complete ? "" : "<p>A registrar's list didn't give a matching total, so purchases missing from it aren't checked.</p>"}${unclaimed ? `<p>${unclaimed} more unclaimed (moved in): GET /admin/api/domains/unclaimed.</p>` : ""}`,
       20 * 3600_000
     );
   }
@@ -3102,26 +3158,34 @@ const ZONE_LATE_MS = 55 * 60_000;
  *  so a .nl that goes well takes up to an hour too */
 const ZONE_PENDING_MS = 90 * 60_000;
 
-/** Registered at Openprovider an hour and a half to a day ago, and Cloudflare
- *  still doesn't see the domain use its zone: the website and email don't
- *  work, while the founder reads that it is theirs. The owner hears it once.
+/** Registered at Openprovider in the last day, its zone first tried an hour
+ *  and a half ago or more, and Cloudflare still doesn't see the domain use
+ *  it: the website and email don't work, while the founder reads that it is
+ *  theirs. The owner hears it once. The first try: the zone's own date, not
+ *  before the payment. An ending whose registration takes days (Ending.days)
+ *  counts from the registration: the registry publishes the zone after that.
  *  (The newest first: each is looked at around then.) */
 async function pendingZones(env: Env, now: number): Promise<void> {
   const endings = [...OP_ENDINGS].map((e) => `domain LIKE '%.${e}'`).join(" OR ");
   const { results } = await env.DB.prepare(
-    `SELECT * FROM domain_registration WHERE state = 'registered' AND sandbox = 0 AND imported_at IS NULL AND zone_id IS NOT NULL AND (${endings}) AND registering_at < ?1 AND registering_at > ?2 ORDER BY registering_at DESC LIMIT 20`
+    `SELECT * FROM domain_registration WHERE state = 'registered' AND sandbox = 0 AND imported_at IS NULL AND zone_id IS NOT NULL AND (${endings}) AND registering_at > ?2 AND (paid_at < ?1 OR registering_at < ?1) ORDER BY registering_at DESC LIMIT 20`
   )
     .bind(nowIso(now - ZONE_PENDING_MS), nowIso(now - DAY))
     .all<RegRow>();
+  const late = (iso: string | null | undefined) => !!iso && now - Date.parse(iso) >= ZONE_PENDING_MS;
   for (const r of results || []) {
+    const slow = !!endingOf(r.domain)?.days;
+    if (!late(slow ? r.registering_at : r.paid_at || r.registering_at)) continue;
     const z = await getZone(env, r.zone_id!);
+    const made = z.ok ? isoOf(z.result?.created_on) : null;
+    if (!slow && made && r.paid_at && made > r.paid_at && !late(made)) continue;
     // (no answer says nothing; gone is worse than pending)
     if (z.ok ? z.result?.status === "active" : z.status !== 404) continue;
     const ns = z.result?.name_servers?.join(", ");
     await alertOwner(
       env,
       `domain_zone_pending:${r.id}`,
-      `Domain ${r.domain}: registered, its DNS doesn't work after an hour and a half`,
+      `Domain ${r.domain}: registered, its DNS doesn't work an hour and a half after its zone was made`,
       `<p>${escapeHtml(r.domain)} (company ${escapeHtml(r.company_id)}) is registered, and its zone at Cloudflare is ${z.ok ? `"${escapeHtml(z.result?.status || "unknown")}"` : "gone"}: the website and email on it don't work yet.</p><p>In the Openprovider control panel, compare the domain's nameservers with the zone's${ns ? ` (${escapeHtml(ns)})` : ""}, and see whether the registry waits for something.</p>`,
       2 * DAY
     );
