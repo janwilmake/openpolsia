@@ -189,7 +189,7 @@ export interface BillingV3View {
   now?: number;
 }
 
-const usd = (n: number) => `$${n.toFixed(2)}`;
+const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(2)}`;
 /** A thin bar: used of a total (full, amber from 90%) */
 const bar = (used: number, total: number) => {
   const pct = total > 0 ? Math.min(100, Math.max(0, (used / total) * 100)) : used > 0 ? 100 : 0;
@@ -432,13 +432,13 @@ export function billingCompanyHTML(v: BillingCompanyView, brand: Brand = DEFAULT
   const used = usedThisMonth(f.uses, v.now).get(c.id) || 0;
   const t = recurringTotals(f.recurring);
   const next = nextOf(f.recurring);
-  const ads = f.adBalanceMicros !== null && f.adBalanceMicros !== undefined;
+  const ads = f.adsSetAsideMicros;
   const summary = `<section class="card sum">
 <div><span class="k">Used this month</span><b class="big">${um(used)}</b></div>
 <dl class="stats${ads ? " four" : ""}">
 <div><dt>Sales this month</dt><dd class="lines">${salesText(f.sales)}</dd></div>
 <div><dt>Fees</dt><dd class="lines">${feesText(t.monthMicros, t.yearMicros).replace(" · ", "<br>")}</dd></div>
-<div><dt>Next charge</dt><dd>${next ? escapeHtml(next.next!) : "—"}</dd></div>${ads ? `<div><dt>Ad balance</dt><dd>${um(f.adBalanceMicros!)}</dd></div>` : ""}
+<div><dt>Next charge</dt><dd>${next ? escapeHtml(next.next!) : "—"}</dd></div>${ads ? `<div><dt>Set aside for ads</dt><dd>${um(ads)}</dd></div>` : ""}
 </dl>
 </section>`;
   return shell(

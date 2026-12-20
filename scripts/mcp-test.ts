@@ -2722,7 +2722,8 @@ await test("notes: a fixed label, the agent's names in code spans, never links",
   assert.equal(mcpWriteNote("runAppScript", { script: "s", app: "a", env: "preview" }, { ok: false }, false), null);
   assert.match(mcpWriteNote("runAppScript", { script: "s", app: "a", env: "preview" }, { ok: true }, false)!, /^ran `s` on `a`/);
   assert.equal(mcpWriteNote("deployApp", { app: "a" }, { error: "no" }, true), null);
-  assert.equal(mcpWriteNote("adBalance", { action: "topup", method: "wallet", amountUsd: 50 }, { moved: true, amountUsd: 50, walletLeftUsd: 10 }, false), "moved $50 of usage credit to the company's ad balance");
+  assert.equal(mcpWriteNote("adBalance", { action: "refund" }, { refundedUsd: 50 }, false), "brought $50 that ads didn't use back to your balance");
+  assert.equal(mcpWriteNote("adBalance", { action: "topup", amountUsd: 50 }, { error: "Nothing to top up here." }, true), null);
 });
 
 // ---------- One access level: mail, secrets, domains, company, live Stripe ----------

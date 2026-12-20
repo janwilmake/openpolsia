@@ -328,8 +328,8 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   const live2 = readFileSync(join(ROOT, "public/terms.html"), "utf8");
   const e2 = { ...env, FEE_TIERS_FROM: prod.FEE_TIERS_FROM, FEE_FLAT_FROM: prod.FEE_FLAT_FROM, BV_FROM: "" };
   const [pre, post] = await Promise.all([flatFrom * 1000 - 1, flatFrom * 1000].map((t) => renderLegalPage("terms", live2, e2, t)));
-  assert.match(pre, /Last updated: 19 December 2026<[\s\S]*20% of the first €100/);
-  assert.match(post, /Last updated: 19 December 2026<[\s\S]*is 10% of each payment a company takes/);
+  assert.match(pre, /Last updated: 20 December 2026<[\s\S]*20% of the first €100/);
+  assert.match(post, /Last updated: 20 December 2026<[\s\S]*is 10% of each payment a company takes/);
   const b = bracketMonths(prod, flatFrom);
   assert.equal(b?.until, "2027-01");
   assert.match(flat, new RegExp(`up to the end of ${monthName(b!.until!)}, no calendar month costs more than these brackets`));
@@ -337,8 +337,8 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.equal(renewalPriceCents({ renewal_cost_cents: 1000, margin_bps: null }, at), 1100, "the code: + 10% from the date");
   assert.match(flat, new RegExp(`plus our fee of ${ADS_FEE_BPS / 100}%`));
   assert.match(flat, /Nothing runs until you approve it yourself, signed in, on the approval page/, "every campaign waits for your OK");
-  assert.match(flat, new RegExp(`holds at most US\\$${AD_BALANCE.capPerFounderUsd.toLocaleString("en-US")} across all your companies`));
-  assert.match(flat, new RegExp(`New money pays for ads after ${ADS.holdDays} days`));
+  assert.match(flat, new RegExp(`at most US\\$${AD_BALANCE.capPerFounderUsd.toLocaleString("en-US")} can be set aside at once across all your companies`));
+  assert.match(flat, new RegExp(`Only credit you paid for pays for ads, from ${ADS.holdDays} days after you added it`));
   assert.match(flat, /"paid for by" Wilmake B\.V\./);
   assert.equal(ADS_PAYOR, "Wilmake B.V.");
   assert.match(flat, /A Company plan subscription becomes a monthly top-up of the same amount: from its next charge, what you pay is added to your wallet as credit\. You can lower, pause or stop it at any time/);
@@ -354,7 +354,15 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.match(APPROVED.body, /The first \$2 a month is free\. Credit you add stays valid for 12 months\.\n/);
   assert.match(flat, /If you keep using the service after that, you accept the new terms/);
   assert.match(flat, /You sign in with Google, Microsoft or a link we email you\./, "sign-in (#387)");
-  assert.match(flat, /Usage credit doesn't pay for ads/);
+  // One balance (Jan, 20 Dec 2026): ads are paid from the same credit, in every public text
+  assert.match(flat, /Ads are paid from the same credit, per campaign you approve/);
+  assert.match(flat, /What it doesn't use is ordinary wallet credit again/);
+  for (const f of ["terms", "terms-2027-02-01", "privacy", "privacy-2027-02-01", "pricing", "docs", "security", "dpa"]) assert.doesNotMatch(readFileSync(join(ROOT, `public/${f}.html`), "utf8"), /ad\s+balance/i, f);
+  // VAT is paid once, with the credit (Jan, 20 Dec 2026): the ads' terms and the skill promise no VAT or invoice of their own
+  for (const f of ["public/terms-2027-02-01.html", "public/privacy-2027-02-01.html", "skills/run-ads/SKILL.md"]) assert.doesNotMatch(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /VAT on ads is charged|VAT is invoiced|VAT included|invoices? for (ads|what ran)|plus VAT where it applies/i, f);
+  assert.match(readFileSync(join(ROOT, "public/terms-2027-02-01.html"), "utf8"), /Where VAT applies, you pay it once, when you add credit/);
+  // Where it comes on top (§10), and who pays none: never every EU business, a Dutch one does
+  assert.match(readFileSync(join(ROOT, "public/terms-2027-02-01.html"), "utf8").replace(/\s+/g, " "), /Our prices exclude VAT\. .* business in another EU country than the Netherlands/);
   assert.match(flat, /If you are a consumer, you may go to the courts of the country where you live/);
   assert.match(flat, /report form/);
   assert.match(terms, /href="\/report"/);

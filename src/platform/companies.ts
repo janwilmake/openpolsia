@@ -161,7 +161,7 @@ export async function releaseOutside(env: Env, companyId: string): Promise<void>
 /** Its ads stop, and the wallet pays nothing more for it (toTrash: what it
  *  used is booked; its months close with its row, company-trash.ts). */
 export async function endMoney(env: Env, companyId: string, toTrash = false): Promise<void> {
-  // Its ads stop; the rest of its ad balance is refunded to the owner's cards once they closed (ads-balance.ts)
+  // Its ads stop; what they didn't use goes back to the owner's balance once they closed (ads-balance.ts)
   await endCompanyAds(env as any, companyId, "company deleted").catch((e) => console.log("ads end on company delete failed", String(e).slice(0, 120)));
 
   // What its apps used of the founder's wallet is booked (wallet.ts), then

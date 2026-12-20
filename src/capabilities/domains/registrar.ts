@@ -196,6 +196,10 @@ export function contactBody(c: RegistrantContact) {
   };
 }
 
+/** Cloudflare refuses a .uk holder without an organization ("missing required
+ *  properties: organization", 20 December 2026): asked before paying. */
+export const needsOrganization = (domain: string): boolean => domain.toLowerCase().endsWith(".uk");
+
 /** POST registrations: bills our account's card (not in the sandbox). The
  *  founder is the registrant; WHOIS privacy where the registry allows it;
  *  auto-renew on (domain-sales.ts charges the founder before Cloudflare
@@ -204,8 +208,9 @@ export async function registerDomain(env: Env, sandbox: boolean, o: { domain: st
   if (!sandbox && atOpenprovider(o.domain)) {
     // Its DNS is ours: the zone first, for its nameservers
     const f = await findRegistrarZone(env, o.domain);
-    const z = !f.ok ? null : f.zone || (await createZone(env, o.domain)).result;
-    if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { message: "Its DNS zone couldn't be made right now." } };
+    const made = f.ok && !f.zone ? await createZone(env, o.domain) : null;
+    const z = (f.ok && f.zone) || made?.result;
+    if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { message: `Its DNS zone couldn't be made right now (${(!f.ok && f.error) || made?.error?.message || "no nameservers"}).` } };
     // .de: the registry wants an address in the zone before it registers the name. The record connecting it makes anyway
     if (endingOf(o.domain)?.zoneFirst) {
       const have = await listDns(env, z.id);

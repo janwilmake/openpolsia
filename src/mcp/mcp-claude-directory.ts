@@ -163,7 +163,7 @@ export const DIRECTORY_SECTIONS: Record<string, Record<string, string>> = {
 export const DIRECTORY_SKILL_TEXTS: Record<string, [from: string, to: string][]> = {
   "start-my-business/SKILL.md": [
     ["a phone number, ads, emails)", "a phone number, emails)"],
-    [" Ads come from their own ad balance (the ad budget + 10%), apart from the top-up: say both amounts.", ""],
+    [" Ads come from the same balance (the ad budget + 10%): add that to the amount and say both.", ""],
     ["with the page's link, as a card (`requestApproval` kind post). The founder's approval posts it from the connected accounts (`connectSocial`), its link tagged per network (?ref=linkedin); other channels get links to post by hand; never say you posted before the card's result has the link. An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`.", "with the page's link, tagged per network (?ref=linkedin), ready to copy: the founder posts it. Never say you posted."],
     ["`useAppAsFounder` does those actions as the founder (signed in, the app's own rules apply), `queryAppDb` reads;", "the founder does those actions in the app, signed in; `queryAppDb` reads;"]
   ],

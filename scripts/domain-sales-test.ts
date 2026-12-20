@@ -374,15 +374,19 @@ domainStripe.payment = async (_env, id) => {
   if (!p) throw new Error("no such payment " + id);
   return p;
 };
+let taxFails: any = null;
 domainStripe.charge = async (_env, o) => {
   stripeCalls.push({ op: "charge", args: o });
+  if (o.vat && taxFails) throw Object.assign(new Error("no invoice"), { ...taxFails, notCharged: true });
+  // By an invoice (invoice-charge.ts): 21% VAT on top
+  const vat = o.vat ? Math.round(o.cents * 0.21) : 0;
   if (chargeMode === "declined") throw Object.assign(new Error("Your card was declined."), { type: "StripeCardError", code: "card_declined" });
   if (chargeMode === "network") throw Object.assign(new Error("connection"), { type: "StripeConnectionError" });
   if (chargeMode === "gone") throw Object.assign(new Error("No such PaymentMethod"), { type: "StripeInvalidRequestError", code: "resource_missing", param: "payment_method" });
   const before = chargedByKey.get(o.key);
   if (before) return before;
   const ra = chargeMode === "requires_action";
-  const pi: StripePayment = { id: `pi_renew_${stripeCalls.length}`, status: ra ? "requires_action" : "succeeded", amount_received: ra ? 0 : o.cents, currency: "usd", metadata: o.metadata, customer: o.customer, payment_method: o.paymentMethod };
+  const pi: StripePayment = { id: `pi_renew_${stripeCalls.length}`, status: ra ? "requires_action" : "succeeded", amount_received: ra ? 0 : o.cents + vat, currency: "usd", metadata: o.vat ? { ...o.metadata, invoice: "in_1", tax_cents: String(vat) } : o.metadata, customer: o.customer, payment_method: o.paymentMethod };
   payments.set(pi.id, pi);
   chargedByKey.set(o.key, pi);
   return pi;
@@ -394,16 +398,6 @@ domainStripe.refund = async (_env, o) => {
   if (refundAlready) throw Object.assign(new Error("Charge has already been refunded."), { type: "StripeInvalidRequestError", code: "charge_already_refunded" });
   return { id: `re_${o.key}`, status: "succeeded", ...(refundAmount !== null ? { amount: refundAmount } : {}) };
 };
-// Stripe Tax (Tax Calculation API), mocked: 21% VAT
-let taxFails = false;
-domainStripe.taxQuote = async (_env, o) => {
-  stripeCalls.push({ op: "taxQuote", args: o });
-  if (taxFails) throw new Error("customer_tax_location_invalid");
-  const taxCents = Math.round(o.cents * 0.21);
-  return { calculation: `taxcalc_${o.reference}`, totalCents: o.cents + taxCents, taxCents };
-};
-domainStripe.taxRecord = async (_env, o) => (stripeCalls.push({ op: "taxRecord", args: o }), `tax_txn_${o.paymentIntent}`);
-domainStripe.taxReverse = async (_env, o) => (stripeCalls.push({ op: "taxReverse", args: o }), `tax_rev_${o.transaction}`);
 let cardLabels = 0;
 domainStripe.cardLabel = async () => (cardLabels++, "Visa •••• 4242");
 
@@ -1280,14 +1274,14 @@ await test("renewal payments that can't count are refunded (per payment) with an
   assert.equal(reg(db, "mybakery.com")!.renewal_paid_for, row.expires_at);
 });
 
-await test("B2: the same renewal payment settled twice at once (the cron's charge answer and its webhook): counted once, never refunded, one tax transaction", async () => {
+await test("B2: the same renewal payment settled twice at once (the cron's charge answer and its webhook): counted once, never refunded, its VAT kept", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1, { STRIPE_TAX: "1" });
   const row = await registered(db, env, "mybakery.com", 34);
-  const meta = { op_kind: "domain_renewal_charge", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1", tax_calculation: "taxcalc_b2", tax_cents: "294" };
+  const meta = { op_kind: "domain_renewal_charge", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1", tax_cents: "294" };
   payments.set("pi_b2", { id: "pi_b2", status: "succeeded", amount_received: 1694, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
   for (let round = 0; round < 3; round++) {
     await Promise.all([
@@ -1297,13 +1291,12 @@ await test("B2: the same renewal payment settled twice at once (the cron's charg
     ]);
   }
   assert.equal(stripeCalls.filter((c) => c.op === "refund").length, 0, "never refunded");
-  assert.equal(stripeCalls.filter((c) => c.op === "taxRecord").length, 1, "one tax transaction");
   assert.equal(reg(db, "mybakery.com")!.renewal_paid_for, row.expires_at);
-  const rows = q(db, `SELECT state, tax_transaction_id FROM domain_payment WHERE payment_intent_id = 'pi_b2'`);
-  assert.deepEqual(rows, [{ state: "succeeded", tax_transaction_id: "tax_txn_pi_b2" }]);
+  const rows = q(db, `SELECT state, tax_cents FROM domain_payment WHERE payment_intent_id = 'pi_b2'`);
+  assert.deepEqual(rows, [{ state: "succeeded", tax_cents: 294 }]);
   assert.equal(emails.filter((m) => /renewal paid/.test(m.subject)).length, 1);
   // Two different payments for the same year at once: one counts, the other is refunded (and the counted one never)
-  payments.set("pi_b2_other", { id: "pi_b2_other", status: "succeeded", amount_received: 1694, currency: "usd", metadata: { ...meta, op_kind: "domain_renewal", tax_calculation: "" }, customer: "cus_ada", payment_method: "pm_card" });
+  payments.set("pi_b2_other", { id: "pi_b2_other", status: "succeeded", amount_received: 1694, currency: "usd", metadata: { ...meta, op_kind: "domain_renewal" }, customer: "cus_ada", payment_method: "pm_card" });
   await Promise.all([settleRenewal(env, row.id, "pi_b2_other", row.expires_at!), settleRenewal(env, row.id, "pi_b2", row.expires_at!)]);
   const refunds = stripeCalls.filter((c) => c.op === "refund").map((c) => c.args.paymentIntent);
   assert.deepEqual(refunds, ["pi_b2_other"]);
@@ -1357,24 +1350,22 @@ await test("a stuck claim (the worker died between the claim and counting it): a
   assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0);
 });
 
-await test("a stuck claim after it already counted (died before 'succeeded'): the tick takes it over, never refunds it, records the tax once; a 'domain left' refund finds it; still stuck after an hour, the owner is told", async () => {
+await test("a stuck claim after it already counted (died before 'succeeded'): the tick takes it over, never refunds it, keeps its VAT; a 'domain left' refund finds it; still stuck after an hour, the owner is told", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1, { STRIPE_TAX: "1" });
   const row = await registered(db, env, "half.com", 34);
-  const meta = { op_kind: "domain_renewal_charge", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1", tax_calculation: "taxcalc_half", tax_cents: "294" };
+  const meta = { op_kind: "domain_renewal_charge", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1", tax_cents: "294" };
   payments.set("pi_half", { id: "pi_half", status: "succeeded", amount_received: 1694, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
   stuckClaim(db, row, "pi_half", 10 * 60_000);
   db.prepare(`UPDATE domain_registration SET renewal_paid_for = expires_at, renewal_paid_pi = 'pi_half' WHERE id = ?`).run(row.id);
   // Its refund on purpose (the domain left) would find it even before the takeover
   await domainSalesTick(env);
-  assert.equal(q(db, `SELECT state, tax_transaction_id FROM domain_payment WHERE id = 'dp_pi_half'`)[0].state, "succeeded");
-  assert.equal(stripeCalls.filter((c) => c.op === "taxRecord").length, 1);
+  assert.deepEqual(q(db, `SELECT state, tax_cents FROM domain_payment WHERE id = 'dp_pi_half'`), [{ state: "succeeded", tax_cents: 294 }]);
   assert.equal(stripeCalls.filter((c) => c.op === "refund").length, 0, "the payment that counted is not refunded");
   await domainSalesTick(env);
-  assert.equal(stripeCalls.filter((c) => c.op === "taxRecord").length, 1, "once");
   // Another domain: counted, stuck 'claimed', then it leaves our account: its renewal is refunded
   const r2 = await registered(db, env, "leaves.com", 34);
   db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE id = ?`).run(new Date(Date.now() - 400 * DAY).toISOString(), r2.id);
@@ -2051,7 +2042,7 @@ await test("Stripe Tax: Checkout with automatic tax, billing address, VAT id and
   assert.match(ai.vat, /excl\. VAT/);
 });
 
-await test("Stripe Tax on the off-session renewal: Tax Calculation API, the PaymentIntent for its total, a tax transaction once paid, reversed when that renewal is refunded", async () => {
+await test("STRIPE_TAX on the off-session renewal: charged by an invoice with the VAT on top, the VAT kept with the payment; refunded whole when the domain left", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
@@ -2060,55 +2051,54 @@ await test("Stripe Tax on the off-session renewal: Tax Calculation API, the Paym
   const row = await registered(db, env, "mybakery.com", 34);
   db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE id = ?`).run(new Date(Date.now() - 400 * DAY).toISOString(), row.id);
   assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
-  const quoteCall = stripeCalls.find((c) => c.op === "taxQuote")!;
-  assert.deepEqual(quoteCall.args, { customer: "cus_ada", cents: 1210, reference: `domain-renewal-${row.id}` });
   const charge = stripeCalls.find((c) => c.op === "charge")!.args;
-  assert.equal(charge.cents, 1464, "1210 + 21% VAT");
-  assert.equal(charge.metadata.tax_calculation, `taxcalc_domain-renewal-${row.id}`);
-  assert.equal(charge.key, `domain-renew-${row.id}-${row.expires_at}-1464`);
-  const recorded = stripeCalls.find((c) => c.op === "taxRecord")!.args;
-  assert.equal(recorded.calculation, charge.metadata.tax_calculation);
+  assert.deepEqual([charge.cents, charge.vat, charge.key], [1210, true, `domain-renew-${row.id}-${row.expires_at}-1210`], "the price without VAT: the invoice adds it");
   const pay = q(db, `SELECT * FROM domain_payment WHERE kind = 'renewal' AND state = 'succeeded'`)[0];
   assert.equal(pay.amount_cents, 1464);
   assert.equal(pay.tax_cents, 254);
-  assert.equal(pay.tax_transaction_id, `tax_txn_${recorded.paymentIntent}`);
-  // Moved away before Cloudflare renewed: the renewal is refunded and its tax reversed
+  // Moved away before Cloudflare renewed: the renewal is refunded and Stripe lowers its VAT
   await requestTransferOut(env, { companyId: "c1", domain: "mybakery.com", userEmail: "ada@acme.example" });
   cf.registrations.delete("mybakery.com");
   await refreshRegistrations(env);
-  const rev = stripeCalls.find((c) => c.op === "taxReverse")!.args;
-  assert.equal(rev.transaction, pay.tax_transaction_id);
-  assert.equal(rev.reference, `refund-${recorded.paymentIntent}`);
+  assert.equal(stripeCalls.filter((c) => c.op === "refund" && c.args.paymentIntent === pay.payment_intent_id).length, 1);
+  assert.equal(q(db, `SELECT tax_cents FROM domain_payment WHERE kind = 'refund'`)[0].tax_cents, 254, "the refund holds the payment's VAT: the builder share counts neither");
 });
 
-await test("Stripe Tax can't calculate (no address): the renewal is still charged, without tax, and the owner told", async () => {
+await test("the renewal's invoice can't be made (no address, Stripe Tax off, a balance at Stripe): still charged, without VAT, and we are told; a card that can't be used isn't asked twice", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1, { STRIPE_TAX: "1" });
   await registered(db, env, "mybakery.com", 34);
-  taxFails = true;
+  taxFails = { code: "stripe_tax_inactive", statusCode: 400 };
   try {
     assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+    const other = freshDb();
+    const env2 = envOf(other.d1, { STRIPE_TAX: "1" });
+    await registered(other.db, env2, "gone.com", 34);
+    taxFails = { type: "StripeInvalidRequestError", code: "resource_missing", param: "payment_method", statusCode: 404 };
+    const before = stripeCalls.filter((c) => c.op === "charge").length;
+    assert.equal((await runDomainRenewals(env2)).charged, 0);
+    assert.equal(stripeCalls.filter((c) => c.op === "charge").length, before + 1);
+    stripeCalls.splice(stripeCalls.findLastIndex((c) => c.op === "charge"), 1);
   } finally {
-    taxFails = false;
+    taxFails = null;
   }
-  const charge = stripeCalls.find((c) => c.op === "charge")!.args;
-  assert.equal(charge.cents, 1210);
-  assert.equal(charge.metadata.tax_calculation, undefined);
-  assert.ok(!stripeCalls.some((c) => c.op === "taxRecord"));
-  assert.ok(emails.some((m) => m.to === "owner@op.example" && /no tax on its renewal/.test(m.subject)));
+  const charges = stripeCalls.filter((c) => c.op === "charge").map((c) => c.args);
+  assert.deepEqual(charges.map((c) => [c.cents, !!c.vat]), [[1210, true], [1210, false]]);
+  assert.equal(q(db, `SELECT amount_cents FROM domain_payment WHERE kind = 'renewal' AND state = 'succeeded'`)[0].amount_cents, 1210);
+  assert.ok(emails.some((m) => m.to === "owner@op.example" && /no VAT on its renewal/.test(m.subject)));
 });
 
-await test("without STRIPE_TAX: no tax calls on renewals", async () => {
+await test("without STRIPE_TAX: no invoice and no VAT on renewals", async () => {
   resetCf();
   stripeCalls.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   await registered(db, env, "mybakery.com", 34);
   await runDomainRenewals(env);
-  assert.ok(!stripeCalls.some((c) => /^tax/.test(c.op)));
+  assert.ok(!stripeCalls.find((c) => c.op === "charge")!.args.vat);
   assert.equal(stripeCalls.find((c) => c.op === "charge")!.args.cents, 1210);
 });
 
@@ -2283,6 +2273,19 @@ await test("the banner after a purchase says what really happened: refused (sand
   // Something that isn't a domain in the address: the plain banner, nothing echoed
   const odd = await (await route(live, "GET", "/dashboard/c1/domains?done=paid&domain=%3Cb%3E"))!.text();
   assert.doesNotMatch(odd, /&lt;b&gt;|%3Cb%3E/);
+});
+
+await test("a .uk domain: the holder's organization is asked before paying (Cloudflare refuses without)", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  cf.prices.set("first.co.uk", { registrable: true });
+  const no = await (await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.co.uk" }))!.text();
+  assert.match(no, /needs an organization/);
+  assert.equal(q(db, `SELECT * FROM domain_registration`).length, 0);
+  assert.equal(stripeCalls.filter((c) => /checkout/.test(JSON.stringify(c))).length, 0);
+  assert.equal((await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.co.uk", organization: "Acme BV" }))!.status, 303);
 });
 
 // ---------- The company identity: buy again in one click ----------

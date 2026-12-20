@@ -26,7 +26,7 @@
 // founder types their email address and clicks (a same-origin POST,
 // worker.ts). Blocked (deletionPlan) while something can't be settled by
 // itself: a running ad campaign, a wallet below
-// zero, a frozen ad balance, a recharge or domain purchase in flight, an
+// zero, frozen ads, a recharge or domain purchase in flight, an
 // admin account. Then deleteAccount, in this order (each step can run
 // again: a cut-off run is finished by the hourly cron):
 //  1. subscriptions at Stripe end: the monthly top-up at once, an old
@@ -47,8 +47,8 @@
 // domain purchases, ad KYC and sanctions records), as the law asks.
 // The wallet's unused credit (not credit we gave) is refunded to its
 // payments two days later, newest first (refundClosedWallets: one try, a
-// failure alerts the owner; again when credit comes back from ads later); the ad balance by the ads' own rule once the
-// company's ads ended (ads-balance.ts refundEnded).
+// failure alerts the owner; again when credit comes back from ads later); what its ads didn't use by the ads' own rule once the
+// company's ads ended (ads-balance.ts returnUnused).
 import { teamLinksOff, teamShrank } from "./team-shrank";
 import { reserveDailyLimit } from "./caps";
 import { fileIndex } from "../capabilities/files/file-index";
@@ -262,7 +262,7 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
     blockers.push(`${nameOf(r.company_id)}: ${r.n} ad campaign${r.n === 1 ? " is" : "s are"} still running or waiting for final numbers. Stop ${r.n === 1 ? "it" : "them"} (ask your AI) and wait until closed, about a day.`);
   }
   for (const r of await rows<{ company_id: string }>(db, `SELECT company_id FROM ad_profile WHERE frozen_at IS NOT NULL AND company_id IN (SELECT id FROM ${OWN})`, userId)) {
-    blockers.push(`${nameOf(r.company_id)}: its ad balance is frozen. Email ${SUPPORT}.`);
+    blockers.push(`${nameOf(r.company_id)}: its ads are frozen while a check runs. Email ${SUPPORT}.`);
   }
   if (await one(db, `SELECT 1 AS x FROM ad_sanction_hit WHERE user_id = ? AND status IN ('open', 'confirmed') LIMIT 1`, userId)) {
     blockers.push(`A check on your ads account is open. Email ${SUPPORT}.`);
@@ -272,8 +272,8 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
     `SELECT company_id, SUM(amount_micros) AS n FROM ad_balance_ledger WHERE user_id = ? GROUP BY company_id`,
     userId
   )) {
-    if (Number(r.n) < 0) blockers.push(`${nameOf(r.company_id)}: its ad balance is below zero. Top it up first.`);
-    else if (Number(r.n) >= CENT) notices.push(`${nameOf(r.company_id)}: the ad balance left goes back to your card once its ads have closed.`);
+    if (Number(r.n) < 0) blockers.push(`${nameOf(r.company_id)}: what was set aside for its ads is below zero. Email ${SUPPORT}.`);
+    else if (Number(r.n) >= CENT) notices.push(`${nameOf(r.company_id)}: what its ads didn't use goes back to your card once they have closed.`);
   }
 
   for (const r of await rows<{ domain: string; state: string; expires_at: string | null }>(
@@ -857,7 +857,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   const refund = await walletRefundPlan(db, userId, env).catch(() => ({ micros: 0 }));
   const refundAfter = nowIso(now + WALLET_REFUND_DELAY_MS);
   const w = { balance: refund.micros };
-  // An ad balance left (refunded by the ads' own rule once its ads closed)
+  // What its ads hold and didn't use (back to the balance once they closed, then refunded as the rest)
   const adsLeft = Number((await one<{ n: number }>(db, `SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE user_id = ?`, userId))?.n) || 0;
 
   // The last email, while we still have the address; then the sign-in and the user
@@ -865,7 +865,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `Your ${brand.name} account, ${u.email}, was deleted${companies ? `, with ${companies} compan${companies === 1 ? "y" : "ies"} and everything in ${companies === 1 ? "it" : "them"}` : ""}.`,
     ...(plan !== "none" && !plan.startsWith("NOT") ? ["Your plan ends at the end of the period you paid for. No more charges."] : []),
     ...(w.balance >= CENT ? [`Your unused wallet credit (${money(w.balance / MICROS)}) goes back to your card within a few days.`] : []),
-    ...(adsLeft >= CENT ? [`Your ad balance left (${money(adsLeft / MICROS)}) goes back to your card once the ads have closed.`] : []),
+    ...(adsLeft >= CENT ? [`What your ads didn't use (${money(adsLeft / MICROS)}) goes back to your card once they have closed.`] : []),
     "We keep invoices and payment records for 7 years, as Dutch tax law requires. Everything else is gone.",
     `Questions: ${SUPPORT}`
   ];

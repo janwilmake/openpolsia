@@ -119,7 +119,7 @@ export interface Standing {
   dailyUsd: number;
   /** Per founder, reserved and not used yet (USD) */
   openUsd: number;
-  /** Card top-ups of the last AD_CARD_WINDOW_DAYS, at most (USD) */
+  /** What ads may use of the founder's balance per AD_CARD_WINDOW_DAYS (USD) */
   cardCapUsd: number;
   dailyEur: number;
   openEur: number;
@@ -142,17 +142,18 @@ export async function founderStanding(env: RiskEnv, userId: string, now = Date.n
     bannedReason(db, userId),
     holdOf(db, userId),
     db.prepare(`SELECT status, verified_at FROM ad_kyc WHERE user_id = ?`).bind(userId).first<{ status: string; verified_at: string | null }>(),
-    db.prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE user_id = ? AND kind = 'dispute'`).bind(userId).first<{ n: number }>(),
+    // (payments for their balance, which pays for the ads)
+    db.prepare(`SELECT COUNT(*) AS n FROM wallet_ledger WHERE user_id = ? AND kind = 'dispute'`).bind(userId).first<{ n: number }>(),
     strikesSince(db, userId, 30, now),
     db
-      .prepare(`SELECT status, spent_micros, charged_micros, fee_bps, vat_bps, invoiced_micros FROM ad_campaign WHERE user_id = ? AND funding = 'balance' AND launched_at IS NOT NULL`)
+      .prepare(`SELECT status, spent_micros, charged_micros, fee_bps, invoiced_micros FROM ad_campaign WHERE user_id = ? AND funding = 'balance' AND launched_at IS NOT NULL`)
       .bind(userId)
-      .all<{ status: string; spent_micros: number; charged_micros: number; fee_bps: number; vat_bps: number; invoiced_micros: number }>(),
+      .all<{ status: string; spent_micros: number; charged_micros: number; fee_bps: number; invoiced_micros: number }>(),
     eurUsd()
   ]);
-  // Network spend that is final: closed campaigns' (never past what was charged), the rest's invoiced part
+  // Network spend that is final: closed campaigns' (never past what was charged), the rest's closed months
   const settled = (rows.results ?? []).reduce(
-    (s, r) => s + (r.status === "closed" ? Math.min(r.spent_micros, Math.floor(r.charged_micros / ((1 + r.fee_bps / 10_000) * (1 + (r.vat_bps || 0) / 10_000)))) : r.invoiced_micros),
+    (s, r) => s + (r.status === "closed" ? Math.min(r.spent_micros, Math.floor((r.charged_micros * 10_000) / (10_000 + r.fee_bps))) : r.invoiced_micros),
     0
   );
   // Without a rate: limits at 1 dollar a euro (lower), settled spend at 1.5 (fewer euros): never a tier too high
@@ -188,13 +189,12 @@ export async function founderStanding(env: RiskEnv, userId: string, now = Date.n
   };
 }
 
-/** Card top-ups of the founder (and usage credit moved to ads: a card may have paid it) in the window, less what was refunded, with open ones (cents, USD). */
-export const CARD_USED_SQL = (user: string, cut: string, openCut: string) =>
-  `(SELECT COALESCE(SUM(amount_cents - refunded_cents), 0) FROM ad_topup WHERE user_id = ${user} AND COALESCE(method, 'card') IN ('card', 'wallet')
-     AND ((status = 'paid' AND paid_at > ${cut}) OR (status = 'open' AND created_at > ${openCut})))`;
+/** What the founder's campaigns took from their balance in the window, less what went back (cents, USD): a card may have paid it. */
+export const CARD_USED_SQL = (user: string, cut: string) =>
+  `(SELECT COALESCE(SUM(amount_cents - refunded_cents), 0) FROM ad_topup WHERE user_id = ${user} AND status = 'paid' AND paid_at > ${cut})`;
 
 export async function cardUsedCents(db: D1Database, userId: string, now = Date.now()): Promise<number> {
-  const r = await db.prepare(`SELECT ${CARD_USED_SQL("?1", "?2", "?3")} AS n`).bind(userId, nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS), nowIso(now - DAY_MS)).first<{ n: number }>();
+  const r = await db.prepare(`SELECT ${CARD_USED_SQL("?1", "?2")} AS n`).bind(userId, nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS)).first<{ n: number }>();
   return Number(r?.n) || 0;
 }
 
@@ -205,7 +205,7 @@ export function standingView(s: Standing) {
     ...(s.why ? { why: s.why } : {}),
     perCompanyPerDay: `€${s.dailyEur} (about $${s.dailyUsd}): all of a company's running campaigns' daily budgets together`,
     openPerFounder: `€${s.openEur} (about $${s.openUsd}): reserved for campaigns and not used yet, across the founder's companies`,
-    cardTopUps: `€${s.cardCapEur} (about $${s.cardCapUsd}) of card top-ups per ${AD_CARD_WINDOW_DAYS} days; iDEAL and bank transfers have no limit of their own`,
+    fromTheBalance: `€${s.cardCapEur} (about $${s.cardCapUsd}) per ${AD_CARD_WINDOW_DAYS} days: what ads may use of the founder's balance (a card payment can be taken back that long)`,
     ...(s.next ? { next: s.next } : {}),
     stops: `${AD_STRIKES} rejected ads in ${AD_STRIKE_DAYS} days, a dispute or fraud warning, or a network's suspension stop every campaign of the founder until a person reviews it`
   };
