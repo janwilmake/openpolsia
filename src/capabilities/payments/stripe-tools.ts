@@ -88,26 +88,51 @@ export const ONBOARDING_MINUTES = 5;
 
 // ---------- Live approval ----------
 
-export const AMOUNT_KEY = /(^|\[)(amount|unit_amount|amount_off|amount_\w+)\]?$/;
-/** An amount parameter's value: whole cents, negative too (a customer's
- *  balance transaction) */
-export const AMOUNT_VALUE = /^-?\d+$/;
-
 /** Every parameter of a held request, as the proxy forwards it: the query
  *  string's and the body's (a POST may have both). */
 export function heldParams(held: Pick<HeldRequest, "query" | "body">): URLSearchParams {
   return new URLSearchParams([String(held.query || "").replace(/^\?/, ""), String(held.body || "")].filter(Boolean).join("&"));
 }
 
-/** The currency of one amount parameter: the one beside it when it has its
- *  own (line_items[0][price_data][unit_amount] with [price_data][currency]),
- *  else the request's (or the refunded payment's). Given twice with
- *  different values, or not a currency code: "", so it shows as plain cents. */
-export function currencyFor(params: URLSearchParams, key: string, currency: string): string {
-  const at = key.lastIndexOf("[");
-  const own = at > 0 ? [...new Set(params.getAll(key.slice(0, at) + "[currency]").map((c) => c.toLowerCase()))] : [];
-  if (!own.length) return currency;
-  return own.length === 1 && /^[a-z]{3}$/.test(own[0]) ? own[0] : "";
+/** A parameter's name in parts, as Stripe reads it: a[b][c], [a][b][c] and a[b][][c] are the same */
+const partsOf = (name: string) =>
+  name
+    .split(/[[\]]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+
+/** One amount of a held request as the founder reads it, or null when the
+ *  parameter isn't one. Every name with "amount" in it counts
+ *  (unit_amount_decimal, custom_unit_amount[preset]), except in metadata: that
+ *  is the caller's own text, so it could show an amount nobody pays.
+ *  Its currency: the one it is listed under (currency_options[usd]), else the
+ *  nearest one beside or above it (line_items[0][price_data][currency]), else
+ *  the request's (or the refunded payment's). With a quantity, "x 3" behind it.
+ *  Anything unclear (two currencies, none, no whole number) stays as it was
+ *  sent: never a guess. known: it has its currency. */
+export function amountShown(params: URLSearchParams, name: string, value: string, currency: string): { text: string; known: boolean } | null {
+  const parts = partsOf(name);
+  if (parts.includes("metadata") || !/\d/.test(value)) return null;
+  if (!/(^|_)amount(_|$)/.test(parts[parts.length - 1] || "") && !parts.includes("custom_unit_amount")) return null;
+  const all = [...params].map(([k, v]) => ({ at: partsOf(k).join("\n"), v }));
+  // What stands at `last` beside the amount, or above it, the nearest first
+  const nearest = (last: string, from: number, to: number): string[] => {
+    for (let i = from; i >= to; i--) {
+      const at = [...parts.slice(0, i), last].join("\n");
+      const found = [...new Set(all.filter((p) => p.at === at).map((p) => p.v.trim().toLowerCase()))];
+      if (found.length) return found;
+    }
+    return [];
+  };
+  const option = parts.lastIndexOf("currency_options");
+  // An amount in price_data or fixed_amount has its own currency at Stripe: never the request's
+  const own = Math.max(parts.lastIndexOf("price_data"), parts.lastIndexOf("fixed_amount"));
+  const curs = option >= 0 ? [parts[option + 1] || ""] : nearest("currency", parts.length - 1, own >= 0 ? own + 1 : 1);
+  const cur = curs.length ? (curs.length === 1 ? curs[0] : "") : own >= 0 ? "" : currency.toLowerCase();
+  const many = nearest("quantity", parts.length - 1, 1);
+  const times = !many.length || (many.length === 1 && many[0] === "1") ? "" : ` x ${many.join(" or ")}`;
+  const known = /^[a-z]{3}$/.test(cur) && /^-?\d{1,15}(\.0+)?$/.test(value);
+  return { text: (known ? money(Number(value), cur) : `${value} (cents, in the payment's currency)`) + times, known };
 }
 
 /** One line for the founder, whatever the caller sent: control characters
@@ -147,9 +172,8 @@ export async function describeHeldWithCurrency(env: Env, account: string | null,
   }
   if (held.method === "POST" && /^\/v1\/(coupons|promotion_codes)$/.test(held.path)) lines.push(...couponLines(held.path, params));
   for (const [k, v] of params) {
-    const cur = AMOUNT_KEY.test(k) && AMOUNT_VALUE.test(v) ? currencyFor(params, k, currency) : "";
-    const shown = cur ? `${money(Number(v), cur)}` : v;
-    lines.push(`${k} = ${shown}`);
+    const amount = amountShown(params, k, v, currency);
+    lines.push(`${k} = ${amount?.known ? amount.text : v}`);
   }
   return { lines: lines.length ? lines.map(oneLine) : ["(no parameters)"], currency: oneLine(currency).slice(0, 10) };
 }

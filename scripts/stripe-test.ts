@@ -2780,6 +2780,19 @@ await test("describeHeld: one line per parameter whatever it holds (control char
   // Two currencies for one amount, or no real one: plain cents, never a guess
   assert.deepEqual(shown(`${item(0, "4900", "jpy")}&line_items[0][price_data][currency]=eur`), ["line_items[0][price_data][unit_amount]: 4900 (cents, in the payment's currency)"]);
   assert.deepEqual(shown(item(0, "4900", "%E2%82%AC1")), ["line_items[0][price_data][unit_amount]: 4900 (cents, in the payment's currency)"]);
+  // What an agent could send to show another amount than the one charged
+  const P = "line_items[0][price_data]";
+  assert.deepEqual(shown(`${P}[currency]=eur&${P}[unit_amount_decimal]=490000&metadata[unit_amount]=4900&metadata[currency]=eur`), [`${P}[unit_amount_decimal]: €4,900.00`], "metadata is no amount; the decimal one is");
+  assert.deepEqual(shown(`[line_items][0][price_data][currency]=usd&${P}[unit_amount]=4900&currency=vnd`), [`${P}[unit_amount]: $49.00`], "brackets another way");
+  assert.deepEqual(shown(`${P}[unit_amount]=4900&currency=vnd`), [`${P}[unit_amount]: 4900 (cents, in the payment's currency)`], "price_data never takes the request's currency");
+  assert.deepEqual(shown("currency=vnd&unit_amount=4900&currency_options[usd][unit_amount]=4900"), ["unit_amount: ₫4,900", "currency_options[usd][unit_amount]: $49.00"]);
+  assert.deepEqual(shown("currency=eur&tiers[0][unit_amount]=500&tiers[0][flat_amount]=100&custom_unit_amount[preset]=700"), ["tiers[0][unit_amount]: €5.00", "tiers[0][flat_amount]: €1.00", "custom_unit_amount[preset]: €7.00"]);
+  assert.deepEqual(shown(`${item(0, "4900", "eur").replace("[quantity]=1", "[quantity]=100")}`), [`${P}[unit_amount]: €49.00 x 100`]);
+  assert.deepEqual(shown("currency=eur&unit_amount_decimal=4.9e5"), ["unit_amount_decimal: 4.9e5 (cents, in the payment's currency)"]);
+  assert.deepEqual(shown("currency=eur&unit_amount_decimal=0.5"), ["unit_amount_decimal: 0.5 (cents, in the payment's currency)"]);
+  // Stripe's scale: KWD has three decimals, UGX is counted in hundredths
+  assert.deepEqual(shown("currency=kwd&unit_amount=4900"), [`unit_amount: ${new Intl.NumberFormat("en", { style: "currency", currency: "KWD" }).format(4.9)}`]);
+  assert.deepEqual(shown("currency=ugx&unit_amount=4900"), [`unit_amount: ${new Intl.NumberFormat("en", { style: "currency", currency: "UGX" }).format(49)}`]);
 });
 
 await test("a payment key rotated at the edge: the next record has a new sandbox id and the app the new key", async () => {

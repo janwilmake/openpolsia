@@ -21,7 +21,7 @@ import { SPEND_KINDS_SQL } from "../../platform/pricing";
 import { failedRenewalOpen, nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
 import { MICROS } from "./wallet";
 import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, type UnipileNetwork } from "../social/unipile-price";
-import { ZERO_DECIMAL } from "./money";
+import { decimalsOf } from "./money";
 
 export interface FinCompany {
   /** Someone in the team pays for its use (payer.ts): their email */
@@ -412,7 +412,7 @@ const csvCell = (v: string) => {
   const s = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
-const decimals = (amount: number, currency: string) => (ZERO_DECIMAL.includes(currency.toLowerCase()) ? String(amount) : (amount / 100).toFixed(2));
+const decimals = (amount: number, currency: string) => (amount / 10 ** decimalsOf(currency)).toFixed(decimalsOf(currency));
 
 /** The history as CSV for the accountant: payments, then wallet use per month. */
 export function financesCsv(f: { companies: FinCompany[]; payments: Payment[]; uses: WalletUse[]; paidFor?: FinCompany[] }): string {
