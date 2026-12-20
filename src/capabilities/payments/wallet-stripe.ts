@@ -342,15 +342,14 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
       // when Stripe surely refused it the founder's wallet is still filled,
       // without VAT. Anything unclear is tried again with the same key
       const sure = surelyRefused(e);
-      await alertOwner(
-        env,
-        `recharge_no_invoice:${userId}`,
-        `A recharge without a VAT invoice${sure ? "" : " yet"}`,
-        `<p>User ${escapeHtml(userId)}: ${escapeHtml(String((e as Error)?.message || e).slice(0, 300))}. ${sure ? "Charged without VAT and without an invoice: fix it at Stripe and make the invoice by hand." : "It is tried again every 15 minutes."}</p>`,
-        86400_000
-      );
-      if (!sure) throw e;
-      return walletStripe.recharge(env, { ...o, noVat: true });
+      const told = (kind: string, subject: string, what: string) => alertOwner(env, kind, subject, `<p>User ${escapeHtml(userId)}: ${escapeHtml(String((e as Error)?.message || e).slice(0, 300))}. ${what}</p>`, 86400_000);
+      if (!sure) {
+        await told(`recharge_no_invoice:${userId}`, "A recharge waits for its VAT invoice", "It is tried again every 15 minutes.");
+        throw e;
+      }
+      const done = await walletStripe.recharge(env, { ...o, noVat: true });
+      await told(`recharge_no_vat:${claim}`, "A recharge without a VAT invoice", "Charged without VAT and without an invoice: fix it at Stripe and make the invoice by hand.");
+      return done;
     });
   } catch (e) {
     const err = e as { type?: string; code?: string; param?: string; message?: string };
