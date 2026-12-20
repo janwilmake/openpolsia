@@ -273,7 +273,7 @@ export const ptBr: Strings = {
     received: `Você pediu que criássemos a primeira versão de "{company}". O que acontece agora:
 
 - Jan, que faz o {brand}, está na sua empresa como membro e pode ver e alterar o que há nela.
-- Jan cria seu site com o Claude. Você recebe um e-mail quando estiver pronto, em até {days} dias úteis. Ele só vai ao ar quando você disser.
+- Jan cria seu site. Você recebe um e-mail quando estiver pronto, em até {days} dias úteis. Ele só vai ao ar quando você disser.
 - Você já pode conectar sua própria IA: {site}/start
 
 Algo não pode faltar? Responda a este e-mail: Jan lê.

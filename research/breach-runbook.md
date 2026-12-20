@@ -4,7 +4,7 @@
 
 **A breach** is personal data lost, destroyed, changed, or seen by someone who shouldn't: a leaked token that was used, another company's data in an answer, an email to the wrong person, a provider's leak. A weak spot nobody used isn't a breach; when you can't rule out use, treat it as one.
 
-**Jan decides.** Claude finds the facts and drafts everything. Nothing goes out without Jan's yes.
+**Jan decides.** Claude drafts the mails and the report from the facts Jan gives it; it doesn't read customers' companies (20 Dec 2026). Nothing goes out without Jan's yes.
 
 **The clock starts** when we are reasonably sure there is a breach. Write that time down first.
 

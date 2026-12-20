@@ -273,7 +273,7 @@ export const de: Strings = {
     received: `Du hast uns gebeten, die erste Version von "{company}" zu bauen. So geht es weiter:
 
 - Jan macht {brand}, ist als Mitglied in deiner Firma und kann sehen und ändern, was darin ist.
-- Jan baut deine Website mit Claude. Du bekommst eine E-Mail, wenn sie fertig ist, in höchstens {days} Werktagen. Sie geht erst live, wenn du es sagst.
+- Jan baut deine Website. Du bekommst eine E-Mail, wenn sie fertig ist, in höchstens {days} Werktagen. Sie geht erst live, wenn du es sagst.
 - Du kannst deine eigene KI jetzt schon verbinden: {site}/start
 
 Darf etwas nicht fehlen? Antworte auf diese E-Mail: Jan liest sie.

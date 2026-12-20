@@ -371,10 +371,11 @@ await test("Jan builds it for me (#486): the terms and privacy page say it, in t
   for (const bv of [false, true]) {
     const page = (f: string) => words(entityBlocks(raw(f), bv));
     assert.equal(page("terms").includes("Nobody at W runs your company for you."), !bv);
-    assert.equal(page("terms").includes("If you ask for it, Jan, who makes the service, joins your company as a member and builds a first version with AI. Jan can see and change what is in the company."), bv);
+    assert.equal(page("terms").includes("If you ask for it, Jan, who makes the service, joins your company as a member and builds a first version. Jan can see and change what is in the company."), bv);
     assert.equal(page("privacy").includes("Jan builds your first version. Only if you ask for it. Jan joins your company as a member, and can see and change what is in it."), bv);
     assert.equal(page("privacy").includes("only to run the service, build in your company when you ask for it, answer your support request"), bv);
-    for (const f of ["privacy", "security", "dpa"]) assert.doesNotMatch(page(f), /with Claude, made by|Claude Team/, f);
+    for (const f of ["security", "dpa"]) assert.doesNotMatch(page(f), /Claude/, f);
+    assert.doesNotMatch(page("privacy"), /with Claude, made by|Claude Team/);
   }
   // Our own Claude isn't a sub-processor (Jan, 20 Dec 2026), so the service, done with it, stays off
   assert.match(readFileSync(join(ROOT, "wrangler.json"), "utf8"), /"JAN_BUILDS_PER_DAY": "0"/);
