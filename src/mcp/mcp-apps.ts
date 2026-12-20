@@ -1149,7 +1149,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
             : "";
       // What only the founder's passkey approves, across their companies (confirmations.ts)
       const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId, x.chatgpt);
-      const passkey = inbox.pending ? `\n\n${inbox.pending} wait${inbox.pending === 1 ? "s" : ""} for the founder's own confirmation, most with their passkey, across their companies (live Stripe, handovers, admins, deletes): they approve them at ${inbox.inbox}. You can't.` : "";
+      const passkey = inbox.pending ? `\n\n${inbox.pending} wait${inbox.pending === 1 ? "s" : ""} for the founder's own confirmation in their browser, across their companies (live Stripe, handovers, admins, deletes): they approve them at ${inbox.inbox}. You can't.` : "";
       // Whether their AI may approve its own posts (post-rule.ts)
       const rule = await postRuleOf(x.env.DB, company.id);
       const used = rule?.maxPerDay ? await postRuleUsedToday(x.env.DB, company.id) : 0;

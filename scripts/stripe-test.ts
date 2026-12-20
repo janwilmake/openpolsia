@@ -2814,16 +2814,19 @@ await test("sellsOnly: a new product, price or payment link with nothing given a
   for (const [path, body] of [
     ["/v1/products", "name=Box&description=Blue&images[0]=https://a.com/b.png&default_price_data[currency]=eur&default_price_data[unit_amount]=100"],
     ["/v1/prices", "product=prod_1&currency=eur&unit_amount=4900&recurring[interval]=month&metadata[Plan-1]=gold"],
-    ["/v1/prices", "currency=eur&unit_amount_decimal=0.5&product_data[name]=Call"],
+    ["/v1/prices", "currency=eur&unit_amount_decimal=1.5&product_data[name]=Call"],
     ["/v1/payment_links", link],
-    ["/v1/payment_links", `${link}&${P}[recurring][interval]=month&after_completion[type]=redirect&after_completion[redirect][url]=https://a.com/thanks`],
-    ["/v1/payment_links", "line_items[][price]=price_1&line_items[][quantity]=2"]
+    ["/v1/payment_links", `${link}&${P}[recurring][interval]=month&after_completion[type]=redirect&after_completion[redirect][url]=https://a.com/thanks`]
   ])
     assert.equal(is(path, body), true, `${path} ${body}`);
   const no: [string, string, { method?: string; query?: string }?][] = [
     // Given away
     ["/v1/prices", "product=prod_1&currency=eur&unit_amount=0"],
     ["/v1/prices", "product=prod_1&currency=eur&unit_amount_decimal=0.00"],
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount_decimal=0.000000000001"],
+    // A price by its id can be free, or the customer's choice
+    ["/v1/payment_links", "line_items[0][price]=price_free&line_items[0][quantity]=1"],
+    ["/v1/payment_links", `${link}&line_items[1][price]=price_free&line_items[1][quantity]=1`],
     ["/v1/prices", "product=prod_1&currency=eur&unit_amount=-100"],
     ["/v1/prices", "product=prod_1&currency=eur&custom_unit_amount[enabled]=true"],
     ["/v1/prices", "product=prod_1&currency=eur&unit_amount=100&recurring[interval]=month&recurring[trial_period_days]=365"],

@@ -9,7 +9,9 @@
 // named here. Anything else keeps the passkey: a discount, code, trial or
 // free amount, a price customers choose themselves, moving a lookup key
 // (what an app sells would change), switching a link off, every change of
-// something that exists, refunds, and whatever Stripe adds later.
+// something that exists, refunds, and whatever Stripe adds later. A payment
+// link on a price by its id too: that price can be free or the customer's
+// own choice, and it isn't in the request; with the price in it, it is.
 import type { HeldRequest } from "./stripe-proxy";
 
 /** A price's own parameters (/v1/prices, price_data, default_price_data) */
@@ -22,7 +24,6 @@ const SELLS: Record<string, Set<string>> = {
   "/v1/products": new Set([...PRODUCT, "active", "shippable", "url", "marketing_features[][name]", ...inside("default_price_data", PRICE)]),
   "/v1/prices": new Set([...PRICE, "active", "nickname", "product", ...inside("product_data", PRODUCT)]),
   "/v1/payment_links": new Set([
-    "line_items[][price]",
     "line_items[][quantity]",
     "line_items[][adjustable_quantity][enabled]",
     "line_items[][adjustable_quantity][minimum]",
@@ -49,9 +50,9 @@ const SELLS: Record<string, Set<string>> = {
   ])
 };
 
-/** The last part of a name: an amount is more than zero (nothing for free) */
+/** An amount, at least one whole cent (nothing for free, or rounded to it) */
 const isAmount = (name: string) => /(^|\[)unit_amount(_decimal)?\]?$/.test(name);
-const PAID = /^(?=.*[1-9])\d{1,12}(\.\d{1,12})?$/;
+const PAID = /^(?=\d*[1-9])\d{1,12}(\.\d{1,12})?$/;
 
 /** Does this held request only put something on sale (no passkey needed)?
  *  Names count only in Stripe's own spelling: lowercase, a[b][0][c] or

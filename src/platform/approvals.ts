@@ -7,8 +7,8 @@
 // call: a decision goes on to the next card (next, n), Later to the next
 // without one, See all shows every card (all are in the page: CSS,
 // pages/approval-look.ts). A card (its amount, customer or rule is on its page), a handover
-// and an admin have Review instead. Approving needs a passkey check in the last STEPUP_MS (stepup.ts),
-// declining doesn't.
+// and an admin have Review instead. Approving needs a passkey check in the last STEPUP_MS (stepup.ts);
+// declining doesn't, nor does only putting something on sale (stripe-sell.ts).
 // - GET /approvals: the list (only the signed-in user's own rows, of
 //   companies they still own). ?done=<id>: what came of the last one.
 // - GET /approvals/<id>: its page; a card's is the confirm link's own page
