@@ -380,10 +380,13 @@ await test("Jan builds it for me (#486): the terms and privacy page say it, in t
   // Our own Claude isn't a sub-processor (Jan, 20 Dec 2026), so the service, done with it, stays off
   assert.match(readFileSync(join(ROOT, "wrangler.json"), "utf8"), /"JAN_BUILDS_PER_DAY": "0"/);
   assert.doesNotMatch(words(raw("privacy-2027-02-01")), /does the work with Claude|Claude Team/);
+  // End users' data in a logged call stays the company's: we are its processor
+  assert.match(words(raw("dpa")), /End-user data in a logged call stays covered by this agreement\./);
+  assert.match(words(raw("security")), /How you use the service: also to help you and to improve the product/);
   // What we do read with Claude: what a founder does with the service, as controller (Jan, 20 Dec 2026), never a company's contents
   for (const f of ["privacy", "privacy-2027-02-01"]) {
     const t = words(raw(f));
-    for (const want of ["We do this with Claude, an AI made by Anthropic, so Anthropic receives it.", "We don't use Claude to read your company's mail, your customer lists, your documents or your apps' data.", "Anthropic (Claude): what we look at to help you get going"]) assert.ok(t.includes(want), `${f}: ${want}`);
+    for (const want of ["We do this with Claude, an AI made by Anthropic, so Anthropic receives it.", "We don't use Claude to read your company's mail, your customer lists, your documents or your apps' data; where a call in the log holds any of that, we leave it out.", "we then stop and delete our notes", "Apart from what section 2 says under", "Anthropic (Claude): what we look at to help you get going"]) assert.ok(t.includes(want), `${f}: ${want}`);
   }
   assert.ok(words(raw("terms-2027-02-01")).includes("If you ask for it, Jan, who makes the service, joins your company as a member"));
   assert.ok(words(raw("privacy-2027-02-01")).includes("Jan builds your first version. Only if you ask for it."));
@@ -413,8 +416,8 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
     const old = words(entityBlocks(raw(f), bvSignsUp(E, from - 1))).replace(/the director of Wilmake B\.V\./g, "the director");
     assert.doesNotMatch(old, /Wilmake B\.V\.|\{\{BV|\{\{W_|16 December|16 January/, `${f}: nothing of the BV before BV_FROM`);
     const now = words(fillMarkers(entityBlocks(raw(f), bvSignsUp(E, from)), entityTexts(E)));
-    // (the DPA has later changes of its own: Unipile taken out, 18 Dec; our own Claude, 20 Dec 2026)
-    assert.ok(now.includes(`Last updated: ${f === "dpa" ? "20" : "16"} December 2026`), f);
+    // (all but the terms have a later change of their own: our own Claude, 20 Dec 2026)
+    assert.ok(now.includes(`Last updated: ${f === "terms" ? "16" : "20"} December 2026`), f);
     assert.doesNotMatch(now, /\{\{BV|\{\{W_|if:(bv|w)-->/, f);
     if (f === "security") {
       // (the W and BV rows are in the one sub-processor table: price-pages.ts)
