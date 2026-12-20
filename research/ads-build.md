@@ -4,16 +4,17 @@ The build of first-party ads, 8 December 2026. The research, the legal points an
 
 ## In one paragraph
 
-The founder's AI drafts a campaign, and the founder confirms it by a link. On confirmation we reserve the total cap from the founder's usage wallet and make the campaign at the network, in our own ad account. Every 15 minutes we read the network's numbers. The campaign stops at its cap or end date. After it stops, the part of the reservation it didn't use goes back to the wallet. The founder never signs up at a network.
+The founder's AI drafts a campaign, and the founder confirms it by a link. On confirmation we set the total cap aside from the founder's balance and make the campaign at the network, in our own ad account. Every 15 minutes we read the network's numbers. The campaign stops at its cap or end date. After it stops, the part it didn't use goes back to the balance. The founder never signs up at a network.
 
-## The ad balance (since PR A)
+## One balance (20 December 2026, #830)
 
-Ad money is the BV's, never W's usage wallet (Firmkit company files: research/ads-legal.md). `ads-balance.ts`, migration `0083_ads_balance.sql`, tool `adBalance`:
-- **Top-up**: Checkout on the BV's own Stripe (`ADS_STRIPE_SECRET_KEY`), a deposit without VAT, credited only from its signed webhook (`/api/webhooks/ads-stripe`, `ADS_STRIPE_WEBHOOK_SECRET`). At most $5,000 held per founder account.
-- **Per company and owner**: a new owner never spends the old owner's money; the old owner's is refunded.
-- **Reserve and release**: a campaign reserves its total cap (spend + 10% + VAT at the rate Stripe Tax will charge) at launch; the unused part goes back at close.
+Ads are paid from the founder's normal balance (the wallet, `payments/wallet.ts`) and nothing else. The separate ad top-up (iDEAL, bank transfer, card) is gone; nobody ever paid through it. `ads-balance.ts`, migration `0083_ads_balance.sql`:
+- **Paying** (`payCampaign`, at launch): the total cap (spend + 10% + VAT at the rate Stripe Tax will charge) leaves the wallet (`ads_balance`) and is reserved in `ad_balance_ledger`, in one D1 transaction that checks everything again. An `ad_topup` row `wallet:<campaign>` keeps what was taken and what went back. `campaignMoney` asks the same before the founder sees the confirm link.
+- **What may pay**: credit the founder paid for, at least `ADS.holdDays` old, not expired, not held for apps; within the limit below; at most $5,000 held per founder; only accounts with the BV; not while a payment is disputed; not with VAT on credit (`STRIPE_TAX`), until the tax question is answered.
+- **Back** (`returnUnused`, at close; `sweepUnused`, the cron, for what that missed): to the owner who paid, as the paid credit it was. None while frozen. An admin's correction stays for the next campaign.
 - **Monthly invoice**: on the BV's Stripe, media and fee lines (`txcd_10701000`), VAT by Stripe Tax with `ADS_STRIPE_TAX`, paid out of band.
-- **Refunds** only within 14 days of a top-up, when the ads service ends (`adBalance end`), when we stop it or after our error (admin `end-service`); always to the card; none while frozen. A dispute freezes the balance and pauses the campaigns.
+- **Webhook** `/api/webhooks/ads-stripe`: the identity check and Stripe's early fraud warnings. Disputes of the balance's payments come with the wallet's webhook (`walletDispute`).
+- **After the stores' review**: the `adBalance` tool's description and the server instructions still describe the old way (frozen meanwhile); `adBalance topup` answers that nothing needs a top-up.
 
 ## The confirm page and the founder's declarations (since PR B)
 
@@ -25,7 +26,7 @@ Ad money is the BV's, never W's usage wallet (Firmkit company files: research/ad
   - has the button "Confirm and pay up to $X".
 - **The POST:** checks the boxes and stores them with the approval (`ad_approval`: what was shown, when, IP). The card's action refuses an approval without that record, for exactly that version.
 - **The confirmation email:** sent at approval, with the lines, the declarations, the withdrawal information and the model form.
-- **UK and Swiss consumers:** no ads (business customers only), enforced on the page, at the click and at top-up.
+- **UK and Swiss consumers:** no ads (business customers only), enforced on the page, at the click and at the payment.
 - **The banned list** is extended. A job, housing or credit ad (`category`) reaches all adults (18+).
 
 ## The fraud rules (since PR D)
@@ -37,20 +38,13 @@ Ad money is the BV's, never W's usage wallet (Firmkit company files: research/ad
   - Tier 2: €75 / €750, after 30 days and €150 of settled network spend.
   - Tier 3: €200 / €2,000, after 90 days and €1,000 settled.
   - Tiers 2 and 3 need no dispute ever and no rejected ad in 30 days. Days count from the ID check.
-- **Paying** (`adBalance topup method`):
-  - iDEAL and SEPA bank transfers come first: in euros at the ECB's rate, credited in dollars, with no limit of their own. A bank transfer waits (`awaiting`) until the money arrives.
-  - Cards: 3D Secure always. Card top-ups of the last 120 days stay within €50; €250 after 60 days without a dispute; €1,000 after 120 days and €500 settled.
-  - A prepaid card is refused: refunded whole, nothing credited.
-  - Refunds go back in the payment's currency, at its rate. A bank transfer's refund asks the founder for their IBAN by email (Stripe's `instructions_email`; not tried end to end yet).
-  - No auto-recharge of the ad balance exists. If one is built, it is for Tier 3 only.
-  - A bank transfer that hasn't arrived after 14 days is cancelled at Stripe. Until then it counts toward the $5,000 cap.
-  - A refund that fails is not put back on the ad balance when it is a bank transfer's (Stripe keeps that money on the customer's cash balance) or a refused card's. An admin gets an email instead.
+- **The limit** (`AD_CARD_CAP`): what ads may use of the balance in 120 days, because a card may have paid it and a card payment can be taken back that long: €50; €250 after 60 days without a dispute; €1,000 after 120 days and €500 settled. What comes back counts no more.
 - **The person** (`ad_person_key`): their ID (document number, and name with date of birth), card fingerprints (live mode only) and their verified email, hashed with `ADS_PERSON_SECRET`. That secret must never be rotated: a new one unlinks every ban. Accounts that share a key are one person:
-  - a ban (`ad_ban`) follows them: no top-up, launch or resume, and their identity check goes to a person;
+  - a ban (`ad_ban`) follows them: no launch or resume, and their identity check goes to a person;
   - so does a network's suspension: no new account at that network.
 - **Automatic stops**: every campaign of the founder is paused and they drop to Tier 0 until an admin runs `hold-clear`. Admins and the founder get an email. The triggers:
   - a dispute (lost: a ban);
-  - Stripe's early fraud warning (the balance frozen too);
+  - Stripe's early fraud warning on a payment for the balance;
   - a network's suspension or warning (admin `suspended` or `stop-founder`);
   - 2 rejected ads in 7 days.
 - **One campaign paused**, with only support able to resume it (admin `resume`):
@@ -151,7 +145,7 @@ The Marketing API makes at most 5 ad accounts per business, so for now every com
 
 From Firmkit company files: research/ads-competitors.md: small budgets have too little data to target by hand, so up to $50 a day (`ADS.automatedMaxDailyUsd`) the default is Google Performance Max and Meta Advantage+ audience (`spec.automated`; the AI sets `automated: false` for Search or a manual audience). The card says which, and what the network decides. 2 to 3 variations per ad (prompt rules in `run-ads` creatives.md). A daily routine (setup-routines "Ads daily") pauses only on clear waste and proposes one change a day as a card. Checks at the networks, 10 Dec (after #436 was deployed):
 - **Google, `validate` on a Firmkit Performance Max draft** (Firmkit's logo, its home page as the landscape image, `ads/pmax-*.png`): refused, "Headline asset for a valid asset group is not enough", also with a headline of 15 characters or fewer. Google takes Performance Max's headlines and descriptions only as text assets made in a request before the Mutate (its own example: "repeated assets such as headlines and descriptions be created before the campaign"). The fix: `textAssets()` (ads-google.ts) makes them first, for `validate` too (they never serve or cost on their own). Not yet run against Google: `validate` again after the deploy; Maximize conversions without conversion tracking is still open until it passes. The drafts were purged; nothing was made at Google.
-- **Meta, the paused test with Advantage+ and 3 ads**: not run. The admin `approve` launches through the founder's checks: Firmkit's owner is Tier 0 (identity check not done) and Firmkit's ad balance is $0, so it stops before Meta. It runs once Jan has done `adBalance verify` and the balance covers a $10 cap (or with an admin test path that skips identity and balance, not built).
+- **Meta, the paused test with Advantage+ and 3 ads**: not run. The admin `approve` launches through the founder's checks: Firmkit's owner was Tier 0 then (identity check not done). It is done since 19 December; from 21 December the normal balance pays for the test's $10 cap.
 
 ## Admin
 
@@ -163,5 +157,5 @@ From Firmkit company files: research/ads-competitors.md: small budgets have too 
 ## Open
 
 - The fee (10%): Jan.
-- The lawyer's and the accountant's answers: research/ads-legal.md (Firmkit company files). Its "Product changes" list is the next build (the BV's ad balance and Stripe instead of the usage wallet, card wording, KYC, sanctions, rising limits).
+- The lawyer's and the accountant's answers: research/ads-legal.md (Firmkit company files). Its "Product changes" list is built, except that the money comes from the one balance (above).
 - Billing for Google client accounts (each needs billing before it serves), our Facebook Page, Snap's Public Profile allowlist.
