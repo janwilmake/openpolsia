@@ -41,6 +41,7 @@ import { b64url, sha256Hex } from "../platform/encode";
 import { companyWithRole, withMembers } from "../platform/members";
 import { MONTHLY } from "../platform/pricing";
 import { secretValueError } from "../platform/secrets";
+import { atOpenprovider } from "../capabilities/domains/openprovider";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard } from "../capabilities/domains/domain-sales";
 import { makeRepoPublic } from "../capabilities/git/repos-host";
 import { OVER_PURCHASE_LIMIT, spendLimits, usdText } from "../capabilities/payments/agent-spend";
@@ -249,6 +250,8 @@ async function look(x: X, a: Act): Promise<Look | null> {
       return { company: null, shown: `Charge ${usdText(a.cents)}${stripeTaxOn(env) ? " plus VAT where due" : ""} to the saved card (${w.card || "card"}) now, as credit in the usage wallet. Top-up links of the last hour stop working then.\n${another}${CREDIT_TERMS(linkSite(who.origin).brand)}` };
     }
     case "domain": {
+      // (.nl: on its page only, agentBuyDomain)
+      if (atOpenprovider(a.domain)) return null;
       const [c, id, card, limits] = await Promise.all([ownCompany(x, a.company), completeIdentity(env.DB, a.company), savedCard(env, who.id), spendLimits(env.DB, who.id)]);
       if (!c || !id || !card) return null;
       return {

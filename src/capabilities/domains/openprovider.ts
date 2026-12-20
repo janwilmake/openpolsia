@@ -15,9 +15,9 @@
 // - Dates: renewal_date is the one that counts (for .nl some days before the
 //   registry's own), so that is expires_at here.
 // - Error codes: https://openprovider.help/books/api-integrations/page/api-error-codes
-import type { Env } from "../../platform/types";
+import { adminEmails, type Env } from "../../platform/types";
 import { usdPerUnit } from "../ads/ads-fx";
-import type { CfAnswer, Registration, Workflow } from "./registrar";
+import { eppPhone, type CfAnswer, type DomainCheck, type RegistrantContact, type Registration, type Workflow } from "./registrar";
 
 const API = "https://api.openprovider.eu/v1";
 
@@ -33,6 +33,15 @@ export const atOpenprovider = (domain: string): boolean => {
 
 export function openproviderConfigured(env: Pick<Env, "OPENPROVIDER_USERNAME" | "OPENPROVIDER_PASSWORD">): boolean {
   return !!env.OPENPROVIDER_USERNAME && !!env.OPENPROVIDER_PASSWORD;
+}
+
+/** Who may buy or move in a domain there: OPENPROVIDER_OPEN=1 everyone;
+ *  before that only our own people (ADMIN_EMAILS). Open to founders only once
+ *  the terms, the privacy page and the list of providers name Openprovider
+ *  (30 days' notice): it receives the holder's details. */
+export function openproviderOpen(env: Env, userEmail: string | null | undefined): boolean {
+  if (!openproviderConfigured(env) || !env.CF_REGISTRAR_TOKEN || !env.CF_REGISTRAR_ACCOUNT_ID) return false;
+  return env.OPENPROVIDER_OPEN === "1" || (!!userEmail && adminEmails(env).includes(userEmail.toLowerCase()));
 }
 
 /** The registrar of a domain, for texts. */
@@ -133,6 +142,21 @@ async function call<T>(env: Env, method: string, path: string, body?: unknown, a
   }
 }
 
+// ---------- Prices ----------
+
+interface OpPrice {
+  reseller?: { currency?: string; price?: number };
+}
+/** What we pay (reseller: the member price), in USD: a price in euros at the
+ *  ECB's rate of the day, rounded up to the cent. Never a guess: no price or
+ *  no rate is null. */
+async function usdPrice(p: OpPrice | undefined): Promise<number | null> {
+  const of = p?.reseller;
+  if (!of?.currency || !(Number(of.price) > 0)) return null;
+  const rate = await usdPerUnit(of.currency).catch(() => 0);
+  return rate > 0 ? Math.ceil(Number((Number(of.price) * rate * 100).toFixed(4))) / 100 : null;
+}
+
 // ---------- Domains ----------
 
 interface OpDomain {
@@ -159,8 +183,9 @@ const nameOf = (d: OpDomain) => `${d.domain?.name || ""}.${d.domain?.extension |
 /** Deleted or a request that failed: not a domain we have. */
 const gone = (d: OpDomain) => d.status === "DEL" || d.status === "FAI";
 
-function registrationOf(d: OpDomain): Registration {
+function registrationOf(d: OpDomain): Registration & { waits?: true } {
   return {
+    ...(d.status === "PEN" ? { waits: true as const } : {}),
     domain_name: nameOf(d),
     status: d.status === "ACT" ? "active" : d.status === "REQ" || d.status === "PEN" || d.status === "SCH" ? "registration_pending" : d.status === "RRQ" ? "redemption_period" : d.status,
     created_at: opDate(d.creation_date) || opDate(d.active_date),
@@ -214,19 +239,134 @@ export async function opSetAutoRenew(env: Env, domain: string, on: boolean): Pro
  *  (USD; a price in euros at the ECB's rate of the day, rounded up). */
 export async function opRenewalFee(env: Env, domain: string): Promise<CfAnswer<Record<string, unknown>>> {
   const n = split(domain);
-  const r = await call<{ is_premium?: boolean; price?: { reseller?: { currency?: string; price?: number }; product?: { currency?: string; price?: number } } }>(
+  const r = await call<{ price?: OpPrice }>(
     env,
     "GET",
     `/domains/prices?domain.name=${encodeURIComponent(n.name)}&domain.extension=${encodeURIComponent(n.extension)}&operation=renew&period=1`
   );
   if (!r.ok) return { ...r, result: null };
-  const p = r.result?.price;
-  // What we pay (reseller), in our account's currency; never a guess
-  const of = p?.reseller?.price && p.reseller.currency ? p.reseller : null;
-  if (!of || !(Number(of.price) > 0)) return answer(404, undefined, "Openprovider gives no renewal price.");
-  const rate = await usdPerUnit(of.currency!).catch(() => 0);
-  if (!(rate > 0)) return answer(503, undefined, "The exchange rate isn't available right now.");
-  return { ok: true, status: 200, result: { fees: { renewal_fee: Math.ceil(Number((Number(of.price) * rate * 100).toFixed(4))) / 100, currency: "USD" } } };
+  const fee = await usdPrice(r.result?.price);
+  if (!fee) return answer(503, undefined, "Openprovider's renewal price isn't known right now.");
+  return { ok: true, status: 200, result: { fees: { renewal_fee: fee, currency: "USD" } } };
+}
+
+/** Whether names are free, with what a year costs us (registrar.ts checkDomains). */
+export async function opCheck(env: Env, names: string[]): Promise<CfAnswer<{ domains: DomainCheck[] }>> {
+  const r = await call<{ results?: { domain?: string; status?: string; is_premium?: boolean; price?: OpPrice }[] }>(env, "POST", "/domains/check", { domains: names.map(split), with_price: true });
+  if (!r.ok) return { ...r, result: null };
+  const domains: DomainCheck[] = [];
+  for (const d of r.result?.results || []) {
+    const name = String(d.domain || "").toLowerCase();
+    if (d.status !== "free") domains.push({ name, registrable: false, reason: "domain_unavailable" });
+    else if (d.is_premium) domains.push({ name, registrable: true, tier: "premium" });
+    else {
+      const first = await usdPrice(d.price);
+      const year = first ? await opRenewalFee(env, name) : null;
+      const renewal = (year?.result as { fees?: { renewal_fee?: number } } | null | undefined)?.fees?.renewal_fee;
+      if (!first || !renewal) return answer(503, undefined, "The price isn't known right now. Try again in a few minutes.");
+      domains.push({ name, registrable: true, tier: "standard", pricing: { currency: "USD", registration_cost: first.toFixed(2), renewal_cost: renewal.toFixed(2) } });
+    }
+  }
+  return { ok: true, status: 200, result: { domains } };
+}
+
+/** "Street and number" as Openprovider takes it, in parts: "Kerkstraat 12-B",
+ *  "Plein 1944 5", "12 Main Street", "Hauptstr. 5, 2. OG". null: no number
+ *  in it that is surely the house's. */
+export function streetParts(v: string): { street: string; number: string; suffix: string } | null {
+  // ("12 - 14", "12 t/m 14", "12 / 3 / 4": one word each)
+  const t = String(v || "").replace(/,/g, " ").replace(/(\d)\s*(?:t\/m|[-–])\s*(?=\d)/gi, "$1-").replace(/(\d)\s*\/\s*(?=\d)/g, "$1/").trim().split(/\s+/).filter(Boolean);
+  const HOUSE = /^(\d{1,6})([a-z][a-z0-9]{0,3})?((?:[-/][a-z0-9]{1,4}){0,3})$/i;
+  const UNIT = /^(apt|app|appt|apartment|appartement|unit|bus|box|bte|bt|bo[iî]te|etage|étage|etg|floor|verdieping|stock|og|top|stiege|t[üu]r|kamer|room|suite|flat|lok|m|no|nr)\.?$/i;
+  const STREET = /^(rue|avenue|ave|av|boulevard|bd|place|all[ée]e|chemin|impasse|quai|route|cours|square|passage|street|st|road|rd|lane|drive|way|stra(ss|ß)e|str|straat|laan|weg|plein|gasse|platz|allee)\.?$/i;
+  const MONTH = /^(jan|feb|mrt|m[aä]rz|mars|maart|april|avril|mei|mai(?!n)|may$|jun|juin|jul|juil|aug|ao[uû]t|sep|o[kc]t|nov|de[czs]|déc)/i;
+  const digit = (w?: string) => /^\d/.test(w || "");
+  const ordinal = (w: string) => /^\d+(e|de|ste|er|st|nd|rd|th|\.)$/i.test(w);
+  const year = (w: string) => /^(1\d{3}|\d{2,4}-\d{2,4})$/.test(w);
+  const tail = (a?: string, b?: string) => [a, (b || "").replace(/^[-/]/, "")].filter(Boolean).join("-");
+  // "12 Main Street", "12 bis rue de la Paix", not "18 Septemberplein 12" or "1e Dwarsstraat 7"
+  const first = ordinal(t[0] || "") ? null : t[0]?.match(HOUSE);
+  if (first && t.length > 1) {
+    const more = /^(bis|ter|quater)$/i.test(t[1]) && t.length > 2 ? 1 : 0;
+    if (!digit(t[1 + more]) && (STREET.test(t[1 + more]) || !HOUSE.test(t.at(-1)!))) {
+      const street = t.slice(1 + more);
+      // (another number in it that is no date or year: which one is the house's?)
+      if (!STREET.test(street[0]) && street.some((w) => digit(w) && !year(w) && !ordinal(w))) return null;
+      return { street: street.join(" "), number: first[1], suffix: [tail(first[2], first[3]), more ? t[1] : ""].filter(Boolean).join(" ") };
+    }
+  }
+  for (let i = 1; i < t.length; i++) {
+    const m = t[i].match(HOUSE);
+    // (a year or a range in the street's name: "Plein 1944 5", "Plein 40-45 12")
+    if (!m || (year(t[i]) && digit(t[i + 1]))) continue;
+    const rest = t.slice(i + 1);
+    // ("Rue du 4 Septembre 10": the number comes later)
+    if (rest.length > 4 || rest.some((w, n) => n > 0 && digit(w) && !UNIT.test(rest[n - 1]) && !/^[a-z]$/i.test(rest[n - 1]))) continue;
+    // Not surely the house's: "Flat 2, 10 Downing Street", "Appartement 4 12 rue Foch"
+    if (rest.some((w) => STREET.test(w)) || t.slice(0, i).some((w, n) => digit(w) && !year(w) && !ordinal(w) && !MONTH.test(t[n + 1] || ""))) return null;
+    const suffix = [tail(m[2], m[3]), ...rest].filter(Boolean).join(" ").replace(/[^\p{L}\p{N} /-]/gu, "");
+    return suffix.length > 15 ? null : { street: t.slice(0, i).join(" "), number: m[1], suffix };
+  }
+  return null;
+}
+
+/** What the registry would refuse in a holder's details, asked before
+ *  anything is paid; null: nothing. */
+export function holderProblem(c: RegistrantContact): string | null {
+  if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return "The .nl registry wants a street address, not a PO box.";
+  if (!streetParts(c.street)) return `Write the street with its house number, like "Kerkstraat 12 A": the .nl registry needs it.`;
+  return null;
+}
+
+/** The holder (and contact) of a new domain: a customer record there. */
+async function holder(env: Env, c: RegistrantContact): Promise<CfAnswer<{ handle?: string }>> {
+  const at = streetParts(c.street) || { street: c.street, number: "", suffix: "" };
+  const names = c.name.trim().split(/\s+/);
+  const last = names.length > 1 ? names.slice(1).join(" ") : names[0];
+  // +31.612345678: the country's code, and the rest in two parts
+  const [country, rest = ""] = eppPhone(c.phone).split(".");
+  return call(env, "POST", "/customers", {
+    ...(c.organization ? { company_name: c.organization } : {}),
+    name: { first_name: names[0], last_name: last, initials: names.map((n) => n[0].toUpperCase() + ".").join(""), full_name: c.name.trim() },
+    address: { street: at.street, number: at.number, ...(at.suffix ? { suffix: at.suffix } : {}), zipcode: c.postalCode, city: c.city, country: c.countryCode.toUpperCase(), ...(c.state ? { state: c.state } : {}) },
+    phone: { country_code: country, area_code: rest.slice(0, 2), subscriber_number: rest.slice(2) },
+    email: c.email
+  });
+}
+
+/** Register a free domain for a year, the founder (or their client) as its
+ *  holder, on these nameservers. Paid from our balance. Too little balance is
+ *  ours to solve, not the founder's: answered as "try again later" (503). */
+export async function opRegister(env: Env, o: { domain: string; contact: RegistrantContact; nameServers: string[] }): Promise<CfAnswer<Workflow>> {
+  const h = await holder(env, o.contact);
+  if (!h.ok || !h.result?.handle) return { ...h, ok: false, status: h.ok ? 502 : h.status, result: null };
+  const handle = h.result.handle;
+  const r = await call<{ status?: string; activation_date?: string; renewal_date?: string }>(env, "POST", "/domains", {
+    domain: split(o.domain),
+    period: 1,
+    autorenew: "on",
+    owner_handle: handle,
+    admin_handle: handle,
+    tech_handle: handle,
+    name_servers: o.nameServers.map((name, i) => ({ name, seq_nr: i + 1 }))
+  });
+  if (!r.ok) return { ...r, status: r.error?.code !== undefined && OP_NO_BALANCE.has(r.error.code) ? 503 : r.status, result: null };
+  const d = r.result || {};
+  if (d.status === "PEN") return { ok: true, status: 202, result: { state: "action_required", error: { message: WAITS } } };
+  if (d.status !== "ACT") return { ok: true, status: 202, result: { state: "in_progress" } };
+  return { ok: true, status: 201, result: { state: "succeeded", context: { domain_name: o.domain, registration: { domain_name: o.domain, status: "active", created_at: opDate(d.activation_date), expires_at: opDate(d.renewal_date) || null, auto_renew: true } } } };
+}
+
+/** PEN: the registry or Openprovider waits for something */
+const WAITS = "Openprovider waits for information: its control panel says what.";
+
+/** A registration asked for, as registrar.ts registrationStatus answers it
+ *  (404: not there, or it failed). */
+export async function opRegistrationStatus(env: Env, domain: string): Promise<CfAnswer<Workflow>> {
+  const r = await opRegistration(env, domain);
+  if (!r.ok || !r.result) return { ...r, result: null };
+  if ((r.result as { waits?: true }).waits) return { ok: true, status: 200, result: { state: "action_required", error: { message: WAITS } } };
+  return { ok: true, status: 200, result: r.result.status === "active" ? { state: "succeeded", context: { domain_name: domain, registration: r.result } } : { state: "in_progress" } };
 }
 
 /** Renew for a year, now (paid from our balance; can't be undone). */

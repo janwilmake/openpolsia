@@ -5,8 +5,10 @@
 // Stripe's Checkout page after the purchase form.
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
-import { DOMAIN_SALES, DRA_URL, MARGIN_TEXT, REGISTRANT_RIGHTS_URL, STATE_HINT, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
-import { NL_TERMS_URL, type TransferInRow, type TransferInView } from "../domain-openprovider";
+import { DOMAIN_SALES, DRA_URL, NL_TERMS_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, marginText, maxYears, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
+import { atOpenprovider, registrarCompany } from "../openprovider";
+import { needsOrganization } from "../registrar";
+import type { TransferInRow, TransferInView } from "../domain-openprovider";
 import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
 import { accountNav } from "../../../platform/pages/account-nav";
@@ -140,6 +142,7 @@ function buySection(companyId: string, b: BuyView): string {
   if (!q.available) return `<div class="box bad"><h2>${e(q.domain)}</h2><p>Not available: ${e(q.reason)}.</p></div>`;
   if (b.refusal) return `<div class="box bad"><h2>${e(q.domain)}</h2><p>${e(b.refusal)}</p></div>`;
   const f = (k: string) => e(b.form[k] || "");
+  const nl = atOpenprovider(q.domain);
   const vat = b.tax ? " excl. VAT" : "";
   const price = usd(priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents);
   const pageUrl = `/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(q.domain)}&amp;years=${b.years}`;
@@ -149,13 +152,13 @@ function buySection(companyId: string, b: BuyView): string {
 <label><input type="radio" name="registrant" value="self"${client ? "" : " checked"}>${mine}</label>
 <label><input type="radio" name="registrant" value="client"${client ? " checked" : ""}>The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then).</label></fieldset>`;
   const terms = `<ul class="legal">
-<li>Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
-<li>Price: ${MARGIN_TEXT}, the same each year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
+<li>Registered at ${nl ? `${registrarCompany(q.domain)}, a registrar of SIDN, the .nl registry,` : "Cloudflare, Inc., the ICANN-accredited registrar,"} in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
+<li>Price: ${marginText(q.domain)}${nl ? "; a renewal follows their price in euros" : ", the same each year"}${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
-<li>Moving it to another registrar: possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN); ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
-<li>WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days. <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
+<li>Moving it to another registrar: ${nl ? "at any time" : `possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN)`}; ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
+<li>${nl ? "The holder's details go to Openprovider and SIDN; SIDN decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link." : "WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days."} <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
 </ul>
-<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.</label>`;
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${nl ? `I agree to SIDN's <a href="${e(NL_TERMS_URL)}" target="_blank" rel="noopener">general terms and conditions for .nl registrants</a>.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>`;
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
 <p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
@@ -178,14 +181,14 @@ ${terms}
 ${buy}
 </form></div>`;
   }
-  const options = Array.from({ length: DOMAIN_SALES.maxYears }, (_, i) => i + 1)
+  const options = Array.from({ length: maxYears(q.domain) }, (_, i) => i + 1)
     .map((n) => `<option value="${n}"${n === b.years ? " selected" : ""}>${n} year${n > 1 ? "s" : ""}: ${usd(priceFor(q.regCostCents, q.renewalCostCents, n).priceCents)}${vat}</option>`)
     .join("");
   return `${head}
 <div class="row one"><label>Term<select name="years">${options}</select></label></div>
 ${choice("Yours")}
 <p class="muted" style="margin-top:12px">Registrant (the domain is theirs: these details go to the registrar and the registry)</p>
-<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>Organization (optional)<input name="organization" maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
+<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>${needsOrganization(q.domain) ? "Organization (or your own full name)" : "Organization (optional)"}<input name="organization"${needsOrganization(q.domain) ? " required" : ""} maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
 <div class="row"><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email" value="${f("email")}"></label><label>Phone, with country code<input name="phone" required maxlength="30" autocomplete="tel" placeholder="+31 6 12345678" value="${f("phone")}"></label></div>
 <div class="row one"><label>Street and number<input name="street" required maxlength="200" autocomplete="street-address" value="${f("street")}"></label></div>
 <div class="row"><label>City<input name="city" required maxlength="100" autocomplete="address-level2" value="${f("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" autocomplete="postal-code" value="${f("postal_code")}"></label></div>

@@ -23,7 +23,7 @@
 // Not in the API (beta): renewals by call, transfers out, contact updates.
 // Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
 import type { Env } from "../../platform/types";
-import { atOpenprovider, openproviderConfigured, opRegistration, opRegistrations, opRenewalFee, opSetAutoRenew } from "./openprovider";
+import { atOpenprovider, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -105,6 +105,8 @@ export interface DomainCheck {
 
 /** POST domain-check: 1 to 20 names. */
 export async function checkDomains(env: Env, sandbox: boolean, names: string[]): Promise<CfAnswer<{ domains: DomainCheck[] }>> {
+  // (our callers ask for one ending at a time, or for none of Openprovider's)
+  if (!sandbox && openproviderConfigured(env) && names.length && names.every(atOpenprovider)) return opCheck(env, names.slice(0, 20));
   const p = await registrarPath(env, sandbox, "/domain-check");
   if (!p) return noAccount();
   return call(env, "POST", p, { domains: names.slice(0, 20) });
@@ -193,11 +195,24 @@ export function contactBody(c: RegistrantContact) {
   };
 }
 
+/** Cloudflare refuses a .uk holder without an organization ("missing required
+ *  properties: organization", 20 December 2026): asked before paying. */
+export const needsOrganization = (domain: string): boolean => domain.toLowerCase().endsWith(".uk");
+
 /** POST registrations: bills our account's card (not in the sandbox). The
  *  founder is the registrant; WHOIS privacy where the registry allows it;
  *  auto-renew on (domain-sales.ts charges the founder before Cloudflare
  *  does, and turns it off when that fails). */
-export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact }): Promise<CfAnswer<Workflow>> {
+export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact; madeZone?: (id: string) => Promise<unknown> }): Promise<CfAnswer<Workflow>> {
+  if (!sandbox && atOpenprovider(o.domain)) {
+    // Its DNS is ours: the zone first, for its nameservers
+    const f = await findRegistrarZone(env, o.domain);
+    const made = f.ok && !f.zone ? await createZone(env, o.domain) : null;
+    if (made?.result?.id) await o.madeZone?.(made.result.id);
+    const z = (f.ok && f.zone) || made?.result;
+    if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { message: `Its DNS zone couldn't be made right now (${(!f.ok && f.error) || made?.error?.message || "no nameservers"}).` } };
+    return opRegister(env, { domain: o.domain, contact: o.contact, nameServers: z.name_servers });
+  }
   const p = await registrarPath(env, sandbox, "/registrations");
   if (!p) return noAccount();
   return call(env, "POST", p, {
@@ -211,6 +226,7 @@ export async function registerDomain(env: Env, sandbox: boolean, o: { domain: st
 
 /** GET registration-status (404: no workflow for the domain). */
 export async function registrationStatus(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Workflow>> {
+  if (!sandbox && atOpenprovider(domain)) return opRegistrationStatus(env, domain);
   const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}/registration-status`);
   if (!p) return noAccount();
   return call(env, "GET", p);
