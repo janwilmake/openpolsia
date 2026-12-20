@@ -78,6 +78,8 @@ export interface Item {
   post?: (x: Extra) => string;
   /** A live Stripe request: what it sends, from the request itself */
   facts?: string[];
+  /** It only puts something on sale: no passkey (stripe-sell.ts) */
+  sells?: boolean;
 }
 
 /** Posts shown in full in the list; more than these have Review */
@@ -133,6 +135,7 @@ async function items(env: Env, userId: string): Promise<Item[]> {
     let askedBy = r.asked_by || "";
     let review = needsOwnCheck(r);
     let facts: string[] | undefined;
+    let sells: boolean | undefined;
     if (r.kind === "card") {
       const card = (await cardsOf(r)).find((c) => c.id === r.card_id);
       const action = String((card?.payload as any)?._action || "");
@@ -146,9 +149,10 @@ async function items(env: Env, userId: string): Promise<Item[]> {
       if (action === "stripe_live_request") {
         const v = approvalView(r.company_name, card);
         facts = [...v.amounts, ...v.what].slice(0, 6);
+        sells = v.sells;
       }
     }
-    out.push({ id: r.id, title, company: r.company_name, askedBy, created: r.created_at, expires: r.expires_at, review, seen: await seenOf(r), facts });
+    out.push({ id: r.id, title, company: r.company_name, askedBy, created: r.created_at, expires: r.expires_at, review, seen: await seenOf(r), facts, sells });
   }
   return out;
 }
@@ -178,7 +182,7 @@ export function inboxPage(top: string, list: Item[], banner: string, done: strin
         ? `<p class="can">Expired: ask your AI again if you still want it.</p>${many ? `<div class="actions">${x.later}</div>` : ""}`
         : `${i.facts?.length ? `<ul class="gone">${i.facts.map((f) => `<li>${e(f)}</li>`).join("")}</ul>` : ""}${
             i.review
-              ? `${banner}<form method="get" action="${path}"><button type="submit" class="primary">Review</button>${x.later}</form>`
+              ? `${i.sells ? "" : banner}<form method="get" action="${path}"><button type="submit" class="primary">Review</button>${x.later}</form>`
               : `${banner}<form method="post" action="${path}">${seenField(i.seen)}${x.fields}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Approve</button><button type="submit" name="decision" value="reject" class="no" title="Decline">Decline</button>${x.later}</div></form><p class="foot"><a href="${path}">Details</a></p>`
           }`;
     const left = list.length;

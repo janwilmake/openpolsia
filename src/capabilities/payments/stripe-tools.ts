@@ -51,6 +51,7 @@ import {
 import { BIG_VOLUME_TEXT, FEE_BPS, flatFeeOn, feeText, feeTextNow } from "./fee";
 import { BRACKETS_TEXT, bracketNote } from "./fee-tiers";
 import { handleStripeApi, stripeError, whyNotLive, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
+import { sellsOnly } from "./stripe-sell";
 import { isImageTitle } from "../files/images";
 import { filePathError } from "../files/files";
 import { moneyText as money } from "./stripe-connect";
@@ -691,6 +692,8 @@ async function sendStripeRequest(
   // A live write: held for the founder (a card), never sent from here
   const holds = mode === "live" && method !== "GET";
   let held: { cardId: string; existing: boolean } | null = null;
+  // It only puts something on sale: the founder's click, without a passkey
+  let sells = false;
   // The founder's own account for a company only they are in (stripe-owner.ts): the company's own record of who was in it
   const alone = () => onlyItsOwner(c.env!.DB, c.sql, c.companyId);
   const res = await handleStripeApi(
@@ -715,6 +718,7 @@ async function sendStripeRequest(
             const out = await holdLiveRequest({ sql: c.sql, env: c.env!, companyId: c.companyId, slug: c.slug(), onCard: () => c.onDataChange?.("card"), linkOrigin: c.linkOrigin }, h, holder, "mcp");
             if ("error" in out) return stripeError(out.status, out.error);
             held = out;
+            sells = sellsOnly(h);
             return stripeError(403, "Waiting for the founder's approval.", { code: "approval_required" });
           }
         }
@@ -730,7 +734,7 @@ async function sendStripeRequest(
       request: `${method} ${path.split("?")[0]}`,
       note: `${existing ? "This exact request was already waiting for the founder; nothing new was made. " : ""}Not sent: a live ${method} waits for the founder's approval. ${
         "url" in link
-          ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to ${linkSite(link.url).brand.name}, check exactly what is sent and click Confirm; then it runs once. Confirming needs their passkey; it also waits on their approvals page${link.approvals ? ` (${link.approvals.inbox})` : ""} for 7 days.`
+          ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to ${linkSite(link.url).brand.name}, check exactly what is sent and click Confirm; then it runs once. ${sells ? "It only puts something on sale, so it needs no passkey" : "Confirming needs their passkey"}; it also waits on their approvals page${link.approvals ? ` (${link.approvals.inbox})` : ""} for 7 days.`
           : `${link.error} decideApproval approve with this card id gives the founder a confirm link.`
       } Say in one line what it does (amount and currency, who). Don't send it again; listApprovals with decided: true shows its result once the founder confirmed it.`
     };

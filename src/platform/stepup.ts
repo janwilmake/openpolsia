@@ -1,6 +1,7 @@
 // The founder's passkey step-up for approving what an AI can't approve
 // itself (confirmations.ts; decision of 15 December 2026, after a security
-// review and prompt-injection research): a live Stripe write, an app's live
+// review and prompt-injection research): a live Stripe write (not one
+// that only puts something on sale: stripe-sell.ts), an app's live
 // rule, ads, a handover or an admin invite, a delete that can't be undone,
 // and turning "Confirm in the chat" on (account-routes.ts).
 //
