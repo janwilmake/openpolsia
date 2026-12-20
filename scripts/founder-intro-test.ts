@@ -295,6 +295,9 @@ await test("the caps and what isn't a link: refused, without repeating it", asyn
   assert.equal(row(), undefined);
   assert.equal((await intro(ada, { intro: "x".repeat(600) })).isError, false);
   assert.equal(introLink("linkedin.com/in/ada"), "https://linkedin.com/in/ada");
+  assert.equal(introLink("my_name.tumblr.com"), "https://my_name.tumblr.com/", "an underscore in front of the domain");
+  assert.equal(introLink("https://my_shop.example/"), null, "no registered domain has an underscore");
+  assert.equal(introLink("www.my_shop.example"), null);
 });
 
 await test("only theirs: another account and a member see their own; not in the log", async () => {
