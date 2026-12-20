@@ -131,6 +131,10 @@ export interface RegistrantContact {
   postalCode: string;
   /** ISO 3166-1 alpha-2, e.g. NL */
   countryCode: string;
+  /** The company's numbers, only for an ending that asks them (openprovider.ts
+   *  holderNumbers), kept with that purchase and not in the saved details */
+  registrationNumber?: string;
+  vatNumber?: string;
 }
 
 export interface Registration {

@@ -91,7 +91,7 @@ import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { CONFIRM_DAYS, askRegistrant, registrantProof, registrantState, type RegistrantProof } from "./registrant-email";
-import { OP_NO_BALANCE, ZONE_NEW, atOpenprovider, endingOf, holderProblem, opBalance, openproviderOpen, registrarCompany, registrarOf } from "./openprovider";
+import { OP_NO_BALANCE, ZONE_NEW, atOpenprovider, endingOf, holderNumbers, holderProblem, numbersAsked, opBalance, openproviderOpen, registrarCompany, registrarOf } from "./openprovider";
 import {
   addDns,
   checkDomains,
@@ -568,6 +568,8 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   const el = await eligibility(env, o.companyId);
   const out = {
     ...(needs.minYears > years ? { minYears: needs.minYears } : {}),
+    ...(nl?.companyOnly ? { holder: `sold to companies only${numbersAsked(c.domain) ? `: the page asks ${numbersAsked(c.domain)}` : ""}` } : {}),
+    ...(nl?.before ? { registering: nl.before } : {}),
     ...(needs.organization ? { holder: "needs an organization in the holder's details: the company's name, or the holder's own full name" } : {}),
     domain: q.domain,
     available: true,
@@ -655,7 +657,7 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
     payment_intent_data: { metadata: tax ? { ...o.metadata, net_cents: String(o.cents) } : o.metadata, description: o.description, setup_future_usage: "off_session" as const },
     metadata: o.metadata,
     invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
-    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at ${registrarOf(o.metadata.domain || "")} in your name right after payment. Not refundable once registered; refunded at once if registration fails.`.slice(0, 1200) } },
+    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at ${registrarOf(o.metadata.domain || "")} in your name ${endingOf(o.metadata.domain || "")?.before ? "once its registry has approved it" : "right after payment"}. Not refundable once registered; refunded at once if registration fails.`.slice(0, 1200) } },
     expires_at: Math.floor(Date.now() / 1000) + DOMAIN_SALES.checkoutMinutes * 60 + 60,
     success_url: o.successUrl,
     cancel_url: o.cancelUrl
@@ -829,6 +831,8 @@ export async function startPurchase(
     contact = saved ? { contact: contactOf(saved) } : { error: "The saved company details are incomplete: fill in the form." };
   } else contact = cleanContact(o.form);
   if ("error" in contact) return { ok: false, error: contact.error };
+  // The company's numbers, where the ending asks them: only for this purchase
+  contact = { contact: { ...contact.contact, ...holderNumbers(c.domain, contact.contact.countryCode, { registration: o.form.registration_number, vat: o.form.vat_number }) } };
   // What the registry would refuse, before anything is paid
   const refused = atOpenprovider(c.domain)
     ? holderProblem(contact.contact, c.domain)
@@ -1466,7 +1470,13 @@ async function afterWorkflow(env: Env, row: RegRow, w: Workflow): Promise<void> 
   if (w.state === "failed" || w.state === "blocked") return giveUp(env, row, String(w.error?.message || `registration ${w.state}`));
   // Taken by Openprovider: if it is gone later, the registry refused it
   // (followRegistration), and asking again would pay for it again
-  if (atOpenprovider(row.domain)) await env.DB.prepare(`UPDATE domain_registration SET cf_status = 'requested' WHERE id = ? AND state = 'registering'`).bind(row.id).run();
+  if (atOpenprovider(row.domain)) {
+    const first = await env.DB.prepare(`UPDATE domain_registration SET cf_status = 'requested' WHERE id = ? AND state = 'registering' AND COALESCE(cf_status, '') != 'requested' RETURNING id`).bind(row.id).first();
+    const before = endingOf(row.domain)?.before;
+    // Takes days, or waits for the holder: the founder hears it once
+    if (first && before && w.state === "in_progress")
+      await emailFounder(env, row, `${row.domain} is being registered`, [`Your payment is in and the registration is asked for at ${registrarCompany(row.domain)}.`, before, `We email you when it is registered. The domain page: ${pageUrl(env, row)}`], `domain-requested-${row.id}`);
+  }
   if (w.state === "action_required") {
     await alertOwner(
       env,
@@ -1490,9 +1500,9 @@ export async function followRegistration(env: Env, row: RegRow, now = Date.now()
   if (row.state !== "registering") return;
   const sandbox = row.sandbox === 1;
   const s = await registrationStatus(env, sandbox, row.domain);
-  // Nothing final after a day: the owner looks
+  // Nothing final after a day (or the days its registry takes): the owner looks
   const stuck = async () => {
-    if (!row.registering_at || now - Date.parse(row.registering_at) <= DAY) return;
+    if (!row.registering_at || now - Date.parse(row.registering_at) <= DAY * (endingOf(row.domain)?.days || 1)) return;
     await alertOwner(env, `domain_stuck:${row.id}`, `Domain ${row.domain}: registration stuck`, `<p>Registering since ${escapeHtml(row.registering_at)}. Check it at ${registrarOf(row.domain)}; refund the founder if it isn't there.</p>`, DAY);
   };
   if (s.ok && s.result) {
