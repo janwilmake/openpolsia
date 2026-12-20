@@ -329,7 +329,7 @@ function dnsSection(base: string, domain: string, brandName: string, dns: RegIte
 function regSection(companyId: string, item: RegItem, retry = false, brandName = DEFAULT_BRAND.name): string {
   const v = item.view;
   const base = `/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(v.domain)}`;
-  const state = STATE_WORDS[v.state] || v.state;
+  const state = v.checking ? "Being checked" : STATE_WORDS[v.state] || v.state;
   const chip = `<span class="pill${v.state === "registered" ? "" : v.state === "failed" || v.state === "refunded" || v.state === "lapsed" ? " bad" : " off"}">${e(state)}</span>${v.sandbox ? ` <span class="pill off">Sandbox</span>` : ""}`;
   // One line: when it ends, auto-renew, the renewal (a long renewal note on its own line)
   const renewal = v.renewal === undefined || v.renewal === "off" ? "" : v.renewal.startsWith("paid for ") ? "renewal paid" : v.renewal.startsWith("$") ? `renews: ${v.renewal}` : "";
@@ -341,6 +341,7 @@ function regSection(companyId: string, item: RegItem, retry = false, brandName =
     v.cloudflareStatus && v.cloudflareStatus !== "active" ? `${registrarOf(v.domain)}: ${v.cloudflareStatus}` : ""
   ].filter(Boolean);
   const lines: string[] = [];
+  if (v.checking) lines.push(`<p class="rg-line">${e(v.checking)}</p>`);
   if (facts.length) lines.push(`<p class="rg-line">${facts.map((f, n) => (n ? e(f) : e(f.charAt(0).toUpperCase() + f.slice(1)))).join(" · ")}</p>`);
   if (longRenewal) lines.push(`<p class="rg-line">Renewal: ${e(longRenewal)}</p>`);
   if (v.connected !== undefined)

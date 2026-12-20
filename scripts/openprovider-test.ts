@@ -13,9 +13,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
 import { carryOutRenewals, checkOpenproviderBalance, closeTransferIn, startTransferIn, transferInTick, transferInView } from "../src/capabilities/domains/domain-openprovider";
-import { checkNameForAi, agentBuyDomain, domainSalesTick, checkoutParams, domainStripe, followRegistration, reconcileRegistrations, refreshRegistrations, refundPurchase, registerPaid, regView, startPurchase, requestTransferOut, settlePurchase, type RegRow } from "../src/capabilities/domains/domain-sales";
+import { handleDomainSaleEvent, checkNameForAi, agentBuyDomain, domainSalesTick, checkoutParams, domainStripe, followRegistration, reconcileRegistrations, refreshRegistrations, refundPurchase, registerPaid, regView, startPurchase, requestTransferOut, settlePurchase, type RegRow } from "../src/capabilities/domains/domain-sales";
 import { ENDINGS, atOpenprovider, forgetOpenproviderLogin, holderNumbers, holderProblem, openEndings, opDate, streetParts } from "../src/capabilities/domains/openprovider";
-import { importRegistration } from "../src/capabilities/domains/domain-admin";
+import { handleDomainsAdmin, importRegistration } from "../src/capabilities/domains/domain-admin";
 import { brandOfHost, brandText } from "../src/platform/brand";
 import { keepsOf, choiceProblem } from "../src/mcp/delete-keeps";
 import { runDomainsTool } from "../src/mcp/mcp-domains";
@@ -73,6 +73,10 @@ interface Fake {
   /** Names its list leaves out for a moment */
   hidden?: string[];
   zoneStatus?: string | null;
+  /** The zone's own date, as Cloudflare gives it */
+  zoneMade?: string;
+  /** Openprovider's check of a name fails */
+  checkDown?: boolean;
   records?: any[];
   /** The domain has a DNS zone already */
   zone: boolean;
@@ -138,7 +142,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       op.records = (op.records || []).filter((r: any) => r.id !== url.pathname.split("/").at(-1));
       return ok({});
     }
-    if (url.pathname.endsWith("/zones/z1") && method === "GET") return op.zone ? ok({ id: "z1", name: op.calls.find((c) => c.method === "ZONE")?.path, status: op.zoneStatus || "active" }) : new Response(JSON.stringify({ success: false, errors: [{ code: 1001, message: "no zone" }], result: null }), { status: 404 });
+    if (url.pathname.endsWith("/zones/z1") && method === "GET") return op.zone ? ok({ id: "z1", name: op.calls.find((c) => c.method === "ZONE")?.path, status: op.zoneStatus || "active", ...(op.zoneMade ? { created_on: op.zoneMade } : {}) }) : new Response(JSON.stringify({ success: false, errors: [{ code: 1001, message: "no zone" }], result: null }), { status: 404 });
     if (url.pathname.endsWith("/zones/z1") && method === "DELETE") {
       op.calls.push({ method: "UNZONE", path: "z1", body });
       op.zone = false;
@@ -169,6 +173,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     return said(0, { results: list.map(shown), total: list.length });
   }
   if (p === "/domains/check") {
+    if (op.checkDown) return said(11, null, 500, "The registry is down");
     // (a name whose request failed is free again: ordering it twice is possible)
     const n = `${body.domains[0].name}.${body.domains[0].extension}`;
     return said(0, { results: [{ domain: n, status: op.domains.some((d) => d.name === n && d.status !== "FAI" && d.status !== "DEL") ? "active" : "free", is_premium: n === "duur.nl", price: op.price ? { reseller: op.price, product: { currency: "USD", price: 99 } } : undefined }] });
@@ -634,6 +639,14 @@ await test("auto-renew, the daily refresh and the lists of both registrars", asy
   await refreshRegistrations(env);
   assert.equal(reg("bakker.nl").state, "registered");
   assert.deepEqual((await reconcileRegistrations(env))!.missing, []);
+  // One of Openprovider's without a row, and one of ours it doesn't list: named with their registrar
+  add("verdwaald.nl", { created: opStamp(Date.now()) });
+  const before = op.emails.length;
+  const r = (await reconcileRegistrations(env))!;
+  assert.deepEqual(r.orphans, ["verdwaald.nl"]);
+  const alert = op.emails.slice(before).find((m) => /^Domains: 1 at the registrar without a row here/.test(m.subject))!;
+  assert.ok(/verdwaald\.nl \(Openprovider\)/.test(alert.text) && !/\(Cloudflare\)/.test(alert.text) && !/in Cloudflare/.test(alert.subject), alert.subject + alert.text);
+  op.domains = op.domains.filter((d) => d.name !== "verdwaald.nl");
   op.down = true;
   const silent = (await listRegistrations(env, false))!;
   assert.deepEqual([listCovers(silent, false, "bakker.nl"), listCovers(silent, false, "bakker.com")], [false, true], "no answer is never 'not there', and says nothing about Cloudflare's");
@@ -1530,7 +1543,7 @@ await test("the zone for a paid order isn't ready: quiet at first, the owner hea
 });
 
 await test("registered, its zone still pending after an hour and a half: the owner hears, once; not for an active one, a moved in or an old one", async () => {
-  const told = () => op.emails.filter((m) => /its DNS doesn't work after an hour and a half/.test(m.subject));
+  const told = () => op.emails.filter((m) => /its DNS doesn't work an hour and a half after its zone was made/.test(m.subject));
   op.zoneStatus = "pending";
   await paid();
   assert.equal(reg("nieuw.nl").state, "registered");
@@ -1556,6 +1569,34 @@ await test("registered, its zone still pending after an hour and a half: the own
   db.exec("DELETE FROM alert_log; UPDATE domain_registration SET imported_at = '2026-12-01'");
   await at(2 * 3600_000);
   assert.equal(told().length, 2, "moved in: not this");
+});
+
+await test("the zone still pending after registration counts from the first try at the zone, not from the registration; a slow ending from its registration", async () => {
+  const told = () => op.emails.filter((m) => /its DNS doesn't work an hour and a half after its zone was made/.test(m.subject)).length;
+  const now = Date.now();
+  const iso = (ago: number) => new Date(now - ago * 60_000).toISOString();
+  const check = async (d: string, o: { paid: number; made?: number; registered: number }) => {
+    reset();
+    db.exec("DELETE FROM alert_log");
+    op.zoneStatus = "pending";
+    op.records = [{ id: "r1", type: "CNAME", name: d, content: "fallback.openpolsia.com" }];
+    await paid(d, ACME);
+    assert.equal(reg(d).state, "registered", d);
+    op.zoneMade = o.made === undefined ? undefined : iso(o.made);
+    db.prepare("UPDATE domain_registration SET paid_at = ?, registering_at = ?, connected_at = ?").run(iso(o.paid), iso(o.registered), iso(o.registered));
+    await domainSalesTick(env, now);
+    return told();
+  };
+  // Zone made 100 minutes ago with the payment, registered 30 minutes ago (.de: the zone first)
+  assert.equal(await check("nieuw.de", { paid: 100, made: 100, registered: 30 }), 1);
+  assert.equal(await check("nieuw.de", { paid: 80, made: 80, registered: 30 }), 0);
+  // A zone from before the payment (moved here earlier): from the payment
+  assert.equal(await check("nieuw.de", { paid: 100, made: 900, registered: 30 }), 1);
+  // The zone made later than the payment (the tries before were about something else): from the zone
+  assert.equal(await check("nieuw.de", { paid: 300, made: 60, registered: 30 }), 0);
+  // Registration takes days there: from the registration
+  assert.equal(await check("nieuw.sk", { paid: 3 * 24 * 60, made: 3 * 24 * 60, registered: 30 }), 0);
+  assert.equal(await check("nieuw.sk", { paid: 3 * 24 * 60, made: 3 * 24 * 60, registered: 100 }), 1);
 });
 
 await test("the answer to an order lost and hidden from one look: not ordered again, not refunded", async () => {
@@ -1621,6 +1662,114 @@ await test("an order without an answer, then the name is taken: never refunded b
   db.exec("UPDATE domain_registration SET state = 'paid', payment_intent_id = 'pi_1'");
   await registerPaid(env, reg("nieuw.nl"));
   assert.deepEqual([reg("nieuw.nl").state, refunds.length], ["refunded", before + 2]);
+});
+
+// An order without an answer, its founder refunded outside our code
+const heldOrder = async () => {
+  reset();
+  op.register = "lost";
+  await paid();
+  db.prepare(`INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, payment_intent_id, created_at) VALUES ('dp_1', ?, 'purchase', 'succeeded', 542, 'pi_1', ?)`).run(reg("nieuw.nl").id, new Date().toISOString());
+  op.hidden = ["nieuw.nl"];
+  for (let i = 0; i < 5; i++) {
+    const t = Date.parse(reg("nieuw.nl").registering_at!);
+    await followRegistration(env, reg("nieuw.nl"), t + QUARTER);
+    await followRegistration(env, reg("nieuw.nl"), t + 2 * QUARTER);
+  }
+  assert.deepEqual([reg("nieuw.nl").state, reg("nieuw.nl").cf_status], ["registering", "no_answer"]);
+};
+/** Everything the tick does for a day: nothing for a closed order */
+const aDayOfTicks = async () => {
+  op.hidden = [];
+  op.domains = [];
+  db.exec("DELETE FROM alert_log");
+  op.emails = [];
+  const calls = op.calls.length;
+  for (let h = 1; h <= 24; h++) await domainSalesTick(env, Date.now() + h * 3600_000);
+  return { posted: op.calls.slice(calls).filter((c) => c.method === "POST" && c.path === "/domains").length, emails: op.emails.filter((m) => /nieuw\.nl/.test(m.subject)).length };
+};
+const refundEvent = (o: Record<string, unknown> = {}) => handleDomainSaleEvent(env, { type: "charge.refunded", data: { object: { id: "ch_1", payment_intent: "pi_1", refunded: true, amount_refunded: 542, refunds: { data: [{ id: "re_hand" }] }, ...o } } });
+
+await test("an order without an answer, refunded by hand in Stripe: closed, never ordered, no more checks or emails; the owner's email says so", async () => {
+  await heldOrder();
+  const maybe = op.emails.find((m) => /maybe ours/.test(m.subject))!;
+  assert.match(maybe.text, /The refund closes the order: nothing is checked, emailed or ordered for it after that\. Refunded another way: close it with POST \/admin\/api\/domains\/order-close/);
+  // A part refunded: nothing closes
+  assert.equal(await refundEvent({ refunded: false, amount_refunded: 100 }), true);
+  assert.equal(reg("nieuw.nl").state, "registering");
+  op.emails = [];
+  assert.equal(await refundEvent(), true);
+  assert.deepEqual([reg("nieuw.nl").state, reg("nieuw.nl").refund_id], ["refunded", "re_hand"]);
+  assert.ok(op.emails.some((m) => /refunded by hand, the order is closed/.test(m.subject)));
+  assert.equal(q(`SELECT amount_cents FROM domain_payment WHERE kind = 'refund' AND payment_intent_id = 'pi_1'`)[0].amount_cents, 542);
+  // Stripe sends it again: nothing more
+  op.emails = [];
+  await refundEvent();
+  assert.equal(op.emails.length, 0);
+  assert.deepEqual(await aDayOfTicks(), { posted: 0, emails: 0 });
+  assert.equal(reg("nieuw.nl").state, "refunded");
+  // Not an order that is registered, or that the registry has: the owner decides, as before
+  reset();
+  op.register = "REQ";
+  await paid();
+  db.prepare(`INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, payment_intent_id, created_at) VALUES ('dp_2', ?, 'purchase', 'succeeded', 542, 'pi_1', ?)`).run(reg("nieuw.nl").id, new Date().toISOString());
+  await refundEvent();
+  assert.equal(reg("nieuw.nl").state, "registering");
+  assert.ok(op.emails.some((m) => /a payment was refunded/.test(m.subject)));  // Registered, even without a status of the registrar: not closed
+  db.exec("UPDATE domain_registration SET state = 'registered', cf_status = NULL");
+  await refundEvent();
+  assert.equal(reg("nieuw.nl").state, "registered");
+});
+
+await test("an order without an answer, refunded another way: the admin closes it (order-close), the same", async () => {
+  await heldOrder();
+  const close = (domain: string) => handleDomainsAdmin(new Request("https://openpolsia.com/admin/api/domains/order-close", { method: "POST", body: JSON.stringify({ domain }) }), env, new URL("https://openpolsia.com/admin/api/domains/order-close"));
+  assert.equal((await close("ander.nl"))!.status, 404);
+  const r = await close("nieuw.nl");
+  assert.equal(r!.status, 200);
+  assert.deepEqual([reg("nieuw.nl").state, reg("nieuw.nl").error], ["refunded", "not registered: refunded another way"]);
+  assert.equal((await close("nieuw.nl"))!.status, 404, "once");
+  assert.deepEqual(await aDayOfTicks(), { posted: 0, emails: 0 });
+  // A registered one isn't closed
+  reset();
+  await paid();
+  assert.equal((await close("nieuw.nl"))!.status, 404);
+  assert.equal(reg("nieuw.nl").state, "registered");
+});
+
+await test("an order without an answer whose name can't be checked: the owner hears at most daily, no refund is promised; the founder reads it is being checked", async () => {
+  reset();
+  const r0 = refunds.length;
+  op.register = "lost";
+  await paid();
+  const first = op.emails.find((m) => /paid, not registered yet/.test(m.subject))!;
+  assert.ok(/if it is taken, or can't be checked, it may be ours/.test(first.text) && !/then the founder is refunded\./.test(first.text), first.text);
+  op.hidden = ["nieuw.nl"];
+  op.checkDown = true;
+  const unknown = () => op.emails.filter((m) => /maybe ours, and its name can't be checked/.test(m.subject)).length;
+  let t = Date.now();
+  for (let i = 0; i < 12; i++) await domainSalesTick(env, (t += QUARTER));
+  assert.deepEqual([reg("nieuw.nl").state === "registering" || reg("nieuw.nl").state === "paid", refunds.length > r0, unknown()], [true, false, 1]);
+  // A day on: again, once
+  db.exec("DELETE FROM alert_log");
+  for (let i = 0; i < 4; i++) await domainSalesTick(env, (t += QUARTER));
+  assert.equal(unknown(), 2);
+  // The founder: being checked, not "Registering", on the page, its banner and for their AI
+  const h = (await page("/dashboard/c1/domains")).html;
+  assert.ok(/<span class="pill off">Being checked<\/span>/.test(h) && /got no clear answer, so we are checking with the registrar/.test(h) && !/>Registering</.test(h), h.slice(h.indexOf("nieuw.nl"), h.indexOf("nieuw.nl") + 800));
+  assert.match(regView(reg("nieuw.nl")).checking!, /you aren't charged twice|You aren't charged twice/);
+  // Before its tries are used up: Registering
+  reset();
+  op.register = "lost";
+  await paid();
+  op.hidden = ["nieuw.nl"];
+  // (looked for twice and ordered again: no answer known, tries left)
+  t = Date.parse(reg("nieuw.nl").registering_at!);
+  await followRegistration(env, reg("nieuw.nl"), t + QUARTER);
+  await followRegistration(env, reg("nieuw.nl"), t + 2 * QUARTER);
+  assert.deepEqual([reg("nieuw.nl").cf_status, reg("nieuw.nl").attempts], ["no_answer", 2]);
+  assert.equal(regView(reg("nieuw.nl")).checking, undefined);
+  assert.match((await page("/dashboard/c1/domains")).html, />Registering</);
 });
 
 await test("one it took, not found twice within minutes: not refunded; five minutes on it is", async () => {

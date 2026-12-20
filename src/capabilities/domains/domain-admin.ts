@@ -9,6 +9,9 @@
 //        A report only: nothing charged, stored or changed at Cloudflare
 //   POST /admin/api/domains/transfer-in-close {domain}: closes a move in from
 //        another registrar that will never end (domain-openprovider.ts)
+//   POST /admin/api/domains/order-close {domain}: closes a purchase whose
+//        order got no answer, when its founder was refunded outside Stripe's
+//        refund (domain-sales.ts closeRefundedOrder)
 //   POST /admin/api/domains/copy-dns       {domain, sourceToken, apply?}: the
 //        zone's records from the source account into a zone in the registrar
 //        account (made on apply). A dry run by default: the diff. The token
@@ -39,7 +42,7 @@ import { parse } from "tldts";
 import { noStoreJson as json, type Env } from "../../platform/types";
 import { completeIdentity } from "../../platform/company-identity";
 import { pricingV3BillingOn } from "../../platform/pricing";
-import { DOMAIN_SALES, connectBought, contactOf, endingRenewalCost, isoOf, liveReg, newPurchaseId, regView, renewalPriceCents, toCents, txtText, unclaimedRegistrations, withMargin, type RegRow } from "./domain-sales";
+import { DOMAIN_SALES, closeRefundedOrder, connectBought, contactOf, endingRenewalCost, isoOf, liveReg, newPurchaseId, regView, renewalPriceCents, toCents, txtText, unclaimedRegistrations, withMargin, type RegRow } from "./domain-sales";
 import {
   addDns,
   checkDomains,
@@ -96,6 +99,12 @@ export async function handleDomainsAdmin(request: Request, env: Env, url: URL): 
   if (p === "/admin/api/domains/transfer-in-close") {
     const r = await closeTransferIn(env, body);
     return json(r, r.ok ? 200 : r.status);
+  }
+  if (p === "/admin/api/domains/order-close") {
+    const domain = cleanDomain(body.domain);
+    const row = domain ? await env.DB.prepare(`SELECT id, company_id FROM domain_registration WHERE domain = ? AND state IN ('paid', 'registering') ORDER BY created_at DESC LIMIT 1`).bind(domain).first<{ id: string; company_id: string }>() : null;
+    const closed = row && (await closeRefundedOrder(env, row.id, "refunded another way"));
+    return closed ? json({ ok: true, closed: closed.domain, company: closed.company_id, note: "Closed: not looked for, ordered or emailed about any more. The founder got no email from this." }) : json({ ok: false, error: "No open order of that domain without an answer from the registrar." }, 404);
   }
   if (p === "/admin/api/domains/copy-dns") {
     const r = await copyDns(env, body);

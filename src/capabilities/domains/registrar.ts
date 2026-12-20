@@ -470,7 +470,7 @@ export async function createZone(env: Env, domain: string): Promise<CfAnswer<{ i
 }
 
 /** A zone of the registrar account by id: its status (pending, active, moved) */
-export async function getZone(env: Env, zoneId: string): Promise<CfAnswer<{ id: string; name: string; status?: string; name_servers?: string[] }>> {
+export async function getZone(env: Env, zoneId: string): Promise<CfAnswer<{ id: string; name: string; status?: string; name_servers?: string[]; created_on?: string }>> {
   return call(env, "GET", `/zones/${encodeURIComponent(zoneId)}`);
 }
 
