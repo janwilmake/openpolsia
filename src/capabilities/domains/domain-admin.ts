@@ -7,6 +7,8 @@
 //        imported domains: the stored renewal price against the domain's
 //        own at Cloudflare now, and auto-renew here against Cloudflare's.
 //        A report only: nothing charged, stored or changed at Cloudflare
+//   POST /admin/api/domains/transfer-in-close {domain}: closes a move in from
+//        another registrar that will never end (domain-openprovider.ts)
 //   POST /admin/api/domains/copy-dns       {domain, sourceToken, apply?}: the
 //        zone's records from the source account into a zone in the registrar
 //        account (made on apply). A dry run by default: the diff. The token
@@ -32,6 +34,7 @@
 //        company.
 //   POST /admin/api/domains/edge-deploy, /zone-grant; GET /catchalls: the
 //        catch-all's edge worker and zones (domain-catchall.ts)
+import { closeTransferIn } from "./domain-openprovider";
 import { parse } from "tldts";
 import { noStoreJson as json, type Env } from "../../platform/types";
 import { completeIdentity } from "../../platform/company-identity";
@@ -89,6 +92,10 @@ export async function handleDomainsAdmin(request: Request, env: Env, url: URL): 
   if (p === "/admin/api/domains/import") {
     const r = await importRegistration(env, body);
     return json(r, r.ok ? 200 : (r.status as number) || 400);
+  }
+  if (p === "/admin/api/domains/transfer-in-close") {
+    const r = await closeTransferIn(env, body);
+    return json(r, r.ok ? 200 : r.status);
   }
   if (p === "/admin/api/domains/copy-dns") {
     const r = await copyDns(env, body);

@@ -102,14 +102,20 @@ async function login(env: Env): Promise<string | null> {
 
 const answer = <T>(status: number, code: number | undefined, message: string): CfAnswer<T> => ({ ok: false, status, result: null, error: { code, message } });
 
+/** Code of an answer of ours: the call never left (no login, or Openprovider
+ *  hung a moment ago), so nothing can have started there. */
+export const OP_NOT_SENT = -1;
+
 async function call<T>(env: Env, method: string, path: string, body?: unknown, again = true): Promise<CfAnswer<T>> {
-  if (!openproviderConfigured(env)) return answer(0, undefined, "Openprovider isn't configured.");
-  if (silentUntil > Date.now()) return answer(0, undefined, "Openprovider didn't answer a moment ago.");
+  if (!openproviderConfigured(env)) return answer(0, OP_NOT_SENT, "Openprovider isn't configured.");
+  if (silentUntil > Date.now()) return answer(0, OP_NOT_SENT, "Openprovider didn't answer a moment ago.");
   // Only the path's shape in the log: no names, ids or codes
   const shape = path.split("?")[0].replace(/\d+/g, ":id");
+  let sent = false;
   try {
     const t = await login(env);
-    if (!t) return answer(0, undefined, "Openprovider refused our login.");
+    if (!t) return answer(0, OP_NOT_SENT, "Openprovider refused our login.");
+    sent = true;
     const res = await fetch(API + path, {
       method,
       headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" },
@@ -132,7 +138,7 @@ async function call<T>(env: Env, method: string, path: string, body?: unknown, a
   } catch (e) {
     if ((e as Error)?.name === "TimeoutError") silentUntil = Date.now() + SILENT_MS;
     console.log("openprovider request failed", method, shape, String((e as Error)?.name || "error"));
-    return answer(0, undefined, "Couldn't reach Openprovider.");
+    return answer(0, sent ? undefined : OP_NOT_SENT, "Couldn't reach Openprovider.");
   }
 }
 

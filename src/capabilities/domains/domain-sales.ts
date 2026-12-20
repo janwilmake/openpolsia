@@ -2297,14 +2297,14 @@ async function walletRenewalNotice(env: Env, row: RegRow, why: "short" | "limit"
  * never charged; live rows are, whatever DOMAIN_SALES_SANDBOX says (each
  * call goes to the row's own registrar).
  */
-export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ charged: number; failed: number }> {
+export async function runDomainRenewals(env: Env, now = Date.now(), /** Only this registration (moved in just now) */ only?: string): Promise<{ charged: number; failed: number }> {
   const until = new Date(now + DOMAIN_SALES.renewDays * DAY).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.id AS company_alive, c.user_id AS company_owner FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2 ORDER BY r.expires_at LIMIT 100`
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2 AND (?3 IS NULL OR r.id = ?3) ORDER BY r.expires_at LIMIT 100`
   )
     // Ended already: never charged (Cloudflare renewed it or it lapsed; refreshRegistrations reads which)
-    .bind(new Date(now).toISOString(), until)
+    .bind(new Date(now).toISOString(), until, only ?? null)
     .all<RegRow & { company_alive: string | null; company_owner: string | null }>();
   let charged = 0;
   let failed = 0;

@@ -38,6 +38,8 @@
 #       attach a moved-in registration to a company (research/domain-move-runbook.md);
 #       --auto-renew: its setting in the source account before the move (needed
 #       when Cloudflare says on: a move turns it on)
+#   scripts/opadmin.sh close-transfer-in <domain>
+#       a move in from another registrar that will never end
 #   scripts/opadmin.sh renewal-prices [offset]
 #       imported domains whose stored renewal price (or auto-renew) differs
 #       from Cloudflare's now, 50 at a time; a report only, nothing changed
@@ -247,6 +249,9 @@ case "${1:-}" in
       esac
     done
     api POST /admin/api/domains/import "$(jq -cn --arg d "$domain" --arg c "$company" --arg a "$app" --arg r "$renew" '{domain: $d, company: $c} + (if $a == "" then {} else {app: $a} end) + (if $r == "" then {} else {autoRenew: ($r == "true")} end)')" ;;
+  close-transfer-in)
+    [ -n "${2:-}" ] || { echo "Usage: $0 close-transfer-in <domain>" >&2; exit 1; }
+    api POST /admin/api/domains/transfer-in-close "$(jq -cn --arg d "$2" '{domain: $d}')" ;;
   renewal-prices)
     api GET "/admin/api/domains/renewal-prices?limit=50&offset=$(enc "${2:-0}")" ;;
   edge-deploy)
