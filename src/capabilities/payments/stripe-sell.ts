@@ -71,6 +71,7 @@ export function sellsOnly(held: Partial<HeldRequest> | null | undefined): boolea
     const name = raw.replace(/\[\d*\]/g, "[]");
     if (!names.has(name)) return false;
     if (isAmount(name)) return PAID.test(value);
+    if (/\[(quantity|minimum)\]$/.test(name)) return /^[1-9]\d{0,5}$/.test(value);
     if (name === "after_completion[redirect][url]") return value.startsWith("https://");
     return true;
   });

@@ -2834,6 +2834,8 @@ await test("sellsOnly: a new product, price or payment link with nothing given a
     ["/v1/payment_links", `${link}&allow_promotion_codes=true`],
     ["/v1/payment_links", `${link}&subscription_data[trial_period_days]=30`],
     ["/v1/payment_links", `${link}&payment_method_collection=if_required`],
+    ["/v1/payment_links", link.replace("[quantity]=1", "[quantity]=0")],
+    ["/v1/payment_links", `${link}&line_items[0][adjustable_quantity][enabled]=true&line_items[0][adjustable_quantity][minimum]=0`],
     // What an app sells would change; money elsewhere
     ["/v1/prices", "product=prod_1&currency=eur&unit_amount=100&lookup_key=pro&transfer_lookup_key=true"],
     ["/v1/payment_links", `${link}&transfer_data[destination]=acct_x`],

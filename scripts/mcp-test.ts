@@ -6659,7 +6659,7 @@ await test("a live product, price or payment link with nothing given away: the o
     assert.match(sale.note, /It only puts something on sale, so it needs no passkey; it also waits on/);
     assert.equal(sent(), 0);
     const html = await (await call(sale.approvalUrl, { headers: { cookie: founder } })).text();
-    assert.match(html, /It puts something on sale: customers pay into your own Stripe account/);
+    assert.match(html, /It puts something on sale: customers pay into the company's own Stripe account/);
     assert.match(html, /€49\.00/);
     assert.doesNotMatch(html, /passkey/);
     // The model's way gives the link again, and says the same

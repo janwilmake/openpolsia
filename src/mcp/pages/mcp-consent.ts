@@ -281,7 +281,7 @@ export function liveApprovalPageHTML(v: LiveApprovalView, action: string): strin
   return page(
     "Approve a live Stripe request",
     `<h1>Send this to your live Stripe account?</h1>
-<p class="muted">Your agent asked for it, for ${escapeHtml(v.companyName)}. ${v.sells ? "It puts something on sale: customers pay into your own Stripe account." : "It moves real money or changes what customers pay."}</p>
+<p class="muted">Your agent asked for it, for ${escapeHtml(v.companyName)}. ${v.sells ? "It puts something on sale: customers pay into the company's own Stripe account." : "It moves real money or changes what customers pay."}</p>
 <ul class="gone">${row("Request", v.request)}${v.amounts.length ? row("Amount", v.amounts.join(", ")) : ""}${v.ids.length ? row("Ids", v.ids.join(", ")) : ""}</ul>
 <p class="can">What it does:</p>
 <ul class="gone">${v.what.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
