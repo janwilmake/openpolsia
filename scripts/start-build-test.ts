@@ -343,15 +343,15 @@ await test("Jan's company deleted the same day: not offered again", async () => 
 });
 
 await test("on only while the pages the offer rests on name Jan (BV_FROM): else not offered, and chosen anyway nothing is made", async () => {
-  const pages = async () => Promise.all(["/terms", "/privacy", "/security"].map(async (p) => /\bJan\b/.test((await (await new Browser().req(p)).text()).replace(/\d+ Jan\w*|Jan\w+/g, ""))));
+  const pages = async () => Promise.all(["/terms", "/privacy"].map(async (p) => /\bJan\b/.test((await (await new Browser().req(p)).text()).replace(/\d+ Jan\w*|Jan\w+/g, ""))));
   for (const from of ["", "soon", new Date(Date.now() + 86400_000).toISOString()]) {
     env.BV_FROM = from;
-    assert.deepEqual([await offered(), await pages()], [false, [false, false, false]], from);
+    assert.deepEqual([await offered(), await pages()], [false, [false, false]], from);
   }
   await signUp("early2@example.com");
   assert.equal(companyOf("early2@example.com"), undefined);
   env.BV_FROM = "2026-01-01T00:00:00Z";
-  assert.deepEqual([await offered(), await pages()], [true, [true, true, true]]);
+  assert.deepEqual([await offered(), await pages()], [true, [true, true]]);
   for (const f of ["privacy.html", "privacy-2027-02-01.html"]) assert.ok(readFileSync(join(ROOT, "public", f), "utf8").includes("Jan's access ends when you remove Jan or hand the company over."), f);
   for (const f of ["terms-2027-02-01.html", "privacy-2027-02-01.html"]) assert.ok(readFileSync(join(ROOT, "public", f), "utf8").includes("remove Jan"), f);
   mails.length = 0;

@@ -235,12 +235,12 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   // the ones the email of 16 December 2026 announced, 30 days ahead
   // (notice move-subprocessors-2027-01): from 16 January 2027
   const at = (iso: string) => [...subprocessorRows(Date.parse(iso)).matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), ["anthropic-claude", "whatsapp", "microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"]));
-  assert.ok(!at("2027-01-15T23:59:59Z").includes("Anthropic (Claude)") && at("2027-01-16T00:00:00Z").includes("Anthropic (Claude)"), "Anthropic (Claude) from 16 January 2027");
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), ["whatsapp", "microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"]));
+  assert.ok(!at("2099-01-01").some((r) => /Claude/.test(r)), "our own Claude isn't a sub-processor (Jan, 20 Dec 2026)");
   const today = rows.filter((r) => !r.startsWith("W (") && !r.startsWith("Wilmake"));
   const firstController = today.indexOf("Cloudflare Registrar and the registry");
   assert.deepEqual(at("2027-01-15T23:59:59Z"), today, "the list doesn't change before the day");
-  const later = [...today.slice(0, firstController), "Anthropic (Claude)", "Meta (WhatsApp)", ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
+  const later = [...today.slice(0, firstController), "Meta (WhatsApp)", ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
   assert.deepEqual(at("2027-01-16T00:00:00Z"), later);
   assert.deepEqual(at("2099-01-01"), later, "nothing else has a day");
   // Unipile: off since 18 Dec 2026, so on no public list; no DPA yet (requested 15 Dec 2026), and its proxies outside the EU said

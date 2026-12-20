@@ -150,11 +150,11 @@ await test("/dpa on both brands: controller and processor, the party named as /t
       assert.ok(html.includes("Module 3 (processor to processor)") && html.includes("Government requests."), `${host}: transfers`);
       assert.ok(html.includes("don't train AI models on it") && html.includes("<strong>Your part.</strong>"), `${host}: no own use; the customer's part`);
       assert.ok(html.includes("Deleted data can stay up to 30 days in our databases' point-in-time history"), `${host}: the history's 30 days`);
-      // Jan's decisions of 15 Dec 2026: no special-category, criminal or children's data; €1,000 at least; audits after our breach on us; Amsterdam; Claude listed
+      // Jan's decisions of 15 Dec 2026: no special-category, criminal or children's data; €1,000 at least; audits after our breach on us; Amsterdam
       assert.ok(html.includes("<strong>Not allowed for now:</strong> special categories of personal data"), `${host}: sensitive data not allowed`);
       assert.ok(html.includes("the greater of what you paid us in the 12 months before the claim and €1,000") && html.includes("disputes go to the Rechtbank Amsterdam"), `${host}: liability and court`);
       assert.ok(html.includes("unless it is needed because of a breach of ours or a supervisory authority orders it: then we do"), `${host}: who pays an audit`);
-      assert.ok(html.includes("Anthropic is then our sub-processor"), `${host}: Claude for building and support`);
+      assert.doesNotMatch(html, /work with Claude|What Claude reads|Claude Team|Anthropic \(Claude\)/, `${host}: we don't use our own Claude in a company (Jan, 20 Dec 2026)`);
       assert.ok(html.includes("<strong>controller</strong>") && html.includes("<strong>processor</strong>"));
       assert.ok(html.includes('href="/security#subprocessors"'));
       assert.ok(html.includes("at least 30 days before we add or replace one"));
