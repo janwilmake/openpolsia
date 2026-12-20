@@ -161,7 +161,7 @@ function profileOf(r: Record<string, any> | null | undefined): Profile {
   };
 }
 
-/** leaveOut: our own addresses (types.ts ourEmails), lowercase */
+/** leaveOut: our own addresses (our-emails.ts), lowercase */
 export async function onboardingRows(db: D1Database, leaveOut: string[] = [], now = Date.now()): Promise<OnboardingRow[]> {
   const from = new Date(now - 60 * DAY).toISOString();
   const { results } = await db

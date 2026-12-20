@@ -1,5 +1,6 @@
 import { walletOverview } from "../../capabilities/payments/wallet";
-import { escapeHtml as esc, ourEmails, type Env } from "../types";
+import { ourEmails } from "../our-emails";
+import { escapeHtml as esc, type Env } from "../types";
 import { usd } from "../monitor";
 import { notEvalCompany, notEvalUser } from "../evals";
 import { mailDomainCount } from "../../capabilities/email/mail-domain";

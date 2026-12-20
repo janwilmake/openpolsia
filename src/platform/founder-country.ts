@@ -16,7 +16,7 @@
 //   (retention.ts, the same rules as WAF) and paid companies per country.
 //   Not the owner (ADMIN_EMAILS), eval users nor agent-trial placeholders.
 import { notEvalUser } from "./evals";
-import { ourEmails } from "./types";
+import { ourEmails } from "./our-emails";
 import { paidCompanyRows, weeklyActiveFounderIds } from "./retention";
 
 /** The request's country as Cloudflare saw it: two capital letters, or null

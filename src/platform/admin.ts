@@ -35,7 +35,8 @@ import {
   generateAuthenticationOptions,
   verifyAuthenticationResponse
 } from "@simplewebauthn/server";
-import { adminEmails, ourEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
+import { ourEmails } from "./our-emails";
+import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
 import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";

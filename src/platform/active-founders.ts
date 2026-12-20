@@ -12,7 +12,8 @@ import { brandOf } from "./brand";
 import { notEvalUser } from "./evals";
 import { LIVE_DAYS, doingSql } from "./retention";
 import { clientOf } from "./trial-funnel";
-import { ourEmails, type Env } from "./types";
+import { ourEmails } from "./our-emails";
+import type { Env } from "./types";
 
 const DAY = 86400_000;
 /** At most this many people (the latest call first) */

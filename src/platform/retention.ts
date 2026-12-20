@@ -5,7 +5,7 @@
 // and went through (ok). Reads (whoami, list*, read*, overview, status) and
 // failed calls count as "only read".
 //
-// Who counts: real founders. Not us (types.ts ourEmails), eval users nor
+// Who counts: real founders. Not us (our-emails.ts), eval users nor
 // agent-trial placeholder users (evals.ts notEvalUser).
 //
 // Data: mcp_call (kept 30 days, mcp.ts) through mcp_grant to "user". So the
@@ -21,7 +21,7 @@
 // weeks only). Only founders who first connected after the data starts are
 // in a cohort, so someone active before it doesn't look new.
 import { notEvalUser } from "./evals";
-import { ourEmails } from "./types";
+import { ourEmails } from "./our-emails";
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import { weekOf } from "./source-funnel";
 import { clientOf } from "./trial-funnel";
