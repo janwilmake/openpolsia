@@ -169,10 +169,11 @@ export interface Env {
    *  Registrar (edit), Zone (edit) and DNS (edit) */
   CF_REGISTRAR_TOKEN?: string;
   /** Secrets: the login of a contact person with API access at Openprovider,
-   *  the registrar of .nl (openprovider.ts). Unset: no .nl moves in. */
+   *  the registrar of .nl and other country endings (openprovider.ts). Unset: none is sold or moves in. */
   OPENPROVIDER_USERNAME?: string;
   OPENPROVIDER_PASSWORD?: string;
-  /** "1": every founder may buy and move in domains at Openprovider; else only ADMIN_EMAILS (domain-openprovider.ts) */
+  /** The Openprovider endings every founder may buy and move in, as a list: "nl,eu,si" (openprovider.ts openEndings).
+   *  Unset, or "1": none, only ADMIN_EMAILS. Add an ending once a real order of it went well */
   OPENPROVIDER_OPEN?: string;
   /** Secret: the catch-all's shared secret with the edge worker
    *  (edge-forward.ts), 32+ characters; deployEdge puts the same value on

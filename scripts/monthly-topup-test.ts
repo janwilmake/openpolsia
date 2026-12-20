@@ -875,7 +875,7 @@ await test("/pricing: Free and Usage; in Usage the $50 monthly top-up recommende
   }
   assert.match(page, /Credit stays valid 12 months/);
   assert.match(page, /added before 1 February 2027: until 1 February 2028/);
-  assert.match(page, /Cloudflare's price \+ 10%/);
+  assert.match(page, /Domains at the registrar's price \+ 10%/);
   assert.match(brandText(page, brandOfHost("firmkit.cc")), /Firmkit/);
 });
 

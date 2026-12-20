@@ -6,7 +6,7 @@
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, marginText, maxYears, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
-import { ENDINGS, endingOf, registrarCompany } from "../openprovider";
+import { endingOf, registrarCompany } from "../openprovider";
 import type { TransferInRow, TransferInView } from "../domain-openprovider";
 import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
@@ -54,6 +54,8 @@ export interface RegItem {
   dns: { records: ShownRecord[] } | { error: string } | null;
   /** This year's renewal failed and can still be paid (failedRenewalOpen): Retry */
   retry?: boolean;
+  /** Not registered, and its ending isn't sold (now): no "Try again" */
+  closed?: boolean;
 }
 
 export interface SalesPageInput {
@@ -145,7 +147,7 @@ function numberFields(domain: string, form: Record<string, string>): string {
   const n = endingOf(domain)?.numbers || [];
   if (!n.length) return "";
   const f = (k: string) => e(form[k] || "");
-  return `<div class="row${n.length > 1 ? "" : " one"}">${n.includes("registration") ? `<label>Company registration number<input name="registration_number" required maxlength="40" placeholder="e.g. the KVK number" value="${f("registration_number")}"></label>` : ""}${n.includes("vat") ? `<label>VAT number, with the country's letters<input name="vat_number" required maxlength="40" placeholder="e.g. NL123456789B01" value="${f("vat_number")}"></label>` : ""}</div>
+  return `<div class="row${n.length > 1 ? "" : " one"}">${n.includes("registration") ? `<label>Company registration number<input name="registration_number" required maxlength="60" placeholder="e.g. the KVK number" value="${f("registration_number")}"></label>` : ""}${n.includes("vat") ? `<label>VAT number, with the country's letters<input name="vat_number" required maxlength="40" placeholder="e.g. NL123456789B01" value="${f("vat_number")}"></label>` : ""}</div>
 <p class="muted" style="margin-top:4px">For the ${e(endingOf(domain)!.ending)} registry, with this purchase only. The company's number, never a person's id or tax number.</p>`;
 }
 
@@ -168,10 +170,10 @@ function buySection(companyId: string, b: BuyView): string {
 <li>Registered at ${cc ? `${registrarCompany(q.domain)}, a registrar of ${cc.registry}, the ${cc.ending} registry,` : "Cloudflare, Inc., the ICANN-accredited registrar,"} in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
 <li>Price: ${marginText(q.domain)}${cc ? "; a renewal follows their price in euros" : ", the same each year"}${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
-<li>Moving it to another registrar: ${cc ? "at any time" : `possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN)`}; ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
-<li>${cc ? `The holder's details go to Openprovider and ${cc.registry}, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link.${cc.before ? " " + cc.before : ""}${cc.after ? " " + cc.after : ""}${cc.zoneFirst ? " Registering can take up to half an hour." : ""}` : "WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days."} <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
+<li>Moving it to another registrar: ${cc ? "at any time" : `possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN)`}; ${cc?.code?.holder ? e(cc.code.holder) : `ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.`}</li>
+<li>${cc ? `The holder's details go to Openprovider and ${cc.registry}, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link.${cc.before ? " " + cc.before : ""}${cc.after ? " " + cc.after : ""}${cc.zoneFirst ? " Registering can take up to half an hour." : ""}${cc.live ? ` After that your website is on it: ${cc.live}.` : ""}` : "WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days."} <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
 </ul>
-<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${cc ? `I agree to the <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">terms of ${e(cc.registry)}</a> for holders of a ${cc.ending} domain.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>`;
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${cc ? `I agree to the <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">terms of ${e(cc.registry)}</a> for holders of a ${cc.ending} domain${cc.agree ? `, and that ${e(cc.agree)}` : ""}. In a client's name: the client agreed to this too.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>`;
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
 <p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
@@ -246,18 +248,19 @@ function moveInSection(companyId: string, m: NonNullable<SalesPageInput["moveIn"
   const running = m.open
     .map((r) => `<div class="box"><div class="rg-head"><h2>${e(r.domain)}</h2><span class="pill ${r.state === "failed" ? "bad" : "off"}">${r.state === "failed" ? "Not moved" : "Moving in"}</span></div><p class="rg-line">${r.state === "failed" ? e(r.error || "The move didn't go through.") : "We email you when it is done. The website and email keep working."}</p>${r.state === "failed" ? `<div class="rg-acts"><a href="/dashboard/${id}/domains?transfer=${encodeURIComponent(r.domain)}">Try again</a></div>` : ""}</div>`)
     .join("");
-  const ask = `<form method="GET" action="/dashboard/${id}/domains"><div class="row one"><label>Your domain<input name="transfer" required maxlength="253" placeholder="mybakery.nl" value="${e(v?.domain || "")}"></label></div><button type="submit">Go on</button></form>`;
+  const ask = `<form method="GET" action="/dashboard/${id}/domains"><div class="row one"><label>Your domain<input name="transfer" required maxlength="253" placeholder="mybakery${e(m.endings.split(",")[0])}" value="${e(v?.domain || "")}"></label></div><button type="submit">Go on</button></form>`;
   if (!v) return `${running}<details class="box"><summary><b>Move a domain here</b> <span class="muted">${e(m.endings)}, from another registrar</span></summary><p class="muted">Free. The website and email keep working, and so does the end date at the registry.</p>${ask}</details>`;
   if (v.problem)
     return `${running}<div class="box"><h2>Move ${e(v.domain)} here</h2><p>${e(v.problem)}</p>${
       v.needsDns ? `<p class="muted">Ask your AI: "Move the DNS of ${e(v.domain)} to Firmkit". It gives you 2 nameservers to set at your registrar. Then come back to this page.</p>` : ask
     }</div>`;
   const price = usd(v.renewalCents!);
+  const cc = endingOf(v.domain)!;
   return `${running}<div class="box"><h2>Move ${e(v.domain)} here</h2>
 <p class="muted">Free. The website and email keep working, the holder stays the same, and so does the end date at the registry. That can be earlier than the date your registrar shows: some pay the registry per month or quarter. From then on it renews for ${price} a year excl. VAT (Openprovider's price + ${DOMAIN_SALES.marginBps / 100}%), from your usage wallet, about 35 days before the end. If it ends within 5 weeks, that renewal is taken right after the move.</p>
 <form method="POST" action="/api/company/${id}/registrations/transfer-in" autocomplete="off"><input type="hidden" name="domain" value="${e(v.domain)}"><input type="hidden" name="price" value="${v.renewalCents}">
 <div class="row one"><label>Transfer code, from your registrar (auth code, verhuiscode)<input name="code" required maxlength="128" autocomplete="off" spellcheck="false"></label></div>
-<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I am the holder of ${e(v.domain)}, or the holder asked me to do this. I move it to Openprovider (the registrar), under <a href="${e(ENDINGS.nl.termsUrl)}" target="_blank" rel="noopener">SIDN's terms for .nl holders</a>, and it renews every year for ${price} until I turn that off.</label>
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I am the holder of ${e(v.domain)}, or the holder asked me to do this. I move it to Openprovider (the registrar), under <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">${e(cc.registry)}'s terms for ${e(cc.ending)} holders</a>.${cc.agree ? ` The holder agrees to them, and that ${e(cc.agree)}.` : ""} It renews every year for ${price} until I turn that off.</label>
 <button type="submit">Move it here</button></form></div>`;
 }
 
@@ -375,7 +378,7 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
   const items = i.regs.map((r) => {
     const first = !seen.has(r.view.domain);
     seen.add(r.view.domain);
-    return regSection(i.company.id, r, first && (r.view.state === "failed" || r.view.state === "refunded"), brand.name);
+    return regSection(i.company.id, r, first && !r.closed && (r.view.state === "failed" || r.view.state === "refunded"), brand.name);
   });
   const dashboard = `/dashboard/${encodeURIComponent(i.company.id)}`;
   const list = i.regs.length ? items.join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (domainStatus price).</p>`;

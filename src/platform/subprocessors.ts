@@ -39,6 +39,7 @@ import { retryRead } from "./db-retry";
 export type SubprocessorId =
   | "cloudflare"
   | "cloudflare-registrar"
+  | "openprovider"
   | "stripe"
   | "resend"
   | "google-signin"
@@ -63,6 +64,7 @@ export type SubprocessorId =
 export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> = {
   "cloudflare": { name: "Cloudflare", dpa: true },
   "cloudflare-registrar": { name: "Cloudflare Registrar and the registry", dpa: false },
+  "openprovider": { name: "Openprovider and the registry", dpa: false },
   "stripe": { name: "Stripe", dpa: false },
   "resend": { name: "Resend", dpa: false },
   "google-signin": { name: "Google", dpa: false },

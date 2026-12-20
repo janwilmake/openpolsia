@@ -73,13 +73,13 @@ const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
 /** What it costs here, in the table (markers: price-pages.ts) */
 const OUR_PRICE = "Companies free. Usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}. Your AI's own plan is separate";
 /** And in a FAQ answer (no tags: the JSON-LD strips them) */
-const OUR_COST_FAQ: [string, string] = ["What does OpenPolsia cost?", "{{COST_LINE}} On sales: {{FEE_SALES}}. Domains at Cloudflare's price + 10%."];
+const OUR_COST_FAQ: [string, string] = ["What does OpenPolsia cost?", "{{COST_LINE}} On sales: {{FEE_SALES}}. Domains at the registrar's price + 10%."];
 
 /** Our side of every table */
 const OURS = {
   build: "In your own AI: Claude, Grok Bot or another app that takes a connector (MCP), on your phone too. You ask, it builds and runs",
   hosting: "Website and apps at name.openpolsia.app or your domain: preview, rollback, a database per app",
-  domain: "Buy one (Cloudflare's price + 10%) or bring yours; site, email and SSL set up",
+  domain: "Buy one (the registrar's price + 10%) or bring yours; site, email and SSL set up",
   email: "A company inbox your AI reads and answers, email from your apps, a newsletter to sign-ups",
   payments: "A Stripe account in your name, per company or one for all you run alone; every live change waits for your click",
   phone: "A business number forwarded to your mobile, voicemail by email (Twilio's price + 10%)",

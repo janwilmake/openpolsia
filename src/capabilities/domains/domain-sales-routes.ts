@@ -47,12 +47,13 @@ import {
   taxOn,
   type Quote,
   failReason,
+  ownFault,
   type RegRow
 } from "./domain-sales";
 import { confirmedFor, registrantState } from "./registrant-email";
 import { holderNeeds, registrarConfigured, sandboxOn } from "./registrar";
-import { companyTransfersIn, startTransferIn, transferInEndings, transferInView } from "./domain-openprovider";
-import { endingOf, openproviderOpen } from "./openprovider";
+import { companyTransfersIn, dotted, startTransferIn, transferInEndings, transferInView } from "./domain-openprovider";
+import { endingOf } from "./openprovider";
 import { setDomainAutoRenew } from "./domain-manage";
 import { askRenewOff, renewOffWaits } from "../../mcp/confirmed-act";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
@@ -75,6 +76,7 @@ const DONE: Record<string, string> = {
   // The return of a setup-mode Checkout page opened before the /card route went (can go after 11 Dec 2026)
   card: "Card saved for renewals: nothing was charged. This page shows it in a minute.",
   transfer: "Transfer requested: you get the authorization code by email within 5 days.",
+  transfer_holder: "Transfer requested: we emailed you how to get the authorization code from the registry.",
   dns: "DNS record saved.",
   renew_on: "Auto-renew is on.",
   renew_off: "Auto-renew is off: the domain ends on its date.",
@@ -149,7 +151,7 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   }
   if (action === "transfer-out") {
     const r = await requestTransferOut(env, { companyId: company.id, domain, userEmail: user.email });
-    return r.ok ? back("transfer") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
+    return r.ok ? back(r.note ? "transfer_holder" : "transfer") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
   }
   const row = await companyReg(env.DB, company.id, domain);
   if (!row) return render(env, url, company, user, { notice: { ok: false, text: "No domain bought here by that name." } }, 404);
@@ -193,8 +195,9 @@ function safeJson(raw: string): Record<string, string> {
 
 /** The banner after a purchase, from the purchase's state now (the newest
  *  row of that name): being registered, registered, or not (with why, and
- *  the refund for a real one). */
-export function purchaseNotice(row: RegRow, pending = false, now = Date.now()): { ok: boolean; text: string; again?: string } {
+ *  the refund for a real one). closed: nothing the founder can fix, the
+ *  ending isn't sold (now). */
+export function purchaseNotice(row: RegRow, pending = false, now = Date.now(), closed = false): { ok: boolean; text: string; again?: string } {
   const domain = row.domain;
   const box = row.sandbox ? " (sandbox)" : "";
   const again = `/dashboard/${encodeURIComponent(row.company_id)}/domains?buy=${encodeURIComponent(domain)}&years=${row.years}`;
@@ -215,7 +218,7 @@ export function purchaseNotice(row: RegRow, pending = false, now = Date.now()): 
   }
   if (row.state === "registered") return { ok: true, text: `${domain} is registered${box}.` };
   const money = row.sandbox ? "" : row.refunded_at ? " Your payment is refunded." : " Your payment will be refunded.";
-  return { ok: false, text: `${domain} couldn't be registered${box}: ${failReason(row)}.${money} Fix it below and try again.` };
+  return { ok: false, text: `${domain} couldn't be registered${box}: ${failReason(row)}.${money}${closed || ownFault(row) ? "" : " Fix it below and try again."}` };
 }
 
 /** The purchase form's fields from the saved details (or just the founder's email). */
@@ -252,7 +255,7 @@ async function render(
   }
   if (o.purchaseOf) {
     const row = await getReg(env.DB, o.purchaseOf);
-    if (row && row.company_id === company.id) o = { ...o, notice: purchaseNotice(row, !!o.pending) };
+    if (row && row.company_id === company.id) o = { ...o, notice: purchaseNotice(row, !!o.pending, Date.now(), !!(await notSold(env, row.domain, user.email))) };
   }
   const buyName = o.buyName ?? url.searchParams.get("buy");
   // The company's saved details: the summary (one button) when complete, else the form prefilled
@@ -269,7 +272,7 @@ async function render(
     const c = cleanBuyName(buyName);
     const needs = "error" in c ? null : await holderNeeds(env, sandboxOn(env), c.domain);
     const years = Math.min("error" in c ? 1 : maxYears(c.domain), Math.max(needs?.minYears || 1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
-    const no = "error" in c ? null : notSold(env, c.domain, user.email, brandOfHost(url.hostname).name) || (needs?.extra ? "this ending can't be bought here yet" : null);
+    const no = "error" in c ? null : (await notSold(env, c.domain, user.email, brandOfHost(url.hostname).name)) || (needs?.extra ? "this ending can't be bought here yet" : null);
     let q: Quote;
     let live: RegRow | null = null;
     if ("error" in c) q = { ok: false, error: c.error };
@@ -301,14 +304,15 @@ async function render(
   }
   // Moving a domain in (only once the registrar for it is set)
   const moveName = o.transfer ?? url.searchParams.get("transfer");
-  const moveIn = openproviderOpen(env, user.email)
-    ? { endings: transferInEndings, view: moveName ? await transferInView(env, company.id, moveName) : null, open: await companyTransfersIn(env.DB, company.id) }
+  const endings = transferInEndings(env, user.email);
+  const moveIn = endings.length
+    ? { endings: dotted(endings), view: moveName ? await transferInView(env, company.id, moveName, endings) : null, open: await companyTransfersIn(env.DB, company.id) }
     : null;
   const renewName = url.searchParams.get("renew");
   const renewRow = renewName ? regs.find((r) => r.domain === renewName && r.state === "registered") : null;
   const renew = renewRow ? { domain: renewRow.domain, cents: renewalPriceCents(renewRow), expiresAt: renewRow.expires_at, tax: taxOn(env) } : null;
   const items = await Promise.all(
-    regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null, retry: failedRenewalOpen(r) }))
+    regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null, retry: failedRenewalOpen(r), closed: (r.state === "failed" || r.state === "refunded") && !!(await notSold(env, r.domain, user.email)) }))
   );
   const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
   const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, moveIn, regs: items, identity, email: user.email, approvals: await pendingCount(env.DB, user.id) });

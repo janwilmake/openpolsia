@@ -32,7 +32,7 @@ const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const iso = (now = Date.now()) => new Date(now).toISOString();
 
-export const TRANSFER_IN_AGREEMENT = `${ENDINGS.nl.termsUrl} + transfer-in-2026-12-20`;
+export const TRANSFER_IN_AGREEMENT = `${ENDINGS.nl.termsUrl} + transfer-in-2026-12-21`;
 /** Requests a company may send a day (a wrong code is asked again) */
 export const TRANSFERS_IN_PER_DAY = 10;
 /** Asked without an answer: after this long, not found at Openprovider means it didn't start */
@@ -43,8 +43,11 @@ const LATE_MS = 7 * DAY;
 const LOW_BALANCE = 25;
 
 const configured = (env: Env): boolean => registrarConfigured(env) && openproviderConfigured(env);
-/** ".nl", for the page */
-export const transferInEndings = Object.keys(ENDINGS).filter((e) => ENDINGS[e].moveIn).map((e) => `.${e}`).join(", ");
+const MOVE_IN = Object.keys(ENDINGS).filter((e) => ENDINGS[e].moveIn);
+/** The endings this person may move in (openproviderOpen): ["nl"] */
+export const transferInEndings = (env: Env, userEmail: string | null | undefined): string[] => MOVE_IN.filter((e) => openproviderOpen(env, userEmail, `a.${e}`));
+/** ".nl", for texts */
+export const dotted = (endings: string[]): string => endings.map((e) => `.${e}`).join(", ");
 
 export interface TransferInRow {
   id: string;
@@ -74,12 +77,13 @@ export interface TransferInView {
   costCents?: number;
 }
 
-/** Whether the domain can move in to this company now, and what a year costs then. */
-export async function transferInView(env: Env, companyId: string, input: unknown, now = Date.now()): Promise<TransferInView> {
+/** Whether the domain can move in to this company now, and what a year
+ *  costs then. endings: the ones this person may move in (transferInEndings). */
+export async function transferInView(env: Env, companyId: string, input: unknown, endings: string[] = MOVE_IN, now = Date.now()): Promise<TransferInView> {
   const c = cleanBuyName(input);
   if ("error" in c) return { domain: String(input ?? "").slice(0, 100), problem: c.error };
   const domain = c.domain;
-  if (!endingOf(domain)?.moveIn) return { domain, problem: `Only ${transferInEndings} domains can move in here for now.` };
+  if (!endings.includes(domain.split(".").at(-1)!) || !atOpenprovider(domain)) return { domain, problem: `Only ${dotted(endings)} domains can move in here for now.` };
   const live = await liveReg(env.DB, domain);
   if (live) return { domain, problem: live.company_id === companyId ? `${domain} is registered here already.` : `${domain} can't be moved to this company.` };
   const open = await env.DB.prepare(`SELECT company_id FROM domain_transfer_in t WHERE domain = ?1 AND (state IN ('started', 'requested') OR (state = 'failed' AND no_answer = 1 AND created_at > ?2 AND company_id != ?3 AND ${ZONE_STILL_THEIRS})) LIMIT 1`).bind(domain, iso(now - LATE_MS), companyId).first<{ company_id: string }>();
@@ -130,11 +134,12 @@ export async function startTransferIn(
   o: { companyId: string; userId: string; userEmail: string; form: Record<string, unknown>; ip?: string | null },
   now = Date.now()
 ): Promise<TransferInResult> {
-  if (!openproviderOpen(env, o.userEmail)) return { ok: false, error: "Moving a domain in isn't available yet." };
+  const endings = transferInEndings(env, o.userEmail);
+  if (!endings.length) return { ok: false, error: "Moving a domain in isn't available yet." };
   const code = String(o.form.code ?? "").trim();
   if (!/^[\x21-\x7e]{4,128}$/.test(code)) return { ok: false, error: "Paste the transfer code from your registrar (also called auth code or verhuiscode)." };
   if (o.form.agree !== "1") return { ok: false, error: "Tick the box to agree." };
-  const v = await transferInView(env, o.companyId, o.form.domain, now);
+  const v = await transferInView(env, o.companyId, o.form.domain, endings, now);
   if (v.problem) return { ok: false, error: v.problem };
   const { domain } = v;
   const cents = v.renewalCents!;
@@ -351,7 +356,7 @@ export async function carryOutRenewals(env: Env, now = Date.now()): Promise<numb
       const r = await opRenew(env, row.domain);
       if (r.ok) await env.DB.prepare(`UPDATE domain_registration SET renew_accepted_for = ?1, renew_accepted_at = ?2 WHERE id = ?3`).bind(row.expires_at, iso(now), row.id).run();
       else {
-        if (r.error?.code === OP_TOO_EARLY) continue;
+        if (r.error?.code !== undefined && OP_TOO_EARLY.has(r.error.code)) continue;
         const unclear = r.error?.code !== OP_NOT_SENT && (r.status === 0 || r.status === 408 || r.status >= 500);
         if (unclear) await env.DB.prepare(`UPDATE domain_registration SET renew_next_at = ?1 WHERE id = ?2`).bind(iso(now + DAY), row.id).run();
         const short = r.error?.code !== undefined && OP_NO_BALANCE.has(r.error.code);

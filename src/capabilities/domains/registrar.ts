@@ -25,7 +25,7 @@
 import type { Env } from "../../platform/types";
 import { alertOwner } from "../../platform/owner-alert";
 import { CNAME_TARGET } from "./domain-guide";
-import { ZONE_NEW, atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
+import { ZONE_FAILED, ZONE_NEW, atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -280,7 +280,7 @@ export async function registerDomain(env: Env, sandbox: boolean, o: { domain: st
     const made = f.ok && !f.zone ? await createZone(env, o.domain) : null;
     if (made?.result?.id) await o.madeZone?.(made.result.id);
     const z = (f.ok && f.zone) || made?.result;
-    if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { message: `Its DNS zone couldn't be made right now (${(!f.ok && f.error) || made?.error?.message || "no nameservers"}).` } };
+    if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { code: ZONE_FAILED, message: `Its DNS zone couldn't be made right now (${(!f.ok && f.error) || made?.error?.message || "no nameservers"}).` } };
     // .de: the registry wants an address in the zone before it registers the name. The record connecting it makes anyway
     if (endingOf(o.domain)?.zoneFirst) {
       const have = await listDns(env, z.id);

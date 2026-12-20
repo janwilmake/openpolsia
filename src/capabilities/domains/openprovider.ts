@@ -45,6 +45,8 @@ export interface Ending {
   numbers?: HolderNumber[];
   /** Countries whose holders need more than we can pass on */
   notIn?: Record<string, string>;
+  /** Who else its registry takes as a holder, and we don't (with holderIn) */
+  others?: string;
   /** Its registry wants a person, not a company, as the administrative contact */
   adminPerson?: boolean;
   /** The holder's yes to its terms, as Openprovider wants it with the order */
@@ -57,11 +59,28 @@ export interface Ending {
   /** Its registry looks at the zone before it registers the name: a zone
    *  made just now gets until the next try to be served */
   zoneFirst?: boolean;
+  /** How long until the website is on it, when that is more than minutes
+   *  (measured 20 December 2026: .nl 53 minutes, .eu 13) */
+  live?: string;
   /** What can come after the purchase, for the page and the email */
   after?: string;
   /** Free to move in, and the paid period stays (domain-openprovider.ts) */
   moveIn?: boolean;
+  /** What else the holder agrees to, after "that": on the page, with the registry's terms */
+  agree?: string;
+  /** Moving out: how its code is made, where that differs from "request it in
+   *  the control panel" (each ending's page at openprovider.help, read 20 December 2026) */
+  code?: {
+    /** For the owner: the step in Openprovider's control panel, or elsewhere */
+    step?: string;
+    /** For the founder: what to know about the code, e.g. how long it works */
+    note?: string;
+    /** Only the holder gets the code, from the registry itself: how, for the founder */
+    holder?: string;
+  };
 }
+/** No code to read there: making a new one shows it */
+const RESET = "reset the authorization code (there is none to read: the reset makes it).";
 const OFF_CONTRACT = "the reseller contract for it isn't signed, because of its terms (20 December 2026)";
 /** The endings registered at Openprovider, each with its registry's rules
  *  (openprovider.help/books/domains, read 20 December 2026). Not here:
@@ -71,13 +90,14 @@ const OFF_CONTRACT = "the reseller contract for it isn't signed, because of its 
  *  once), .lu; .ie, .no, .hr, .hu, .bg, .cy, .mt, .is (a local tie, papers,
  *  or other nameservers). */
 export const ENDINGS: Record<string, Ending> = {
-  nl: { registry: "SIDN", termsUrl: "https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants", moveIn: true },
-  eu: { registry: "EURid", termsUrl: "https://eurid.eu/en/document-repository/", holderIn: EEA, after: "EURid may email the holder to check who they are: answer in time, or the domain is suspended and can be deleted, without a refund." },
+  nl: { registry: "SIDN", termsUrl: "https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants", moveIn: true, live: "up to about an hour", agree: "Openprovider, the registrar, signs SIDN's agreement with the holder of the domain on the holder's behalf, with its own digital signature" },
+  eu: { registry: "EURid", termsUrl: "https://eurid.eu/en/document-repository/", holderIn: EEA, others: "An EU citizen who lives elsewhere may have one too, but not through us yet.", code: { note: "The code works for 40 days." }, after: "EURid may email the holder to check who they are: answer in time, or the domain is suspended and can be deleted, without a refund." },
   be: { off: OFF_CONTRACT, registry: "DNS Belgium", termsUrl: "https://www.dnsbelgium.be/en/terms-and-conditions-be-domain-names", after: "DNS Belgium may ask the holder to prove who they are: the domain only works after that, and without an answer within 14 days it is deleted, without a refund." },
   de: {
     registry: "DENIC",
     termsUrl: "https://www.denic.de/en/domain-terms-and-conditions/",
     zoneFirst: true,
+    code: { note: "The code works for 14 days: start the move at the new registrar within that time." },
     after: "DENIC may want proof of who the holder is and where they live: we email you then, answer within 30 days, or the domain goes offline. A holder outside Germany names someone in Germany who receives legal papers, when DENIC asks for it."
   },
   // (a private person: also date and place of birth, which we don't ask)
@@ -85,15 +105,17 @@ export const ENDINGS: Record<string, Ending> = {
     registry: "Afnic",
     termsUrl: "https://www.afnic.fr/en/observatory-and-resources/documents-to-consult-or-download/",
     holderIn: [...EEA, "CH", "GP", "MQ", "GF", "RE", "YT", "PM", "BL", "MF", "NC", "PF", "WF", "TF"],
+    // (Openprovider's list of countries has the other French territories, not this one)
+    notIn: { MF: "our registrar's list of countries doesn't have Saint-Martin" },
     fullName: true,
     companyOnly: true,
     after: "Afnic may ask the holder to prove who they are: without an answer the domain is blocked."
   },
-  at: { registry: "nic.at", termsUrl: "https://www.nic.at/en/terms", fullName: true, zoneFirst: true, after: "nic.at may want proof of who the holder is: they email the holder, or we email you. Answer within 21 days, or the domain is lost, without a refund." },
-  ch: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
-  li: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
+  at: { registry: "nic.at", termsUrl: "https://www.nic.at/en/terms", fullName: true, zoneFirst: true, code: { note: "The code works for 21 days." }, after: "nic.at may want proof of who the holder is: they email the holder, or we email you. Answer within 21 days, or the domain is lost, without a refund." },
+  ch: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, code: { step: RESET }, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
+  li: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, code: { step: RESET }, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
   pl: { off: OFF_CONTRACT, registry: "NASK", termsUrl: "https://www.dns.pl/en/pl_domain_name_regulations", zoneFirst: true, after: "NASK emails the holder a standard message about an agreement within 30 days: nothing to do." },
-  cz: { registry: "CZ.NIC", termsUrl: "https://www.nic.cz/en/domains/for-holders/rules-and-policies/", fullName: true, after: "CZ.NIC may email the holder to check their details: without an answer the domain is cancelled." },
+  cz: { registry: "CZ.NIC", termsUrl: "https://www.nic.cz/en/domains/for-holders/rules-and-policies/", fullName: true, code: { step: "request the authorization code. CZ.NIC emails it to the holder itself: tell them so.", note: "The code can also come from CZ.NIC, the .cz registry, in an email of its own to the holder. The holder can ask it there too: nic.cz/whois/send-password. It works for a short time only." }, after: "CZ.NIC may email the holder to check their details: without an answer the domain is cancelled." },
   si: { registry: "Register.si", termsUrl: "https://www.register.si/en/general-terms/", zoneFirst: true },
   // With the company's number, so companies only: a person would have to give
   // an id, passport or tax number.
@@ -115,14 +137,15 @@ export const ENDINGS: Record<string, Ending> = {
     companyOnly: true,
     numbers: ["registration"],
     accept: { iisse_acceptance: "1" },
+    code: { step: RESET, note: "The code works for 14 days: start the move at the new registrar within that time." },
     before: "The holder gets an email to accept the registry's terms: they do that within 48 hours, or the domain isn't registered and your payment is refunded.",
     days: 3,
     after: "The holder also gets an email to confirm their address: they click it within 14 days, or the domain is suspended."
   },
-  ro: { registry: "RoTLD", termsUrl: "https://www.rotld.ro/registration-agreement/", companyOnly: true, numbers: ["registration", "vat"], zoneFirst: true },
+  ro: { registry: "RoTLD", termsUrl: "https://www.rotld.ro/registration-agreement/", companyOnly: true, numbers: ["registration", "vat"], zoneFirst: true, code: { holder: "The .ro registry gives the code to the holder only: sign in at rotld.ro (.ro Domains, On-line Administration) and ask for the authorization code there. It works for 14 days." } },
   sk: { registry: "SK-NIC", termsUrl: "https://sk-nic.sk/en/documents/rules/", holderIn: EEA, companyOnly: true, numbers: ["registration"], zoneFirst: true, before: "Registering a .sk takes 1 to 4 working days.", days: 7 },
-  fi: { registry: "Traficom", termsUrl: "https://www.traficom.fi/en/fi-domain-names", companyOnly: true, numbers: ["registration"], zoneFirst: true },
-  lt: { registry: "DOMREG", termsUrl: "https://www.domreg.lt/informacija/dokumentai/procedural-regulation.pdf", fullName: true, companyOnly: true, numbers: ["registration"], zoneFirst: true, after: "DOMREG checks holders' details: wrong ones can cost the domain." },
+  fi: { registry: "Traficom", termsUrl: "https://www.traficom.fi/en/fi-domain-names", companyOnly: true, numbers: ["registration"], zoneFirst: true, code: { step: "reset the authorization code (the one it shows may have ended). It works for a short time: send it at once.", note: "The code works for a short time: start the move at the new registrar the day you get it." } },
+  lt: { registry: "DOMREG", termsUrl: "https://www.domreg.lt/informacija/dokumentai/procedural-regulation.pdf", fullName: true, companyOnly: true, numbers: ["registration"], zoneFirst: true, code: { note: "The code works for 7 days: start the move at the new registrar within that time." }, after: "DOMREG checks holders' details: wrong ones can cost the domain." },
   // (no number of a holder outside Latvia)
   lv: {
     registry: "NIC.LV",
@@ -132,7 +155,7 @@ export const ENDINGS: Record<string, Ending> = {
     adminPerson: true,
     after: "NIC.LV suspends a domain whose holder's details turn out wrong, until they are proven."
   },
-  ee: { registry: "the Estonian Internet Foundation", termsUrl: "https://www.internet.ee/domains/ee-domain-regulation", companyOnly: true, numbers: ["vat"], zoneFirst: true, before: "Registering a .ee can take up to 48 hours.", days: 3 }
+  ee: { registry: "the Estonian Internet Foundation", termsUrl: "https://www.internet.ee/domains/ee-domain-regulation", companyOnly: true, numbers: ["vat"], zoneFirst: true, code: { step: "its control panel has no code for .ee: ask support@openprovider.com for it (1 to 2 working days)." }, before: "Registering a .ee can take up to 48 hours.", days: 3 }
 };
 export const OP_ENDINGS = new Set(Object.keys(ENDINGS));
 /** The rules of a domain's ending; null: not one of Openprovider's. */
@@ -158,13 +181,20 @@ export function openproviderConfigured(env: Pick<Env, "OPENPROVIDER_USERNAME" | 
   return !!env.OPENPROVIDER_USERNAME && !!env.OPENPROVIDER_PASSWORD;
 }
 
-/** Who may buy or move in a domain there: OPENPROVIDER_OPEN=1 everyone;
- *  before that only our own people (ADMIN_EMAILS). Open to founders only once
- *  the terms, the privacy page and the list of providers name Openprovider
- *  (30 days' notice): it receives the holder's details. */
-export function openproviderOpen(env: Env, userEmail: string | null | undefined): boolean {
-  if (!openproviderConfigured(env) || !env.CF_REGISTRAR_TOKEN || !env.CF_REGISTRAR_ACCOUNT_ID) return false;
-  return env.OPENPROVIDER_OPEN === "1" || (!!userEmail && adminEmails(env).includes(userEmail.toLowerCase()));
+/** The endings open to every founder: OPENPROVIDER_OPEN, a list ("nl,eu,si";
+ *  capitals, dots and spaces don't matter). Only ones we sell count, so "1",
+ *  "true", "all", "*" or a typing mistake opens nothing. */
+export function openEndings(env: Pick<Env, "OPENPROVIDER_OPEN">): Set<string> {
+  const list = String(env.OPENPROVIDER_OPEN ?? "").toLowerCase().split(/[\s,;]+/).map((e) => e.replace(/^\./, ""));
+  return new Set(list.filter((e) => OP_ENDINGS.has(e) && !ENDINGS[e].off));
+}
+
+/** May this person buy or move in a domain of that one's ending there: an
+ *  open ending everyone, the others only our own people (ADMIN_EMAILS). An
+ *  ending opens once a real order of it went well. */
+export function openproviderOpen(env: Env, userEmail: string | null | undefined, domain: string): boolean {
+  if (!openproviderConfigured(env) || !env.CF_REGISTRAR_TOKEN || !env.CF_REGISTRAR_ACCOUNT_ID || !atOpenprovider(domain)) return false;
+  return openEndings(env).has(domain.toLowerCase().split(".")[1]) || (!!userEmail && adminEmails(env).includes(userEmail.toLowerCase()));
 }
 
 /** The registrar of a domain, for texts. */
@@ -187,8 +217,9 @@ const DOWN = new Set([10, 11, 17, 502, 4005]);
 const LIMITED = new Set([50, 4007]);
 /** The prepaid balance is too low */
 export const OP_NO_BALANCE = new Set([310, 920]);
-/** Can't be renewed yet (324), renewed already (325, 342: seconds ago) */
-export const OP_TOO_EARLY = 324;
+/** Can't be renewed yet (324; 19307: only in the last 28 days, such as .de) */
+export const OP_TOO_EARLY = new Set([324, 19307]);
+/** Renewed already (325; 342: seconds ago) */
 const RENEWED = new Set([325, 342]);
 /** Nothing changed: the setting was so already */
 const UNCHANGED = new Set([1, 18]);
@@ -224,6 +255,9 @@ async function login(env: Env): Promise<string | null> {
 }
 
 const answer = <T>(status: number, code: number | undefined, message: string): CfAnswer<T> => ({ ok: false, status, result: null, error: { code, message } });
+
+/** A clear no to an order, that a later try can turn into a yes: nothing started there */
+export const opNotStarted = (code: number | undefined): boolean => code !== undefined && (code === ZONE_FAILED || OP_NO_BALANCE.has(code) || NS_NOT_READY.has(code));
 
 /** Code of an answer of ours: the call never left (no login, or Openprovider
  *  hung a moment ago), so nothing can have started there. */
@@ -437,20 +471,28 @@ export function streetParts(v: string): { street: string; number: string; suffix
  *  written (forms: Registro .it's Technical Guidelines 4.0, Appendix N).
  *  Where a person's number has a form of its own, only a company's: BG and CZ
  *  (a person's has 9 or 10 digits), CY (0 or 9 first), ES (K L M X Y Z, or
- *  digits first), IE (a second letter other than H), LV, PT (1, 2, 3, 45; 7
+ *  digits first), LV, PT (1, 2, 3, 45; 7
  *  and 8 too: estates and sole traders), SE, SK (1 first). Elsewhere a sole
  *  trader's looks like a company's. A country not here has no VAT number, or
- *  one whose form we don't know: refused. */
+ *  one whose form we don't know, or one every person's tax number looks like
+ *  (VAT_LIKE_PERSON): refused. */
 const VAT: Record<string, [RegExp, string]> = {
   AT: [/^U\d{8}$/, "ATU12345678"], BE: [/^[01]\d{9}$/, "BE0123456789"], BG: [/^\d{9}$/, "BG123456789"], CH: [/^E\d{9}(MWST|TVA|IVA)?$/, "CHE123456789MWST"], CY: [/^[1-8]\d{7}[A-Z]$/, "CY10123456X"],
   CZ: [/^\d{8}$/, "CZ12345678"], DE: [/^\d{9}$/, "DE123456789"], DK: [/^\d{8}$/, "DK12345678"], EE: [/^\d{9}$/, "EE123456789"], ES: [/^[A-HJNP-SUVW]\d{7}[A-Z0-9]$/, "ESB12345678"], FI: [/^\d{8}$/, "FI12345678"],
-  FR: [/^[A-Z0-9]{2}\d{9}$/, "FR12123456789"], GB: [/^(\d{9}|\d{12}|GD\d{3}|HA\d{3})$/, "GB123456789"], GR: [/^\d{9}$/, "EL123456789"], HR: [/^\d{11}$/, "HR12345678901"], HU: [/^\d{8}$/, "HU12345678"],
-  IE: [/^(\d{7}[A-Z]H?|\d[A-Z]\d{5}[A-Z])$/, "IE1234567T"], IS: [/^\d{5,6}$/, "IS12345"], IT: [/^\d{11}$/, "IT12345678901"], LI: [/^E\d{9}(MWST|TVA|IVA)?$/, "CHE123456789MWST"], LT: [/^(\d{9}|\d{12})$/, "LT123456789"],
+  FR: [/^[A-Z0-9]{2}\d{9}$/, "FR12123456789"], GB: [/^(\d{9}|\d{12}|GD\d{3}|HA\d{3})$/, "GB123456789"], HU: [/^\d{8}$/, "HU12345678"],
+  IS: [/^\d{5,6}$/, "IS12345"], IT: [/^\d{11}$/, "IT12345678901"], LI: [/^E\d{9}(MWST|TVA|IVA)?$/, "CHE123456789MWST"], LT: [/^(\d{9}|\d{12})$/, "LT123456789"],
   LU: [/^\d{8}$/, "LU12345678"], LV: [/^[4-9]\d{10}$/, "LV40123456789"], MT: [/^\d{8}$/, "MT12345678"], NL: [/^\d{9}B\d{2}$/, "NL123456789B01"], NO: [/^[89]\d{8}MVA$/, "NO912345678MVA"], PL: [/^\d{10}$/, "PL1234567890"],
-  PT: [/^(5\d|6\d|9[0189])\d{7}$/, "PT501234567"], RO: [/^\d{2,10}$/, "RO12345678"], SE: [/^\d\d[2-9]\d{9}$/, "SE556677889901"], SI: [/^\d{8}$/, "SI12345678"], SK: [/^[2-9]\d{9}$/, "SK2012345678"], SM: [/^\d{5}$/, "SM12345"]
+  PT: [/^(5\d|6\d|9[0189])\d{7}$/, "PT501234567"], RO: [/^\d{2,10}$/, "RO12345678"], SE: [/^\d\d[2-9]\d{9}$/, "SE556677889901"], SK: [/^[2-9]\d{9}$/, "SK2012345678"], SM: [/^\d{5}$/, "SM12345"]
 };
 /** The letters in front, where they aren't the country's own code */
-const VAT_PREFIX: Record<string, string> = { GR: "EL", LI: "CH" };
+const VAT_PREFIX: Record<string, string> = { LI: "CH" };
+/** A person's own number there has the form of a company's VAT number: the
+ *  Croatian OIB, the Slovenian tax number, the Greek AFM, the Irish PPS. Not
+ *  taken until we can look a number up (VIES) */
+const VAT_LIKE_PERSON = new Set(["HR", "SI", "GR", "IE"]);
+/** The chambers' codes in front of an Italian REA number (also the ones that
+ *  merged: Forlì, Pesaro, Sardinia's of 2005) */
+const REA = "AG AL AN AO AP AQ AR AT AV BA BG BI BL BN BO BR BS BT BZ CA CB CE CH CI CL CN CO CR CS CT CZ EN FC FE FG FI FM FO FR GE GO GR IM IS KR LC LE LI LO LT LU MB MC ME MI MN MO MS MT NA NO NU OG OR OT PA PC PD PE PG PI PN PO PR PS PT PU PV PZ RA RC RE RG RI RM RN RO SA SI SO SP SR SS SU SV TA TE TN TO TP TR TS TV UD VA VB VC VE VI VR VS VT VV".split(" ").join("|");
 
 /** A company's number in its country's trade register: its form (capitals,
  *  without spaces, dots, hyphens and, unless `raw`, slashes), how it is
@@ -466,14 +508,14 @@ interface Register {
 const UID: Register = { form: /^CHE(\d{3})(\d{3})(\d{3})(MWST|TVA|IVA)?$/, like: "CHE-123.456.789", as: (m) => `CHE-${m[1]}.${m[2]}.${m[3]}` };
 const REGISTER: Record<string, Register> = {
   AT: { form: /^(?:FN)?(\d{1,6})([A-Z])$/, like: "FN 123456a", as: (m) => `FN ${m[1]}${m[2].toLowerCase()}` },
-  BE: { form: /^[01]\d{9}$/, like: "0123.456.789" },
+  BE: { form: /^(?:BE|KBO|BCE)?([01]\d{9})$/, like: "0123.456.789", as: (m) => m[1] },
   // (EIK; a person's has 10 digits)
   BG: { form: /^\d{9}$/, like: "123456789" },
   CH: UID,
   CY: { form: /^(?:HE|ΗΕ)(\d{1,6})$/, like: "HE 123456", as: (m) => `HE ${m[1]}` },
   CZ: { form: /^\d{8}$/, like: "12345678" },
-  DE: { form: /^(HRA|HRB|GNR|GSR|PR|VR)(\d{1,6})([A-Z]{0,3})$/, like: "HRB 12345", as: (m) => [m[1].replace(/^G(N|S)R$/, (x) => (x === "GNR" ? "GnR" : "GsR")), m[2], m[3]].filter(Boolean).join(" ") },
-  DK: { form: /^\d{8}$/, like: "12345678" },
+  DE: { form: /^(?:AMTSGERICHT\D*?)?(HRA|HRB|GNR|GSR|PR|VR)(\d{1,6})([A-Z]{0,3})(?:,?(?:AMTSGERICHT|REGISTERGERICHT)\D*|\(\D*\))?$/, like: "HRB 12345", as: (m) => [m[1].replace(/^G(N|S)R$/, (x) => (x === "GNR" ? "GnR" : "GsR")), m[2], m[3]].filter(Boolean).join(" ") },
+  DK: { form: /^(?:CVR(?:NR)?|DK)?(\d{8})$/, like: "12345678", as: (m) => m[1] },
   EE: { form: /^\d{8}$/, like: "12345678" },
   // (a company's NIF begins with a letter, a person's with digits or K L M X Y Z)
   ES: { form: /^[A-HJNP-SUVW]\d{7}[A-Z0-9]$/, like: "B12345678" },
@@ -490,15 +532,17 @@ const REGISTER: Record<string, Register> = {
   IE: { form: /^\d{5,6}$/, like: "123456" },
   // (a birthday's first digit, plus 4)
   IS: { form: /^([4-7]\d{5})(\d{4})$/, like: "560882-0419", as: (m) => `${m[1]}-${m[2]}` },
-  IT: { form: /^(?:(\d{11})|([A-Z]{2})(\d{5,7}))$/, like: "12345678901 or MI-1234567", as: (m) => m[1] || `${m[2]}-${m[3]}` },
+  // (two letters and 7 digits is an id card or a passport too: the letters are a
+  // province's, and 7 digits only where the REA has got that far)
+  IT: { form: new RegExp(`^(?:(\\d{11})|(${REA})(\\d{5,6})|(MI|NA|RM|TO)(\\d{7}))$`), like: "12345678901 or MI-1234567", as: (m) => m[1] || `${m[2] || m[4]}-${m[3] || m[5]}` },
   LI: { form: /^(?:CHE(\d{3})(\d{3})(\d{3})|FL(\d{4})(\d{3})(\d{3})(\d))$/, like: "FL-0002.123.456-7", as: (m) => (m[1] ? `CHE-${m[1]}.${m[2]}.${m[3]}` : `FL-${m[4]}.${m[5]}.${m[6]}-${m[7]}`) },
   LT: { form: /^(\d{7}|\d{9})$/, like: "123456789" },
   // (A: a trader, who is a person)
   LU: { form: /^[B-K]\d{3,6}$/, like: "B123456" },
   LV: { form: /^[4-9]\d{10}$/, like: "40123456789" },
   MT: { form: /^C(\d{3,6})$/, like: "C 12345", as: (m) => `C ${m[1]}` },
-  NL: { form: /^\d{8}$/, like: "12345678 (the KVK number)" },
-  NO: { form: /^[89]\d{8}$/, like: "912345678" },
+  NL: { form: /^(?:KVK(?:NR|NUMMER)?)?(\d{8})$/, like: "12345678 (the KVK number)", as: (m) => m[1] },
+  NO: { form: /^(?:NO|ORGNR)?([89]\d{8})(?:MVA)?$/, like: "912345678", as: (m) => m[1] },
   // (KRS or REGON; not the NIP, which a person has too)
   PL: { form: /^(0\d{9}|\d{9}|\d{14})$/, like: "0000123456 (KRS)" },
   PT: { form: /^(5\d|6\d|9[0189])\d{7}$/, like: "501234567" },
@@ -517,7 +561,7 @@ export function holderNumbers(domain: string, country: string, typed: { registra
   const asks = endingOf(domain)?.numbers || [];
   const c = country.toUpperCase();
   const out: Pick<RegistrantContact, "registrationNumber" | "vatNumber"> = {};
-  const text = (v: unknown) => String(v ?? "").toUpperCase().replace(/[\s.]/g, "").replace(/[–—]/g, "-").slice(0, 40);
+  const text = (v: unknown) => String(v ?? "").toUpperCase().replace(/[\s.:]/g, "").replace(/[–—]/g, "-").slice(0, 60);
   if (asks.includes("vat")) {
     const typedVat = text(typed.vat);
     // (Hungary's as it is written at home: the kind of VAT payer and the county
@@ -526,7 +570,7 @@ export function holderNumbers(domain: string, country: string, typed: { registra
     v = v.replace(/[-/]/g, "");
     // (Northern Ireland has letters of its own)
     const at = c === "GB" && v.startsWith("XI") ? "XI" : VAT_PREFIX[c] || c;
-    // (the country's own letters too: GR for Greece)
+    // (the country's own letters too: LI for Liechtenstein)
     const front = [at, c].find((x) => v.startsWith(x));
     if (front) v = v.slice(front.length);
     if (c === "NO" && /^\d{9}$/.test(v)) v += "MVA";
@@ -559,7 +603,7 @@ export function numbersAsked(domain: string): string | null {
 
 /** Where a holder may live, in words. */
 const placeText = (list: string[]): string => {
-  const more = [["CH", "Switzerland"], ["GB", "the UK"], ["SM", "San Marino"], ["VA", "Vatican City"]].filter(([c]) => list.includes(c)).map(([, name]) => name);
+  const more = [["CH", "Switzerland"], ["GB", "the UK"], ["SM", "San Marino"], ["VA", "Vatican City"], ["GP", "the French overseas territories"]].filter(([c]) => list.includes(c)).map(([, name]) => name);
   const all = ["the EU", "Iceland", "Liechtenstein", "Norway", ...more];
   return `${all.slice(0, -1).join(", ")} or ${all.at(-1)}`;
 };
@@ -571,9 +615,10 @@ export function holderProblem(c: RegistrantContact, domain: string): string | nu
   if (!r) return null;
   const country = c.countryCode.toUpperCase();
   if (r.ending === ".se" && /^(\d{6}|\d{8})-\d{4}\./.test(domain)) return "The .se registry doesn't take names that look like a Swedish personal number.";
-  if (r.holderIn && !r.holderIn.includes(country)) return `A ${r.ending} domain needs a holder with an address in ${placeText(r.holderIn)}.`;
+  if (r.holderIn && !r.holderIn.includes(country)) return `A ${r.ending} domain needs a holder with an address in ${placeText(r.holderIn)}.${r.others ? ` ${r.others}` : ""}`;
   if (r.notIn?.[country]) return `A ${r.ending} domain can't be bought here for this holder: ${r.notIn[country]}.`;
   if (r.companyOnly && !c.organization) return `A ${r.ending} domain is sold here to companies only: fill in the organization.`;
+  if (r.numbers?.includes("vat") && VAT_LIKE_PERSON.has(country)) return `A ${r.ending} domain can't be bought here yet for a company in ${country}: its registry asks for the company's VAT number, and there a person's own tax number looks the same, which we don't take.`;
   // Left out by holderNumbers: not typed, not a company's, or from a country whose form we don't know
   const ask = (what: string, like: string | undefined) =>
     like
@@ -584,7 +629,10 @@ export function holderProblem(c: RegistrantContact, domain: string): string | nu
   if (r.ending === ".it" && country === "IT" && !/^[a-z]{2}$/i.test((c.state || "").trim())) return "Write the province as its two letters, like MI: the .it registry needs it.";
   if (r.fullName && /^\p{L}\.?([.-]+\p{L}\.?)*$/u.test(c.name.trim().split(/\s+/)[0])) return `Write the holder's first name in full: the ${r.ending} registry doesn't take initials.`;
   if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return `The ${r.ending} registry wants a street address, not a PO box.`;
-  if (!streetParts(c.street)) return `Write the street with its house number, like "Kerkstraat 12 A": Openprovider needs it.`;
+  if (!streetParts(c.street)) {
+    const how = `Write the street with its house number, like "Kerkstraat 12 A": the registrar needs one.`;
+    return /\d/.test(c.street) ? how : `${how} An address without a number can't be used: take another address of the holder that has one.`;
+  }
   return null;
 }
 
@@ -664,6 +712,8 @@ async function order(env: Env, o: { domain: string; contact: RegistrantContact; 
 const NS_NOT_READY = new Set([244, 245]);
 /** Not a refusal: the zone was made just now, the next try registers */
 export const ZONE_NEW = -2;
+/** The zone couldn't be made: nothing was asked at the registry */
+export const ZONE_FAILED = -3;
 
 /** PEN: the registry or Openprovider waits for something */
 const WAITS = "Openprovider waits for information: its control panel says what.";
