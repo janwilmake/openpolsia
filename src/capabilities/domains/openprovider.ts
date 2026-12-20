@@ -183,8 +183,9 @@ const nameOf = (d: OpDomain) => `${d.domain?.name || ""}.${d.domain?.extension |
 /** Deleted or a request that failed: not a domain we have. */
 const gone = (d: OpDomain) => d.status === "DEL" || d.status === "FAI";
 
-function registrationOf(d: OpDomain): Registration {
+function registrationOf(d: OpDomain): Registration & { waits?: true } {
   return {
+    ...(d.status === "PEN" ? { waits: true as const } : {}),
     domain_name: nameOf(d),
     status: d.status === "ACT" ? "active" : d.status === "REQ" || d.status === "PEN" || d.status === "SCH" ? "registration_pending" : d.status === "RRQ" ? "redemption_period" : d.status,
     created_at: opDate(d.creation_date) || opDate(d.active_date),
@@ -270,21 +271,34 @@ export async function opCheck(env: Env, names: string[]): Promise<CfAnswer<{ dom
 }
 
 /** "Street and number" as Openprovider takes it, in parts: "Kerkstraat 12-B",
- *  "Plein 1944 5", "12 Main Street". null: no number in it. */
+ *  "Plein 1944 5", "12 Main Street", "Hauptstr. 5, 2. OG". null: no number
+ *  in it that is surely the house's. */
 export function streetParts(v: string): { street: string; number: string; suffix: string } | null {
-  const s = String(v || "").trim().replace(/\s+/g, " ");
-  // (a year in the street's name first: "Plein 1944 5")
-  const after = s.match(/^(.*\D[ ]1\d{3})[ ,]+(\d{1,6})[ -]?([a-z]{0,4})$/i) || s.match(/^(.*\D)[ ,]+(\d{1,6})[ -]?([a-z0-9/-]{0,8}(?: [a-z0-9/-]{1,6})?)$/i) || s.match(/^(.*\S)[ ,]+(\d{1,6})[ -]?([a-z]{0,4})$/i);
-  if (after) return { street: after[1].replace(/[ ,]+$/, ""), number: after[2], suffix: after[3].trim() };
-  const before = s.match(/^(\d{1,6})([a-z]?)[ ,]+(\D.*)$/i);
-  return before ? { street: before[3], number: before[1], suffix: before[2] } : null;
+  const t = String(v || "").replace(/,/g, " ").trim().split(/\s+/).filter(Boolean);
+  const HOUSE = /^(\d{1,6})(?:[-/]?([a-z][a-z0-9]{0,3}|(?<=[-/])[a-z0-9]{1,4}))?$/i;
+  const digit = (w?: string) => /^\d/.test(w || "");
+  // "12 Main Street", not "5th Avenue 12" or "1e Dwarsstraat 7"
+  const first = t[0]?.match(HOUSE);
+  if (first && t.length > 1 && !digit(t[1]) && !/^\d+(e|de|ste|er|st|nd|rd|th)$/i.test(t[0])) return { street: t.slice(1).join(" "), number: first[1], suffix: first[2] || "" };
+  const UNIT = /^(apt|app|appt|apartment|appartement|unit|bus|box|bte|bt|etage|etg|floor|verdieping|stock|og|top|stiege|tür|kamer|room|suite|flat|lok|m|no|nr)\.?$/i;
+  for (let i = 1; i < t.length; i++) {
+    const m = t[i].match(HOUSE);
+    // (a year or a range in the street's name: "Plein 1944 5", "Plein 40-45 12")
+    if (!m || (/^(1\d{3}|\d{2,4}-\d{2,4})$/.test(t[i]) && digit(t[i + 1]))) continue;
+    const rest = t.slice(i + 1);
+    // ("Rue du 4 Septembre 10": the number comes later)
+    if (rest.length > 2 || rest.some((w, n) => n > 0 && digit(w) && !UNIT.test(rest[n - 1]))) continue;
+    const suffix = [m[2], ...rest].filter(Boolean).join(" ").replace(/[^\p{L}\p{N} /-]/gu, "");
+    return suffix.length > 15 ? null : { street: t.slice(0, i).join(" "), number: m[1], suffix };
+  }
+  return null;
 }
 
 /** What the registry would refuse in a holder's details, asked before
  *  anything is paid; null: nothing. */
 export function holderProblem(c: RegistrantContact): string | null {
   if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return "The .nl registry wants a street address, not a PO box.";
-  if (!streetParts(c.street)) return "Add the house number to the street: the .nl registry needs it.";
+  if (!streetParts(c.street)) return `Write the street with its house number, like "Kerkstraat 12 A": the .nl registry needs it.`;
   return null;
 }
 
@@ -322,15 +336,20 @@ export async function opRegister(env: Env, o: { domain: string; contact: Registr
   });
   if (!r.ok) return { ...r, status: r.error?.code !== undefined && OP_NO_BALANCE.has(r.error.code) ? 503 : r.status, result: null };
   const d = r.result || {};
+  if (d.status === "PEN") return { ok: true, status: 202, result: { state: "action_required", error: { message: WAITS } } };
   if (d.status !== "ACT") return { ok: true, status: 202, result: { state: "in_progress" } };
   return { ok: true, status: 201, result: { state: "succeeded", context: { domain_name: o.domain, registration: { domain_name: o.domain, status: "active", created_at: opDate(d.activation_date), expires_at: opDate(d.renewal_date) || null, auto_renew: true } } } };
 }
+
+/** PEN: the registry or Openprovider waits for something */
+const WAITS = "Openprovider waits for information: its control panel says what.";
 
 /** A registration asked for, as registrar.ts registrationStatus answers it
  *  (404: not there, or it failed). */
 export async function opRegistrationStatus(env: Env, domain: string): Promise<CfAnswer<Workflow>> {
   const r = await opRegistration(env, domain);
   if (!r.ok || !r.result) return { ...r, result: null };
+  if ((r.result as { waits?: true }).waits) return { ok: true, status: 200, result: { state: "action_required", error: { message: WAITS } } };
   return { ok: true, status: 200, result: r.result.status === "active" ? { state: "succeeded", context: { domain_name: domain, registration: r.result } } : { state: "in_progress" } };
 }
 

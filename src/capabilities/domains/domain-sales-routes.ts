@@ -46,6 +46,7 @@ import {
   notSold,
   taxOn,
   type Quote,
+  failReason,
   type RegRow
 } from "./domain-sales";
 import { confirmedFor, registrantState } from "./registrant-email";
@@ -211,7 +212,7 @@ export function purchaseNotice(row: RegRow, pending = false, now = Date.now()): 
   if (row.state === "paid" || row.state === "registering") return { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
   if (row.state === "registered") return { ok: true, text: `${domain} is registered${box}.` };
   const money = row.sandbox ? "" : row.refunded_at ? " Your payment is refunded." : " Your payment will be refunded.";
-  return { ok: false, text: `${domain} couldn't be registered${box}: ${row.error || "the registrar refused it"}.${money} Fix it below and try again.` };
+  return { ok: false, text: `${domain} couldn't be registered${box}: ${failReason(row)}.${money} Fix it below and try again.` };
 }
 
 /** The purchase form's fields from the saved details (or just the founder's email). */

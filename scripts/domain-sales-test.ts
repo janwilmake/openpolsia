@@ -2285,6 +2285,19 @@ await test("the banner after a purchase says what really happened: refused (sand
   assert.doesNotMatch(odd, /&lt;b&gt;|%3Cb%3E/);
 });
 
+await test("a .uk domain: the holder's organization is asked before paying (Cloudflare refuses without)", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  cf.prices.set("first.co.uk", { registrable: true });
+  const no = await (await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.co.uk" }))!.text();
+  assert.match(no, /needs an organization/);
+  assert.equal(q(db, `SELECT * FROM domain_registration`).length, 0);
+  assert.equal(stripeCalls.filter((c) => /checkout/.test(JSON.stringify(c))).length, 0);
+  assert.equal((await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.co.uk", organization: "Acme BV" }))!.status, 303);
+});
+
 // ---------- The company identity: buy again in one click ----------
 
 await test("company identity: saved from the first purchase (on by default), then the next purchase is a summary with one 'Buy for $X'; 'change' shows the full form prefilled", async () => {
