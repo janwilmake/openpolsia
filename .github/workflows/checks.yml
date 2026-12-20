@@ -5,8 +5,6 @@
 # Left out here (they need prod credentials or the network):
 # - check:domains (scripts/domain-flow-test.ts): real DNS lookups.
 # - the skill evals (scripts/evals/run.mjs): Claude Code on the live platform.
-# - the AI recommendation tracker's live run (ai-recommend.yml, API keys);
-#   its fixtures check (ai-recommend) runs here.
 # Sets that are part of a bigger one run once: social, social-team, social-link, social-inbox, social-gbp, social-inbox-meta, unipile, xchat (in
 # mcp), whatsapp (in phone), seo (in app-edge), outreach (in app-mail), pricing (in wallet), payments-reminder (in
 # stripe), do-import, app-queues and app-d1 (in app-wrangler and d1-workerd), admin-audit and admin-onboarding (in admin), first-run (in start), delete-retry
@@ -81,7 +79,7 @@ jobs:
           - group: recipes
             sets: booking client-work meetings meet support brand-kit mobile-app books shop customers pipeline waitlist survey short-links newsletter
           - group: account
-            sets: admin ai-recommend analytics gsc business-fit move members subprocessors company-tree company-context sign-in start start-build founder-step get-paid account confirm-in-chat claude-auto-connect founder-intro trial trust notices email-layout connect-welcome weekly-review ideas blog
+            sets: admin analytics gsc business-fit move members subprocessors company-tree company-context sign-in start start-build founder-step get-paid account confirm-in-chat claude-auto-connect founder-intro trial trust notices email-layout connect-welcome weekly-review ideas blog
     name: checks (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v4
