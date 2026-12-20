@@ -252,6 +252,58 @@ function grant(email: string, client: string, at = new Date().toISOString()) {
 }
 const count = (step: string, detail = "") => Number(q(`SELECT COALESCE(SUM(n), 0) AS n FROM start_count WHERE step = ? AND detail = ?`, step, detail)[0].n);
 
+// ---------- Visits by a channel's link ----------
+
+await test("a channel's ?ref=: counted once per browser, people only, known tags only, at most so many a day; nothing of the visitor kept, no report changed", async () => {
+  main.exec("DELETE FROM start_count; DELETE FROM daily_cap");
+  const refs = () => q("SELECT detail, brand, lang, n FROM start_count WHERE step = 'ref' ORDER BY detail, brand").map((r) => ({ ...r }));
+  const b = new Browser();
+  await b.get("/?ref=makers-x");
+  await b.get("/?ref=makers-x");
+  await b.get("/pricing?ref=apps-hn");
+  assert.deepEqual(refs(), [{ detail: "makers-x", brand: "openpolsia", lang: "en", n: 1 }], "the first visit only");
+  // Any of our pages, also one that sends on to the sign-in, on both brands
+  await new Browser().get("/?ref=makers-x");
+  await new Browser(CHROME, FIRMKIT).get("/pricing?ref=makers-x");
+  await new Browser().get("/blog?ref=apps-hn");
+  await new Browser().get("/mcp?ref=grokmake");
+  await new Browser().get("/sign-in?ref=coach-evening");
+  await new Browser().get("/dashboard?ref=name-check");
+  await new Browser().get("/start?ref=name-check");
+  const all = [
+    { detail: "apps-hn", brand: "openpolsia", lang: "en", n: 1 },
+    { detail: "coach-evening", brand: "openpolsia", lang: "en", n: 1 },
+    { detail: "grokmake", brand: "openpolsia", lang: "en", n: 1 },
+    { detail: "makers-x", brand: "firmkit", lang: "en", n: 1 },
+    { detail: "makers-x", brand: "openpolsia", lang: "en", n: 2 },
+    { detail: "name-check", brand: "openpolsia", lang: "en", n: 2 }
+  ];
+  assert.deepEqual(refs(), all);
+  // Not a channel's tag: invented, our other tags, capitals, other signs, too long, none
+  for (const ref of ["bio", "evil-makers-x", "makers", "Makers-x", "makers-a%20b", "makers-x%0A", "makers-%3Cb%3E", "makers-a@b.nl", "makers-" + "x".repeat(34), ""]) await new Browser().get("/?ref=" + ref);
+  await new Browser().get("/");
+  // Not a person opening a page: a crawler, a script, a prefetch, a HEAD
+  await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)").get("/?ref=makers-x");
+  await new Browser("curl/8.0").get("/?ref=makers-x");
+  await new Browser().req("/?ref=makers-x", { headers: { "sec-fetch-mode": "cors" } });
+  await new Browser().req("/?ref=makers-x", { headers: { "sec-purpose": "prefetch" } });
+  await new Browser().req("/?ref=makers-x", { method: "HEAD" });
+  assert.deepEqual(refs(), all);
+  assert.ok(!/203\.0\.113|Mozilla/.test(JSON.stringify(q("SELECT * FROM start_count")) + JSON.stringify(q("SELECT * FROM daily_cap"))), "no address, no browser");
+  // The day's limit: the page still opens
+  main.exec("UPDATE daily_cap SET n = 5000 WHERE kind = 'ref_visit'");
+  assert.equal((await new Browser().get("/?ref=makers-x")).status, 200);
+  assert.deepEqual(refs(), all);
+  // The reports on the same table don't see them (signupFunnel and brandReport: a 'ref' row in their own tests)
+  const without = async () => JSON.stringify([await startFunnel(DB, 7), await fieldCounts(DB)]);
+  const before = await without();
+  main.exec("DELETE FROM start_count WHERE step = 'ref'");
+  assert.equal(await without(), before);
+  // Every page sets the first-visit cookie through firstVisit, or its visits aren't counted
+  for (const f of ["worker.ts", "platform/sign-in.ts"]) assert.ok(!readFileSync(join(ROOT, "src", f), "utf8").includes("withFirstTouch"), f);
+  main.exec("DELETE FROM start_count; DELETE FROM start_device; DELETE FROM daily_cap");
+});
+
 // ---------- The landing page ----------
 
 await test("landing: one promise, the AIs, the website field (then the interview), Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
@@ -1559,7 +1611,7 @@ await test("onboarding: who came in, each by one way (the one that came first), 
       ('i5', 'fk', 'eve@example.com', '${later}', ${Date.parse(at) + 2000}, 'eve', NULL), ('i6', 'op', 'fay@example.com', '${at}', NULL, NULL, NULL);
     INSERT INTO mcp_grant VALUES ('g1', 'ann', '${at}'), ('g2', 'bob', '${at}');
     INSERT INTO signup_source VALUES ('bob', NULL, NULL, 'Claude'), ('cat', NULL, NULL, 'Claude'), ('dan', 'www.google.com', NULL, NULL);
-    INSERT INTO start_count VALUES ('2026-12-12', 'seen', 'Google', 'firmkit', 'en', 3), ('2026-12-12', 'seen', 'X', 'openpolsia', 'en', 2);`);
+    INSERT INTO start_count VALUES ('2026-12-12', 'ref', 'makers-x', 'firmkit', 'en', 900), ('2026-12-12', 'seen', 'Google', 'firmkit', 'en', 3), ('2026-12-12', 'seen', 'X', 'openpolsia', 'en', 2);`);
   // Each person once, by the way that came first: eve made her account on
   // the website and was handed a company after it, so she stays there; fay,
   // invited and not accepted, made her own account the same week: there only
@@ -1586,7 +1638,7 @@ await test("onboarding: who came in, each by one way (the one that came first), 
   const row = (s: string) => b.sources.find((x) => x.source === s);
   assert.deepEqual([row("Invite")?.signups, row("Straight from their AI")?.signups, row("Google")?.signups, row("X")?.views], [{ openpolsia: 0, firmkit: 1 }, { openpolsia: 1, firmkit: 1 }, { openpolsia: 1, firmkit: 0 }, { openpolsia: 2, firmkit: 0 }], "an invite after the account isn't how they came");
   // From 19 December a view is a person's, not every page load
-  db.exec(`INSERT INTO start_count VALUES ('2026-12-18', 'seen', 'X', 'firmkit', 'en', 5), ('2026-12-19', 'seen', 'X', 'firmkit', 'en', 70), ('2026-12-19', 'person', 'X', 'firmkit', 'en', 4)`);
+  db.exec(`INSERT INTO start_count VALUES ('2026-12-19', 'ref', 'makers-x', 'firmkit', 'en', 900), ('2026-12-18', 'seen', 'X', 'firmkit', 'en', 5), ('2026-12-19', 'seen', 'X', 'firmkit', 'en', 70), ('2026-12-19', 'person', 'X', 'firmkit', 'en', 4)`);
   const people19 = await brandReport(d1(db), 7, Date.parse("2026-12-20T12:00:00Z"));
   assert.deepEqual([people19.weeks[0].views!.firmkit, people19.sources.find((x) => x.source === "X")!.views.firmkit], [9, 9]);
   assert.ok(b.weeks.slice(1).every((x) => x.views === null) && brandSection(b).includes("Firmkit"));
@@ -1615,7 +1667,7 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
       ('fay', 'fay@example.com', '${today}', 'firmkit'), ('own', 'admin@example.com', '${today}', 'firmkit'), ('pre', 'pre@example.com', '2026-11-01T00:00:00.000Z', 'firmkit');
     INSERT INTO signup_source VALUES ('eve', NULL, NULL, 'Claude'), ('ann', 'www.google.com', NULL, NULL);
     INSERT INTO company_invite VALUES ('i1', 'co', 'fay@example.com', '2026-12-17T00:00:00.000Z', 1, 'fay', NULL);
-    INSERT INTO start_count VALUES ('2026-12-18', 'person', 'Google', 'firmkit', 'en', 10), ('2026-12-18', 'person', 'X', 'openpolsia', 'en', 4), ('2026-12-18', 'seen', 'X', 'openpolsia', 'en', 90), ('2026-12-18', 'start', '', 'firmkit', 'en', 5), ('2026-12-18', 'start', '', 'openpolsia', 'nl', 2),
+    INSERT INTO start_count VALUES ('2026-12-18', 'ref', 'makers-x', 'firmkit', 'en', 900), ('2026-12-18', 'person', 'Google', 'firmkit', 'en', 10), ('2026-12-18', 'person', 'X', 'openpolsia', 'en', 4), ('2026-12-18', 'seen', 'X', 'openpolsia', 'en', 90), ('2026-12-18', 'start', '', 'firmkit', 'en', 5), ('2026-12-18', 'start', '', 'openpolsia', 'nl', 2),
       ('2026-12-18', 'connector', 'claude', 'firmkit', 'en', 3), ('2026-12-18', 'connector', 'page', 'firmkit', 'en', 6), ('2026-12-18', 'signin', 'email', 'firmkit', 'en', 9), ('2026-12-10', 'seen', '', 'firmkit', 'en', 50);
     INSERT INTO funnel_event VALUES ('ann', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('ann', 'interview_connect', 'claude', NULL, '${later}', '${later}', 1),
       ('bob', 'interview_ai', 'grok-bot', NULL, '${later}', '${later}', 1), ('dan', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('gil', 'interview_ai', 'grok-bot', NULL, '${later}', '${later}', 1),
