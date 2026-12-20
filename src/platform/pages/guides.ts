@@ -53,6 +53,7 @@ import { doorPages, hiringPage, smbPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
 import { chatgptWebsitePage } from "./chatgpt-website";
 import { claudeWebsitePage } from "./claude-website";
+import { makersPage } from "./for-makers";
 import { helpPage } from "./help";
 import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS, POSTS } from "./blog-posts";
@@ -428,6 +429,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   ...doorPages(FOOTER, INBOX_NETWORKS.map(([n]) => n)),
   // For businesses that need to hire: people found and approached for them (for-doors.ts)
   "/for/hiring": hiringPage(FOOTER),
+  // For people who already sell what they make: a shop next to Etsy, when not to, a calculator (for-makers.ts)
+  "/for/makers": makersPage(FOOTER),
   // Jan looks for a co-founder for distribution, sales and marketing (cofounder.ts)
   "/cofounder": cofounderPage(FOOTER)
 };
