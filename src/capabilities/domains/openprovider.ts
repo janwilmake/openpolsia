@@ -21,9 +21,63 @@ import { eppPhone, type CfAnswer, type DomainCheck, type RegistrantContact, type
 
 const API = "https://api.openprovider.eu/v1";
 
-/** The endings registered at Openprovider. One that is added here needs its
- *  registry's rules checked first (who may own one, what the holder accepts). */
-export const OP_ENDINGS = new Set(["nl"]);
+const EEA = "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE IS LI NO".split(" ");
+
+export interface Ending {
+  registry: string;
+  /** What the holder accepts: the registry's own terms */
+  termsUrl: string;
+  /** Countries the holder may live in (country codes); unset: any */
+  holderIn?: string[];
+  /** The holder's first name in full, not a letter */
+  fullName?: boolean;
+  /** Sold to companies only */
+  companyOnly?: boolean;
+  /** Its registry looks at the zone before it registers the name: a zone
+   *  made just now gets until the next try to be served */
+  zoneFirst?: boolean;
+  /** What can come after the purchase, for the page and the email */
+  after?: string;
+  /** Free to move in, and the paid period stays (domain-openprovider.ts) */
+  moveIn?: boolean;
+}
+/** The endings registered at Openprovider, each with its registry's rules
+ *  (openprovider.help/books/domains, read 20 December 2026). Not here yet:
+ *  .es, .it, .pt, .se, .ro, .sk, .fi, .lt, .lv, .ee and .dk (an id or company
+ *  number of the holder), .gr (two years at once), .lu. Not at all: .ie, .no,
+ *  .hr, .hu, .bg, .cy, .mt, .is (a local tie, papers, or other nameservers). */
+export const ENDINGS: Record<string, Ending> = {
+  nl: { registry: "SIDN", termsUrl: "https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants", moveIn: true },
+  eu: { registry: "EURid", termsUrl: "https://eurid.eu/en/document-repository/", holderIn: EEA, after: "EURid may email the holder to check who they are: answer in time, or the domain is suspended and can be deleted, without a refund." },
+  be: { registry: "DNS Belgium", termsUrl: "https://www.dnsbelgium.be/en/terms-and-conditions-be-domain-names", after: "DNS Belgium may ask the holder to prove who they are: the domain only works after that, and without an answer within 14 days it is deleted, without a refund." },
+  de: {
+    registry: "DENIC",
+    termsUrl: "https://www.denic.de/en/domain-terms-and-conditions/",
+    zoneFirst: true,
+    after: "DENIC may want proof of who the holder is and where they live: we email you then, answer within 30 days, or the domain goes offline. A holder outside Germany names someone in Germany who receives legal papers, when DENIC asks for it."
+  },
+  // (a private person: also date and place of birth, which we don't ask)
+  fr: {
+    registry: "Afnic",
+    termsUrl: "https://www.afnic.fr/en/observatory-and-resources/documents-to-consult-or-download/",
+    holderIn: [...EEA, "CH", "GP", "MQ", "GF", "RE", "YT", "PM", "BL", "MF", "NC", "PF", "WF", "TF"],
+    fullName: true,
+    companyOnly: true,
+    after: "Afnic may ask the holder to prove who they are: without an answer the domain is blocked."
+  },
+  at: { registry: "nic.at", termsUrl: "https://www.nic.at/en/terms", fullName: true, zoneFirst: true, after: "nic.at may want proof of who the holder is: they email the holder, or we email you. Answer within 21 days, or the domain is lost, without a refund." },
+  ch: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
+  li: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
+  pl: { registry: "NASK", termsUrl: "https://www.dns.pl/en/pl_domain_name_regulations", zoneFirst: true, after: "NASK emails the holder a standard message about an agreement within 30 days: nothing to do." },
+  cz: { registry: "CZ.NIC", termsUrl: "https://www.nic.cz/en/domains/for-holders/rules-and-policies/", fullName: true, after: "CZ.NIC may email the holder to check their details: without an answer the domain is cancelled." },
+  si: { registry: "Register.si", termsUrl: "https://www.register.si/en/general-terms/", zoneFirst: true }
+};
+export const OP_ENDINGS = new Set(Object.keys(ENDINGS));
+/** The rules of a domain's ending; null: not one of Openprovider's. */
+export const endingOf = (domain: string): (Ending & { ending: string }) | null => {
+  const e = domain.toLowerCase().split(".").at(-1)!;
+  return atOpenprovider(domain) ? { ...ENDINGS[e], ending: "." + e } : null;
+};
 
 /** A domain of one of those endings (the registrable name itself). */
 export const atOpenprovider = (domain: string): boolean => {
@@ -312,9 +366,14 @@ export function streetParts(v: string): { street: string; number: string; suffix
 
 /** What the registry would refuse in a holder's details, asked before
  *  anything is paid; null: nothing. */
-export function holderProblem(c: RegistrantContact): string | null {
-  if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return "The .nl registry wants a street address, not a PO box.";
-  if (!streetParts(c.street)) return `Write the street with its house number, like "Kerkstraat 12 A": the .nl registry needs it.`;
+export function holderProblem(c: RegistrantContact, domain: string): string | null {
+  const r = endingOf(domain);
+  if (!r) return null;
+  if (r.holderIn && !r.holderIn.includes(c.countryCode.toUpperCase())) return `A ${r.ending} domain needs a holder with an address in ${r.holderIn.includes("CH") ? "the EU, Iceland, Liechtenstein, Norway or Switzerland" : "the EU, Iceland, Liechtenstein or Norway"}.`;
+  if (r.companyOnly && !c.organization) return `A ${r.ending} domain is sold here to companies only: fill in the organization.`;
+  if (r.fullName && /^\p{L}\.?([.-]+\p{L}\.?)*$/u.test(c.name.trim().split(/\s+/)[0])) return `Write the holder's first name in full: the ${r.ending} registry doesn't take initials.`;
+  if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return `The ${r.ending} registry wants a street address, not a PO box.`;
+  if (!streetParts(c.street)) return `Write the street with its house number, like "Kerkstraat 12 A": Openprovider needs it.`;
   return null;
 }
 
@@ -350,12 +409,17 @@ export async function opRegister(env: Env, o: { domain: string; contact: Registr
     tech_handle: handle,
     name_servers: o.nameServers.map((name, i) => ({ name, seq_nr: i + 1 }))
   });
-  if (!r.ok) return { ...r, status: r.error?.code !== undefined && OP_NO_BALANCE.has(r.error.code) ? 503 : r.status, result: null };
+  if (!r.ok) return { ...r, status: r.error?.code !== undefined && (OP_NO_BALANCE.has(r.error.code) || NS_NOT_READY.has(r.error.code)) ? 503 : r.status, result: null };
   const d = r.result || {};
   if (d.status === "PEN") return { ok: true, status: 202, result: { state: "action_required", error: { message: WAITS } } };
   if (d.status !== "ACT") return { ok: true, status: 202, result: { state: "in_progress" } };
   return { ok: true, status: 201, result: { state: "succeeded", context: { domain_name: o.domain, registration: { domain_name: o.domain, status: "active", created_at: opDate(d.activation_date), expires_at: opDate(d.renewal_date) || null, auto_renew: true } } } };
 }
+
+/** The registry's look at the nameservers failed: tried again (the zone is new) */
+const NS_NOT_READY = new Set([244, 245]);
+/** Not a refusal: the zone was made just now, the next try registers */
+export const ZONE_NEW = -2;
 
 /** PEN: the registry or Openprovider waits for something */
 const WAITS = "Openprovider waits for information: its control panel says what.";
