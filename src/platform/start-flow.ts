@@ -743,7 +743,7 @@ export function periodOf(days: number, now: number): { since: string; until: str
  *  two periods in a row share none). Before sign-in: totals. From sign-up
  *  on: people (no eval users) who came through /start, each once per step,
  *  on the day they first reached it. The tool calls go back 30 days.
- *  leaveOut: the owner's addresses (adminEmails), lowercase. */
+ *  leaveOut: our own addresses (types.ts ourEmails), lowercase. */
 export async function startFunnel(db: D1Database, days = 30, now = Date.now(), leaveOut: string[] = []): Promise<StartFunnelReport> {
   const { since, until } = periodOf(days, now);
   const all = async <T>(sql: string, ...b: unknown[]) => (await db.prepare(sql).bind(...b).all<T>()).results ?? [];

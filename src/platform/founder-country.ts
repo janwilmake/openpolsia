@@ -16,7 +16,7 @@
 //   (retention.ts, the same rules as WAF) and paid companies per country.
 //   Not the owner (ADMIN_EMAILS), eval users nor agent-trial placeholders.
 import { notEvalUser } from "./evals";
-import { adminEmails } from "./types";
+import { ourEmails } from "./types";
 import { paidCompanyRows, weeklyActiveFounderIds } from "./retention";
 
 /** The request's country as Cloudflare saw it: two capital letters, or null
@@ -63,7 +63,7 @@ export async function countryReport(env: { DB: D1Database; ADMIN_EMAILS?: string
   const db = env.DB;
   const now = opts.now ?? Date.now();
   const days = opts.days ?? 30;
-  const owner = adminEmails(env);
+  const owner = await ourEmails(env);
   const since = new Date(now - days * 86400_000).toISOString();
   const users = await db
     .prepare(`SELECT id, email, country, createdAt >= ? AS recent FROM "user" WHERE ${notEvalUser("id")}`)

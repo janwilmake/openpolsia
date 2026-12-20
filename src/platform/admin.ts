@@ -35,7 +35,7 @@ import {
   generateAuthenticationOptions,
   verifyAuthenticationResponse
 } from "@simplewebauthn/server";
-import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
+import { adminEmails, ourEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
 import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
@@ -536,22 +536,22 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // Where every founder stands: milestones, the step they are on, since when and why (founder-step.ts)
   if (path === "/admin/stuck" && method === "GET") {
     await audit(env, actor, request);
-    return adminStuckResponse(env.DB, adminEmails(env));
+    return adminStuckResponse(env.DB, await ourEmails(env));
   }
   if (path === "/admin/api/stuck" && method === "GET") {
     await audit(env, actor, request);
-    const r = await stuckReport(env.DB, adminEmails(env)).catch(() => null);
+    const r = await stuckReport(env.DB, await ourEmails(env)).catch(() => null);
     return r ? json(r) : json({ error: "Not available (migration 0164 not applied, or the query failed)." }, 503);
   }
   // Who signs up and what we found out about them (pages/admin-onboarding.ts):
   // the page, the JSON, and the founder research's write per person
   if (path === "/admin/onboarding" && method === "GET") {
     await audit(env, actor, request);
-    return adminOnboardingResponse(env.DB, adminEmails(env), url);
+    return adminOnboardingResponse(env.DB, await ourEmails(env), url);
   }
   if (path === "/admin/api/onboarding" && method === "GET") {
     await audit(env, actor, request);
-    const rows = await onboardingRows(env.DB, adminEmails(env)).catch(() => null);
+    const rows = await onboardingRows(env.DB, await ourEmails(env)).catch(() => null);
     // The interview's pasted plan: on the page only; here whether there is one, its size and date
     const lean = (r: OnboardingRow) => ({ ...r, firstPlan: r.firstPlan ? { summaryLength: r.firstPlan.summary.length, planLength: r.firstPlan.plan.length, at: r.firstPlan.at, source: r.firstPlan.source ?? null, text: "on the page" } : null });
     return rows ? json({ people: rows.map((r) => lean(r.profile ? { ...r, profile: { ...r.profile, photo: r.profile.photo ? `${r.profile.photo.length} characters (on the page)` : null } } : r)) }) : json({ error: "Not available (migration 0172 not applied, or the query failed)." }, 503);
@@ -632,7 +632,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/first-run" && method === "GET") {
     await audit(env, actor, request);
     const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days")) || 30));
-    return json({ days, perDay: await firstRunCounts(env.DB, days, Date.now(), adminEmails(env)).catch(() => null), claudeLinkSignedOut: await connectorClicks(env.DB, days).catch(() => null) });
+    return json({ days, perDay: await firstRunCounts(env.DB, days, Date.now(), await ourEmails(env)).catch(() => null), claudeLinkSignedOut: await connectorClicks(env.DB, days).catch(() => null) });
   }
   // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   if (path === "/admin/api/signup-sources" && method === "GET") {
@@ -644,14 +644,14 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/start-funnel" && method === "GET") {
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
-    return json(await startFunnel(env.DB, days, Date.now(), adminEmails(env)));
+    return json(await startFunnel(env.DB, days, Date.now(), await ourEmails(env)));
   }
   // The sign-up funnel of /admin/metrics: landing page to Always allow, in all, per brand and per day (?days=1..90; signup-funnel.ts)
   if (path === "/admin/api/signup-funnel" && method === "GET") {
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 7), 1), 90);
     const all = await founders(env);
-    return json(await signupFunnel(env.DB, new Map([...all].map(([id, f]) => [id, f.milestones])), days, Date.now(), adminEmails(env)));
+    return json(await signupFunnel(env.DB, new Map([...all].map(([id, f]) => [id, f.milestones])), days, Date.now(), await ourEmails(env)));
   }
   // "Jan builds your first version": the companies Jan is in, each with its
   // first message; POST <company id>/ready emails the founder, GET .../preview its address and version, POST .../live {version} puts that live, .../claude

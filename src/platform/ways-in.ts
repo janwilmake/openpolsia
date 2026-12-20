@@ -59,7 +59,7 @@ export interface Person {
 }
 
 /** Who came in during the last `days` days, each once, by one way.
- *  leaveOut: the owner's addresses (adminEmails), lowercase. */
+ *  leaveOut: our own addresses (types.ts ourEmails), lowercase. */
 export async function cameIn(db: D1Database, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<Person[]> {
   const { since, until } = periodOf(days, now);
   const out = new Set(leaveOut);

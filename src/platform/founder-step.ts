@@ -1012,7 +1012,7 @@ export interface StuckReport {
   help: { what: string; n: number }[];
 }
 
-/** leaveOut: the owner's addresses (adminEmails), lowercase */
+/** leaveOut: our own addresses (types.ts ourEmails), lowercase */
 export async function stuckReport(db: D1Database, leaveOut: string[] = [], now = Date.now()): Promise<StuckReport> {
   const from = new Date(now - 30 * DAY).toISOString();
   const { results } = await db

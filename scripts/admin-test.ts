@@ -30,8 +30,9 @@ import { windowStats } from "../src/platform/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/platform/evals";
 import { grantForAccessToken } from "../src/mcp/mcp-oauth";
 import { NONE, campaignReport, recordSignupSource, signupSources, sourceGroup } from "../src/platform/signup-source";
-import { campaignSection, countrySection, retentionSection, signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
+import { campaignSection, countrySection, recentFoundersSection, retentionSection, signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
 import { countryOf, countryReport, recordCountry } from "../src/platform/founder-country";
+import { mailSearchUrl, recentFounders } from "../src/platform/active-founders";
 import { isDoingTool, maskEmail, retentionReport, rollupFounderActivity } from "../src/platform/retention";
 import { funnelEmailHTML, wafEmailHTML } from "../src/platform/monitor";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -645,12 +646,47 @@ async function main() {
     ok(maskEmail("x@y.test") === "•••@y.test" && maskEmail(null) === "•••", "maskEmail");
 
     const html = retentionSection(r);
-    ok(html.includes("Weekly active founders") && html.includes("Trial Co") && !/Paid companies|Trial →/.test(html), "the metrics section: WAF and the founders, nothing of the old plan", html.slice(0, 600));
+    ok(html.includes("Weekly active founders") && !/Paid companies|Trial →/.test(html), "the metrics section: WAF, nothing of the old plan", html.slice(0, 600));
     ok(!/w\d@example|Admin@|Owner Co|Eval Co|side project/.test(html), "the metrics section: no addresses, no owner or eval, no client suffixes");
     ok(retentionSection(null).includes("Not available"), "the metrics section when the report failed");
     const mail = wafEmailHTML(r);
     ok(mail.includes("2 made a change") && mail.includes("+1 vs 1") && mail.includes("Paid companies: 1") && !/example\.com|Co\b/.test(mail), "the daily report: WAF this week vs last, counts only", mail);
     ok(wafEmailHTML(null) === "", "the daily report without the report: nothing");
+
+    // Who they are (active-founders.ts): everyone with a call in the 7 days, the addresses shown
+    for (const m of ["0106_company_app", "0107_dashboard_links"]) {
+      wdb.exec("CREATE TABLE IF NOT EXISTS company_repo (company_id TEXT, name TEXT)");
+      wdb.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+    }
+    wdb.exec(`CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT, app_name TEXT, env TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, updated_at TEXT, created_at TEXT, is_primary INTEGER, added_by TEXT)`);
+    const ap = wdb.prepare(`INSERT INTO company_app (company_id, name, live) VALUES (?, 'site', ?)`);
+    ap.run("cw1", 1);
+    ap.run("cw3", 0);
+    wdb.prepare(`UPDATE "company" SET brand = 'firmkit' WHERE id = 'cw1'`).run();
+    // Ours: a "+tag" of an admin's address and an address on our own site
+    user.run("wp", "Review", "admin+review@example.com");
+    user.run("wf", "Us", "hello@firmkit.ai");
+    user.run("wq", "<b>Plus</b>", "else+tag@example.com");
+    for (const u of ["wp", "wf", "wq"]) {
+      grant.run("g" + u, u, "dcr-claude", "Claude", "2026-12-08T08:00:00.000Z");
+      callAt.run("2026-12-09T11:00:00.000Z", "", "g" + u, "Claude", u === "wq" ? "whoami" : "deployApp", 1);
+    }
+    const who = await recentFounders(wenv, NOW);
+    ok(eq(who.map((w) => w.userId), ["wq", "w1", "w2", "w3"]), "active founders: the latest call first; not the owner, a +tag of the owner's, our own domain, evals or trials", who);
+    const w1 = who.find((w) => w.userId === "w1")!;
+    ok(w1.email === "w1@example.com" && w1.calls24h === 0 && w1.callsAll === 8 && w1.lastTool === "sendMail" && w1.changed, "active founders: all calls are the rollup's old days and the log's, each once (5 + 3)", w1);
+    ok(eq(w1.sites, [{ name: "Kite Co", url: "https://kite-co.firmkit.cloud", live: true }]) && who.find((w) => w.userId === "w3")!.sites[0].live === false, "active founders: the site on its brand's domain, live or not", who);
+    ok(who.find((w) => w.userId === "wq")!.calls24h === 1 && !who.find((w) => w.userId === "w2")!.changed, "active founders: the last 24 hours; a failed deploy changed nothing");
+    ok(who.filter((w) => w.changed).length === (await retentionReport(wenv, { now: NOW })).waf.last7, "active founders: those who changed something are the WAF");
+    ok(mailSearchUrl("a+b@x.test") === "https://app.fastmail.com/mail/search:with%3Aa%2Bb%40x.test/", "Fastmail's search, the address encoded");
+    const wh = recentFoundersSection(who);
+    ok(wh.includes("w1@example.com") && wh.includes("search:with%3Aw1%40example.com/") && wh.includes("Trial Co <small>not live") && wh.includes("&lt;b&gt;Plus") && !wh.includes("<b>Plus"), "the active founders table: address, mail link, sites, escaped", wh);
+    ok(recentFoundersSection(null).includes("Not available") && recentFoundersSection([]).includes("None yet"), "the active founders table: failed, or nobody");
+    for (const u of ["wp", "wf", "wq"]) {
+      wdb.prepare(`DELETE FROM mcp_call WHERE grant_id = ?`).run("g" + u);
+      wdb.prepare(`DELETE FROM mcp_grant WHERE user_id = ?`).run(u);
+      wdb.prepare(`DELETE FROM "user" WHERE id = ?`).run(u);
+    }
 
     // Founders by country (founder-country.ts): first seen wins, WAF and paid from retention.ts
     console.log("founders by country");

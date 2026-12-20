@@ -86,7 +86,7 @@ export type SystemRow = { system: System } & Record<"seen" | Exclude<SystemStep,
 const zero = (): Counts => Object.fromEntries(SIGNUP_STEPS.map((s) => [s, 0])) as Counts;
 
 /** The last `days` UTC days (today included). milestones: founder-step.ts
- *  founders(), per user. leaveOut: the owner's addresses (adminEmails), lowercase. */
+ *  founders(), per user. leaveOut: our own addresses (types.ts ourEmails), lowercase. */
 export async function signupFunnel(db: D1Database, milestones: Map<string, Milestones>, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<SignupFunnelReport> {
   const { since, until } = periodOf(days, now);
   const notUs = leaveOut.length ? ` AND LOWER(u.email) NOT IN (${leaveOut.map((_, i) => `?${i + 3}`).join(", ")})` : "";
