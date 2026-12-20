@@ -12,7 +12,7 @@ import { docImage } from "../social/social-meta";
 import { linkSite } from "../../platform/brand";
 import { money } from "../payments/wallet";
 import { ADS, ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS, ADS_SELLER, AD_BALANCE } from "./ads-const";
-import { balanceView, createTopUp, refundTopUps, setBusinessNumbers, topUpFromWallet, type BalanceEnv } from "./ads-balance";
+import { balanceView, campaignMoney, PAYING, returnUnused, setBusinessNumbers, type BalanceEnv } from "./ads-balance";
 import { startKyc } from "./ads-kyc";
 import type { AdsEnv } from "./ad-network";
 import {
@@ -141,6 +141,9 @@ export function adsTools(ctx: ToolContext) {
         if (r.status !== "draft" && r.status !== "proposed") return { error: `It is ${r.status}: only a draft is proposed.` };
         const ok = await eligible(e, ctx.companyId);
         if (!ok.ok) return { error: ok.error };
+        // The founder is only asked what their balance can pay
+        const can = await campaignMoney(e as BalanceEnv, { companyId: ctx.companyId, userId: ok.company.user_id, micros: r.total_cap_cents * 10_000 });
+        if (!can.ok) return { error: can.error };
         const lines = cardLines(r);
         closeCard(r.card_id, "Replaced by a new card for this campaign.");
         const host = linkSite(ctx.mcp?.origin).host;
@@ -150,7 +153,7 @@ export function adsTools(ctx: ToolContext) {
           {
             kind: "decision",
             title: `Ad campaign: ${r.name} on ${AD_NETWORK_LABEL[r.network]}`.slice(0, 120),
-            body: `Confirm on ${host} to reserve ${money(r.total_cap_cents / 100)} from the company's ad balance and launch it; it stops at that cap. You can pause or stop it any time; what it doesn't use goes back to the ad balance.`,
+            body: `Confirm on ${host} to set ${money(r.total_cap_cents / 100)} aside from your balance and launch it; it stops at that cap. You can pause or stop it any time; what it doesn't use comes back to your balance.`,
             payload: { ...Object.fromEntries(lines.map(([k, v]) => [k.toLowerCase().replace(/\s+/g, "_"), v])), _action: ADS_CAMPAIGN_ACTION, _campaign: r.id, _hash: r.spec_hash }
           },
           "mcp",
@@ -202,35 +205,23 @@ export function adsTools(ctx: ToolContext) {
         const owner = await e.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
         if (!owner) return noEnv;
         const action = a.action || "status";
-        if (action === "topup" && a.method === "wallet") {
-          const usd = Number(a.amountUsd);
-          if (a.confirm !== true) return { error: "This moves credit from the founder's usage wallet to the ad balance at once, without a payment page. Ask the founder; with their yes, confirm: true." };
-          const r = await topUpFromWallet(e, { companyId: ctx.companyId, userId: owner.user_id, usd });
-          if (!r.ok) return { error: r.error };
-          ctx.onDataChange?.("ads");
-          return { moved: true, amountUsd: r.amountUsd, walletLeftUsd: r.walletLeftUsd, note: `It is on the ad balance now. Unused, it goes back to the usage wallet: within ${AD_BALANCE.refundDays} days (refund) or when the ads service ends (end).` };
-        }
-        if (action === "topup") {
-          const r = await createTopUp(e, { companyId: ctx.companyId, userId: owner.user_id, usd: Number(a.amountUsd), returnOrigin: ctx.mcp?.origin || "https://openpolsia.com", ...(a.method && a.method !== "wallet" ? { method: a.method } : {}) });
-          if (!r.ok) return { error: r.error };
-          const how = r.method === "card" ? "by card" : r.method === "ideal" ? `by iDEAL, €${r.chargeEur?.toFixed(2)}` : `by bank transfer, €${r.chargeEur?.toFixed(2)}: the page shows the IBAN and reference; it arrives in 1 to 2 working days`;
-          return { url: r.url, amountUsd: r.amountUsd, method: r.method, ...(r.chargeEur ? { chargeEur: r.chargeEur } : {}), next: `Give the founder this payment page (${ADS_SELLER.name}, ${how}). The balance shows the money once it is paid.` };
-        }
+        // The old ways in and out (Jan, 20 Dec 2026: one balance); the tool's description follows after the stores' review
+        if (action === "topup") return { error: `Nothing to top up here. ${PAYING}` };
         if (action === "refund") {
           try {
-            const r = await refundTopUps(e, ctx.companyId, owner.user_id, { reason: "within14days", recentOnly: true });
-            return r.refundedUsd ? { refundedUsd: r.refundedUsd, leftUsd: r.left, note: "Back to where it came from: a payment within a few days, usage credit at once." } : { error: `Nothing to refund: only unused money from top-ups of the last ${AD_BALANCE.refundDays} days goes back now (the rest when the ads service ends: action end).` };
+            const r = await returnUnused(e, ctx.companyId, owner.user_id, { reason: "asked for" });
+            return r.returnedUsd ? { refundedUsd: r.returnedUsd, note: "Back on the founder's balance." } : { error: "Nothing waits here: what a campaign doesn't use comes back to the founder's balance by itself, a few days after it stops (once the network's numbers are final). To stop one: ads stop." };
           } catch (err) {
             return { error: String((err as Error)?.message || err).slice(0, 300) };
           }
         }
         if (action === "end") {
-          if (a.confirm !== true) return { error: "Ending stops every campaign of the company and refunds the rest of the ad balance; it can't run ads afterwards. Ask the founder; with their yes, confirm: true." };
+          if (a.confirm !== true) return { error: "Ending stops every campaign of the company, and what they didn't use goes back to the founder's balance; it can't run ads afterwards. Ask the founder; with their yes, confirm: true." };
           const { results } = await e.DB.prepare(`SELECT card_id FROM ad_campaign WHERE company_id = ? AND status = 'proposed'`).bind(ctx.companyId).all<{ card_id: string | null }>();
           await endCompanyAds(e, ctx.companyId, "ended by the founder");
           for (const row of results ?? []) closeCard(row.card_id, "Closed: the ads service ended.");
           ctx.onDataChange?.("ads");
-          return { ended: true, note: "Every campaign stops; what isn't used goes back to where it came from (the payment, or usage credit) once they are closed (a few days)." };
+          return { ended: true, note: "Every campaign stops; what isn't used goes back to the founder's balance once they are closed (a few days)." };
         }
         if (action === "verify") {
           // Who the founder is, once, before their first campaign (Stripe Identity: a document and a selfie)

@@ -4,7 +4,7 @@
 //
 // - The payer is the company's owner (billing-cycle.ts): recurring items
 //   only of companies the founder owns now; payments only the founder's
-//   own (their wallet's ledger, their ad balance, their old plan's
+//   own (their wallet's ledger, their old plan's
 //   invoices, domains they paid by card: not those paid before a handover
 //   to them). A former company's wallet use shows as "Other".
 // - Prices are the code's that charges them, never worked out here: a
@@ -12,12 +12,12 @@
 //   with), a number's phone_number.monthly_micros (Twilio's + PHONE_MARKUP_BPS,
 //   fixed at purchase, charged monthly by phoneTick).
 // - All from D1, a few queries per view: no company DO. Wallet use is the
-//   ledger's spend kinds (SPEND_KINDS_SQL, as the statement and the monthly
-//   limit count it), by the month it was booked.
+//   ledger's spend kinds and ads (SHOWN_USE_SQL, as the statement has it;
+//   the monthly limit leaves ads out), by the month it was booked.
 // - Money in: stripe_charge (live) per company; one company's view adds
 //   paymentsSummary's sales, refunds, our fee and net. Payouts aren't
 //   stored (Stripe only).
-import { SPEND_KINDS_SQL } from "../../platform/pricing";
+import { SHOWN_USE_SQL } from "../../platform/pricing";
 import { failedRenewalOpen, nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
 import { MICROS } from "./wallet";
 import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, type UnipileNetwork } from "../social/unipile-price";
@@ -83,13 +83,13 @@ export interface Finances {
   /** This month's sales */
   sales: Sale[];
   alerts: { companyId: string | null; text: string }[];
-  /** One company: its ad balance (USD micros), when it has one */
-  adBalanceMicros?: number | null;
+  /** One company: what is set aside of the balance for its ad campaigns and not used yet (USD micros), when there is */
+  adsSetAsideMicros?: number | null;
   /** Others' companies they pay for (payer.ts): named, and no more */
   paidFor?: FinCompany[];
 }
 
-export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", app_domain: "App users' domains" };
+export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", app_domain: "App users' domains", ads_balance: "Ads" };
 const PAYMENT_KINDS: Record<string, string> = {
   topup: "Wallet top-up",
   recharge: "Auto-recharge",
@@ -147,10 +147,10 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
       .catch(failed("stripe", [] as { company_id: string; disabled_reason: string }[])),
     only
       ? db
-          .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(amount_micros), 0) AS micros FROM ad_balance_ledger WHERE company_id = ? AND user_id = ?`)
+          .prepare(`SELECT COALESCE(SUM(MAX(reserved_micros - charged_micros, 0)), 0) AS micros FROM ad_campaign WHERE company_id = ? AND user_id = ? AND status IN ('launching', 'active', 'paused', 'stopped', 'approved')`)
           .bind(only, userId)
-          .first<{ n: number; micros: number }>()
-          .catch(failed("ad balance", null))
+          .first<{ micros: number }>()
+          .catch(failed("ads set aside", null))
       : null,
     ownedUnipileAccounts(db, userId, only)
   ]);
@@ -242,7 +242,7 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
     sales,
     alerts,
     ...(o.paidFor?.length && !only ? { paidFor: o.paidFor } : {}),
-    ...(only ? { adBalanceMicros: ads && Number(ads.n) > 0 ? Number(ads.micros) || 0 : null } : {})
+    ...(only ? { adsSetAsideMicros: Number(ads?.micros) || null } : {})
   };
 }
 
@@ -315,15 +315,15 @@ const CHARGED = `('succeeded', 'claimed', 'refunded', 'refund_failed')`;
 /**
  * What the founder paid, newest first: into the wallet (top-ups, auto-
  * recharges, the monthly top-up; refunds and disputes of them), domains by
- * card (the wallet's renewals are wallet use), the ad balance, the old
- * plan's invoices. One company: its domains and ad balance only (the
+ * card (the wallet's renewals are wallet use), the old plan's invoices.
+ * Ads are paid from the wallet. One company: its domains only (the
  * wallet and the plan are the account's).
  */
 export async function paymentsOf(db: D1Database, userId: string, o: { companyId?: string | null; limit?: number } = {}): Promise<Payment[]> {
   const only = o.companyId ?? null;
   const limit = Math.max(1, Math.min(5000, o.limit ?? 20));
   const none = { results: [] as any[] };
-  const [wallet, domains, ads, plan] = await Promise.all([
+  const [wallet, domains, plan] = await Promise.all([
     only
       ? none
       : db
@@ -345,14 +345,6 @@ export async function paymentsOf(db: D1Database, userId: string, o: { companyId?
       .bind(userId, only, limit)
       .all<{ created_at: string; kind: string; amount_cents: number; domain: string; company_id: string; years: number }>()
       .catch(failed("domain payments", none)),
-    db
-      .prepare(
-        `SELECT created_at, kind, amount_micros, company_id FROM ad_balance_ledger WHERE user_id = ?1 AND kind IN ('topup', 'refund', 'refund_failed', 'dispute', 'dispute_won') AND amount_micros != 0 AND (?2 IS NULL OR company_id = ?2)
-          ORDER BY id DESC LIMIT ?3`
-      )
-      .bind(userId, only, limit)
-      .all<{ created_at: string; kind: string; amount_micros: number; company_id: string }>()
-      .catch(failed("ad payments", none)),
     only
       ? none
       : db
@@ -367,7 +359,6 @@ export async function paymentsOf(db: D1Database, userId: string, o: { companyId?
     const what = d.kind === "purchase" ? `${d.domain} (${d.years} year${d.years === 1 ? "" : "s"})` : d.kind === "renewal" ? `${d.domain} renewal` : `${d.domain} refund`;
     out.push({ at: d.created_at, companyId: d.company_id, what, amount: (d.kind === "refund" ? -1 : 1) * Number(d.amount_cents), currency: "usd" });
   }
-  for (const a of ads.results ?? []) out.push({ at: a.created_at, companyId: a.company_id, what: a.kind === "topup" ? "Ad balance top-up" : `Ad balance ${(PAYMENT_KINDS[a.kind] || a.kind).toLowerCase()}`, amount: Math.round(Number(a.amount_micros) / 10_000), currency: "usd" });
   for (const p of plan.results ?? []) out.push({ at: p.created_at, companyId: null, what: p.kind === "subscription" ? "Company plan" : "Credits", amount: Math.round(Number(p.amount_usd) * 100), currency: "usd" });
   return out.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, limit);
 }
@@ -377,13 +368,14 @@ export async function walletUses(db: D1Database, userId: string, o: { companyId?
   const { results } = await db
     .prepare(
       `SELECT substr(created_at, 1, 7) AS month, company_id, kind, -SUM(amount_micros) AS micros FROM wallet_ledger
-        WHERE user_id = ?1 AND kind IN ${SPEND_KINDS_SQL} AND created_at >= ?2 AND (?3 IS NULL OR company_id = ?3)
+        WHERE user_id = ?1 AND kind IN ${SHOWN_USE_SQL} AND created_at >= ?2 AND (?3 IS NULL OR company_id = ?3)
         GROUP BY month, company_id, kind ORDER BY month DESC, micros DESC`
     )
     .bind(userId, o.since, o.companyId ?? null)
     .all<{ month: string; company_id: string | null; kind: string; micros: number }>()
     .catch(failed("wallet use", { results: [] as { month: string; company_id: string | null; kind: string; micros: number }[] }));
-  return (results ?? []).filter((r) => Number(r.micros) > 0).map((r) => ({ month: r.month, companyId: r.company_id, kind: r.kind, usdMicros: Number(r.micros) }));
+  // (ads: below zero in a month in which more came back than was set aside)
+  return (results ?? []).filter((r) => Number(r.micros) > 0 || (r.kind === "ads_balance" && Number(r.micros) < 0)).map((r) => ({ month: r.month, companyId: r.company_id, kind: r.kind, usdMicros: Number(r.micros) }));
 }
 
 /** The founder's companies' live sales since `since` (ISO), per company and currency. */

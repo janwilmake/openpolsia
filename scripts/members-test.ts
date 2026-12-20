@@ -931,7 +931,7 @@ await test("an admin can't approve or edit any card on the live Stripe account (
   assert.match(list.data.text, /works as an admin here: cards marked "Only the owner approves it" go to the owner/);
   assert.equal((list.data.text.match(/Only the owner approves it\./g) || []).length, 4, "the three Stripe cards left and the ad campaign");
   const ads = await tool(bob.token, "decideCard", { id: "k_ads", decision: "approve", company: "acme" });
-  assert.match(JSON.stringify(ads.data), /paid from the owner's ad balance/);
+  assert.match(JSON.stringify(ads.data), /paid from the owner's balance/);
   // The owner's verification card: approved as before
   assert.equal((await tool(owner.token, "decideCard", { id: "k_brand", decision: "approve", company: "acme" })).isError, false);
   assert.ok(decided.some((d) => d.cardId === "k_brand" && d.input.action === "approve" && d.by === "owner@example.com"));
