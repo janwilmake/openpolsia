@@ -137,7 +137,7 @@ export function referrerParts(referrer: string | null, ownHost: string): { r?: s
 const SOURCES: [source: string, host: RegExp][] = [
   ["ChatGPT", /(^|\.)(chatgpt\.com|openai\.com)$/],
   ["Perplexity", /(^|\.)perplexity\.ai$/],
-  ["AI chat", /(^|\.)(claude\.ai|grok\.com|copilot\.microsoft\.com|gemini\.google\.com)$/],
+  ["AI chat", /(^|\.)(claude\.ai|grok\.com|copilot\.com|copilot\.microsoft\.com|gemini\.google\.com|meta\.ai|chat\.mistral\.ai|chat\.deepseek\.com|duck\.ai)$/],
   ["Google", /(^|\.)google\.[a-z.]+$/],
   ["Bing", /(^|\.)bing\.com$/],
   ["DuckDuckGo", /(^|\.)duckduckgo\.com$/],
@@ -186,7 +186,16 @@ const UTM: Record<string, string> = {
   chatgpt: "ChatGPT",
   "chatgpt.com": "ChatGPT",
   openai: "ChatGPT",
-  perplexity: "Perplexity"
+  perplexity: "Perplexity",
+  "perplexity.ai": "Perplexity",
+  claude: "AI chat",
+  "claude.ai": "AI chat",
+  copilot: "AI chat",
+  "copilot.com": "AI chat",
+  gemini: "AI chat",
+  "gemini.google.com": "AI chat",
+  grok: "AI chat",
+  "grok.com": "AI chat"
 };
 export const NO_SOURCE = "Typed in or not sent";
 /** The source of a referring host ("" or null: none), else of utm_source. */

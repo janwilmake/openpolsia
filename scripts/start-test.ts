@@ -1531,10 +1531,17 @@ await test("onboarding: who came in, each by one way (the one that came first), 
     ["search.yahoo.com", "Other search"],
     ["chatgpt.com", "ChatGPT"],
     ["www.perplexity.ai", "Perplexity"],
-    ["gemini.google.com", "AI chat"]
+    ["gemini.google.com", "AI chat"],
+    ["www.copilot.com", "AI chat"],
+    ["copilot.microsoft.com", "AI chat"],
+    ["www.meta.ai", "AI chat"],
+    ["chat.mistral.ai", "AI chat"],
+    ["chat.deepseek.com", "AI chat"],
+    ["duck.ai", "AI chat"],
+    ["notcopilot.com", "Other sites"]
   ];
   assert.deepEqual(named.map(([h]) => sourceName(h)), named.map(([, s]) => s));
-  assert.deepEqual(["chatgpt.com", "ig", "TikTok", "producthunt", "bsky", "newsletter"].map((u) => sourceName(null, u)), ["ChatGPT", "Instagram", "TikTok", "Product Hunt", "Bluesky", "Other sites"]);
+  assert.deepEqual(["chatgpt.com", "ig", "TikTok", "producthunt", "bsky", "newsletter", "Copilot", "gemini", "claude.ai", "perplexity.ai"].map((u) => sourceName(null, u)), ["ChatGPT", "Instagram", "TikTok", "Product Hunt", "Bluesky", "Other sites", "AI chat", "AI chat", "AI chat", "Perplexity"]);
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, createdAt TEXT, brand TEXT);
     CREATE TABLE company (id TEXT PRIMARY KEY, brand TEXT);
