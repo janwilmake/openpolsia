@@ -47,6 +47,9 @@
 // The chat's yes (via "chat") is the founder's own opt-in and stays as it
 // was, but never turns a rule on (an app's live one, the posting rule): a
 // standing permission always takes the passkey.
+// Putting something on sale (a new product, price or payment link, and
+// nothing given away: stripe-sell.ts) needs only the signed-in click since
+// 20 December 2026: the money only comes in, to the founder's own account.
 // A single post's link needs no passkey and isn't in the inbox (an admin
 // decides it too); the posting rule, which lets the AI post from then on, does.
 import { approvalLook } from "../../platform/pages/approval-look";
@@ -66,6 +69,7 @@ import { cardConfirmationId, closeCardConfirmation, inboxLine, indexCard } from 
 import { hasStepup, stepupBanner, useStepup, verifyHref } from "../../platform/stepup";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, amountShown, refundedId, heldParams, oneLine } from "./stripe-tools";
+import { sellsOnly } from "./stripe-sell";
 import { POST_RULE_ACTION, ruleText } from "../social/post-rule";
 import { postApprovalPageHTML, postRejectPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
 import { othersTiktok } from "../social/social";
@@ -183,7 +187,7 @@ export function approvalView(companyName: string, card: Card): LiveApprovalView 
     return amount ? [oneLine(`${k}: ${amount.text}`)] : [];
   });
   const ids = [...new Set([...`${held.path || ""} ${[...params.values()].join(" ")}`.matchAll(STRIPE_ID)].map((m) => m[0]))];
-  return { companyName, request: oneLine(`${held.method || "?"} ${held.path || "?"}${held.query || ""}`), amounts, ids, what: what.length ? what : ["(no parameters)"] };
+  return { companyName, request: oneLine(`${held.method || "?"} ${held.path || "?"}${held.query || ""}`), amounts, ids, what: what.length ? what : ["(no parameters)"], sells: sellsOnly(held) };
 }
 
 /** The page's view of an app rule's card: what allowing it permits. */
@@ -297,11 +301,13 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   const payload = (card.payload || {}) as Record<string, any>;
 
   // Approving needs the founder's passkey check (stepup.ts), except their own
-  // yes in the chat, and a single post (the rule that covers posts needs it)
+  // yes in the chat, a single post (the rule that covers posts needs it), and
+  // putting something on sale (stripe-sell.ts)
   const own = OWN_CHECK_ACTIONS.includes(action);
   const only = own ? ("confirmation" in source ? source.confirmation : await cardConfirmationId(env.DB, userId, company.id, card.id)) : null;
   if (own && !only) return pageOf("Not now", "This can't be checked now. Ask your agent for a new link.", 409);
-  const stepped = post || who.via === "chat" || (await hasStepup(request, env, userId, only ? { purpose: only } : {}));
+  const sells = action === STRIPE_LIVE_REQUEST_ACTION && sellsOnly(payload._req);
+  const stepped = post || sells || who.via === "chat" || (await hasStepup(request, env, userId, only ? { purpose: only } : {}));
   // Without one the page says what to do first (verify, add one, wait for it, where it is)
   const shown = async (r: Response) => {
     if (stepped) return r;

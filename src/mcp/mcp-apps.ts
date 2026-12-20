@@ -91,6 +91,7 @@ import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
+import { sellsOnly } from "../capabilities/payments/stripe-sell";
 import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inboxLine, settleConfirmation } from "../platform/confirmations";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { cardKindOf, editionsOf, type EditionId } from "./editions";
@@ -1148,7 +1149,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
             : "";
       // What only the founder's passkey approves, across their companies (confirmations.ts)
       const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId, x.chatgpt);
-      const passkey = inbox.pending ? `\n\n${inbox.pending} wait${inbox.pending === 1 ? "s" : ""} for the founder's own confirmation with their passkey, across their companies (live Stripe, handovers, admins, deletes): they approve them at ${inbox.inbox}. You can't.` : "";
+      const passkey = inbox.pending ? `\n\n${inbox.pending} wait${inbox.pending === 1 ? "s" : ""} for the founder's own confirmation in their browser, across their companies (live Stripe, handovers, admins, deletes): they approve them at ${inbox.inbox}. You can't.` : "";
       // Whether their AI may approve its own posts (post-rule.ts)
       const rule = await postRuleOf(x.env.DB, company.id);
       const used = rule?.maxPerDay ? await postRuleUsedToday(x.env.DB, company.id) : 0;
@@ -1276,7 +1277,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
         : "a live Stripe request runs only after the founder confirms it in their browser";
     const after = action === STRIPE_APP_RULE_ACTION ? "read what it permits and click Allow" : "check what is sent and click Confirm; then it runs once";
     return answer(
-      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, ${after}. Confirming needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
+      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, ${after}. ${action === STRIPE_LIVE_REQUEST_ACTION && sellsOnly((card.payload as any)?._req) ? "It only puts something on sale, so it needs no passkey" : "Confirming needs their passkey"}; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
       { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true, approvals: inbox }
     );
   }

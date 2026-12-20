@@ -19,6 +19,7 @@
 // Stripe is faked (no network); Node's SQLite stands in for D1 and the
 // company DO; app code really runs (scripts/app-fakes.ts).
 // Run: npm run check:stripe (scripts/check.mjs bundles it).
+import { sellsOnly } from "../src/capabilities/payments/stripe-sell";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -2804,6 +2805,63 @@ await test("describeHeld: one line per parameter whatever it holds (control char
   // Stripe's scale: KWD has three decimals, UGX is counted in hundredths
   assert.deepEqual(shown("currency=kwd&unit_amount=4900"), [`unit_amount: ${new Intl.NumberFormat("en", { style: "currency", currency: "KWD" }).format(4.9)}`]);
   assert.deepEqual(shown("currency=ugx&unit_amount=4900"), [`unit_amount: ${new Intl.NumberFormat("en", { style: "currency", currency: "UGX" }).format(49)}`]);
+});
+
+await test("sellsOnly: a new product, price or payment link with nothing given away; anything else, however it is spelled, isn't", () => {
+  const is = (path: string, body: string, o: { method?: string; query?: string } = {}) => sellsOnly({ method: "POST", query: "", ...o, path, body });
+  const P = "line_items[0][price_data]";
+  const link = `line_items[0][quantity]=1&${P}[currency]=eur&${P}[unit_amount]=4900&${P}[product_data][name]=Box`;
+  for (const [path, body] of [
+    ["/v1/products", "name=Box&description=Blue&images[0]=https://a.com/b.png&default_price_data[currency]=eur&default_price_data[unit_amount]=100"],
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount=4900&recurring[interval]=month&metadata[Plan-1]=gold"],
+    ["/v1/prices", "currency=eur&unit_amount_decimal=1.5&product_data[name]=Call"],
+    ["/v1/payment_links", link],
+    ["/v1/payment_links", `${link}&${P}[recurring][interval]=month&after_completion[type]=redirect&after_completion[redirect][url]=https://a.com/thanks`]
+  ])
+    assert.equal(is(path, body), true, `${path} ${body}`);
+  const no: [string, string, { method?: string; query?: string }?][] = [
+    // Given away
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount=0"],
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount_decimal=0.00"],
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount_decimal=0.000000000001"],
+    // A price by its id can be free, or the customer's choice
+    ["/v1/payment_links", "line_items[0][price]=price_free&line_items[0][quantity]=1"],
+    ["/v1/payment_links", `${link}&line_items[1][price]=price_free&line_items[1][quantity]=1`],
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount=-100"],
+    ["/v1/prices", "product=prod_1&currency=eur&custom_unit_amount[enabled]=true"],
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount=100&recurring[interval]=month&recurring[trial_period_days]=365"],
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount=100&currency_options[usd][unit_amount]=0"],
+    ["/v1/payment_links", `${link}&allow_promotion_codes=true`],
+    ["/v1/payment_links", `${link}&subscription_data[trial_period_days]=30`],
+    ["/v1/payment_links", `${link}&payment_method_collection=if_required`],
+    ["/v1/payment_links", link.replace("[quantity]=1", "[quantity]=0")],
+    ["/v1/payment_links", `${link}&line_items[0][adjustable_quantity][enabled]=true&line_items[0][adjustable_quantity][minimum]=0`],
+    // What an app sells would change; money elsewhere
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount=100&lookup_key=pro&transfer_lookup_key=true"],
+    ["/v1/payment_links", `${link}&transfer_data[destination]=acct_x`],
+    ["/v1/payment_links", `${link}&application_fee_amount=4000`],
+    ["/v1/payment_links", `${link}&on_behalf_of=acct_x`],
+    ["/v1/payment_links", `${link}&metadata[openpolsia_company]=c2`],
+    ["/v1/payment_links", `${link}&after_completion[redirect][url]=javascript:alert(1)`],
+    // Spelled another way
+    ["/v1/payment_links", `${link}&[allow_promotion_codes]=true`],
+    ["/v1/payment_links", `${link}&metadata[a]][allow_promotion_codes]=true`],
+    ["/v1/payment_links", `${link}& allow_promotion_codes=true`],
+    ["/v1/prices", "product=prod_1&currency=eur&unit_amount= 0"],
+    // Another request
+    ["/v1/payment_links/plink_1", "active=false"],
+    ["/v1/prices/price_1", "active=false"],
+    ["/v1/products/", "name=Box"],
+    ["/v1/refunds", "payment_intent=pi_1"],
+    ["/v1/coupons", "percent_off=100&duration=once"],
+    ["/v1/checkout/sessions", link],
+    ["constructor", "name=Box"],
+    ["/v1/products", ""],
+    ["/v1/products", "name=Box", { method: "DELETE" }],
+    ["/v1/products", "name=Box", { query: "?id=x" }]
+  ];
+  for (const [path, body, o] of no) assert.equal(is(path, body, o), false, `${path} ${body}`);
+  assert.equal(sellsOnly(undefined), false);
 });
 
 await test("a payment key rotated at the edge: the next record has a new sandbox id and the app the new key", async () => {

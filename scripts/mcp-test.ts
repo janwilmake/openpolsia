@@ -6645,6 +6645,46 @@ const clickLink = async (url: string, cookie: string, decision: string | null = 
   return only ? click(only) : r;
 };
 
+await test("a live product, price or payment link with nothing given away: the owner's signed-in click sends it, without a passkey; with a promotion code or as a change it still needs one", async () => {
+  clearCards();
+  await withStripe(async (stripeCalls) => {
+    (companies.c1.apps as any).stripe.keyOf = async (holder: string) => (holder === "ai_live" ? liveKey : null);
+    const sent = () => stripeCalls.filter((c) => c.method === "POST" && c.path === "/v1/payment_links").length;
+    // No passkey check in these (openLink and clickLink have one)
+    const click = (url: string, cookie: string, extra: Record<string, string> = {}) => call(url, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded", ...extra }), body: form({ decision: "approve" }) });
+    const ask = async (path: string, body: string) => (freshMinute(), toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path, body })));
+    const body = "line_items[0][quantity]=1&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][currency]=eur&line_items[0][price_data][product_data][name]=Planner";
+    const sale = await ask("/v1/payment_links", body);
+    assert.equal(sale.waitingForFounder, true, "it still waits for the founder");
+    assert.match(sale.note, /It only puts something on sale, so it needs no passkey; it also waits on/);
+    assert.equal(sent(), 0);
+    const html = await (await call(sale.approvalUrl, { headers: { cookie: founder } })).text();
+    assert.match(html, /It puts something on sale: customers pay into the company's own Stripe account/);
+    assert.match(html, /€49\.00/);
+    assert.doesNotMatch(html, /passkey/);
+    // The model's way gives the link again, and says the same
+    assert.match((await tool("decideCard", { id: sale.cardId, decision: "approve" })).text, /so it needs no passkey/);
+    // Still their session, from our own page
+    assert.equal((await click(sale.approvalUrl, three)).status, 404);
+    assert.equal((await click(sale.approvalUrl, founder, { "sec-fetch-site": "cross-site" })).status, 403);
+    assert.equal(sent(), 0);
+    assert.equal((await click(sale.approvalUrl, founder)).status, 200);
+    assert.equal(sent(), 1);
+    assert.equal(c1Card(sale.cardId).status, "approved");
+    for (const [path, b] of [["/v1/payment_links", body + "&allow_promotion_codes=true"], ["/v1/payment_links/plink_1", "active=false"], ["/v1/coupons", "percent_off=100&duration=once"]]) {
+      const r = await ask(path, b);
+      assert.match(r.note, /Confirming needs their passkey/, path);
+      assert.match(await (await call(r.approvalUrl, { headers: { cookie: founder } })).text(), /needs a passkey/, path);
+      const no = await click(r.approvalUrl, founder);
+      assert.equal(no.status, 303, path);
+      assert.match(no.headers.get("location")!, /^\/approvals\/verify\?/);
+      assert.equal(c1Card(r.cardId).status, "pending", path);
+    }
+    assert.equal(sent(), 1);
+    clearCards();
+  });
+});
+
 await test("a live Stripe request from stripeWrite: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
   clearCards();
   await withStripe(async (stripeCalls) => {
@@ -7180,7 +7220,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     // The AI's answer names the page, and the passkey count stays the passkey's
     const asked = await tool("decideCard", { id: w1, decision: "approve" });
     assert.match(asked.text, /The post also waits on https:\/\/openpolsia\.com\/approvals until they decide/);
-    assert.doesNotMatch((await tool("pendingApprovals")).text, /wait for the founder's own confirmation with their passkey/);
+    assert.doesNotMatch((await tool("pendingApprovals")).text, /wait for the founder's own confirmation/);
     // Weeks later it still waits, also with the connection that wrote it gone
     main.prepare(`UPDATE confirmation SET created_at = created_at - ? WHERE card_id = ?`).run(60 * 86400_000, w1);
     await pruneConfirmations(DB);
