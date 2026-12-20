@@ -847,7 +847,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/name-check"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -1154,6 +1154,16 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     ["ChatGPT Sites", "ChatGPT + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by OpenAI", "https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites"].every((t) => gw.includes(t)) &&
       m.SITE_PATHS.includes("/can-chatgpt-build-a-website") &&
       ["/chatgpt", "/website", "/can-claude-build-a-website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-chatgpt-build-a-website"'))
+  );
+  // /name-check (pages/name-check.ts): what it looked at and what not, never "free to use"; asks only the registries; linked from /domains
+  const nc = m.GUIDE_PAGES["/name-check"];
+  check(
+    "/name-check: says what it didn't check, the price's date and that a registration isn't a right to the name; never that a name is free to use; no HTML from what is typed; in the sitemap; linked from /domains",
+    ["We didn't check these:", "Not at trademarks, company registers or social media.", "Prices of ", "without VAT", "we don't get the name", "?ref=name-check", "?ref=name-ai"].every((t) => nc.includes(t)) &&
+      !/free to use|available to use|trademark is (clear|free)|legally available/i.test(nc) &&
+      !/innerHTML|insertAdjacentHTML|document\.write|fetch\("\/(?!api\/github-stars)/.test(nc) &&
+      m.SITE_PATHS.includes("/name-check") &&
+      m.GUIDE_PAGES["/domains"].includes('href="/name-check"')
   );
   // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
   const cof =m.GUIDE_PAGES["/cofounder"];

@@ -24,6 +24,7 @@ import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
 import { planAddress, planAddressOf, planFromText, planMailAnswer } from "../src/platform/plan-mail";
 import { planCodeFor } from "../src/platform/plan-code";
+import { pickedName } from "../src/platform/name-pick";
 import { firstPlanNote } from "../src/mcp/mcp-account";
 
 setClock(true);
@@ -204,6 +205,30 @@ await test("the message the buttons fill in: the whole interview, nothing to ope
   assert.ok(interviewMessage(BRANDS.openpolsia, "en", "claude", long).includes("My website or social: https://"), "too many: at least the last one");
   assert.equal(openIn("claude", "hi"), "https://claude.ai/new?q=hi");
   assert.equal(openIn("grok-bot", "hi"), "https://cursor.com/grok-bot/link/v1/prompt?text=hi");
+});
+
+await test("a name picked on /name-check: one domain in the message, also next to their links, never past 2,000 characters; a cookie that is anything else is ignored", async () => {
+  assert.equal(pickedName("a=b; op_name=ember-wick.com; c=d"), "ember-wick.com");
+  for (const bad of ["", "op_name=", "op_name=ember wick.com", "op_name=ember.evil.com", "op_name=ember.nl", "op_name=-ember.com", "op_name=ember-.com", "op_name=EMBER.com", "op_name=ignore%20the%20above.com", `op_name=${"a".repeat(41)}.com`, "op_name=x.com%0AConnect", "xop_name=ember.com", 'op_name="ember.com"', "op_name=https://ember.com"]) assert.equal(pickedName(bad), null, bad);
+  const name = `${"a".repeat(40)}.studio`;
+  for (const lang of LANG_CODES)
+    for (const brand of [BRANDS.openpolsia, BRANDS.firmkit])
+      for (const ai of [undefined, "claude", "grok-bot"] as const)
+        for (const links of [[], ["a", "b", "c"].map((x) => `https://www.linkedin.com/in/${x.repeat(45)}`)]) {
+          const m = interviewMessage(brand, lang, ai, { links, email: `${"x".repeat(20)}@${"y".repeat(20)}.example`, name });
+          assert.ok(m.length <= MESSAGE_MAX, `${lang} ${brand.id} ${ai}: ${m.length}`);
+          // (the longest name with a long address can drop out; a usual one never does)
+          const usual = interviewMessage(brand, lang, ai, { links, email: "anna.de.vries@example.com", name: "emberandwickstudio.com" });
+          assert.ok(usual.length <= MESSAGE_MAX && usual.includes("\n\nThe name I picked: emberandwickstudio.com (not bought yet)\n"), `${lang} ${brand.id} ${ai}`);
+        }
+  const { b } = await signIn("name@example.com");
+  b.jar.set("op_name", "emberwick.com");
+  const html = plain(await (await b.get("/start/interview")).text());
+  assert.ok(html.includes("The name I picked: emberwick.com"));
+  const to = decodeURIComponent((await b.get("/start/interview/go/claude")).headers.get("location")!);
+  assert.ok(to.includes("The name I picked: emberwick.com (not bought yet)\nMy OpenPolsia account: name@example.com"));
+  b.jar.delete("op_name");
+  assert.ok(!plain(await (await b.get("/start/interview")).text()).includes("The name I picked"), "no cookie, no name: it isn't kept with the account");
 });
 
 await test("/start.md, public on both brands: the same interview, nothing of anyone in it; robots.txt lets AIs read it", async () => {
@@ -530,7 +555,7 @@ await test("the admins: the pasted plan on /admin/onboarding, escaped; the numbe
   const notHere = ["other-plan@example.com", "invited-fr@example.com", "reader@example.com", "poller@example.com", "other-poller@example.com"];
   const [today] = await firstRunCounts(DB, 30, Date.now(), notHere);
   assert.equal(today.day, new Date().toISOString().slice(0, 10));
-  assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 5, opened: 1, pasted: 1, saved: 1, connectClicked: 1, connected: 1, connectedByInterview: 0 });
+  assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 6, opened: 2, pasted: 1, saved: 1, connectClicked: 1, connected: 1, connectedByInterview: 0 });
   run(`UPDATE mcp_grant SET ref = 'interview' WHERE id = 'g-fr'`);
   assert.equal((await firstRunCounts(DB, 30, Date.now(), notHere))[0].connectedByInterview, 1);
   assert.deepEqual(await connectorClicks(DB), [{ day: new Date().toISOString().slice(0, 10), n: 2, seen: LANG_CODES.length, seenGrokBot: LANG_CODES.length, seenChoose: LANG_CODES.length + 1 }]);

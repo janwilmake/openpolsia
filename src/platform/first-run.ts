@@ -56,6 +56,7 @@ import { FOR_INTERVIEW, countStart, fromOurPage, humanPage } from "./start-flow"
 import { DEFAULT_LANG, browserLang, chosenLang, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
 import { planCodeFor } from "./plan-code";
+import { pickedName } from "./name-pick";
 
 export const FIRST_RUN_PATH = "/start/interview";
 export const FIRST_PLAN_PATH = "/start/plan";
@@ -146,6 +147,8 @@ export const openIn = (ai: InterviewAi, message: string): string => (ai === "cla
 export interface Mine {
   links: string[];
   email: string;
+  /** The domain they picked on /name-check (name-pick.ts): not bought yet */
+  name?: string | null;
 }
 const MINE_MAX = 3;
 /** An address as the message names it. An AI reads the message, and a link
@@ -184,8 +187,8 @@ export function interviewMessage(brand: Brand, lang: Lang, ai?: InterviewAi, me?
     ai === "grok-bot"
       ? `With my yes, add the ${b} MCP server yourself, free to start: ${site}/mcp?ref=interview (if that fails: ${site}${addPath("grok-bot")}).`
       : `It opens ${site}${ai ? addPath(ai) : CONNECT_PATH} to connect ${b}, free to start. Put the link under the visual too.`;
-  const text = (links: string[]): string => {
-    const about = [links.length && `My website or social: ${links.join(", ")}`, me?.email && `My ${b} account: ${me.email}`].filter(Boolean).join("\n");
+  const text = (links: string[], name = me?.name): string => {
+    const about = [name && `The name I picked: ${name} (not bought yet)`, links.length && `My website or social: ${links.join(", ")}`, me?.email && `My ${b} account: ${me.email}`].filter(Boolean).join("\n");
     return `Let's build my business with ${b}. Interview me, make my 7-day plan, then start day 1.${TALK[lang] ? ` ${TALK[lang]}` : ""}
 
 ${about ? `${about}\n\n` : ""}How we work:
@@ -221,7 +224,7 @@ Start now with step 1.`;
   // Their last links, as many as fit
   let links = (me?.links ?? []).slice(-MINE_MAX).map(linkInMessage).filter(Boolean);
   while (links.length && text(links).length > MESSAGE_MAX) links = links.slice(1);
-  return text(links);
+  return text(links).length > MESSAGE_MAX ? text(links, null) : text(links);
 }
 
 /** /start.md, public: the same interview for an AI that opens the page */
@@ -504,7 +507,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     if (counts(request)) ctx.waitUntil(recordFunnel(env.DB, userId, "ai_missing", { feature: "chatgpt" }));
     return see(`${FIRST_RUN_PATH}?ai=chatgpt`);
   }
-  const mine = async (): Promise<Mine> => ({ links: await linksOf(env.DB, userId), email: String(session.user.email || "") });
+  const mine = async (): Promise<Mine> => ({ links: await linksOf(env.DB, userId), email: String(session.user.email || ""), name: pickedName(request.headers.get("cookie")) });
   if (go) {
     const ai = go[1] as InterviewAi;
     // (a link preview or a prefetch counts nothing)

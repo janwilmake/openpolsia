@@ -54,6 +54,7 @@ import { cofounderPage } from "./cofounder";
 import { chatgptWebsitePage } from "./chatgpt-website";
 import { claudeWebsitePage } from "./claude-website";
 import { helpPage } from "./help";
+import { nameCheckPage } from "./name-check";
 import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS, POSTS } from "./blog-posts";
 import { SEO_HOME } from "../site-seo";
@@ -412,6 +413,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/can-claude-build-a-website": claudeWebsitePage(FOOTER),
   // The same question for ChatGPT, which has its own host (chatgpt-website.ts)
   "/can-chatgpt-build-a-website": chatgptWebsitePage(FOOTER),
+  // Type a name: which domains aren't registered, the price every year, start with it (name-check.ts)
+  "/name-check": nameCheckPage(FOOTER),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
   "/works-with": worksWithPage(FOOTER),
   // Each capability next to the product founders use otherwise (compare.ts)
