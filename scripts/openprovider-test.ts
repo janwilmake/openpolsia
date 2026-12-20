@@ -77,6 +77,8 @@ interface Fake {
   zoneMade?: string;
   /** Openprovider's check of a name fails */
   checkDown?: boolean;
+  /** Runs when an order arrives, before it is answered */
+  onRegister?: () => void;
   records?: any[];
   /** The domain has a DNS zone already */
   zone: boolean;
@@ -180,6 +182,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   }
   if (p === "/customers") return said(0, { handle: body.company_name || !op.calls.some((c) => c.path === "/customers" && c.body.company_name) ? "AL000001-NL" : "AL000002-NL" });
   if (p === "/domains" && method === "POST") {
+    op.onRegister?.();
     if (op.register === "dead") throw new TypeError("network");
     if (typeof op.register === "number") return said(op.register, null, 500, op.says || "The registry said no");
     const year = opStamp(Date.now() + 365 * DAY);
@@ -1693,7 +1696,7 @@ const refundEvent = (o: Record<string, unknown> = {}) => handleDomainSaleEvent(e
 await test("an order without an answer, refunded by hand in Stripe: closed, never ordered, no more checks or emails; the owner's email says so", async () => {
   await heldOrder();
   const maybe = op.emails.find((m) => /maybe ours/.test(m.subject))!;
-  assert.match(maybe.text, /The refund closes the order: nothing is checked, emailed or ordered for it after that\. Refunded another way: close it with POST \/admin\/api\/domains\/order-close/);
+  assert.match(maybe.text, /the refund closes the order, nothing is checked, emailed or ordered for it after that\. Or let us refund it the usual way \(Stripe, and the founder's email\), which closes it too: POST \/admin\/api\/domains\/order-close/);
   // A part refunded: nothing closes
   assert.equal(await refundEvent({ refunded: false, amount_refunded: 100 }), true);
   assert.equal(reg("nieuw.nl").state, "registering");
@@ -1721,13 +1724,27 @@ await test("an order without an answer, refunded by hand in Stripe: closed, neve
   assert.equal(reg("nieuw.nl").state, "registered");
 });
 
-await test("an order without an answer, refunded another way: the admin closes it (order-close), the same", async () => {
-  await heldOrder();
+await test("an order without an answer: the admin has it refunded the usual way (order-close), which closes it; never one that waits for our balance", async () => {
   const close = (domain: string) => handleDomainsAdmin(new Request("https://openpolsia.com/admin/api/domains/order-close", { method: "POST", body: JSON.stringify({ domain }) }), env, new URL("https://openpolsia.com/admin/api/domains/order-close"));
+  // Paid, waiting for our balance: no answer missing, so neither the admin nor a refund by hand closes it
+  reset();
+  op.register = 310;
+  await paid();
+  db.prepare(`INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, payment_intent_id, created_at) VALUES ('dp_3', ?, 'purchase', 'succeeded', 542, 'pi_1', ?)`).run(reg("nieuw.nl").id, new Date().toISOString());
+  const r0 = refunds.length;
+  assert.deepEqual([reg("nieuw.nl").state, reg("nieuw.nl").cf_status], ["paid", null]);
+  assert.equal((await close("nieuw.nl"))!.status, 404);
+  await refundEvent();
+  assert.deepEqual([reg("nieuw.nl").state, refunds.length], ["paid", r0]);
+  assert.ok(op.emails.some((m) => /a payment was refunded/.test(m.subject)), "the owner decides, as before");
+  await heldOrder();
   assert.equal((await close("ander.nl"))!.status, 404);
+  op.emails = [];
+  const before = refunds.length;
   const r = await close("nieuw.nl");
   assert.equal(r!.status, 200);
-  assert.deepEqual([reg("nieuw.nl").state, reg("nieuw.nl").error], ["refunded", "not registered: refunded another way"]);
+  assert.deepEqual([reg("nieuw.nl").state, refunds.length], ["refunded", before + 1]);
+  assert.ok(op.emails.some((m) => m.to === "ada@acme.example" && /nieuw\.nl couldn't be registered/.test(m.subject)), "the founder's email");
   assert.equal((await close("nieuw.nl"))!.status, 404, "once");
   assert.deepEqual(await aDayOfTicks(), { posted: 0, emails: 0 });
   // A registered one isn't closed
@@ -1735,6 +1752,22 @@ await test("an order without an answer, refunded another way: the admin closes i
   await paid();
   assert.equal((await close("nieuw.nl"))!.status, 404);
   assert.equal(reg("nieuw.nl").state, "registered");
+});
+
+await test("closed by a refund while its order is on its way: no 'not registered yet' email or error after it; registered anyway: the owner hears it is in our Openprovider account", async () => {
+  const close = () => db.exec("UPDATE domain_registration SET state = 'refunded', error = 'not registered: refunded by hand in Stripe'");
+  reset();
+  op.register = "dead";
+  op.onRegister = close;
+  await paid();
+  assert.deepEqual([reg("nieuw.nl").state, reg("nieuw.nl").error], ["refunded", "not registered: refunded by hand in Stripe"]);
+  assert.ok(!op.emails.some((m) => /paid, not registered yet/.test(m.subject)));
+  reset();
+  op.register = "ACT";
+  op.onRegister = close;
+  await paid();
+  const orphan = op.emails.find((m) => /is registered .*, but its purchase is refunded/.test(m.subject))!;
+  assert.equal(orphan.subject, "Domain nieuw.nl is registered in our Openprovider account, but its purchase is refunded");
 });
 
 await test("an order without an answer whose name can't be checked: the owner hears at most daily, no refund is promised; the founder reads it is being checked", async () => {

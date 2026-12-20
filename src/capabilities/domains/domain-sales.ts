@@ -1491,6 +1491,9 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
   // Unreachable, 5xx, 408, 429: it may have started, or not; the tick reads
   // its status (after followAfterMs) before anything else. Never a refund here.
   if (transient(r.status)) {
+    // Closed meanwhile (refunded by hand, closeRefundedOrder): nothing to say or write
+    const cur = await env.DB.prepare(`SELECT state FROM domain_registration WHERE id = ?`).bind(c.id).first<{ state: string }>();
+    if (cur?.state !== "registering") return;
     if (r.error?.code !== undefined && OP_NO_BALANCE.has(r.error.code))
       await alertOwner(env, "openprovider_balance_buy", `Openprovider balance too low: ${c.domain} is paid, not registered`, `<p>Top it up in the Openprovider control panel. Tried ${DOMAIN_SALES.maxAttempts} times, about 15 minutes apart, then the founder is refunded.</p>`, 3600_000);
     else if (atOpenprovider(c.domain))
@@ -1498,8 +1501,8 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
     // A clear no: nothing started there, so no look for it first (followRegistration)
     if (opNotStarted(r.error?.code)) return later(r.error!.message || "not registered yet");
     // No clear answer: it may be registered after all, so its zone stays
-    if (r.error?.code === undefined) await env.DB.prepare(`UPDATE domain_registration SET zone_id = NULL WHERE id = ?`).bind(c.id).run();
-    await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ?`).bind((r.error?.message || "no answer").slice(0, 300), nowIso(), c.id).run();
+    if (r.error?.code === undefined) await env.DB.prepare(`UPDATE domain_registration SET zone_id = NULL WHERE id = ? AND state = 'registering'`).bind(c.id).run();
+    await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ? AND state = 'registering'`).bind((r.error?.message || "no answer").slice(0, 300), nowIso(), c.id).run();
     return;
   }
   // Ours to solve, not the founder's: they hear that, the owner what to do
@@ -1517,26 +1520,37 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
 const NO_ANSWER = "no_answer";
 const ZONE_SINCE = "zone_since:";
 const ownMark = (s: string) => s === NO_ANSWER || s.startsWith(ZONE_SINCE);
+/** The admin refunds an order that really got no answer (POST
+ *  /admin/api/domains/order-close): as an automatic refund (refundPurchase:
+ *  Stripe, the founder's email), so it is never closed unpaid. */
+export async function refundLostOrder(env: Env, domain: string): Promise<RegRow | null> {
+  const row = await env.DB.prepare(`SELECT * FROM domain_registration WHERE domain = ? AND state IN ('paid', 'registering') AND cf_status = ? AND sandbox = 0 ORDER BY created_at DESC LIMIT 1`).bind(domain, NO_ANSWER).first<RegRow>();
+  if (!row) return null;
+  await refundPurchase(env, row, "we couldn't find out whether the registrar registered it, so we stopped and refunded it");
+  return getReg(env.DB, row.id);
+}
+
 /** An order without an answer whose tries are used up: we look whether it is
  *  ours (giveUp), so the founder reads that, not "Registering" */
 export const beingChecked = (r: Pick<RegRow, "state" | "cf_status" | "attempts">): boolean => (r.state === "paid" || r.state === "registering") && r.cf_status === NO_ANSWER && r.attempts >= DOMAIN_SALES.maxAttempts;
 export const CHECKING = "We ordered it and got no clear answer, so we are checking with the registrar whether it was registered. You aren't charged twice: if it isn't yours, your payment is refunded.";
 
 /**
- * An order that has no answer from the registrar yet (paid or registering,
- * no status there), whose founder was refunded outside this code: by hand in
- * Stripe (charge.refunded) or another way (POST /admin/api/domains/order-close).
- * Closed: not looked at, alerted or ordered again. Null: no such order.
+ * An order that really got no answer from the registrar (cf_status
+ * no_answer: paid or registering, looked for and not found; beingChecked is
+ * one of these), whose founder was refunded in full by hand in Stripe
+ * (charge.refunded). Closed: not looked at, alerted or ordered again. Null:
+ * no such order (one waiting for our balance, say, isn't closed this way).
  */
-export async function closeRefundedOrder(env: Env, rowId: string, how: string, refund?: { id: string; cents: number; pi: string }): Promise<RegRow | null> {
+export async function closeRefundedOrder(env: Env, rowId: string, how: string, refund: { id: string; cents: number; pi: string }): Promise<RegRow | null> {
   const now = nowIso();
   const closed = await env.DB.prepare(
     `UPDATE domain_registration SET state = 'refunded', error = ?1, refund_id = COALESCE(?2, refund_id), refunded_at = ?3, missing_since = NULL, updated_at = ?3
-     WHERE id = ?4 AND state IN ('paid', 'registering') AND (cf_status IS NULL OR cf_status = ?5 OR cf_status LIKE ?6) RETURNING *`
+     WHERE id = ?4 AND state IN ('paid', 'registering') AND cf_status = ?5 RETURNING *`
   )
-    .bind(`not registered: ${how}`.slice(0, 300), refund?.id ?? null, now, rowId, NO_ANSWER, ZONE_SINCE + "%")
+    .bind(`not registered: ${how}`.slice(0, 300), refund?.id ?? null, now, rowId, NO_ANSWER)
     .first<RegRow>();
-  if (closed && refund) await addPayment(env.DB, { reg: closed, kind: "refund", state: "succeeded", cents: refund.cents, pi: refund.pi, note: how });
+  if (closed) await addPayment(env.DB, { reg: closed, kind: "refund", state: "succeeded", cents: refund.cents, pi: refund.pi, note: how });
   return closed;
 }
 
@@ -1575,7 +1589,7 @@ async function giveUp(env: Env, row: RegRow, why: string): Promise<void> {
             q.ok ? "The name is taken now, and our account doesn't list it." : `Whether the name is free can't be checked now (${escapeHtml(q.error)}), and our account doesn't list it.`
           } So it isn't refunded by itself, and the founder reads that we are checking.</p><p>Look in the Openprovider control panel, or ask their support. Is it ours: nothing to do once the list shows it, we look again about every half hour. Is it someone else's: refund the payment in Stripe${
             row.payment_intent_id ? ` (${escapeHtml(row.payment_intent_id)})` : ""
-          } and tell the founder. The refund closes the order: nothing is checked, emailed or ordered for it after that. Refunded another way: close it with POST /admin/api/domains/order-close {"domain": "${escapeHtml(row.domain)}"}.</p>`,
+          } and tell the founder: the refund closes the order, nothing is checked, emailed or ordered for it after that. Or let us refund it the usual way (Stripe, and the founder's email), which closes it too: POST /admin/api/domains/order-close {"domain": "${escapeHtml(row.domain)}"}.</p>`,
           DAY
         );
         return;
@@ -1696,7 +1710,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
       await alertOwner(
         env,
         `domain_orphan:${row.id}`,
-        `Domain ${row.domain} is registered on our card, but its purchase is ${cur?.state || "gone"}`,
+        `Domain ${row.domain} is registered ${atOpenprovider(row.domain) ? "in our Openprovider account" : "on our card"}, but its purchase is ${cur?.state || "gone"}`,
         `<p>${registrarOf(row.domain)} registered ${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}), while our purchase row is "${escapeHtml(cur?.state || "missing")}"${cur?.refund_id ? `, refunded (${escapeHtml(cur.refund_id)})` : ""}. Decide: charge the founder again, or turn auto-renew off at the registrar.</p>`,
         60_000
       );
