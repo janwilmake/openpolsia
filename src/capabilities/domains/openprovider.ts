@@ -22,13 +22,17 @@ import { eppPhone, type CfAnswer, type DomainCheck, type RegistrantContact, type
 const API = "https://api.openprovider.eu/v1";
 
 /** What a company is registered under: its number in the trade register, or
- *  its VAT number. Never a person's number (holderNumbers). */
+ *  its VAT number. A person's is refused where it can be told apart
+ *  (holderNumbers). */
 export type HolderNumber = "registration" | "vat";
 
 const EEA = "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE IS LI NO".split(" ");
 
 export interface Ending {
   registry: string;
+  /** Not sold (now), and why, for us: nobody can buy a new one, one paid for
+   *  anyway is refunded. What exists stays: renewals, status, moving out */
+  off?: string;
   /** What the holder accepts: the registry's own terms */
   termsUrl: string;
   /** Countries the holder may live in (country codes); unset: any */
@@ -58,6 +62,7 @@ export interface Ending {
   /** Free to move in, and the paid period stays (domain-openprovider.ts) */
   moveIn?: boolean;
 }
+const OFF_CONTRACT = "the reseller contract for it isn't signed, because of its terms (20 December 2026)";
 /** The endings registered at Openprovider, each with its registry's rules
  *  (openprovider.help/books/domains, read 20 December 2026). Not here:
  *  .es (the admin contact must be a person with a national id number, which
@@ -68,7 +73,7 @@ export interface Ending {
 export const ENDINGS: Record<string, Ending> = {
   nl: { registry: "SIDN", termsUrl: "https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants", moveIn: true },
   eu: { registry: "EURid", termsUrl: "https://eurid.eu/en/document-repository/", holderIn: EEA, after: "EURid may email the holder to check who they are: answer in time, or the domain is suspended and can be deleted, without a refund." },
-  be: { registry: "DNS Belgium", termsUrl: "https://www.dnsbelgium.be/en/terms-and-conditions-be-domain-names", after: "DNS Belgium may ask the holder to prove who they are: the domain only works after that, and without an answer within 14 days it is deleted, without a refund." },
+  be: { off: OFF_CONTRACT, registry: "DNS Belgium", termsUrl: "https://www.dnsbelgium.be/en/terms-and-conditions-be-domain-names", after: "DNS Belgium may ask the holder to prove who they are: the domain only works after that, and without an answer within 14 days it is deleted, without a refund." },
   de: {
     registry: "DENIC",
     termsUrl: "https://www.denic.de/en/domain-terms-and-conditions/",
@@ -87,7 +92,7 @@ export const ENDINGS: Record<string, Ending> = {
   at: { registry: "nic.at", termsUrl: "https://www.nic.at/en/terms", fullName: true, zoneFirst: true, after: "nic.at may want proof of who the holder is: they email the holder, or we email you. Answer within 21 days, or the domain is lost, without a refund." },
   ch: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
   li: { registry: "SWITCH", termsUrl: "https://www.nic.ch/terms/agb/", zoneFirst: true, after: "SWITCH or a Swiss authority may ask the holder to prove their details, or for an address in Switzerland for letters: without an answer the domain is revoked, without a refund." },
-  pl: { registry: "NASK", termsUrl: "https://www.dns.pl/en/pl_domain_name_regulations", zoneFirst: true, after: "NASK emails the holder a standard message about an agreement within 30 days: nothing to do." },
+  pl: { off: OFF_CONTRACT, registry: "NASK", termsUrl: "https://www.dns.pl/en/pl_domain_name_regulations", zoneFirst: true, after: "NASK emails the holder a standard message about an agreement within 30 days: nothing to do." },
   cz: { registry: "CZ.NIC", termsUrl: "https://www.nic.cz/en/domains/for-holders/rules-and-policies/", fullName: true, after: "CZ.NIC may email the holder to check their details: without an answer the domain is cancelled." },
   si: { registry: "Register.si", termsUrl: "https://www.register.si/en/general-terms/", zoneFirst: true },
   // With the company's number, so companies only: a person would have to give
@@ -114,8 +119,8 @@ export const ENDINGS: Record<string, Ending> = {
     days: 3,
     after: "The holder also gets an email to confirm their address: they click it within 14 days, or the domain is suspended."
   },
-  ro: { registry: "RoTLD", termsUrl: "https://www.rotld.ro/registration-agreement/", companyOnly: true, numbers: ["registration", "vat"] },
-  sk: { registry: "SK-NIC", termsUrl: "https://sk-nic.sk/en/documents/rules/", holderIn: EEA, companyOnly: true, numbers: ["registration"], before: "Registering a .sk takes 1 to 4 working days.", days: 7 },
+  ro: { registry: "RoTLD", termsUrl: "https://www.rotld.ro/registration-agreement/", companyOnly: true, numbers: ["registration", "vat"], zoneFirst: true },
+  sk: { registry: "SK-NIC", termsUrl: "https://sk-nic.sk/en/documents/rules/", holderIn: EEA, companyOnly: true, numbers: ["registration"], zoneFirst: true, before: "Registering a .sk takes 1 to 4 working days.", days: 7 },
   fi: { registry: "Traficom", termsUrl: "https://www.traficom.fi/en/fi-domain-names", companyOnly: true, numbers: ["registration"], zoneFirst: true },
   lt: { registry: "DOMREG", termsUrl: "https://www.domreg.lt/informacija/dokumentai/procedural-regulation.pdf", fullName: true, companyOnly: true, numbers: ["registration"], zoneFirst: true, after: "DOMREG checks holders' details: wrong ones can cost the domain." },
   // (no number of a holder outside Latvia)
@@ -127,13 +132,20 @@ export const ENDINGS: Record<string, Ending> = {
     adminPerson: true,
     after: "NIC.LV suspends a domain whose holder's details turn out wrong, until they are proven."
   },
-  ee: { registry: "the Estonian Internet Foundation", termsUrl: "https://www.internet.ee/domains/ee-domain-regulation", companyOnly: true, numbers: ["vat"], before: "Registering a .ee can take up to 48 hours.", days: 3 }
+  ee: { registry: "the Estonian Internet Foundation", termsUrl: "https://www.internet.ee/domains/ee-domain-regulation", companyOnly: true, numbers: ["vat"], zoneFirst: true, before: "Registering a .ee can take up to 48 hours.", days: 3 }
 };
 export const OP_ENDINGS = new Set(Object.keys(ENDINGS));
 /** The rules of a domain's ending; null: not one of Openprovider's. */
 export const endingOf = (domain: string): (Ending & { ending: string }) | null => {
   const e = domain.toLowerCase().split(".").at(-1)!;
   return atOpenprovider(domain) ? { ...ENDINGS[e], ending: "." + e } : null;
+};
+
+/** Its ending isn't sold now (Ending.off): what the founder reads, or null.
+ *  `who`: the name to say it under; unset, we. */
+export const offSale = (domain: string, who?: string): string | null => {
+  const e = endingOf(domain);
+  return e?.off ? `${who ? `${who} doesn't` : "we don't"} sell ${e.ending} domains yet` : null;
 };
 
 /** A domain of one of those endings (the registrable name itself). */
@@ -421,23 +433,81 @@ export function streetParts(v: string): { street: string; number: string; suffix
   return null;
 }
 
-/** VAT numbers of companies, without the country's letters in front (Registro
- *  .it's Technical Guidelines 4.0, Appendix N). Where a person's VAT number
- *  is their id number in another form (BG, CZ, ES, LV, SE), only a company's. */
-const VAT: Record<string, RegExp> = {
-  AT: /^U\d{8}$/, BE: /^[01]\d{9}$/, BG: /^\d{9}$/, CH: /^E\d{9}(MWST|TVA|IVA)?$/, CY: /^\d{8}[A-Z]$/, CZ: /^\d{8}$/, DE: /^\d{9}$/, DK: /^\d{8}$/, EE: /^\d{9}$/,
-  ES: /^[A-HJNP-W]\d{7}[A-Z0-9]$/, FI: /^\d{8}$/, FR: /^[A-Z0-9]{2}\d{9}$/, GB: /^(\d{9}|\d{12}|GD\d{3}|HA\d{3})$/, GR: /^\d{9}$/, HR: /^\d{11}$/, HU: /^\d{8}$/, IE: /^(\d{7}[A-Z]{1,2}|\d[A-Z]\d{5}[A-Z])$/,
-  IS: /^\d{5,6}$/, IT: /^\d{11}$/, LI: /^E\d{9}(MWST|TVA|IVA)?$/, LT: /^(\d{9}|\d{12})$/, LU: /^\d{8}$/, LV: /^[4-9]\d{10}$/, MT: /^\d{8}$/, NL: /^\d{9}B\d{2}$/, NO: /^\d{9}MVA$/, PL: /^\d{10}$/, PT: /^\d{9}$/,
-  RO: /^\d{2,10}$/, SE: /^\d\d[2-9]\d{9}$/, SI: /^\d{8}$/, SK: /^\d{10}$/, SM: /^\d{5}$/, VA: /^[A-Z0-9]{4,20}$/
+/** VAT numbers, without the country's letters in front, and one as it is
+ *  written (forms: Registro .it's Technical Guidelines 4.0, Appendix N).
+ *  Where a person's number has a form of its own, only a company's: BG and CZ
+ *  (a person's has 9 or 10 digits), CY (0 or 9 first), ES (K L M X Y Z, or
+ *  digits first), IE (a second letter other than H), LV, PT (1, 2, 3, 45; 7
+ *  and 8 too: estates and sole traders), SE, SK (1 first). Elsewhere a sole
+ *  trader's looks like a company's. A country not here has no VAT number, or
+ *  one whose form we don't know: refused. */
+const VAT: Record<string, [RegExp, string]> = {
+  AT: [/^U\d{8}$/, "ATU12345678"], BE: [/^[01]\d{9}$/, "BE0123456789"], BG: [/^\d{9}$/, "BG123456789"], CH: [/^E\d{9}(MWST|TVA|IVA)?$/, "CHE123456789MWST"], CY: [/^[1-8]\d{7}[A-Z]$/, "CY10123456X"],
+  CZ: [/^\d{8}$/, "CZ12345678"], DE: [/^\d{9}$/, "DE123456789"], DK: [/^\d{8}$/, "DK12345678"], EE: [/^\d{9}$/, "EE123456789"], ES: [/^[A-HJNP-SUVW]\d{7}[A-Z0-9]$/, "ESB12345678"], FI: [/^\d{8}$/, "FI12345678"],
+  FR: [/^[A-Z0-9]{2}\d{9}$/, "FR12123456789"], GB: [/^(\d{9}|\d{12}|GD\d{3}|HA\d{3})$/, "GB123456789"], GR: [/^\d{9}$/, "EL123456789"], HR: [/^\d{11}$/, "HR12345678901"], HU: [/^\d{8}$/, "HU12345678"],
+  IE: [/^(\d{7}[A-Z]H?|\d[A-Z]\d{5}[A-Z])$/, "IE1234567T"], IS: [/^\d{5,6}$/, "IS12345"], IT: [/^\d{11}$/, "IT12345678901"], LI: [/^E\d{9}(MWST|TVA|IVA)?$/, "CHE123456789MWST"], LT: [/^(\d{9}|\d{12})$/, "LT123456789"],
+  LU: [/^\d{8}$/, "LU12345678"], LV: [/^[4-9]\d{10}$/, "LV40123456789"], MT: [/^\d{8}$/, "MT12345678"], NL: [/^\d{9}B\d{2}$/, "NL123456789B01"], NO: [/^[89]\d{8}MVA$/, "NO912345678MVA"], PL: [/^\d{10}$/, "PL1234567890"],
+  PT: [/^(5\d|6\d|9[0189])\d{7}$/, "PT501234567"], RO: [/^\d{2,10}$/, "RO12345678"], SE: [/^\d\d[2-9]\d{9}$/, "SE556677889901"], SI: [/^\d{8}$/, "SI12345678"], SK: [/^[2-9]\d{9}$/, "SK2012345678"], SM: [/^\d{5}$/, "SM12345"]
 };
 /** The letters in front, where they aren't the country's own code */
 const VAT_PREFIX: Record<string, string> = { GR: "EL", LI: "CH" };
-/** Numbers in the trade register, where we know the form: [form, as written]. */
-const REGISTER: Record<string, [RegExp, ((v: string) => string)?]> = {
-  BE: [/^[01]\d{9}$/], CZ: [/^\d{8}$/], DK: [/^\d{8}$/], EE: [/^\d{8}$/], FI: [/^\d{8}$/, (v) => `${v.slice(0, 7)}-${v.slice(7)}`], FR: [/^\d{9}$/], GB: [/^([A-Z]{2}\d{6}|\d{8})$/], LT: [/^(\d{7}|\d{9})$/],
-  LV: [/^[4-9]\d{10}$/], NL: [/^\d{8}$/], NO: [/^[89]\d{8}$/], SK: [/^\d{8}$/],
+
+/** A company's number in its country's trade register: its form (capitals,
+ *  without spaces, dots, hyphens and, unless `raw`, slashes), how it is
+ *  written there, and one as an example. Only forms a person's number there
+ *  doesn't have (a tax, id or social security number). A country not here:
+ *  refused, we can't tell the two apart. */
+interface Register {
+  form: RegExp;
+  like: string;
+  as?: (m: RegExpMatchArray) => string;
+  raw?: true;
+}
+const UID: Register = { form: /^CHE(\d{3})(\d{3})(\d{3})(MWST|TVA|IVA)?$/, like: "CHE-123.456.789", as: (m) => `CHE-${m[1]}.${m[2]}.${m[3]}` };
+const REGISTER: Record<string, Register> = {
+  AT: { form: /^(?:FN)?(\d{1,6})([A-Z])$/, like: "FN 123456a", as: (m) => `FN ${m[1]}${m[2].toLowerCase()}` },
+  BE: { form: /^[01]\d{9}$/, like: "0123.456.789" },
+  // (EIK; a person's has 10 digits)
+  BG: { form: /^\d{9}$/, like: "123456789" },
+  CH: UID,
+  CY: { form: /^(?:HE|ΗΕ)(\d{1,6})$/, like: "HE 123456", as: (m) => `HE ${m[1]}` },
+  CZ: { form: /^\d{8}$/, like: "12345678" },
+  DE: { form: /^(HRA|HRB|GNR|GSR|PR|VR)(\d{1,6})([A-Z]{0,3})$/, like: "HRB 12345", as: (m) => [m[1].replace(/^G(N|S)R$/, (x) => (x === "GNR" ? "GnR" : "GsR")), m[2], m[3]].filter(Boolean).join(" ") },
+  DK: { form: /^\d{8}$/, like: "12345678" },
+  EE: { form: /^\d{8}$/, like: "12345678" },
+  // (a company's NIF begins with a letter, a person's with digits or K L M X Y Z)
+  ES: { form: /^[A-HJNP-SUVW]\d{7}[A-Z0-9]$/, like: "B12345678" },
+  FI: { form: /^(\d{7})(\d)$/, like: "1234567-8", as: (m) => `${m[1]}-${m[2]}` },
+  // (SIREN, also from a SIRET: the company's number and 5 digits of the branch)
+  FR: { form: /^(\d{9})(\d{5})?$/, like: "123456789", as: (m) => m[1] },
+  // (letters of Companies House only: a national insurance number has two, 6 digits and one more)
+  GB: { form: /^(\d{8}|(AC|CE|CS|FC|GE|GS|IC|IP|LP|NC|NF|NI|NL|NP|OC|OE|PC|RC|RS|SA|SC|SE|SF|SG|SI|SL|SO|SP|SR|SZ|ZC)\d{6}|R0\d{6})$/, like: "01234567" },
+  GR: { form: /^\d{12}$/, like: "123456789000" },
+  // (MBS; a person's OIB has 11 digits)
+  HR: { form: /^\d{9}$/, like: "080123456" },
+  // (the court's number first, 01 to 20; a person's tax number begins with 8)
+  HU: { form: /^(0[1-9]|1\d|20)(\d{2})(\d{6})$/, like: "01-09-123456", as: (m) => `${m[1]}-${m[2]}-${m[3]}` },
+  IE: { form: /^\d{5,6}$/, like: "123456" },
+  // (a birthday's first digit, plus 4)
+  IS: { form: /^([4-7]\d{5})(\d{4})$/, like: "560882-0419", as: (m) => `${m[1]}-${m[2]}` },
+  IT: { form: /^(?:(\d{11})|([A-Z]{2})(\d{5,7}))$/, like: "12345678901 or MI-1234567", as: (m) => m[1] || `${m[2]}-${m[3]}` },
+  LI: { form: /^(?:CHE(\d{3})(\d{3})(\d{3})|FL(\d{4})(\d{3})(\d{3})(\d))$/, like: "FL-0002.123.456-7", as: (m) => (m[1] ? `CHE-${m[1]}.${m[2]}.${m[3]}` : `FL-${m[4]}.${m[5]}.${m[6]}-${m[7]}`) },
+  LT: { form: /^(\d{7}|\d{9})$/, like: "123456789" },
+  // (A: a trader, who is a person)
+  LU: { form: /^[B-K]\d{3,6}$/, like: "B123456" },
+  LV: { form: /^[4-9]\d{10}$/, like: "40123456789" },
+  MT: { form: /^C(\d{3,6})$/, like: "C 12345", as: (m) => `C ${m[1]}` },
+  NL: { form: /^\d{8}$/, like: "12345678 (the KVK number)" },
+  NO: { form: /^[89]\d{8}$/, like: "912345678" },
+  // (KRS or REGON; not the NIP, which a person has too)
+  PL: { form: /^(0\d{9}|\d{9}|\d{14})$/, like: "0000123456 (KRS)" },
+  PT: { form: /^(5\d|6\d|9[0189])\d{7}$/, like: "501234567" },
+  // (F: a person's business; without the letter it could be a CNP)
+  RO: { form: /^([JC]\d{1,2}\/\d{1,6}\/\d{4}|[JC]\d{13})$/, like: "J40/1234/2020", raw: true },
   // (with the hyphen, or the registry refuses it; a person's has a month in the middle, under 20)
-  SE: [/^\d\d[2-9]\d{7}$/, (v) => `${v.slice(0, 6)}-${v.slice(6)}`]
+  SE: { form: /^(\d\d[2-9]\d{3})(\d{4})$/, like: "556677-8899", as: (m) => `${m[1]}-${m[2]}` },
+  SI: { form: /^\d{7}(\d{3})?$/, like: "1234567" },
+  SK: { form: /^\d{8}$/, like: "12345678" }
 };
 
 /** The numbers an ending asks, from what was typed: written as the registry
@@ -447,24 +517,38 @@ export function holderNumbers(domain: string, country: string, typed: { registra
   const asks = endingOf(domain)?.numbers || [];
   const c = country.toUpperCase();
   const out: Pick<RegistrantContact, "registrationNumber" | "vatNumber"> = {};
-  const text = (v: unknown) => String(v ?? "").toUpperCase().replace(/[\s.]/g, "").slice(0, 40);
+  const text = (v: unknown) => String(v ?? "").toUpperCase().replace(/[\s.]/g, "").replace(/[–—]/g, "-").slice(0, 40);
   if (asks.includes("vat")) {
-    const prefix = VAT_PREFIX[c] || c;
-    let v = text(typed.vat).replace(/[-/]/g, "");
+    const typedVat = text(typed.vat);
+    // (Hungary's as it is written at home: the kind of VAT payer and the county
+    // after it. Only with its hyphens: a person's number has 11 digits too)
+    let v = (c === "HU" && typedVat.replace(/^((?:HU)?\d{8})-[1-5]-\d\d$/, "$1")) || typedVat;
+    v = v.replace(/[-/]/g, "");
     // (Northern Ireland has letters of its own)
-    const at = c === "GB" && v.startsWith("XI") ? "XI" : prefix;
-    if (v.startsWith(at)) v = v.slice(at.length);
-    if ((VAT[c] || /^[A-Z0-9]{4,20}$/).test(v)) out.vatNumber = at + v;
+    const at = c === "GB" && v.startsWith("XI") ? "XI" : VAT_PREFIX[c] || c;
+    // (the country's own letters too: GR for Greece)
+    const front = [at, c].find((x) => v.startsWith(x));
+    if (front) v = v.slice(front.length);
+    if (c === "NO" && /^\d{9}$/.test(v)) v += "MVA";
+    if (VAT[c]?.[0].test(v)) out.vatNumber = at + v;
   }
   if (asks.includes("registration")) {
+    const of = REGISTER[c];
     const v = text(typed.registration);
-    const known = REGISTER[c];
-    if (known) {
-      const bare = v.replace(/[-/]/g, "");
-      if (known[0].test(bare)) out.registrationNumber = known[1] ? known[1](bare) : bare;
-    } else if (/^[A-Z0-9][A-Z0-9/-]{3,29}$/.test(v) && (v.match(/\d/g) || []).length >= 4) out.registrationNumber = v;
+    const m = of && (of.raw ? v : v.replace(/[-/]/g, "")).match(of.form);
+    if (m) out.registrationNumber = of.as ? of.as(m) : m[0];
   }
   return out;
+}
+
+/** A text of Openprovider's without the holder's numbers: it goes to our
+ *  table, the owner's email and the log. */
+function withoutNumbers(s: string, c: RegistrantContact): string {
+  for (const n of [c.registrationNumber, c.vatNumber, c.vatNumber?.slice(2)]) {
+    const plain = (n || "").replace(/[^A-Z0-9]/gi, "");
+    if (plain.length >= 4) s = s.replace(new RegExp([...plain].join("[\\s./-]*"), "gi"), "(number)");
+  }
+  return s;
 }
 
 /** "the company's VAT number", for texts; null: the ending asks none. */
@@ -490,8 +574,13 @@ export function holderProblem(c: RegistrantContact, domain: string): string | nu
   if (r.holderIn && !r.holderIn.includes(country)) return `A ${r.ending} domain needs a holder with an address in ${placeText(r.holderIn)}.`;
   if (r.notIn?.[country]) return `A ${r.ending} domain can't be bought here for this holder: ${r.notIn[country]}.`;
   if (r.companyOnly && !c.organization) return `A ${r.ending} domain is sold here to companies only: fill in the organization.`;
-  if (r.numbers?.includes("registration") && !c.registrationNumber) return `Fill in the company's registration number, as its trade register in ${country} writes it (in the Netherlands the 8 digits of the KVK): the ${r.ending} registry asks for it.`;
-  if (r.numbers?.includes("vat") && !c.vatNumber) return `Fill in the company's VAT number, as its country ${country} writes it, like NL123456789B01: the ${r.ending} registry asks for it.`;
+  // Left out by holderNumbers: not typed, not a company's, or from a country whose form we don't know
+  const ask = (what: string, like: string | undefined) =>
+    like
+      ? `Fill in the company's ${what} as it is written in ${country}, like ${like}: the ${r.ending} registry asks for it. A person's id or tax number isn't taken.`
+      : `A ${r.ending} domain can't be bought here yet for a company in ${country}: its registry asks for the company's ${what}, and we can't check one from there.`;
+  if (r.numbers?.includes("registration") && !c.registrationNumber) return ask("registration number", REGISTER[country]?.like);
+  if (r.numbers?.includes("vat") && !c.vatNumber) return ask("VAT number", VAT[country]?.[1]);
   if (r.ending === ".it" && country === "IT" && !/^[a-z]{2}$/i.test((c.state || "").trim())) return "Write the province as its two letters, like MI: the .it registry needs it.";
   if (r.fullName && /^\p{L}\.?([.-]+\p{L}\.?)*$/u.test(c.name.trim().split(/\s+/)[0])) return `Write the holder's first name in full: the ${r.ending} registry doesn't take initials.`;
   if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return `The ${r.ending} registry wants a street address, not a PO box.`;
@@ -511,8 +600,17 @@ async function holder(env: Env, c: RegistrantContact, domain: string, person = f
   const italian = ending === "it" && c.countryCode.toUpperCase() === "IT";
   // (an Italian company's number goes without the letters in front, as the registry has it)
   const vat = italian ? c.vatNumber?.replace(/^IT/, "") : c.vatNumber;
-  // Beside the general field, some endings read their own: .ro the number, .fi the kind of holder (1: a company)
-  const own = ending === "fi" ? { org_type: "1" } : ending === "ro" && c.registrationNumber ? { company_registration_number: c.registrationNumber } : null;
+  // Beside the general field, what these endings read from the contact (GET
+  // /domains/additional-data/customers per ending, read 20 December 2026; the
+  // other ones have none). Always as a company, never a person's field
+  const own =
+    ending === "fi"
+      ? { org_type: "1" }
+      : ending === "se" && c.registrationNumber
+        ? { company_registration_number: c.registrationNumber }
+        : ending === "sk" && c.registrationNumber
+          ? { user_type: "CORP", customer_uin: c.registrationNumber }
+          : null;
   return call(env, "POST", "/customers", {
     ...(c.organization && !person ? { company_name: c.organization } : {}),
     ...(vat && !person ? { vat } : {}),
@@ -525,10 +623,20 @@ async function holder(env: Env, c: RegistrantContact, domain: string, person = f
   });
 }
 
+/** Our contract for that ending isn't signed (309): only we can solve it. */
+export const OP_NO_CONTRACT = 309;
+/** What the owner does then, for the alerts. */
+export const SIGN_CONTRACT = "Sign it in the Openprovider control panel: Account, Contracts.";
+
 /** Register a free domain for a year, the founder (or their client) as its
  *  holder, on these nameservers. Paid from our balance. Too little balance is
  *  ours to solve, not the founder's: answered as "try again later" (503). */
 export async function opRegister(env: Env, o: { domain: string; contact: RegistrantContact; nameServers: string[] }): Promise<CfAnswer<Workflow>> {
+  const r = await order(env, o);
+  return r.error?.message ? { ...r, error: { ...r.error, message: withoutNumbers(r.error.message, o.contact) } } : r;
+}
+
+async function order(env: Env, o: { domain: string; contact: RegistrantContact; nameServers: string[] }): Promise<CfAnswer<Workflow>> {
   const rules = endingOf(o.domain);
   const h = await holder(env, o.contact, o.domain);
   if (!h.ok || !h.result?.handle) return { ...h, ok: false, status: h.ok ? 502 : h.status, result: null };

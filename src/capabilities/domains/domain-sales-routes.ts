@@ -269,7 +269,7 @@ async function render(
     const c = cleanBuyName(buyName);
     const needs = "error" in c ? null : await holderNeeds(env, sandboxOn(env), c.domain);
     const years = Math.min("error" in c ? 1 : maxYears(c.domain), Math.max(needs?.minYears || 1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
-    const no = "error" in c ? null : notSold(env, c.domain, user.email) || (needs?.extra ? "this ending can't be bought here yet" : null);
+    const no = "error" in c ? null : notSold(env, c.domain, user.email, brandOfHost(url.hostname).name) || (needs?.extra ? "this ending can't be bought here yet" : null);
     let q: Quote;
     let live: RegRow | null = null;
     if ("error" in c) q = { ok: false, error: c.error };
