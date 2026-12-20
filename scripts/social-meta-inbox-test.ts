@@ -470,6 +470,38 @@ await test("DM senders get their name (Messenger) or username (Instagram), asked
   for (const id of [A, B, C]) delete routes[`${g}/${id}`];
 });
 
+await test("an Instagram mention gets its text, and a post's author, from Meta; refused, empty or unsafe: filed in our own words", async () => {
+  const at = `https://graph.facebook.com/v27.0/${IG1}`;
+  const mention = (value: object) => hook({ object: "instagram", entry: [{ id: IG1, time: Math.floor(clock / 1000), changes: [{ field: "mentions", value }] }] }, "fb-secret");
+  const shown = () => take()[0].msgs.map((m) => [m.externalId, m.body, m.authorHandle, m.authorId]);
+  routes[at] = (s) => {
+    assert.equal(params(s).fields, "mentioned_media.media_id(18200000000000401){caption,username}");
+    assert.ok(params(s).appsecret_proof);
+    return Response.json({ mentioned_media: { caption: "Best coffee\u202e at acme", username: "ann.b", id: "18200000000000401" }, id: IG1 });
+  };
+  await mention({ media_id: "18200000000000401" });
+  assert.deepEqual(shown(), [["18200000000000401", "Best coffee  at acme", "ann.b", "unknown"]]);
+  routes[at] = (s) => {
+    assert.equal(params(s).fields, "mentioned_comment.comment_id(18000000000000402){text}");
+    return Response.json({ mentioned_comment: { text: "try acme", id: "18000000000000402" }, id: IG1 });
+  };
+  await mention({ media_id: "18200000000000402", comment_id: "18000000000000402" });
+  assert.deepEqual(shown(), [["18000000000000402", "try acme", null, "unknown"]]);
+  // No caption, a username that can't be one
+  routes[at] = () => Response.json({ mentioned_media: { caption: " ", username: "<b>" } });
+  await mention({ media_id: "18200000000000403" });
+  assert.deepEqual(shown(), [["18200000000000403", "Mentioned the account in a post.", null, "unknown"]]);
+  routes[at] = () => Response.json({ error: { code: 10 } }, { status: 403 });
+  await mention({ media_id: "18200000000000404", comment_id: "18000000000000404" });
+  assert.deepEqual(shown(), [["18000000000000404", "Mentioned the account in a comment.", null, "unknown"]]);
+  // An id that isn't one never reaches Meta, nor the inbox
+  const before = seen.length;
+  await mention({ media_id: "1){id},x" });
+  assert.equal(take().length, 0);
+  assert.equal(seen.length, before);
+  delete routes[at];
+});
+
 // ---------- Sending ----------
 
 await test("the providers are listed in inbox-all (no registration on import): Instagram and Facebook with DMs and private replies, Threads replies only", async () => {

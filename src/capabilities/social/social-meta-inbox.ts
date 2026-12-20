@@ -376,44 +376,66 @@ async function accountsFor(db: D1Database, n: MetaNetwork, to: string): Promise<
   }
 }
 
-/** Senders looked up per company and delivery, at most */
+/** Senders and mentions looked up per company and delivery, at most */
 const MAX_NAMES = 5;
-/** The names for a whole delivery, all companies at once, within namesMs:
+/** The names and mentions for a whole delivery, all companies at once, within namesMs:
  *  Meta got its 200 and sends nothing again, and what runs after it is cut
  *  off at about 30 seconds, so filing never waits for a slow answer. */
 async function nameAll(env: Env, byCompany: Map<string, Map<string, InboxMessage>>): Promise<void> {
   const wait = { over: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
-    Promise.all([...byCompany].map(([companyId, msgs]) => nameSenders(env, companyId, [...msgs.values()], wait).catch(() => {}))),
+    Promise.all([...byCompany].map(([companyId, msgs]) => fillIn(env, companyId, [...msgs.values()], wait).catch(() => {}))),
     new Promise<void>((done) => (timer = setTimeout(done, metaInboxDeps.namesMs)))
   ]);
   clearTimeout(timer);
   wait.over = true;
 }
-/** Meta's DM events say who wrote only as a number: their name (Messenger)
- *  or username and name (Instagram), asked once per sender and delivery, for
- *  the inbox to show. Best effort: without it (not allowed, not public, no
- *  answer) the message is filed as it is. */
-async function nameSenders(env: Env, companyId: string, list: InboxMessage[], wait: { over: boolean }): Promise<void> {
+/** What Meta's events leave out, asked for the inbox to show. Best effort:
+ *  without it (not allowed, not public, no answer) the message is filed as
+ *  it is.
+ *  - A DM says who wrote only as a number: their name (Messenger) or
+ *    username and name (Instagram), once per sender and delivery.
+ *  - An Instagram mention carries only ids: its text, and for a post who
+ *    wrote it (Meta gives no author for a comment). */
+async function fillIn(env: Env, companyId: string, list: InboxMessage[], wait: { over: boolean }): Promise<void> {
   const unnamed = new Map<string, InboxMessage[]>();
   for (const m of list) if (m.kind === "dm" && !m.authorName && !m.authorHandle && ID.test(m.authorId)) unnamed.set(`${m.accountKey}:${m.authorId}`, [...(unnamed.get(`${m.accountKey}:${m.authorId}`) || []), m]);
-  await Promise.all(
-    [...unnamed.values()].slice(0, MAX_NAMES).map(async (msgs) => {
-      const row = await accountByKey(env.DB, companyId, msgs[0].accountKey);
-      if (!row || (row.network !== "facebook" && row.network !== "instagram")) return;
-      const token = await metaAccessToken(env, row);
-      if (typeof token !== "string") return;
-      const r = await get(`${fbGraph(env)}/${msgs[0].authorId}`, { fields: row.network === "instagram" ? "name,username" : "name", ...(await metaAuth(env, row.network, token)) });
-      if (r.status !== 200) return void console.log("meta sender name not read", row.network, r.status, Number(r.json?.error?.code) || 0);
-      // Too late: the messages are being filed as they were
-      if (wait.over) return;
-      for (const m of msgs) {
-        m.authorName = cleanName(r.json?.name) || null;
-        m.authorHandle = row.network === "instagram" ? handleOf(r.json?.username) : null;
-      }
-    })
-  );
+  const mentions = list.filter((m) => m.network === "instagram" && m.kind === "mention");
+  const tokenOf = async (accountKey: string) => {
+    const row = await accountByKey(env.DB, companyId, accountKey);
+    if (!row || (row.network !== "facebook" && row.network !== "instagram")) return null;
+    const token = await metaAccessToken(env, row);
+    return typeof token === "string" ? { row, auth: await metaAuth(env, row.network, token) } : null;
+  };
+  const name = async (msgs: InboxMessage[]) => {
+    const t = await tokenOf(msgs[0].accountKey);
+    if (!t) return;
+    const ig = t.row.network === "instagram";
+    const r = await get(`${fbGraph(env)}/${msgs[0].authorId}`, { fields: ig ? "name,username" : "name", ...t.auth });
+    if (r.status !== 200) return void console.log("meta sender name not read", t.row.network, r.status, Number(r.json?.error?.code) || 0);
+    // Too late: the messages are being filed as they were
+    if (wait.over) return;
+    for (const m of msgs) {
+      m.authorName = cleanName(r.json?.name) || null;
+      m.authorHandle = ig ? handleOf(r.json?.username) : null;
+    }
+  };
+  // The id passed metaId (digits, at most one "_"): safe inside `fields`.
+  // authorId stays "unknown": it picks who a DM goes to, and a username may look like another's id
+  const mention = async (m: InboxMessage) => {
+    const t = await tokenOf(m.accountKey);
+    if (!t) return;
+    const inComment = m.meta?.in === "comment";
+    const fields = inComment ? `mentioned_comment.comment_id(${m.externalId}){text}` : `mentioned_media.media_id(${m.externalId}){caption,username}`;
+    const r = await get(`${fbGraph(env)}/${t.row.account_id}`, { fields, ...t.auth });
+    if (r.status !== 200) return void console.log("instagram mention not read", inComment ? "comment" : "post", r.status, Number(r.json?.error?.code) || 0);
+    if (wait.over) return;
+    const v = inComment ? r.json?.mentioned_comment : r.json?.mentioned_media;
+    m.body = cleanBody(inComment ? v?.text : v?.caption).trim() || m.body;
+    m.authorHandle = handleOf(v?.username);
+  };
+  await Promise.all([...[...unnamed.values()].map((msgs) => () => name(msgs)), ...mentions.map((m) => () => mention(m))].slice(0, MAX_NAMES).map((ask) => ask()));
 }
 
 /** File a verified delivery: per company, its messages (no duplicates, not

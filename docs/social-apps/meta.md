@@ -65,7 +65,8 @@ Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Thre
 
 - A **test Facebook Page** "Firmkit Review Cafe", owned by Jan.
 - A **test Instagram professional account** in a business portfolio Jan manages, with **Allow access to messages** on (Instagram app: Settings → Messages and story replies → Message controls → Connected tools), and its **Threads profile**. While the app is in development it needs the **Instagram Tester** role (App roles; accept it in Instagram on the web: Settings → Website permissions → Apps and websites → Tester invites). Meta's test users don't work for this login.
-- A **second, personal account** (Instagram + Facebook) to comment, mention and DM from in the video.
+- A **second, personal account** (Instagram + Facebook + Threads) to comment, mention and DM from in the video. On Threads it needs the **Threads Tester** role too (App roles; accept it in Threads: Settings → Account → Website permissions → Invites): before the approval Meta's `/mentions` returns only mentions made by a tester of our app ([Meta's docs](https://developers.facebook.com/docs/threads/threads-mentions/)). Replies come in without it.
+- An Instagram mention arrives as ids only. Firmkit asks Meta for its text, and for a post who wrote it (`mentioned_media`, `mentioned_comment`); Meta gives no author for a comment and no link for either.
 - A **reviewer login**: a new Google account, signed up on firmkit.ai with a company "Firmkit Review", and a claude.ai account (Continue with Google) with Firmkit added as a connector. Jan connects the test Page, Instagram and Threads to that company once and uploads one photo as `photos/review.jpg`, so reviewers can try everything without Meta passwords of ours. 2-step verification off.
 
 Passwords go in 1Password and only into Meta's form, never in this repo.
