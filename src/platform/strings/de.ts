@@ -327,7 +327,7 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     addGrokBot2: "Tippe innerhalb von etwa 10 Minuten auf Authorize auf der Karte, die er zeigt.",
     addGrokBot3: "Melde dich bei {brand} an, falls gefragt, und tippe auf Allow.",
     addGrokBotAsk: "Füge diesen MCP-Server hinzu: {link}",
-    addBack: "Geh zurück in denselben Chat mit {ai} und sag: Ich habe es verbunden",
+    addBack: "Geh zurück in denselben Chat mit {ai} und sag: Ich habe es installiert",
     addButton: "Zu Claude hinzufügen",
     send: "Sie öffnet sich mit der ersten Nachricht schon ausgefüllt. Tippe auf Senden.",
     other: "Eine andere KI? Kopiere diese Nachricht",
@@ -354,7 +354,7 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     welcomeSays: "Sie lautet:",
     welcomePaste: "Füge das in einen neuen Chat ein, um zu starten:",
     welcomeEnd: "Deine KI liest deinen Plan und legt mit dir los. Kommst du nicht weiter? Antworte einfach auf diese E-Mail.",
-    planMessage: "Ich habe {brand} verbunden. Lies meinen Plan und fang damit an.",
+    planMessage: "Ich habe {brand} installiert. Lies meinen Plan und fang damit an.",
     reminderPlanSubject: "Dein Plan ist fertig",
     reminderPlan: "Dein Plan ist gespeichert.",
     reminderSubject: "Fang mit deinem Plan an",
@@ -368,7 +368,7 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     reminderStep: "Verbinde {brand} und leg mit {ai} los.",
     reminderButton: "{brand} verbinden",
     reminderThen: "Sag danach \"{said}\" im selben Chat.",
-    iConnected: "Ich habe es verbunden",
+    iInstalled: "Ich habe es installiert",
     yourAi: "deiner KI",
     stop: "Diese Erinnerungen abbestellen"
   }
