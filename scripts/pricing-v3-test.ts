@@ -87,7 +87,7 @@ function freshDb() {
     CREATE TABLE stripe_fee_rebate (company_id TEXT NOT NULL, mode TEXT NOT NULL, month TEXT NOT NULL, currency TEXT NOT NULL, rebated INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (company_id, mode, month, currency));
     CREATE TABLE ad_invoice (company_id TEXT NOT NULL, period TEXT NOT NULL, fee_micros INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, PRIMARY KEY (company_id, period));
     CREATE TABLE domain_registration (id TEXT PRIMARY KEY, company_id TEXT, state TEXT);
-    CREATE TABLE domain_payment (id TEXT PRIMARY KEY, registration_id TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, amount_cents INTEGER NOT NULL, cost_cents INTEGER, tax_cents INTEGER, created_at TEXT NOT NULL);
+    CREATE TABLE domain_payment (id TEXT PRIMARY KEY, registration_id TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, amount_cents INTEGER NOT NULL, cost_cents INTEGER, tax_cents INTEGER, payment_intent_id TEXT, created_at TEXT NOT NULL);
     INSERT INTO "user" (id, email, name) VALUES ('u1', 'ada@acme.example', 'Ada'), ('u2', 'bob@client.example', 'Bob'), ('ut', 'x@trial.invalid', 'Trial');
     INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 1, '2026-01-01'), ('c2', 'u1', 'Beta', 'beta', 1, '2026-01-02'), ('c3', 'u1', 'Gamma', 'gamma', 1, '2026-01-03'), ('ct', 'ut', 'Trial co', 'trialco', 1, '2026-01-04');
     INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada'), ('u2', 'cus_bob');
@@ -422,6 +422,11 @@ await test("builder share: the first handover records the builder (not an agent 
   db.prepare(`INSERT INTO ad_invoice (company_id, period, fee_micros, status) VALUES ('c1', '2027-03', ?, 'paid')`).run(6 * M);
   db.prepare(`INSERT INTO domain_registration (id, company_id, state) VALUES ('dr1', 'c1', 'registered')`).run();
   db.prepare(`INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, created_at) VALUES ('dp1', 'dr1', 'renewal', 'succeeded', 1200, 1000, '2027-03-09T00:00:00Z')`).run();
+  // A second payment for the same year never counted, so its refund doesn't; a counted one with VAT, refunded whole, comes to nothing
+  db.prepare(`INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, tax_cents, payment_intent_id, created_at) VALUES
+    ('dp2', 'dr1', 'renewal', 'refunded', 1200, 1000, NULL, 'pi_second', '2027-03-10T00:00:00Z'), ('dp3', 'dr1', 'refund', 'succeeded', 1200, NULL, NULL, 'pi_second', '2027-03-10T00:00:00Z'),
+    ('dp4', 'dr1', 'renewal', 'succeeded', 1452, NULL, 252, 'pi_vat', '2027-03-11T00:00:00Z'), ('dp5', 'dr1', 'refund', 'succeeded', 1452, NULL, 252, 'pi_vat', '2027-03-12T00:00:00Z'),
+    ('dp6', 'dr1', 'renewal', 'succeeded', 1200, 1000, NULL, 'wallet:w1', '2027-03-13T00:00:00Z'), ('dp7', 'dr1', 'refund', 'succeeded', 1200, 1000, NULL, 'wallet:w1:back', '2027-03-14T00:00:00Z')`).run();
   const r = await creditBuilderShares(env, { month: "2027-03", now: Date.parse("2027-04-06T00:00:00Z") });
   assert.equal(r.credited, 1);
   assert.equal(r.micros, 9 * M, "50% of $18: the fee less Stripe's cost ($3.20) and the bracket refund ($0.80), $4 markup, $6 ad fee, $2 domain margin");

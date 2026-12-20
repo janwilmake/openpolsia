@@ -184,7 +184,7 @@
       <li><strong>Cloudflare Registrar and the registry</strong>: when you buy a domain here, its registrant contact goes to Cloudflare, Inc. (the registrar) and to the registry of its ending (such as Verisign for .com). Where the registry allows it, it is hidden from the public WHOIS/RDAP; some registries publish it.</li>
       <li><strong>Google</strong>: sign-in, yours and that of your apps&rsquo; customers.</li>
       <li><strong>Microsoft</strong>: sign-in, if you choose it (your name and email address).</li>
-      <li><strong>Stripe</strong>: the wallet and its card, your companies' payments (Stripe Connect), the ad balance, and the identity check for ads.</li>
+      <li><strong>Stripe</strong>: the wallet and its card, your companies' payments (Stripe Connect), and the identity check for ads.</li>
       <li><strong>Resend</strong>: sending email, and email to your own domain.</li>
       <li><strong>Twilio</strong>: phone numbers, calls and texts, with recordings and transcriptions, for companies that turn phone on.</li>
       <li><strong>Anthropic</strong> (Claude): what we look at to help you get going and to improve the product (section 2, &ldquo;How we help you get going&rdquo;).</li>
@@ -241,7 +241,7 @@
       <li><strong>Identity check:</strong> before your first campaign, the result of the check of your identity (through Stripe Identity or your verified Stripe account), your date of birth and the country of your document. Stripe keeps the document and selfie under its own privacy policy.</li>
       <li><strong>Verification documents</strong>, where a network requires them. Where we can, you give them to the network directly through its own link, and we never see them. If you give them to us, black out your citizen service number (BSN) or other national number. We send them to the network and delete our copy once it has verified you.</li>
       <li><strong>Each campaign:</strong> what you approved (texts, images, keywords, countries, ages, landing page and a copy of it, budget, dates), your declarations, who approved it and when, from which IP address, the network's numbers (cost, impressions, clicks, conversions), and what we charged.</li>
-      <li><strong>Payments:</strong> your ad balance, top-ups, refunds and invoices, with the payment method's type and country (card details go to Stripe, never to us).</li>
+      <li><strong>Payments:</strong> what was set aside from your wallet for each campaign, what it used and what went back. Card details go to Stripe, never to us; we keep a code made from Stripe's fingerprint of your card, to recognise a card that was used for fraud.</li>
       <li><strong>Sanctions checks:</strong> your name, your business's name and its owners where we know them, checked against EU, UN, UK and US sanctions lists, with the result. A likely match is always reviewed by a person before we decide.</li>
       <li><strong>Complaints</strong> about your ads, and what we decided.</li>
     </ul>
@@ -253,8 +253,8 @@
     <p>
       <strong>Who receives it.</strong> The ad network you chose (Google, Meta, Snap, Microsoft or TikTok) receives the
       campaign, the name of whom the ad is for, and verification documents where it needs them. It uses them as a
-      controller under its own privacy policy, also to decide whether to run the ad. Stripe receives what the ad
-      balance, invoices and the identity check need.
+      controller under its own privacy policy, also to decide whether to run the ad. Stripe receives what the
+      identity check needs.
     </p>
     <p>
       <strong>What becomes public.</strong> EU law (Digital Services Act, art. 26 and 39) requires each ad to show
@@ -285,7 +285,7 @@
       <li>Notices about your contract, and which terms you accepted: as long as your account exists.</li>
       <li>A company's acceptance of the <a href="/dpa">DPA</a> (its legal name, registration number and address, the version, who accepted and when): 7 years after the company is deleted, as proof of the agreement; who accepted is removed when their account is deleted.</li>
       <li>Billing records: as long as Dutch tax law requires (7 years).</li>
-      <li>Ads: campaign, payment and invoice records 7 years (Dutch tax law; 10 years once we use the EU's OSS scheme); identity check results and sanctions checks 5 years after your last campaign; verification documents until the network has verified you, at most 30 days; complaints 2 years after the ad ends.</li>
+      <li>Ads: campaign and payment records 7 years (Dutch tax law; 10 years once we use the EU's OSS scheme); identity check results and sanctions checks 5 years after your last campaign; verification documents until the network has verified you, at most 30 days; complaints 2 years after the ad ends.</li>
       <li>Domains bought here: the registrant contact and the purchase records for at least two years after the domain ends (ICANN's rules for resellers), and as long as tax law requires.</li>
       <li>Deleted data can stay up to 30 days in our databases' point-in-time history (Cloudflare), used only to recover from a fault; files keep no copy. Resend, Stripe and Twilio keep what passed through them under their own retention rules.</li>
     </ul>

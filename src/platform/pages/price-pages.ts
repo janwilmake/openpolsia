@@ -66,10 +66,10 @@ export function priceTexts(o: { tax: boolean; flat?: boolean }): Record<string, 
     "{{VAT_FAQ}}":
       (o.tax ? "All prices are in US dollars and exclude VAT." : "All prices are in US dollars.") +
       (o.flat ? " The sales-fee minimum is €0.30 (or about the same in the payment's currency)." : " The fee on sales is counted in euros.") +
-      (o.tax ? " Where VAT applies, Stripe adds it at checkout; an EU business with a valid VAT number pays none (reverse charge)." : ""),
+      (o.tax ? " Where VAT applies, Stripe adds it at checkout; a business in another EU country than the Netherlands with a valid VAT number pays none (reverse charge)." : ""),
     // The terms' VAT paragraph: only once we collect VAT (the terms didn't have one before)
     "{{VAT_TERMS}}": o.tax
-      ? "<p>\n      Prices exclude VAT. Where VAT or a similar tax applies, it is added at checkout and on each invoice, also on wallet top-ups. If you buy as an EU business and give a valid VAT number, you pay no VAT and account for it yourself (reverse charge).\n    </p>"
+      ? "<p>\n      Prices exclude VAT. Where VAT or a similar tax applies, it is added at checkout and on each invoice, also on wallet top-ups. If you buy as a business in another EU country than the Netherlands and give a valid VAT number, you pay no VAT and account for it yourself (reverse charge).\n    </p>"
       : ""
   };
 }

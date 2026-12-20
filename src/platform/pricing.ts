@@ -137,6 +137,9 @@ export const LIFECYCLE = {
  *  through Unipile: unipile.ts, apps' users' own domains:
  *  app-user-domains.ts). */
 export const SPEND_KINDS_SQL = `('spend', 'phone', 'domain', 'social', 'app_domain')`;
+/** What a founder reads of their wallet's use (statement, history, CSV): the spend kinds and ads, what came back of
+ *  them taken off. Not for the monthly limit: ads have their own. */
+export const SHOWN_USE_SQL = `('spend', 'phone', 'domain', 'social', 'app_domain', 'ads_balance')`;
 /** SQL: what user ?u spent from the wallet in [?from, ?to) (micro-dollars, positive). */
 export const WALLET_SPEND_SQL = (u: string, from: string, to: string) =>
   `(SELECT COALESCE(-SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ${u} AND kind IN ${SPEND_KINDS_SQL} AND created_at >= ${from} AND created_at < ${to})`;
