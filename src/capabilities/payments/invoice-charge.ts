@@ -46,9 +46,8 @@ async function taxAddress(stripe: Api, o: InvoiceCharge): Promise<void> {
 export async function invoiceCharge(stripe: Api, o: InvoiceCharge): Promise<Stripe.PaymentIntent> {
   let invoice = "";
   let payment: string;
-  let open = false;
-  // (a draft can't be voided: deleted)
-  const voided = () => (open ? stripe.invoices.voidInvoice(invoice) : stripe.invoices.del(invoice)).catch((e) => console.error("invoice not voided", invoice, String((e as Error)?.message || e).slice(0, 160)));
+  // (a draft can't be voided: deleted. Which it is isn't always known: the finalize's answer can get lost)
+  const voided = () => stripe.invoices.voidInvoice(invoice).catch(() => stripe.invoices.del(invoice)).catch((e) => console.error("invoice not voided", invoice, String((e as Error)?.message || e).slice(0, 160)));
   try {
     await taxAddress(stripe, o);
     const draft = await stripe.invoices.create(
@@ -72,7 +71,6 @@ export async function invoiceCharge(stripe: Api, o: InvoiceCharge): Promise<Stri
       { idempotencyKey: `${o.key}-item` }
     );
     const final = await stripe.invoices.finalizeInvoice(invoice, { auto_advance: false, expand: ["payments"] }, { idempotencyKey: `${o.key}-final` });
-    open = true;
     const pi = final.payments?.data?.[0]?.payment?.payment_intent;
     const id = typeof pi === "string" ? pi : pi?.id;
     // (a balance on the Stripe customer changes what is due: never less paid than the credit we give for it)
@@ -81,6 +79,8 @@ export async function invoiceCharge(stripe: Api, o: InvoiceCharge): Promise<Stri
     const metadata = { ...o.metadata, invoice, tax_cents: String(final.total - o.cents) };
     // The same key again: paid already (its answer got lost, or the founder paid it), or voided since
     const was = await stripe.paymentIntents.retrieve(payment);
+    // (a slow payment is booked by its webhook later, which needs our metadata)
+    if (was.status === "processing") await stripe.paymentIntents.update(payment, { metadata }).catch((e) => console.error("metadata not saved", payment, String((e as Error)?.message || e).slice(0, 160)));
     if (was.status === "succeeded" || was.status === "processing") return { ...was, metadata: { ...was.metadata, ...metadata } };
     if (was.status === "canceled") throw Object.assign(new Error(`invoice ${invoice} was voided`), { statusCode: 400 });
     // Before it is paid: the webhook knows the payment by these

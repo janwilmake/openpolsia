@@ -1137,7 +1137,7 @@ await test("STRIPE_TAX on: top-ups' Checkout adds VAT (billing address, tax ids,
 await test("a saved card charged with VAT: one Stripe invoice (VAT on top, our metadata on the payment before it is paid), voided when the card is declined, never paid twice by a retry", async () => {
   const { invoiceCharge } = await import("../src/capabilities/payments/invoice-charge");
   // Stripe as far as it goes: an idempotency key answers as the first time
-  const fake = (o: { address?: any; card?: any; rate?: number; due?: number; decline?: boolean; lostPay?: boolean; noLocation?: boolean; metaFails?: boolean; needs3ds?: boolean } = {}) => {
+  const fake = (o: { address?: any; card?: any; rate?: number; due?: number; decline?: boolean; lostPay?: boolean; noLocation?: boolean; metaFails?: boolean; needs3ds?: boolean; lostFinal?: boolean } = {}) => {
     const log: string[] = [];
     const keys = new Map<string, any>();
     const payment: any = { id: "pi_inv", status: "requires_payment_method", metadata: {} };
@@ -1158,12 +1158,15 @@ await test("a saved card charged with VAT: one Stripe invoice (VAT on top, our m
       paymentMethods: { retrieve: async () => o.card ?? { card: { country: "NL" } } },
       invoices: {
         create: (p: any, k: any) => once(k, "invoice", () => (assert.deepEqual([p.automatic_tax, p.auto_advance, p.pending_invoice_items_behavior], [{ enabled: true }, false, "exclude"]), inv)),
-        finalizeInvoice: (_id: string, _p: any, k: any) =>
-          once(k, "finalize", () => {
+        finalizeInvoice: async (_id: string, _p: any, k: any) => {
+          const out = await once(k, "finalize", () => {
             if (o.noLocation) throw Object.assign(new Error("location"), { type: "StripeInvalidRequestError", code: "customer_tax_location_invalid", statusCode: 400 });
             const total = Math.round(inv.items * (1 + (o.rate ?? 0.21)));
             return Object.assign(inv, { status: "open", total, amount_due: o.due ?? total, payments: { data: [{ payment: { payment_intent: "pi_inv" } }] } });
-          }),
+          });
+          if (o.lostFinal) throw Object.assign(new Error("connection"), { type: "StripeConnectionError" });
+          return out;
+        },
         pay: async (_id: string, p: any, k: any) => {
           const out = await once(k, "pay", () => {
             assert.equal(payment.metadata.user_id, "u1", "the webhook knows it before it is paid");
@@ -1259,6 +1262,15 @@ await test("a saved card charged with VAT: one Stripe invoice (VAT on top, our m
   s = fake({ address: { country: "NL" }, noLocation: true });
   await assert.rejects(invoiceCharge(s.api, o));
   assert.deepEqual(s.log, ["invoice", "item", "finalize", "delete"]);
+  // Finalized, but the answer got lost: voided all the same, so nobody can pay it later for nothing
+  s = fake({ address: { country: "NL" }, lostFinal: true });
+  await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.notCharged === true);
+  assert.deepEqual(s.log, ["invoice", "item", "finalize", "void"]);
+  // Paid by its holder with a slow method before the same key came again: not charged, and the webhook will know it
+  s = fake({ address: { country: "NL" } });
+  s.payment.status = "processing";
+  assert.equal((await invoiceCharge(s.api, o)).status, "processing");
+  assert.deepEqual([s.log, s.payment.metadata.user_id], [["invoice", "item", "finalize"], "u1"]);
 });
 
 await test("wallet low (auto-recharge off): one email a month, only for a wallet that had credit", async () => {
