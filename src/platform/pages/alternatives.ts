@@ -16,6 +16,16 @@
 //     Express, 5.B license of inputs), polsia.com/llms.txt (agents on
 //     Claude Agent SDK, daily cycles; Gmail and Instagram connections; Fal.ai
 //     media generation). Terms 1.D: AI-made video and image ad creatives.
+//   Polsia again, 20 Dec 2026, after its launch of 15 Dec: polsia.com (the
+//     home page: "Just say yes.", access by phone number, the company builder
+//     under "Legacy Sign In"), polsia.com/login (still has a sign-up link),
+//     polsia.com/terms (still version 2026-09-17: 12, 30 days to export after
+//     an account ends; 1.H, Render and Neon; 4.C), and its founder's post of
+//     17 Dec (x.com/Bencera/status/2133646163219812691: "I killed Polsia",
+//     the new one is free in beta, invite-only, iOS through TestFlight; $20 a
+//     month since June; most work moved to open-source models, so "on
+//     Claude's Agent SDK" went). No statement found on existing companies:
+//     the page says so, and repeats no rumours from competitors' blogs.
 //   This page replaced /vs/polsia (GUIDE_REDIRECTS in guides.ts); of its
 //   rows, only ours that are still true and missing here came along
 //   (outreach from your own mailbox: research/polsia-comparison.md (Firmkit company files); no
@@ -55,6 +65,8 @@ import { SITE, appLd, faqBlock, faqLd, page, type FooterLinks } from "./site-kit
 
 /** The day their side was read, as the page says it */
 export const ALTERNATIVES_CHECKED = "14 December 2026";
+/** Polsia's side was read again after its launch of 15 December */
+export const POLSIA_CHECKED = "20 December 2026";
 
 const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
 
@@ -91,19 +103,48 @@ export interface Alternative {
   /** Who should choose them: where they are the better pick */
   choose: string[];
   faq: [string, string][];
+  /** The day their side was read, when it isn't ALTERNATIVES_CHECKED */
+  checked?: string;
+  /** Sections before the table (Polsia: what changed) and after "who should choose" (moving) */
+  news?: { h2: string; body: string };
+  moving?: { h2: string; body: string };
 }
+
+const POLSIA_POST = "https://x.com/Bencera/status/2133646163219812691";
 
 export const ALTERNATIVES: Alternative[] = [
   {
     slug: "polsia",
     name: "Polsia",
     title: "Polsia alternative: OpenPolsia, open source, in your own AI",
-    description: "Polsia vs OpenPolsia: features and pricing side by side. OpenPolsia runs your company in your own AI (Claude, Grok Bot), is open source, and companies are free.",
-    answer: "Both run a company with AI. With OpenPolsia, your own AI does the work, the code is open, and companies are free.",
-    note: "OpenPolsia started as an open-source take on the same idea.",
+    description: "Polsia is now a personal assistant; its company builder is behind Legacy Sign In. What changed, what you can take with you, and OpenPolsia side by side.",
+    answer: "Since 15 December, Polsia's home page offers a personal assistant, not a company builder. OpenPolsia still does companies: your own AI builds and runs yours, the code is open, and companies are free.",
+    note: "OpenPolsia started as an open-source take on the same idea. We are not Polsia.",
+    checked: POLSIA_CHECKED,
+    news: {
+      h2: "What changed at Polsia",
+      body: `<ul>
+        <li><b>The new Polsia is an assistant.</b> It suggests things to do each day, and does them when you say yes. It's free during the beta, by invitation, on iPhone.</li>
+        <li><b>The company builder is now “Legacy Sign In”,</b> at the bottom of <a href="https://polsia.com" target="_blank" rel="noopener">polsia.com</a>. Its founder <a href="${POLSIA_POST}" target="_blank" rel="noopener">wrote on 17 December</a>: “I killed Polsia.”</li>
+        <li><b>Existing companies:</b> we found no statement from Polsia on what happens to them. Its support is support@polsia.com.</li>
+      </ul>`
+    },
+    moving: {
+      h2: "If your company is on Polsia",
+      body: `<p>You don't have to leave today. These steps help whatever you choose:</p><ul>
+        <li><b>Export your code and data now,</b> while your account works. Polsia's <a href="https://polsia.com/terms" target="_blank" rel="noopener">terms</a> say that you own them, and that you have 30 days to export after an account ends.</li>
+        <li><b>Use your own domain,</b> so your customers don't depend on a polsia.app address.</li>
+        <li><b>Check your balance.</b> Payments become available 31 days after the sale.</li>
+      </ul>
+      <p style="margin-top:20px"><b>What comes along to OpenPolsia</b></p><ul>
+        <li><b>Easily:</b> a plain website, your texts and images, a domain you own.</li>
+        <li><b>With work:</b> an app with its own server and a Postgres database. Your AI has to rewrite parts of it.</li>
+        <li><b>Not by us:</b> subscriptions your customers pay through Polsia. Ask Polsia's support. New customers can pay through a Stripe account in your own name.</li>
+      </ul>`
+    },
     rows: [
-      ["What it is", "An autonomous AI system that plans, codes and markets your company", "A connector that lets your own AI start and run a company with you"],
-      ["How you build", "Polsia's own agents (on Claude's Agent SDK) work in daily cycles; ads and outreach run on a schedule you allow once", OURS.build],
+      ["What it is", "A company builder: AI that plans, codes and markets your company. The new Polsia is a personal assistant", "A connector that lets your own AI start and run a company with you"],
+      ["How you build", "Polsia's own agents work in daily cycles; ads and outreach run on a schedule you allow once", OURS.build],
       ["Website", "A yourcompany.polsia.app landing page; it can set up GitHub, Neon, Render and Expo under Polsia's accounts, unless you connect your own", OURS.hosting],
       ["Email", "Connects your Gmail", OURS.email],
       ["Outreach", "Emails the people you name for you, with automatic follow-ups", "Your AI finds prospects and writes each email; it goes from your own mailbox (your Google or Microsoft connection), not our servers"],
@@ -113,16 +154,18 @@ export const ALTERNATIVES: Alternative[] = [
       ["Images and video", "Made with AI, ad creatives included", "Your own, from the chat or a link, posted with the post; none generated"],
       ["Your input", "Licensed to Polsia, also to train its AI models", "Yours; your AI provider's terms apply to your chats"],
       ["Code", "You own the code and data in the resources it creates", OURS.code],
-      ["Price", "Free to start, no card. 3% of customer payments plus Stripe's fees; 20% of ad spend; paid subscriptions renew automatically. No plan prices on its public pages", OUR_PRICE],
-      ["Pick it if", "You want AI that works without you on a schedule, ads included, without an AI app of your own", "You want your own AI to do the work, code you can read, and free companies"]
+      ["Price", "Company builder: $20 a month since June, says its founder; 3% of customer payments plus Stripe's fees; 20% of the ad budget. The new assistant: free during the beta", OUR_PRICE],
+      ["Pick it if", "You want an assistant for your own day, or your company already runs well on the builder", "You want your own AI to do the work, code you can read, and free companies"]
     ],
     choose: [
-      "You want the AI to work on its own, every day, without asking you first.",
-      "You want Meta ads running now, from its ad account, without one of your own.",
-      "You don't use Claude, Grok Bot or another AI app, and don't want to."
+      "You want an assistant that suggests what to do each day, and you can get an invitation.",
+      "Your company runs well on the company builder, and you're fine with not knowing yet how long it stays.",
+      "You want the AI to work every day without asking you first, or you don't want an AI app such as Claude."
     ],
     faq: [
-      ["How much does Polsia cost?", `Polsia is free to start, without a card. Its terms name a 3% fee on customer payments (plus Stripe's fees) and a 20% fee on ad spend. Its public pages list no plan prices. Checked ${ALTERNATIVES_CHECKED}.`],
+      ["Is Polsia shutting down?", `We found no announcement that the company builder closes. Polsia launched a new product, a personal assistant, on 15 December 2026. The company builder is still there under “Legacy Sign In”. Checked ${POLSIA_CHECKED}.`],
+      ["How much does Polsia cost?", `The new assistant is free during its beta. The company builder went to $20 a month in June, its founder says; its terms add a 3% fee on customer payments (plus Stripe's fees) and 20% on advertising. Checked ${POLSIA_CHECKED}.`],
+      ["Can I move my Polsia company to OpenPolsia?", "A website, your files and a domain you own: yes, your AI does it with you. An app with its own server and database needs to be rewritten in part. Payments start again, in a Stripe account in your name."],
       ["Is OpenPolsia part of Polsia?", "No. OpenPolsia started as an open-source take on the same idea and is not affiliated with Polsia."],
       ["What's different?", "Your own AI does the work, in the app you already use. The code is open source (AGPL-3.0), companies are free, and every live payment change waits for your click."],
       OUR_COST_FAQ
@@ -212,6 +255,12 @@ const CSS = `
 @media (max-width:720px){.alt-list{grid-template-columns:1fr}}
 `;
 
+const proseSection = (s: { h2: string; body: string }) => `  <section class="sec"><div class="wrap">
+    <h2>${s.h2}</h2>
+    <div class="prose">${s.body}</div>
+  </div></section>
+`;
+
 function alternativePage(a: Alternative, footer: FooterLinks): string {
   const path = `/alternatives/${a.slug}`;
   const rows = a.rows
@@ -223,16 +272,16 @@ function alternativePage(a: Alternative, footer: FooterLinks): string {
     <p class="sec-sub">${a.answer}${a.note ? ` ${a.note}` : ""}</p>
     <div class="ctas">${GET_STARTED}</div>
   </div></section>
-  <section class="sec alt"><div class="wrap">
+${a.news ? proseSection(a.news) : ""}  <section class="sec alt"><div class="wrap">
     <h2>${a.name} and OpenPolsia</h2>
     <div class="tbl"><div class="tbl-scroll"><table><tr><th></th><th>${a.name}</th><th>OpenPolsia</th></tr>${rows}</table></div></div>
-    <p class="legal">${a.name}'s side: its own public pages, checked ${ALTERNATIVES_CHECKED}. Prices change: check theirs before you buy.</p>
+    <p class="legal">${a.name}'s side: its own public pages, checked ${a.checked || ALTERNATIVES_CHECKED}. Prices change: check theirs before you buy.</p>
   </div></section>
   <section class="sec"><div class="wrap">
     <h2>Who should choose ${a.name}</h2>
     <div class="prose"><ul>${a.choose.map((c) => `<li>${c}</li>`).join("")}</ul></div>
   </div></section>
-  <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(a.faq)}<p class="note">Other comparisons: <a href="/alternatives">alternatives</a>, <a href="/capabilities">per tool</a>.</p></div></section>
+${a.moving ? proseSection(a.moving) : ""}  <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(a.faq)}<p class="note">Other comparisons: <a href="/alternatives">alternatives</a>, <a href="/capabilities">per tool</a>.</p></div></section>
   <section class="band"><div class="wrap"><div><h2>Try it in your own AI</h2><p>Companies are free.</p></div><div class="ctas">${GET_STARTED}</div></div></section>
   <div class="wrap"><p class="legal">${trademarkLine(a.name)}</p></div>`;
   return page({ path, title: a.title, description: a.description, body, footer, css: CSS, ld: [appLd(path, a.description), faqLd(a.faq)] });

@@ -1227,7 +1227,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
         html.includes(`<h2>Who should choose ${name}</h2>`) &&
         ld.some((x) => x["@type"] === "FAQPage") &&
         html.includes(`${name} is a trademark of its owner, named only to compare; OpenPolsia is not affiliated with it.`) &&
-        html.includes("checked 14 December 2026")
+        html.includes(p === "/alternatives/polsia" ? "checked 20 December 2026" : "checked 14 December 2026")
     );
     check(`${p}: one CTA, Get started to /start (top and bottom), no logo of theirs`, (html.match(/class="btn /g) || []).length === 2 && (html.match(/<a class="btn btn-ink" href="\/start">Get started<\/a>/g) || []).length === 2 && !/<(svg|img)[^>]*(aria-label|alt)="(Polsia|Lovable|Base44)/i.test(html));
     check(`${p}: links the index and /capabilities`, html.includes('href="/alternatives"') && html.includes('href="/capabilities"'));
@@ -1244,6 +1244,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/vs/polsia"')) &&
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/vs/polsia"') &&
       Object.values(m.GUIDE_REDIRECTS).every((to) => paths.includes(to))
+  );
+  check(
+    "/alternatives/polsia: what changed on 15 December, what we don't know, how to move, and that we aren't Polsia",
+    ["Legacy Sign In", "we found no statement from Polsia on what happens to them", "Export your code and data now", "We are not Polsia.", "<b>With work:</b>"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(t))
   );
   check("/alternatives/polsia: says where OpenPolsia comes from", m.GUIDE_PAGES["/alternatives/polsia"].includes("OpenPolsia started as an open-source take on the same idea."));
 
