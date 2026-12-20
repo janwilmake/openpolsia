@@ -224,7 +224,19 @@ export function firstTouchOf(request: Request, url: URL): FirstTouch {
   });
 }
 
-/** A page view: the cookie added to `res` when the visitor has none yet. */
+/** The channels whose links we count (start-flow.ts firstVisit): what their
+ *  ?ref= starts with, e.g. makers-x. A new channel: add it here. */
+export const REF_CHANNELS = ["makers-", "apps-", "name-", "coach-", "grokmake"];
+/** The address's ?ref= when it is one of those channels' tags, else null:
+ *  anyone can write anything there. */
+export function channelRef(url: URL): string | null {
+  const ref = url.searchParams.get("ref") ?? "";
+  return /^[a-z0-9-]{1,40}$/.test(ref) && REF_CHANNELS.some((c) => ref.startsWith(c)) ? ref : null;
+}
+
+/** A page view: the cookie added to `res` when the visitor has none yet; the
+ *  same `res` back when nothing was added. Pages call firstVisit
+ *  (start-flow.ts), which also counts our channels' links. */
 export function withFirstTouch(request: Request, url: URL, res: Response): Response {
   if (request.method !== "GET" || readFirstTouch(request.headers.get("cookie"))) return res;
   const out = new Response(res.body, res);

@@ -132,7 +132,6 @@ import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
-import { withFirstTouch } from "./platform/signup-source";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { handleWhatsAppSignup } from "./capabilities/phone/whatsapp-signup";
 import { WHATSAPP_PATH, whatsappTick } from "./capabilities/phone/whatsapp";
@@ -176,7 +175,7 @@ import { WAITLIST_PATH, handleWaitlist, invitesOf, seenWaiting, standing, waitin
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { handleHelpStuck } from "./platform/help-count";
 import { connectVideoAsset, handleFirstRun } from "./platform/first-run";
-import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
+import { START_PATH, countLanding, dropStartAnswer, firstVisit, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook, withSiteFooter } from "./platform/pages/info-pages";
 /** The landing page with its shared parts, per language (pages/landing.ts) */
@@ -727,7 +726,7 @@ const worker = {
     // browser (mcpPageWanted) signed in gets its connected agents, signed
     // out the landing page (a first visit: signup-source.ts) ---
     // (/mcp, and the addresses of the stores' editions: mcp-paths.ts)
-    if (isMcpPath(url.pathname)) return mcpPageWanted(request) ? withFirstTouch(request, url, await mcpBrowserPage(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
+    if (isMcpPath(url.pathname)) return mcpPageWanted(request) ? firstVisit(request, env, ctx, url, await mcpBrowserPage(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
     // ... an agent's trial without a sign-in (JSON POSTs only, no cookies:
     // mcp-trial.ts)
     if (url.pathname === TRIAL_PATH) return handleTrialStart(request, env, url);
@@ -1149,7 +1148,7 @@ const worker = {
     const previewMatch = url.pathname.match(/^\/dashboard\/app\/([^/]+)\/([^/]+)\/preview$/);
     if (previewMatch && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
-      if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
+      if (!session) return firstVisit(request, env, ctx, url, signInRedirect(request, url.pathname));
       const dec = (v: string) => {
         try {
           return decodeURIComponent(v);
@@ -1230,7 +1229,7 @@ const worker = {
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) {
-        return withFirstTouch(request, url, signInRedirect(request, url.pathname + url.search));
+        return firstVisit(request, env, ctx, url, signInRedirect(request, url.pathname + url.search));
       }
       if (dashboardMatch[2] === "domain") {
         // Domains are the company's settings: its admins too (members.ts)
@@ -1380,7 +1379,7 @@ const worker = {
     // Delete my account, buttons for the POSTs of account-routes.ts ---
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
-      if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
+      if (!session) return firstVisit(request, env, ctx, url, signInRedirect(request, url.pathname));
       return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id), mailSteps: await mayEmailSteps(env.DB, session.user.id) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
@@ -1423,7 +1422,7 @@ const worker = {
       }
       const html = path === "/blog" ? blogIndexHtml() : blogPostHtml(path.slice("/blog/".length));
       if (!html) return new Response("Not found", { status: 404 });
-      return withFirstTouch(request, url, new Response(sitePage(html, brandOfHost(hostname), path), {
+      return firstVisit(request, env, ctx, url, new Response(sitePage(html, brandOfHost(hostname), path), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "public, max-age=300" }
       }));
     }
@@ -1437,7 +1436,7 @@ const worker = {
       const switched = langSwitch(request, url);
       if (switched) return switched;
       countLanding(request, env, ctx, url, lang);
-      return withFirstTouch(request, url, landingPage(request, url, lang, microsoftOn(env)));
+      return firstVisit(request, env, ctx, url, landingPage(request, url, lang, microsoftOn(env)));
     }
     const staticPages: Record<string, string> = {
       // From a scheduled version's date, its text (terms-versions.ts)
@@ -1468,7 +1467,7 @@ const worker = {
       // Terms, privacy, security, DPA and docs in the site's look, their text as written; pricing with the site's footer (info-pages.ts)
       const info = INFO_PAGES[url.pathname];
       const html = info ? inSiteLook(rendered, url.pathname, info) : withSiteFooter(rendered);
-      return withFirstTouch(request, url, new Response(sitePage(html, brandOfHost(hostname), url.pathname), {
+      return firstVisit(request, env, ctx, url, new Response(sitePage(html, brandOfHost(hostname), url.pathname), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));
     }
