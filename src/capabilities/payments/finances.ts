@@ -12,12 +12,12 @@
 //   with), a number's phone_number.monthly_micros (Twilio's + PHONE_MARKUP_BPS,
 //   fixed at purchase, charged monthly by phoneTick).
 // - All from D1, a few queries per view: no company DO. Wallet use is the
-//   ledger's spend kinds (SPEND_KINDS_SQL, as the statement and the monthly
-//   limit count it), by the month it was booked.
+//   ledger's spend kinds and ads (SHOWN_USE_SQL, as the statement has it;
+//   the monthly limit leaves ads out), by the month it was booked.
 // - Money in: stripe_charge (live) per company; one company's view adds
 //   paymentsSummary's sales, refunds, our fee and net. Payouts aren't
 //   stored (Stripe only).
-import { SPEND_KINDS_SQL } from "../../platform/pricing";
+import { SHOWN_USE_SQL } from "../../platform/pricing";
 import { failedRenewalOpen, nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
 import { MICROS } from "./wallet";
 import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, type UnipileNetwork } from "../social/unipile-price";
@@ -89,7 +89,7 @@ export interface Finances {
   paidFor?: FinCompany[];
 }
 
-export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", app_domain: "App users' domains" };
+export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", app_domain: "App users' domains", ads_balance: "Ads" };
 const PAYMENT_KINDS: Record<string, string> = {
   topup: "Wallet top-up",
   recharge: "Auto-recharge",
@@ -368,13 +368,14 @@ export async function walletUses(db: D1Database, userId: string, o: { companyId?
   const { results } = await db
     .prepare(
       `SELECT substr(created_at, 1, 7) AS month, company_id, kind, -SUM(amount_micros) AS micros FROM wallet_ledger
-        WHERE user_id = ?1 AND kind IN ${SPEND_KINDS_SQL} AND created_at >= ?2 AND (?3 IS NULL OR company_id = ?3)
+        WHERE user_id = ?1 AND kind IN ${SHOWN_USE_SQL} AND created_at >= ?2 AND (?3 IS NULL OR company_id = ?3)
         GROUP BY month, company_id, kind ORDER BY month DESC, micros DESC`
     )
     .bind(userId, o.since, o.companyId ?? null)
     .all<{ month: string; company_id: string | null; kind: string; micros: number }>()
     .catch(failed("wallet use", { results: [] as { month: string; company_id: string | null; kind: string; micros: number }[] }));
-  return (results ?? []).filter((r) => Number(r.micros) > 0).map((r) => ({ month: r.month, companyId: r.company_id, kind: r.kind, usdMicros: Number(r.micros) }));
+  // (ads: below zero in a month in which more came back than was set aside)
+  return (results ?? []).filter((r) => Number(r.micros) > 0 || (r.kind === "ads_balance" && Number(r.micros) < 0)).map((r) => ({ month: r.month, companyId: r.company_id, kind: r.kind, usdMicros: Number(r.micros) }));
 }
 
 /** The founder's companies' live sales since `since` (ISO), per company and currency. */

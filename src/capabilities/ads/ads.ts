@@ -236,6 +236,7 @@ const PAUSE_TEXT: Record<string, string> = {
   landing: "its landing page changed after approval: change it back, or propose a new campaign",
   notice: "someone reported the page it leads to: paused while we look at it",
   review: "every campaign waits for a person's review",
+  launch: "it didn't launch within a day of the approval: its money went back to the balance; propose it again",
   video: "the network refused its video, or didn't finish processing it: export the video again and propose a new campaign"
 };
 /** Paused for these, only support resumes it (resumeCampaign by "admin") */
@@ -734,7 +735,10 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     if ((await openReserved(db, "", [])) + total > ADS.platformOpenUsd * MICROS) return { ok: false, error: "Ads are at their platform-wide limit for now; try again in a few days." };
   }
   if (!(await setRow(db, id, { status: "launching", last_error: null }, ["approved"], now))) return { ok: false, error: "It is being launched already." };
-  const fail = async (msg: string) => {
+  const fail = async (why: string, retry = true) => {
+    // What was set aside stays for the next try; after the approval's day the tick gives it back
+    const kept = retry ? (await getCampaign(db, companyId, id))?.reserved_micros : 0;
+    const msg = kept ? `${why.slice(0, 300)}${/[.!?]$/.test(why.slice(0, 300)) ? "" : "."} Its ${money(kept / MICROS)} stays set aside for another try; not launched within ${ADS.approvalHours} hours of the approval, it comes back to the balance by itself.` : why;
     await setRow(db, id, { status: "approved", last_error: msg.slice(0, 500) }, ["launching"]);
     return { ok: false as const, error: msg };
   };
@@ -743,6 +747,8 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     if (!row.reserved_micros) {
       // The VAT it is reserved with (Stripe Tax charges it on the monthly invoice)
       const vat = await vatBpsFor(env as BalanceEnv, companyId);
+      // (on the row before the money: a launch cut off after it is recovered with its VAT)
+      await setRow(db, id, { vat_bps: vat }, ["launching"], now);
       const r = await payCampaign(env as BalanceEnv, { companyId, userId: company.user_id, campaignId: id, micros: total, note: `${row.name} (${AD_NETWORK_LABEL[row.network]})` }, now);
       if (!r.ok) return fail(r.error);
       await setRow(db, id, { reserved_micros: total, user_id: company.user_id, funding: "balance", vat_bps: vat }, ["launching"], now);
@@ -797,7 +803,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       const cur = await getCampaign(db, companyId, id);
       const ext = cur ? extOf(cur) : {};
       await setRow(db, id, { ext: JSON.stringify({ ...ext, wait: ext.wait || nowIso(now) }) }, ["launching"]);
-      return { ...(await fail(`${e.message} It goes on by itself within 15 minutes.`)), waiting: true as const };
+      return { ...(await fail(`${e.message} It goes on by itself within 15 minutes.`, false)), waiting: true as const };
     }
     if (e instanceof AdRefused) {
       // The network refused the approved video (its upload deleted there where it can be): nothing waits on it, and
@@ -806,7 +812,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       const { wait: _w, ...ext } = cur ? extOf(cur) : {};
       await setRow(db, id, { ext: JSON.stringify(ext) }, ["launching"]);
       const why = `${e.message.slice(0, 400)} Export the video again (MP4, H.264) and propose a new campaign with it.`;
-      const out = await fail(why);
+      const out = await fail(why, false);
       await endForVideo(env, (await getCampaign(db, companyId, id))!, why, now);
       return { ...out, error: `${why} The campaign is stopped; its money went back to the founder's balance.`, stopped: true as const };
     }
@@ -1174,6 +1180,19 @@ export async function walletDispute(env: AdsEnv, d: { id: string; payment: strin
   for (const u of await linkedUsers(env.DB, who.user_id)) await holdAndStop(env, u, "banned", `banned from ads: a lost dispute (${d.id})`, now);
 }
 
+/** Founders whose ads run while a payment for their balance is disputed and nobody was told (a person who cleared the
+ *  hold for that dispute has seen it: its id is in the hold's reason). */
+async function openDisputes(env: AdsEnv, now: number): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT d.user_id, substr(d.ref, 9) AS id FROM wallet_ledger d JOIN ad_campaign a ON a.user_id = d.user_id
+      WHERE d.kind = 'dispute' AND d.ref LIKE 'dispute:%' AND a.funding = 'balance' AND (a.status = 'active' OR (a.status IN ('approved', 'paused') AND a.reserved_micros > 0 AND COALESCE(a.pause_reason, '') != 'dispute'))
+        AND NOT EXISTS (SELECT 1 FROM wallet_ledger w WHERE w.ref = 'dispute_won:' || substr(d.ref, 9))
+        AND NOT EXISTS (SELECT 1 FROM ad_hold h WHERE h.user_id = d.user_id AND (h.cleared_at IS NULL OR instr(h.reason, '(' || substr(d.ref, 9) || ')') > 0))
+      LIMIT 20`
+  ).all<{ user_id: string; id: string }>();
+  for (const r of results ?? []) await holdAndStop(env, r.user_id, "dispute", `a payment for usage credit is disputed at the bank (${r.id}), and credit was moved to ads`, now);
+}
+
 /** The network rejected a campaign's ad: paused, a strike; 2 strikes within 7 days stop the founder. */
 async function rejected(env: AdsEnv, r: CampaignRow, why: string, now: number): Promise<void> {
   if (r.status === "active") await pauseCampaign(env, r, "rejected", now);
@@ -1187,8 +1206,8 @@ async function rejected(env: AdsEnv, r: CampaignRow, why: string, now: number): 
 }
 
 /** The ads service of a company ends (the founder, us, the company deleted):
- *  every campaign stops, the rest of the balance is refunded once they
- *  closed (refundEnded). Returns how many stopped. */
+ *  every campaign stops, what isn't used goes back once they
+ *  closed (returnUnused). Returns how many stopped. */
 export async function endCompanyAds(env: AdsEnv, companyId: string, reason: string, now = Date.now()): Promise<number> {
   await markEnded(env.DB, companyId, reason, now);
   const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status IN ('draft', 'proposed', 'approved', 'active', 'paused')`).bind(companyId).all<CampaignRow>();
@@ -1233,6 +1252,19 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', last_error = 'The launch was interrupted; launch it again.', updated_at = ?1 WHERE status = 'launching' AND updated_at < ?2`)
     .bind(nowIso(now), nowIso(now - 15 * 60_000))
     .run();
+  // Money that left the founder's balance for a launch cut off before its row knew: recorded now (shown, counted, given back)
+  const { results: unseen } = await env.DB.prepare(`SELECT a.* FROM ad_campaign a WHERE a.status IN ('draft', 'proposed', 'approved') AND a.reserved_micros = 0 AND EXISTS (SELECT 1 FROM ad_balance_ledger l WHERE l.ref = 'reserve:' || a.id) LIMIT 20`).all<CampaignRow>();
+  for (const row of unseen ?? []) await recoverHold(env.DB, row).catch((e) => console.error("ads: reservation not recorded", row.id, String((e as Error)?.message || e).slice(0, 200)));
+  // Paid for and not launched within the approval's day (the network kept refusing it): stopped, the money back, the owner told
+  // (a video the network still processes has its own wait, below)
+  const { results: stuck } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status = 'approved' AND reserved_micros > 0 AND funding = 'balance' AND COALESCE(approved_at, updated_at) < ? AND json_extract(ext, '$.wait') IS NULL LIMIT 20`).bind(nowIso(now - ADS.approvalHours * 3600_000)).all<CampaignRow>();
+  for (const row of stuck ?? []) {
+    const r = await stopCampaign(env, row, "launch", now).catch((e) => ({ ok: false as const, error: String((e as Error)?.message || e) }));
+    if (!r.ok) console.error("ads: unlaunched campaign not stopped", row.id, r.error.slice(0, 200));
+    else await tell(env, row, "Your ad campaign didn't start", [`The campaign "${row.name}" on ${AD_NETWORK_LABEL[row.network]} couldn't be launched within a day of your approval, so we stopped it. Nothing was spent: its money went back to your balance. Ask your AI to propose it again.`]).catch(() => {});
+  }
+  // A dispute booked while a campaign was being paid (walletDispute looked just before): seen here, once per dispute
+  await openDisputes(env, now).catch((e) => console.error("ads: disputes not checked", String((e as Error)?.message || e).slice(0, 200)));
   // Approved, its confirmation email not sent yet: sent, then launched (within the approval's 24 hours)
   const { results: unconfirmed } = await env.DB.prepare(
     `SELECT a.*, p.id AS approval_id FROM ad_campaign a JOIN ad_approval p ON p.campaign_id = a.id AND p.spec_hash = a.spec_hash

@@ -22,6 +22,7 @@ import { AD_BALANCE, ADS, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
 import { AVAILABLE_SQL } from "../payments/wallet";
 import { CREDIT_TO_ADS, REFUNDABLE_KINDS, WALLET_REFUND_DELAY_MS, expiryRule, lotsOf } from "../payments/credit-lots";
 import { stripeTaxOn } from "../payments/stripe-tax";
+import { notifyCompanies } from "../payments/wallet-stripe";
 import { BV, BV_ALL_FROM, day, partyOf } from "../../platform/entity";
 import { getIdentity } from "../../platform/company-identity";
 import { bannedReason, cardUsedCents, CARD_USED_SQL, founderStanding, holdOf, recordKey } from "./ads-risk";
@@ -232,8 +233,15 @@ interface TakenRow {
   refunded_cents: number;
 }
 
+interface PayingCompany {
+  id: string;
+  name: string;
+  email: string | null;
+  made: string;
+}
+
 /** Whose balance may pay for a company's ads: its owner's, not frozen, ended, banned, held or in a country we don't serve. */
-async function mayPay(env: BalanceEnv, o: { companyId: string; userId: string }, now: number): Promise<{ ok: true; company: { id: string; name: string; email: string | null; made: string }; country: string } | { ok: false; error: string }> {
+async function mayPay(env: BalanceEnv, o: { companyId: string; userId: string }, now: number): Promise<{ ok: true; company: PayingCompany; country: string } | { ok: false; error: string }> {
   const company = await env.DB.prepare(`SELECT c.id, c.name, c.user_id, u.email, u.createdAt AS made FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.companyId).first<{ id: string; name: string; user_id: string; email: string | null; made: string }>();
   if (!company || company.user_id !== o.userId) return { ok: false, error: "Ads are paid from the balance of the company's owner." };
   const p = await adProfile(env.DB, o.companyId);
@@ -287,12 +295,15 @@ const usdText = (cents: number) => `$${(Math.max(0, Math.floor(cents)) / 100).to
  * has to come from the balance (the cap, less what the company's ads hold
  * already). Not with VAT on top-ups (STRIPE_TAX): ads would be taxed twice.
  */
-export async function campaignMoney(env: BalanceEnv, o: { companyId: string; userId: string; micros: number }, now = Date.now()): Promise<{ ok: true; needCents: number; money: AdMoney | null } | { ok: false; error: string }> {
+export async function campaignMoney(env: BalanceEnv, o: { companyId: string; userId: string; micros: number }, now = Date.now()): Promise<{ ok: true; needCents: number; money: AdMoney | null; company: PayingCompany } | { ok: false; error: string }> {
   if (!balanceConfigured(env)) return { ok: false, error: "Paying for ads isn't set up yet." };
   const may = await mayPay(env, o, now);
   if (!may.ok) return may;
-  const needCents = Math.ceil((o.micros - Math.max(0, await balanceOf(env.DB, o.companyId, o.userId))) / CENT);
-  if (needCents <= 0) return { ok: true, needCents: 0, money: null };
+  const held = await balanceOf(env.DB, o.companyId, o.userId);
+  if (held < 0) return { ok: false, error: "What was set aside for this company's ads is below zero: write to support." };
+  const company = may.company;
+  const needCents = Math.ceil((o.micros - held) / CENT);
+  if (needCents <= 0) return { ok: true, needCents: 0, money: null, company };
   if (partyOf({ BV_FROM: env.BV_FROM || "" }, may.company.made, now) !== BV) return { ok: false, error: `Ads can be paid once this account is with ${BV.name}, from ${day(Date.parse(BV_ALL_FROM))}.` };
   if (stripeTaxOn({ STRIPE_TAX: env.STRIPE_TAX || "" })) return { ok: false, error: "VAT was already paid on this balance, so it can't pay for ads yet. Write to support." };
   if (await env.DB.prepare(`SELECT 1 AS x WHERE ${DISPUTED_SQL("?1")}`).bind(o.userId).first()) return { ok: false, error: "A payment for the balance is disputed at the bank, or that dispute was lost, so it can't pay for ads." };
@@ -303,7 +314,7 @@ export async function campaignMoney(env: BalanceEnv, o: { companyId: string; use
     return { ok: false, error: `A campaign with this total cap is over the account's limit for ads: €${m.capEur} (about ${usdText(m.capCents)}) per ${AD_CARD_WINDOW_DAYS} days, ${usdText(m.usedCents)} of it used. The limit rises with history.${room >= ADS.minTotalUsd * 100 ? ` Lower the total cap to at most ${usdText(room)}.` : ""}` };
   if (m.paidMicros < needCents * CENT)
     return { ok: false, error: `The balance has ${usdText(m.paidMicros / CENT)} that can pay for ads, and this campaign needs ${usdText(needCents)}. Ads are paid from the founder's normal balance: credit they paid for, ${ADS.holdDays} days after the payment (credit we gave them doesn't count). Add money to the balance (wallet topup), or lower the total cap.` };
-  return { ok: true, needCents, money: m };
+  return { ok: true, needCents, money: m, company };
 }
 
 /**
@@ -324,6 +335,8 @@ export async function payCampaign(env: BalanceEnv, o: { companyId: string; userI
   if (await paid()) return { ok: true, dup: true };
   const can = await campaignMoney(env, { ...o, micros }, now);
   if (!can.ok) return can;
+  // Whom the monthly invoice is for, made before any money moves: a company or an account deleted later is still invoiced
+  await customerOf(env, can.company, can.company.email);
   const reserve = reserveStatement(db, { ...o, micros, now });
   const changed = { ok: false as const, error: "Nothing was paid: the balance changed at the same moment. Launch it again." };
   if (!can.money) {
@@ -401,11 +414,36 @@ async function returnToWallet(db: D1Database, t: TakenRow, cents: number, reason
 
 // ---------- Back to the founder's balance ----------
 
+/** What is left of the credit we gave (admin corrections) for a company's ads (micros): the ledger walked in its
+ *  order. A campaign takes the gift first and spends it first; what it didn't use of it is a gift again. */
+async function givenLeft(db: D1Database, companyId: string, userId: string): Promise<number> {
+  const { results } = await db
+    .prepare(`SELECT kind, amount_micros, ref FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? AND kind IN ('adjustment', 'reserve', 'release') ORDER BY id`)
+    .bind(companyId, userId)
+    .all<{ kind: string; amount_micros: number; ref: string }>();
+  let gift = 0;
+  const took = new Map<string, { gift: number; all: number }>();
+  for (const r of results ?? []) {
+    const n = Number(r.amount_micros) || 0;
+    const campaign = String(r.ref).split(":")[1] || "";
+    if (r.kind === "adjustment") gift = Math.max(0, gift + n);
+    else if (r.kind === "reserve") {
+      const part = Math.min(gift, -n);
+      took.set(campaign, { gift: part, all: -n });
+      gift -= part;
+    } else {
+      const t = took.get(campaign);
+      if (t) gift += Math.max(0, t.gift - Math.max(0, t.all - n));
+    }
+  }
+  return gift;
+}
+
 /**
  * What the company's ads hold and no campaign has reserved goes back to the
  * founder's balance: to what the closed campaign took first (campaignId),
- * then to the newest. Credit we gave (admin corrections) stays for the next
- * campaign. Nothing while frozen or while a sanctions check is open.
+ * then to the newest. What is left of credit we gave (givenLeft) stays for the
+ * next campaign. Nothing while frozen or while a sanctions check is open.
  */
 export async function returnUnused(env: BalanceEnv, companyId: string, userId: string, o: { reason: string; campaignId?: string }, now = Date.now()): Promise<{ returnedUsd: number }> {
   const db = env.DB;
@@ -413,9 +451,8 @@ export async function returnUnused(env: BalanceEnv, companyId: string, userId: s
   if (p?.frozen_at) throw new Error("The ads of this company are frozen: nothing goes back.");
   const hit = await db.prepare(`SELECT 1 AS x FROM ad_sanction_hit WHERE user_id = ? AND status IN ('open', 'confirmed') LIMIT 1`).bind(userId).first();
   if (hit) throw new Error("A sanctions check is open or confirmed: nothing goes back.");
-  const given = await db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? AND kind = 'adjustment'`).bind(companyId, userId).first<{ n: number }>();
   const bal = Math.max(0, await balanceOf(db, companyId, userId));
-  let available = bal - Math.min(Math.max(0, Number(given?.n) || 0), bal);
+  let available = bal - Math.min(await givenLeft(db, companyId, userId), bal);
   const { results } = await db
     .prepare(`SELECT id, company_id, user_id, amount_cents, refunded_cents FROM ad_topup WHERE company_id = ?1 AND user_id = ?2 AND status = 'paid' AND method = 'wallet' AND amount_cents > refunded_cents ORDER BY (id = ?3) DESC, paid_at DESC`)
     .bind(companyId, userId, `wallet:${o.campaignId || ""}`)
@@ -428,6 +465,8 @@ export async function returnUnused(env: BalanceEnv, companyId: string, userId: s
     returned += cents;
     available -= cents * CENT;
   }
+  // Their apps see the credit at once, as with every other credit
+  if (returned) await notifyCompanies(env as unknown as Parameters<typeof notifyCompanies>[0], userId).catch(() => undefined);
   return { returnedUsd: returned / 100 };
 }
 

@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { handleBillingPage } from "../src/mcp/mcp-account";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
+import { statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
 
 let passed = 0;
 let failed = 0;
@@ -282,6 +283,20 @@ await test("wallet use per month and company: this month and last, kinds in smal
   assert.deepEqual(rowOf(uses, new RegExp(`^${MONTH} Acme`)), [`${MONTH} Acme Apps and AI $3.20, Phone and WhatsApp $1.27`, "$4.47"]);
   assert.deepEqual(rowOf(uses, new RegExp(`^${LAST} Bakery`)), [`${LAST} Bakery <b> Apps and AI $0.50`, "$0.50"]);
   assert.deepEqual(rowOf(uses, new RegExp(`^${MONTH} Other`)), [`${MONTH} Other Apps and AI $0.75`, "$0.75"]);
+});
+
+await test("ads in the wallet use, the CSV and the statement: what was set aside, less what came back (below zero in a month with only money back); not in the monthly limit", async () => {
+  const { db: d3, d1: one } = freshDb();
+  const limitBefore = await walletSpendCents(one, "u1");
+  const add = (usd: number, at: string) => d3.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, created_at) VALUES ('u1', 'ads_balance', ?, 'c1', ?, ?)`).run(usd * 1e6, `ads:${Math.random()}`, at);
+  add(-110, lastMonthStart);
+  add(99, thisMonth(2));
+  const html = await text(await open(envOf(one), "/billing?company=acme"));
+  assert.match(html, /Ads \$110\.00/);
+  assert.match(html, /Ads -\$99\.00/);
+  const s = await statementOf(one, "u1", lastMonthStart.slice(0, 7));
+  assert.deepEqual(s.companies.find((c) => /Acme, ads/.test(c.name))?.usd, 110);
+  assert.equal(await walletSpendCents(one, "u1"), limitBefore, "the limit doesn't count ads");
 });
 
 await test("one company (?company=acme, or its id): its own items, payments and money in (live only, our fee, net); no account-wide rows; the wallet's controls stay on /billing", async () => {

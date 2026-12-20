@@ -48,7 +48,7 @@
 // The wallet's unused credit (not credit we gave) is refunded to its
 // payments two days later, newest first (refundClosedWallets: one try, a
 // failure alerts the owner; again when credit comes back from ads later); what its ads didn't use by the ads' own rule once the
-// company's ads ended (ads-balance.ts refundEnded).
+// company's ads ended (ads-balance.ts returnUnused).
 import { teamLinksOff, teamShrank } from "./team-shrank";
 import { reserveDailyLimit } from "./caps";
 import { fileIndex } from "../capabilities/files/file-index";

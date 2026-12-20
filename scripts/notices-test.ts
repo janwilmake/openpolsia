@@ -357,7 +357,7 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   // One balance (Jan, 20 Dec 2026): ads are paid from the same credit, in every public text
   assert.match(flat, /Ads are paid from the same credit, per campaign you approve/);
   assert.match(flat, /What it doesn't use is ordinary wallet credit again/);
-  for (const f of ["terms", "terms-2027-02-01", "privacy", "privacy-2027-02-01", "pricing", "docs", "security", "dpa"]) assert.doesNotMatch(readFileSync(join(ROOT, `public/${f}.html`), "utf8"), /ad balance/i, f);
+  for (const f of ["terms", "terms-2027-02-01", "privacy", "privacy-2027-02-01", "pricing", "docs", "security", "dpa"]) assert.doesNotMatch(readFileSync(join(ROOT, `public/${f}.html`), "utf8"), /ad\s+balance/i, f);
   assert.match(flat, /If you are a consumer, you may go to the courts of the country where you live/);
   assert.match(flat, /report form/);
   assert.match(terms, /href="\/report"/);
