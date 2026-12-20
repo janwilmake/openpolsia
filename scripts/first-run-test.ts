@@ -295,7 +295,7 @@ await test("the two buttons: the AI's own link with the message filled in, count
   await b.get("/start/interview/go/claude");
   assert.deepEqual(q(`SELECT feature, hits FROM funnel_event WHERE user_id = ? AND kind = 'interview_ai' ORDER BY feature`, idOf("buttons@example.com")), [{ feature: "claude", hits: 2 }, { feature: "grok-bot", hits: 1 }]);
   assert.equal((await b.get("/start/interview/go/chatgpt")).status, 404);
-  // The short links (/add/claude, /add/grok-bot): no sign-in; 4 steps, the last back to the same chat to say "I connected"
+  // The short links (/add/claude, /add/grok-bot): no sign-in; 4 steps, the last back to the same chat to say "I installed it"
   // in the page's language; Claude's button, Grok Bot's message to copy; the paste link; seen counted per day, people only
   const shown = (html: string, text: string) => html.includes(text.replace(/&/g, "&amp;").replace(/'/g, "&#39;")) || html.includes(text);
   for (const lang of LANG_CODES) {
@@ -326,7 +326,7 @@ await test("the two buttons: the AI's own link with the message filled in, count
     const chosen = await ch.text();
     assert.ok(shown(chosen, fill(s.addChoose, { brand: "Firmkit" })) && chosen.includes('href="/add/claude"') && chosen.includes('href="/add/grok-bot"') && chosen.includes('href="/start/ai"') && !chosen.includes("/start/add/claude"), `${lang} chooser`);
   }
-  assert.equal(LANGS.en.interview.addBack, "Go back to the same chat with {ai} and say: I connected");
+  assert.equal(LANGS.en.interview.addBack, "Go back to the same chat with {ai} and say: I installed it");
   await new Browser(FIRMKIT).req("/add/claude", { headers: { "user-agent": "Slackbot-LinkExpanding 1.0" } });
   assert.deepEqual(q(`SELECT detail, SUM(n) AS n FROM start_count WHERE step = 'connector' AND detail LIKE 'page%' GROUP BY detail ORDER BY detail`), [
     { detail: "page", n: LANG_CODES.length },
@@ -495,7 +495,7 @@ await test("their AI: told to skip the question when the interview's plan is the
   assert.ok(step.includes("firstPlan") && step.includes(FIRST_PLAN_FILE) && step.includes("FIRM.md") && step.includes("What's your website or LinkedIn"));
   const src = readFileSync(join(ROOT, "src/mcp/mcp-account.ts"), "utf8");
   assert.ok(src.includes("firstPlan: { summary: first.summary, plan: first.plan"), "whoami without a company gives it");
-  // With a plan, doNow goes on with it ("I connected ... Read my plan and start on it": connect-welcome.ts)
+  // With a plan, doNow goes on with it ("I installed ... Read my plan and start on it": connect-welcome.ts)
   assert.ok(src.includes(`? { doNow: firstPlanStep(first.source === "email-unverified")`), "whoami's doNow with a plan");
   const plan = firstPlanStep();
   assert.ok(plan.includes("firstPlan") && plan.includes(FIRST_PLAN_FILE) && plan.includes("first piece of work") && !plan.includes("What's your website"), "no first question");

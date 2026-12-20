@@ -353,7 +353,7 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     addGrokBot2: "Tap Authorize on the card it shows, within about 10 minutes.",
     addGrokBot3: "Sign in to {brand} if it asks, then tap Allow.",
     addGrokBotAsk: "Add this MCP server: {link}",
-    addBack: "Go back to the same chat with {ai} and say: I connected",
+    addBack: "Go back to the same chat with {ai} and say: I installed it",
     addButton: "Add to Claude",
     send: "It opens with the first message filled in. Press send.",
     other: "Another AI? Copy this message",
@@ -372,7 +372,7 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     failed: "That wasn't saved, sorry. Try again in a bit.",
     back: "Back"
   },
-  // Two emails about connecting (connect-welcome.ts, connect-reminder.ts), in the account's language (plan_mail_code.lang). {ai}: Claude, Grok Bot or yourAi; {said}: iConnected, as in interview.addBack
+  // Two emails about connecting (connect-welcome.ts, connect-reminder.ts), in the account's language (plan_mail_code.lang). {ai}: Claude, Grok Bot or yourAi; {said}: iInstalled, as in interview.addBack
   connectMail: {
     welcomeSubject: "You're connected: here's your first message",
     welcomeAdded: "You added {brand} to {ai}. Your plan is waiting.",
@@ -381,7 +381,7 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     welcomeSays: "It says:",
     welcomePaste: "Paste this into a new chat to start:",
     welcomeEnd: "Your AI reads your plan and starts on it with you. Stuck? Just reply to this email.",
-    planMessage: "I connected {brand}. Read my plan and start on it.",
+    planMessage: "I installed {brand}. Read my plan and start on it.",
     reminderPlanSubject: "Your plan is ready",
     reminderPlan: "Your plan is saved.",
     reminderSubject: "Start on your plan",
@@ -395,7 +395,7 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     reminderStep: "Connect {brand} and start on it with {ai}.",
     reminderButton: "Connect {brand}",
     reminderThen: "Then say \"{said}\" in the same chat.",
-    iConnected: "I connected",
+    iInstalled: "I installed it",
     yourAi: "your AI",
     stop: "Stop these reminders"
   }

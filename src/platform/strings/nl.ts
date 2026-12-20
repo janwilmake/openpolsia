@@ -327,7 +327,7 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     addGrokBot2: "Tik binnen ongeveer 10 minuten op Authorize op de kaart die hij laat zien.",
     addGrokBot3: "Log in bij {brand} als het erom vraagt, en tik op Allow.",
     addGrokBotAsk: "Voeg deze MCP-server toe: {link}",
-    addBack: "Ga terug naar dezelfde chat met {ai} en zeg: Ik heb gekoppeld",
+    addBack: "Ga terug naar dezelfde chat met {ai} en zeg: Ik heb het geïnstalleerd",
     addButton: "Toevoegen aan Claude",
     send: "Hij opent met het eerste bericht al ingevuld. Druk op verzenden.",
     other: "Een andere AI? Kopieer dit bericht",
@@ -354,7 +354,7 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     welcomeSays: "Er staat:",
     welcomePaste: "Plak dit in een nieuwe chat om te beginnen:",
     welcomeEnd: "Je AI leest je plan en begint er samen met je aan. Kom je er niet uit? Beantwoord gewoon deze e-mail.",
-    planMessage: "Ik heb {brand} gekoppeld. Lees mijn plan en begin eraan.",
+    planMessage: "Ik heb {brand} geïnstalleerd. Lees mijn plan en begin eraan.",
     reminderPlanSubject: "Je plan staat klaar",
     reminderPlan: "Je plan is bewaard.",
     reminderSubject: "Begin aan je plan",
@@ -368,7 +368,7 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     reminderStep: "Koppel {brand} en begin er met {ai} aan.",
     reminderButton: "Koppel {brand}",
     reminderThen: "Zeg daarna \"{said}\" in dezelfde chat.",
-    iConnected: "Ik heb gekoppeld",
+    iInstalled: "Ik heb het geïnstalleerd",
     yourAi: "je AI",
     stop: "Stop deze herinneringen"
   }

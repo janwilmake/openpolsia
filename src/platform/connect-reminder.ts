@@ -2,7 +2,7 @@
 // interview (first-run.ts: opened their AI from /start/interview, clicked
 // Claude's Add button, or saved a plan) but never connected an AI. Their
 // plan waits in the chat or in first_plan; the single step is the connect
-// page of their own AI (addLinkFor), then "I connected" in that chat. When
+// page of their own AI (addLinkFor), then "I installed it" in that chat. When
 // no AI read their interview as far as we know (see ReminderStage), there is no plan to
 // connect for: the step is the interview page itself (19 Dec: 5 of the 6
 // founders who tapped an AI's button had no read).
@@ -94,7 +94,7 @@ export function reminderEmail(brand: Brand, lang: Lang, o: { ai: string | null; 
         : o.stage === "started"
           ? [t.reminderStartedSubject, fill(t.reminderStarted, v)]
           : [t.reminderBeginSubject, t.reminderBegin];
-  const then = o.stage === "unread" ? fill(t.reminderBeginThen, v) : fill(t.reminderThen, { said: t.iConnected });
+  const then = o.stage === "unread" ? fill(t.reminderBeginThen, v) : fill(t.reminderThen, { said: t.iInstalled });
   return {
     subject,
     text: `${first}
