@@ -274,21 +274,37 @@ export async function opCheck(env: Env, names: string[]): Promise<CfAnswer<{ dom
  *  "Plein 1944 5", "12 Main Street", "Hauptstr. 5, 2. OG". null: no number
  *  in it that is surely the house's. */
 export function streetParts(v: string): { street: string; number: string; suffix: string } | null {
-  const t = String(v || "").replace(/,/g, " ").trim().split(/\s+/).filter(Boolean);
-  const HOUSE = /^(\d{1,6})(?:[-/]?([a-z][a-z0-9]{0,3}|(?<=[-/])[a-z0-9]{1,4}))?$/i;
+  // ("12 - 14", "12 t/m 14", "12 / 3 / 4": one word each)
+  const t = String(v || "").replace(/,/g, " ").replace(/(\d)\s*(?:t\/m|[-–])\s*(?=\d)/gi, "$1-").replace(/(\d)\s*\/\s*(?=\d)/g, "$1/").trim().split(/\s+/).filter(Boolean);
+  const HOUSE = /^(\d{1,6})([a-z][a-z0-9]{0,3})?((?:[-/][a-z0-9]{1,4}){0,3})$/i;
+  const UNIT = /^(apt|app|appt|apartment|appartement|unit|bus|box|bte|bt|bo[iî]te|etage|étage|etg|floor|verdieping|stock|og|top|stiege|t[üu]r|kamer|room|suite|flat|lok|m|no|nr)\.?$/i;
+  const STREET = /^(rue|avenue|ave|av|boulevard|bd|place|all[ée]e|chemin|impasse|quai|route|cours|square|passage|street|st|road|rd|lane|drive|way|stra(ss|ß)e|str|straat|laan|weg|plein|gasse|platz|allee)\.?$/i;
+  const MONTH = /^(jan|feb|mrt|m[aä]rz|mars|maart|april|avril|mei|mai(?!n)|may$|jun|juin|jul|juil|aug|ao[uû]t|sep|o[kc]t|nov|de[czs]|déc)/i;
   const digit = (w?: string) => /^\d/.test(w || "");
-  // "12 Main Street", not "5th Avenue 12" or "1e Dwarsstraat 7"
-  const first = t[0]?.match(HOUSE);
-  if (first && t.length > 1 && !digit(t[1]) && !/^\d+(e|de|ste|er|st|nd|rd|th)$/i.test(t[0])) return { street: t.slice(1).join(" "), number: first[1], suffix: first[2] || "" };
-  const UNIT = /^(apt|app|appt|apartment|appartement|unit|bus|box|bte|bt|etage|etg|floor|verdieping|stock|og|top|stiege|tür|kamer|room|suite|flat|lok|m|no|nr)\.?$/i;
+  const ordinal = (w: string) => /^\d+(e|de|ste|er|st|nd|rd|th|\.)$/i.test(w);
+  const year = (w: string) => /^(1\d{3}|\d{2,4}-\d{2,4})$/.test(w);
+  const tail = (a?: string, b?: string) => [a, (b || "").replace(/^[-/]/, "")].filter(Boolean).join("-");
+  // "12 Main Street", "12 bis rue de la Paix", not "18 Septemberplein 12" or "1e Dwarsstraat 7"
+  const first = ordinal(t[0] || "") ? null : t[0]?.match(HOUSE);
+  if (first && t.length > 1) {
+    const more = /^(bis|ter|quater)$/i.test(t[1]) && t.length > 2 ? 1 : 0;
+    if (!digit(t[1 + more]) && (STREET.test(t[1 + more]) || !HOUSE.test(t.at(-1)!))) {
+      const street = t.slice(1 + more);
+      // (another number in it that is no date or year: which one is the house's?)
+      if (!STREET.test(street[0]) && street.some((w) => digit(w) && !year(w) && !ordinal(w))) return null;
+      return { street: street.join(" "), number: first[1], suffix: [tail(first[2], first[3]), more ? t[1] : ""].filter(Boolean).join(" ") };
+    }
+  }
   for (let i = 1; i < t.length; i++) {
     const m = t[i].match(HOUSE);
     // (a year or a range in the street's name: "Plein 1944 5", "Plein 40-45 12")
-    if (!m || (/^(1\d{3}|\d{2,4}-\d{2,4})$/.test(t[i]) && digit(t[i + 1]))) continue;
+    if (!m || (year(t[i]) && digit(t[i + 1]))) continue;
     const rest = t.slice(i + 1);
     // ("Rue du 4 Septembre 10": the number comes later)
-    if (rest.length > 2 || rest.some((w, n) => n > 0 && digit(w) && !UNIT.test(rest[n - 1]))) continue;
-    const suffix = [m[2], ...rest].filter(Boolean).join(" ").replace(/[^\p{L}\p{N} /-]/gu, "");
+    if (rest.length > 4 || rest.some((w, n) => n > 0 && digit(w) && !UNIT.test(rest[n - 1]) && !/^[a-z]$/i.test(rest[n - 1]))) continue;
+    // Not surely the house's: "Flat 2, 10 Downing Street", "Appartement 4 12 rue Foch"
+    if (rest.some((w) => STREET.test(w)) || t.slice(0, i).some((w, n) => digit(w) && !year(w) && !ordinal(w) && !MONTH.test(t[n + 1] || ""))) return null;
+    const suffix = [tail(m[2], m[3]), ...rest].filter(Boolean).join(" ").replace(/[^\p{L}\p{N} /-]/gu, "");
     return suffix.length > 15 ? null : { street: t.slice(0, i).join(" "), number: m[1], suffix };
   }
   return null;

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
 import { carryOutRenewals, checkOpenproviderBalance, closeTransferIn, startTransferIn, transferInTick, transferInView } from "../src/capabilities/domains/domain-openprovider";
-import { checkNameForAi, agentBuyDomain, domainStripe, followRegistration, reconcileRegistrations, refreshRegistrations, refundPurchase, registerPaid, regView, startPurchase, requestTransferOut, type RegRow } from "../src/capabilities/domains/domain-sales";
+import { checkNameForAi, agentBuyDomain, checkoutParams, domainStripe, followRegistration, reconcileRegistrations, refreshRegistrations, refundPurchase, registerPaid, regView, startPurchase, requestTransferOut, type RegRow } from "../src/capabilities/domains/domain-sales";
 import { atOpenprovider, forgetOpenproviderLogin, holderProblem, opDate, streetParts } from "../src/capabilities/domains/openprovider";
 import { importRegistration } from "../src/capabilities/domains/domain-admin";
 import { keepsOf, choiceProblem } from "../src/mcp/delete-keeps";
@@ -126,6 +126,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       op.records = (op.records || []).filter((r: any) => r.id !== url.pathname.split("/").at(-1));
       return ok({});
     }
+    if (url.pathname.endsWith("/zones/z1") && method === "GET") return op.zone ? ok({ id: "z1", name: op.calls.find((c) => c.method === "ZONE")?.path, status: op.zoneStatus || "active" }) : new Response(JSON.stringify({ success: false, errors: [{ code: 1001, message: "no zone" }], result: null }), { status: 404 });
     if (url.pathname.endsWith("/zones/z1") && method === "DELETE") {
       op.calls.push({ method: "UNZONE", path: "z1", body });
       op.zone = false;
@@ -826,27 +827,45 @@ await test("Cloudflare refuses the zone: nothing asked at Openprovider, the owne
   assert.ok(op.emails.some((m) => /paid, not registered yet/.test(m.subject) && /not a registered domain/.test(m.text)));
 });
 
-await test("not registered: the zone made for it goes, unless it is active or someone's", async () => {
-  for (const [status, owner, gone] of [["pending", null, true], ["active", null, false], ["pending", "c2", false]] as const) {
+await test("not registered: the zone this purchase made goes; not an older, used, active or filled one, nor after no answer", async () => {
+  for (const [what, o, gone] of [
+    ["made and empty", {}, true],
+    ["was there before", { zone: true }, false],
+    ["active meanwhile", { zoneStatus: "active" }, false],
+    ["someone's meanwhile", { owner: "c2" }, false],
+    ["with records", { records: [{ id: "mx1", type: "MX", name: "nieuw.nl", content: "mail.example" }] }, false],
+    ["no answer: maybe registered", { register: "dead" }, false]
+  ] as [string, any, boolean][]) {
     reset();
-    op.zone = false;
-    op.zoneStatus = status;
-    op.register = "dead";
+    op.zone = !!o.zone;
+    op.zoneStatus = o.zoneStatus || "pending";
+    op.records = o.records;
+    op.register = o.register || 310;
     await paid();
-    if (owner) db.exec(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('nieuw.nl', '${owner}', 'registrar', 'z1', 'dns-move', '2026-01-01')`);
+    if (o.owner) db.exec(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('nieuw.nl', '${o.owner}', 'registrar', 'z1', 'dns-move', '2026-01-01')`);
     await refundPurchase(env, reg("nieuw.nl"), "no");
-    assert.equal(op.calls.some((c) => c.method === "UNZONE"), gone, `${status} ${owner}`);
+    assert.equal(op.calls.some((c) => c.method === "UNZONE"), gone, what);
   }
 });
 
-await test("another company's old DNS on the name goes before it is registered", async () => {
-  db.exec(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('nieuw.nl', 'c2', 'registrar', 'z1', 'dns-move', '2026-01-01')`);
-  op.records = [{ id: "mx1", type: "MX", name: "nieuw.nl", content: "mail.other.example" }];
-  op.register = "REQ";
-  await paid();
-  const order = op.calls.map((c) => c.method + " " + c.path).filter((c) => /^UNRECORD|POST \/domains$/.test(c));
-  assert.deepEqual(order, ["UNRECORD mx1", "POST /domains"]);
-  assert.equal(q(`SELECT * FROM owned_zone WHERE zone = 'nieuw.nl'`).length, 0);
+await test("another company's old DNS on the name goes once it is registered, never when that fails", async () => {
+  const theirs = () => {
+    db.exec(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('nieuw.nl', 'c2', 'registrar', 'z1', 'dns-move', '2026-01-01')`);
+    op.records = [{ id: "mx1", type: "MX", name: "nieuw.nl", content: "mail.other.example" }];
+  };
+  for (const [register, stays] of [["REQ", false], ["ACT", false], [366, true], [310, true], ["dead", true]] as const) {
+    reset();
+    theirs();
+    op.register = register;
+    await paid();
+    assert.equal(q(`SELECT * FROM owned_zone WHERE zone = 'nieuw.nl' AND company_id = 'c2'`).length, stays ? 1 : 0, String(register));
+    assert.equal(op.calls.some((c) => c.method === "UNRECORD" || c.method === "UNZONE"), !stays, String(register));
+  }
+});
+
+await test("a name whose zone an admin gave another company: refused before paying", async () => {
+  db.exec(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('nieuw.nl', 'c2', 'registrar', 'z1', 'admin', '2026-01-01')`);
+  assert.match(((await buy()) as any).error, /another company here runs its DNS/);
 });
 
 await test("it stays pending: the owner hears after a day; waits for information: at once", async () => {
@@ -861,6 +880,23 @@ await test("it stays pending: the owner hears after a day; waits for information
   await paid();
   assert.ok(op.emails.some((m) => /Openprovider needs an action/.test(m.subject)));
   assert.equal(reg("nieuw.nl").state, "registering");
+});
+
+await test("taken by Openprovider, then refused by the registry: refunded once, never asked again", async () => {
+  const before = refunds.length;
+  op.register = "REQ";
+  await paid();
+  assert.equal(reg("nieuw.nl").cf_status, "requested");
+  op.domains[0].status = "FAI";
+  op.register = "ACT";
+  for (let i = 1; i < 4; i++) if (reg("nieuw.nl").state === "registering") await followRegistration(env, reg("nieuw.nl"), Date.now() + i * 3600_000);
+  assert.deepEqual([reg("nieuw.nl").state, registers().length, refunds.length], ["refunded", 1, before + 1]);
+});
+
+await test("Stripe's page names the right registrar", () => {
+  const text = (domain: string) => (checkoutParams({} as any, { customer: "c", cents: 1, name: "n", description: "d", metadata: { domain }, successUrl: "s", cancelUrl: "c", brand: "openpolsia" } as any) as any).custom_text.submit.message;
+  assert.match(text("nieuw.nl"), /Registered at Openprovider/);
+  assert.match(text("new.com"), /Registered at Cloudflare/);
 });
 
 await test("street and number in parts", async () => {
@@ -879,6 +915,29 @@ await test("street and number in parts", async () => {
     ["Kerkstraat 12A", "Kerkstraat|12|A"],
     ["Kerkstraat 12-3", "Kerkstraat|12|3"],
     ["Kerkstraat 12 hs", "Kerkstraat|12|hs"],
+    ["18 Septemberplein 12", "18 Septemberplein|12|"],
+    ["5 Meiplein 3", "5 Meiplein|3|"],
+    ["12 bis rue de la Paix", "rue de la Paix|12|bis"],
+    ["12bis rue de la Paix", "rue de la Paix|12|bis"],
+    ["3 allée du 8 mai 1945", "allée du 8 mai 1945|3|"],
+    ["Kerkstraat 12 - 14", "Kerkstraat|12|14"],
+    ["Kerkstraat 12 t/m 14", "Kerkstraat|12|14"],
+    ["Prinsengracht 12 A 3", "Prinsengracht|12|A 3"],
+    ["Rue de la Loi 16 boîte 3", "Rue de la Loi|16|boîte 3"],
+    ["Meir 12 bus 101", "Meir|12|bus 101"],
+    ["Louizalaan 331-333 bus 4", "Louizalaan|331|333 bus 4"],
+    ["Wiener Straße 12 Stiege 2 Tür 15", "Wiener Straße|12|Stiege 2 Tür 15"],
+    ["Mariahilfer Straße 12/3/4", "Mariahilfer Straße|12|3/4"],
+    ["Mariahilfer Straße 12 / 3 / 4", "Mariahilfer Straße|12|3/4"],
+    ["Josefstädter Straße 1-3/2/10", "Josefstädter Straße|1|3/2/10"],
+    ["Wiener Straße 12/Top 5", "Wiener Straße|12|Top 5"],
+    ["Plein 1940-1945 12", "Plein 1940-1945|12|"],
+    ["Hauptstr. 5 a", "Hauptstr.|5|a"],
+    ["Q7, 24", "Q7|24|"],
+    ["Appartement 4 12 rue Foch", ""],
+    ["Bât. B 12 rue Foch", ""],
+    ["Flat 2, 10 Downing Street", ""],
+    ["12 Main Street 5", ""],
     ["Kerkstraat 12 behind the old church on the left", ""]
   ]) assert.equal(s(v), want, v);
   assert.equal(holderProblem({ street: "Kerkstraat 12" } as any), null);

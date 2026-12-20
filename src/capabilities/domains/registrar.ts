@@ -203,11 +203,12 @@ export const needsOrganization = (domain: string): boolean => domain.toLowerCase
  *  founder is the registrant; WHOIS privacy where the registry allows it;
  *  auto-renew on (domain-sales.ts charges the founder before Cloudflare
  *  does, and turns it off when that fails). */
-export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact }): Promise<CfAnswer<Workflow>> {
+export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact; madeZone?: (id: string) => Promise<unknown> }): Promise<CfAnswer<Workflow>> {
   if (!sandbox && atOpenprovider(o.domain)) {
     // Its DNS is ours: the zone first, for its nameservers
     const f = await findRegistrarZone(env, o.domain);
     const made = f.ok && !f.zone ? await createZone(env, o.domain) : null;
+    if (made?.result?.id) await o.madeZone?.(made.result.id);
     const z = (f.ok && f.zone) || made?.result;
     if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { message: `Its DNS zone couldn't be made right now (${(!f.ok && f.error) || made?.error?.message || "no nameservers"}).` } };
     return opRegister(env, { domain: o.domain, contact: o.contact, nameServers: z.name_servers });
