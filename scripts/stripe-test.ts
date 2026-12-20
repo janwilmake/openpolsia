@@ -2790,6 +2790,17 @@ await test("describeHeld: one line per parameter whatever it holds (control char
   assert.deepEqual(shown(`${item(0, "4900", "eur").replace("[quantity]=1", "[quantity]=100")}`), [`${P}[unit_amount]: €49.00 x 100`]);
   assert.deepEqual(shown("currency=eur&unit_amount_decimal=4.9e5"), ["unit_amount_decimal: 4.9e5 (cents, in the payment's currency)"]);
   assert.deepEqual(shown("currency=eur&unit_amount_decimal=0.5"), ["unit_amount_decimal: 0.5 (cents, in the payment's currency)"]);
+  // A quantity above the amount (an invoice item), and one with decimals
+  assert.deepEqual(shown("customer=cus_1&quantity=100&price_data[currency]=eur&price_data[unit_amount]=4900"), ["price_data[unit_amount]: €49.00 x 100"]);
+  assert.deepEqual(shown("quantity_decimal=2.5&price_data[currency]=eur&price_data[unit_amount]=4900"), ["price_data[unit_amount]: €49.00 x 2.5"]);
+  // A price by its id stands beside a small amount of the request's own
+  assert.deepEqual(shown(`line_items[1][price]=price_big&line_items[1][quantity]=100&${item(0, "100", "eur")}`), ["line_items[1][price]: price_big x 100 (its amount isn't in this request)", `${P}[unit_amount]: €1.00`]);
+  assert.deepEqual(shown("currency=eur&balance=-500000"), ["balance: -€5,000.00"]);
+  assert.deepEqual(shown("amount[monetary][value]=5000&amount[monetary][currency]=usd"), ["amount[monetary][value]: $50.00"]);
+  // A refund: the payment's currency or none, never the request's
+  const refund = { method: "POST", path: "/v1/refunds", query: "", body: "[payment_intent]=pi_1&amount=4900&currency=vnd" };
+  assert.deepEqual(approvalView("Acme", { ...card, payload: { ...card.payload, _currency: "", _req: refund } }).amounts, ["amount: 4900 (cents, in the payment's currency)"]);
+  assert.deepEqual(approvalView("Acme", { ...card, payload: { ...card.payload, _currency: "eur", _req: refund } }).amounts, ["amount: €49.00"]);
   // Stripe's scale: KWD has three decimals, UGX is counted in hundredths
   assert.deepEqual(shown("currency=kwd&unit_amount=4900"), [`unit_amount: ${new Intl.NumberFormat("en", { style: "currency", currency: "KWD" }).format(4.9)}`]);
   assert.deepEqual(shown("currency=ugx&unit_amount=4900"), [`unit_amount: ${new Intl.NumberFormat("en", { style: "currency", currency: "UGX" }).format(49)}`]);
