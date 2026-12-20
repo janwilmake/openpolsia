@@ -33,8 +33,11 @@ Cloud console, the project above:
    - `https://openpolsia.com/connect/gbp/callback`
    - `https://firmkit.cc/connect/gbp/callback`
    - `https://firmkit.ai/connect/gbp/callback`
-3. Set the two secrets without seeing them (the /passwords skill: copy in the console, then `pbpaste | npx wrangler secret put GBP_CLIENT_ID --env prod`, and the same for `GBP_CLIENT_SECRET`). Clear the clipboard after.
-4. Test: `connectSocial gbp` on Firmkit, then sign in with a Google account that manages a verified location. Check that its reviews show in the inbox, then approve one reply and one update.
+3. **First set `GBP_TEST_COMPANIES`** (not a secret, `npx wrangler secret put` or the dashboard) to Firmkit's own company id: then only Firmkit can connect it, and every other company still reads "access pending" until our live test is done (`connectOpen` in social.ts). Delete it to open it to everyone.
+4. Set the two secrets without seeing them (the /passwords skill: copy in the console, then `pbpaste | npx wrangler secret put GBP_CLIENT_ID --env prod`, and the same for `GBP_CLIENT_SECRET`). Clear the clipboard after.
+5. Test: `connectSocial gbp` on Firmkit, then sign in with a Google account that manages a verified location. Check that its reviews show in the inbox, then approve one reply and one update.
+
+Status, 21 December 2026: access approved on 20 December (case 1-1158000041873, project "Firmkit Social", 1044024196773); the Business Information API shows 300 requests a minute. The scope `business.manage` waits until Google has finished verifying the YouTube scopes on the same consent screen (submitted 19 December): don't change that screen meanwhile. Google also launched a **Business Profile Reviews API** (`businessprofilereviews.googleapis.com`, v1alpha, 8 December 2026); our code reads and answers reviews through v4 (`mybusiness.googleapis.com`), which still documents them. Check in the live test that v4 answers for this project; if it doesn't, move reviews to the new API.
 
 ## Quota
 
