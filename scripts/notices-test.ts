@@ -383,7 +383,7 @@ await test("Jan builds it for me (#486): the terms and privacy page say it, in t
   // What we do read with Claude: what a founder does with the service, as controller (Jan, 20 Dec 2026), never a company's contents
   for (const f of ["privacy", "privacy-2027-02-01"]) {
     const t = words(raw(f));
-    for (const want of ["We do this with Claude, made by Anthropic, which processes it for us.", "We don't use Claude to read your company's mail, your customer lists, your documents or your apps' data.", "Anthropic (Claude): what we look at to help you get going"]) assert.ok(t.includes(want), `${f}: ${want}`);
+    for (const want of ["We do this with Claude, an AI made by Anthropic, so Anthropic receives it.", "We don't use Claude to read your company's mail, your customer lists, your documents or your apps' data.", "Anthropic (Claude): what we look at to help you get going"]) assert.ok(t.includes(want), `${f}: ${want}`);
   }
   assert.ok(words(raw("terms-2027-02-01")).includes("If you ask for it, Jan, who makes the service, joins your company as a member"));
   assert.ok(words(raw("privacy-2027-02-01")).includes("Jan builds your first version. Only if you ask for it."));
