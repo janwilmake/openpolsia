@@ -10,12 +10,10 @@
 //   taxed at top-up, on top of the credit (the credit is only for our own
 //   SaaS, one kind of supply; Firmkit company files: research/company-credits.md had "no VAT at
 //   top-up, VAT when spent", but nothing taxed the spending). A top-up's
-//   Checkout adds it (automatic_tax; Stripe records the transaction and
-//   reverses it on refunds); a recharge first asks Stripe Tax for a
-//   calculation on the customer's saved address and links it to the
-//   PaymentIntent (hooks.inputs.tax.calculation: Stripe records the
-//   transaction and refund reversals itself). The credit is credit_cents,
-//   never the tax; a refund debits its share of the credit.
+//   Checkout adds it (automatic_tax); a charge of the saved card goes by a
+//   Stripe invoice (invoice-charge.ts). So every payment has an invoice, and
+//   Stripe records the VAT and lowers it on refunds. The credit is
+//   credit_cents, never the tax; a refund debits its share of the credit.
 // - Credit only from the verified webhook (stripe.ts handleWebhook passes
 //   the event here first): checkout.session.completed and
 //   checkout.session.async_payment_succeeded of a top-up's session, and
@@ -35,7 +33,7 @@
 import { payerFailed, paysNow, paysFor } from "./payer";
 import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
 import { late } from "../../late";
-import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
+import { checkoutTaxParams, noTaxLocation, notCharged, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
 import { reserveDailyCap } from "../../platform/caps";
 import { sendPlatformEmail } from "../email/mail";
 import { brandOf, type Brand } from "../../platform/brand";
@@ -105,27 +103,28 @@ export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<E
   };
 }
 
-/** A recharge's PaymentIntent: the credit, plus the VAT of a Stripe Tax
- *  calculation when there is one (linked, so Stripe records the tax
- *  transaction and reverses it on refunds). Pure. */
-export function rechargeParams(o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand; topUp?: boolean }, tax: TaxCalculation | null) {
+/** A charge of the saved card, without VAT (with it: invoice-charge.ts). Pure. */
+export function rechargeParams(o: Recharge) {
   return {
-    amount: tax ? tax.amountTotal : o.cents,
+    amount: o.cents,
     currency: "usd",
     customer: o.customer,
     payment_method: o.paymentMethod,
     off_session: true,
     confirm: true,
     description: `${o.brand.name} usage credit${o.topUp ? "" : " (auto-recharge)"}`,
-    metadata: { op_kind: o.topUp ? TOPUP_KIND : RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key, ...(tax ? { tax_calculation: tax.id } : {}) },
-    ...(tax ? { hooks: { inputs: { tax: { calculation: tax.id } } } } : {})
+    metadata: { op_kind: o.topUp ? TOPUP_KIND : RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key }
   };
 }
 
-/** A Stripe Tax calculation: its id and the total with tax. */
-export interface TaxCalculation {
-  id: string;
-  amountTotal: number;
+interface Recharge {
+  customer: string;
+  paymentMethod: string;
+  cents: number;
+  userId: string;
+  key: string;
+  brand: Brand;
+  topUp?: boolean;
 }
 
 /** Stripe for the wallet, replaced in the checks (no network there). */
@@ -152,30 +151,14 @@ export const walletStripe = {
       .filter((s) => s.metadata?.op_kind === TOPUP_KIND && s.status !== "expired")
       .map((s) => ({ id: s.id, open: s.status === "open", cents: Number(s.metadata?.credit_cents) || 0, payment: typeof s.payment_intent === "string" ? s.payment_intent : (s.payment_intent?.id ?? null) }));
   },
-  /** VAT on a recharge of `cents` (exclusive, the SaaS tax code) for the
-   *  customer's saved address and tax ids, or with `country` (no address
-   *  saved) for the card's country. Throws Stripe's error (e.g.
-   *  customer_tax_location_invalid: no address saved). */
-  async taxCalculation(env: WalletEnv, o: { customer: string; cents: number; key: string; country?: string }): Promise<TaxCalculation> {
+  /** An off-session charge of the saved card (auto-recharge, a top-up by a
+   *  yes in the chat); with STRIPE_TAX on by an invoice, VAT on top. */
+  async recharge(env: WalletEnv, o: Recharge): Promise<WalletPayment> {
     const stripe = (await late()).getStripe(env as Env);
-    const line_items = [{ amount: o.cents, reference: "usage-credit", tax_behavior: "exclusive" as const, tax_code: SAAS_TAX_CODE }];
-    const calc = await stripe.tax.calculations.create(
-      o.country
-        ? { currency: "usd", customer_details: { address: { country: o.country }, address_source: "billing" }, line_items }
-        : { currency: "usd", customer: o.customer, line_items },
-      { idempotencyKey: `tax-${o.key}${o.country ? `-${o.country}` : ""}` }
-    );
-    return { id: String(calc.id), amountTotal: Number(calc.amount_total) };
-  },
-  /** The saved card's country (two letters), or null. */
-  async cardCountry(env: WalletEnv, paymentMethod: string): Promise<string | null> {
-    const pm = await (await late()).getStripe(env as Env).paymentMethods.retrieve(paymentMethod);
-    return typeof pm.card?.country === "string" && /^[A-Z]{2}$/.test(pm.card.country) ? pm.card.country : null;
-  },
-  /** An off-session charge of the saved card (auto-recharge). */
-  async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand; topUp?: boolean }, tax: TaxCalculation | null = null): Promise<WalletPayment> {
-    const stripe = (await late()).getStripe(env as Env);
-    const pi = await stripe.paymentIntents.create(rechargeParams(o, tax), { idempotencyKey: o.key });
+    const p = rechargeParams(o);
+    const pi = stripeTaxOn(env)
+      ? await (await late()).invoiceCharge(stripe, { customer: o.customer, paymentMethod: o.paymentMethod, cents: o.cents, description: p.description, metadata: p.metadata, key: o.key, taxCode: SAAS_TAX_CODE })
+      : await stripe.paymentIntents.create(p, { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
   },
   /** A PaymentIntent as Stripe has it now, with its payment method. */
@@ -305,20 +288,6 @@ export const surelyRefused = (err: { type?: string; statusCode?: number } | null
   return s >= 400 && s < 500 && s !== 409 && s !== 429 && err?.type !== "StripeIdempotencyError";
 };
 
-/** VAT on a recharge: by the customer's saved address (and tax ids), else
- *  by the saved card's country. Throws customer_tax_location_invalid when
- *  neither is there. */
-async function rechargeTax(env: WalletEnv, o: { customer: string; cents: number; key: string; paymentMethod: string }): Promise<TaxCalculation> {
-  try {
-    return await walletStripe.taxCalculation(env, o);
-  } catch (e) {
-    if ((e as { code?: string })?.code !== "customer_tax_location_invalid") throw e;
-    const country = await walletStripe.cardCountry(env, o.paymentMethod);
-    if (!country) throw e;
-    return walletStripe.taxCalculation(env, { ...o, country });
-  }
-}
-
 /**
  * One recharge, if one may run now: auto-recharge on with a saved card, the
  * available credit below the threshold, nothing in flight (or stuck a day,
@@ -361,11 +330,7 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
   }
   let pi: WalletPayment;
   try {
-    // VAT (STRIPE_TAX): calculated on the customer's saved address, under
-    // the claim's own key, so a retry of the same claim sends the same
-    // amount and calculation (and its Idempotency-Key still matches)
-    const tax = stripeTaxOn(env) ? await rechargeTax(env, { customer: billing.stripe_customer_id, cents: Number(row.cents), key: claim, paymentMethod: row.pm }) : null;
-    pi = await walletStripe.recharge(env, { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) }, tax);
+    pi = await walletStripe.recharge(env, { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) });
   } catch (e) {
     const err = e as { type?: string; code?: string; param?: string; message?: string };
     // The card can't be charged (declined, needs authentication, detached
@@ -375,7 +340,7 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
       return "failed";
     }
     // No address to tax by and no card country either: off too
-    if (err?.code === "customer_tax_location_invalid") {
+    if (noTaxLocation(err)) {
       await rechargeFailed(env, userId, claim, "no billing address or card country for VAT; a top-up saves one");
       return "failed";
     }
@@ -412,18 +377,12 @@ export async function topUpOnCard(env: WalletEnv, userId: string, cents: number,
   const w = await env.DB.prepare(`SELECT w.payment_method_id AS pm, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ?`).bind(userId).first<{ pm: string | null; customer: string | null }>();
   if (!w?.pm || !w.customer || !env.STRIPE_SECRET_KEY) return "page";
   const to = await owner(env.DB, userId);
-  const card = { customer: w.customer, paymentMethod: w.pm, cents, key };
-  let tax: TaxCalculation | null = null;
-  try {
-    tax = stripeTaxOn(env) ? await rechargeTax(env, card) : null;
-  } catch {
-    return "page";
-  }
   let pi: WalletPayment;
   try {
-    pi = await walletStripe.recharge(env, { ...card, userId, brand: to?.brand || brandOf(null), topUp: true }, tax);
+    pi = await walletStripe.recharge(env, { customer: w.customer, paymentMethod: w.pm, cents, key, userId, brand: to?.brand || brandOf(null), topUp: true });
   } catch (e) {
-    if (cardUnusable(e as { type?: string })) return "page";
+    // (no address for the VAT, or Stripe's tax is down: its page asks for one)
+    if (cardUnusable(e as { type?: string }) || notCharged(e)) return "page";
     console.error("wallet: top-up on the card failed", String((e as Error)?.message || e).slice(0, 200));
     return surelyRefused(e as { statusCode?: number }) ? "refused" : "pending";
   }

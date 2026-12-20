@@ -618,7 +618,7 @@ export async function approveCampaign(env: AdsEnv, companyId: string, id: string
   const sent = await sendApprovalEmail(env as any, { approvalId: approval.id, companyId, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
   if (!sent) return { result: "Approved. It starts once we could email you the confirmation of this approval (in a few minutes)." };
   const out = await launchCampaign(env, companyId, id, now);
-  if (!out.ok) return { result: out.waiting ? `Approved. ${out.error}` : out.stopped ? `Approved, but it didn't start: ${out.error}` : `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
+  if (!out.ok) return { result: out.waiting ? `Approved. ${out.error}` : out.stopped ? `Approved, but it didn't start: ${out.error}` : out.running ? `Approved. ${out.error}` : `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
   return { result: launchText(out.row) };
 }
 
@@ -668,7 +668,7 @@ async function ensureAccount(env: AdsEnv, net: AdNetwork, company: { id: string;
  * switch it on when ads are live. A launch that stopped half-way goes on
  * where it stopped (the reservation is made once: its ledger ref).
  */
-export async function launchCampaign(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string; waiting?: true; stopped?: true }> {
+export async function launchCampaign(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string; waiting?: true; stopped?: true; running?: true }> {
   const db = env.DB;
   const read = await getCampaign(db, companyId, id);
   if (!read) return { ok: false, error: "No such campaign of this company." };
@@ -791,7 +791,8 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     const goLive = mayRun && !later && !!ext.ad;
     if (goLive) {
       // Known before it is asked: an answer that gets lost leaves a campaign that may run (maybeOn)
-      await setRow(db, id, { live: 1 }, ["launching"], now);
+      // (a launch that took over 15 minutes may be back at approved by now, its money free to go back)
+      if (!(await setRow(db, id, { live: 1 }, ["launching"], now))) throw new Error("The launch took too long and was set back: launch it again.");
       await net.setStatus(env, account, ext, true);
     }
     await setRow(db, id, { status: goLive ? "active" : "paused", pause_reason: goLive ? null : mayRun && later && ext.ad ? "start" : "waiting", live: goLive || row.live ? 1 : 0, launched_at: nowIso(now), last_error: notes || null }, ["launching"], now);
@@ -818,7 +819,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     const why = String((e as Error)?.message || e).slice(0, 400);
     const cur = await getCampaign(db, companyId, id);
     // Switching it on failed, or only its answer did
-    if (cur?.live && cur.status === "launching" && !(await maybeOn(env, cur, why, now))) return { ok: false, error: `${why} It may be running at the network: we read its numbers and it stays within its cap; pause or stop it as any campaign.` };
+    if (cur?.live && cur.status === "launching" && !(await maybeOn(env, cur, why, now))) return { ok: false, running: true as const, error: `The network's answer got lost (${why}), so it counts as running: we read its numbers and it stays within its cap; pause or stop it as any campaign.` };
     return fail(why);
   }
 }
@@ -931,7 +932,12 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   try {
     await NETWORKS[row.network].setStatus(env, account, extOf(row), true);
   } catch (e) {
-    await setRow(env.DB, row.id, { status: "paused", pause_reason: row.pause_reason }, ["active"]);
+    // Its answer may be what got lost: off again before it counts as paused. Not even that: it stays active, its spend read and its cap kept
+    const off = await NETWORKS[row.network].setStatus(env, account, extOf(row), false).then(
+      () => true,
+      () => false
+    );
+    if (off) await setRow(env.DB, row.id, { status: "paused", pause_reason: row.pause_reason }, ["active"]);
     throw e;
   }
   return { ok: true };

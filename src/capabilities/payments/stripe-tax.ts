@@ -21,3 +21,9 @@ export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
     customer_update: { address: "auto", name: "auto" }
   };
 }
+
+// A charge of a saved card by an invoice (invoice-charge.ts, loaded only then), its errors:
+/** Thrown before the card was asked: surely nothing was charged. */
+export const notCharged = (e: unknown): boolean => (e as { notCharged?: boolean } | null)?.notCharged === true;
+/** No address to work out the VAT by (none saved, and none on the card). */
+export const noTaxLocation = (e: unknown): boolean => (e as { code?: string } | null)?.code === "customer_tax_location_invalid";

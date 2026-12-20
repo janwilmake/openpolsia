@@ -2930,6 +2930,52 @@ await test("a launch cut off while it was switched on at the network: off there 
   }
 });
 
+await test("a launch set back while it was still busy doesn't switch on; a resume whose answer is lost is switched off again, or stays running when even that fails", async () => {
+  reset();
+  const d = fresh(0);
+  const e = bvEnv(d, { ADS_LIVE: "1" });
+  credit(d, [["topup", 400, 10]]);
+  const real = { create: NETWORKS.google.create, status: NETWORKS.google.setStatus };
+  const asked: boolean[] = [];
+  let fails: boolean[] = [];
+  NETWORKS.google.setStatus = (async (_e: any, _a: any, _x: any, on: boolean) => {
+    asked.push(on);
+    if (fails.shift()) throw new Error("timeout");
+  }) as any;
+  try {
+    // It took over 15 minutes: the tick set it back to approved meanwhile
+    NETWORKS.google.create = (async (...a: any[]) => {
+      const made = await (real.create as any)(...a);
+      d.db.exec(`UPDATE ad_campaign SET status = 'approved' WHERE status = 'launching'`);
+      return made;
+    }) as any;
+    const row = await approved(e);
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    let c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, c.live, asked], ["approved", 0, []], "never switched on");
+    // Launched again: it runs; paused, and resumed with the answer lost
+    NETWORKS.google.create = real.create;
+    assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+    const pausedRow = async () => (await pauseCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder"), (await getCampaign(e.DB, "c1", row.id))!);
+    let p = await pausedRow();
+    assert.equal(p.status, "paused");
+    asked.length = 0;
+    fails = [true, false];
+    await assert.rejects(resumeCampaign(e, p));
+    c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, asked], ["paused", [true, false]]);
+    // Not even off: active for us, so the cap and every stop work
+    asked.length = 0;
+    fails = [true, true];
+    await assert.rejects(resumeCampaign(e, c));
+    c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, c.live, asked], ["active", 1, [true, false]]);
+  } finally {
+    NETWORKS.google.create = real.create;
+    NETWORKS.google.setStatus = real.status;
+  }
+});
+
 await test("a stop cut off before the money went back, nothing made at the network: the next tick gives it back", async () => {
   reset();
   const d = fresh(0);
