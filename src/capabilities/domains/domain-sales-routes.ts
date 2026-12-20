@@ -41,14 +41,17 @@ import {
   savedCard,
   ONE_CLICK_BUSY_MS,
   getReg,
+  maxYears,
   newPurchaseId,
+  notSold,
   taxOn,
   type Quote,
   type RegRow
 } from "./domain-sales";
 import { confirmedFor, registrantState } from "./registrant-email";
 import { registrarConfigured, sandboxOn } from "./registrar";
-import { companyTransfersIn, startTransferIn, transferInEndings, transferInOpen, transferInView } from "./domain-openprovider";
+import { companyTransfersIn, startTransferIn, transferInEndings, transferInView } from "./domain-openprovider";
+import { openproviderOpen } from "./openprovider";
 import { setDomainAutoRenew } from "./domain-manage";
 import { askRenewOff, renewOffWaits } from "../../mcp/confirmed-act";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
@@ -259,11 +262,13 @@ async function render(
   const just = name && !("error" in name) ? await confirmedFor(env, { userId: user.id, companyId: company.id, domain: name.domain }) : null;
   const other = just && just.email !== saved?.email.trim().toLowerCase() ? just : null;
   if (buyName) {
-    const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
     const c = cleanBuyName(buyName);
+    const years = Math.min("error" in c ? 1 : maxYears(c.domain), Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
+    const no = "error" in c ? null : notSold(env, c.domain, user.email);
     let q: Quote;
     let live: RegRow | null = null;
     if ("error" in c) q = { ok: false, error: c.error };
+    else if (no) q = { ok: true, available: false, domain: c.domain, reason: no };
     else if ((live = await liveReg(env.DB, c.domain)) && !(live.state === "checkout" && live.company_id === company.id && !(live.oneclick_at && Date.now() - Date.parse(live.oneclick_at) < ONE_CLICK_BUSY_MS)))
       // Taken, or this company's one-click payment for it under way (an open Checkout of its own may be replaced)
       q = { ok: true, available: false, domain: c.domain, reason: live.company_id === company.id && live.state === "checkout" ? "a payment for it is under way: this page shows it in a minute" : "taken" };
@@ -289,7 +294,7 @@ async function render(
   }
   // Moving a domain in (only once the registrar for it is set)
   const moveName = o.transfer ?? url.searchParams.get("transfer");
-  const moveIn = transferInOpen(env, user.email)
+  const moveIn = openproviderOpen(env, user.email)
     ? { endings: transferInEndings, view: moveName ? await transferInView(env, company.id, moveName) : null, open: await companyTransfersIn(env.DB, company.id) }
     : null;
   const renewName = url.searchParams.get("renew");

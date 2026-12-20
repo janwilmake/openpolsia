@@ -19,21 +19,19 @@
 //
 // Renewals (carryOutRenewals): what the founder paid is renewed at once by
 // call, not left to auto-renew on the last day (see openprovider.ts, Money).
-import { adminEmails, escapeHtml, type Env } from "../../platform/types";
+import { escapeHtml, type Env } from "../../platform/types";
 import { alertOwner } from "../../platform/owner-alert";
 import { recordAudit } from "../../platform/audit";
 import { reserveDailyLimit } from "../../platform/caps";
 import { importRegistration } from "./domain-admin";
-import { cleanBuyName, emailFounder, isoOf, liveReg, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
-import { OP_ENDINGS, OP_NO_BALANCE, OP_TOO_EARLY, atOpenprovider, opBalance, openproviderConfigured, opRenew, opTransferIn } from "./openprovider";
+import { cleanBuyName, emailFounder, isoOf, liveReg, NL_TERMS_URL, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
+import { OP_ENDINGS, OP_NO_BALANCE, OP_TOO_EARLY, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
 import { domainRenewalFee, getRegistrarDomain, getRegistration, registrarConfigured } from "./registrar";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const iso = (now = Date.now()) => new Date(now).toISOString();
 
-/** SIDN's terms between the holder of a .nl domain, its registrar and SIDN */
-export const NL_TERMS_URL = "https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants";
 export const TRANSFER_IN_AGREEMENT = `${NL_TERMS_URL} + transfer-in-2026-12-20`;
 /** Requests a company may send a day (a wrong code is asked again) */
 export const TRANSFERS_IN_PER_DAY = 10;
@@ -45,14 +43,6 @@ const LATE_MS = 7 * DAY;
 const LOW_BALANCE = 25;
 
 const configured = (env: Env): boolean => registrarConfigured(env) && openproviderConfigured(env);
-/** Who may move a domain in: OPENPROVIDER_OPEN=1 everyone; before that only
- *  our own people (ADMIN_EMAILS). Open to founders only once the terms, the
- *  privacy page and the list of providers name Openprovider (30 days'
- *  notice): it receives the holder's details. */
-export function transferInOpen(env: Env, userEmail: string): boolean {
-  if (!configured(env)) return false;
-  return env.OPENPROVIDER_OPEN === "1" || (!!userEmail && adminEmails(env).includes(userEmail.toLowerCase()));
-}
 /** ".nl", for the page */
 export const transferInEndings = [...OP_ENDINGS].map((e) => `.${e}`).join(", ");
 
@@ -138,7 +128,7 @@ export async function startTransferIn(
   o: { companyId: string; userId: string; userEmail: string; form: Record<string, unknown>; ip?: string | null },
   now = Date.now()
 ): Promise<TransferInResult> {
-  if (!transferInOpen(env, o.userEmail)) return { ok: false, error: "Moving a domain in isn't available yet." };
+  if (!openproviderOpen(env, o.userEmail)) return { ok: false, error: "Moving a domain in isn't available yet." };
   const code = String(o.form.code ?? "").trim();
   if (!/^[\x21-\x7e]{4,128}$/.test(code)) return { ok: false, error: "Paste the transfer code from your registrar (also called auth code or verhuiscode)." };
   if (o.form.agree !== "1") return { ok: false, error: "Tick the box to agree." };

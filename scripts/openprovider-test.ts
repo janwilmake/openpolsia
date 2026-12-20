@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
 import { carryOutRenewals, checkOpenproviderBalance, startTransferIn, transferInTick, transferInView } from "../src/capabilities/domains/domain-openprovider";
-import { reconcileRegistrations, refreshRegistrations, regView, requestTransferOut, type RegRow } from "../src/capabilities/domains/domain-sales";
-import { atOpenprovider, forgetOpenproviderLogin, opDate } from "../src/capabilities/domains/openprovider";
+import { checkNameForAi, agentBuyDomain, domainStripe, followRegistration, reconcileRegistrations, refreshRegistrations, registerPaid, regView, startPurchase, requestTransferOut, type RegRow } from "../src/capabilities/domains/domain-sales";
+import { atOpenprovider, forgetOpenproviderLogin, holderProblem, opDate, streetParts } from "../src/capabilities/domains/openprovider";
 import { keepsOf, choiceProblem } from "../src/mcp/delete-keeps";
 import { transferBlockers } from "../src/platform/handover";
 import { getRegistration, listCovers, listRegistrations, setAutoRenew } from "../src/capabilities/domains/registrar";
@@ -61,6 +61,10 @@ interface Fake {
   /** What the next transfer does: a status, an error code, or "lost" (done there, no answer) */
   transfer: "ACT" | "REQ" | "lost" | "dead" | number;
   renew: "ok" | "lost" | "lag" | number;
+  /** What the next registration does, the same way */
+  register: "ACT" | "REQ" | "lost" | "dead" | number;
+  /** The domain has a DNS zone already */
+  zone: boolean;
   price: { currency: string; price: number } | null;
   balance: number;
   down: boolean;
@@ -74,7 +78,7 @@ const opStamp = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace(
 const END = Date.parse("2027-08-14T23:59:59Z");
 
 function reset() {
-  op = { domains: [], transfer: "ACT", renew: "ok", price: { currency: "USD", price: 4.92 }, balance: 100, down: false, hangs: false, badTokens: 0, calls: [], emails: [] };
+  op = { domains: [], transfer: "ACT", renew: "ok", register: "ACT", zone: true, price: { currency: "USD", price: 4.92 }, balance: 100, down: false, hangs: false, badTokens: 0, calls: [], emails: [] };
   forgetOpenproviderLogin();
   setRatesForTests(null);
   db = new DatabaseSync(":memory:");
@@ -105,7 +109,12 @@ globalThis.fetch = (async (input: any, init?: any) => {
     assert.ok(!/\.nl/.test(decodeURIComponent(url.pathname)), "never asked at Cloudflare's registrar: " + url.pathname);
     const ok = (result: unknown, info?: unknown) => new Response(JSON.stringify({ success: true, errors: [], result, result_info: info }), { status: 200 });
     if (url.pathname.endsWith("/registrar/registrations")) return ok([], { total_count: 0, total_pages: 1 });
-    if (url.pathname.endsWith("/zones") && method === "GET") return ok([{ id: "z1", name: url.searchParams.get("name"), status: "active" }]);
+    if (url.pathname.endsWith("/zones") && method === "GET") return ok(op.zone ? [{ id: "z1", name: url.searchParams.get("name"), status: "active", name_servers: ["lola.ns.cloudflare.com", "stanley.ns.cloudflare.com"] }] : []);
+    if (url.pathname.endsWith("/zones") && method === "POST") {
+      op.calls.push({ method: "ZONE", path: body.name, body });
+      op.zone = true;
+      return ok({ id: "z1", status: "pending", name_servers: ["lola.ns.cloudflare.com", "stanley.ns.cloudflare.com"] });
+    }
     if (/\/zones\/z1\/dns_records$/.test(url.pathname)) return ok([]);
     throw new Error("unexpected Cloudflare call " + url.pathname);
   }
@@ -130,6 +139,19 @@ globalThis.fetch = (async (input: any, init?: any) => {
     // As a pattern: names that only begin the same come along
     const list = op.domains.filter((d) => !n || d.name.startsWith(n));
     return said(0, { results: list.map(shown), total: list.length });
+  }
+  if (p === "/domains/check") {
+    const n = `${body.domains[0].name}.${body.domains[0].extension}`;
+    return said(0, { results: [{ domain: n, status: op.domains.some((d) => d.name === n) ? "active" : "free", is_premium: n === "duur.nl", price: op.price ? { reseller: op.price, product: { currency: "USD", price: 99 } } : undefined }] });
+  }
+  if (p === "/customers") return said(0, { handle: "AL000001-NL" });
+  if (p === "/domains" && method === "POST") {
+    if (op.register === "dead") throw new TypeError("network");
+    if (typeof op.register === "number") return said(op.register, null, 500, "The registry said no");
+    const year = opStamp(Date.now() + 365 * DAY);
+    add(`${body.domain.name}.${body.domain.extension}`, { status: op.register === "REQ" ? "REQ" : "ACT", autorenew: body.autorenew, renewal: year, created: opStamp(Date.now()) });
+    if (op.register === "lost") throw new TypeError("network");
+    return said(0, { id: 1, status: op.register, activation_date: opStamp(Date.now()), renewal_date: year });
   }
   if (p === "/domains/transfer") {
     if (op.transfer === "dead") throw new TypeError("network");
@@ -565,6 +587,144 @@ await test("the page: the offer, the DNS first, the form, the move, a wrong code
   assert.equal((await page("/api/company/c1/registrations/transfer-in", { post: form() as any, user: "u2" })).status, 404);
   delete env.OPENPROVIDER_USERNAME;
   assert.ok(!/Move a domain here/.test((await page("/dashboard/c1/domains")).html));
+});
+
+// ---------- Buying ----------
+
+const HOLDER = { name: "Ada Lovelace", email: "ada@acme.example", phone: "+31 6 1234 5678", street: "Kerkstraat 12-B", city: "Amsterdam", postal_code: "1011AA", country: "nl", state: "Noord-Holland" };
+const buy = (domain = "nieuw.nl", o: Record<string, string> = {}) =>
+  startPurchase(env, { userId: "u1", userEmail: "ada@acme.example", companyId: "c1", form: { domain, years: "1", agree: "1", ...HOLDER, ...o }, origin: "https://openpolsia.com", brand: "openpolsia" as any, ip: "1.2.3.4" } as any);
+const checkouts: any[] = [];
+const refunds: any[] = [];
+domainStripe.customer = async () => "cus_ada";
+domainStripe.checkout = async (_e: any, o: any) => (checkouts.push(o), { id: `cs_${checkouts.length}`, url: `https://checkout.stripe.com/c/pay/cs_${checkouts.length}` });
+domainStripe.expire = async () => undefined as any;
+domainStripe.refund = (async (_e: any, o: any) => (refunds.push(o), { id: "re_1", amount: 542 })) as any;
+/** Paid on Stripe (the webhook's part is in domain-sales-test.ts), then registered */
+const paid = async (domain = "nieuw.nl") => {
+  const r = await buy(domain);
+  assert.ok(r.ok, JSON.stringify(r));
+  db.prepare(`UPDATE domain_registration SET state = 'paid', payment_intent_id = 'pi_1', paid_at = ? WHERE domain = ?`).run(new Date().toISOString(), domain);
+  await registerPaid(env, reg(domain));
+};
+const registers = () => op.calls.filter((c) => c.method === "POST" && c.path === "/domains");
+
+await test("a .nl's price for the founder and their AI: what it costs us + 10%; taken, premium, no price", async () => {
+  const f = (await checkNameForAi(env, { companyId: "c1", name: "nieuw.nl", years: 5, origin: "https://openpolsia.com" })) as any;
+  assert.deepEqual([f.available, f.years, f.priceUsd, f.renewalPerYearUsd], [true, 1, 5.42, 5.42]);
+  assert.match(f.registrar, /Openprovider/);
+  assert.ok(!/Cloudflare/.test(JSON.stringify(f)), JSON.stringify(f));
+  assert.ok(!/link of its own/.test(f.registrantChoice));
+  add("bezet.nl");
+  assert.equal(((await checkNameForAi(env, { companyId: "c1", name: "bezet.nl", origin: "x" })) as any).available, false);
+  assert.equal(((await checkNameForAi(env, { companyId: "c1", name: "duur.nl", origin: "x" })) as any).available, false);
+  op.price = null;
+  assert.ok(!((await checkNameForAi(env, { companyId: "c1", name: "nieuw.nl", origin: "x" })) as any).available);
+});
+
+await test("not open to everyone yet: no .nl for other founders, on the page, for their AI and at the checkout", async () => {
+  env.OPENPROVIDER_OPEN = "";
+  env.ADMIN_EMAILS = "owner@op.example";
+  assert.equal(((await checkNameForAi(env, { companyId: "c1", name: "nieuw.nl", origin: "x" })) as any).available, false);
+  assert.match((await page("/dashboard/c1/domains?buy=nieuw.nl")).html, /Not available/);
+  assert.equal((await buy()).ok, false);
+  assert.equal(op.calls.length, 0, "nothing asked at Openprovider");
+  env.ADMIN_EMAILS = "ada@acme.example";
+  assert.equal((await buy()).ok, true);
+});
+
+await test("the page of a .nl: one year, the registry's terms, no Cloudflare registrar", async () => {
+  const h = (await page("/dashboard/c1/domains?buy=nieuw.nl&years=3")).html;
+  assert.match(h, /general-terms-and-conditions-for-nl-registrants/);
+  assert.match(h, /Openprovider/);
+  assert.ok(!/domain-registration-agreement|within 15 days|2 years/.test(h));
+});
+
+await test("the AI gets the page's link, never charges a .nl by itself", async () => {
+  const r = (await agentBuyDomain(env, { userId: "u1", userEmail: "ada@acme.example", companyId: "c1", domain: "nieuw.nl", years: 1, origin: "https://openpolsia.com" } as any)) as any;
+  assert.equal(r.bought, false);
+  assert.match(r.url, /\/dashboard\/c1\/domains\?buy=nieuw\.nl/);
+  assert.equal(q(`SELECT * FROM domain_registration`).length, 0);
+});
+
+await test("refused before paying: a PO box, no house number, two years, a low or unknown balance", async () => {
+  for (const [o, why] of [[{ street: "Postbus 12" }, /PO box/], [{ street: "Kerkstraat" }, /house number/], [{ years: "2" }, /1 year/]] as const) {
+    const r = (await buy("nieuw.nl", o as any)) as any;
+    assert.equal(r.ok, false);
+    assert.match(r.error, why);
+  }
+  op.balance = 5;
+  assert.match(((await buy()) as any).error, /Nothing was charged/);
+  assert.ok(op.emails.some((m) => /balance too low/.test(m.subject)));
+  assert.equal(q(`SELECT * FROM domain_registration`).length, 0);
+});
+
+await test("bought: the zone first, its nameservers and the holder at the registry, then registered", async () => {
+  op.zone = false;
+  await paid();
+  assert.match(checkouts.at(-1).description, /Openprovider/);
+  const r = reg("nieuw.nl");
+  assert.deepEqual([r.state, r.auto_renew, r.cost_cents, r.price_cents], ["registered", 1, 492, 542]);
+  assert.match(String(r.agreed_version), /sidn\.nl/);
+  assert.ok(Date.parse(r.expires_at!) > Date.now() + 360 * DAY);
+  const order = op.calls.map((c) => c.method + " " + c.path).filter((c) => /^ZONE|POST \/(customers|domains)$/.test(c));
+  assert.deepEqual(order, ["ZONE nieuw.nl", "POST /customers", "POST /domains"]);
+  const h = op.calls.find((c) => c.path === "/customers")!.body;
+  assert.deepEqual([h.name.first_name, h.name.last_name, h.address.street, h.address.number, h.address.suffix, h.address.country], ["Ada", "Lovelace", "Kerkstraat", "12", "B", "NL"]);
+  assert.deepEqual(h.phone, { country_code: "+31", area_code: "61", subscriber_number: "2345678" });
+  const b = registers()[0].body;
+  assert.deepEqual([b.period, b.owner_handle, b.name_servers.map((n: any) => n.name)], [1, "AL000001-NL", ["lola.ns.cloudflare.com", "stanley.ns.cloudflare.com"]]);
+  const mail = op.emails.find((m) => /is yours/.test(m.subject))!;
+  assert.match(mail.text, /Openprovider/);
+  assert.ok(!/15 days/.test(mail.text));
+});
+
+await test("the answer got lost: found by the tick, registered once, nothing refunded", async () => {
+  const before = refunds.length;
+  op.register = "lost";
+  await paid();
+  assert.equal(reg("nieuw.nl").state, "registering");
+  op.register = "ACT";
+  await followRegistration(env, reg("nieuw.nl"));
+  assert.deepEqual([reg("nieuw.nl").state, registers().length, refunds.length], ["registered", 1, before]);
+});
+
+await test("the registry takes its time: waits, also when a later try is refused; then registered", async () => {
+  op.register = "REQ";
+  await paid();
+  await followRegistration(env, reg("nieuw.nl"), Date.now() + 3600_000);
+  assert.deepEqual([reg("nieuw.nl").state, registers().length], ["registering", 1]);
+  op.domains[0].status = "ACT";
+  await followRegistration(env, reg("nieuw.nl"));
+  assert.equal(reg("nieuw.nl").state, "registered");
+});
+
+await test("no answer: never refunded blind, tried again later", async () => {
+  const before = refunds.length;
+  op.register = "dead";
+  await paid();
+  assert.deepEqual([reg("nieuw.nl").state, refunds.length], ["registering", before]);
+  op.register = "ACT";
+  await followRegistration(env, reg("nieuw.nl"), Date.now() + 2 * 3600_000);
+  assert.deepEqual([reg("nieuw.nl").state, registers().length], ["registered", 2]);
+});
+
+await test("refused by the registry: refunded, not registered; no balance: the owner hears, no refund yet", async () => {
+  const before = refunds.length;
+  op.register = 366;
+  await paid();
+  assert.notEqual(reg("nieuw.nl").state, "registered");
+  assert.equal(refunds.length, before + 1);
+  op.register = 310;
+  await paid("ander.nl");
+  assert.deepEqual([reg("ander.nl").state, refunds.length], ["registering", before + 1]);
+  assert.ok(op.emails.some((m) => /balance too low/.test(m.subject)));
+});
+
+await test("street and number in parts", async () => {
+  const s = (v: string) => Object.values(streetParts(v) || {}).join("|");
+  assert.deepEqual(["Kerkstraat 12", "Kerkstraat 12-B", "Kerkstraat 12 bis", "Plein 1944 5", "1e Dwarsstraat 7a", "12 Main Street", "Kerkstraat"].map(s), ["Kerkstraat|12|", "Kerkstraat|12|B", "Kerkstraat|12|bis", "Plein 1944|5|", "1e Dwarsstraat|7|a", "Main Street|12|", ""]);
+  assert.equal(holderProblem({ street: "Kerkstraat 12" } as any), null);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

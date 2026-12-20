@@ -19,6 +19,7 @@
 //   else the buyer typed.
 // - The registrar (Cloudflare) also emails the registrant its own link after
 //   the registration, 15 days: that one stays, and our texts name both.
+import { atOpenprovider } from "./openprovider";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { mailName, personName } from "../../platform/invite-why";
@@ -250,7 +251,7 @@ export async function handleRegistrantConfirm(request: Request, env: Pick<Env, "
   }
   const done = await env.DB.prepare(`UPDATE registrant_email_link SET confirmed_at = ? WHERE token_hash = ? AND confirmed_at IS NULL AND expires_at > ? RETURNING token_hash`).bind(new Date(now).toISOString(), hash, now).first();
   if (!done) return used();
-  return pageOf("Confirmed", `${row.domain} can now be bought with ${row.email}. Cloudflare, the registrar, emails you a link of its own after that: click it within 15 days.`, 200, {
+  return pageOf("Confirmed", `${row.domain} can now be bought with ${row.email}.${atOpenprovider(row.domain) ? "" : " Cloudflare, the registrar, emails you a link of its own after that: click it within 15 days."}`, 200, {
     // The client can't open the buyer's page. (confirmed=1: it offers this address, not other details saved before)
     ...(row.client ? {} : { link: { label: `Buy ${row.domain}`, href: `/dashboard/${encodeURIComponent(row.company_id)}/domains?buy=${encodeURIComponent(row.domain)}&years=${row.years}&confirmed=1` } })
   });
