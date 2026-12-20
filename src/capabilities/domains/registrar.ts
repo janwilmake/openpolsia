@@ -23,6 +23,7 @@
 // Not in the API (beta): renewals by call, transfers out, contact updates.
 // Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
 import type { Env } from "../../platform/types";
+import { alertOwner } from "../../platform/owner-alert";
 import { CNAME_TARGET } from "./domain-guide";
 import { ZONE_NEW, atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
 
@@ -59,10 +60,11 @@ export interface ResultInfo {
   cursors?: { after?: string };
 }
 
-async function call<T>(env: Env, method: string, path: string, body?: unknown): Promise<CfAnswer<T>> {
+async function call<T>(env: Env, method: string, path: string, body?: unknown, waitMs?: number): Promise<CfAnswer<T>> {
   try {
     const res = await fetch(API + path, {
       method,
+      ...(waitMs ? { signal: AbortSignal.timeout(waitMs) } : {}),
       headers: { Authorization: `Bearer ${env.CF_REGISTRAR_TOKEN}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
@@ -212,20 +214,26 @@ const isUk = (ending: string): boolean => ending === "uk" || ending.endsWith(".u
 /** When Cloudflare doesn't answer: what it asked on 20 December 2026. A name
  *  that needs more than we know is refused by Cloudflare, and refunded. */
 const NEEDS_ORGANIZATION = new Set(["ac", "ai", "art", "ca", "co", "io", "me", "us"]);
-const needsSeen = new Map<string, { at: number; needs: HolderNeeds }>();
+const needsSeen = new Map<string, { until: number; needs: HolderNeeds }>();
 export const resetHolderNeeds = () => needsSeen.clear();
 
-/** Asked before anything is paid (and kept for an hour). */
+/** Asked before anything is paid (kept for an hour; no answer in 3 seconds:
+ *  what we know, for a minute). */
 export async function holderNeeds(env: Env, sandbox: boolean, domain: string, now = Date.now()): Promise<HolderNeeds> {
   const none = { organization: false, extra: false, minYears: 1 };
   if (atOpenprovider(domain)) return none;
   const ending = endingName(domain);
   const seen = needsSeen.get(ending);
-  if (seen && now - seen.at < 3600_000) return seen.needs;
+  if (seen && now < seen.until) return seen.needs;
   const p = await registrarPath(env, sandbox, `/extensions/${encodeURIComponent(ending)}`);
-  const r = p ? await call<{ registration_schema?: any }>(env, "GET", p) : null;
+  const r = p ? await call<{ registration_schema?: any }>(env, "GET", p, undefined, 3000) : null;
   const s = r?.ok ? r.result?.registration_schema : null;
-  if (!s?.properties) return { organization: isUk(ending) || NEEDS_ORGANIZATION.has(ending), extra: ending === "us" || ending === "ca" || ending.endsWith(".ca"), minYears: ending === "ai" ? 2 : 1 };
+  if (!s?.properties) {
+    if (r?.status === 401 || r?.status === 403) await alertOwner(env, "registrar_extensions", "Cloudflare doesn't let us read what an ending needs", `<p>GET registrar/extensions answered ${r.status}: CF_REGISTRAR_TOKEN needs to read the Registrar. Until then only the endings in NEEDS_ORGANIZATION (registrar.ts) are asked for it before payment.</p>`, 86400_000).catch(() => undefined);
+    const needs = { organization: isUk(ending) || NEEDS_ORGANIZATION.has(ending), extra: ending === "us" || ending === "ca" || ending.endsWith(".ca"), minYears: ending === "ai" ? 2 : 1 };
+    needsSeen.set(ending, { until: now + 60_000, needs });
+    return needs;
+  }
   const asks = (o: any): string[] => (Array.isArray(o?.required) ? o.required : []);
   const known = isUk(ending) ? ["registrant_type"] : [];
   const ext = asks(s).includes("contact_extensions") ? s.properties.contact_extensions : null;
@@ -234,7 +242,7 @@ export async function holderNeeds(env: Env, sandbox: boolean, domain: string, no
     extra: !!ext && (!known.length || asks(ext).some((k) => !known.includes(k))),
     minYears: Math.max(1, Number(s.properties.years?.minimum) || 1)
   };
-  needsSeen.set(ending, { at: now, needs });
+  needsSeen.set(ending, { until: now + 3600_000, needs });
   return needs;
 }
 
@@ -248,7 +256,7 @@ export function holderRefusal(domain: string, needs: HolderNeeds, c: RegistrantC
   return null;
 }
 
-const LEGAL_FORM = /(^|[\s,])(b\.?v\.?|n\.?v\.?|b\.?v\.?b\.?a\.?|s\.?r\.?l\.?|gmbh|a\.?g\.?|u\.?g\.?|ltd\.?|limited|inc\.?|incorporated|corp\.?|corporation|llc|l\.l\.c\.|plc|s\.?a\.?|s\.?a\.?s\.?|s\.?a\.?r\.?l\.?|s\.?p\.?a\.?|s\.?l\.?|a\.?b\.?|a\.?s\.?|aps|oy|oyj|sp\. z o\.o\.|s\.r\.o\.|d\.o\.o\.|pty|pte)$/i;
+const LEGAL_FORM = /(^|[\s,])(b\.?v\.?|n\.?v\.?|b\.?v\.?b\.?a\.?|s\.?r\.?l\.?|gmbh|a\.?g\.?|u\.?g\.?|ltd\.?|limited|inc\.?|incorporated|corp\.?|corporation|llc|l\.l\.c\.|plc|s\.?a\.?|s\.?a\.?s\.?|s\.?[aà]\.?r\.?l\.?|kg|a\/s|lda\.?|ltda\.?|oü|kft\.?|llp|sasu|s\.?l\.?u\.?|s\.?p\.?a\.?|s\.?l\.?|a\.?b\.?|a\.?s\.?|aps|oy|oyj|sp\. z o\.o\.|s\.r\.o\.|d\.o\.o\.|pty|pte)$/i;
 /** Nominet's kind of holder, for one outside the UK (holderRefusal): a
  *  person, a company by its legal form, else another kind of organization. */
 export function ukHolder(c: RegistrantContact): "FIND" | "FCORP" | "FOTHER" {

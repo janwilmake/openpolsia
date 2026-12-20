@@ -1406,6 +1406,9 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
   // (a price in euros moves a little with the day's rate: that is ours)
   if (q.costCents > c.cost_cents + (atOpenprovider(c.domain) ? Math.ceil(c.cost_cents * 0.03) : 0)) return giveUp(env, c, `${registrarOf(c.domain)}'s price went up (${usd(q.costCents)} instead of ${usd(c.cost_cents)})`);
   const contact = JSON.parse(c.contact) as RegistrantContact;
+  // Paid on a page from before its ending's rules were asked (or they changed)
+  const cant = atOpenprovider(c.domain) ? null : holderRefusal(c.domain, await holderNeeds(env, sandbox, c.domain), contact, c.years);
+  if (cant) return giveUp(env, c, cant.replace(/\.$/, ""));
   // (a zone made for this purchase: its own to remove when it fails, dropZone)
   const madeZone = (id: string) => env.DB.prepare(`UPDATE domain_registration SET zone_id = ? WHERE id = ?`).bind(id, c.id).run();
   const r = await registerDomain(env, sandbox, { domain: c.domain, years: c.years, contact, madeZone });

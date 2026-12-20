@@ -2330,7 +2330,7 @@ await test("what an ending asks from its holder is asked before paying (Cloudfla
 
 await test("a .uk registration says what kind of holder it is; others send nothing extra", async () => {
   const c = { name: "Ada Lovelace", email: "a@b.com", phone: "+31612345678", street: "x 1", city: "y", postalCode: "1", countryCode: "NL", state: "NH" };
-  for (const [organization, kind] of [["Wilmake B.V.", "FCORP"], ["Acme GmbH", "FCORP"], ["Acme, Inc.", "FCORP"], ["ada  lovelace", "FIND"], ["Stichting Acme", "FOTHER"], ["Alibaba", "FOTHER"], [undefined, "FIND"]] as const)
+  for (const [organization, kind] of [["Wilmake B.V.", "FCORP"], ["Acme GmbH", "FCORP"], ["Acme, Inc.", "FCORP"], ["ada  lovelace", "FIND"], ["Acme GmbH & Co. KG", "FCORP"], ["Acme Sàrl", "FCORP"], ["Stichting Acme", "FOTHER"], ["Alibaba", "FOTHER"], [undefined, "FIND"]] as const)
     assert.equal(ukHolder({ ...c, organization }), kind, String(organization));
   resetCf();
   const { db, d1 } = freshDb();
@@ -2341,6 +2341,16 @@ await test("a .uk registration says what kind of holder it is; others send nothi
     await pay(env, db, domain);
     assert.deepEqual(registerCalls().at(-1)!.body.contact_extensions, domain === "first.co.uk" ? { registrant_type: "FCORP" } : undefined, domain);
   }
+  // Paid on a page from before: refunded with the reason, never sent
+  resetCf();
+  const old = freshDb();
+  const oldEnv = envOf(old.d1);
+  cf.prices.set("first.io", { registrable: true });
+  await route(oldEnv, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.io", organization: "Acme BV" });
+  old.db.exec(`UPDATE domain_registration SET contact = json_remove(contact, '$.organization')`);
+  await pay(oldEnv, old.db, "first.io");
+  assert.deepEqual([reg(old.db, "first.io")!.state, registerCalls().length], ["refunded", 0]);
+  assert.match(reg(old.db, "first.io")!.error!, /needs an organization/);
 });
 
 // ---------- The company identity: buy again in one click ----------
