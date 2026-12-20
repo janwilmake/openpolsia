@@ -25,7 +25,7 @@ import { recordAudit } from "../../platform/audit";
 import { reserveDailyLimit } from "../../platform/caps";
 import { importRegistration } from "./domain-admin";
 import { cleanBuyName, emailFounder, isoOf, liveReg, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
-import { OP_ENDINGS, OP_NO_BALANCE, OP_TOO_EARLY, atOpenprovider, opBalance, openproviderConfigured, opRenew, opTransferIn } from "./openprovider";
+import { atOpenprovider, OP_ENDINGS, OP_NO_BALANCE, OP_NOT_SENT, OP_TOO_EARLY, opBalance, openproviderConfigured, opRenew, opTransferIn } from "./openprovider";
 import { domainRenewalFee, getRegistrarDomain, getRegistration, registrarConfigured } from "./registrar";
 
 const DAY = 86_400_000;
@@ -92,7 +92,7 @@ export async function transferInView(env: Env, companyId: string, input: unknown
   if (!atOpenprovider(domain)) return { domain, problem: `Only ${transferInEndings} domains can move in here for now.` };
   const live = await liveReg(env.DB, domain);
   if (live) return { domain, problem: live.company_id === companyId ? `${domain} is registered here already.` : `${domain} can't be moved to this company.` };
-  const open = await env.DB.prepare(`SELECT company_id FROM domain_transfer_in WHERE domain = ?1 AND (state IN ('started', 'requested') OR (state = 'failed' AND no_answer = 1 AND created_at > ?2 AND company_id != ?3)) LIMIT 1`).bind(domain, iso(now - LATE_MS), companyId).first<{ company_id: string }>();
+  const open = await env.DB.prepare(`SELECT company_id FROM domain_transfer_in t WHERE domain = ?1 AND (state IN ('started', 'requested') OR (state = 'failed' AND no_answer = 1 AND created_at > ?2 AND company_id != ?3 AND ${ZONE_STILL_THEIRS})) LIMIT 1`).bind(domain, iso(now - LATE_MS), companyId).first<{ company_id: string }>();
   if (open) return { domain, problem: open.company_id === companyId ? `${domain} is moving already: this page shows it when it's done.` : `${domain} can't be moved to this company.` };
   const dns = await env.DB.prepare(`SELECT 1 AS x FROM owned_zone WHERE zone = ? AND company_id = ? AND account = 'registrar'`).bind(domain, companyId).first();
   if (!dns) return { domain, needsDns: true, problem: `Move the DNS of ${domain} here first, so the website and email keep working when it leaves your registrar.` };
@@ -175,6 +175,12 @@ export async function startTransferIn(
   }
   const r = await opTransferIn(env, domain, code);
   const audit = (ok: boolean, detail: string) => recordAudit(env.DB, { companyId: o.companyId, kind: "user", actorId: o.userId, label: o.userEmail, via: "page", action: "domain.transferIn", detail, ok });
+  if (r.error?.code === OP_NOT_SENT) {
+    const text = "We can't reach the registrar right now. Nothing was sent: try again in a few minutes.";
+    await fail(env, id, text);
+    await audit(false, `${domain}: not sent`);
+    return { ok: false, error: text };
+  }
   // No clear answer: it may have started. The tick looks for it at Openprovider
   if (!r.ok && (r.status === 0 || r.status === 408 || r.status >= 500)) {
     await audit(true, `${domain}: asked, no answer yet`);
@@ -192,8 +198,12 @@ export async function startTransferIn(
   return { ok: true, state: row && (await finish(env, row)) === "done" ? "done" : "moving" };
 }
 
-/** SQL: failed only because nothing was heard, lately, and the last request for the domain (?1: since) */
-const LATE_SQL = `state = 'failed' AND no_answer = 1 AND created_at > ?1 AND NOT EXISTS (SELECT 1 FROM domain_transfer_in n WHERE n.domain = t.domain AND n.rowid > t.rowid)`;
+/** SQL: the domain's DNS here is still that company's (given to another one since: the owner decides) */
+const ZONE_STILL_THEIRS = `EXISTS (SELECT 1 FROM owned_zone z WHERE z.zone = t.domain AND z.company_id = t.company_id AND z.account = 'registrar')`;
+/** SQL: failed only because nothing was heard, lately, and no newer request
+ *  that may have brought it (?1: since). A newer one that was refused
+ *  changes nothing: refused because the first one is under way, maybe */
+const LATE_SQL = `state = 'failed' AND no_answer = 1 AND created_at > ?1 AND NOT EXISTS (SELECT 1 FROM domain_transfer_in n WHERE n.domain = t.domain AND n.rowid > t.rowid AND (n.state != 'failed' OR n.no_answer = 1))`;
 const lateRow = (db: D1Database, domain: string, companyId: string, now: number) =>
   db.prepare(`SELECT 1 AS x FROM domain_transfer_in t WHERE ${LATE_SQL} AND domain = ?2 AND company_id = ?3`).bind(iso(now - LATE_MS), domain, companyId).first();
 
@@ -211,6 +221,15 @@ async function finish(env: Env, row: TransferInRow, now = Date.now()): Promise<"
   // Made by a run that stopped before it marked the request done
   const mine = live?.company_id === row.company_id && !!live.imported_at;
   if (!mine) {
+    // Put on another company by hand meanwhile: this request is over
+    if (live) {
+      await fail(env, row.id, `${row.domain} couldn't be moved to this company.`);
+      return "done";
+    }
+    if (row.state === "failed" && !(await env.DB.prepare(`SELECT 1 AS x FROM domain_transfer_in t WHERE id = ? AND ${ZONE_STILL_THEIRS}`).bind(row.id).first())) {
+      await alertOwner(env, `domain_transfer_in_zone:${row.id}`, `${row.domain} is in our Openprovider account, and its DNS is another company's now`, `<p>Company ${escapeHtml(row.company_id)} asked to move it in on ${escapeHtml(row.created_at)}. Check whose it is, then import it (POST /admin/api/domains/import).</p>`, 3 * DAY);
+      return "busy";
+    }
     // Only to the owner who asked, in the company they asked for
     const co = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
     if (co?.user_id !== row.user_id) {
@@ -219,7 +238,6 @@ async function finish(env: Env, row: TransferInRow, now = Date.now()): Promise<"
     }
     const r = await importRegistration(env, { domain: row.domain, company: row.company_id, autoRenew: true }, now);
     if (!r.ok) {
-      await env.DB.prepare(`UPDATE domain_transfer_in SET error = ?, updated_at = ? WHERE id = ?`).bind(r.error.slice(0, 300), iso(), row.id).run();
       await alertOwner(env, `domain_transfer_in_import:${row.id}`, `${row.domain} moved in, but isn't on its company yet`, `<p>It is in our Openprovider account (company ${escapeHtml(row.company_id)}), and the import says: ${escapeHtml(r.error)}. Tried again every 15 minutes.</p>`, DAY);
       return "busy";
     }
@@ -247,13 +265,18 @@ async function finish(env: Env, row: TransferInRow, now = Date.now()): Promise<"
       `domain-moved-in-${row.id}`
     ).catch(() => false);
   // Ends soon: its renewal now, not at the next daily run (Openprovider may renew it on our balance before that)
-  if (reg?.expires_at && Date.parse(reg.expires_at) - now < DOMAIN_SALES.renewDays * DAY) await runDomainRenewals(env, now).catch((e) => console.log("domain renewals after a move in failed", String(e).slice(0, 120)));
+  if (reg?.expires_at && Date.parse(reg.expires_at) - now < DOMAIN_SALES.renewDays * DAY) await runDomainRenewals(env, now, reg.id).catch((e) => console.log("domain renewals after a move in failed", String(e).slice(0, 120)));
   return "done";
 }
 
 /** Every 15 minutes: requests not finished yet. */
 export async function transferInTick(env: Env, now = Date.now()): Promise<void> {
-  if (!configured(env)) return;
+  if (!configured(env)) {
+    // Our login went away with moves open: they hold up deleting and handing over their company
+    const open = await env.DB.prepare(`SELECT COUNT(*) AS n FROM domain_transfer_in WHERE state IN ('started', 'requested')`).first<{ n: number }>();
+    if (open?.n) await alertOwner(env, "domain_transfer_in_off", `${open.n} domain${open.n === 1 ? "" : "s"} moving in, and Openprovider's login isn't set`, `<p>Set OPENPROVIDER_USERNAME and OPENPROVIDER_PASSWORD again, or close them (POST /admin/api/domains/transfer-in-close).</p>`, DAY);
+    return;
+  }
   const { results } = await env.DB.prepare(`SELECT * FROM domain_transfer_in t WHERE (state IN ('started', 'requested') AND updated_at < ?2) OR (${LATE_SQL}) ORDER BY state = 'failed', created_at LIMIT 20`)
     .bind(iso(now - LATE_MS), iso(now - 60_000))
     .all<TransferInRow>();
@@ -262,13 +285,26 @@ export async function transferInTick(env: Env, now = Date.now()): Promise<void> 
     if (row.state === "failed") continue;
     const age = now - Date.parse(row.created_at);
     if (r === "missing" && age > NO_ANSWER_MS) {
-      const text = `We got no answer about the move of ${row.domain}, and it isn't here: as far as we can see it is still at your old registrar. Check the transfer code there and try again. If it arrives after all, we email you.`;
-      const f = await fail(env, row.id, text, true);
+      // Accepted there and gone again: the registry refused it. Never heard: it may still arrive
+      const heard = row.state === "requested";
+      const text = heard
+        ? `The registry didn't accept the move of ${row.domain}: it is still at your old registrar. Check the transfer code and the transfer lock there, then try again.`
+        : `We got no answer about the move of ${row.domain}, and it isn't here: as far as we can see it is still at your old registrar. Check the transfer code there and try again. If it arrives after all, we email you.`;
+      const f = await fail(env, row.id, text, !heard);
       if (f) await emailFounder(env, { domain: row.domain, company_id: row.company_id, user_id: row.user_id }, `${row.domain} didn't move`, [text], `domain-move-in-failed-${row.id}`).catch(() => false);
     } else if (r === "busy" && age > 2 * DAY) {
-      await alertOwner(env, `domain_transfer_in_slow:${row.id}`, `Move in of ${row.domain} takes long`, `<p>Asked ${escapeHtml(row.created_at)}, still not active at Openprovider.${row.error ? ` ${escapeHtml(row.error)}` : ""}</p>`, DAY);
+      await alertOwner(env, `domain_transfer_in_slow:${row.id}`, `Move in of ${row.domain} takes long`, `<p>Asked ${escapeHtml(row.created_at)}, still not on its company. Stuck for good: close it (POST /admin/api/domains/transfer-in-close).</p>`, DAY);
     }
   }
+}
+
+/** The platform's owner closes a request that will never end (it holds up
+ *  deleting and handing over the company). Nothing changes at Openprovider. */
+export async function closeTransferIn(env: Env, body: Record<string, unknown>): Promise<{ ok: true; closed: string; company: string } | { ok: false; error: string; status: number }> {
+  const domain = String(body.domain ?? "").trim().toLowerCase();
+  const row = await env.DB.prepare(`SELECT * FROM domain_transfer_in WHERE domain = ? AND state IN ('started', 'requested')`).bind(domain).first<TransferInRow>();
+  const closed = row && (await fail(env, row.id, `The move of ${domain} was stopped. Ask us if you don't know why.`));
+  return closed ? { ok: true, closed: domain, company: closed.company_id } : { ok: false, error: "No open move of that domain.", status: 404 };
 }
 
 /** A company's requests that are open, or failed in the last week (the page). */

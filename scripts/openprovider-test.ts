@@ -12,9 +12,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
-import { carryOutRenewals, checkOpenproviderBalance, startTransferIn, transferInTick, transferInView } from "../src/capabilities/domains/domain-openprovider";
+import { carryOutRenewals, checkOpenproviderBalance, closeTransferIn, startTransferIn, transferInTick, transferInView } from "../src/capabilities/domains/domain-openprovider";
 import { reconcileRegistrations, refreshRegistrations, regView, requestTransferOut, type RegRow } from "../src/capabilities/domains/domain-sales";
 import { atOpenprovider, forgetOpenproviderLogin, opDate } from "../src/capabilities/domains/openprovider";
+import { importRegistration } from "../src/capabilities/domains/domain-admin";
 import { keepsOf, choiceProblem } from "../src/mcp/delete-keeps";
 import { transferBlockers } from "../src/platform/handover";
 import { getRegistration, listCovers, listRegistrations, setAutoRenew } from "../src/capabilities/domains/registrar";
@@ -267,7 +268,14 @@ await test("arrives long after the founder heard it didn't: still theirs, with a
   await transferInTick(env);
   assert.equal(move("bakker.nl").state, "failed");
   db.exec(`UPDATE owned_zone SET company_id = 'c2'`);
-  assert.match((await transferInView(env, "c2", "bakker.nl")).problem!, /can't be moved to this company/);
+  assert.equal((await transferInView(env, "c2", "bakker.nl")).problem, null, "its DNS is theirs now");
+  // In by hand for c2 meanwhile: never to c1, the owner hears
+  add("bakker.nl");
+  await transferInTick(env);
+  assert.equal(reg("bakker.nl"), undefined);
+  assert.equal(op.emails.filter((m) => m.to.includes("admin@")).length, 1);
+  op.domains = [];
+  op.emails = [];
   db.exec(`UPDATE owned_zone SET company_id = 'c1'`);
   add("bakker.nl");
   const again = await ask();
@@ -276,6 +284,65 @@ await test("arrives long after the founder heard it didn't: still theirs, with a
   await transferInTick(env);
   assert.deepEqual([move("bakker.nl").state, reg("bakker.nl").company_id], ["done", "c1"]);
   assert.ok(op.emails.some((m) => /has moved in/.test(m.subject)));
+});
+
+await test("no answer, then a clear refusal of the next try: the first one still arrives", async () => {
+  for (const code of [514, 318]) {
+    reset();
+    op.transfer = "dead";
+    await ask();
+    older("domain_transfer_in", 20 * 60_000, "1=1");
+    await transferInTick(env);
+    op.transfer = code;
+    assert.equal((await ask()).ok, false);
+    add("bakker.nl");
+    await transferInTick(env);
+    assert.equal(reg("bakker.nl")?.company_id, "c1", String(code));
+    assert.ok(op.emails.some((m) => /has moved in/.test(m.subject)));
+  }
+});
+
+await test("a move never holds a company for good: imported elsewhere by hand, refused there after all, closed by us, no login", async () => {
+  op.transfer = "REQ";
+  await ask();
+  op.domains[0].status = "ACT";
+  db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  assert.ok((await importRegistration(env, { domain: "bakker.nl", company: "c2", autoRenew: true })).ok);
+  older("domain_transfer_in", 5 * 60_000, "1=1");
+  await transferInTick(env);
+  assert.deepEqual([move("bakker.nl").state, reg("bakker.nl").company_id], ["failed", "c2"]);
+  // Accepted, then refused by the registry: not "no answer", and nobody else is held up
+  reset();
+  op.transfer = "REQ";
+  await ask();
+  op.domains[0].status = "FAI";
+  older("domain_transfer_in", 20 * 60_000, "1=1");
+  await transferInTick(env);
+  assert.deepEqual([move("bakker.nl").state, move("bakker.nl").no_answer], ["failed", 0]);
+  assert.match(move("bakker.nl").error, /registry didn't accept/);
+  reset();
+  op.transfer = "REQ";
+  await ask();
+  delete env.OPENPROVIDER_PASSWORD;
+  await transferInTick(env);
+  assert.ok(op.emails.some((m) => /login isn't set/.test(m.subject)));
+  assert.equal((await closeTransferIn(env, { domain: "bakker.nl" })).ok, true);
+  assert.equal((await closeTransferIn(env, { domain: "bakker.nl" })).ok, false);
+  assert.ok(!(await transferBlockers(env.DB, "c1", "u2")).some((b) => /moving here/.test(b)));
+});
+
+await test("its renewal at once is only its own: no other founder's domain is charged by it", async () => {
+  env.PRICING_V3_BILLING_FROM = "2026-01-01";
+  op.transfer = "REQ";
+  await ask();
+  Object.assign(op.domains[0], { status: "ACT", renewal: opStamp(Date.now() + 10 * DAY) });
+  add("ander.nl", { renewal: opStamp(Date.now() + 10 * DAY) });
+  assert.ok((await importRegistration(env, { domain: "ander.nl", company: "c2", autoRenew: true })).ok);
+  const before = JSON.stringify(reg("ander.nl"));
+  older("domain_transfer_in", 5 * 60_000, "1=1");
+  await transferInTick(env);
+  assert.equal(reg("bakker.nl").state, "registered");
+  assert.equal(JSON.stringify(reg("ander.nl")), before);
 });
 
 await test("in our account already, without a company: no code gets it, the owner hears", async () => {
