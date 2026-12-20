@@ -33,7 +33,8 @@
 import { payerFailed, paysNow, paysFor } from "./payer";
 import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
 import { late } from "../../late";
-import { checkoutTaxParams, noTaxLocation, notCharged, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
+import { alertOwner } from "../../platform/owner-alert";
+import { checkoutTaxParams, notCharged, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
 import { reserveDailyCap } from "../../platform/caps";
 import { sendPlatformEmail } from "../email/mail";
 import { brandOf, type Brand } from "../../platform/brand";
@@ -51,7 +52,7 @@ import {
 } from "./wallet";
 import { expiryRule } from "./credit-lots";
 import { chargeWhenBonusUsed, grantCardBonus, handleMonthlyEvent } from "./monthly-topup";
-import type { Env } from "../../platform/types";
+import { escapeHtml, type Env } from "../../platform/types";
 
 /** metadata.op_kind of a top-up (Checkout Session and its PaymentIntent)
  *  and of a recharge (PaymentIntent): the Stripe account is shared with
@@ -125,6 +126,8 @@ interface Recharge {
   key: string;
   brand: Brand;
   topUp?: boolean;
+  /** No invoice, though STRIPE_TAX is on (rechargeNow) */
+  noVat?: boolean;
 }
 
 /** Stripe for the wallet, replaced in the checks (no network there). */
@@ -156,9 +159,10 @@ export const walletStripe = {
   async recharge(env: WalletEnv, o: Recharge): Promise<WalletPayment> {
     const stripe = (await late()).getStripe(env as Env);
     const p = rechargeParams(o);
-    const pi = stripeTaxOn(env)
-      ? await (await late()).invoiceCharge(stripe, { customer: o.customer, paymentMethod: o.paymentMethod, cents: o.cents, description: p.description, metadata: p.metadata, key: o.key, taxCode: SAAS_TAX_CODE })
-      : await stripe.paymentIntents.create(p, { idempotencyKey: o.key });
+    const pi =
+      stripeTaxOn(env) && !o.noVat
+        ? await (await late()).invoiceCharge(stripe, { customer: o.customer, paymentMethod: o.paymentMethod, cents: o.cents, description: p.description, metadata: p.metadata, key: o.key, taxCode: SAAS_TAX_CODE, retries: !o.topUp })
+        : await stripe.paymentIntents.create(p, { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
   },
   /** A PaymentIntent as Stripe has it now, with its payment method. */
@@ -274,7 +278,7 @@ export const RECHARGE_BACKOFF_MS = 15 * 60_000;
  *  needs authentication, detached or gone): auto-recharge goes off. */
 export function cardUnusable(err: { type?: string; code?: string; param?: string }): boolean {
   if (err?.type === "StripeCardError") return true;
-  if (["authentication_required", "card_declined", "expired_card", "payment_method_unactivated", "payment_method_not_available", "payment_intent_payment_attempt_failed"].includes(String(err?.code))) return true;
+  if (["authentication_required", "card_declined", "expired_card", "payment_method_unactivated", "payment_method_not_available", "payment_intent_payment_attempt_failed", "invoice_payment_intent_requires_action"].includes(String(err?.code))) return true;
   // The payment method itself is missing, detached or of another customer
   return err?.type === "StripeInvalidRequestError" && (err.param === "payment_method" || /^resource_missing$|^payment_method_/.test(String(err.code)));
 }
@@ -330,18 +334,30 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
   }
   let pi: WalletPayment;
   try {
-    pi = await walletStripe.recharge(env, { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) });
+    const o = { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) };
+    pi = await walletStripe.recharge(env, o).catch(async (e) => {
+      if (!notCharged(e) || cardUnusable(e)) throw e;
+      // The invoice couldn't be made (no address to work out the VAT by, a
+      // balance on the Stripe customer, Stripe Tax off): we hear of it, and
+      // when Stripe surely refused it the founder's wallet is still filled,
+      // without VAT. Anything unclear is tried again with the same key
+      const sure = surelyRefused(e);
+      await alertOwner(
+        env,
+        `recharge_no_invoice:${userId}`,
+        `A recharge without a VAT invoice${sure ? "" : " yet"}`,
+        `<p>User ${escapeHtml(userId)}: ${escapeHtml(String((e as Error)?.message || e).slice(0, 300))}. ${sure ? "Charged without VAT and without an invoice: fix it at Stripe and make the invoice by hand." : "It is tried again every 15 minutes."}</p>`,
+        86400_000
+      );
+      if (!sure) throw e;
+      return walletStripe.recharge(env, { ...o, noVat: true });
+    });
   } catch (e) {
     const err = e as { type?: string; code?: string; param?: string; message?: string };
     // The card can't be charged (declined, needs authentication, detached
     // or gone): off, and the owner hears of it once
     if (cardUnusable(err)) {
       await rechargeFailed(env, userId, claim, err.code || "declined");
-      return "failed";
-    }
-    // No address to tax by and no card country either: off too
-    if (noTaxLocation(err)) {
-      await rechargeFailed(env, userId, claim, "no billing address or card country for VAT; a top-up saves one");
       return "failed";
     }
     console.error("wallet: recharge not sent", String(err?.message || e).slice(0, 200));

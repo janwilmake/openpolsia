@@ -71,7 +71,7 @@ import { isTeamCode } from "../../platform/domain-proof";
 import { resyncCatchallZone } from "./domain-catchall";
 import { pricingV3BillingOn } from "../../platform/pricing";
 import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "../payments/agent-spend";
-import { noTaxLocation, notCharged } from "../payments/stripe-tax";
+import { notCharged } from "../payments/stripe-tax";
 import { invoiceCharge } from "../payments/invoice-charge";
 import { chargeWallet } from "../payments/wallet";
 import { rechargeNow } from "../payments/wallet-stripe";
@@ -432,11 +432,12 @@ async function addPayment(
   p: { reg: RegRow; kind: "purchase" | "renewal" | "refund"; state: "succeeded" | "failed"; cents: number; cost?: number | null; pi?: string | null; forExpiry?: string | null; note?: string; taxCents?: number | null; payer?: string }
 ) {
   // Who paid (migration domain_payment_payer): the given payer (the wallet's owner), else
-  // the registration's founder now; a refund: its charge's payer
+  // the registration's founder now; a refund: its charge's payer, and the VAT in it
   await db
     .prepare(
       `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, note, tax_cents, created_at, user_id)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+         COALESCE(?10, CASE WHEN ?3 = 'refund' AND ?7 IS NOT NULL THEN (SELECT c.tax_cents FROM domain_payment c WHERE c.payment_intent_id = ?7 AND c.kind != 'refund' LIMIT 1) END), ?11,
          COALESCE(CASE WHEN ?3 = 'refund' AND ?7 IS NOT NULL THEN (SELECT c.user_id FROM domain_payment c WHERE c.payment_intent_id = ?7 AND c.kind != 'refund' AND c.user_id IS NOT NULL LIMIT 1) END, ?12))
        ON CONFLICT DO NOTHING`
     )
@@ -621,7 +622,8 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
           customer_update: { address: "auto" as const, name: "auto" as const }
         }
       : {}),
-    payment_intent_data: { metadata: o.metadata, description: o.description, setup_future_usage: "off_session" as const },
+    // (net_cents: vatOf)
+    payment_intent_data: { metadata: tax ? { ...o.metadata, net_cents: String(o.cents) } : o.metadata, description: o.description, setup_future_usage: "off_session" as const },
     metadata: o.metadata,
     invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
     custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at Cloudflare in your name right after payment. Not refundable once registered; refunded at once if registration fails.`.slice(0, 1200) } },
@@ -690,6 +692,14 @@ export const domainStripe = {
     const pm = await getStripe(env).paymentMethods.retrieve(paymentMethod);
     return pm.card ? `${pm.card.brand.charAt(0).toUpperCase()}${pm.card.brand.slice(1)} •••• ${pm.card.last4}` : null;
   },
+};
+
+/** The VAT in a domain's payment: said by the invoice charge, or what
+ *  Checkout added to the price. Null: none known. */
+const vatOf = (pi: StripePayment): number | null => {
+  const m = pi.metadata || {};
+  if (m.tax_cents) return Number(m.tax_cents) || 0;
+  return m.net_cents ? Math.max(0, pi.amount_received - Number(m.net_cents)) : null;
 };
 
 /** Stripe Tax on domain payments (STRIPE_TAX=1, the same flag as the plans'). */
@@ -1304,7 +1314,7 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
     await env.DB.prepare(`UPDATE domain_registration SET error = ? WHERE id = ?`).bind(why, over.id).run();
     return refundPurchase(env, { ...over, error: why }, why, { force: true });
   }
-  await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id, taxCents: pi.metadata?.tax_cents ? Number(pi.metadata.tax_cents) : null });
+  await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id, taxCents: vatOf(pi) });
   // The plan again, at payment (it may have ended while the page was open)
   const el = await eligibility(env, claimed.company_id);
   if (!el.ok) return refundPurchase(env, claimed, `the company can't buy domains now: ${el.error}`);
@@ -1958,7 +1968,7 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
   // Paid by hand (the page's Stripe page): the owner's click confirmed this price
   if (pi.metadata?.op_kind === RENEWAL_KIND) await confirmRenewalPrice(env.DB, paid.id);
   await env.DB.prepare(`UPDATE domain_payment SET state = 'succeeded', tax_cents = ? WHERE id = ?`)
-    .bind(pi.metadata?.tax_cents ? Number(pi.metadata.tax_cents) : null, claim.id)
+    .bind(vatOf(pi), claim.id)
     .run();
   if (paid.auto_renew !== 1) {
     const a = await setAutoRenew(env, paid.sandbox === 1, paid.domain, true);
@@ -2322,12 +2332,13 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
         key: `domain-renew-${row.id}-${row.expires_at}-${cents}`
       };
       // VAT by the customer's address (the purchase's Checkout saved it).
-      // It can't be worked out: the renewal is still charged, without VAT,
-      // and we hear of it (losing the founder's domain over our tax setup
-      // would be worse)
+      // The invoice can't be made, whatever the reason: the renewal is still
+      // charged, without VAT, and we hear of it (losing the founder's domain
+      // over our tax setup would be worse; a second payment for the year is
+      // refunded, settleRenewal)
       const pi = await domainStripe.charge(env, { ...o, vat: taxOn(env) }).catch(async (e) => {
-        if (!noTaxLocation(e) || !notCharged(e)) throw e;
-        await alertOwner(env, `domain_tax_calc:${row.id}:${row.expires_at}`, `Domain ${row.domain}: no VAT on its renewal`, `<p>No address to work out the renewal's VAT by; it is charged without VAT.</p>`, DAY);
+        if (!notCharged(e) || cardUnusable(e) || (e as { type?: string })?.type === "StripeIdempotencyError") throw e;
+        await alertOwner(env, `domain_tax_calc:${row.id}:${row.expires_at}`, `Domain ${row.domain}: no VAT on its renewal`, `<p>Its invoice couldn't be made (${escapeHtml(String((e as Error)?.message || e).slice(0, 200))}); it is charged without VAT.</p>`, DAY);
         return domainStripe.charge(env, o);
       });
       if (pi.status === "succeeded") {

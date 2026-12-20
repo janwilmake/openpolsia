@@ -374,10 +374,10 @@ domainStripe.payment = async (_env, id) => {
   if (!p) throw new Error("no such payment " + id);
   return p;
 };
-let taxFails = false;
+let taxFails: any = null;
 domainStripe.charge = async (_env, o) => {
   stripeCalls.push({ op: "charge", args: o });
-  if (o.vat && taxFails) throw Object.assign(new Error("No address to work out the VAT by"), { code: "customer_tax_location_invalid", notCharged: true });
+  if (o.vat && taxFails) throw Object.assign(new Error("no invoice"), { ...taxFails, notCharged: true });
   // By an invoice (invoice-charge.ts): 21% VAT on top
   const vat = o.vat ? Math.round(o.cents * 0.21) : 0;
   if (chargeMode === "declined") throw Object.assign(new Error("Your card was declined."), { type: "StripeCardError", code: "card_declined" });
@@ -2061,20 +2061,29 @@ await test("STRIPE_TAX on the off-session renewal: charged by an invoice with th
   cf.registrations.delete("mybakery.com");
   await refreshRegistrations(env);
   assert.equal(stripeCalls.filter((c) => c.op === "refund" && c.args.paymentIntent === pay.payment_intent_id).length, 1);
+  assert.equal(q(db, `SELECT tax_cents FROM domain_payment WHERE kind = 'refund'`)[0].tax_cents, 254, "the refund holds the payment's VAT: the builder share counts neither");
 });
 
-await test("no address to work out the VAT by: the renewal is still charged, without VAT, and we are told", async () => {
+await test("the renewal's invoice can't be made (no address, Stripe Tax off, a balance at Stripe): still charged, without VAT, and we are told; a card that can't be used isn't asked twice", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1, { STRIPE_TAX: "1" });
   await registered(db, env, "mybakery.com", 34);
-  taxFails = true;
+  taxFails = { code: "stripe_tax_inactive", statusCode: 400 };
   try {
     assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+    const other = freshDb();
+    const env2 = envOf(other.d1, { STRIPE_TAX: "1" });
+    await registered(other.db, env2, "gone.com", 34);
+    taxFails = { type: "StripeInvalidRequestError", code: "resource_missing", param: "payment_method", statusCode: 404 };
+    const before = stripeCalls.filter((c) => c.op === "charge").length;
+    assert.equal((await runDomainRenewals(env2)).charged, 0);
+    assert.equal(stripeCalls.filter((c) => c.op === "charge").length, before + 1);
+    stripeCalls.splice(stripeCalls.findLastIndex((c) => c.op === "charge"), 1);
   } finally {
-    taxFails = false;
+    taxFails = null;
   }
   const charges = stripeCalls.filter((c) => c.op === "charge").map((c) => c.args);
   assert.deepEqual(charges.map((c) => [c.cents, !!c.vat]), [[1210, true], [1210, false]]);

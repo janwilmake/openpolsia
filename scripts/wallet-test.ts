@@ -1110,23 +1110,34 @@ await test("STRIPE_TAX on: top-ups' Checkout adds VAT (billing address, tax ids,
   await webhook(env, "charge.dispute.created", { id: "dp_other", object: "dispute", payment_intent: "pi_not_ours", charge: "ch_other", amount: 1000 });
   assert.equal(await balance(d1), 28, "another product's dispute: nothing, and no Stripe read");
 
-  // No address to work out the VAT by, theirs or the card's: auto-recharge off, one email; a top-up by a yes goes to Stripe's page
-  walletStripe.recharge = async () => {
-    throw Object.assign(new Error("No address"), { code: "customer_tax_location_invalid", notCharged: true });
+  // The invoice can't be made. A top-up by a yes: Stripe's page. A recharge Stripe surely refused: charged without VAT, and we hear of it, so the wallet never runs dry for a tax fault
+  db.exec("CREATE TABLE IF NOT EXISTS alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL)");
+  const calls: boolean[] = [];
+  let status = 400;
+  walletStripe.recharge = async (_env, o) => {
+    calls.push(!!o.noVat);
+    if (o.noVat) return pi("pi_novat", { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
+    throw Object.assign(new Error("No address"), { code: "customer_tax_location_invalid", statusCode: status, notCharged: true });
   };
-  emails.length = 0;
+  const alerts = () => db.prepare("SELECT COUNT(*) AS n FROM alert_log WHERE kind = 'recharge_no_invoice:u1'").get() as { n: number };
   assert.equal(await topUpOnCard(env, "u1", 2500, "yes_1"), "page");
   await drawHold(d1, "c1", monthOf(Date.now()), 26 * M);
-  assert.equal(await rechargeNow(env, "u1"), "failed");
-  assert.equal((await walletSettings(d1, "u1")).autoOn, false);
-  assert.equal(emails.filter((e) => /Auto-recharge failed/.test(e.subject)).length, 1);
-  assert.match(emails.find((e) => /Auto-recharge failed/.test(e.subject))!.text, /no billing address or card country for VAT/);
+  // Unclear (Stripe's own error): not charged another way, the same key again later
+  status = 500;
+  calls.length = 0;
+  assert.equal(await rechargeNow(env, "u1"), "skipped");
+  assert.deepEqual([calls, alerts().n], [[false], 1]);
+  status = 400;
+  calls.length = 0;
+  assert.equal(await rechargeNow(env, "u1", Date.now() + 16 * 60_000), "charged");
+  assert.deepEqual(calls, [false, true]);
+  assert.equal((await walletSettings(d1, "u1")).autoOn, true, "never off for our fault");
 });
 
 await test("a saved card charged with VAT: one Stripe invoice (VAT on top, our metadata on the payment before it is paid), voided when the card is declined, never paid twice by a retry", async () => {
   const { invoiceCharge } = await import("../src/capabilities/payments/invoice-charge");
   // Stripe as far as it goes: an idempotency key answers as the first time
-  const fake = (o: { address?: any; card?: any; rate?: number; due?: number; decline?: boolean; lostPay?: boolean; noLocation?: boolean } = {}) => {
+  const fake = (o: { address?: any; card?: any; rate?: number; due?: number; decline?: boolean; lostPay?: boolean; noLocation?: boolean; metaFails?: boolean; needs3ds?: boolean } = {}) => {
     const log: string[] = [];
     const keys = new Map<string, any>();
     const payment: any = { id: "pi_inv", status: "requires_payment_method", metadata: {} };
@@ -1157,6 +1168,7 @@ await test("a saved card charged with VAT: one Stripe invoice (VAT on top, our m
           const out = await once(k, "pay", () => {
             assert.equal(payment.metadata.user_id, "u1", "the webhook knows it before it is paid");
             assert.deepEqual(p, { payment_method: "pm_1", off_session: true });
+            if (o.needs3ds) throw Object.assign(new Error("requires action"), { type: "StripeInvalidRequestError", code: "invoice_payment_intent_requires_action", statusCode: 400 });
             if (o.decline) throw Object.assign(new Error("declined"), { type: "StripeCardError", code: "card_declined" });
             payment.status = "succeeded";
             payment.amount_received = inv.total;
@@ -1171,7 +1183,13 @@ await test("a saved card charged with VAT: one Stripe invoice (VAT on top, our m
         voidInvoice: async () => (log.push("void"), inv)
       },
       invoiceItems: { create: (p: any, k: any) => once(k, "item", () => (assert.deepEqual([p.invoice, p.tax_behavior, p.tax_code], ["in_1", "exclusive", "txcd_10103001"]), (inv.items += p.amount))) },
-      paymentIntents: { update: async (_id: string, p: any) => Object.assign(payment.metadata, p.metadata), retrieve: async () => payment }
+      paymentIntents: {
+        update: async (_id: string, p: any) => {
+          if (o.metaFails) throw Object.assign(new Error("connection"), { type: "StripeConnectionError" });
+          return Object.assign(payment.metadata, p.metadata);
+        },
+        retrieve: async () => payment
+      }
     };
     return { api, log, payment };
   };
@@ -1192,15 +1210,30 @@ await test("a saved card charged with VAT: one Stripe invoice (VAT on top, our m
   s = fake({ card: { billing_details: { address: { country: "US", postal_code: "94103" } }, card: { country: "US" } } });
   await invoiceCharge(s.api, o);
   assert.equal(s.log[0], 'address {"country":"US","postal_code":"94103"}');
-  // None at all, or Stripe can't place it: nothing charged, and said so
-  for (const bad of [fake({ card: {} }), fake({ address: { country: "US" }, noLocation: true })]) {
+  // The postal code without a country on the card's address: both kept
+  s = fake({ card: { billing_details: { address: { country: null, postal_code: "94103" } }, card: { country: "US" } } });
+  await invoiceCharge(s.api, o);
+  assert.equal(s.log[0], 'address {"country":"US","postal_code":"94103"}');
+  // None at all, a country that isn't enough (nothing saved), or Stripe can't place it: nothing charged, and said so
+  for (const bad of [fake({ card: {} }), fake({ card: { card: { country: "US" } } }), fake({ address: { country: "US" }, noLocation: true })]) {
     await assert.rejects(invoiceCharge(bad.api, o), (e: any) => e.notCharged === true && e.code === "customer_tax_location_invalid");
-    assert.ok(!bad.log.includes("pay"));
+    assert.ok(!bad.log.includes("pay") && !bad.log.some((l) => l.startsWith("address")));
   }
   // Declined: no open invoice left
   s = fake({ address: { country: "NL" }, decline: true });
   await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.type === "StripeCardError" && !e.notCharged);
   assert.deepEqual(s.log, [...steps, "void"]);
+  // 3D Secure needed: the same
+  s = fake({ address: { country: "NL" }, needs3ds: true });
+  await assert.rejects(invoiceCharge(s.api, o));
+  assert.deepEqual(s.log, [...steps, "void"]);
+  // Our metadata didn't get on the payment: not paid; voided, unless the same key comes again for it
+  s = fake({ address: { country: "NL" }, metaFails: true });
+  await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.notCharged === true);
+  assert.deepEqual(s.log, ["invoice", "item", "finalize", "void"]);
+  s = fake({ address: { country: "NL" }, metaFails: true });
+  await assert.rejects(invoiceCharge(s.api, { ...o, retries: true }));
+  assert.deepEqual(s.log, ["invoice", "item", "finalize"]);
   // An old credit at Stripe would pay part of it: not charged
   s = fake({ address: { country: "NL" }, due: 1000 });
   await assert.rejects(invoiceCharge(s.api, o), (e: any) => e.notCharged === true);
