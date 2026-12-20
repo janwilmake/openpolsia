@@ -51,6 +51,7 @@ import { forAiAgenciesPage } from "./for-ai-agencies";
 import { forTeamsPage } from "./for-teams";
 import { doorPages, hiringPage, smbPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
+import { chatgptWebsitePage } from "./chatgpt-website";
 import { claudeWebsitePage } from "./claude-website";
 import { helpPage } from "./help";
 import { alternativesPages } from "./alternatives";
@@ -409,6 +410,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   ...alternativesPages(FOOTER),
   // "Can Claude build my website, put it on my domain and take payments?": three ways, two without us (claude-website.ts)
   "/can-claude-build-a-website": claudeWebsitePage(FOOTER),
+  // The same question for ChatGPT, which has its own host (chatgpt-website.ts)
+  "/can-chatgpt-build-a-website": chatgptWebsitePage(FOOTER),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
   "/works-with": worksWithPage(FOOTER),
   // Each capability next to the product founders use otherwise (compare.ts)

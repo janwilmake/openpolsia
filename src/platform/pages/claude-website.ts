@@ -47,10 +47,11 @@ const FAQ: [string, string][] = [
   ["Who owns the site, the domain and the Stripe account?", "You do. The domain and the Stripe account are in your name, and Stripe pays out to your bank. The code is in a Git repo you can clone."],
   ["When is OpenPolsia the wrong choice?", "When you sell a lot and only want to pay Stripe's fees, when you want a ready-made system for a large shop, or when you already have a host you like."],
   ["What does OpenPolsia cost?", "{{COST_LINE}} On sales: {{FEE_SALES}}. Your Claude plan is separate."],
-  ["Does this work in ChatGPT too?", 'The website and the domain do. Setting up payments doesn\'t work in ChatGPT yet. See <a href="/chatgpt">ChatGPT</a>.']
+  ["Does this work in ChatGPT too?", 'Yes, and on a paid plan ChatGPT also has its own way to put a site online. See <a href="/can-chatgpt-build-a-website">the same question for ChatGPT</a>.']
 ];
 
-const CSS = `
+/** Also chatgpt-website.ts's */
+export const AI_WEBSITE_CSS = `
 .cw-top{padding:72px 0 0}
 .cw-top h1{font-size:clamp(32px,4.4vw,50px);line-height:1.08;max-width:24ch}
 .cw-top .ctas{margin-top:24px}
@@ -92,7 +93,7 @@ export function claudeWebsitePage(footer: FooterLinks): string {
     description,
     body,
     footer,
-    css: CSS,
+    css: AI_WEBSITE_CSS,
     ld: [appLd(PATH, description), faqLd(FAQ)]
   });
 }
