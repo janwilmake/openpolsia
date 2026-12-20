@@ -26,6 +26,7 @@
 import { BUILDER_SHARE_BPS, BUILDER_SHARE_MONTHS, PRICING_V3_START } from "../../platform/pricing";
 import { usdPerUnit } from "../ads/ads-fx";
 import type { Env } from "../../platform/types";
+import { decimalsOf } from "./money";
 
 const MICROS = 1_000_000;
 
@@ -66,8 +67,6 @@ export function shareWindow(handedOverAt: string): [number, number] | null {
  *  standard card price: basis points of the amount plus a fixed part in
  *  the currency's smallest unit) */
 export const STRIPE_COST = { bps: 290, fixed: 30 } as const;
-/** Currencies without cents (Stripe's list, the ones our founders can sell in) */
-const ZERO_DECIMAL = new Set(["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"]);
 
 /** Our revenue from one company in [from, to) of one month (USD), by source. */
 export async function companyRevenue(db: D1Database, companyId: string, month: string, from: number, to: number): Promise<ShareDetail> {
@@ -97,7 +96,7 @@ export async function companyRevenue(db: D1Database, companyId: string, month: s
   )) {
     const cur = String(r.currency).toLowerCase();
     const n = (Number(r.n) || 0) - (rebates.get(cur) ?? 0);
-    if (n > 0) feeUsd += (n / (ZERO_DECIMAL.has(cur) ? 1 : 100)) * (await usdPerUnit(cur).catch(() => 0));
+    if (n > 0) feeUsd += (n / 10 ** decimalsOf(cur)) * (await usdPerUnit(cur).catch(() => 0));
   }
   const one = async (sql: string, ...v: unknown[]) => Number((await q<{ n: number }>(sql, ...v))[0]?.n) || 0;
   const markupUsd = (await one(`SELECT amount AS n FROM company_usage WHERE company_id = ? AND month = ? AND app = '' AND metric = 'markup_usd'`, companyId, month)) * part;
