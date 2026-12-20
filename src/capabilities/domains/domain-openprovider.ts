@@ -222,12 +222,12 @@ async function finish(env: Env, row: TransferInRow, now = Date.now()): Promise<"
   const mine = live?.company_id === row.company_id && !!live.imported_at;
   if (!mine) {
     // Put on another company by hand meanwhile: this request is over
-    if (live) {
+    if (live?.state === "registered") {
       await fail(env, row.id, `${row.domain} couldn't be moved to this company.`);
       return "done";
     }
     if (row.state === "failed" && !(await env.DB.prepare(`SELECT 1 AS x FROM domain_transfer_in t WHERE id = ? AND ${ZONE_STILL_THEIRS}`).bind(row.id).first())) {
-      await alertOwner(env, `domain_transfer_in_zone:${row.id}`, `${row.domain} is in our Openprovider account, and its DNS is another company's now`, `<p>Company ${escapeHtml(row.company_id)} asked to move it in on ${escapeHtml(row.created_at)}. Check whose it is, then import it (POST /admin/api/domains/import).</p>`, 3 * DAY);
+      await alertOwner(env, `domain_transfer_in_zone:${row.id}`, `${row.domain} is in our Openprovider account, and its DNS isn't that company's any more`, `<p>Company ${escapeHtml(row.company_id)} asked to move it in on ${escapeHtml(row.created_at)}. Check whose it is, then import it (POST /admin/api/domains/import).</p>`, 3 * DAY);
       return "busy";
     }
     // Only to the owner who asked, in the company they asked for
@@ -285,12 +285,12 @@ export async function transferInTick(env: Env, now = Date.now()): Promise<void> 
     if (row.state === "failed") continue;
     const age = now - Date.parse(row.created_at);
     if (r === "missing" && age > NO_ANSWER_MS) {
-      // Accepted there and gone again: the registry refused it. Never heard: it may still arrive
+      // Accepted there and not to be seen: the registry refused it, as far as we know. Looked for a week more either way
       const heard = row.state === "requested";
       const text = heard
-        ? `The registry didn't accept the move of ${row.domain}: it is still at your old registrar. Check the transfer code and the transfer lock there, then try again.`
+        ? `The registry didn't accept the move of ${row.domain}: as far as we can see it is still at your old registrar. Check the transfer code and the transfer lock there, then try again. If it arrives after all, we email you.`
         : `We got no answer about the move of ${row.domain}, and it isn't here: as far as we can see it is still at your old registrar. Check the transfer code there and try again. If it arrives after all, we email you.`;
-      const f = await fail(env, row.id, text, !heard);
+      const f = await fail(env, row.id, text, true);
       if (f) await emailFounder(env, { domain: row.domain, company_id: row.company_id, user_id: row.user_id }, `${row.domain} didn't move`, [text], `domain-move-in-failed-${row.id}`).catch(() => false);
     } else if (r === "busy" && age > 2 * DAY) {
       await alertOwner(env, `domain_transfer_in_slow:${row.id}`, `Move in of ${row.domain} takes long`, `<p>Asked ${escapeHtml(row.created_at)}, still not on its company. Stuck for good: close it (POST /admin/api/domains/transfer-in-close).</p>`, DAY);
@@ -300,11 +300,11 @@ export async function transferInTick(env: Env, now = Date.now()): Promise<void> 
 
 /** The platform's owner closes a request that will never end (it holds up
  *  deleting and handing over the company). Nothing changes at Openprovider. */
-export async function closeTransferIn(env: Env, body: Record<string, unknown>): Promise<{ ok: true; closed: string; company: string } | { ok: false; error: string; status: number }> {
+export async function closeTransferIn(env: Env, body: Record<string, unknown>): Promise<{ ok: true; closed: string; company: string; note: string } | { ok: false; error: string; status: number }> {
   const domain = String(body.domain ?? "").trim().toLowerCase();
   const row = await env.DB.prepare(`SELECT * FROM domain_transfer_in WHERE domain = ? AND state IN ('started', 'requested')`).bind(domain).first<TransferInRow>();
   const closed = row && (await fail(env, row.id, `The move of ${domain} was stopped. Ask us if you don't know why.`));
-  return closed ? { ok: true, closed: domain, company: closed.company_id } : { ok: false, error: "No open move of that domain.", status: 404 };
+  return closed ? { ok: true, closed: domain, company: closed.company_id, note: "The founder got no email. Check that the domain isn't in our Openprovider account, now and in a week: if it is, import it or turn its auto-renew off there." } : { ok: false, error: "No open move of that domain.", status: 404 };
 }
 
 /** A company's requests that are open, or failed in the last week (the page). */
@@ -360,7 +360,7 @@ export async function carryOutRenewals(env: Env, now = Date.now()): Promise<numb
       if (r.ok) await env.DB.prepare(`UPDATE domain_registration SET renew_accepted_for = ?1, renew_accepted_at = ?2 WHERE id = ?3`).bind(row.expires_at, iso(now), row.id).run();
       else {
         if (r.error?.code === OP_TOO_EARLY) continue;
-        const unclear = r.status === 0 || r.status === 408 || r.status >= 500;
+        const unclear = r.error?.code !== OP_NOT_SENT && (r.status === 0 || r.status === 408 || r.status >= 500);
         if (unclear) await env.DB.prepare(`UPDATE domain_registration SET renew_next_at = ?1 WHERE id = ?2`).bind(iso(now + DAY), row.id).run();
         const short = r.error?.code !== undefined && OP_NO_BALANCE.has(r.error.code);
         await alertOwner(

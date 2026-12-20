@@ -311,15 +311,19 @@ await test("a move never holds a company for good: imported elsewhere by hand, r
   older("domain_transfer_in", 5 * 60_000, "1=1");
   await transferInTick(env);
   assert.deepEqual([move("bakker.nl").state, reg("bakker.nl").company_id], ["failed", "c2"]);
-  // Accepted, then refused by the registry: not "no answer", and nobody else is held up
+  // Accepted, then refused by the registry: said so
   reset();
   op.transfer = "REQ";
   await ask();
   op.domains[0].status = "FAI";
   older("domain_transfer_in", 20 * 60_000, "1=1");
   await transferInTick(env);
-  assert.deepEqual([move("bakker.nl").state, move("bakker.nl").no_answer], ["failed", 0]);
+  assert.deepEqual([move("bakker.nl").state, move("bakker.nl").no_answer], ["failed", 1]);
   assert.match(move("bakker.nl").error, /registry didn't accept/);
+  // (only listed late: still theirs)
+  op.domains[0].status = "ACT";
+  await transferInTick(env);
+  assert.equal(reg("bakker.nl")?.company_id, "c1");
   reset();
   op.transfer = "REQ";
   await ask();
