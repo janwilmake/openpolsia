@@ -17,6 +17,15 @@ const HOLD_MS = 40 * 60_000; // Stripe's checkout lasts 30 minutes; 10 more for 
 const CHECKOUTS_PER_VISITOR_DAY = 20;
 const OPEN_PER_VISITOR = 2; // checkouts holding stock at once
 const PRODUCTS = new Map(ITEMS.map((p) => [p.id, p]));
+// A mistake in config.js stops the app here, before it sells the wrong thing
+const wrong = (id, why) => { throw new Error(`config.js, "${id}": ${why}`); };
+for (const p of config.products) if (p.options && ("amount" in p || "stock" in p)) wrong(p.id, "amount and stock go on its options, not on the product");
+for (const i of ITEMS) {
+  if (!Number.isInteger(i.amount) || i.amount < 1) wrong(i.id, "amount must be a whole number of cents");
+  if (i.stock !== null && !(Number.isInteger(i.stock) && i.stock >= 0)) wrong(i.id, "stock must be a number, or null for made to order");
+}
+const ids = config.products.flatMap((p) => [p.id, ...(p.options || []).map((o) => o.id)]);
+ids.forEach((id, n) => { if (!id || ids.indexOf(id) !== n) wrong(id, "each product and option needs an id of its own"); });
 export class App extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);

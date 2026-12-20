@@ -13,9 +13,9 @@ Rules:
 
 ## Build and test
 
-1. Ask the founder in one message: each product (name, one line, price, how many they have; none for made to order; sizes or colours: each with its own price and number), the photos (their own, one or more per product, the first is the one in the catalogue; make photos over about 1600 px wide smaller first when you have a shell, or the page is slow on a phone: `uploadFiles` or `uploadLink` to apps/shop/images/, or `writeFile` with fromUrl from their current shop), the countries they ship to, the shipping options with their prices and days, when orders ship, who gets the order emails and may open the orders page (their address from `whoami`), and whether prices include VAT (their words for the price note). Write the four files to apps/shop/ and fill in config.js (`brand`: the line from the company's "Brand" document). Photos matter most here: show them as they are, and never write that something is handmade, natural or one of a kind unless the founder says so. They also sell downloads: that is a second app, downloads.md in apps/downloads/, linked from the website.
+1. Ask the founder in one message: each product (name, one line, price, how many they have; none for made to order; sizes or colours: each with its own price and number), the photos (their own, one or more per product, the first is the one in the catalogue; make photos over about 1600 px wide smaller first when you have a shell, or the page is slow on a phone: `uploadFiles` or `uploadLink` to apps/shop/images/, or `writeFile` with fromUrl from their current shop), the countries they ship to, the shipping options with their prices and days, when orders ship, who gets the order emails and may open the orders page (their address from `whoami`), and whether prices include VAT (their words for the price note). Write the four files to apps/shop/ and fill in config.js (`brand`: the line from the company's "Brand" document). Photos matter most here: show them as they are, and never write that something is handmade, natural or one of a kind unless the founder says so. They also sell downloads: a second app, "downloads", linked from the website (downloads.md, with apps/downloads/ and "downloads" wherever it says apps/shop/ and "shop").
 2. The legal pages first when they aren't there (legal.md: terms, privacy, refunds with the goods variant, imprint); put their addresses in `legal`, and in `withdrawal` the refunds page's withdrawal text with the model form and the company's name, address and email (every order confirmation carries it). Neither may stay empty for real sales.
-3. `deployApp` "shop". `testApp` "/" (the products, prices, shipping costs) and "/p/<id>" (a product's own page). `testAppWrite` POST /checkout with contentType application/x-www-form-urlencoded and body `qty_<id>=1` (for a product's id in config, or an option's id when it has options): a 303 to checkout.stripe.com. An empty order gives 400, more than in stock 409.
+3. `deployApp` "shop". `testApp` "/" (the products, prices, shipping costs) and "/p/<id>" (a product's own page); a mistake in config.js makes every page fail, and `appLogs` says which. `testAppWrite` POST /checkout with contentType application/x-www-form-urlencoded and body `qty_<id>=1` (for a product's id in config, or an option's id when it has options): a 303 to checkout.stripe.com. An empty order gives 400, more than in stock 409.
 4. `testAppWrite` {app: "shop", type: "checkout.session.completed", synthetic: true}: the order is paid (a synthetic event has no address: "(no address)" is expected). `queryAppDb` env preview `SELECT no, email, items, total, status FROM orders`; `appLogs emails` env preview shows the buyer's and the founder's emails (the preview really sends them; test buyers with an example.com address: logged, not sent). `testApp` "/admin" gives a 303 to the sign-in (the founder signs in there).
 5. `screenshotPage` app "shop" desktop and phone (the start-my-business skill's visual check), then show the founder the preview: they order once with card 4242 4242 4242 4242.
 6. Live: `stripeStatus` says live payments are ready (else `setupPayments` first, SKILL.md step 3). With the founder's yes: `promoteApp` "shop", and a "Shop" link on the website to its live address. Product photos are documents and go live with it.
@@ -88,7 +88,8 @@ export default {
 import config from "./config.js";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-export const money = (cents) => new Intl.NumberFormat("en", { style: "currency", currency: config.currency }).format(cents / 100);
+const UNIT = /^(bif|clp|djf|gnf|jpy|kmf|krw|mga|pyg|rwf|vnd|vuv|xaf|xof|xpf)$/i.test(config.currency) ? 1 : 100; // yen have no cents
+export const money = (cents) => new Intl.NumberFormat("en", { style: "currency", currency: config.currency }).format(cents / UNIT);
 export const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 export const itemsText = (items) => items.map((i) => `${i.qty} x ${i.name} (${money(i.amount)})`).join("\n");
 
@@ -117,7 +118,7 @@ ${FONT ? `<link rel="stylesheet" href="${esc(FONT)}">` : ""}<style>${CSS}</style
 // What can be ordered: a product, or each of its options (a size, a colour) with its own id, price and stock
 const itemsOf = (p) => (p.options ? p.options.map((o) => ({ ...o, label: o.name, name: `${p.name}, ${o.name}` })) : [p]);
 export const ITEMS = config.products.flatMap(itemsOf);
-const photos = (p) => p.images || (p.image ? [p.image] : []);
+const photos = (p) => [].concat(p.images || p.image || []).map((i) => (/^(https:\/)?\//.test(i) ? i : "/" + i));
 
 // A product's price, what is left(id) and how many: one line, or one per option
 const choose = (p, left, value) => itemsOf(p).map((i) => {
@@ -134,14 +135,14 @@ const orderFoot = () => {
 };
 
 export function homePage(url, left, errors, status) {
-  const cards = config.products.map((p) => `<div class="p"><a href="/p/${esc(p.id)}">${photos(p)[0] ? `<img src="${esc(photos(p)[0])}" alt="${esc(p.name)}" loading="lazy">` : ""}<b>${esc(p.name)}</b></a><br>${esc(p.description || "")}${choose(p, left, 0)}</div>`).join("\n");
+  const cards = config.products.map((p) => `<div class="p"><a href="/p/${encodeURIComponent(p.id)}">${photos(p)[0] ? `<img src="${esc(photos(p)[0])}" alt="${esc(p.name)}" loading="lazy">` : ""}<b>${esc(p.name)}</b></a><br>${esc(p.description || "")}${choose(p, left, 0)}</div>`).join("\n");
   return page(config.shop, `${LOGO}<h1>${esc(config.shop)}</h1>${config.intro ? `<p>${esc(config.intro)}</p>` : ""}${errors ? `<p class="err">${errors}</p>` : ""}
 <form method="post" action="/checkout"><div class="grid">${cards}</div>${orderFoot()}</form>`, status, undefined, meta(url, config.intro, config.products.flatMap(photos)[0]));
 }
 
 // One product: all its photos, its details and its own order form
 export function productPage(url, left, id) {
-  const p = config.products.find((x) => x.id === id);
+  const p = config.products.find((x) => encodeURIComponent(x.id) === id);
   if (!p) return page(config.shop, '<p>This product is not in the shop (any more).</p><p><a href="/">To the shop</a></p>', 404);
   return page(`${p.name} | ${config.shop}`, `${LOGO}<p><a href="/">&larr; ${esc(config.shop)}</a></p><div class="one"><div class="photos">${photos(p).map((i) => `<img src="${esc(i)}" alt="${esc(p.name)}">`).join("")}</div>
 <form method="post" action="/checkout"><h1>${esc(p.name)}</h1><p>${esc(p.description || "")}</p>${p.details ? `<p>${esc(p.details).replace(/\n/g, "<br>")}</p>` : ""}${choose(p, left, p.options ? 0 : 1)}${orderFoot()}<p><small>More than one thing? <a href="/">Order from the shop's page</a>.</small></p></form></div>`, 200, undefined, meta(url, p.description, photos(p)[0]));

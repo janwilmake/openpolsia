@@ -174,6 +174,30 @@ await test("shop: sizes have their own price and stock, and reach Stripe, the or
   assert.match(await (await t.req("/admin", { cookie })).text(), /Print, A4: 0 left &middot; Print, A3: made to order/);
 });
 
+await test("shop: a mistake in config.js stops the app with what is wrong, before it sells anything; yen have no cents; odd ids and photo paths work", async () => {
+  const print = '{ id: "print", name: "Print", amount: 1500, stock: null }';
+  const shop = (product: string, currency = "eur") => setup("shop", { ...FILES, "config.js": CONFIG.replace(print, product).replace('currency: "eur"', `currency: "${currency}"`) });
+  for (const bad of [
+    '{ id: "print", name: "Print", amount: 1500 }',
+    '{ id: "print", name: "Print", amount: 15.5, stock: 1 }',
+    '{ id: "print", name: "Print", options: [{ id: "a4", name: "A4", amount: 1500 }] }',
+    '{ id: "print", name: "Print", options: [{ id: "a4", name: "A4", stock: 3 }] }',
+    '{ id: "print", name: "Print", stock: 3, options: [{ id: "a4", name: "A4", amount: 1500, stock: 3 }] }',
+    '{ id: "print", name: "Print", options: [{ id: "mug", name: "A4", amount: 1500, stock: 3 }] }'
+  ]) {
+    const t = await shop(bad);
+    const said = await t.req("/").then(async (r) => `${r.status} ${await r.text()} ${(await t.logs()).join(" ")}`, (e) => String(e));
+    assert.match(said, /config\.js, "/, `${bad}: ${said.slice(0, 300)}`);
+  }
+  const t = await shop('{ id: "art print é", name: "Print", amount: 1500, stock: null, image: "images/a.jpg" }', "jpy");
+  const home = await (await t.req("/")).text();
+  const link = home.match(/href="(\/p\/art[^"]+)"/)![1];
+  const page = await t.req(link);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes("¥1,500") && html.includes('src="/images/a.jpg"'));
+});
+
 await test("shop: wrong orders come back: nothing chosen, a bad quantity, more than left; the last piece goes once; other sites refused", async () => {
   const t = await shop();
   for (const [fields, status, re] of [
