@@ -49,7 +49,7 @@ export async function createOrGetCustomer(
 // office, NL and EU OSS registrations, default tax code). Prices are
 // exclusive of VAT. Checkout asks for the billing address
 // (kept on the customer, so off-session recharges can be taxed) and a tax
-// id: an EU business with a valid VAT id gets the reverse charge.
+// id: a business in another EU country than the Netherlands with a valid VAT id gets the reverse charge.
 // Founders' own sales (Connect accounts) are not touched: their tax is
 // their own setup.
 
