@@ -908,13 +908,19 @@ await test("another company's old DNS on the name goes once it is registered, ne
     db.exec(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('nieuw.nl', 'c2', 'registrar', 'z1', 'dns-move', '2026-01-01')`);
     op.records = [{ id: "mx1", type: "MX", name: "nieuw.nl", content: "mail.other.example" }];
   };
-  for (const [register, stays] of [["REQ", false], ["ACT", false], [366, true], [310, true], ["dead", true]] as const) {
+  for (const [register, stays] of [["REQ", true], ["ACT", false], [366, true], [310, true], ["dead", true]] as const) {
     reset();
     theirs();
     op.register = register;
     await paid();
     assert.equal(q(`SELECT * FROM owned_zone WHERE zone = 'nieuw.nl' AND company_id = 'c2'`).length, stays ? 1 : 0, String(register));
     assert.equal(op.calls.some((c) => c.method === "UNRECORD" || c.method === "UNZONE"), !stays, String(register));
+    if (register === "REQ") {
+      op.domains[0].status = "ACT";
+      await followRegistration(env, reg("nieuw.nl"), Date.now() + 3600_000);
+      assert.equal(reg("nieuw.nl").state, "registered");
+      assert.equal(q(`SELECT * FROM owned_zone WHERE zone = 'nieuw.nl' AND company_id = 'c2'`).length, 0, "registered later");
+    }
   }
 });
 
