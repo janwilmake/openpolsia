@@ -361,6 +361,8 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   // VAT is paid once, with the credit (Jan, 20 Dec 2026): the ads' terms and the skill promise no VAT or invoice of their own
   for (const f of ["public/terms-2027-02-01.html", "public/privacy-2027-02-01.html", "skills/run-ads/SKILL.md"]) assert.doesNotMatch(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /VAT on ads is charged|VAT is invoiced|VAT included|invoices? for (ads|what ran)|plus VAT where it applies/i, f);
   assert.match(readFileSync(join(ROOT, "public/terms-2027-02-01.html"), "utf8"), /Where VAT applies, you pay it once, when you add credit/);
+  // Where it comes on top (§10), and who pays none: never every EU business, a Dutch one does
+  assert.match(readFileSync(join(ROOT, "public/terms-2027-02-01.html"), "utf8").replace(/\s+/g, " "), /Our prices exclude VAT\. .* business in another EU country than the Netherlands/);
   assert.match(flat, /If you are a consumer, you may go to the courts of the country where you live/);
   assert.match(flat, /report form/);
   assert.match(terms, /href="\/report"/);
