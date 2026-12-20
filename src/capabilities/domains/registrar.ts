@@ -23,7 +23,8 @@
 // Not in the API (beta): renewals by call, transfers out, contact updates.
 // Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
 import type { Env } from "../../platform/types";
-import { atOpenprovider, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
+import { CNAME_TARGET } from "./domain-guide";
+import { atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -205,6 +206,12 @@ export async function registerDomain(env: Env, sandbox: boolean, o: { domain: st
     const f = await findRegistrarZone(env, o.domain);
     const z = !f.ok ? null : f.zone || (await createZone(env, o.domain)).result;
     if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { message: "Its DNS zone couldn't be made right now." } };
+    // .de: the registry wants an address in the zone before it registers the name. The record connecting it makes anyway
+    if (endingOf(o.domain)?.zoneFirst) {
+      const have = await listDns(env, z.id);
+      const at = have.ok && (have.result || []).some((r) => r.name.toLowerCase() === o.domain && ["A", "AAAA", "CNAME"].includes(r.type));
+      if (!have.ok || (!at && !(await addDns(env, z.id, { type: "CNAME", name: o.domain, content: CNAME_TARGET, proxied: false, ttl: 1 })).ok)) return { ok: false, status: 503, result: null, error: { message: "Its DNS zone isn't ready yet." } };
+    }
     return opRegister(env, { domain: o.domain, contact: o.contact, nameServers: z.name_servers });
   }
   const p = await registrarPath(env, sandbox, "/registrations");

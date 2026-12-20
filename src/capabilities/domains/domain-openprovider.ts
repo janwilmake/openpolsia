@@ -24,15 +24,15 @@ import { alertOwner } from "../../platform/owner-alert";
 import { recordAudit } from "../../platform/audit";
 import { reserveDailyLimit } from "../../platform/caps";
 import { importRegistration } from "./domain-admin";
-import { cleanBuyName, emailFounder, isoOf, liveReg, NL_TERMS_URL, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
-import { OP_ENDINGS, OP_NO_BALANCE, OP_NOT_SENT, OP_TOO_EARLY, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
+import { cleanBuyName, emailFounder, isoOf, liveReg, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
+import { ENDINGS, endingOf, OP_ENDINGS, OP_NO_BALANCE, OP_NOT_SENT, OP_TOO_EARLY, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
 import { domainRenewalFee, getRegistrarDomain, getRegistration, registrarConfigured } from "./registrar";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const iso = (now = Date.now()) => new Date(now).toISOString();
 
-export const TRANSFER_IN_AGREEMENT = `${NL_TERMS_URL} + transfer-in-2026-12-20`;
+export const TRANSFER_IN_AGREEMENT = `${ENDINGS.nl.termsUrl} + transfer-in-2026-12-20`;
 /** Requests a company may send a day (a wrong code is asked again) */
 export const TRANSFERS_IN_PER_DAY = 10;
 /** Asked without an answer: after this long, not found at Openprovider means it didn't start */
@@ -44,7 +44,7 @@ const LOW_BALANCE = 25;
 
 const configured = (env: Env): boolean => registrarConfigured(env) && openproviderConfigured(env);
 /** ".nl", for the page */
-export const transferInEndings = [...OP_ENDINGS].map((e) => `.${e}`).join(", ");
+export const transferInEndings = Object.keys(ENDINGS).filter((e) => ENDINGS[e].moveIn).map((e) => `.${e}`).join(", ");
 
 export interface TransferInRow {
   id: string;
@@ -79,7 +79,7 @@ export async function transferInView(env: Env, companyId: string, input: unknown
   const c = cleanBuyName(input);
   if ("error" in c) return { domain: String(input ?? "").slice(0, 100), problem: c.error };
   const domain = c.domain;
-  if (!atOpenprovider(domain)) return { domain, problem: `Only ${transferInEndings} domains can move in here for now.` };
+  if (!endingOf(domain)?.moveIn) return { domain, problem: `Only ${transferInEndings} domains can move in here for now.` };
   const live = await liveReg(env.DB, domain);
   if (live) return { domain, problem: live.company_id === companyId ? `${domain} is registered here already.` : `${domain} can't be moved to this company.` };
   const open = await env.DB.prepare(`SELECT company_id FROM domain_transfer_in t WHERE domain = ?1 AND (state IN ('started', 'requested') OR (state = 'failed' AND no_answer = 1 AND created_at > ?2 AND company_id != ?3 AND ${ZONE_STILL_THEIRS})) LIMIT 1`).bind(domain, iso(now - LATE_MS), companyId).first<{ company_id: string }>();
@@ -384,6 +384,6 @@ const endAt = async (env: Env, domain: string): Promise<string | null> => {
 export async function checkOpenproviderBalance(env: Env): Promise<void> {
   if (!openproviderConfigured(env)) return;
   const b = await opBalance(env);
-  if (b === null) await alertOwner(env, "openprovider_silent", "Openprovider doesn't answer us", `<p>The daily look at the balance failed: renewals and moves of .nl domains wait. Check OPENPROVIDER_USERNAME and OPENPROVIDER_PASSWORD, and that API access of that contact is still on.</p>`, 2 * DAY);
-  else if (b < LOW_BALANCE) await alertOwner(env, "openprovider_balance", "Openprovider balance is low", `<p>${b.toFixed(2)} left. Renewals of .nl domains fail without it: top it up in the Openprovider control panel.</p>`, 3 * DAY);
+  if (b === null) await alertOwner(env, "openprovider_silent", "Openprovider doesn't answer us", `<p>The daily look at the balance failed: renewals, purchases and moves of domains there wait. Check OPENPROVIDER_USERNAME and OPENPROVIDER_PASSWORD, and that API access of that contact is still on.</p>`, 2 * DAY);
+  else if (b < LOW_BALANCE) await alertOwner(env, "openprovider_balance", "Openprovider balance is low", `<p>${b.toFixed(2)} left. Renewals and purchases there fail without it: top it up in the Openprovider control panel.</p>`, 3 * DAY);
 }

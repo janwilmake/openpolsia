@@ -21,9 +21,39 @@ import { eppPhone, type CfAnswer, type DomainCheck, type RegistrantContact, type
 
 const API = "https://api.openprovider.eu/v1";
 
-/** The endings registered at Openprovider. One that is added here needs its
- *  registry's rules checked first (who may own one, what the holder accepts). */
-export const OP_ENDINGS = new Set(["nl"]);
+const EEA = "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE IS LI NO".split(" ");
+
+export interface Ending {
+  registry: string;
+  /** What the holder accepts: the registry's own terms */
+  termsUrl: string;
+  /** Countries the holder may live in (country codes); unset: any */
+  holderIn?: string[];
+  /** The holder's first name in full, not a letter */
+  fullName?: boolean;
+  /** Its registry looks at the zone before it registers the name */
+  zoneFirst?: boolean;
+  /** Free to move in, and the paid period stays (domain-openprovider.ts) */
+  moveIn?: boolean;
+}
+/** The endings registered at Openprovider, each with its registry's rules
+ *  (openprovider.help/books/domains, read 20 December 2026). Left out: .es,
+ *  .it, .pt, .se and .dk (an id or tax number of the holder), .ie (a tie to
+ *  Ireland). */
+export const ENDINGS: Record<string, Ending> = {
+  nl: { registry: "SIDN", termsUrl: "https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants", moveIn: true },
+  eu: { registry: "EURid", termsUrl: "https://eurid.eu/en/document-repository/", holderIn: EEA },
+  be: { registry: "DNS Belgium", termsUrl: "https://www.dnsbelgium.be/en/registrars/documents" },
+  de: { registry: "DENIC", termsUrl: "https://www.denic.de/en/domain-terms-and-conditions/", zoneFirst: true },
+  fr: { registry: "Afnic", termsUrl: "https://www.afnic.fr/en/observatory-and-resources/documents-to-consult-or-download/", holderIn: [...EEA, "CH"], fullName: true },
+  at: { registry: "nic.at", termsUrl: "https://www.nic.at/en/terms", fullName: true }
+};
+export const OP_ENDINGS = new Set(Object.keys(ENDINGS));
+/** The rules of a domain's ending; null: not one of Openprovider's. */
+export const endingOf = (domain: string): (Ending & { ending: string }) | null => {
+  const e = domain.toLowerCase().split(".").at(-1)!;
+  return atOpenprovider(domain) ? { ...ENDINGS[e], ending: "." + e } : null;
+};
 
 /** A domain of one of those endings (the registrable name itself). */
 export const atOpenprovider = (domain: string): boolean => {
@@ -282,9 +312,13 @@ export function streetParts(v: string): { street: string; number: string; suffix
 
 /** What the registry would refuse in a holder's details, asked before
  *  anything is paid; null: nothing. */
-export function holderProblem(c: RegistrantContact): string | null {
-  if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return "The .nl registry wants a street address, not a PO box.";
-  if (!streetParts(c.street)) return "Add the house number to the street: the .nl registry needs it.";
+export function holderProblem(c: RegistrantContact, domain: string): string | null {
+  const r = endingOf(domain);
+  if (!r) return null;
+  if (r.holderIn && !r.holderIn.includes(c.countryCode.toUpperCase())) return `A ${r.ending} domain needs a holder with an address in ${r.holderIn.includes("CH") ? "the EU, Iceland, Liechtenstein, Norway or Switzerland" : "the EU, Iceland, Liechtenstein or Norway"}.`;
+  if (r.fullName && c.name.trim().split(/\s+/)[0].replace(/\./g, "").length < 2) return `Write the holder's first name in full: the ${r.ending} registry doesn't take initials.`;
+  if (/\b(postbus|antwoordnummer|p\.? ?o\.? ?box|postfach)\b/i.test(c.street)) return `The ${r.ending} registry wants a street address, not a PO box.`;
+  if (!streetParts(c.street)) return `Add the house number to the street: the ${r.ending} registry needs it.`;
   return null;
 }
 

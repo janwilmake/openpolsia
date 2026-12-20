@@ -89,7 +89,7 @@ import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { CONFIRM_DAYS, askRegistrant, registrantProof, registrantState, type RegistrantProof } from "./registrant-email";
-import { OP_NO_BALANCE, atOpenprovider, holderProblem, opBalance, openproviderOpen, registrarCompany, registrarOf } from "./openprovider";
+import { OP_NO_BALANCE, atOpenprovider, endingOf, holderProblem, opBalance, openproviderOpen, registrarCompany, registrarOf } from "./openprovider";
 import {
   addDns,
   checkDomains,
@@ -187,9 +187,10 @@ export const REGISTRANT_RIGHTS_URL = "https://www.icann.org/resources/pages/bene
 /** What the founder agreed to, stored with the purchase: the DRA's address
  *  and our purchase page's terms (bump when that text changes) */
 export const AGREEMENT_VERSION = `${DRA_URL} + purchase-terms-2026-12-18`;
-/** SIDN's terms between the holder of a .nl domain, its registrar and SIDN */
-export const NL_TERMS_URL = "https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants";
-const agreementOf = (domain: string) => (atOpenprovider(domain) ? `${NL_TERMS_URL} + purchase-terms-nl-2026-12-20` : AGREEMENT_VERSION);
+const agreementOf = (domain: string) => {
+  const r = endingOf(domain);
+  return r ? `${r.termsUrl} + purchase-terms${r.ending.replace(".", "-")}-2026-12-20` : AGREEMENT_VERSION;
+};
 const DAY = 86_400_000;
 
 // ---------- Names ----------
@@ -277,7 +278,7 @@ export const marginText = (domain: string) => `${registrarOf(domain)}'s price + 
 export function notSold(env: Env, domain: string, userEmail: string | null | undefined): string | null {
   return atOpenprovider(domain) && !openproviderOpen(env, userEmail) ? REASONS.extension_not_supported_via_api : null;
 }
-/** The most years a name can be bought for at once (SIDN: one) */
+/** The most years a name can be bought for at once (Openprovider's endings: one) */
 export const maxYears = (domain: string): number => (atOpenprovider(domain) ? 1 : DOMAIN_SALES.maxYears);
 
 const REASONS: Record<string, string> = {
@@ -538,7 +539,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   const c = cleanBuyName(o.name);
   if ("error" in c) return { error: c.error };
   const years = Math.min(maxYears(c.domain), Math.max(1, Math.floor(Number(o.years) || 1)));
-  const nl = atOpenprovider(c.domain);
+  const nl = endingOf(c.domain);
   if (nl) {
     const owner = await env.DB.prepare(`SELECT u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.companyId).first<{ email: string }>();
     const no = notSold(env, c.domain, owner?.email);
@@ -579,7 +580,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
       "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the client confirms their email address first (we email them a link when the founder chooses Buy), the registrar emails them a link of its own after it, and the domain comes along when the company is handed over to them (manageTeam invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant)."
     ),
     note:
-      `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept ${nl ? "the .nl registry's terms" : "Cloudflare's registration agreement"} and pay. An email address not confirmed here before gets a link first. Nothing is bought until they pay. ` +
+      `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept ${nl ? `the ${nl.ending} registry's terms` : "Cloudflare's registration agreement"} and pay. An email address not confirmed here before gets a link first. Nothing is bought until they pay. ` +
       `Price: ${marginText(c.domain)}, one price a year; not refundable once registered. Renews yearly: ${pricingV3BillingOn(env) ? "paid from the company owner's wallet" : "their card is charged"} ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
   };
 }
@@ -796,7 +797,7 @@ export async function startPurchase(
   if (no) return { ok: false, error: `${c.domain} can't be bought: ${no}.` };
   const years = Number(o.form.years);
   const most = maxYears(c.domain);
-  if (!Number.isInteger(years) || years < 1 || years > most) return { ok: false, error: most === 1 ? "A .nl domain is bought for 1 year; it renews every year." : `Years: 1 to ${most}.` };
+  if (!Number.isInteger(years) || years < 1 || years > most) return { ok: false, error: most === 1 ? `A ${endingOf(c.domain)?.ending} domain is bought for 1 year; it renews every year.` : `Years: 1 to ${most}.` };
   if (o.form.agree !== "1") return { ok: false, error: "Tick the box to accept the registration agreement." };
   const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
   const doneUrl = (id: string, done = "paid") => `${page}?done=${done}&purchase=${encodeURIComponent(id)}`;
@@ -828,7 +829,7 @@ export async function startPurchase(
   } else contact = cleanContact(o.form);
   if ("error" in contact) return { ok: false, error: contact.error };
   // What the registry would refuse, before anything is paid
-  const refused = atOpenprovider(c.domain) ? holderProblem(contact.contact) : null;
+  const refused = atOpenprovider(c.domain) ? holderProblem(contact.contact, c.domain) : null;
   if (refused) return { ok: false, error: refused };
   // Whose name: the founder's (default), or the client's (the business's
   // owner, for an agency or a friend building it for them): then their email
@@ -1049,8 +1050,8 @@ export async function agentBuyDomain(
   env: Env,
   o: { userId: string; userEmail: string; companyId: string; domain: string; years: number; origin: string; brand: Brand; price?: number; yes?: boolean }
 ): Promise<Record<string, unknown>> {
-  // The .nl registry's terms are the holder's own to accept, on the page
-  if (atOpenprovider(o.domain)) return { bought: false, url: `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains?buy=${encodeURIComponent(o.domain)}`, why: "A .nl domain is bought on its page: the founder accepts the registry's terms there.", note: "Nothing was charged. Give the founder this link." };
+  // The registry's terms are the holder's own to accept, on the page
+  if (atOpenprovider(o.domain)) return { bought: false, url: `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains?buy=${encodeURIComponent(o.domain)}`, why: `A ${endingOf(o.domain)?.ending} domain is bought on its page: the founder accepts the registry's terms there.`, note: "Nothing was charged. Give the founder this link." };
   if (!(await completeIdentity(env.DB, o.companyId))) return { error: "The company's details (registrant: name, address, phone, email) are incomplete: updateCompany identity first, or give the founder buyUrl." };
   const r = await startPurchase(env, {
     userId: o.userId,
@@ -1542,7 +1543,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
       // read the domains in the body, and one registered minutes ago is on
       // Spamhaus's ZRD list (domain-setup.ts NEW_DOMAIN_QUIET_MS)
       `It is registered in your name at ${registrarCompany(done.domain)} until ${day(done.expires_at) || "next year"}.`,
-      atOpenprovider(done.domain) ? "" : `Cloudflare (the registrar) emails ${done.registrant_email ? "the client a link of its own to confirm their" : "you a link of its own to confirm your"} email address: click that one too, within 15 days, or the domain is suspended.`,
+      atOpenprovider(done.domain) ? `${endingOf(done.domain)!.registry}, the registry, may email ${done.registrant_email ? "the client" : "you"} to check the holder's details: answer it in time, or the domain is suspended.` : `Cloudflare (the registrar) emails ${done.registrant_email ? "the client a link of its own to confirm their" : "you a link of its own to confirm your"} email address: click that one too, within 15 days, or the domain is suspended.`,
       connected?.ok
         ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`}${connected.other ? " now, with and without www" : " now"}: that takes minutes. Your AI can check it (domainStatus).`
         : connected
