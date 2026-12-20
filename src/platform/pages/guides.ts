@@ -51,6 +51,7 @@ import { forAiAgenciesPage } from "./for-ai-agencies";
 import { forTeamsPage } from "./for-teams";
 import { doorPages, hiringPage, smbPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
+import { claudeWebsitePage } from "./claude-website";
 import { helpPage } from "./help";
 import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS, POSTS } from "./blog-posts";
@@ -406,6 +407,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/help": helpPage(FOOTER),
   // OpenPolsia next to Polsia, Lovable and Base44, for who searches them (alternatives.ts)
   ...alternativesPages(FOOTER),
+  // "Can Claude build my website, put it on my domain and take payments?": three ways, two without us (claude-website.ts)
+  "/can-claude-build-a-website": claudeWebsitePage(FOOTER),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
   "/works-with": worksWithPage(FOOTER),
   // Each capability next to the product founders use otherwise (compare.ts)
