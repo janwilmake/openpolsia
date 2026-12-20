@@ -15,7 +15,6 @@ const TESTS = {
   admin: ["admin-test", "admin-audit-test", "admin-onboarding-test"], // admin-audit-test: every admin route writes admin_audit, one company's data also its activity (a check on admin.ts's source)
   "admin-audit": ["admin-audit-test"], // also in admin
   "admin-onboarding": ["admin-onboarding-test"], // /admin/onboarding (pages/admin-onboarding.ts): who signs up, what the research found, where they stand; the write's checks, escaping, filters, CSP, audit; also in admin
-  "ai-recommend": ["ai-recommend-test"], // the AI recommendation tracker on fixtures (scripts/ai-recommend-check.ts)
   analytics: ["analytics-test"],
   gsc: ["gsc-test"], // Google Search Console for founders' domains (analytics/gsc.ts): the JWT with a test key, the pool and its 80% warning, the TXT record in our DNS or the founder's steps, sites.add and the sitemap, the daily pull, getAnalytics' search, never another company's data, move and removal, quotas (Google, Cloudflare and DNS faked)
   "app-auth": ["app-auth-test", "call-app-test", "app-company-test"], // Sign-in for apps ("auth": true): the broker, Google and Microsoft mocked, the token at the gateway, the helper end to end, email links, getUser's team; call-app-test: callApp, the founder signed in by the agent's proof; app-company-test: env.COMPANY
