@@ -1,5 +1,6 @@
 import { walletOverview } from "../../capabilities/payments/wallet";
-import { adminEmails, escapeHtml as esc, type Env } from "../types";
+import { ourEmails } from "../our-emails";
+import { escapeHtml as esc, type Env } from "../types";
 import { usd } from "../monitor";
 import { notEvalCompany, notEvalUser } from "../evals";
 import { mailDomainCount } from "../../capabilities/email/mail-domain";
@@ -19,6 +20,7 @@ import { founders } from "../founder-step";
 import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
 import { startBuilds, type StartBuild } from "../start-build";
 import { retentionReport, type RetentionReport } from "../retention";
+import { mailSearchUrl, recentFounders, type RecentFounder } from "../active-founders";
 import { countryReport, type CountryCounts, type CountryReport } from "../founder-country";
 import { gapReport, type GapReport, type GapRow } from "../business-fit";
 import { skillUseReport, type SkillUseRow } from "../../mcp/mcp-skill-use";
@@ -586,7 +588,7 @@ ${r.companiesUnread ? `<p class="note">${r.companiesUnread} companies not read: 
 <div class="box"><table><thead><tr><th>Week of</th><th>Source</th>${FUNNEL_HEAD}</tr></thead><tbody>${weeks || '<tr><td colspan="8">None yet</td></tr>'}</tbody></table></div>`;
 }
 
-/** Weekly active founders (retention.ts): WAF now, 12 weeks, cohorts, this week's founders (masked). */
+/** Weekly active founders (retention.ts): WAF now, 12 weeks, cohorts. */
 export function retentionSection(r: RetentionReport | null): string {
   const head = `<h2>Weekly active founders</h2>`;
   if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
@@ -605,20 +607,36 @@ export function retentionSection(r: RetentionReport | null): string {
     .filter((c) => c.founders)
     .map((c) => `<tr><td>${esc(c.week)}</td><td>${c.founders}</td><td>${pct(c.w1, c.founders)}</td><td>${pct(c.w2, c.founders)}</td><td>${pct(c.w4, c.founders)}</td></tr>`)
     .join("");
-  const active = r.active
-    .map(
-      (a) =>
-        `<tr><td>${esc(a.email)}</td><td>${esc(a.companies.slice(0, 3).join(", "))}${a.companies.length > 3 ? ` +${a.companies.length - 3}` : ""}</td><td>${a.doingCalls}</td><td>${esc(a.lastTool)} <small>${esc(a.lastAt.slice(5, 16).replace("T", " "))}</small></td><td>${esc(a.client)}</td></tr>`
-    )
-    .join("");
   return `${head}
 <div class="kpis">
 <div class="kpi">WAF, 7 days<b>${r.waf.last7}</b><small>${delta >= 0 ? "+" : ""}${delta} vs ${r.waf.prior7} · ${r.waf.readOnly7} only read</small></div>
 </div>
-<p class="note">Doing: a call that changed something (deploy, write, send, card, domain, payments). Not the owner, evals or trials. JSON: /admin/api/retention · backfill: POST /admin/api/retention/backfill${r.rollup ? "" : " · migration 0067 not applied"}${r.dataSince ? ` · data since ${esc(r.dataSince)}` : ""}</p>
+<p class="note">Doing: a call that changed something (deploy, write, send, card, domain, payments). Not us, evals or trials. JSON: /admin/api/retention · backfill: POST /admin/api/retention/backfill${r.rollup ? "" : " · migration 0067 not applied"}${r.dataSince ? ` · data since ${esc(r.dataSince)}` : ""}</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Doing</th><th>Only read</th><th>Doing calls</th><th></th></tr></thead><tbody>${weeks}</tbody></table></div>
-<div class="box"><table><thead><tr><th>First doing week</th><th>Founders</th><th>W+1</th><th>W+2</th><th>W+4</th></tr></thead><tbody>${cohorts || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>
-<div class="box"><table><thead><tr><th>Active, 7 days</th><th>Companies</th><th>Doing</th><th>Last</th><th>Client</th></tr></thead><tbody>${active || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
+<div class="box"><table><thead><tr><th>First doing week</th><th>Founders</th><th>W+1</th><th>W+2</th><th>W+4</th></tr></thead><tbody>${cohorts || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
+}
+
+/** "20 Dec 20:05" in Amsterdam, the owner's time. */
+const amsterdam = (iso: string) => {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? "" : new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Amsterdam", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t).replace(",", "");
+};
+
+/** Who used their AI in the last 7 days (active-founders.ts), by name and
+ *  address, each with Fastmail's search for our mail with them. */
+export function recentFoundersSection(rows: RecentFounder[] | null): string {
+  const head = `<h2>Active founders, 7 days</h2>`;
+  if (!rows) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
+  const site = (s: RecentFounder["sites"][number]) => (s.live && s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noreferrer noopener">${esc(s.name)}</a>` : `${esc(s.name)} <small>not live</small>`);
+  const body = rows
+    .map(
+      (r) =>
+        `<tr><td>${esc(r.name || "–")}<br><small>${esc(r.email)}</small></td><td>${r.sites.slice(0, 3).map(site).join("<br>") || "<small>no company</small>"}${r.sites.length > 3 ? `<br><small>+${r.sites.length - 3}</small>` : ""}</td><td>${r.calls24h}</td><td>${r.callsAll}</td><td>${esc(amsterdam(r.lastAt))}<br><small>${esc(r.lastTool)} · ${esc(r.client)}</small></td><td>${r.changed ? "yes" : "only read"}</td><td>${r.email ? `<a href="${esc(mailSearchUrl(r.email))}" target="_blank" rel="noreferrer noopener">Mail</a>` : ""}</td></tr>`
+    )
+    .join("");
+  const sum = (k: "calls24h" | "callsAll") => rows.reduce((a, r) => a + r[k], 0);
+  return `${head}
+<div class="box"><table class="who"><thead><tr><th>Founder</th><th>Website</th><th>Calls, 24 h</th><th>All</th><th>Last call</th><th>Changed something</th><th></th></tr></thead><tbody>${body || '<tr><td colspan="7">None yet</td></tr>'}${rows.length > 1 ? `<tr><td><strong>All ${rows.length}</strong></td><td></td><td>${sum("calls24h")}</td><td>${sum("callsAll")}</td><td></td><td>${rows.filter((r) => r.changed).length} yes</td><td></td></tr>` : ""}</tbody></table></div>`;
 }
 
 /** A country's English name, else its code. */
@@ -687,21 +705,22 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       console.error(`${what} failed`, String(e).slice(0, 200));
       return null;
     });
-  const flatFrom = await feeFlatFrom(env);
+  const [flatFrom, ours] = await Promise.all([feeFlatFrom(env), ourEmails(env)]);
   // Everyone's milestones (founder-step.ts), for the sign-up funnel and the onboarding
   const milestonesP = founders(env).then((all) => new Map([...all].map(([id, f]) => [id, f.milestones])));
-  const [signup, steps, brands, campaigns, money, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
-    read("signup funnel", milestonesP.then((milestones) => signupFunnel(db, milestones, PERIOD, Date.now(), adminEmails(env)))),
+  const [signup, steps, brands, campaigns, money, retention, recent, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+    read("signup funnel", milestonesP.then((milestones) => signupFunnel(db, milestones, PERIOD, Date.now(), ours))),
     read(
       "onboarding",
       milestonesP.then((milestones) => {
-        return Promise.all([onboarding(db, milestones, PERIOD, Date.now(), adminEmails(env)), onboarding(db, milestones, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))]);
+        return Promise.all([onboarding(db, milestones, PERIOD, Date.now(), ours), onboarding(db, milestones, PERIOD, Date.now() - PERIOD * 86400_000, ours)]);
       })
     ),
-    read("brand report", brandReport(db, PERIOD, Date.now(), adminEmails(env))),
-    read("campaign report", campaignReport(db, PERIOD, Date.now(), adminEmails(env))),
+    read("brand report", brandReport(db, PERIOD, Date.now(), ours)),
+    read("campaign report", campaignReport(db, PERIOD, Date.now(), ours)),
     read("money per week", moneyByWeek(db)),
     read("retention report", retentionReport(env)),
+    read("active founders", recentFounders(env)),
     read("ideas funnel", ideasFunnel(db)),
     read("start builds", startBuilds(db)),
     read("signup sources", signupSources(db, PERIOD)),
@@ -757,6 +776,7 @@ td:not(:first-child),th:not(:first-child){text-align:right}
 .funnel .wide{width:50%;text-align:left}.funnel .bar{height:18px;border-radius:3px;min-width:2px}
 .kpi small{display:block;color:#555;font-size:12px;margin-top:2px}
 .warn{border:1px solid #e0b4b4;background:#fff6f6;color:#8a1c1c;border-radius:8px;padding:4px 16px;margin:16px 0;font-size:14px}
+table.who td{vertical-align:top}.who td:nth-child(2),.who th:nth-child(2){text-align:left}.who small{color:#777}
 details{border-top:1px solid #e0e0e0;padding:12px 0}details:first-of-type{margin-top:40px}summary{cursor:pointer;font-weight:600}
 ${TIP_CSS}
 ${PIE_CSS}
@@ -775,6 +795,7 @@ ${campaignSection(campaigns)}
 ${startBuildsSection(builds ?? [])}
 ${moneySection(money)}
 ${retentionSection(retention)}
+${recentFoundersSection(recent)}
 ${ideasFunnelSection(ideas)}
 ${more("Where founders come from", signupSourcesSection(sources) + sourceFunnelSection(funnelBySource) + countrySection(countries))}
 ${more("Gaps founders hit", gapSection(gaps))}
