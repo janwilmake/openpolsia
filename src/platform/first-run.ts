@@ -187,7 +187,7 @@ export function interviewMessage(brand: Brand, lang: Lang, ai?: InterviewAi, me?
     ai === "grok-bot"
       ? `With my yes, add the ${b} MCP server yourself, free to start: ${site}/mcp?ref=interview (if that fails: ${site}${addPath("grok-bot")}).`
       : `It opens ${site}${ai ? addPath(ai) : CONNECT_PATH} to connect ${b}, free to start. Put the link under the visual too.`;
-  const text = (links: string[], name = me?.name): string => {
+  const text = (links: string[], name: string | null): string => {
     const about = [name && `The name I picked: ${name} (not bought yet)`, links.length && `My website or social: ${links.join(", ")}`, me?.email && `My ${b} account: ${me.email}`].filter(Boolean).join("\n");
     return `Let's build my business with ${b}. Interview me, make my 7-day plan, then start day 1.${TALK[lang] ? ` ${TALK[lang]}` : ""}
 
@@ -221,10 +221,15 @@ Stuck? A person: ${site}/call
 
 Start now with step 1.`;
   };
-  // Their last links, as many as fit
-  let links = (me?.links ?? []).slice(-MINE_MAX).map(linkInMessage).filter(Boolean);
-  while (links.length && text(links).length > MESSAGE_MAX) links = links.slice(1);
-  return text(links).length > MESSAGE_MAX ? text(links, null) : text(links);
+  // Their last links, as many as fit; no room for the name even without
+  // links: then the links again, without the name
+  const fit = (name: string | null): string => {
+    let links = (me?.links ?? []).slice(-MINE_MAX).map(linkInMessage).filter(Boolean);
+    while (links.length && text(links, name).length > MESSAGE_MAX) links = links.slice(1);
+    return text(links, name);
+  };
+  const named = me?.name ? fit(me.name) : "";
+  return named && named.length <= MESSAGE_MAX ? named : fit(null);
 }
 
 /** /start.md, public: the same interview for an AI that opens the page */

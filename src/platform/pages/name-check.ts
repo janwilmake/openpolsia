@@ -30,7 +30,7 @@ I check the domains here: ${SITE}${NAME_CHECK_PATH}?ref=name-ai`;
 const FAQ: [string, string][] = [
   ["Does this mean I can use the name?", "No. It means we found no registration for that domain. Another business can still use the name, or own it as a trademark. Look in the places under the result, and ask a trademark lawyer when a lot depends on it."],
   ["What does a domain cost in the second year?", "Here, the same as in the first: Cloudflare's price plus 10%. It only changes when the registry or Cloudflare changes its price. Many sellers show a low first year and a higher price after it, so compare the second year."],
-  ["Who sees the name I type?", "The registries of these endings, because your browser asks them directly. We don't get it. Only when you press <b>Start with</b> a name do we take that one name along, to put it in the first message to your AI."],
+  ["Who sees the name I type?", "The registries of these endings, because your browser asks them directly. We don't get the names you check. Only when you press <b>Start with</b> a name do we take that one name along, to put it in the first message to your AI."],
   ["Why don't you show .nl, .co or .io?", "Their registries don't offer a check like this that works from a web page, or allow too few. Your AI can check .co and .io for you once OpenPolsia is connected; .nl not yet."],
   ["Do I have to buy the domain here?", "No. Buy it where you like and connect it: that's free for your website."]
 ];
@@ -151,24 +151,24 @@ export const NAME_SCRIPT = `(function () {
       b.disabled = false;
       var first = list.querySelector("input");
       if (first) { first.checked = true; pick(first.value); }
-      say.textContent = (n ? "No registration found for " + n + " of " + ENDS.length + ". The price is the same in year two." : unknown ? "Not every registry answered." : "All " + ENDS.length + " are taken. Try a second word, such as what you make or your town.");
+      say.textContent = (n ? "No registration found for " + n + " of " + ENDS.length + ". The first year and renewal cost the same." : unknown ? "Not every registry answered." : "All " + ENDS.length + " are taken. Try a second word, such as what you make or your town.");
     });
   });
 })();`;
 
 export function nameCheckPage(footer: FooterLinks): string {
-  const description = "Type a business name and see which domains nobody has registered, with the price for every year, not only the first. What you type isn't sent to us.";
+  const description = "Type a business name and see which domains nobody has registered, with the price for every year, not only the first. We don't get the names you check.";
   const body = `
   <section class="nc"><div class="wrap">
     <h1>Check your business name, and what the domain really costs</h1>
-    <p class="sec-sub">See which domains nobody has registered yet, at a price that stays the same after the first year.</p>
+    <p class="sec-sub">See which domains nobody has registered yet, with the price for every year, not only the first.</p>
     <form id="nc-form" autocomplete="off">
       <label for="nc-name">Your business name</label>
       <input id="nc-name" type="text" maxlength="80" placeholder="Ember &amp; Wick" autocapitalize="words" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-form-type="other" required>
       <button class="btn btn-ink" type="submit">Check</button>
     </form>
     <noscript><p class="small">This check runs in your browser and needs JavaScript.</p></noscript>
-    <p class="small">Your browser asks the domain registries directly. They see the name and your IP address; we don't get the name.</p>
+    <p class="small">Your browser asks the domain registries directly. They see the name and your IP address; we don't get the name, unless you press <b>Start with</b>.</p>
     <div id="nc-out" hidden>
       <p id="nc-say" role="status"></p>
       <ul class="nc-list" id="nc-list"></ul>
@@ -183,7 +183,7 @@ export function nameCheckPage(footer: FooterLinks): string {
   <section class="sec"><div class="wrap">
     <h2>From a name to a business</h2>
     <div class="prose"><ul>
-      <li><b>You sign in</b>, and open your own AI: Claude or Grok. The name goes along.</li>
+      <li><b>You sign in</b>, and open your own AI: Claude or Grok. Stay in this browser and the name goes along.</li>
       <li><b>It asks you a few questions</b>, one at a time, and makes a plan for your first week.</li>
       <li><b>Then it builds your website</b>, and later payments, email and the domain. You approve what goes live. Free to start, no card.</li>
     </ul></div>

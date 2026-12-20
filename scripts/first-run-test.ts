@@ -221,6 +221,16 @@ await test("a name picked on /name-check: one domain in the message, also next t
           const usual = interviewMessage(brand, lang, ai, { links, email: "anna.de.vries@example.com", name: "emberandwickstudio.com" });
           assert.ok(usual.length <= MESSAGE_MAX && usual.includes("\n\nThe name I picked: emberandwickstudio.com (not bought yet)\n"), `${lang} ${brand.id} ${ai}`);
         }
+  // No room for the name: the message is the one without it, their links kept
+  for (const lang of LANG_CODES)
+    for (const brand of [BRANDS.openpolsia, BRANDS.firmkit])
+      for (const ai of [undefined, "claude", "grok-bot"] as const)
+        for (const n of [10, 60, 100]) {
+          const me = { links: ["https://www.linkedin.com/in/anna-de-vries"], email: `${"x".repeat(n)}@y.example` };
+          const m = interviewMessage(brand, lang, ai, { ...me, name });
+          if (!m.includes("The name I picked")) assert.equal(m, interviewMessage(brand, lang, ai, me), `${lang} ${brand.id} ${ai} ${n}`);
+          else assert.ok(m.length <= MESSAGE_MAX);
+        }
   const { b } = await signIn("name@example.com");
   b.jar.set("op_name", "emberwick.com");
   const html = plain(await (await b.get("/start/interview")).text());
