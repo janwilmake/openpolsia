@@ -100,7 +100,7 @@ export const CAPABILITIES: Capability[] = [
       ["Analytics", "Cookie-free visitor stats on every website"]
     ],
     faq: [
-      ["Do I need to know how to code?", 'No. You ask in plain words; your AI writes the site and OpenPolsia hosts it. <a href="/can-claude-build-a-website">What Claude can do by itself</a>.'],
+      ["Do I need to know how to code?", 'No. You ask in plain words; your AI writes the site and OpenPolsia hosts it. <a href="/can-claude-build-a-website">What Claude can do by itself</a>, and <a href="/can-chatgpt-build-a-website">what ChatGPT can</a>.'],
       ["Can I bring a site I already built?", "Yes. From Claude Code, Cursor, Codex and other coding agents, your AI uploads the folder and deploys it."],
       ["What if a change breaks the site?", "Changes go to a preview first, and a rollback to the previous live version is one step."]
     ]
@@ -273,7 +273,7 @@ export const CAPABILITIES: Capability[] = [
     faq: [
       ["Can my AI move money on its own?", "No. Test mode and reads run at once; a live payment, refund, price or any other live change waits for your click, signed in, in your browser. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. Letting an app make such changes on its own always takes your passkey."],
       ["Whose Stripe account is it?", "The company's own, in your name. Stripe pays out to your bank."],
-      ["Does it work in ChatGPT?", 'Not the payment tools: set up payments from Claude or another client. See the <a href="/chatgpt">ChatGPT guide</a>.']
+      ["Does it work in ChatGPT?", 'Partly: you can set up your Stripe account from ChatGPT, and your apps can take payments. Refunds and price changes: from Claude or in Stripe. See the <a href="/chatgpt">ChatGPT guide</a>.']
     ]
   },
   {
