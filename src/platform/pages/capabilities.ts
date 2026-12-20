@@ -273,7 +273,8 @@ export const CAPABILITIES: Capability[] = [
     faq: [
       ["Can my AI move money on its own?", "No. Test mode and reads run at once; a live payment, refund, price or any other live change waits for your click, signed in, in your browser. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. Letting an app make such changes on its own always takes your passkey."],
       ["Whose Stripe account is it?", "The company's own, in your name. Stripe pays out to your bank."],
-      ["Does it work in ChatGPT?", 'Partly: you can set up your Stripe account from ChatGPT, and your apps can take payments. Refunds and price changes: from Claude or in Stripe. See the <a href="/chatgpt">ChatGPT guide</a>.']
+      ["Does it work in ChatGPT?", 'Partly: you can set up your Stripe account from ChatGPT, and your apps can take payments. Refunds and price changes: from Claude or in Stripe. See the <a href="/chatgpt">ChatGPT guide</a>.'],
+      ["I sell what I make on Etsy. Is an own shop worth it?", 'Sometimes, next to Etsy: for markets, Instagram and customers who come back. <a href="/for/makers">When it is, when it isn\'t, and what is left per sale</a>.']
     ]
   },
   {

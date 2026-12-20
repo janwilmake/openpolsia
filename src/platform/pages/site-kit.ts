@@ -622,7 +622,8 @@ export const FOR_LINKS: { path: string; name: string }[] = [
   { path: "/for/social-media", name: "For social media" },
   { path: "/for/seo", name: "For SEO/AEO" },
   { path: "/for/website", name: "For websites" },
-  { path: "/for/hiring", name: "For hiring" }
+  { path: "/for/hiring", name: "For hiring" },
+  { path: "/for/makers", name: "For makers" }
 ];
 
 const footCol = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
