@@ -5,18 +5,18 @@ The shop's main file (shop.md has the steps and the other three). Copy it exactl
 ## apps/shop/index.js
 
 ```js
-// The shop: the catalogue, checkout (prices from config.js, stock held),
+// The shop: the catalogue, a page per product, checkout (prices from config.js, stock held),
 // the webhook and /thanks (the order and its emails, once), and /admin.
 import { DurableObject } from "cloudflare:workers";
 import { serveFiles, handleAuth, getUser } from "./__openpolsia.js";
 import config from "./config.js";
-import { esc, money, hex, itemsText, page, sameSite, stripe, stripeSigned, sendEmail, shippingName, orderEmails, visitorHash } from "./lib.js";
+import { esc, money, hex, itemsText, page, ITEMS, homePage, productPage, sameSite, stripe, stripeSigned, sendEmail, shippingName, orderEmails, visitorHash } from "./lib.js";
 
 const ADMINS = config.admins.map((a) => a.trim().toLowerCase());
 const HOLD_MS = 40 * 60_000; // Stripe's checkout lasts 30 minutes; 10 more for its last payments
 const CHECKOUTS_PER_VISITOR_DAY = 20;
 const OPEN_PER_VISITOR = 2; // checkouts holding stock at once
-const PRODUCTS = new Map(config.products.map((p) => [p.id, p]));
+const PRODUCTS = new Map(ITEMS.map((p) => [p.id, p]));
 export class App extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -38,12 +38,13 @@ CREATE TABLE IF NOT EXISTS shop_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
     if (p === "/" && request.method === "GET") {
       // Back from Stripe without paying: the checkout ends and its stock is free again
       if (url.searchParams.get("cancel")) await this.release(url.searchParams.get("cancel"));
-      return this.home();
+      return this.home(url);
     }
+    if (p.startsWith("/p/") && request.method === "GET") return productPage(url, (id) => this.left(id), p.slice(3));
     if (p === "/checkout" && request.method === "POST") return this.checkout(request, url);
     if (p === "/thanks") return this.thanks(url);
     if (p === "/admin" || p.startsWith("/admin/") || p.startsWith("/auth/")) {
-      const auth = await handleAuth(request, this.env, { name: config.shop, from: config.from, allowed: async (email) => ADMINS.includes(email) });
+      const auth = await handleAuth(request, this.env, { name: config.shop, from: config.from, brand: config.brand, allowed: async (email) => ADMINS.includes(email) });
       if (auth) return auth;
       return this.admin(request, url);
     }
@@ -58,30 +59,20 @@ CREATE TABLE IF NOT EXISTS shop_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
     return Math.max(0, p.stock - taken);
   }
 
-  home(errors = "", status = 200) {
-    const rows = config.products.map((p) => {
-      const left = this.left(p.id);
-      return `<div class="p">${p.image ? `<img src="${esc(p.image)}" alt="${esc(p.name)}">` : ""}<div><b>${esc(p.name)}</b><br>${esc(p.description || "")}<br>${money(p.amount)}${left === 0 ? " &middot; <b>sold out</b>" : left < 5 ? ` &middot; ${left} left` : ""}</div>
-<label>${left === 0 ? "" : `<input type="number" name="qty_${esc(p.id)}" min="0" max="${Math.min(config.maxPerProduct, left)}" value="0" aria-label="How many ${esc(p.name)}">`}</label></div>`;
-    }).join("");
-    const ship = config.shipping.map((s) => `${esc(s.name)}: ${s.amount ? money(s.amount) : "free"}${s.maxDays ? ` (${s.minDays || 1}-${s.maxDays} working days)` : ""}`).join("<br>");
-    const legal = Object.entries(config.legal).filter(([, u]) => u).map(([k, u]) => `<a href="${esc(u)}">${esc(k)}</a>`).join(" &middot; ");
-    return page(config.shop, `<h1>${esc(config.shop)}</h1>${errors ? `<p style="color:#b00">${errors}</p>` : ""}
-<form method="post" action="/checkout">${rows}
-<p><small>${esc(config.priceNote)}</small></p><p><b>Shipping</b> to ${config.countries.map(esc).join(", ")}<br>${ship}<br><small>${esc(config.shipsIn)} You choose the shipping and give your address in the next step.</small></p>
-<p><button type="submit">Order and pay</button></p></form><p><small>${legal}</small></p>`, status);
+  home(url, errors = "", status = 200) {
+    return homePage(url, (id) => this.left(id), errors, status);
   }
 
   async checkout(request, url) {
     if (!sameSite(request, url)) return page(config.shop, "<p>Please order from the shop's page.</p>", 403);
     const form = await request.formData();
     const items = [];
-    for (const p of config.products) {
+    for (const p of ITEMS) {
       const raw = String(form.get("qty_" + p.id) ?? "0").trim() || "0";
-      if (!/^\d{1,3}$/.test(raw) || Number(raw) > config.maxPerProduct) return this.home(`Please choose between 0 and ${config.maxPerProduct} of ${esc(p.name)}.`, 400);
+      if (!/^\d{1,3}$/.test(raw) || Number(raw) > config.maxPerProduct) return this.home(url, `Please choose between 0 and ${config.maxPerProduct} of ${esc(p.name)}.`, 400);
       if (Number(raw) > 0) items.push({ id: p.id, name: p.name, amount: p.amount, qty: Number(raw) });
     }
-    if (!items.length) return this.home("Please choose at least one product.", 400);
+    if (!items.length) return this.home(url, "Please choose at least one product.", 400);
     const visitor = await this.allow(request);
     if (!visitor) return page(config.shop, "<p>Too many orders started from here today. Please try again tomorrow.</p>", 429);
     const id = hex(crypto.getRandomValues(new Uint8Array(12)));
@@ -96,7 +87,7 @@ CREATE TABLE IF NOT EXISTS shop_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
       for (const i of items) this.sql.exec("INSERT INTO reserved (cart, product, qty, until) VALUES (?, ?, ?, ?)", id, i.id, i.qty, now + HOLD_MS);
       return null;
     });
-    if (short) return this.home(`Only ${this.left(short.id)} of ${esc(short.name)} left.`, 409);
+    if (short) return this.home(url, `Only ${this.left(short.id)} of ${esc(short.name)} left.`, 409);
     const params = {
       mode: "payment",
       "metadata[shop_cart]": id,
@@ -262,7 +253,7 @@ CREATE TABLE IF NOT EXISTS shop_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
 <td>${esc(itemsText(JSON.parse(o.items))).replace(/\n/g, "<br>")}<br><small>${esc(o.shipping_name || "")} ${money(o.total)}</small></td><td><b>${o.status}</b>${o.oversold ? "<br><b>oversold</b>" : ""}${o.tracking ? `<br><a href="${esc(o.tracking)}">tracking</a>` : ""}</td>
 <td>${o.status === "paid" ? act("ship", "Mark shipped", '<input name="tracking" placeholder="Tracking link (optional)"> ') : ""}${o.status === "paid" || o.status === "awaiting" ? act("cancel", "Cancel", "") : ""}</td></tr>`;
     }).join("");
-    const stock = config.products.map((p) => `${esc(p.name)}: ${this.left(p.id) === Infinity ? "made to order" : this.left(p.id) + " left"}`).join(" &middot; ");
+    const stock = ITEMS.map((p) => `${esc(p.name)}: ${this.left(p.id) === Infinity ? "made to order" : this.left(p.id) + " left"}`).join(" &middot; ");
     return page(config.shop + ": orders", `<h1>Orders</h1><p class="muted">${stock}</p><table><tr><th>No</th><th>Buyer</th><th>Items</th><th>Status</th><th></th></tr>${rows}</table>${orders.length ? "" : "<p>No orders yet.</p>"}
 <p><small>Cancel gives the stock back; refund the payment separately (in Stripe, or ask Claude: a live refund waits for your click).</small></p><form method="post" action="/auth/logout"><button>Sign out</button></form>`);
   }
