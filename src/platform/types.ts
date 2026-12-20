@@ -168,6 +168,12 @@ export interface Env {
   /** Secret: API token scoped to CF_REGISTRAR_ACCOUNT_ID only, with
    *  Registrar (edit), Zone (edit) and DNS (edit) */
   CF_REGISTRAR_TOKEN?: string;
+  /** Secrets: the login of a contact person with API access at Openprovider,
+   *  the registrar of .nl (openprovider.ts). Unset: no .nl moves in. */
+  OPENPROVIDER_USERNAME?: string;
+  OPENPROVIDER_PASSWORD?: string;
+  /** "1": every founder may move a .nl domain in; else only ADMIN_EMAILS (domain-openprovider.ts) */
+  OPENPROVIDER_OPEN?: string;
   /** Secret: the catch-all's shared secret with the edge worker
    *  (edge-forward.ts), 32+ characters; deployEdge puts the same value on
    *  the edge worker. Unset: forwarded requests are refused. */

@@ -3,6 +3,7 @@
 // guard applies):
 //   GET  /dashboard/:id/domains[?buy=<name>&years=<n>][?renew=<name>][?done=<code>]
 //   POST /api/company/:id/registrations/checkout          the purchase form -> Stripe's Checkout page
+//   POST /api/company/:id/registrations/transfer-in       a domain moved in from another registrar (domain-openprovider.ts; its form: ?transfer=<name>)
 //   POST /api/company/:id/registrations/:domain/renew     a renewal by hand -> Stripe's Checkout page
 //   POST /api/company/:id/registrations/:domain/transfer-out
 //   POST /api/company/:id/registrations/:domain/dns       op=add (type, name, content, priority) | op=delete (id)
@@ -47,6 +48,7 @@ import {
 } from "./domain-sales";
 import { confirmedFor, registrantState } from "./registrant-email";
 import { registrarConfigured, sandboxOn } from "./registrar";
+import { companyTransfersIn, startTransferIn, transferInEndings, transferInOpen, transferInView } from "./domain-openprovider";
 import { setDomainAutoRenew } from "./domain-manage";
 import { askRenewOff, renewOffWaits } from "../../mcp/confirmed-act";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
@@ -59,7 +61,11 @@ type Auth = ReturnType<typeof createAuth>;
 const PAGE_RE = /^\/dashboard\/([^/]+)\/domains\/?$/;
 const API_RE = /^\/api\/company\/([^/]+)\/(?:registrations\/(?:(checkout)|([a-z0-9.-]{3,253})\/(renew|transfer-out|dns|auto-renew))|(identity))$/;
 
+const TRANSFER_IN_RE = /^\/api\/company\/([^/]+)\/registrations\/transfer-in$/;
+
 const DONE: Record<string, string> = {
+  moved_in: "The domain has moved in. Its website, email and DNS stay as they were.",
+  moving_in: "The move has started. We email you when it is done; nothing changes for the website or email meanwhile.",
   paid: "Paid. The domain is being registered: this page shows it in a minute.",
   renewed: "Renewal paid.",
   // The return of a setup-mode Checkout page opened before the /card route went (can go after 11 Dec 2026)
@@ -77,13 +83,14 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   const p = url.pathname;
   const page = p.match(PAGE_RE);
   const api = page ? null : p.match(API_RE);
-  if (!page && !api) return null;
+  const moveIn = page || api ? null : p.match(TRANSFER_IN_RE);
+  if (!page && !api && !moveIn) return null;
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (page && request.method === "GET") return signInRedirect(request, p + url.search);
     return json({ error: "Unauthorized" }, 401);
   }
-  const companyId = decodeURIComponent((page || api)![1]);
+  const companyId = decodeURIComponent((page || api || moveIn)![1]);
   const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
   if (!company) return page ? Response.redirect(url.origin + "/dashboard", 302) : json({ error: "Not found" }, 404);
   const user = { id: session.user.id, email: String(session.user.email || "") };
@@ -106,6 +113,11 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   const form: Record<string, string> = ct.includes("application/json") ? safeJson(raw) : Object.fromEntries(new URLSearchParams(raw));
   const brand = brandOfHost(url.hostname);
 
+  if (moveIn) {
+    const r = await startTransferIn(env, { companyId: company.id, userId: user.id, userEmail: user.email, form, ip: request.headers.get("cf-connecting-ip") });
+    // The form again, without the code
+    return r.ok ? back(r.state === "done" ? "moved_in" : "moving_in") : render(env, url, company, user, { notice: { ok: false, text: r.error }, transfer: String(form.domain || "") }, 400);
+  }
   if (api![2] === "checkout") {
     const r = await startPurchase(env, { userId: user.id, userEmail: user.email, companyId: company.id, form, origin: url.origin, brand, ip: request.headers.get("cf-connecting-ip") });
     if (r.ok) return Response.redirect(r.url, 303);
@@ -220,7 +232,7 @@ async function render(
   url: URL,
   company: Company,
   user: { id: string; email: string },
-  o: { notice?: SalesPageInput["notice"]; buyName?: string; years?: number; form?: Record<string, string>; /** Whose name they chose on the one-button form */ registrant?: string; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
+  o: { notice?: SalesPageInput["notice"]; /** The domain of the move-in form */ transfer?: string; buyName?: string; years?: number; form?: Record<string, string>; /** Whose name they chose on the one-button form */ registrant?: string; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
   status = 200
 ): Promise<Response> {
   // Registrations still running: finished here only when Cloudflare says it
@@ -275,6 +287,11 @@ async function render(
       card: saved && !sandboxOn(env) && !taxOn(env) && q.ok && q.available ? ((await savedCard(env, user.id).catch(() => null))?.label ?? null) : null
     };
   }
+  // Moving a domain in (only once the registrar for it is set)
+  const moveName = o.transfer ?? url.searchParams.get("transfer");
+  const moveIn = transferInOpen(env, user.email)
+    ? { endings: transferInEndings, view: moveName ? await transferInView(env, company.id, moveName) : null, open: await companyTransfersIn(env.DB, company.id) }
+    : null;
   const renewName = url.searchParams.get("renew");
   const renewRow = renewName ? regs.find((r) => r.domain === renewName && r.state === "registered") : null;
   const renew = renewRow ? { domain: renewRow.domain, cents: renewalPriceCents(renewRow), expiresAt: renewRow.expires_at, tax: taxOn(env) } : null;
@@ -282,6 +299,6 @@ async function render(
     regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null, retry: failedRenewalOpen(r) }))
   );
   const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
-  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items, identity, email: user.email, approvals: await pendingCount(env.DB, user.id) });
+  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, moveIn, regs: items, identity, email: user.email, approvals: await pendingCount(env.DB, user.id) });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }

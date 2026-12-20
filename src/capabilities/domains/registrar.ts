@@ -24,6 +24,8 @@
 // Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
 import type { Env } from "../../platform/types";
 
+import { atOpenprovider, openproviderConfigured, opRegistration, opRegistrations, opRenewalFee, opSetAutoRenew } from "./openprovider";
+
 const API = "https://api.cloudflare.com/client/v4";
 
 /** Domains are sold to every company, and those bought are followed
@@ -217,6 +219,7 @@ export async function registrationStatus(env: Env, sandbox: boolean, domain: str
 
 /** GET registrations/{domain} (404: not in our account). */
 export async function getRegistration(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Registration>> {
+  if (!sandbox && atOpenprovider(domain)) return opRegistration(env, domain);
   const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}`);
   if (!p) return noAccount();
   return call(env, "GET", p);
@@ -229,6 +232,7 @@ export async function getRegistration(env: Env, sandbox: boolean, domain: string
  *  registered (domain-check prices only names that are free). Read only:
  *  domainRenewalFee reads the price from it. 404 or an error: not known. */
 export async function getRegistrarDomain(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Record<string, unknown>>> {
+  if (!sandbox && atOpenprovider(domain)) return opRenewalFee(env, domain);
   const p = await registrarPath(env, sandbox, `/domains/${encodeURIComponent(domain)}`);
   if (!p) return noAccount();
   return call(env, "GET", p);
@@ -266,6 +270,7 @@ export function domainRenewalFee(o: unknown): { cents: number; field: string } |
 /** PATCH registrations/{domain} {auto_renew}. A 202 (still running) counts
  *  as done: the next status read shows it. */
 export async function setAutoRenew(env: Env, sandbox: boolean, domain: string, on: boolean): Promise<CfAnswer<Workflow>> {
+  if (!sandbox && atOpenprovider(domain)) return opSetAutoRenew(env, domain, on);
   const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}`);
   if (!p) return noAccount();
   return call(env, "PATCH", p, { auto_renew: on });
@@ -279,6 +284,14 @@ export async function setAutoRenew(env: Env, sandbox: boolean, domain: string, o
  *  caller never concludes "not there" from a list that may be cut short.
  *  null when Cloudflare didn't answer. */
 export async function listRegistrations(env: Env, sandbox: boolean): Promise<{ items: Registration[]; complete: boolean } | null> {
+  const here = await cloudflareRegistrations(env, sandbox);
+  if (!here || sandbox || !openproviderConfigured(env)) return here;
+  // Openprovider's too. No answer from it: what is known, never "complete"
+  const there = await opRegistrations(env);
+  return there ? { items: [...here.items, ...there.items], complete: here.complete && there.complete } : { items: here.items, complete: false };
+}
+
+async function cloudflareRegistrations(env: Env, sandbox: boolean): Promise<{ items: Registration[]; complete: boolean } | null> {
   const items: Registration[] = [];
   const seen = new Set<string>();
   let total: number | null = null;

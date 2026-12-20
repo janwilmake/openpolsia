@@ -59,6 +59,7 @@ import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatfor
 import { renamedTo } from "./platform/slug-hold";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
+import { carryOutRenewals, checkOpenproviderBalance, transferInTick } from "./capabilities/domains/domain-openprovider";
 import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains } from "./capabilities/domains/domain-setup";
@@ -451,6 +452,7 @@ const worker = {
             const told = await remindAutoRenewOff(env).catch((e) => (console.log("domain auto-renew-off reminders failed", String(e).slice(0, 120)), 0));
             if (told) console.log("domain auto-renew-off reminders", told);
             await reconcileRegistrations(env);
+            await checkOpenproviderBalance(env).catch((e) => console.log("openprovider balance failed", String(e).slice(0, 120)));
           })().catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
         );
       }
@@ -506,6 +508,9 @@ const worker = {
       ctx.waitUntil(waitlistTick(env).then((r) => (r.welcomes || r.notes) && console.log("waitlist", JSON.stringify(r))).catch((e) => console.log("waitlist tick failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Domains bought here: registrations still running, refunds to retry (domain-sales.ts)
+      // .nl (domain-openprovider.ts): moves in that are still running, renewals paid and not carried out yet
+      ctx.waitUntil(transferInTick(env).catch((e) => console.log("domain move in tick failed", String(e).slice(0, 120))));
+      ctx.waitUntil(carryOutRenewals(env).then((n) => n && console.log("openprovider renewals", n)).catch((e) => console.log("openprovider renewals failed", String(e).slice(0, 120))));
       if (registrarConfigured(env)) ctx.waitUntil(domainSalesTick(env).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)
       // Claude's auto-connect (claude-org.ts): is each domain still the company's, asked outside about daily
