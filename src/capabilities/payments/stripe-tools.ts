@@ -99,6 +99,17 @@ export function heldParams(held: Pick<HeldRequest, "query" | "body">): URLSearch
   return new URLSearchParams([String(held.query || "").replace(/^\?/, ""), String(held.body || "")].filter(Boolean).join("&"));
 }
 
+/** The currency of one amount parameter: the one beside it when it has its
+ *  own (line_items[0][price_data][unit_amount] with [price_data][currency]),
+ *  else the request's (or the refunded payment's). Given twice with
+ *  different values, or not a currency code: "", so it shows as plain cents. */
+export function currencyFor(params: URLSearchParams, key: string, currency: string): string {
+  const at = key.lastIndexOf("[");
+  const own = at > 0 ? [...new Set(params.getAll(key.slice(0, at) + "[currency]").map((c) => c.toLowerCase()))] : [];
+  if (!own.length) return currency;
+  return own.length === 1 && /^[a-z]{3}$/.test(own[0]) ? own[0] : "";
+}
+
 /** One line for the founder, whatever the caller sent: control characters
  *  (a newline in a parameter could fake a line, like "amount = €1.00") are
  *  shown as \uXXXX escapes. */
@@ -136,7 +147,8 @@ export async function describeHeldWithCurrency(env: Env, account: string | null,
   }
   if (held.method === "POST" && /^\/v1\/(coupons|promotion_codes)$/.test(held.path)) lines.push(...couponLines(held.path, params));
   for (const [k, v] of params) {
-    const shown = AMOUNT_KEY.test(k) && AMOUNT_VALUE.test(v) && currency ? `${money(Number(v), currency)}` : v;
+    const cur = AMOUNT_KEY.test(k) && AMOUNT_VALUE.test(v) ? currencyFor(params, k, currency) : "";
+    const shown = cur ? `${money(Number(v), cur)}` : v;
     lines.push(`${k} = ${shown}`);
   }
   return { lines: lines.length ? lines.map(oneLine) : ["(no parameters)"], currency: oneLine(currency).slice(0, 10) };

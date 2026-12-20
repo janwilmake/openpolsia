@@ -66,7 +66,7 @@ import { cardConfirmationId, closeCardConfirmation, inboxLine, indexCard } from 
 import { hasStepup, stepupBanner, useStepup, verifyHref } from "../../platform/stepup";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
-import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
+import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, AMOUNT_KEY, AMOUNT_VALUE, currencyFor, heldParams, oneLine } from "./stripe-tools";
 import { POST_RULE_ACTION, ruleText } from "../social/post-rule";
 import { postApprovalPageHTML, postRejectPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
 import { othersTiktok } from "../social/social";
@@ -181,7 +181,10 @@ export function approvalView(companyName: string, card: Card): LiveApprovalView 
   const currency = (typeof p._currency === "string" && p._currency) || params.get("currency") || "";
   const amounts = [...params]
     .filter(([k, v]) => AMOUNT_KEY.test(k) && AMOUNT_VALUE.test(v))
-    .map(([k, v]) => `${oneLine(k)}: ${currency ? moneyText(Number(v), currency) : `${v} (cents, in the payment's currency)`}`);
+    .map(([k, v]) => {
+      const cur = currencyFor(params, k, currency);
+      return `${oneLine(k)}: ${cur ? moneyText(Number(v), cur) : `${v} (cents, in the payment's currency)`}`;
+    });
   const ids = [...new Set([...`${held.path || ""} ${[...params.values()].join(" ")}`.matchAll(STRIPE_ID)].map((m) => m[0]))];
   return { companyName, request: oneLine(`${held.method || "?"} ${held.path || "?"}${held.query || ""}`), amounts, ids, what: what.length ? what : ["(no parameters)"] };
 }

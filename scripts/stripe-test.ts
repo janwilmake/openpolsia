@@ -2770,6 +2770,16 @@ await test("describeHeld: one line per parameter whatever it holds (control char
   assert.deepEqual(v.ids, ["pi_A"]);
   const noCurrency = approvalView("Acme", { ...card, payload: { ...card.payload, _currency: "", _req: { method: "POST", path: "/v1/refunds", query: "", body: "amount=-5" } } });
   assert.deepEqual(noCurrency.amounts, ["amount: -5 (cents, in the payment's currency)"]);
+  // A payment link with its price in it (the launch skill's one call): each amount in the currency beside it
+  const link = (body: string) => ({ method: "POST", path: "/v1/payment_links", query: "", body });
+  const item = (n: number, amount: string, currency: string) => `line_items[${n}][quantity]=1&line_items[${n}][price_data][unit_amount]=${amount}&line_items[${n}][price_data][currency]=${currency}&line_items[${n}][price_data][product_data][name]=Box`;
+  const shown = (body: string) => approvalView("Acme", { ...card, payload: { ...card.payload, _currency: "", _req: link(body) } }).amounts;
+  assert.deepEqual(shown(item(0, "4900", "eur")), ["line_items[0][price_data][unit_amount]: €49.00"]);
+  assert.deepEqual(shown(`${item(0, "4900", "EUR")}&${item(1, "500", "jpy")}`), ["line_items[0][price_data][unit_amount]: €49.00", "line_items[1][price_data][unit_amount]: ¥500"]);
+  assert.ok((await describeHeld(env, null, link(item(0, "4900", "eur")))).includes("line_items[0][price_data][unit_amount] = €49.00"));
+  // Two currencies for one amount, or no real one: plain cents, never a guess
+  assert.deepEqual(shown(`${item(0, "4900", "jpy")}&line_items[0][price_data][currency]=eur`), ["line_items[0][price_data][unit_amount]: 4900 (cents, in the payment's currency)"]);
+  assert.deepEqual(shown(item(0, "4900", "%E2%82%AC1")), ["line_items[0][price_data][unit_amount]: 4900 (cents, in the payment's currency)"]);
 });
 
 await test("a payment key rotated at the edge: the next record has a new sandbox id and the app the new key", async () => {
