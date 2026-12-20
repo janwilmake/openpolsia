@@ -273,7 +273,7 @@ export const es: Strings = {
     received: `Nos pediste crear la primera versión de "{company}". Qué pasa ahora:
 
 - Jan, que hace {brand}, está en tu empresa como miembro y puede ver y cambiar lo que hay en ella.
-- Jan crea tu web con Claude. Recibirás un correo cuando esté lista, en un máximo de {days} días laborables. Solo se publica cuando tú lo digas.
+- Jan crea tu web. Recibirás un correo cuando esté lista, en un máximo de {days} días laborables. Solo se publica cuando tú lo digas.
 - Ya puedes conectar tu propia IA: {site}/start
 
 ¿Hay algo que no puede faltar? Responde a este correo: Jan lo lee.

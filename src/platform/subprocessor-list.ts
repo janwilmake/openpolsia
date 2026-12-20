@@ -52,9 +52,8 @@ const DETAILS: readonly Detail[] = [
   { id: "stripe", row: "stripe", uses: "The plan, wallet and domain payments; companies' payments (Stripe Connect); the ID check before a first ad (Stripe Identity)", region: "US, Ireland", listedFrom: LISTED, off: null, stays: "payments: the company's own Stripe account, under Stripe's own terms" },
   { id: "resend", row: "resend", uses: "Sending email; email to your own domain", region: "US", listedFrom: LISTED, off: "Email from the company and its apps (only sign-in links still go out)" },
   { id: "twilio", row: "twilio", uses: "Phone numbers, calls and texts, when a company turns phone on", region: "US", listedFrom: LISTED, off: "Phone: numbers, calls and texts" },
-  // Wilmake's own Claude (Jan, 15 Dec 2026): building in a company when asked ("Jan builds", start-build.ts) and support;
-  // on the page from the day its notice (move-subprocessors-2027-01) gives, 30 days after it
-  { id: "anthropic-claude", row: "anthropic-claude", uses: "Only when you ask us to build in your company, or for support: what Claude reads there for that work (Claude Team, under Anthropic's commercial terms and data processing addendum)", region: "US", listedFrom: "2027-01-16", off: null, stays: "only on your request; with the switch on, our connection too needs the AI confirmation" },
+  // Wilmake's own Claude isn't here (Jan, 20 Dec 2026): we don't use it on what is in a customer's company. Before that
+  // changes ("Jan builds", start-build.ts, or support): a row here, the lines in /dpa, /privacy and /security, 30 days' notice
   // On the public page from 16 January 2027 (NOTICED)
   // Unipile: off since 18 Dec 2026 (UNIPILE_CONNECT) and no account uses it, so not listed, though the notice named it.
   // Before it is on again: the DPA signed, a day here, 30 days' notice. It connects through proxy providers, also outside the EU

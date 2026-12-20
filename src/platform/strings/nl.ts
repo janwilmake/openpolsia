@@ -273,7 +273,7 @@ export const nl: Strings = {
     received: `Je vroeg ons om de eerste versie van "{company}" te bouwen. Wat er nu gebeurt:
 
 - Jan, de maker van {brand}, is lid van je bedrijf en kan zien en wijzigen wat erin staat.
-- Jan bouwt je website met Claude. Je krijgt een e-mail als die klaar is, binnen {days} werkdagen. De website gaat pas live als jij dat zegt.
+- Jan bouwt je website. Je krijgt een e-mail als die klaar is, binnen {days} werkdagen. De website gaat pas live als jij dat zegt.
 - Je kunt je eigen AI nu al verbinden: {site}/start
 
 Moet er iets per se in? Beantwoord deze e-mail: Jan leest het.

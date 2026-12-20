@@ -13,7 +13,9 @@
 // with a command that starts Claude on that company alone, and "Ready"
 // emails the founder. Two emails, both about what they asked for, so no
 // marketing and no unsubscribe: received, ready.
-// Off while JAN_BUILDS_PER_DAY is 0 or BUILDER_EMAIL has no account. There is
+// Off while JAN_BUILDS_PER_DAY is 0 or BUILDER_EMAIL has no account. Keep it
+// 0 (Jan, 20 Dec 2026): Claude isn't our sub-processor (subprocessor-list.ts),
+// so it may not read a customer's company; nobody ever asked for a build. There is
 // no table of its own: who waits is in company_member and company_audit
 // (WAITING).
 import { teamLinksOff, teamShrank } from "./team-shrank";
@@ -69,7 +71,7 @@ const WAITING = `"company" c JOIN company_member m ON m.company_id = c.id JOIN "
   WHERE b.email = ?1 AND EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = c.id AND a.action = '${START}')
     AND NOT EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = c.id AND a.action = '${READY}')`;
 
-/** 0: not offered. Also while the terms, privacy and security pages don't say
+/** 0: not offered. Also while the terms and privacy pages don't say
  *  it yet: their lines about Jan are in the BV's text (entity.ts BV_FROM) */
 const perDay = (env: Env) => (bvSignsUp(env) ? Math.max(0, Math.floor(Number(env.JAN_BUILDS_PER_DAY) || 0)) : 0);
 const builderId = async (db: D1Database) => (await db.prepare(`SELECT id FROM "user" WHERE email = ? AND emailVerified = 1`).bind(BUILDER_EMAIL).first<{ id: string }>())?.id ?? null;

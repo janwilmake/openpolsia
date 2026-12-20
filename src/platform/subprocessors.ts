@@ -28,7 +28,7 @@
 // (app-ai-frontier.ts: Cloudflare holds the provider keys and pays them; no
 // key of ours), so they are Cloudflare's sub-processors under Cloudflare's
 // DPA (Cloudflare's list, 1 Oct 2025, names them under AI Gateway). Our own
-// Claude Team account is a direct contract: "anthropic-claude", apart.
+// Claude Team account isn't one: not used in a customer's company (Jan, 20 Dec 2026).
 // Every other maker the gateway reaches (Jan, 16 Dec 2026: apps may call
 // every model in Cloudflare's catalog, app-ai-catalog.ts): one processor,
 // "ai-makers", without a DPA; announced first (AI_MAKERS_FROM).
@@ -44,7 +44,6 @@ export type SubprocessorId =
   | "google-signin"
   | "twilio"
   | "anthropic"
-  | "anthropic-claude"
   | "openai"
   | "google-ai"
   | "ai-makers"
@@ -69,7 +68,6 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "google-signin": { name: "Google", dpa: false },
   "twilio": { name: "Twilio", dpa: false },
   "anthropic": { name: "Anthropic", dpa: true },
-  "anthropic-claude": { name: "Anthropic (Claude)", dpa: false },
   "openai": { name: "OpenAI", dpa: true },
   "google-ai": { name: "Google", dpa: true },
   "ai-makers": { name: "Other AI model makers", dpa: false },

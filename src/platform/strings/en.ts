@@ -297,7 +297,7 @@ export const en = {
     received: `You asked us to build the first version of "{company}". What happens now:
 
 - Jan, who makes {brand}, is in your company as a member and can see and change what is in it.
-- Jan builds your website with Claude. You get an email when it's ready, within {days} working days. It only goes live when you say so.
+- Jan builds your website. You get an email when it's ready, within {days} working days. It only goes live when you say so.
 - You can connect your own AI already: {site}/start
 
 Something it must have? Reply to this email: Jan reads it.
