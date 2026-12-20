@@ -1,0 +1,98 @@
+// /can-claude-build-a-website: the answer to a question people ask an AI
+// word for word ("I already pay for Claude. Can it build my website, put it
+// on my own domain and take payments, or do I need another tool?"). Three
+// ways next to each other, also the two without us, and who should take
+// those.
+//
+// Claude's side, read 20 Dec 2026, from Anthropic's own pages only:
+//   support.claude.com/en/articles/9547008-share-artifacts (who can open a
+//     shared artifact, per plan; no own domain anywhere on it),
+//   code.claude.com/docs/en/artifacts (one page, no backend, can't sign
+//     visitors in),
+//   academy.claude.com/use-cases/create-a-custom-webpage (Claude puts the
+//     page online through the Netlify connector).
+// Read them again before changing a row. Our side: capabilities.ts,
+// clients.ts (/claude) and the price markers (price-pages.ts).
+//
+// Written naming OpenPolsia (brandText renames it on firmkit.ai).
+import { appLd, faqBlock, faqLd, page, type FooterLinks } from "./site-kit";
+
+const PATH = "/can-claude-build-a-website";
+/** The day Anthropic's pages were read, as the page says it */
+export const CLAUDE_WEBSITE_CHECKED = "20 December 2026";
+
+const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
+
+/** [what, Claude alone, Claude and your own accounts, Claude and OpenPolsia] */
+const ROWS: [string, string, string, string][] = [
+  ["What you get", "One page, shared by link (an artifact)", "A full website, at a host you choose", "A website and small apps with a database"],
+  ["Your own domain", "No: people open it at Claude's link", "Yes: you connect it at your host", "Yes: free for your website; SSL included"],
+  ["Payments", "No checkout of its own: the page has no backend", "Yes: with your own Stripe account, built in by Claude", "Yes: a Stripe account in your name, set up from the chat; you approve every live change"],
+  ["Email on your domain", "No", "A separate service", "Yes, with a saved card; Claude drafts the replies"],
+  ["Accounts you make", "None", "A host, Stripe, email and perhaps a domain seller", "OpenPolsia, and Stripe when you sell"],
+  ["Cost next to Claude", "Nothing", "The host, the domain and Stripe's fees", "Free to start; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}"],
+  ["Pick it if", "You want to show something today", "You like to choose each service, or you sell a lot", "You want one place for all of it, and work alone"]
+];
+
+const STEPS: [string, string][] = [
+  ['<a href="/claude">Add OpenPolsia to Claude</a>', "About a minute, no code. Claude's Free plan allows one connector of your own."],
+  ["Ask for the site", "“I make printable planners. Make me a website with a page per planner, and show it to me first.”"],
+  ["Put it on your domain", "“Put it on myplanners.com.” Claude tells you which records to set where you bought the domain, and checks them."],
+  ["Take payments", "“Sell my 2027 planner as a download for $12.” It starts in test mode. Going live needs a saved card with auto-recharge, your details at Stripe, and your click."]
+];
+
+const FAQ: [string, string][] = [
+  ["Can Claude build a website without another tool?", "It can write one, and share it as a page with a link. For your own domain, a checkout or email, the site has to run somewhere else: a host you choose, or OpenPolsia."],
+  ["Do I need to know how to code?", "Not with a connector: you ask in a chat. Claude Code with your own host gives you more control, but you look after the accounts and keys yourself."],
+  ["Who owns the site, the domain and the Stripe account?", "You do. The domain and the Stripe account are in your name, and Stripe pays out to your bank. The code is in a Git repo you can clone."],
+  ["When is OpenPolsia the wrong choice?", "When you sell a lot and only want to pay Stripe's fees, when you want a ready-made system for a large shop, or when you already have a host you like."],
+  ["What does OpenPolsia cost?", "{{COST_LINE}} On sales: {{FEE_SALES}}. Your Claude plan is separate."],
+  ["Does this work in ChatGPT too?", 'The website and the domain do. Setting up payments doesn\'t work in ChatGPT yet. See <a href="/chatgpt">ChatGPT</a>.']
+];
+
+const CSS = `
+.cw-top{padding:72px 0 0}
+.cw-top h1{font-size:clamp(32px,4.4vw,50px);line-height:1.08;max-width:24ch}
+.cw-top .ctas{margin-top:24px}
+.cw table{table-layout:fixed;min-width:760px}
+.cw th:first-child,.cw td:first-child{width:17%}
+.cw td{font-size:14.5px}
+.cw-steps{margin-top:18px;padding-left:22px;display:grid;gap:14px;max-width:760px}
+.cw-steps a{color:var(--forest)}
+.cw-steps p{margin-top:4px}
+`;
+
+export function claudeWebsitePage(footer: FooterLinks): string {
+  const description = "Claude can write your website. Your own domain and payments need a host and Stripe, or one connector. Three ways side by side, with what each costs.";
+  const body = `
+  <section class="cw-top"><div class="wrap">
+    <h1>Can Claude build my website, put it on my domain and take payments?</h1>
+    <p class="sec-sub">Yes, but not by itself. Claude writes the site. A host puts it on your domain, and Stripe takes the payments. You can connect those yourself, or add one connector to Claude that does all three.</p>
+    <div class="ctas">${GET_STARTED}</div>
+  </div></section>
+  <section class="sec cw"><div class="wrap">
+    <h2>Three ways to do it</h2>
+    <div class="tbl"><div class="tbl-scroll"><table><tr><th></th><th>Claude alone</th><th>Claude + your own host and Stripe</th><th>Claude + OpenPolsia</th></tr>${ROWS.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table></div></div>
+    <p class="legal">OpenPolsia is ours. What Claude does alone: from Anthropic's <a href="https://support.claude.com/en/articles/9547008-share-artifacts" target="_blank" rel="noopener">page on sharing</a> and <a href="https://code.claude.com/docs/en/artifacts" target="_blank" rel="noopener">page on artifacts</a>, read ${CLAUDE_WEBSITE_CHECKED}.</p>
+  </div></section>
+  <section class="sec"><div class="wrap">
+    <h2>With OpenPolsia, step by step</h2>
+    <ol class="cw-steps">${STEPS.map(([h, p]) => `<li><b>${h}</b><p>${p}</p></li>`).join("")}</ol>
+  </div></section>
+  <section class="sec"><div class="wrap">
+    <h2>With your own accounts</h2>
+    <div class="prose"><p>Ask Claude to walk you through it. Anthropic shows how Claude can <a href="https://academy.claude.com/use-cases/create-a-custom-webpage" target="_blank" rel="noopener">put a page online through Netlify</a>. For a shop, use Claude Code, a host and your own Stripe account. You pay no fee to us, and each service sends its own bill.</p></div>
+  </div></section>
+  <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(FAQ)}<p class="note">More: <a href="/website">websites</a>, <a href="/domains">domains</a>, <a href="/payments">payments</a>, <a href="/pricing">pricing</a>.</p></div></section>
+  <section class="band"><div class="wrap"><div><h2>Try it in your Claude</h2><p>Free to start, no card.</p></div><div class="ctas">${GET_STARTED}</div></div></section>
+  <div class="wrap"><p class="legal">Claude is a product of Anthropic. OpenPolsia is not affiliated with or endorsed by Anthropic.</p></div>`;
+  return page({
+    path: PATH,
+    title: "Can Claude build my website and take payments? Three ways | OpenPolsia",
+    description,
+    body,
+    footer,
+    css: CSS,
+    ld: [appLd(PATH, description), faqLd(FAQ)]
+  });
+}

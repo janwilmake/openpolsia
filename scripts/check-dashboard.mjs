@@ -847,7 +847,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder", "/help"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder", "/help", "/can-claude-build-a-website"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -1139,6 +1139,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     );
   }
 
+  // /can-claude-build-a-website (claude-website.ts): also the ways without us, whose page it is, when we're the wrong choice, its sources
+  const cw = m.GUIDE_PAGES["/can-claude-build-a-website"];
+  check(
+    "/can-claude-build-a-website: the two ways without us, says it's ours and when not to choose it, links Anthropic's pages; in the sitemap; linked from /claude and /website",
+    ["Claude alone", "Claude + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by Anthropic", "https://support.claude.com/en/articles/9547008-share-artifacts"].every((t) => cw.includes(t)) &&
+      m.SITE_PATHS.includes("/can-claude-build-a-website") &&
+      ["/claude", "/website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-claude-build-a-website"'))
+  );
   // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
   const cof =m.GUIDE_PAGES["/cofounder"];
   const cofMain = (cof || "").split("<main>")[1]?.split("</main>")[0] || "";

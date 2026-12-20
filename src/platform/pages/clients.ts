@@ -177,6 +177,7 @@ export const CLIENTS: ClientGuide[] = [
       ["Which Claude plans can add it?", "Every plan can add a custom connector; the Free plan allows one. On Team and Enterprise an Owner adds it for the organization first."],
       ["Does it work on my phone?", "Yes. A connector you add on claude.ai is there in the desktop and mobile apps too."],
       ["Can Claude spend money or post without me?", "A live Stripe write waits for your click on a confirmation link. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. With a saved card and auto-recharge or a monthly top-up, Claude can buy a domain or a phone number within your limits. A post waits as a card, and Claude is told to approve it only when you say so."],
+      ["Can Claude build a website without OpenPolsia?", 'It can write one and share it as a page with a link. Your own domain and payments need a host and Stripe. <a href="/can-claude-build-a-website">Three ways, side by side</a>.'],
       ["What does it cost?", 'Free to start. {{COST_LINE}} See <a href="/pricing">pricing</a>.']
     ]
   },
