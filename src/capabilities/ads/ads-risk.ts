@@ -146,14 +146,14 @@ export async function founderStanding(env: RiskEnv, userId: string, now = Date.n
     db.prepare(`SELECT COUNT(*) AS n FROM wallet_ledger WHERE user_id = ? AND kind = 'dispute'`).bind(userId).first<{ n: number }>(),
     strikesSince(db, userId, 30, now),
     db
-      .prepare(`SELECT status, spent_micros, charged_micros, fee_bps, vat_bps, invoiced_micros FROM ad_campaign WHERE user_id = ? AND funding = 'balance' AND launched_at IS NOT NULL`)
+      .prepare(`SELECT status, spent_micros, charged_micros, fee_bps, invoiced_micros FROM ad_campaign WHERE user_id = ? AND funding = 'balance' AND launched_at IS NOT NULL`)
       .bind(userId)
-      .all<{ status: string; spent_micros: number; charged_micros: number; fee_bps: number; vat_bps: number; invoiced_micros: number }>(),
+      .all<{ status: string; spent_micros: number; charged_micros: number; fee_bps: number; invoiced_micros: number }>(),
     eurUsd()
   ]);
-  // Network spend that is final: closed campaigns' (never past what was charged), the rest's invoiced part
+  // Network spend that is final: closed campaigns' (never past what was charged), the rest's closed months
   const settled = (rows.results ?? []).reduce(
-    (s, r) => s + (r.status === "closed" ? Math.min(r.spent_micros, Math.floor(r.charged_micros / ((1 + r.fee_bps / 10_000) * (1 + (r.vat_bps || 0) / 10_000)))) : r.invoiced_micros),
+    (s, r) => s + (r.status === "closed" ? Math.min(r.spent_micros, Math.floor((r.charged_micros * 10_000) / (10_000 + r.fee_bps))) : r.invoiced_micros),
     0
   );
   // Without a rate: limits at 1 dollar a euro (lower), settled spend at 1.5 (fewer euros): never a tier too high

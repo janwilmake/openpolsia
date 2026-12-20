@@ -37,9 +37,7 @@ export const AD_BALANCE = {
   topUpMinUsd: 10,
   topUpMaxUsd: 2000,
   capPerFounderUsd: 5000,
-  refundDays: 14,
-  /** Stripe's product tax code for advertising services */
-  taxCode: "txcd_10701000"
+  refundDays: 14
 } as const;
 
 export const ADS = {
@@ -81,7 +79,7 @@ export const ADS = {
  *  verified, or held for a person's review (a dispute, a fraud warning, a
  *  network's suspension, 2 rejected ads in 7 days), or banned: nothing. Tier
  *  1: ID verified and the sanctions lists clear. Tiers 2 and 3: days since
- *  the ID check, network spend settled (closed or invoiced), no dispute ever
+ *  the ID check, network spend settled (a closed campaign or a closed month), no dispute ever
  *  and no rejected ad in the last 30 days. */
 export const AD_TIERS = [
   { tier: 0, dailyEur: 0, openEur: 0, days: 0, settledEur: 0 },

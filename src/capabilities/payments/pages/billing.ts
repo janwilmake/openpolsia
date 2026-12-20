@@ -189,7 +189,7 @@ export interface BillingV3View {
   now?: number;
 }
 
-const usd = (n: number) => `$${n.toFixed(2)}`;
+const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(2)}`;
 /** A thin bar: used of a total (full, amber from 90%) */
 const bar = (used: number, total: number) => {
   const pct = total > 0 ? Math.min(100, Math.max(0, (used / total) * 100)) : used > 0 ? 100 : 0;

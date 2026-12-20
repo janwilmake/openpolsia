@@ -140,7 +140,7 @@ import { meterPhoneUsage, phoneConfigured, phoneOffForCustomerData, phoneTick } 
 import { adsTick, reportMonth } from "./capabilities/ads/ads";
 import { handleNotice, NOTICE_PATH } from "./capabilities/ads/ads-notice";
 import { selfFetch } from "./platform/self-fetch";
-import { invoiceMonth } from "./capabilities/ads/ads-balance";
+import { closeMonths } from "./capabilities/ads/ads-balance";
 import { loadSanctionLists, ofacStaleAlert, screenAll } from "./capabilities/ads/ads-kyc";
 import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
@@ -454,8 +454,8 @@ const worker = {
           })().catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
         );
       }
-      // Ads (ads-balance.ts): last month's invoices from the BV, in the first days of a month
-      ctx.waitUntil(invoiceMonth(env as any).then((n) => n && console.log("ads invoices", n)).catch((e) => console.log("ads invoices failed", String(e).slice(0, 120))));
+      // Ads (ads-balance.ts): last month's end, in the first days of a month
+      ctx.waitUntil(closeMonths(env).then((n) => n && console.log("ads months closed", n)).catch((e) => console.log("ads months not closed", String(e).slice(0, 120))));
       // Ads (ads.ts): last month's report per network to each company that ran ads (Google's and Meta's rules)
       ctx.waitUntil(reportMonth(env as any).then((n) => n && console.log("ads reports", n)).catch((e) => console.log("ads reports failed", String(e).slice(0, 120))));
       // Phone (phone.ts): the last days' calls and texts charged to the wallets

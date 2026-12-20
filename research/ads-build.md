@@ -9,10 +9,10 @@ The founder's AI drafts a campaign, and the founder confirms it by a link. On co
 ## One balance (20 December 2026, #830)
 
 Ads are paid from the founder's normal balance (the wallet, `payments/wallet.ts`) and nothing else. The separate ad top-up (iDEAL, bank transfer, card) is gone; nobody ever paid through it. `ads-balance.ts`, migration `0083_ads_balance.sql`:
-- **Paying** (`payCampaign`, at launch): the total cap (spend + 10% + VAT at the rate Stripe Tax will charge) leaves the wallet (`ads_balance`) and is reserved in `ad_balance_ledger`, in one D1 transaction that checks everything again. An `ad_topup` row `wallet:<campaign>` keeps what was taken and what went back. `campaignMoney` asks the same before the founder sees the confirm link.
-- **What may pay**: credit the founder paid for, at least `ADS.holdDays` old, not expired, not held for apps; within the limit below; at most $5,000 held per founder; only accounts with the BV; not while a payment is disputed; not with VAT on credit (`STRIPE_TAX`), until the tax question is answered.
+- **Paying** (`payCampaign`, at launch): the total cap (spend + 10%) leaves the wallet (`ads_balance`) and is reserved in `ad_balance_ledger`, in one D1 transaction that checks everything again. An `ad_topup` row `wallet:<campaign>` keeps what was taken and what went back. `campaignMoney` asks the same before the founder sees the confirm link.
+- **What may pay**: credit the founder paid for, at least `ADS.holdDays` old, not expired, not held for apps; within the limit below; at most $5,000 held per founder; only accounts with the BV; not while a payment is disputed.
 - **Back** (`returnUnused`, at close; `sweepUnused`, the cron, for what that missed): to the owner who paid, as the paid credit it was. None while frozen. An admin's correction stays for the next campaign.
-- **Monthly invoice**: on the BV's Stripe, media and fee lines (`txcd_10701000`), VAT by Stripe Tax with `ADS_STRIPE_TAX`, paid out of band.
+- **VAT and the month's end**: VAT is paid once, when the credit is bought (`STRIPE_TAX`), for everything it buys; ads add none and get no invoice of their own (the purchase has it). In the first days of a month `closeMonth` fixes per campaign what ran (network cost and our fee: `ad_invoice`, `ad_invoice_line`), and the founder gets it by email (`reportMonth`).
 - **Webhook** `/api/webhooks/ads-stripe`: the identity check and Stripe's early fraud warnings. Disputes of the balance's payments come with the wallet's webhook (`walletDispute`).
 - **After the stores' review**: the `adBalance` tool's description and the server instructions still describe the old way (frozen meanwhile); `adBalance topup` answers that nothing needs a top-up.
 
@@ -20,7 +20,7 @@ Ads are paid from the founder's normal balance (the wallet, `payments/wallet.ts`
 
 `ads-approval.ts`, migration `0084_ads_approval.sql`, texts from Firmkit company files: research/ads-terms-draft.md §4–5:
 - **The page:**
-  - names the seller (the BV, KvK), the price (network charge + 10% + VAT where it applies, at most the cap), "for [advertiser] · paid for by [BV]" and the ad-library notice;
+  - names the seller (the BV, KvK), the price (network charge + 10%, at most the cap), "for [advertiser] · paid for by [BV]" and the ad-library notice;
   - has the declarations box, always required: own business, true, rights, not political (TTPA art. 7), not banned, job/housing/credit 18+, not sanctioned, not in Russia or Belarus;
   - has the consumer's "start now" box, required when the business has no registration number;
   - has the button "Confirm and pay up to $X".
@@ -76,7 +76,7 @@ Migration `0090_ads_landing_notice.sql`.
   - Hosted pages themselves: an admin decides by hand.
   - Limits: 5 reports a day per IP (an IPv6 address by its /64), 200 a day in all, and a honeypot field.
 - **Reports**:
-  - `ads report` gives the numbers per network: network cost, our fee (VAT apart), impressions, clicks, the account id. A month whose earlier row has no numbers (from before they were kept) names that campaign instead of counting it from zero. With `month` (YYYY-MM): the month's end less the month before's, from the month-end snapshots (`ad_campaign_period` now keeps the numbers too).
+  - `ads report` gives the numbers per network: network cost, our fee, impressions, clicks, the account id. A month whose earlier row has no numbers (from before they were kept) names that campaign instead of counting it from zero. With `month` (YYYY-MM): the month's end less the month before's, from the month-end snapshots (`ad_campaign_period` now keeps the numbers too).
   - Days 2–10 of each month: an email to each company that ran ads, with last month per network and the link to Google's third-party policy (once: `ad_report`). It waits while a campaign's month-end numbers aren't read yet (until day 10, then names it). A send that fails twice isn't repeated by itself (it may have gone out): the admins are told.
 - Snapchat: a total cap of at least $22, since Snap's lifetime cap is at least $20 at the network.
 

@@ -8,7 +8,7 @@
 //        read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, what they didn't use goes back to the founder's balance);
-//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; balance-adjust {company, usd, reason, ref};
+//        probe (Microsoft: the signed-in user, its roles and accounts); month-end {company, period}; balance-adjust {company, usd, reason, ref};
 //        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; kyc-decide {user, decision: verified|failed|reset};
 //        sanctions-upload {source: ofac|ofac_alt, text}: OFAC's file pushed from outside Workers (scripts/ofac-push.mjs), then everyone screened;
 //        stripe-webhook-events;
@@ -55,7 +55,7 @@ import { ADS_STRIPE_EVENTS } from "./ads-stripe-hook";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from "./ads-risk";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
-import { bvStripe, invoiceCompany } from "./ads-balance";
+import { bvStripe, closeMonth } from "./ads-balance";
 import { loadSanctionLists, loadSanctionText, ofacState, redactKyc, screenAll } from "./ads-kyc";
 
 /** The networks whose token comes from an admin's sign-in: their
@@ -251,13 +251,13 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         .run();
       return json({ adjusted: r.meta?.changes ? cents / 100 : 0, ...(r.meta?.changes ? {} : { note: "booked before with this ref" }) });
     }
-    if (action === "invoice") {
-      // A company's invoice for a month now (the cron does it in the first days of the next month)
+    if (action === "month-end") {
+      // What a company's ads ran for in a month, fixed now (the cron does it in the first days of the next month)
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
       const period = String(b.period || "");
       if (!company || !/^\d{4}-\d{2}$/.test(period)) return json({ error: "company and period (YYYY-MM)" }, 400);
       try {
-        return json({ invoice: await invoiceCompany(e as any, company.id, period) });
+        return json({ month: await closeMonth(env.DB, company.id, period) });
       } catch (err) {
         return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
       }

@@ -14,7 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { campaignMoney, payCampaign, returnUnused, sweepUnused, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany, balanceView } from "../src/capabilities/ads/ads-balance";
+import { campaignMoney, payCampaign, returnUnused, sweepUnused, markEnded, setBusinessNumbers, closeMonth, closeMonths, balanceView } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
 import { handleAdsAdmin } from "../src/capabilities/ads/ads-admin";
 import { handleMetaMedia } from "../src/capabilities/social/social-meta";
@@ -251,7 +251,7 @@ interface Call {
 const formOf = (x: Call) => new Response(x.raw, { headers: { "content-type": String(x.headers.get("content-type")) } }).formData();
 let calls: Call[] = [];
 const emails: any[] = [];
-const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string; card?: { fingerprint: string; funding: string }; docNumber?: string; customers?: any[] } = { calls: [], refunds: [] };
+const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string; card?: { fingerprint: string; funding: string }; docNumber?: string } = { calls: [], refunds: [] };
 /** A Stripe-signed webhook request for the BV's endpoint */
 async function stripeHook(event: unknown, secret = "whsec_bv"): Promise<Request> {
   const payload = JSON.stringify(event);
@@ -489,13 +489,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const f = new URLSearchParams(req.method === "POST" ? body : url.search.slice(1));
     stripe.calls.push({ method: req.method, path: url.pathname, form: f, key: req.headers.get("idempotency-key") });
     const p = url.pathname;
-    if (p === "/v1/customers/search") return Response.json({ data: stripe.customers || [] });
-    if (p === "/v1/customers/cus_found") return Response.json({ id: "cus_found" });
-    if (p === "/v1/customers") return Response.json({ id: "cus_bv1" });
     if (p === "/v1/identity/verification_sessions") return Response.json({ id: "vs_1", url: "https://verify.stripe.com/x" });
     if (p === "/v1/identity/verification_sessions/vs_1") return Response.json({ id: "vs_1", status: "verified", verified_outputs: stripe.identity, last_verification_report: { document: { issuing_country: stripe.docCountry || "NL", ...(stripe.docNumber ? { number: stripe.docNumber } : {}) } } });
     if (p === "/v1/identity/verification_sessions/vs_1/redact") return Response.json({ id: "vs_1", redaction: { status: "processing" } });
-    if (p.startsWith("/v1/customers/") && p.endsWith("/tax_ids")) return Response.json({ id: "txi_1" });
     if (p === "/v1/checkout/sessions") return Response.json({ id: `cs_${stripe.calls.length}`, url: "https://checkout.stripe.com/c/pay/x" });
     if (p === "/v1/refunds" && req.method === "POST") {
       const r = { id: `re_${stripe.refunds.length + 1}`, amount: Number(f.get("amount")), payment_intent: f.get("payment_intent"), status: "succeeded", metadata: { ads_pending: f.get("metadata[ads_pending]") } };
@@ -505,15 +501,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json(r);
     }
     if (p === "/v1/refunds" && req.method === "GET") return Response.json({ data: stripe.refunds.filter((r) => !url.searchParams.get("payment_intent") || r.payment_intent === url.searchParams.get("payment_intent")) });
-    if (p === "/v1/invoices/search") return Response.json({ data: [] });
-    if (p === "/v1/invoices") return Response.json({ id: "in_1", status: "draft" });
-    if (p === "/v1/invoiceitems") return Response.json({ id: `ii_${stripe.calls.length}` });
-    if (p === "/v1/invoices/in_1/lines") return Response.json({ data: [] });
-    if (p === "/v1/invoices/in_1" && req.method === "GET") return Response.json({ id: "in_1", status: "draft", customer: "cus_bv1" });
     if (p.startsWith("/v1/payment_intents/")) return Response.json({ id: p.split("/").pop(), metadata: p.includes("ads") ? { ads_topup: "1" } : {}, latest_charge: { id: "ch_x", payment_method_details: { type: "card", card: stripe.card || { fingerprint: "fp_test", funding: "credit" } } } });
-    if (p === "/v1/invoiceitems" && req.method === "GET") return Response.json({ data: [], has_more: false });
-    if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", status: "open", total: 1310, total_excluding_tax: 1100 });
-    if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid", total: 1310, total_excluding_tax: 1100 });
     return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
   }
   if (url.hostname === "api.resend.com") {
@@ -1826,54 +1814,41 @@ await test("Microsoft: the admin's code gives a refresh token stored sealed, rol
   setRatesForTests(null);
 });
 
-// ---------- VAT and the monthly invoice (the BV's Stripe) ----------
+// ---------- VAT, and the month's end ----------
 
-await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with a VAT number 0, outside the EU 0), charged with it; the monthly invoice has media and fee lines with the ads tax code, Stripe Tax on, paid out of band, once", async () => {
+await test("no VAT on ads (it was paid with the credit): network cost + 10%, also in the Netherlands with VAT on credit; the month's end fixes what ran, cost and fee apart, once, without Stripe", async () => {
   reset();
   stripe.calls = [];
   const d = fresh(500);
-  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_TAX: "1" });
-  assert.equal(await vatBpsFor(e, "c1"), 2100);
-  d.db.exec(`UPDATE company_identity SET country = 'DE' WHERE company_id = 'c1'`);
-  assert.equal(await vatBpsFor(e, "c1"), 2100, "an EU consumer: Dutch VAT");
-  assert.ok((await setBusinessNumbers(e.DB, "c1", { vatNumber: "de 123456789", registrationNumber: "HRB 1234" })).ok);
-  assert.equal(await vatBpsFor(e, "c1"), 0, "reverse charge");
-  d.db.exec(`UPDATE company_identity SET country = 'US' WHERE company_id = 'c1'`);
-  assert.equal(await vatBpsFor(e, "c1"), 0);
-  assert.equal(await vatBpsFor(env(d), "c1"), 0, "no Stripe Tax: no VAT");
-  d.db.exec(`UPDATE company_identity SET country = 'NL' WHERE company_id = 'c1'; DELETE FROM ad_profile`);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", STRIPE_TAX: "1" });
+  assert.ok((await setBusinessNumbers(e.DB, "c1", { registrationNumber: "12345678" })).ok);
   const row = await approved(e);
   await approveCampaign(e, "c1", row.id, row.spec_hash);
   d.db.prepare(`UPDATE ad_campaign SET live = 1 WHERE id = ?`).run(row.id);
   net.googleSpend = 10_000_000;
   await adsTick(e);
-  const c = (await getCampaign(e.DB, "c1", row.id))!;
-  assert.equal(c.vat_bps, 2100);
-  assert.equal(c.charged_micros, Math.round(10_000_000 * 1.1 * 1.21));
-  // Nothing to invoice until the month is over; the first reading in January keeps December's
-  assert.equal(await invoiceCompany(e, "c1", "2026-11"), null);
-  d.db.exec(`DELETE FROM ad_invoice`);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.charged_micros, 11_000_000);
+  // Nothing before the month is over; the first reading in January keeps December's
+  assert.equal(await closeMonth(e.DB, "c1", "2026-11"), null);
   const jan = Date.parse("2027-01-01T01:00:00Z");
   net.googleSpend = 12_000_000;
   await adsTick(e, jan);
   const snap = d.db.prepare(`SELECT period, billable_micros FROM ad_campaign_period WHERE campaign_id = ?`).all(row.id).map((r: any) => ({ ...r }));
   assert.deepEqual(snap, [{ period: "2026-12", billable_micros: 10_000_000 }], "December's, not January's");
-  const inv = await invoiceCompany(e, "c1", "2026-12", jan);
-  assert.deepEqual(inv, { invoice: "in_1", mediaUsd: 10, feeUsd: 1 });
-  const create = stripe.calls.find((x) => x.path === "/v1/invoices")!.form;
-  assert.equal(create.get("automatic_tax[enabled]"), "true");
-  assert.equal(create.get("currency"), "usd", "the balance is in dollars (the BV account defaults to euros)");
-  assert.equal(create.get("collection_method"), "send_invoice");
-  const items = stripe.calls.filter((x) => x.path === "/v1/invoiceitems" && x.method === "POST").map((x) => x.form);
-  assert.deepEqual(items.map((f) => f.get("amount")), ["1000", "100"]);
-  assert.ok(items.every((f) => f.get("tax_code") === "txcd_10701000" && f.get("tax_behavior") === "exclusive"));
-  assert.equal(stripe.calls.find((x) => x.path === "/v1/invoices/in_1/pay")!.form.get("paid_out_of_band"), "true");
-  assert.equal(await invoiceCompany(e, "c1", "2026-12", jan), null, "invoiced once");
-  // The VAT reserved (21% of $11 = $2.31) above what Stripe Tax charged ($2.10) went back
-  assert.equal(Number((d.db.prepare(`SELECT amount_micros FROM ad_balance_ledger WHERE kind = 'vat_back'`).get() as any).amount_micros), 210_000);
-  // The lines carry what a retry needs (metadata), and a retry of a claimed invoice books nothing new
-  assert.ok(items.every((f) => f.get("metadata[ads_campaign]") === row.id));
+  // Cut off half-way: nothing of it is booked; the next day does it all
+  const broken = { ...e, DB: { ...e.DB, prepare: (s: string) => e.DB.prepare(s), batch: async () => { throw new Error("gone"); } } } as any;
+  assert.equal(await closeMonths(broken, jan), 0);
+  assert.deepEqual([d.db.prepare(`SELECT COUNT(*) AS n FROM ad_invoice`).get(), (await getCampaign(e.DB, "c1", row.id))!.invoiced_micros].map((x: any) => x.n ?? x), [0, 0]);
+  // Two runs at the same moment: one
+  assert.equal((await closeMonths(e, jan)) + (await closeMonths(e, jan)), 1);
+  assert.deepEqual({ ...(d.db.prepare(`SELECT period, media_micros, fee_micros, total_cents, tax_cents, status FROM ad_invoice`).get() as any) }, { period: "2026-12", media_micros: 10_000_000, fee_micros: 1_000_000, total_cents: 1100, tax_cents: 0, status: "paid" });
+  assert.deepEqual({ ...(d.db.prepare(`SELECT campaign_id, media_cents, fee_cents, upto_micros FROM ad_invoice_line`).get() as any) }, { campaign_id: row.id, media_cents: 1000, fee_cents: 100, upto_micros: 10_000_000 });
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.invoiced_micros, 10_000_000);
+  assert.equal(await closeMonth(e.DB, "c1", "2026-12"), null, "once");
+  // January's: only what ran since
+  await adsTick(e, Date.parse("2027-02-01T01:00:00Z"));
+  assert.deepEqual(await closeMonth(e.DB, "c1", "2027-01"), { mediaUsd: 2, feeUsd: 0.2 });
+  assert.ok(!stripe.calls.some((c) => /invoice|customer/.test(c.path)), "no invoice of its own: the purchase of the credit has it");
 });
 
 // ---------- The confirm page, the declarations, the email (PR B) ----------
@@ -2325,30 +2300,6 @@ await test("Microsoft's review: Disapproved is rejected", async () => {
   assert.deepEqual(await NETWORKS.microsoft.review!(e, { external_id: "189418403" } as any, ext), { rejected: true });
   net.msEditorial = undefined;
 });
-await test("the company's Stripe customer: one made before (its id lost here) is found and brought up to date, never a second one; a search that fails fails the invoice", async () => {
-  reset();
-  stripe.calls = [];
-  const d = fresh(0);
-  const e = env(d);
-  const invoice = (period: string) => {
-    d.db.exec(`INSERT INTO ad_invoice (company_id, period, status, created_at) VALUES ('c1', '${period}', 'pending', 'x');
-      INSERT INTO ad_invoice_line (company_id, period, campaign_id, user_id, network, name, media_cents, fee_cents, fee_bps, vat_bps, upto_micros) VALUES ('c1', '${period}', 'adc_l', 'u1', 'google', 'x', 1000, 100, 1000, 0, 10000000)`);
-    return invoiceCompany(e, "c1", period);
-  };
-  stripe.customers = [{ id: "cus_found" }];
-  assert.ok(await invoice("2026-10"));
-  assert.ok(stripe.calls.some((c) => c.path === "/v1/customers/cus_found" && c.form.get("name") === "Acme B.V."));
-  assert.ok(!stripe.calls.some((c) => c.path === "/v1/customers"), "no second customer");
-  assert.equal((d.db.prepare(`SELECT stripe_customer FROM ad_profile WHERE company_id = 'c1'`).get() as any).stripe_customer, "cus_found");
-  stripe.customers = undefined;
-  // The search failing: no customer made, the invoice tried again later
-  d.db.exec(`UPDATE ad_profile SET stripe_customer = NULL`);
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (i: any, init?: any) => (new Request(i, init).url.includes("/v1/customers/search") ? Response.json({ error: { message: "rate limited" } }, { status: 429 }) : realFetch(i, init))) as typeof fetch;
-  await assert.rejects(invoice("2026-11"), /rate limited/);
-  globalThis.fetch = realFetch;
-  assert.ok(!stripe.calls.some((c) => c.path === "/v1/customers"));
-});
 // ---------- PR D part 2: the landing page, notices, reports ----------
 
 await test("the landing page: its text kept at approval, read hourly while it runs; a material change or a redirect off the company's pages pauses it; back as approved it may resume; an admin can accept the new page", async () => {
@@ -2647,17 +2598,15 @@ await test("reports per network: lifetime and per month (the month's end less th
   mk("g1", "google", 30_000_000, 33_000_000, 3000, 90);
   mk("m1", "meta", 10_000_000, 11_000_000, 5000, 40);
   // Month-end numbers: October (g1 20 spent, 2000 impressions, 60 clicks); November (g1 30, m1 10)
-  // m1 was reserved with 21% VAT: its charge holds VAT, which isn't our fee
-  d.db.exec(`UPDATE ad_campaign SET vat_bps = 2100, charged_micros = 13310000 WHERE id = 'm1'`);
   d.db.exec(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros, spent_micros, charged_micros, impressions, clicks, has_numbers) VALUES
-    ('g1', '2026-10', 20000000, 20000000, 22000000, 2000, 60, 1), ('g1', '2026-11', 30000000, 30000000, 33000000, 3000, 90, 1), ('m1', '2026-11', 10000000, 10000000, 13310000, 5000, 40, 1)`);
+    ('g1', '2026-10', 20000000, 20000000, 22000000, 2000, 60, 1), ('g1', '2026-11', 30000000, 30000000, 33000000, 3000, 90, 1), ('m1', '2026-11', 10000000, 10000000, 11000000, 5000, 40, 1)`);
   // A campaign whose October row is from before the numbers were kept: not in November's report, named
   mk("g2", "google", 50_000_000, 55_000_000, 9000, 300);
   d.db.exec(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros) VALUES ('g2', '2026-10', 40000000), ('g2', '2026-11', 45000000)`);
   const life = await adsReport(e, "c1");
   const g = life.byNetwork.find((x) => x.network === "google")!;
   assert.deepEqual([g.networkCostUsd, g.feeUsd, g.impressions, g.clicks, g.accounts], [80, 8, 12000, 390, ["acct-google"]]);
-  assert.equal(life.byNetwork.find((x) => x.network === "meta")!.feeUsd, 1, "VAT apart from the fee");
+  assert.equal(life.byNetwork.find((x) => x.network === "meta")!.feeUsd, 1);
   assert.equal(life.totals.networkCostUsd, 90);
   const nov = await adsReport(e, "c1", undefined, "2026-11");
   const gn = nov.byNetwork.find((x) => x.network === "google")!;
@@ -2853,12 +2802,12 @@ await test("one balance: a launch the network refuses gives everything back at o
   assert.deepEqual([walletUsd(d2), balance(d2.db)], [200, 0]);
 });
 
-await test("one balance: VAT the invoice didn't charge, and a return that was cut off, reach the balance with the cron; an admin's correction stays for the next campaign", async () => {
+await test("one balance: a return that was cut off reaches the balance with the cron; an admin's correction stays for the next campaign", async () => {
   const d = fresh(0);
   const e = bvEnv(d);
   credit(d, [["topup", 100, 10]]);
   assert.ok((await pay(e, 60, undefined, "adc_v")).ok);
-  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'vat_back', 7000000, 'vat_back:in_1:u1', 'x'), ('c1', 'u1', 'adjustment', 20000000, 'adj:1', 'x')`);
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'release', 7000000, 'release:adc_old', 'x'), ('c1', 'u1', 'adjustment', 20000000, 'adj:1', 'x')`);
   assert.equal(await sweepUnused(e), 1);
   assert.deepEqual([walletUsd(d), balance(d.db)], [47, 20]);
   assert.equal(await sweepUnused(e, Date.now() + DAY), 0);
@@ -2888,13 +2837,13 @@ await test("a launch the network keeps refusing: the founder hears that the mone
   }
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.deepEqual([c.status, c.pause_reason, walletUsd(d), balance(d.db)], ["closed", "launch", 200, 0]);
-  assert.ok(emails.some((m) => m.subject.includes("didn't start") && /went back to your balance/.test(m.text)));
+  assert.ok(emails.some((m) => m.subject.includes("didn't start") && /goes back to your balance/.test(m.text)));
 });
 
-await test("a launch cut off right after the money left: the next tick records it, with its VAT; shown as set aside", async () => {
+await test("a launch cut off right after the money left: the next tick records it; shown as set aside", async () => {
   reset();
   const d = fresh(0);
-  const e = bvEnv(d, { ADS_STRIPE_TAX: "1" });
+  const e = bvEnv(d);
   credit(d, [["topup", 200, 10]]);
   const row = await approved(e);
   // The worker stops when the launch records the reservation
@@ -2905,7 +2854,7 @@ await test("a launch cut off right after the money left: the next tick records i
   d.db.exec(`UPDATE ad_campaign SET status = 'launching', updated_at = '2026-01-01' WHERE id = '${row.id}'`);
   await adsTick(e);
   const c = (await getCampaign(e.DB, "c1", row.id))!;
-  assert.deepEqual([c.status, c.reserved_micros, c.vat_bps, c.user_id, c.funding], ["approved", 110e6, 2100, "u1", "balance"]);
+  assert.deepEqual([c.status, c.reserved_micros, c.user_id, c.funding], ["approved", 110e6, "u1", "balance"]);
   assert.equal(((await balanceView(e, "c1", "u1")) as any).setAsideForCampaignsUsd, 110);
   await stopCampaign(e, c, "founder");
   assert.deepEqual([walletUsd(d), balance(d.db)], [200, 0]);
@@ -2929,28 +2878,68 @@ await test("a correction we gave: spent first, and once a campaign used it, it h
   unused(d, 100, "adc_gc");
   await back(e, "adc_gc");
   assert.deepEqual([walletUsd(d), balance(d.db)], [250, 0]);
+  // One taken back again holds nothing
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'adjustment', -5000000, 'adj:a', 'x'), ('c1', 'u1', 'adjustment', 5000000, 'adj:b', 'x')`);
+  assert.ok((await pay(e, 50, undefined, "adc_gd")).ok);
+  unused(d, 50, "adc_gd");
+  await back(e, "adc_gd");
+  assert.deepEqual([walletUsd(d), balance(d.db)], [250, 0]);
   // A correction the other way: the real reason, before the founder is asked
   d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'adjustment', -5000000, 'adj:n', 'x')`);
   assert.match(((await campaignMoney(e, { companyId: "c1", userId: "u1", micros: 50e6 })) as any).error, /below zero: write to support/);
 });
 
-await test("the invoice's customer is made before any money moves: an account deleted before the month is over is still invoiced; Stripe down: nothing is paid", async () => {
+await test("a launch cut off while it was switched on at the network: off there before anything else, its spend read, its money back only when the numbers are final; when the network won't take it off, it counts as running", async () => {
   reset();
-  stripe.calls = [];
+  const d = fresh(0);
+  const e = bvEnv(d, { ADS_LIVE: "1" });
+  credit(d, [["topup", 200, 10]]);
+  const real = NETWORKS.google.setStatus;
+  const asked: boolean[] = [];
+  let offFails = false;
+  // On, but its answer is lost
+  NETWORKS.google.setStatus = (async (_e: any, _a: any, _x: any, on: boolean) => {
+    asked.push(on);
+    if (on || offFails) throw new Error("timeout");
+  }) as any;
+  try {
+    const row = await approved(e);
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    let c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, c.live, asked], ["approved", 1, [true, false]], "switched off at once");
+    // A day later: stopped, its numbers read (it ran for a moment), the rest back after the settle days
+    net.googleSpend = 2_000_000;
+    const t1 = Date.now() + 25 * 3600_000;
+    await adsTick(e, t1);
+    c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, c.charged_micros, walletUsd(d)], ["stopped", 2_200_000, 90]);
+    await adsTick(e, t1 + 4 * DAY);
+    assert.deepEqual([(await getCampaign(e.DB, "c1", row.id))!.status, walletUsd(d)], ["closed", 197.8]);
+    // The worker stopped right there, and the network refuses to switch it off: running for us, so every stop works
+    net.googleSpend = 0;
+    const two = await approved(e);
+    await approveCampaign(e, "c1", two.id, two.spec_hash);
+    offFails = true;
+    d.db.exec(`UPDATE ad_campaign SET status = 'launching', live = 1, updated_at = '2026-01-01' WHERE id = '${two.id}'`);
+    await adsTick(e);
+    c = (await getCampaign(e.DB, "c1", two.id))!;
+    assert.deepEqual([c.status, c.live], ["active", 1]);
+    assert.ok(c.launched_at);
+  } finally {
+    NETWORKS.google.setStatus = real;
+  }
+});
+
+await test("a stop cut off before the money went back, nothing made at the network: the next tick gives it back", async () => {
+  reset();
   const d = fresh(0);
   const e = bvEnv(d);
   credit(d, [["topup", 200, 10]]);
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (i: any, init?: any) => (new Request(i, init).url.includes("/v1/customers") ? Response.json({ error: { message: "down" } }, { status: 500 }) : realFetch(i, init))) as typeof fetch;
-  await assert.rejects(pay(e, 50), /down/);
-  globalThis.fetch = realFetch;
-  assert.equal(walletUsd(d), 200);
-  assert.ok((await pay(e, 50)).ok);
-  assert.match(String((d.db.prepare(`SELECT stripe_customer FROM ad_profile WHERE company_id = 'c1'`).get() as any).stripe_customer), /^cus_/);
-  d.db.exec(`INSERT INTO ad_invoice (company_id, period, status, created_at) VALUES ('c1', '2026-11', 'pending', 'x');
-    INSERT INTO ad_invoice_line (company_id, period, campaign_id, user_id, network, name, media_cents, fee_cents, fee_bps, vat_bps, upto_micros) VALUES ('c1', '2026-11', 'adc_l', 'u1', 'google', 'x', 1000, 100, 1000, 0, 10000000);
-    DELETE FROM "company" WHERE id = 'c1'`);
-  assert.ok(await invoiceCompany(e, "c1", "2026-11"));
+  const row = await approved(e);
+  assert.ok((await pay(e, 110, undefined, row.id)).ok);
+  d.db.exec(`UPDATE ad_campaign SET status = 'stopped', stopped_at = 'x', live = 0, ext = '{}', reserved_micros = 110000000, user_id = 'u1', funding = 'balance' WHERE id = '${row.id}'; DELETE FROM ad_account`);
+  await adsTick(e);
+  assert.deepEqual([(await getCampaign(e.DB, "c1", row.id))!.status, walletUsd(d)], ["closed", 200]);
 });
 
 await test("a dispute booked while a campaign was being paid: the next tick stops the ads, once (not again after a person cleared it)", async () => {
@@ -2968,12 +2957,12 @@ await test("a dispute booked while a campaign was being paid: the next tick stop
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.deepEqual([c.status, c.pause_reason], ["paused", "dispute"]);
   assert.match((d.db.prepare(`SELECT reason FROM ad_hold WHERE user_id = 'u1'`).get() as any).reason, /\(dp_r\)/);
-  d.db.exec(`UPDATE ad_hold SET cleared_at = 'x'; UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = '${row.id}'`);
+  d.db.exec(`UPDATE ad_hold SET cleared_at = '${new Date(Date.now() + 1000).toISOString()}'; UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = '${row.id}'`);
   await adsTick(e);
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
 });
 
-await test("what may pay for ads: only an account with the BV, not with VAT on credit, and only the owner's balance", async () => {
+await test("what may pay for ads: only an account with the BV, also with VAT on the credit, and only the owner's balance", async () => {
   const d = fresh(0);
   // Made before the BV took accounts, and before every older one moves
   d.db.exec(`UPDATE "user" SET createdAt = '2026-03-01T00:00:00Z' WHERE id = 'u1'`);
@@ -2981,7 +2970,7 @@ await test("what may pay for ads: only an account with the BV, not with VAT on c
   credit(d, [["topup", 100, 400]]);
   assert.match(((await pay(older, 50, Date.parse("2026-12-20T23:59:00Z"))) as any).error, /with Wilmake B\.V\., from 21 December 2026/);
   assert.match(((await pay(bvEnv(d, { BV_FROM: "" }), 50)) as any).error, /with Wilmake B\.V\./, "nothing was sold yet: W's");
-  assert.match(((await pay(bvEnv(d, { STRIPE_TAX: "1" }), 50)) as any).error, /VAT was already paid/);
+  assert.ok((await campaignMoney(bvEnv(d, { STRIPE_TAX: "1" }), { companyId: "c1", userId: "u1", micros: 50e6 })).ok, "VAT was paid with the credit: ads add none");
   assert.match(((await pay(bvEnv(d, { ADS_STRIPE_SECRET_KEY: "" }), 50)) as any).error, /isn't set up yet/);
   assert.match(((await payCampaign(bvEnv(d), { companyId: "c1", userId: "u2", campaignId: "adc_o", micros: 50e6, note: "x" })) as any).error, /balance of the company's owner/);
   assert.deepEqual([walletUsd(d), setAside(d)], [100, 0]);

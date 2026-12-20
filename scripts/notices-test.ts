@@ -358,6 +358,9 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.match(flat, /Ads are paid from the same credit, per campaign you approve/);
   assert.match(flat, /What it doesn't use is ordinary wallet credit again/);
   for (const f of ["terms", "terms-2027-02-01", "privacy", "privacy-2027-02-01", "pricing", "docs", "security", "dpa"]) assert.doesNotMatch(readFileSync(join(ROOT, `public/${f}.html`), "utf8"), /ad\s+balance/i, f);
+  // VAT is paid once, with the credit (Jan, 20 Dec 2026): the ads' terms and the skill promise no VAT or invoice of their own
+  for (const f of ["public/terms-2027-02-01.html", "public/privacy-2027-02-01.html", "skills/run-ads/SKILL.md"]) assert.doesNotMatch(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /VAT on ads is charged|VAT is invoiced|VAT included|invoices? for (ads|what ran)|plus VAT where it applies/i, f);
+  assert.match(readFileSync(join(ROOT, "public/terms-2027-02-01.html"), "utf8"), /Where VAT applies, you pay it once, when you add credit/);
   assert.match(flat, /If you are a consumer, you may go to the courts of the country where you live/);
   assert.match(flat, /report form/);
   assert.match(terms, /href="\/report"/);

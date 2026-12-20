@@ -45,7 +45,7 @@ import { FilesError, MAX_FILE_BYTES, ScopedFiles } from "../files/files";
 import { mediaLink } from "../social/social-meta";
 import { mp4Details } from "../social/social-youtube";
 import { chargeWallet, MICROS, money } from "../payments/wallet";
-import { balanceCleared, balanceOf, adProfile, payCampaign, releaseToBalance, returnUnused, sweepUnused, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
+import { balanceCleared, balanceOf, adProfile, payCampaign, releaseToBalance, returnUnused, sweepUnused, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertAdmins, alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
@@ -114,7 +114,6 @@ export interface CampaignRow {
   conversions: number;
   last_error: string | null;
   funding: "wallet" | "balance";
-  vat_bps: number;
   invoiced_micros: number;
   spend_day: string | null;
   spend_day_start_micros: number;
@@ -165,8 +164,8 @@ const extOf = (row: CampaignRow) => parse<AdExt>(row.ext, {});
 
 /** The fee on a network cost (micros). */
 export const withFee = (micros: number, feeBps: number) => Math.round(micros * (1 + feeBps / 10_000));
-/** A campaign's charge for a network cost: + our fee, + the VAT it was reserved with. */
-export const gross = (row: { fee_bps: number; vat_bps?: number }, micros: number) => Math.round(micros * (1 + row.fee_bps / 10_000) * (1 + (row.vat_bps || 0) / 10_000));
+/** A campaign's charge for a network cost: + our fee (no VAT: ads-balance.ts). */
+export const gross = (row: { fee_bps: number }, micros: number) => Math.round(micros * (1 + row.fee_bps / 10_000));
 
 // ---------- Reading ----------
 
@@ -196,7 +195,7 @@ export function campaignView(row: CampaignRow) {
           money: {
             reservedUsd: round2(reserved),
             networkCostUsd: round2(cost),
-            feeUsd: round2(Math.max(0, charged / (1 + (row.vat_bps || 0) / 10_000) - Math.min(cost, charged))),
+            feeUsd: round2(Math.max(0, charged - Math.min(cost, charged))),
             chargedUsd: round2(charged),
             leftUsd: round2(Math.max(0, reserved - charged))
           }
@@ -384,8 +383,8 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   if (landing && !ownLanding(url.hostname, company.slug, landing)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: setupDomain address)." };
   const daily = Math.round(Number(pick(input.dailyBudgetUsd, before ? before.daily_budget_cents / 100 : undefined)) * 100);
   const total = Math.round(Number(pick(input.totalCapUsd, before ? before.total_cap_cents / 100 : undefined)) * 100);
-  if (!Number.isFinite(daily) || daily < ADS.minDailyUsd * 100 || daily > ADS.maxDailyUsd * 100) return { ok: false, error: `dailyBudgetUsd: what the network may spend a day, ${ADS.minDailyUsd} to ${ADS.maxDailyUsd} (you pay network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies).` };
-  if (!Number.isFinite(total) || total < ADS.minTotalUsd * 100 || total > ADS.maxTotalUsd * 100) return { ok: false, error: `totalCapUsd: the most this campaign costs in total (fee and VAT included), set aside from the founder's balance, ${ADS.minTotalUsd} to ${ADS.maxTotalUsd}.` };
+  if (!Number.isFinite(daily) || daily < ADS.minDailyUsd * 100 || daily > ADS.maxDailyUsd * 100) return { ok: false, error: `dailyBudgetUsd: what the network may spend a day, ${ADS.minDailyUsd} to ${ADS.maxDailyUsd} (you pay network spend + ${ADS_FEE_BPS / 100}%).` };
+  if (!Number.isFinite(total) || total < ADS.minTotalUsd * 100 || total > ADS.maxTotalUsd * 100) return { ok: false, error: `totalCapUsd: the most this campaign costs in total (our fee included), set aside from the founder's balance, ${ADS.minTotalUsd} to ${ADS.maxTotalUsd}.` };
   if (total < withFee(daily, ADS_FEE_BPS)) return { ok: false, error: "totalCapUsd must cover at least one day: the daily budget plus our fee." };
   // Snapchat's lifetime spend cap is at least $20 at the network (our fee on top)
   if (network === "snapchat" && total < withFee(2000, ADS_FEE_BPS)) return { ok: false, error: `totalCapUsd: at least ${money(withFee(2000, ADS_FEE_BPS) / 100)} on Snapchat ($20 at the network, the least Snapchat takes, plus our fee).` };
@@ -560,7 +559,7 @@ export function cardLines(row: CampaignRow): [string, string][] {
     ["Network", AD_NETWORK_LABEL[row.network]],
     ["Campaign", row.name],
     ["Budget", `${money(row.daily_budget_cents / 100)} a day at the network; you pay network spend + ${fee}%`],
-    ["Total cap", `${money(row.total_cap_cents / 100)}, fee and VAT included: set aside from the owner's balance at launch; what isn't used goes back to it`],
+    ["Total cap", `${money(row.total_cap_cents / 100)}, our fee included: set aside from the owner's balance at launch; what isn't used goes back to it`],
     ["Dates", `${row.start_date || "from launch"} to ${row.end_date || "the cap"}`],
     ["Countries", s.countries.join(", ")],
     ["Ages", `${s.ageMin}+`],
@@ -745,13 +744,9 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   try {
     // 1. The money, before anything is made at the network
     if (!row.reserved_micros) {
-      // The VAT it is reserved with (Stripe Tax charges it on the monthly invoice)
-      const vat = await vatBpsFor(env as BalanceEnv, companyId);
-      // (on the row before the money: a launch cut off after it is recovered with its VAT)
-      await setRow(db, id, { vat_bps: vat }, ["launching"], now);
       const r = await payCampaign(env as BalanceEnv, { companyId, userId: company.user_id, campaignId: id, micros: total, note: `${row.name} (${AD_NETWORK_LABEL[row.network]})` }, now);
       if (!r.ok) return fail(r.error);
-      await setRow(db, id, { reserved_micros: total, user_id: company.user_id, funding: "balance", vat_bps: vat }, ["launching"], now);
+      await setRow(db, id, { reserved_micros: total, user_id: company.user_id, funding: "balance" }, ["launching"], now);
     }
     // 2. The account and the campaign, paused
     const spec = specOf(row);
@@ -794,8 +789,12 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     const later = !!row.start_date && row.start_date > dayOf(now);
     // Only with its ad made (Meta without our Page, Snapchat without our Public Profile: not yet)
     const goLive = mayRun && !later && !!ext.ad;
-    if (goLive) await net.setStatus(env, account, ext, true);
-    await setRow(db, id, { status: goLive ? "active" : "paused", pause_reason: goLive ? null : mayRun && later && ext.ad ? "start" : "waiting", live: goLive ? 1 : 0, launched_at: nowIso(now), last_error: notes || null }, ["launching"], now);
+    if (goLive) {
+      // Known before it is asked: an answer that gets lost leaves a campaign that may run (maybeOn)
+      await setRow(db, id, { live: 1 }, ["launching"], now);
+      await net.setStatus(env, account, ext, true);
+    }
+    await setRow(db, id, { status: goLive ? "active" : "paused", pause_reason: goLive ? null : mayRun && later && ext.ad ? "start" : "waiting", live: goLive || row.live ? 1 : 0, launched_at: nowIso(now), last_error: notes || null }, ["launching"], now);
     return { ok: true, row: (await getCampaign(db, companyId, id))! };
   } catch (e) {
     if (e instanceof AdNotReady) {
@@ -816,7 +815,24 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       await endForVideo(env, (await getCampaign(db, companyId, id))!, why, now);
       return { ...out, error: `${why} The campaign is stopped; its money went back to the founder's balance.`, stopped: true as const };
     }
-    return fail(`${String((e as Error)?.message || e).slice(0, 400)}`);
+    const why = String((e as Error)?.message || e).slice(0, 400);
+    const cur = await getCampaign(db, companyId, id);
+    // Switching it on failed, or only its answer did
+    if (cur?.live && cur.status === "launching" && !(await maybeOn(env, cur, why, now))) return { ok: false, error: `${why} It may be running at the network: we read its numbers and it stays within its cap; pause or stop it as any campaign.` };
+    return fail(why);
+  }
+}
+
+/** A launch that failed or was cut off while it was switched on at the network: off there, then approved again (true).
+ *  The network doesn't take that: it counts as running, so its spend is read and every stop works (false). */
+async function maybeOn(env: AdsEnv, row: CampaignRow, why: string, now: number): Promise<boolean> {
+  const account = await accountOf(env.DB, row);
+  try {
+    if (account) await NETWORKS[row.network].setStatus(env, account, extOf(row), false);
+    return await setRow(env.DB, row.id, { status: "approved", last_error: why.slice(0, 500) }, ["launching"], now);
+  } catch {
+    await setRow(env.DB, row.id, { status: "active", pause_reason: null, launched_at: nowIso(now), last_error: why.slice(0, 500) }, ["launching"], now);
+    return false;
   }
 }
 
@@ -930,8 +946,9 @@ export async function stopCampaign(env: AdsEnv, read: CampaignRow, reason: strin
   const row = await recoverHold(env.DB, read);
   // An approved launch that stopped half-way: its reservation back, what was made removed
   if (row.status === "approved" && row.reserved_micros) {
-    if (!(await setRow(env.DB, row.id, { status: "stopped", pause_reason: reason, stopped_at: nowIso(now), live: 0 }, ["approved"], now))) return { ok: false, error: "It changed just now; try again." };
-    await closeCampaign(env, (await getCampaign(env.DB, row.company_id, row.id))!, now);
+    if (!(await setRow(env.DB, row.id, { status: "stopped", pause_reason: reason, stopped_at: nowIso(now) }, ["approved"], now))) return { ok: false, error: "It changed just now; try again." };
+    // It was on at the network for a moment (maybeOn): closed once its numbers are final, like any that ran
+    if (!row.live) await closeCampaign(env, (await getCampaign(env.DB, row.company_id, row.id))!, now);
     return { ok: true, row: (await getCampaign(env.DB, row.company_id, row.id))! };
   }
   if (row.status === "draft" || row.status === "proposed" || row.status === "approved") {
@@ -972,7 +989,7 @@ export async function closeCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
       err = `Not removed at the network: ${String((e as Error)?.message || e).slice(0, 300)}`;
     }
   }
-  // Its last numbers are what the next invoice bills (for this month)
+  // Its last numbers are this month's (closeMonth)
   const final = (await getCampaign(env.DB, fresh.company_id, fresh.id))!;
   await snapshot(env.DB, final, monthOfIso(nowIso(now))!);
   await setRow(env.DB, fresh.id, { status: "closed", closed_at: nowIso(now), last_error: err }, ["stopped"], now);
@@ -980,11 +997,10 @@ export async function closeCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
 
 // ---------- The numbers (cron) ----------
 
-/** The network cost a campaign's charge covers (what may be invoiced): never the overage, which is ours. */
-export const billable = (row: { spent_micros: number; charged_micros: number; fee_bps: number; vat_bps?: number }) =>
-  Math.min(row.spent_micros, Math.floor(row.charged_micros / ((1 + row.fee_bps / 10_000) * (1 + (row.vat_bps || 0) / 10_000))));
+/** The network cost a campaign's charge covers: never the overage, which is ours. */
+export const billable = (row: { spent_micros: number; charged_micros: number; fee_bps: number }) => Math.min(row.spent_micros, Math.floor((row.charged_micros * 10_000) / (10_000 + row.fee_bps)));
 const monthOfIso = (iso: string | null) => (iso ? iso.slice(0, 7) : null);
-/** What a campaign may be invoiced for up to the end of a month (never lowered). */
+/** What a campaign ran for up to the end of a month (never lowered; ads-balance.ts closeMonth). */
 async function snapshot(db: D1Database, row: CampaignRow, period: string): Promise<void> {
   if (row.funding !== "balance") return;
   await db
@@ -999,7 +1015,7 @@ async function snapshot(db: D1Database, row: CampaignRow, period: string): Promi
 
 /** Read a campaign's lifetime numbers and settle what it used of its reservation. */
 async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow, now: number): Promise<AdStats> {
-  // A new month: what it may be invoiced for up to the last one, as last read in it
+  // A new month: what it ran for up to the last one, as last read in it
   const last = monthOfIso(row.synced_at);
   if (last && last < monthOfIso(nowIso(now))! && row.funding === "balance") {
     await snapshot(env.DB, row, last);
@@ -1026,10 +1042,12 @@ async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow,
 
 /** One open campaign: numbers, then the rules (cap, end, balance, switches). */
 export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.now()): Promise<void> {
+  // Never ran, and its close was cut off: the money back now, also when nothing was made at the network
+  if (row.status === "stopped" && !row.live) return closeCampaign(env, row, now);
   const account = await accountOf(env.DB, row);
   if (!account || !extOf(row).campaign) return;
   if (row.status === "stopped") {
-    if (!row.live || Date.parse(row.stopped_at || "") <= now - ADS.settleDays * DAY_MS) return closeCampaign(env, row, now);
+    if (Date.parse(row.stopped_at || "") <= now - ADS.settleDays * DAY_MS) return closeCampaign(env, row, now);
     // Off again each time (a resume that raced the stop could have switched it on)
     await NETWORKS[row.network].setStatus(env, account, extOf(row), false);
     await syncNumbers(env, row, account, now);
@@ -1180,14 +1198,14 @@ export async function walletDispute(env: AdsEnv, d: { id: string; payment: strin
   for (const u of await linkedUsers(env.DB, who.user_id)) await holdAndStop(env, u, "banned", `banned from ads: a lost dispute (${d.id})`, now);
 }
 
-/** Founders whose ads run while a payment for their balance is disputed and nobody was told (a person who cleared the
- *  hold for that dispute has seen it: its id is in the hold's reason). */
+/** Founders whose ads run while a payment for their balance is disputed and nobody was told (a person who cleared a
+ *  hold after the dispute was booked has seen it). */
 async function openDisputes(env: AdsEnv, now: number): Promise<void> {
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT d.user_id, substr(d.ref, 9) AS id FROM wallet_ledger d JOIN ad_campaign a ON a.user_id = d.user_id
       WHERE d.kind = 'dispute' AND d.ref LIKE 'dispute:%' AND a.funding = 'balance' AND (a.status = 'active' OR (a.status IN ('approved', 'paused') AND a.reserved_micros > 0 AND COALESCE(a.pause_reason, '') != 'dispute'))
         AND NOT EXISTS (SELECT 1 FROM wallet_ledger w WHERE w.ref = 'dispute_won:' || substr(d.ref, 9))
-        AND NOT EXISTS (SELECT 1 FROM ad_hold h WHERE h.user_id = d.user_id AND (h.cleared_at IS NULL OR instr(h.reason, '(' || substr(d.ref, 9) || ')') > 0))
+        AND NOT EXISTS (SELECT 1 FROM ad_hold h WHERE h.user_id = d.user_id AND (h.cleared_at IS NULL OR h.cleared_at >= d.created_at))
       LIMIT 20`
   ).all<{ user_id: string; id: string }>();
   for (const r of results ?? []) await holdAndStop(env, r.user_id, "dispute", `a payment for usage credit is disputed at the bank (${r.id}), and credit was moved to ads`, now);
@@ -1249,9 +1267,12 @@ export async function stopForTransfer(env: AdsEnv, companyId: string, now = Date
 /** Every 15 minutes (worker.ts): the open campaigns, least recently read first. */
 export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked: number; failed: number }> {
   // A launch cut off half-way (the worker stopped): approved again, to go on where it stopped
-  await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', last_error = 'The launch was interrupted; launch it again.', updated_at = ?1 WHERE status = 'launching' AND updated_at < ?2`)
+  await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', last_error = 'The launch was interrupted; launch it again.', updated_at = ?1 WHERE status = 'launching' AND live = 0 AND updated_at < ?2`)
     .bind(nowIso(now), nowIso(now - 15 * 60_000))
     .run();
+  // ... while it was being switched on: off first
+  const { results: cut } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status = 'launching' AND live = 1 AND updated_at < ? LIMIT 20`).bind(nowIso(now - 15 * 60_000)).all<CampaignRow>();
+  for (const row of cut ?? []) await maybeOn(env, row, "The launch was interrupted; launch it again.", now).catch((e) => console.error("ads: cut off launch not settled", row.id, String((e as Error)?.message || e).slice(0, 200)));
   // Money that left the founder's balance for a launch cut off before its row knew: recorded now (shown, counted, given back)
   const { results: unseen } = await env.DB.prepare(`SELECT a.* FROM ad_campaign a WHERE a.status IN ('draft', 'proposed', 'approved') AND a.reserved_micros = 0 AND EXISTS (SELECT 1 FROM ad_balance_ledger l WHERE l.ref = 'reserve:' || a.id) LIMIT 20`).all<CampaignRow>();
   for (const row of unseen ?? []) await recoverHold(env.DB, row).catch((e) => console.error("ads: reservation not recorded", row.id, String((e as Error)?.message || e).slice(0, 200)));
@@ -1261,7 +1282,7 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   for (const row of stuck ?? []) {
     const r = await stopCampaign(env, row, "launch", now).catch((e) => ({ ok: false as const, error: String((e as Error)?.message || e) }));
     if (!r.ok) console.error("ads: unlaunched campaign not stopped", row.id, r.error.slice(0, 200));
-    else await tell(env, row, "Your ad campaign didn't start", [`The campaign "${row.name}" on ${AD_NETWORK_LABEL[row.network]} couldn't be launched within a day of your approval, so we stopped it. Nothing was spent: its money went back to your balance. Ask your AI to propose it again.`]).catch(() => {});
+    else await tell(env, row, "Your ad campaign didn't start", [`The campaign "${row.name}" on ${AD_NETWORK_LABEL[row.network]} couldn't be launched within a day of your approval, so we stopped it. ${row.live ? `Its money goes back to your balance in ${ADS.settleDays} days, less what the network counted, if anything.` : "Nothing was spent: its money goes back to your balance."} Ask your AI to propose it again.`]).catch(() => {});
   }
   // A dispute booked while a campaign was being paid (walletDispute looked just before): seen here, once per dispute
   await openDisputes(env, now).catch((e) => console.error("ads: disputes not checked", String((e as Error)?.message || e).slice(0, 200)));
@@ -1589,7 +1610,7 @@ async function campaignsInMonth(db: D1Database, companyId: string, period: strin
 
 /** For the founder's statement (and the networks' rules: Google's monthly
  *  report per account, Meta's spend apart from our fee): per campaign and
- *  per network, the network's cost, our fee (VAT apart), clicks,
+ *  per network, the network's cost, our fee, clicks,
  *  impressions, the network's account id; lifetime, or one month (YYYY-MM:
  *  the numbers at its end less those at the month before's). A campaign
  *  whose earlier month has no numbers (from before they were kept) is left
@@ -1640,8 +1661,8 @@ export async function adsReport(env: AdsEnv, companyId: string, id?: string, per
   }
   const used = rows.filter((r) => nums.has(r.id) && (!period || Object.values(nums.get(r.id)!).some((v) => v > 0)));
   const usd = (m: number) => round2(m / MICROS);
-  // What was charged, without the VAT it was reserved with; our fee is that less the network's cost
-  const net = (r: CampaignRow) => Math.round(nums.get(r.id)!.charged / (1 + (r.vat_bps || 0) / 10_000));
+  // What was charged; our fee is that less the network's cost
+  const net = (r: CampaignRow) => nums.get(r.id)!.charged;
   const fee = (r: CampaignRow) => Math.max(0, net(r) - Math.min(nums.get(r.id)!.spent, net(r)));
   const byNetwork = AD_NETWORKS.map((network) => {
     const list = used.filter((r) => r.network === network);
@@ -1675,7 +1696,7 @@ export async function adsReport(env: AdsEnv, companyId: string, id?: string, per
         }
       : {}),
     ...(pending.length ? { pending } : {}),
-    note: `Network cost is what each network charged us for your ads, shown apart from our fee (${ADS_FEE_BPS / 100}%) and per network; VAT is on the monthly invoice. Numbers come from the networks every 15 minutes and can be a few hours behind. A network's account id is given on request (Google's third-party policy: ${GOOGLE_THIRD_PARTY_GUIDE}).`
+    note: `Network cost is what each network charged us for your ads, shown apart from our fee (${ADS_FEE_BPS / 100}%) and per network. Ads add no VAT: where it applies it was paid with the credit. Numbers come from the networks every 15 minutes and can be a few hours behind. A network's account id is given on request (Google's third-party policy: ${GOOGLE_THIRD_PARTY_GUIDE}).`
   };
 }
 
@@ -1711,7 +1732,7 @@ export async function reportMonth(env: AdsEnv, now = Date.now()): Promise<number
     const mail = {
       to: u.email,
       subject: `Your ads in ${prev} (${u.name})`,
-      text: ["Hi,", "", `Your ads in ${prev}, per network (the network's cost apart from our ${ADS_FEE_BPS / 100}% fee):`, ...lines, "", `Total: ${money(rep.totals.chargedExVatUsd)} before VAT (network cost ${money(rep.totals.networkCostUsd)}, fee ${money(rep.totals.feeUsd)}); VAT is on the invoice.`, ...(rep.notInThisMonth ? ["", `Not in this month's numbers: ${rep.notInThisMonth}.`] : []), "", `How we run Google ads for you as a third party: ${GOOGLE_THIRD_PARTY_GUIDE}. Ask your AI for any network's account id or details.`, "", brandOf(u.brand).name].join("\n"),
+      text: ["Hi,", "", `Your ads in ${prev}, per network (the network's cost apart from our ${ADS_FEE_BPS / 100}% fee):`, ...lines, "", `Total: ${money(rep.totals.chargedExVatUsd)} from your balance (network cost ${money(rep.totals.networkCostUsd)}, fee ${money(rep.totals.feeUsd)}). Ads add no VAT: where it applies, you paid it when you bought the credit, and that invoice has it.`, ...(rep.notInThisMonth ? ["", `Not in this month's numbers: ${rep.notInThisMonth}.`] : []), "", `How we run Google ads for you as a third party: ${GOOGLE_THIRD_PARTY_GUIDE}. Ask your AI for any network's account id or details.`, "", brandOf(u.brand).name].join("\n"),
       look: { links: [{ url: GOOGLE_THIRD_PARTY_GUIDE, words: "How we run Google ads for you as a third party" }] },
       brand: brandOf(u.brand),
       replyTo: ADS_SELLER.support
