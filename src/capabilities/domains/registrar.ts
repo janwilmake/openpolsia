@@ -23,6 +23,7 @@
 // Not in the API (beta): renewals by call, transfers out, contact updates.
 // Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
 import type { Env } from "../../platform/types";
+import { alertOwner } from "../../platform/owner-alert";
 import { CNAME_TARGET } from "./domain-guide";
 import { ZONE_NEW, atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
 
@@ -59,10 +60,11 @@ export interface ResultInfo {
   cursors?: { after?: string };
 }
 
-async function call<T>(env: Env, method: string, path: string, body?: unknown): Promise<CfAnswer<T>> {
+async function call<T>(env: Env, method: string, path: string, body?: unknown, waitMs?: number): Promise<CfAnswer<T>> {
   try {
     const res = await fetch(API + path, {
       method,
+      ...(waitMs ? { signal: AbortSignal.timeout(waitMs) } : {}),
       headers: { Authorization: `Bearer ${env.CF_REGISTRAR_TOKEN}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
@@ -196,9 +198,72 @@ export function contactBody(c: RegistrantContact) {
   };
 }
 
-/** Cloudflare refuses a .uk holder without an organization ("missing required
- *  properties: organization", 20 December 2026): asked before paying. */
-export const needsOrganization = (domain: string): boolean => domain.toLowerCase().endsWith(".uk");
+/** What an ending asks from the holder beyond a name, address, phone and
+ *  email (Cloudflare's GET extensions/{ending}, its registration_schema). */
+export interface HolderNeeds {
+  /** postal_info.organization is required (.io, .ai, .co, .me, .uk and more) */
+  organization: boolean;
+  /** Required contact_extensions we can't fill in (.us, .ca, a .uk schema that changed) */
+  extra: boolean;
+  /** The fewest years (.ai: 2) */
+  minYears: number;
+}
+
+const endingName = (domain: string): string => domain.toLowerCase().slice(domain.indexOf(".") + 1);
+const isUk = (ending: string): boolean => ending === "uk" || ending.endsWith(".uk");
+/** When Cloudflare doesn't answer: what it asked on 20 December 2026. A name
+ *  that needs more than we know is refused by Cloudflare, and refunded. */
+const NEEDS_ORGANIZATION = new Set(["ac", "ai", "art", "ca", "co", "io", "me", "us"]);
+const needsSeen = new Map<string, { until: number; needs: HolderNeeds }>();
+export const resetHolderNeeds = () => needsSeen.clear();
+
+/** Asked before anything is paid (kept for an hour; no answer in 3 seconds:
+ *  what we know, for a minute). */
+export async function holderNeeds(env: Env, sandbox: boolean, domain: string, now = Date.now()): Promise<HolderNeeds> {
+  const none = { organization: false, extra: false, minYears: 1 };
+  if (atOpenprovider(domain)) return none;
+  const ending = endingName(domain);
+  const seen = needsSeen.get(ending);
+  if (seen && now < seen.until) return seen.needs;
+  const p = await registrarPath(env, sandbox, `/extensions/${encodeURIComponent(ending)}`);
+  const r = p ? await call<{ registration_schema?: any }>(env, "GET", p, undefined, 3000) : null;
+  const s = r?.ok ? r.result?.registration_schema : null;
+  if (!s?.properties) {
+    if (r?.status === 401 || r?.status === 403) await alertOwner(env, "registrar_extensions", "Cloudflare doesn't let us read what an ending needs", `<p>GET registrar/extensions answered ${r.status}: CF_REGISTRAR_TOKEN needs to read the Registrar. Until then only the endings in NEEDS_ORGANIZATION (registrar.ts) are asked for it before payment.</p>`, 86400_000).catch(() => undefined);
+    const needs = { organization: isUk(ending) || NEEDS_ORGANIZATION.has(ending), extra: ending === "us" || ending === "ca" || ending.endsWith(".ca"), minYears: ending === "ai" ? 2 : 1 };
+    needsSeen.set(ending, { until: now + 60_000, needs });
+    return needs;
+  }
+  const asks = (o: any): string[] => (Array.isArray(o?.required) ? o.required : []);
+  const known = isUk(ending) ? ["registrant_type"] : [];
+  const ext = asks(s).includes("contact_extensions") ? s.properties.contact_extensions : null;
+  const needs: HolderNeeds = {
+    organization: asks(s.properties.contacts?.properties?.registrant?.properties?.postal_info).includes("organization"),
+    extra: !!ext && (!known.length || asks(ext).some((k) => !known.includes(k))),
+    minYears: Math.max(1, Number(s.properties.years?.minimum) || 1)
+  };
+  needsSeen.set(ending, { until: now + 3600_000, needs });
+  return needs;
+}
+
+/** Why this holder can't have that name, before anything is paid, or null. */
+export function holderRefusal(domain: string, needs: HolderNeeds, c: RegistrantContact, years: number): string | null {
+  const ending = "." + endingName(domain);
+  if (needs.extra) return `A ${ending} domain needs details of its holder that we can't pass on yet: it can't be bought here.`;
+  if (years < needs.minYears) return `A ${ending} domain is bought for at least ${needs.minYears} years.`;
+  if (needs.organization && !c.organization) return `A ${ending} domain needs an organization in the holder's details: your company's name, or your own full name if you have no company.`;
+  if (isUk(endingName(domain)) && c.countryCode.toUpperCase() === "GB") return `A ${ending} domain for a holder in the UK needs a kind of holder and a company number, which we can't pass on yet: it can't be bought here.`;
+  return null;
+}
+
+const LEGAL_FORM = /(^|[\s,])(b\.?v\.?|n\.?v\.?|b\.?v\.?b\.?a\.?|s\.?r\.?l\.?|gmbh|a\.?g\.?|u\.?g\.?|ltd\.?|limited|inc\.?|incorporated|corp\.?|corporation|llc|l\.l\.c\.|plc|s\.?a\.?|s\.?a\.?s\.?|s\.?[aà]\.?r\.?l\.?|kg|a\/s|lda\.?|ltda\.?|oü|kft\.?|llp|sasu|s\.?l\.?u\.?|s\.?p\.?a\.?|s\.?l\.?|a\.?b\.?|a\.?s\.?|aps|oy|oyj|sp\. z o\.o\.|s\.r\.o\.|d\.o\.o\.|pty|pte)$/i;
+/** Nominet's kind of holder, for one outside the UK (holderRefusal): a
+ *  person, a company by its legal form, else another kind of organization. */
+export function ukHolder(c: RegistrantContact): "FIND" | "FCORP" | "FOTHER" {
+  const same = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!c.organization || same(c.organization) === same(c.name)) return "FIND";
+  return LEGAL_FORM.test(c.organization.trim()) ? "FCORP" : "FOTHER";
+}
 
 /** POST registrations: bills our account's card (not in the sandbox). The
  *  founder is the registrant; WHOIS privacy where the registry allows it;
@@ -228,7 +293,8 @@ export async function registerDomain(env: Env, sandbox: boolean, o: { domain: st
     years: o.years,
     auto_renew: true,
     privacy_mode: "redaction",
-    contacts: { registrant: contactBody(o.contact) }
+    contacts: { registrant: contactBody(o.contact) },
+    ...(isUk(endingName(o.domain)) ? { contact_extensions: { registrant_type: ukHolder(o.contact) } } : {})
   });
 }
 
