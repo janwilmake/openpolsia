@@ -99,7 +99,7 @@ import {
   updateDns,
   getRegistration,
   listDns,
-  listRegistrations,
+  listCovers, listRegistrations,
   registerDomain,
   registrarConfigured,
   registrationStatus,
@@ -2662,6 +2662,9 @@ export async function remindAutoRenewOff(env: Env, now = Date.now()): Promise<nu
   return sent;
 }
 
+/** An end date this much later is a renewal, less a date that shifted (domain-openprovider.ts) */
+export const RENEWED_DAYS = 180;
+
 /** Whether a domain is really gone from the registrar account: not in a
  *  complete list of its registrations, or a second 404 on a later UTC day
  *  (a list that may be cut short proves nothing). */
@@ -2669,7 +2672,7 @@ async function confirmedGone(env: Env, row: RegRow, now: number): Promise<boolea
   const list = await listRegistrations(env, row.sandbox === 1);
   const listed = !!list && list.items.some((x) => x.domain_name.toLowerCase() === row.domain);
   if (listed) return false;
-  if (list?.complete) return true;
+  if (list && listCovers(list, row.sandbox === 1, row.domain)) return true;
   return !!row.missing_since && row.missing_since.slice(0, 10) < nowIso(now).slice(0, 10);
 }
 
@@ -2690,9 +2693,11 @@ export async function refreshRegistrations(env: Env, now = Date.now(), limit = 5
       const r = g.result;
       const state = r.status === "pending_delete" ? "lapsed" : "registered";
       await env.DB.prepare(
-        `UPDATE domain_registration SET expires_at = COALESCE(?1, expires_at), auto_renew = COALESCE(?2, auto_renew), cf_status = ?3, state = ?4, missing_since = NULL, checked_at = ?5, updated_at = ?5 WHERE id = ?6`
+        // At Openprovider a paid renewal is keyed by the end date we know until
+        // it is carried out (a year on): a date a few days off never unpays it
+        `UPDATE domain_registration SET expires_at = CASE WHEN ?7 AND renewal_paid_for = expires_at AND julianday(?1) - julianday(expires_at) < ${RENEWED_DAYS} THEN expires_at ELSE COALESCE(?1, expires_at) END, auto_renew = COALESCE(?2, auto_renew), cf_status = ?3, state = ?4, missing_since = NULL, checked_at = ?5, updated_at = ?5 WHERE id = ?6`
       )
-        .bind(isoOf(r.expires_at), row.auto_renew_off_at ? 0 : typeof r.auto_renew === "boolean" ? (r.auto_renew ? 1 : 0) : null, r.status || null, state, at, row.id)
+        .bind(isoOf(r.expires_at), row.auto_renew_off_at ? 0 : typeof r.auto_renew === "boolean" ? (r.auto_renew ? 1 : 0) : null, r.status || null, state, at, row.id, row.sandbox !== 1 && atOpenprovider(row.domain) ? 1 : 0)
         .run();
       // The founder turned auto-renew off, Cloudflare still says on (the
       // change didn't stick): again, until it does; never charged meanwhile
@@ -2776,8 +2781,8 @@ export async function reconcileRegistrations(env: Env, now = Date.now()): Promis
       else unclaimed++;
     }
     // "Not listed" only from a list whose count matches Cloudflare's total
-    if (list.complete) missing.push(...[...ours].filter(([d, st]) => st === "registered" && !theirs.has(d)).map(([d]) => d + tag));
-    else complete = false;
+    missing.push(...[...ours].filter(([d, st]) => st === "registered" && !theirs.has(d) && listCovers(list, mode === 1, d)).map(([d]) => d + tag));
+    if (!list.complete || list.opComplete === false) complete = false;
   }
   if (!answered) return null;
   orphans.sort();

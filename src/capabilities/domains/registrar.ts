@@ -23,7 +23,6 @@
 // Not in the API (beta): renewals by call, transfers out, contact updates.
 // Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
 import type { Env } from "../../platform/types";
-
 import { atOpenprovider, openproviderConfigured, opRegistration, opRegistrations, opRenewalFee, opSetAutoRenew } from "./openprovider";
 
 const API = "https://api.cloudflare.com/client/v4";
@@ -281,15 +280,25 @@ export async function setAutoRenew(env: Env, sandbox: boolean, domain: string, o
  *  Cloudflare's result_info: a cursor (cursor / cursors.after) or page
  *  numbers (total_pages), at most 50 requests. `complete` only when
  *  result_info's total_count is known and equals what was collected: a
- *  caller never concludes "not there" from a list that may be cut short.
+ *  caller never concludes "not there" from a list that may be cut short (listCovers).
  *  null when Cloudflare didn't answer. */
-export async function listRegistrations(env: Env, sandbox: boolean): Promise<{ items: Registration[]; complete: boolean } | null> {
+export async function listRegistrations(env: Env, sandbox: boolean): Promise<RegistrationList | null> {
   const here = await cloudflareRegistrations(env, sandbox);
   if (!here || sandbox || !openproviderConfigured(env)) return here;
-  // Openprovider's too. No answer from it: what is known, never "complete"
+  // Openprovider's too; its silence says nothing about Cloudflare's domains
   const there = await opRegistrations(env);
-  return there ? { items: [...here.items, ...there.items], complete: here.complete && there.complete } : { items: here.items, complete: false };
+  return { items: [...here.items, ...(there?.items || [])], complete: here.complete, opComplete: !!there?.complete };
 }
+
+/** complete: Cloudflare's part; opComplete: Openprovider's (left out: not asked). */
+export interface RegistrationList {
+  items: Registration[];
+  complete: boolean;
+  opComplete?: boolean;
+}
+
+/** Whether a domain that isn't in the list is really not there: its own registrar's part is complete. */
+export const listCovers = (l: RegistrationList, sandbox: boolean, domain: string): boolean => (!sandbox && atOpenprovider(domain) ? l.opComplete === true : l.complete);
 
 async function cloudflareRegistrations(env: Env, sandbox: boolean): Promise<{ items: Registration[]; complete: boolean } | null> {
   const items: Registration[] = [];

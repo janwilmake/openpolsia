@@ -15,7 +15,9 @@ import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sale
 import { carryOutRenewals, checkOpenproviderBalance, startTransferIn, transferInTick, transferInView } from "../src/capabilities/domains/domain-openprovider";
 import { reconcileRegistrations, refreshRegistrations, regView, requestTransferOut, type RegRow } from "../src/capabilities/domains/domain-sales";
 import { atOpenprovider, forgetOpenproviderLogin, opDate } from "../src/capabilities/domains/openprovider";
-import { getRegistration, listRegistrations, setAutoRenew } from "../src/capabilities/domains/registrar";
+import { keepsOf, choiceProblem } from "../src/mcp/delete-keeps";
+import { transferBlockers } from "../src/platform/handover";
+import { getRegistration, listCovers, listRegistrations, setAutoRenew } from "../src/capabilities/domains/registrar";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 
 let passed = 0;
@@ -49,7 +51,7 @@ function fakeD1(db: DatabaseSync) {
 let db: DatabaseSync;
 let env: any;
 const q = (sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
-const reg = (d: string) => q(`SELECT * FROM domain_registration WHERE domain = ?`, d)[0] as RegRow & { renew_sent_at: string | null };
+const reg = (d: string) => q(`SELECT * FROM domain_registration WHERE domain = ?`, d)[0] as RegRow & { renew_accepted_for: string | null };
 const move = (d: string) => q(`SELECT * FROM domain_transfer_in WHERE domain = ? ORDER BY rowid DESC`, d)[0];
 
 // ---------- The outside world, faked ----------
@@ -58,10 +60,11 @@ interface Fake {
   domains: { id: number; name: string; status: string; autorenew: string; renewal: string; created: string }[];
   /** What the next transfer does: a status, an error code, or "lost" (done there, no answer) */
   transfer: "ACT" | "REQ" | "lost" | "dead" | number;
-  renew: "ok" | "lost" | number;
+  renew: "ok" | "lost" | "lag" | number;
   price: { currency: string; price: number } | null;
   balance: number;
   down: boolean;
+  hangs: boolean;
   badTokens: number;
   calls: { method: string; path: string; body: any }[];
   emails: { to: string; subject: string; text: string }[];
@@ -71,7 +74,7 @@ const opStamp = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace(
 const END = Date.parse("2027-08-14T23:59:59Z");
 
 function reset() {
-  op = { domains: [], transfer: "ACT", renew: "ok", price: { currency: "USD", price: 4.92 }, balance: 100, down: false, badTokens: 0, calls: [], emails: [] };
+  op = { domains: [], transfer: "ACT", renew: "ok", price: { currency: "USD", price: 4.92 }, balance: 100, down: false, hangs: false, badTokens: 0, calls: [], emails: [] };
   forgetOpenproviderLogin();
   setRatesForTests(null);
   db = new DatabaseSync(":memory:");
@@ -88,7 +91,7 @@ function reset() {
 
 const add = (name: string, o: Partial<Fake["domains"][number]> = {}) => op.domains.push({ id: 100 + op.domains.length, name, status: "ACT", autorenew: "on", renewal: opStamp(END), created: "2015-03-02 10:00:00", ...o });
 const said = (code: number, data: unknown = null, status = 200, desc = "") => new Response(JSON.stringify({ code, data, desc }), { status });
-const shown = (d: Fake["domains"][number]) => ({ id: d.id, domain: { name: d.name.split(".")[0], extension: d.name.split(".")[1] }, status: d.status, autorenew: d.autorenew, renewal_date: d.renewal, expiration_date: d.renewal, creation_date: d.created });
+const shown = (d: Fake["domains"][number]) => ({ id: d.id, domain: { name: d.name.split(".")[0], extension: d.name.split(".")[1] }, status: d.status, autorenew: d.autorenew, renewal_date: d.renewal, expiration_date: opStamp((Date.parse(d.renewal.replace(" ", "T") + "Z") || END) + 2 * DAY), creation_date: d.created });
 
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = new URL(String(typeof input === "string" ? input : input.url));
@@ -110,6 +113,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const p = url.pathname.replace("/v1", "");
   op.calls.push({ method, path: p + url.search, body });
   if (op.down) throw new TypeError("network");
+  if (op.hangs) throw new DOMException("timed out", "TimeoutError");
   if (p === "/auth/login") {
     assert.deepEqual([body.username, body.password], ["api", "pw-secret"]);
     return said(0, { token: "t" + op.calls.length, reseller_id: 1 });
@@ -139,6 +143,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   if (d && one![2] && method === "POST") {
     if (typeof op.renew === "number") return said(op.renew, null, 500, "no");
     assert.equal(body.period, 1);
+    if (op.renew === "lag") return said(0, { status: "ACT" });
     d.renewal = opStamp(Date.parse(d.renewal.replace(" ", "T") + "Z") + 365 * DAY);
     if (op.renew === "lost") throw new TypeError("network");
     return said(0, { status: "ACT" });
@@ -166,7 +171,7 @@ await test("the registrar goes by the ending", async () => {
 
 await test("a move in: holder and nameservers from the registry, a domain of the company, the code kept nowhere", async () => {
   const v = await transferInView(env, "c1", "https://www.Bakker.nl/");
-  assert.deepEqual(v, { domain: "bakker.nl", problem: null, renewalCents: 542 });
+  assert.deepEqual(v, { domain: "bakker.nl", problem: null, renewalCents: 542, costCents: 492 });
   assert.deepEqual(await ask(), { ok: true, state: "done" });
   const sent = op.calls.find((c) => c.path === "/domains/transfer")!.body;
   assert.deepEqual(sent, { domain: { name: "bakker", extension: "nl" }, auth_code: CODE, autorenew: "on", import_contacts_from_registry: true, import_nameservers_from_registry: true });
@@ -255,6 +260,80 @@ await test("the answer got lost but it moved: the tick finds it, never asks twic
   assert.equal(op.emails.filter((m) => /has moved in/.test(m.subject)).length, 1);
 });
 
+await test("arrives long after the founder heard it didn't: still theirs, with an email; another company can't ask meanwhile", async () => {
+  op.transfer = "dead";
+  await ask();
+  older("domain_transfer_in", 20 * 60_000, "1=1");
+  await transferInTick(env);
+  assert.equal(move("bakker.nl").state, "failed");
+  db.exec(`UPDATE owned_zone SET company_id = 'c2'`);
+  assert.match((await transferInView(env, "c2", "bakker.nl")).problem!, /can't be moved to this company/);
+  db.exec(`UPDATE owned_zone SET company_id = 'c1'`);
+  add("bakker.nl");
+  const again = await ask();
+  assert.ok(!again.ok && /in our registrar account already/.test(again.error));
+  assert.ok(!op.emails.some((m) => m.to.includes("admin@")));
+  await transferInTick(env);
+  assert.deepEqual([move("bakker.nl").state, reg("bakker.nl").company_id], ["done", "c1"]);
+  assert.ok(op.emails.some((m) => /has moved in/.test(m.subject)));
+});
+
+await test("in our account already, without a company: no code gets it, the owner hears", async () => {
+  add("bakker.nl");
+  op.transfer = "dead";
+  const r = await ask({ code: "totally-wrong" });
+  assert.ok(!r.ok && /in our registrar account already/.test(r.error));
+  await transferInTick(env);
+  assert.equal(reg("bakker.nl"), undefined);
+  assert.equal(count("POST", /transfer/), 0);
+  assert.equal(op.emails.filter((m) => m.to.includes("admin@")).length, 1);
+});
+
+await test("the company changed hands or is gone during the move: nobody's, the owner hears", async () => {
+  for (const sql of [`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`, `DELETE FROM "company" WHERE id = 'c1'`]) {
+    reset();
+    op.transfer = "lost";
+    await ask();
+    db.exec(sql);
+    older("domain_transfer_in", 5 * 60_000, "1=1");
+    await transferInTick(env);
+    assert.equal(reg("bakker.nl"), undefined);
+    assert.ok(op.emails.some((m) => m.to.includes("admin@") && /changed hands|is gone/.test(m.subject)));
+  }
+});
+
+await test("while it moves: no handover, no delete of the company or the account", async () => {
+  op.transfer = "REQ";
+  await ask();
+  assert.ok((await transferBlockers(env.DB, "c1", "u2")).some((b) => /bakker\.nl is moving here/.test(b)));
+  const k = { ...(await keepsOf(env.DB, "c1")), targets: [], notes: [], stripe: false };
+  assert.match(choiceProblem(k, new URLSearchParams())!, /bakker\.nl is moving here/);
+  db.exec(`UPDATE domain_transfer_in SET state = 'done'`);
+  assert.equal(choiceProblem({ ...k, ...(await keepsOf(env.DB, "c1")) }, new URLSearchParams()), null);
+  assert.ok(!(await transferBlockers(env.DB, "c1", "u2")).some((b) => /moving here/.test(b)));
+});
+
+await test("the price went up during the move: what they agreed to stays the confirmed one", async () => {
+  op.transfer = "REQ";
+  await ask();
+  op.domains[0].status = "ACT";
+  op.price = { currency: "USD", price: 9 };
+  older("domain_transfer_in", 5 * 60_000, "1=1");
+  await transferInTick(env);
+  assert.deepEqual([reg("bakker.nl").renewal_cost_cents, reg("bakker.nl").renewal_confirmed_cents], [900, 492]);
+});
+
+await test("moved in with days left: its renewal is asked at once; without money auto-renew goes off, never on our balance", async () => {
+  env.PRICING_V3_BILLING_FROM = "2026-01-01";
+  op.transfer = "REQ";
+  await ask();
+  Object.assign(op.domains[0], { status: "ACT", renewal: opStamp(Date.now() + 10 * DAY) });
+  older("domain_transfer_in", 5 * 60_000, "1=1");
+  await transferInTick(env);
+  const x = reg("bakker.nl");
+  assert.ok(x.renewal_paid_for === x.expires_at || op.domains[0].autorenew === "off", JSON.stringify([x.renewal_paid_for, op.domains[0].autorenew]));
+});
+
 await test("no answer and never started: failed after a while, the founder told, nothing registered", async () => {
   op.transfer = "dead";
   assert.deepEqual(await ask(), { ok: true, state: "moving" });
@@ -308,7 +387,7 @@ const moved = async () => {
   op.emails = [];
   return reg("bakker.nl");
 };
-const pay = () => db.exec(`UPDATE domain_registration SET renewal_paid_for = expires_at, renew_sent_at = NULL WHERE domain = 'bakker.nl'`);
+const pay = () => db.exec(`UPDATE domain_registration SET renewal_paid_for = expires_at, renew_next_at = NULL WHERE domain = 'bakker.nl'`);
 
 await test("a token that ended: one new login, then the answer", async () => {
   add("bakker.nl");
@@ -326,7 +405,7 @@ await test("a paid renewal is carried out once, and the new end date kept", asyn
   pay();
   assert.equal(await carryOutRenewals(env), 1);
   assert.equal(reg("bakker.nl").expires_at, "2028-08-13T23:59:59.000Z");
-  db.exec(`UPDATE domain_registration SET renew_sent_at = NULL`);
+  db.exec(`UPDATE domain_registration SET renew_next_at = NULL`);
   assert.equal(await carryOutRenewals(env), 0);
   assert.equal(count("POST", /renew/), 1);
 });
@@ -338,10 +417,41 @@ await test("the renewal's answer got lost: not renewed twice", async () => {
   await carryOutRenewals(env);
   assert.equal(await carryOutRenewals(env), 0, "once an hour");
   op.renew = "ok";
-  db.exec(`UPDATE domain_registration SET renew_sent_at = '2020-01-01T00:00:00.000Z'`);
+  db.exec(`UPDATE domain_registration SET renew_next_at = NULL`);
   assert.equal(await carryOutRenewals(env), 1);
   assert.equal(count("POST", /renew/), 1);
   assert.equal(reg("bakker.nl").expires_at, "2028-08-13T23:59:59.000Z");
+});
+
+await test("accepted but the date doesn't move: never sent again, the owner hears after a day", async () => {
+  await moved();
+  pay();
+  op.renew = "lag";
+  for (let i = 0; i < 5; i++) {
+    await carryOutRenewals(env);
+    db.exec(`UPDATE domain_registration SET renew_next_at = NULL`);
+  }
+  assert.equal(count("POST", /renew/), 1);
+  assert.equal(op.emails.length, 0);
+  await carryOutRenewals(env, Date.now() + 2 * DAY);
+  assert.match(op.emails[0].subject, /accepted, the end date didn't move/);
+  assert.equal(count("POST", /renew/), 1);
+});
+
+await test("a date a few days off: still paid, still one renewal; no renewal date: no end date", async () => {
+  await moved();
+  pay();
+  for (const d of [2, -3]) {
+    op.domains[0].renewal = opStamp(END + d * DAY);
+    await refreshRegistrations(env);
+    assert.deepEqual([reg("bakker.nl").expires_at, reg("bakker.nl").renewal_paid_for], ["2027-08-14T23:59:59.000Z", "2027-08-14T23:59:59.000Z"]);
+  }
+  assert.equal(await carryOutRenewals(env), 1);
+  await refreshRegistrations(env);
+  assert.equal(reg("bakker.nl").expires_at, "2028-08-10T23:59:59.000Z");
+  assert.equal(count("POST", /renew/), 1);
+  op.domains[0].renewal = "0000-00-00 00:00:00";
+  assert.equal((await getRegistration(env, false, "bakker.nl")).result!.expires_at, null);
 });
 
 await test("too early for the registry: quiet; no balance: the owner hears; leaving: not renewed", async () => {
@@ -369,6 +479,18 @@ await test("Openprovider not answering before a renewal: not renewed blind", asy
   assert.equal(count("POST", /renew/), 0);
 });
 
+await test("Openprovider hangs: one wait, then no calls for a while", async () => {
+  op.hangs = true;
+  for (let i = 0; i < 5; i++) assert.equal((await getRegistration(env, false, "bakker.nl")).ok, false);
+  assert.equal(op.calls.length, 1);
+});
+
+await test("our login stopped working: the owner hears", async () => {
+  op.down = true;
+  await checkOpenproviderBalance(env);
+  assert.match(op.emails[0].subject, /doesn't answer us/);
+});
+
 await test("a low balance: the owner hears, once in a few days", async () => {
   await checkOpenproviderBalance(env);
   assert.equal(op.emails.length, 0);
@@ -390,7 +512,8 @@ await test("auto-renew, the daily refresh and the lists of both registrars", asy
   assert.equal(reg("bakker.nl").state, "registered");
   assert.deepEqual((await reconcileRegistrations(env))!.missing, []);
   op.down = true;
-  assert.equal((await listRegistrations(env, false))!.complete, false, "no answer is never 'not there'");
+  const silent = (await listRegistrations(env, false))!;
+  assert.deepEqual([listCovers(silent, false, "bakker.nl"), listCovers(silent, false, "bakker.com")], [false, true], "no answer is never 'not there', and says nothing about Cloudflare's");
   await refreshRegistrations(env);
   assert.equal(reg("bakker.nl").state, "registered");
 });

@@ -287,6 +287,7 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
     else if (r.state === "checkout") blockers.push(`A checkout for ${r.domain} is open: pay it or wait an hour.`);
     else blockers.push(`${r.domain} is being registered: try again in an hour.`);
   }
+  for (const r of await rows<{ domain: string }>(db, `SELECT domain FROM domain_transfer_in WHERE user_id = ? AND state IN ('started', 'requested')`, userId)) blockers.push(`${r.domain} is moving here from another registrar: try again when it is here.`);
   if (companies.length) notices.push("To keep a company, hand it over to someone first (ask your AI: manageTeam invite with role owner).");
   return { email: u.email, brand, companies, teams, blockers, notices };
 }
@@ -348,6 +349,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       mailRoutes: await by("mail_route"),
       mailDays: await by("mail_record_day", "ORDER BY day"),
       domainsBought: await by("domain_registration", "", ["contact", "registrant_email", "registrant_confirmed_email", "agreed_ip", "payment_method_id"]),
+      domainsMovedIn: await by("domain_transfer_in", "", ["agreed_ip"]),
       stripe: await by("stripe_account", "", ["created_for_email", "onboarding_for_email", "onboarded_by_email"]),
       stripeRules: await by("stripe_app_rule"),
       stripeOnYourAccount: { company: await by("stripe_shared_company"), links: await by("stripe_shared_link"), payments: await by("stripe_shared_charge") },
@@ -799,6 +801,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM connect_reminder WHERE user_id = ?`,
     // (the proof of each registration stays with it: domain_registration)
     `DELETE FROM registrant_email_link WHERE user_id = ?`,
+    // (a domain that moved in has the agreement on its domain_registration)
+    `DELETE FROM domain_transfer_in WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     ...["ideas_run", "ideas_email", "idea", "ideas_fact", "ideas_reply", "ideas_state", "ideas_taste"].map((t) => `DELETE FROM ${t} WHERE user_id = ?`),
     `DELETE FROM outreach_block WHERE user_id = ?`,

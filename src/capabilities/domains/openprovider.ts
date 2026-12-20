@@ -10,7 +10,7 @@
 //   isolate. Never logged, like the auth codes of domains.
 // - Money: a prepaid balance. A domain with auto-renew on but too little
 //   balance is dropped on its date, so a renewal a founder paid is carried
-//   out at once (carryOutRenewals, domain-transfer-in.ts), and the owner
+//   out at once (carryOutRenewals, domain-openprovider.ts), and the owner
 //   hears of a low balance.
 // - Dates: renewal_date is the one that counts (for .nl some days before the
 //   registry's own), so that is expires_at here.
@@ -61,10 +61,16 @@ const RENEWED = new Set([325, 342]);
 /** Nothing changed: the setting was so already */
 const UNCHANGED = new Set([1, 18]);
 
+/** After a call that hung: no calls until then, so a daily run over many
+ *  domains doesn't wait for each (Cloudflare's come in the same run). */
+let silentUntil = 0;
+const SILENT_MS = 5 * 60_000;
+
 let token: { value: string; user: string; until: number } | null = null;
 /** For the checks: forget the login. */
 export function forgetOpenproviderLogin(): void {
   token = null;
+  silentUntil = 0;
 }
 
 async function login(env: Env): Promise<string | null> {
@@ -73,7 +79,7 @@ async function login(env: Env): Promise<string | null> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username: env.OPENPROVIDER_USERNAME, password: env.OPENPROVIDER_PASSWORD, ip: "0.0.0.0" }),
-    signal: AbortSignal.timeout(20_000)
+    signal: AbortSignal.timeout(10_000)
   });
   const d = (await res.json().catch(() => null)) as { code?: number; data?: { token?: string } } | null;
   if (!d?.data?.token) {
@@ -89,6 +95,7 @@ const answer = <T>(status: number, code: number | undefined, message: string): C
 
 async function call<T>(env: Env, method: string, path: string, body?: unknown, again = true): Promise<CfAnswer<T>> {
   if (!openproviderConfigured(env)) return answer(0, undefined, "Openprovider isn't configured.");
+  if (silentUntil > Date.now()) return answer(0, undefined, "Openprovider didn't answer a moment ago.");
   // Only the path's shape in the log: no names, ids or codes
   const shape = path.split("?")[0].replace(/\d+/g, ":id");
   try {
@@ -98,7 +105,7 @@ async function call<T>(env: Env, method: string, path: string, body?: unknown, a
       method,
       headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(60_000)
+      signal: AbortSignal.timeout(method === "GET" ? 15_000 : 60_000)
     });
     const d = (await res.json().catch(() => null)) as { code?: number; data?: T; desc?: string } | null;
     const code = typeof d?.code === "number" ? d.code : undefined;
@@ -114,6 +121,7 @@ async function call<T>(env: Env, method: string, path: string, body?: unknown, a
     const status = code === undefined || code === 0 ? (res.status === 429 ? 429 : 502) : NOT_OURS.has(code) ? 404 : DOWN.has(code) ? 503 : LIMITED.has(code) ? 429 : 400;
     return answer(status, code, String(d?.desc || `Openprovider returned ${res.status}`).slice(0, 300));
   } catch (e) {
+    if ((e as Error)?.name === "TimeoutError") silentUntil = Date.now() + SILENT_MS;
     console.log("openprovider request failed", method, shape, String((e as Error)?.name || "error"));
     return answer(0, undefined, "Couldn't reach Openprovider.");
   }
@@ -128,7 +136,6 @@ interface OpDomain {
   status?: string;
   autorenew?: string;
   renewal_date?: string;
-  expiration_date?: string;
   creation_date?: string;
   active_date?: string;
 }
@@ -151,7 +158,9 @@ function registrationOf(d: OpDomain): Registration {
     domain_name: nameOf(d),
     status: d.status === "ACT" ? "active" : d.status === "REQ" || d.status === "PEN" || d.status === "SCH" ? "registration_pending" : d.status === "RRQ" ? "redemption_period" : d.status,
     created_at: opDate(d.creation_date) || opDate(d.active_date),
-    expires_at: opDate(d.renewal_date) || opDate(d.expiration_date) || null,
+    // Only the renewal date: the registry's own (expiration_date) is another
+    // day, and renewals are keyed by this one. Not given: not known
+    expires_at: opDate(d.renewal_date) || null,
     // "default" is the account's own setting: not known here
     auto_renew: d.autorenew === "on" ? true : d.autorenew === "off" ? false : undefined
   };

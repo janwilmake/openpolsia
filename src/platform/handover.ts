@@ -26,6 +26,9 @@ const LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE company_id =
  *  can't take (the Registrar's sandbox doesn't count): any but a registered
  *  one with ?1's email as its registrant. */
 const BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered') AND NOT (state = 'registered' AND COALESCE(lower(registrant_email) = ${TO_EMAIL_SQL}, 0)))`;
+/** SQL: a domain is on its way in from another registrar (domain-openprovider.ts):
+ *  asked by the owner of now, it would land in the new owner's name. */
+const MOVING_IN_SQL = `EXISTS (SELECT 1 FROM domain_transfer_in WHERE company_id = ?2 AND state IN ('started', 'requested'))`;
 /** The same before migration 0073 (no client columns): any of them blocks. */
 const LEGACY_LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1))`;
 const LEGACY_BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered'))`;
@@ -69,6 +72,8 @@ export async function transferBlockers(db: D1Database, companyId: string, toUser
       else if (d.state !== "registered") out.push(`${d.domain} is still being bought: hand over once it is registered.`);
       else if (d.registrant !== toEmail) out.push(`${d.domain} is registered in ${d.registrant}'s name: only they can take the company over with it, signed in with Google as ${d.registrant}. Otherwise a registrant change goes through support.`);
     }
+    const moving = (await db.prepare(`SELECT domain FROM domain_transfer_in WHERE company_id = ? AND state IN ('started', 'requested') ORDER BY domain`).bind(companyId).all<{ domain: string }>()).results ?? [];
+    for (const d of moving) out.push(`${d.domain} is moving here from another registrar: hand over once it is here.`);
   } catch (e) {
     console.error("transfer blockers not read", String((e as Error)?.message || e).slice(0, 160));
     return ["We couldn't check the company's live payments and domains just now. Try again in a minute."];
@@ -210,7 +215,7 @@ async function handOver(
     bind(
       `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
         WHERE id = ?2 AND user_id = ?4 AND ${way.pending} AND ${way.gate}
-          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL}`
+          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL} AND NOT ${MOVING_IN_SQL}`
     ),
     bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${here}`),
     v.stays
