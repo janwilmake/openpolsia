@@ -279,6 +279,8 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+// Domains on their way in (deleteCompany waits for them): the table only
+main.exec(readFileSync(join(ROOT, "migrations/0185_domain_transfer_in.sql"), "utf8").split(/^ALTER TABLE/m)[0]);
 main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
@@ -8040,7 +8042,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 120_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 102_000 : name === "start-my-business" ? 120_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

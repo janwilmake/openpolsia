@@ -65,7 +65,7 @@ import { boughtHere, checkDomainForAi, maybeEmailLive, setupDomain } from "../sr
 import { connectDomain, releaseDomain, type CustomDomainRow } from "../src/capabilities/domains/domains";
 import { addWildcard } from "../src/capabilities/domains/domain-wildcard";
 import { resolveCompanyHost } from "../src/capabilities/hosting/company-host";
-import { domainRenewalFee, eppPhone, errorText } from "../src/capabilities/domains/registrar";
+import { domainRenewalFee, eppPhone, errorText, resetHolderNeeds, ukHolder } from "../src/capabilities/domains/registrar";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { toolNames, MCP_TOOL_NAMES } from "../src/mcp/tools";
@@ -179,7 +179,20 @@ interface FakeCf {
   resendFails: boolean;
 }
 let cf: FakeCf;
+/** Cloudflare's rules per ending (as read on 20 December 2026); null: no answer */
+const UK = { org: true, ext: ["registrant_type"], keys: ["registrant_type", "company_number"] };
+let EXT: Record<string, { org?: boolean; ext?: string[]; keys?: string[]; years?: number } | null> = {};
+const schemaOf = (x: { org?: boolean; ext?: string[]; keys?: string[]; years?: number }) => ({
+  required: ["domain_name", ...(x.ext ? ["contact_extensions"] : [])],
+  properties: {
+    years: { type: "integer", minimum: x.years || 1, maximum: 10 },
+    contacts: { required: ["registrant"], properties: { registrant: { required: ["phone", "email", "postal_info"], properties: { postal_info: { required: ["name", "address", ...(x.org ? ["organization"] : [])] } } } } },
+    ...(x.ext ? { contact_extensions: { required: x.ext, properties: Object.fromEntries((x.keys || x.ext).map((k) => [k, { type: "string" }])) } } : {})
+  }
+});
 function resetCf() {
+  resetHolderNeeds();
+  EXT = { "co.uk": UK, io: { org: true }, ai: { org: true, years: 2 }, us: { org: true, ext: ["nexus_category", "application_purpose"] } };
   cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), domains: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] }, releaseFails: false, refused: new Set(), onHostname: null, onRegister: null, noDate: false, onRecord: null, resendDeleted: [], resendFails: false };
 }
 const REG_ACCOUNT = "acc_reg";
@@ -257,6 +270,13 @@ globalThis.fetch = (async (input: any, init?: any) => {
       assert.equal(method, "GET", "the domain object is only read");
       const d = cf.domains.get(decodeURIComponent(dom[1]));
       return d ? cfJson({ name: decodeURIComponent(dom[1]), ...d }) : cfJson(null, 404, [{ code: 404, message: "not found" }]);
+    }
+    const ext = rest.match(/^\/extensions\/([^/]+)$/);
+    if (ext) {
+      assert.equal(method, "GET", "an ending's rules are only read");
+      const x = EXT[decodeURIComponent(ext[1])];
+      if (x === null) return new Response("bad gateway", { status: 502 });
+      return cfJson({ metadata: { name: ext[1] }, registration_schema: schemaOf(x || {}) });
     }
     if (rest === "/domain-check" && method === "POST") {
       return cfJson({
@@ -924,8 +944,8 @@ await test("daily reconcile: a registration in the account without a live purcha
   cf.registrations.set("stray.com", { status: "active", expires_at: new Date(Date.now() + 365 * DAY).toISOString(), auto_renew: true, created_at: new Date().toISOString() });
   cf.registrations.delete("mybakery.com");
   assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: ["mybakery.com"], complete: true, unclaimed: 0 });
-  const alert = emails.find((m) => m.to === "owner@op.example" && /Domains: 1 in Cloudflare without a row here, 1 purchases not in Cloudflare/.test(m.subject))!;
-  assert.match(alert.html!, /stray\.com/);
+  const alert = emails.find((m) => m.to === "owner@op.example" && /Domains: 1 at the registrar without a row here, 1 purchases not at their registrar/.test(m.subject))!;
+  assert.ok(/stray\.com \(Cloudflare\)/.test(alert.html!) && /mybakery\.com \(Cloudflare\)/.test(alert.html!) && !/\(Openprovider\)/.test(alert.html!), alert.html);
   // No result_info: the list may be cut short, so nothing is called missing
   cf.listMode = "none";
   assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: [], complete: false, unclaimed: 0 });
@@ -2275,6 +2295,64 @@ await test("the banner after a purchase says what really happened: refused (sand
   assert.doesNotMatch(odd, /&lt;b&gt;|%3Cb%3E/);
 });
 
+await test("what an ending asks from its holder is asked before paying (Cloudflare refuses without)", async () => {
+  for (const answers of [true, false]) {
+    resetCf();
+    stripeCalls.length = 0;
+    const { db, d1 } = freshDb();
+    const env = envOf(d1);
+    const buy = async (f: Record<string, string>) => {
+      cf.prices.set(f.domain, { registrable: true });
+      const res = (await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, ...f }))!;
+      return res.status === 303 ? "ok" : res.text();
+    };
+    // (Cloudflare doesn't say: the endings we know)
+    if (!answers) for (const k of Object.keys(EXT)) EXT[k] = null;
+    for (const domain of ["first.co.uk", "first.io"]) assert.match(await buy({ domain }), /needs an organization/, domain);
+    assert.match(await buy({ domain: "first.ai", organization: "Acme BV" }), /at least 2 years/);
+    assert.match(await buy({ domain: "first.us", organization: "Acme BV" }), /can(&#39;|')t be bought here/);
+    assert.match(await buy({ domain: "first.co.uk", organization: "Acme Ltd", country: "GB", state: "London" }), /holder in the UK/);
+    assert.equal(q(db, `SELECT * FROM domain_registration`).length, 0);
+    assert.equal(stripeCalls.filter((c) => /checkout/.test(JSON.stringify(c))).length, 0);
+    assert.equal(await buy({ domain: "first.co.uk", organization: "Acme BV" }), "ok");
+    assert.equal(await buy({ domain: "first.ai", organization: "Acme BV", years: "2" }), "ok");
+  }
+  // The page asks for it, and starts at the fewest years
+  resetCf();
+  const env = envOf(freshDb().d1);
+  cf.prices.set("first.ai", { registrable: true });
+  const html = await (await route(env, "GET", "/dashboard/c1/domains?buy=first.ai"))!.text();
+  assert.match(html, /Organization \(or your own full name\)<input name="organization" required/);
+  assert.doesNotMatch(html, /<option value="1"/);
+  cf.prices.set("first.us", { registrable: true });
+  assert.match(await (await route(env, "GET", "/dashboard/c1/domains?buy=first.us"))!.text(), /can(&#39;|')t be bought here/);
+});
+
+await test("a .uk registration says what kind of holder it is; others send nothing extra", async () => {
+  const c = { name: "Ada Lovelace", email: "a@b.com", phone: "+31612345678", street: "x 1", city: "y", postalCode: "1", countryCode: "NL", state: "NH" };
+  for (const [organization, kind] of [["Wilmake B.V.", "FCORP"], ["Acme GmbH", "FCORP"], ["Acme, Inc.", "FCORP"], ["ada  lovelace", "FIND"], ["Acme GmbH & Co. KG", "FCORP"], ["Acme Sàrl", "FCORP"], ["Stichting Acme", "FOTHER"], ["Alibaba", "FOTHER"], [undefined, "FIND"]] as const)
+    assert.equal(ukHolder({ ...c, organization }), kind, String(organization));
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  for (const domain of ["first.co.uk", "first.com"]) {
+    cf.prices.set(domain, { registrable: true });
+    await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain, organization: "Acme BV" });
+    await pay(env, db, domain);
+    assert.deepEqual(registerCalls().at(-1)!.body.contact_extensions, domain === "first.co.uk" ? { registrant_type: "FCORP" } : undefined, domain);
+  }
+  // Paid on a page from before: refunded with the reason, never sent
+  resetCf();
+  const old = freshDb();
+  const oldEnv = envOf(old.d1);
+  cf.prices.set("first.io", { registrable: true });
+  await route(oldEnv, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.io", organization: "Acme BV" });
+  old.db.exec(`UPDATE domain_registration SET contact = json_remove(contact, '$.organization')`);
+  await pay(oldEnv, old.db, "first.io");
+  assert.deepEqual([reg(old.db, "first.io")!.state, registerCalls().length], ["refunded", 0]);
+  assert.match(reg(old.db, "first.io")!.error!, /needs an organization/);
+});
+
 // ---------- The company identity: buy again in one click ----------
 
 await test("company identity: saved from the first purchase (on by default), then the next purchase is a summary with one 'Buy for $X'; 'change' shows the full form prefilled", async () => {
@@ -2622,33 +2700,33 @@ await test("registrant: the page asks whose name; 'the client' keeps their email
   emails.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1);
-  cf.prices.set("klantbakkerij.nl", { registrable: true, reg: "10.00", ren: "10.00" });
-  const page = await (await route(env, "GET", "/dashboard/c1/domains?buy=klantbakkerij.nl"))!.text();
+  cf.prices.set("klantbakkerij.com", { registrable: true, reg: "10.00", ren: "10.00" });
+  const page = await (await route(env, "GET", "/dashboard/c1/domains?buy=klantbakkerij.com"))!.text();
   assert.match(page, /Whose name is the domain in\?/);
   assert.match(page, /<input type="radio" name="registrant" value="self" checked>Yours/);
   assert.match(page, /value="client">The client&#39;s: the business&#39;s owner|value="client">The client's: the business's owner/);
   assert.match(page, /they confirm their email address first/);
-  const bad = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.nl", registrant: "agency" });
+  const bad = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.com", registrant: "agency" });
   assert.equal(bad!.status, 400);
   assert.match(await bad!.text(), /Choose whose name the domain is in/);
-  const kims = { ...FORM, domain: "klantbakkerij.nl", registrant: "client", name: "Kim Klant", email: "Kim@Klant.example" };
+  const kims = { ...FORM, domain: "klantbakkerij.com", registrant: "client", name: "Kim Klant", email: "Kim@Klant.example" };
   assert.equal((await route(env, "POST", "/api/company/c1/registrations/checkout", kims))!.status, 200, "the client confirms their address first");
   assert.equal((await openLink(env, linkTo("kim@klant.example"), "POST")).status, 200);
   const r = await route(env, "POST", "/api/company/c1/registrations/checkout", kims);
   assert.equal(r!.status, 303);
-  const row = reg(db, "klantbakkerij.nl")!;
+  const row = reg(db, "klantbakkerij.com")!;
   assert.equal(row.registrant_email, "kim@klant.example");
   assert.equal(JSON.parse(row.contact).name, "Kim Klant", "the client's details go to the registrar");
   assert.equal(row.user_id, "u1", "the maker pays this purchase");
   // A failed form shows the choice as it was
-  const again = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.nl", registrant: "client", agree: "0" });
+  const again = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.com", registrant: "client", agree: "0" });
   assert.match(await again!.text(), /value="client" checked>/);
   // The client's own address only: not the founder's (Gmail dots and all, also from details saved as theirs),
   // not a mailbox whose mail comes into OpenPolsia (the registrar's confirmation must reach the client)
-  cf.prices.set("klant2.nl", { registrable: true, reg: "10.00", ren: "10.00" });
+  cf.prices.set("klant2.com", { registrable: true, reg: "10.00", ren: "10.00" });
   db.prepare(`UPDATE "user" SET email = 'ada.lovelace@gmail.com' WHERE id = 'u1'`).run();
   const ownGmail = await handleDomainSalesRoutes(
-    new Request(ORIGIN + "/api/company/c1/registrations/checkout", { method: "POST", body: new URLSearchParams({ ...FORM, domain: "klant2.nl", registrant: "client", email: "AdaLovelace+x@gmail.com" }).toString(), headers: { "content-type": "application/x-www-form-urlencoded" } }),
+    new Request(ORIGIN + "/api/company/c1/registrations/checkout", { method: "POST", body: new URLSearchParams({ ...FORM, domain: "klant2.com", registrant: "client", email: "AdaLovelace+x@gmail.com" }).toString(), headers: { "content-type": "application/x-www-form-urlencoded" } }),
     env,
     new URL(ORIGIN + "/api/company/c1/registrations/checkout"),
     authAs("u1", "ada.lovelace@gmail.com")
@@ -2656,26 +2734,26 @@ await test("registrant: the page asks whose name; 'the client' keeps their email
   assert.match(await ownGmail!.text(), /is your own address: for the client as registrant, use their details and their own email/);
   db.prepare(`UPDATE "user" SET email = 'ada@acme.example' WHERE id = 'u1'`).run();
   db.prepare(`INSERT INTO mail_domain (domain, company_id, created_at) VALUES ('freeshop.com', 'c2', ?)`).run(new Date().toISOString());
-  for (const email of ["acme@openpolsia.app", "kim@freeshop.com", "kim@klantbakkerij.nl"]) {
-    const r2 = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klant2.nl", registrant: "client", email });
+  for (const email of ["acme@openpolsia.app", "kim@freeshop.com", "kim@klantbakkerij.com"]) {
+    const r2 = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klant2.com", registrant: "client", email });
     assert.equal(r2!.status, 400, email);
     assert.match(await r2!.text(), /use an address the client reads outside OpenPolsia \(e\.g\. their personal or existing work email\)/, email);
   }
   // An address at the very name being bought (its mail would run here): refused on the first try too
-  for (const email of ["kim@klant2.nl", "kim@mail.klant2.nl"]) {
-    const r3 = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klant2.nl", registrant: "client", email });
+  for (const email of ["kim@klant2.com", "kim@mail.klant2.com"]) {
+    const r3 = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klant2.com", registrant: "client", email });
     assert.equal(r3!.status, 400, email);
-    assert.match(await r3!.text(), /is at klant2\.nl itself, whose mail would run here: use an address the client reads outside OpenPolsia/, email);
+    assert.match(await r3!.text(), /is at klant2\.com itself, whose mail would run here: use an address the client reads outside OpenPolsia/, email);
   }
-  assert.equal(reg(db, "klant2.nl"), undefined, "nothing bought");
+  assert.equal(reg(db, "klant2.com"), undefined, "nothing bought");
   // In the founder's own name: no registrant email
   cf.prices.set("mine.com", { registrable: true, reg: "10.00", ren: "10.00" });
   await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "mine.com", registrant: "self" });
   assert.equal(reg(db, "mine.com")!.registrant_email, null);
   // Paid and registered: the domain page and checkDomain name the registrant
-  await pay(env, db, "klantbakkerij.nl");
-  assert.equal(regView(reg(db, "klantbakkerij.nl")!).registrant, "kim@klant.example (the business's owner)");
-  const ai = (await checkNameForAi(env, { companyId: "c1", name: "klantbakkerij.nl", origin: ORIGIN })) as any;
+  await pay(env, db, "klantbakkerij.com");
+  assert.equal(regView(reg(db, "klantbakkerij.com")!).registrant, "kim@klant.example (the business's owner)");
+  const ai = (await checkNameForAi(env, { companyId: "c1", name: "klantbakkerij.com", origin: ORIGIN })) as any;
   assert.equal(ai.boughtHere.registrant, "kim@klant.example (the business's owner)");
   cf.prices.set("other.com", { registrable: true, reg: "10.00", ren: "10.00" });
   const offer = (await checkNameForAi(env, { companyId: "c1", name: "other.com", origin: ORIGIN })) as any;

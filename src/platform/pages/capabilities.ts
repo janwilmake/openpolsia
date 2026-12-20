@@ -229,7 +229,7 @@ export const CAPABILITIES: Capability[] = [
       ["Changes", "You make the DNS change (or Cloudflare does); your AI can't"]
     ],
     faq: [
-      ["Can it buy a domain for me?", "Yes: your AI checks a name with <code>domainStatus</code>, you confirm the owner's email address, pay Cloudflare's price plus 10% a year, and it is registered in your name and put on your website. Or bring a domain you own, at any provider."],
+      ["Can it buy a domain for me?", "Yes: your AI checks a name with <code>domainStatus</code>, you confirm the owner's email address, pay the registrar's price plus 10% a year, and it is registered in your name and put on your website. Or bring a domain you own, at any provider."],
       ["My domain is at Cloudflare", "Then Connect with Cloudflare sets the records for you."],
       ["Why isn't my domain working yet?", "Ask your AI to check it: <code>domainStatus</code> says what DNS shows now and what to change."]
     ]
@@ -273,7 +273,8 @@ export const CAPABILITIES: Capability[] = [
     faq: [
       ["Can my AI move money on its own?", "No. Test mode and reads run at once; a live payment, refund, price or any other live change waits for your click, signed in, in your browser. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. Letting an app make such changes on its own always takes your passkey."],
       ["Whose Stripe account is it?", "The company's own, in your name. Stripe pays out to your bank."],
-      ["Does it work in ChatGPT?", 'Partly: you can set up your Stripe account from ChatGPT, and your apps can take payments. Refunds and price changes: from Claude or in Stripe. See the <a href="/chatgpt">ChatGPT guide</a>.']
+      ["Does it work in ChatGPT?", 'Partly: you can set up your Stripe account from ChatGPT, and your apps can take payments. Refunds and price changes: from Claude or in Stripe. See the <a href="/chatgpt">ChatGPT guide</a>.'],
+      ["I sell what I make on Etsy. Is an own shop worth it?", 'Sometimes, next to Etsy: for markets, Instagram and customers who come back. <a href="/for/makers">When it is, when it isn\'t, and what is left per sale</a>.']
     ]
   },
   {

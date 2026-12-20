@@ -52,7 +52,9 @@ export function introLink(v: unknown): string | null {
     return null;
   }
   if (u.protocol !== "https:" || u.username || u.password || u.port) return null;
-  if (!/^(?:[a-z0-9_-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(u.hostname)) return null;
+  // An underscore only in front of the domain (my_name.tumblr.com): no
+  // registered domain has one ("do_main.com" is a typo)
+  if (!/^(?:[a-z0-9_-]+\.)*[a-z0-9-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(u.hostname)) return null;
   return u.href.length <= LINK_MAX ? u.href : null;
 }
 

@@ -5,7 +5,10 @@
 // Stripe's Checkout page after the purchase form.
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
-import { DOMAIN_SALES, DRA_URL, MARGIN_TEXT, REGISTRANT_RIGHTS_URL, STATE_HINT, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
+import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, marginText, maxYears, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
+import { OP_AGREEMENT, endingOf, registrarCompany } from "../openprovider";
+import type { TransferInRow, TransferInView } from "../domain-openprovider";
+import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
 import { accountNav } from "../../../platform/pages/account-nav";
 import { DASHBOARD_CSS, siteFooter } from "../../../platform/pages/account-pages";
@@ -40,6 +43,10 @@ export interface BuyView {
   card?: string | null;
   /** The purchase id of this form (a repeated submit is the same purchase) */
   purchaseId?: string;
+  /** The ending wants an organization in the holder's details (holderNeeds) */
+  needsOrganization?: boolean;
+  /** The fewest years it is sold for (default 1) */
+  minYears?: number;
 }
 
 export interface RegItem {
@@ -47,6 +54,8 @@ export interface RegItem {
   dns: { records: ShownRecord[] } | { error: string } | null;
   /** This year's renewal failed and can still be paid (failedRenewalOpen): Retry */
   retry?: boolean;
+  /** Not registered, and its ending isn't sold (now): no "Try again" */
+  closed?: boolean;
 }
 
 export interface SalesPageInput {
@@ -55,6 +64,9 @@ export interface SalesPageInput {
   notice?: { ok: boolean; text: string; again?: string } | null;
   buy?: BuyView | null;
   renew?: { domain: string; cents: number; expiresAt: string | null; tax?: boolean } | null;
+  /** Moving a domain in from another registrar; null: not offered */
+  /** endings: the open ones (".nl"); "": none, so only the moves */
+  moveIn?: { endings: string; view: TransferInView | null; open: Pick<TransferInRow, "domain" | "state" | "error">[] } | null;
   regs: RegItem[];
   /** The company's details box: its values (saved or empty), whether saved */
   identity?: { values: Partial<CompanyIdentity>; saved: boolean; open?: boolean } | null;
@@ -130,12 +142,23 @@ ul.recs{list-style:none;font-size:13px}
 }
 `;
 
+/** The company's numbers, for an ending whose registry asks them
+ *  (openprovider.ts holderNumbers): typed for this purchase only. */
+function numberFields(domain: string, form: Record<string, string>): string {
+  const n = endingOf(domain)?.numbers || [];
+  if (!n.length) return "";
+  const f = (k: string) => e(form[k] || "");
+  return `<div class="row${n.length > 1 ? "" : " one"}">${n.includes("registration") ? `<label>Company registration number<input name="registration_number" required maxlength="60" placeholder="e.g. the KVK number" value="${f("registration_number")}"></label>` : ""}${n.includes("vat") ? `<label>VAT number, with the country's letters<input name="vat_number" required maxlength="40" placeholder="e.g. NL123456789B01" value="${f("vat_number")}"></label>` : ""}</div>
+<p class="muted" style="margin-top:4px">For the ${e(endingOf(domain)!.ending)} registry, with this purchase only. The company's number, never a person's id or tax number.</p>`;
+}
+
 function buySection(companyId: string, b: BuyView): string {
   const q = b.quote;
   if (!q.ok) return `<div class="box bad"><h2>${e(b.domain)}</h2><p>${e(q.error)}</p></div>`;
   if (!q.available) return `<div class="box bad"><h2>${e(q.domain)}</h2><p>Not available: ${e(q.reason)}.</p></div>`;
   if (b.refusal) return `<div class="box bad"><h2>${e(q.domain)}</h2><p>${e(b.refusal)}</p></div>`;
   const f = (k: string) => e(b.form[k] || "");
+  const cc = endingOf(q.domain);
   const vat = b.tax ? " excl. VAT" : "";
   const price = usd(priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents);
   const pageUrl = `/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(q.domain)}&amp;years=${b.years}`;
@@ -145,13 +168,13 @@ function buySection(companyId: string, b: BuyView): string {
 <label><input type="radio" name="registrant" value="self"${client ? "" : " checked"}>${mine}</label>
 <label><input type="radio" name="registrant" value="client"${client ? " checked" : ""}>The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then).</label></fieldset>`;
   const terms = `<ul class="legal">
-<li>Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
-<li>Price: ${MARGIN_TEXT}, the same each year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
+<li>Registered at ${cc ? `${registrarCompany(q.domain)}, a registrar of ${cc.registry}, the ${cc.ending} registry,` : "Cloudflare, Inc., the ICANN-accredited registrar,"} in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
+<li>Price: ${marginText(q.domain)}${cc ? "; a renewal follows their price in euros" : ", the same each year"}${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
-<li>Moving it to another registrar: possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN); ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
-<li>WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days. <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
+<li>Moving it to another registrar: ${cc ? "at any time" : `possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN)`}; ${cc?.code?.holder ? e(cc.code.holder) : `ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.`}</li>
+<li>${cc ? `The holder's details go to Openprovider and ${cc.registry}, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link.${cc.before ? " " + cc.before : ""}${cc.after ? " " + cc.after : ""}${cc.zoneFirst ? " Registering can take up to half an hour." : ""}${cc.live ? ` After that your website is on it: ${cc.live}.` : ""}` : "WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days."} <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
 </ul>
-<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.</label>`;
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${cc ? `I agree to the <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">terms of ${e(cc.registry)}</a> for holders of a ${cc.ending} domain and to ${opAgreement}${cc.agree ? `, and that ${e(cc.agree)}` : ""}. In a client's name: the client agreed to this too.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>`;
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
 <p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
@@ -170,18 +193,21 @@ function buySection(companyId: string, b: BuyView): string {
 <dl style="margin-top:8px"><dt>Term</dt><dd>${b.years} year${b.years > 1 ? "s" : ""}, ${price}${vat}</dd><dt>Registrant</dt><dd>${e(who)}</dd><dt>Contact</dt><dd>${e(s.email)} · ${e(s.phone)}${b.unconfirmed ? `<br><span class="muted">Email not confirmed yet: Buy sends it a link first</span>` : ""}</dd><dt>Address</dt><dd>${e(where)}</dd></dl>
 <p class="muted"><a href="${pageUrl}&amp;edit=1">Change details or term</a></p>
 ${choice("Yours: these are my details")}
+${numberFields(q.domain, b.form)}
 ${terms}
 ${buy}
 </form></div>`;
   }
-  const options = Array.from({ length: DOMAIN_SALES.maxYears }, (_, i) => i + 1)
+  const options = Array.from({ length: maxYears(q.domain) }, (_, i) => i + 1)
+    .filter((n) => n >= (b.minYears || 1))
     .map((n) => `<option value="${n}"${n === b.years ? " selected" : ""}>${n} year${n > 1 ? "s" : ""}: ${usd(priceFor(q.regCostCents, q.renewalCostCents, n).priceCents)}${vat}</option>`)
     .join("");
   return `${head}
 <div class="row one"><label>Term<select name="years">${options}</select></label></div>
 ${choice("Yours")}
 <p class="muted" style="margin-top:12px">Registrant (the domain is theirs: these details go to the registrar and the registry)</p>
-<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>Organization (optional)<input name="organization" maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
+<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>${endingOf(q.domain)?.companyOnly ? "Organization" : b.needsOrganization ? "Organization (or your own full name)" : "Organization (optional)"}<input name="organization"${b.needsOrganization || endingOf(q.domain)?.companyOnly ? " required" : ""} maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
+${numberFields(q.domain, b.form)}
 <div class="row"><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email" value="${f("email")}"></label><label>Phone, with country code<input name="phone" required maxlength="30" autocomplete="tel" placeholder="+31 6 12345678" value="${f("phone")}"></label></div>
 <div class="row one"><label>Street and number<input name="street" required maxlength="200" autocomplete="street-address" value="${f("street")}"></label></div>
 <div class="row"><label>City<input name="city" required maxlength="100" autocomplete="address-level2" value="${f("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" autocomplete="postal-code" value="${f("postal_code")}"></label></div>
@@ -213,6 +239,34 @@ ${i.saved ? `<form method="POST" action="${base}"><input type="hidden" name="op"
 function renewSection(companyId: string, r: NonNullable<SalesPageInput["renew"]>): string {
   return `<div class="box"><h2>Renew ${e(r.domain)}</h2><p class="muted">1 year, ${usd(r.cents)}${r.tax ? " excl. VAT" : ""}${r.expiresAt ? `; it ends ${e(r.expiresAt.slice(0, 10))} otherwise` : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(r.domain)}/renew"><button type="submit">Pay on Stripe</button></form></div>`;
+}
+
+/** The agreement every holder there accepts, linked */
+const opAgreement = `Openprovider's <a href="${OP_AGREEMENT.url}" target="_blank" rel="noopener">${OP_AGREEMENT.name}</a>`;
+
+/** Moving a domain in from another registrar: the name first, then its form
+ *  (price, transfer code, agreement), and the moves that are running or failed. */
+function moveInSection(companyId: string, m: NonNullable<SalesPageInput["moveIn"]>): string {
+  const id = encodeURIComponent(companyId);
+  const v = m.view;
+  const running = m.open
+    .map((r) => `<div class="box"><div class="rg-head"><h2>${e(r.domain)}</h2><span class="pill ${r.state === "failed" ? "bad" : "off"}">${r.state === "failed" ? "Not moved" : "Moving in"}</span></div><p class="rg-line">${r.state === "failed" ? e(r.error || "The move didn't go through.") : "We email you when it is done. The website and email keep working."}</p>${r.state === "failed" && m.endings.split(", ").includes(endingOf(r.domain)?.ending || "-") ? `<div class="rg-acts"><a href="/dashboard/${id}/domains?transfer=${encodeURIComponent(r.domain)}">Try again</a></div>` : ""}</div>`)
+    .join("");
+  const ask = `<form method="GET" action="/dashboard/${id}/domains"><div class="row one"><label>Your domain<input name="transfer" required maxlength="253" placeholder="mybakery${e(m.endings.split(",")[0])}" value="${e(v?.domain || "")}"></label></div><button type="submit">Go on</button></form>`;
+  if (!m.endings) return running;
+  if (!v) return `${running}<details class="box"><summary><b>Move a domain here</b> <span class="muted">${e(m.endings)}, from another registrar</span></summary><p class="muted">Free. The website and email keep working, and so does the end date at the registry.</p>${ask}</details>`;
+  if (v.problem)
+    return `${running}<div class="box"><h2>Move ${e(v.domain)} here</h2><p>${e(v.problem)}</p>${
+      v.needsDns ? `<p class="muted">Ask your AI: "Move the DNS of ${e(v.domain)} to Firmkit". It gives you 2 nameservers to set at your registrar. Then come back to this page.</p>` : ask
+    }</div>`;
+  const price = usd(v.renewalCents!);
+  const cc = endingOf(v.domain)!;
+  return `${running}<div class="box"><h2>Move ${e(v.domain)} here</h2>
+<p class="muted">Free. The website and email keep working, the holder stays the same, and so does the end date at the registry. That can be earlier than the date your registrar shows: some pay the registry per month or quarter. From then on it renews for ${price} a year excl. VAT (Openprovider's price + ${DOMAIN_SALES.marginBps / 100}%), from your usage wallet, about 35 days before the end. If it ends within 5 weeks, that renewal is taken right after the move.</p>
+<form method="POST" action="/api/company/${id}/registrations/transfer-in" autocomplete="off"><input type="hidden" name="domain" value="${e(v.domain)}"><input type="hidden" name="price" value="${v.renewalCents}">
+<div class="row one"><label>Transfer code, from your registrar (auth code, verhuiscode)<input name="code" required maxlength="128" autocomplete="off" spellcheck="false"></label></div>
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I am the holder of ${e(v.domain)}, or the holder asked me to do this. I move it to Openprovider (the registrar), under <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">${e(cc.registry)}'s terms for ${e(cc.ending)} holders</a> and ${opAgreement}. The holder agrees to both${cc.agree ? `, and that ${e(cc.agree)}` : ""}. It renews every year for ${price} until I turn that off.</label>
+<button type="submit">Move it here</button></form></div>`;
 }
 
 /** The words of a registration's state, for its chip */
@@ -275,7 +329,7 @@ function dnsSection(base: string, domain: string, brandName: string, dns: RegIte
 function regSection(companyId: string, item: RegItem, retry = false, brandName = DEFAULT_BRAND.name): string {
   const v = item.view;
   const base = `/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(v.domain)}`;
-  const state = STATE_WORDS[v.state] || v.state;
+  const state = v.checking ? "Being checked" : STATE_WORDS[v.state] || v.state;
   const chip = `<span class="pill${v.state === "registered" ? "" : v.state === "failed" || v.state === "refunded" || v.state === "lapsed" ? " bad" : " off"}">${e(state)}</span>${v.sandbox ? ` <span class="pill off">Sandbox</span>` : ""}`;
   // One line: when it ends, auto-renew, the renewal (a long renewal note on its own line)
   const renewal = v.renewal === undefined || v.renewal === "off" ? "" : v.renewal.startsWith("paid for ") ? "renewal paid" : v.renewal.startsWith("$") ? `renews: ${v.renewal}` : "";
@@ -284,9 +338,10 @@ function regSection(companyId: string, item: RegItem, retry = false, brandName =
     v.expiresAt ? `Ends ${v.expiresAt}` : "",
     v.autoRenew === null ? "" : `auto-renew ${v.autoRenew ? "on" : "off"}`,
     renewal,
-    v.cloudflareStatus && v.cloudflareStatus !== "active" ? `Cloudflare: ${v.cloudflareStatus}` : ""
+    v.cloudflareStatus && v.cloudflareStatus !== "active" ? `${registrarOf(v.domain)}: ${v.cloudflareStatus}` : ""
   ].filter(Boolean);
   const lines: string[] = [];
+  if (v.checking) lines.push(`<p class="rg-line">${e(v.checking)}</p>`);
   if (facts.length) lines.push(`<p class="rg-line">${facts.map((f, n) => (n ? e(f) : e(f.charAt(0).toUpperCase() + f.slice(1)))).join(" · ")}</p>`);
   if (longRenewal) lines.push(`<p class="rg-line">Renewal: ${e(longRenewal)}</p>`);
   if (v.connected !== undefined)
@@ -329,7 +384,7 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
   const items = i.regs.map((r) => {
     const first = !seen.has(r.view.domain);
     seen.add(r.view.domain);
-    return regSection(i.company.id, r, first && (r.view.state === "failed" || r.view.state === "refunded"), brand.name);
+    return regSection(i.company.id, r, first && !r.closed && (r.view.state === "failed" || r.view.state === "refunded"), brand.name);
   });
   const dashboard = `/dashboard/${encodeURIComponent(i.company.id)}`;
   const list = i.regs.length ? items.join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (domainStatus price).</p>`;
@@ -341,7 +396,7 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
 <p class="crumb"><a href="/dashboard">Companies</a> / <a href="${dashboard}">${e(i.company.name)}</a> /</p>
 <div class="head" style="margin-bottom:4px"><h1>Domains</h1></div>
 <p class="hint"><a href="${dashboard}/domain?app=site">Own domain settings</a></p>
-${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${list}${identitySection(i.company.id, i.identity)}
+${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${i.moveIn?.view ? moveInSection(i.company.id, i.moveIn) : ""}${list}${i.moveIn && !i.moveIn.view ? moveInSection(i.company.id, i.moveIn) : ""}${identitySection(i.company.id, i.identity)}
 </main>
 <footer class="wrap">${siteFooter(brand)}</footer>
 </body></html>`;

@@ -137,7 +137,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
     case "transferOut": {
       const u = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null }>();
       const r = await requestTransferOut(env, { companyId: company.id, domain: row.domain, userEmail: String(u?.email || "") });
-      return r.ok ? answer({ requested: true, domain: row.domain, note: `The authorization code is emailed to the registrant within ${DOMAIN_SALES.transferDays} days; then the founder starts the transfer at the new registrar.` }) : fail(r.error);
+      return r.ok ? answer({ requested: true, domain: row.domain, note: r.note ?? `The authorization code is emailed to the registrant within ${DOMAIN_SALES.transferDays} days; then the founder starts the transfer at the new registrar.` }) : fail(r.error);
     }
   }
   return fail("Unknown action.");

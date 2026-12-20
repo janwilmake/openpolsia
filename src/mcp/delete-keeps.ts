@@ -16,6 +16,7 @@ import { closePhone, liveNumbers, type PhoneEnv } from "../capabilities/phone/ph
 import { PHONE_TAKEN_SQL, phoneStuck } from "../capabilities/phone/phone-move";
 import { setDomainAutoRenew } from "../capabilities/domains/domain-manage";
 import { DOMAIN_SALES, connectRuns, type RegRow } from "../capabilities/domains/domain-sales";
+import { atOpenprovider } from "../capabilities/domains/openprovider";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 import type { CompanyLock } from "../platform/company-lock";
 import { effectiveParents, placementRows } from "../platform/company-tree";
@@ -29,6 +30,8 @@ interface Co {
 export interface Keeps {
   domains: RegRow[];
   numbers: { number: string; country: string; app: string | null }[];
+  /** On their way in from another registrar (domain-openprovider.ts): the delete waits for them */
+  moving: string[];
   /** Where they may go: the founder's other companies, the parent first */
   targets: Co[];
   /** Why not (all of) the others */
@@ -49,12 +52,13 @@ function endOf(d: RegRow): string | null {
 export const renewalPaid = (d: RegRow) => !!d.expires_at && d.renewal_paid_for === d.expires_at;
 
 /** The company's bought domains (being registered too) and live numbers. */
-export async function keepsOf(db: D1Database, companyId: string): Promise<Pick<Keeps, "domains" | "numbers">> {
-  const [{ results }, numbers] = await Promise.all([
+export async function keepsOf(db: D1Database, companyId: string): Promise<Pick<Keeps, "domains" | "numbers" | "moving">> {
+  const [{ results }, numbers, moving] = await Promise.all([
     db.prepare(`SELECT * FROM domain_registration WHERE company_id = ? AND sandbox = 0 AND state IN ('paid', 'registering', 'registered') ORDER BY domain`).bind(companyId).all<RegRow>(),
-    liveNumbers(db, companyId)
+    liveNumbers(db, companyId),
+    db.prepare(`SELECT domain FROM domain_transfer_in WHERE company_id = ? AND state IN ('started', 'requested') ORDER BY domain`).bind(companyId).all<{ domain: string }>()
   ]);
-  return { domains: results || [], numbers };
+  return { domains: results || [], numbers, moving: (moving.results || []).map((d) => d.domain) };
 }
 
 export async function readKeeps(env: Env, companyId: string, userId: string): Promise<Keeps> {
@@ -98,7 +102,7 @@ export function choiceView(k: Keeps, now = Date.now()): DeleteChoiceView | null 
   const [d, n] = [k.domains.length, k.numbers.length];
   const ends = k.domains.map((r) => ({ domain: r.domain, end: endOf(r) }));
   // No transfer in a new domain's first 60 days (domain-sales.ts requestTransferOut)
-  const free = Math.max(0, ...k.domains.map((r) => (r.registered_at ? Date.parse(r.registered_at) + DOMAIN_SALES.transferLockDays * 86_400_000 : 0)));
+  const free = Math.max(0, ...k.domains.map((r) => (r.registered_at && !atOpenprovider(r.domain) ? Date.parse(r.registered_at) + DOMAIN_SALES.transferLockDays * 86_400_000 : 0)));
   const code = d === 1 ? "its transfer code" : "their transfer codes";
   return {
     items: [...k.domains.map((r) => r.domain), ...k.numbers.map((x) => formatPhone(x.number, x.country))],
@@ -119,6 +123,7 @@ export const CHANGED = "This changed meanwhile.";
 
 /** Why the click can't go on (nothing was changed), or null. */
 export function choiceProblem(k: Keeps, f: URLSearchParams): string | null {
+  if (k.moving.length) return `${k.moving[0]} is moving here from another registrar: try again when it is here.`;
   const keys = keysOf(k);
   const seen = new Set((f.get("seen") ?? "").split(" "));
   // Bought after the founder saw the list
@@ -194,5 +199,5 @@ const BUSY = "It is being deleted already.";
 export async function leftOver(env: Env, companyId: string, f: URLSearchParams): Promise<boolean> {
   const now = await keepsOf(env.DB, companyId);
   const seen = new Set((f.get("seen") ?? "").split(" "));
-  return now.numbers.length > 0 || now.domains.some((d) => f.get("with") !== "delete" || !seen.has(d.domain));
+  return now.moving.length > 0 || now.numbers.length > 0 || now.domains.some((d) => f.get("with") !== "delete" || !seen.has(d.domain));
 }

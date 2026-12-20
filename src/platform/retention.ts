@@ -5,7 +5,7 @@
 // and went through (ok). Reads (whoami, list*, read*, overview, status) and
 // failed calls count as "only read".
 //
-// Who counts: real founders. Not the owner (ADMIN_EMAILS), eval users nor
+// Who counts: real founders. Not us (our-emails.ts), eval users nor
 // agent-trial placeholder users (evals.ts notEvalUser).
 //
 // Data: mcp_call (kept 30 days, mcp.ts) through mcp_grant to "user". So the
@@ -21,7 +21,7 @@
 // weeks only). Only founders who first connected after the data starts are
 // in a cohort, so someone active before it doesn't look new.
 import { notEvalUser } from "./evals";
-import { adminEmails } from "./types";
+import { ourEmails } from "./our-emails";
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import { weekOf } from "./source-funnel";
 import { clientOf } from "./trial-funnel";
@@ -49,7 +49,7 @@ export const DOING_TOOLS: string[] = [
 export const isDoingTool = (tool: string) => DOING_TOOLS.includes(tool);
 
 /** SQL: true when the call in `m` was a doing call that went through. */
-const doingSql = (m: string) => `(${m}.ok = 1 AND ${m}.tool IN (${DOING_TOOLS.map((t) => `'${t}'`).join(", ")}))`;
+export const doingSql = (m: string) => `(${m}.ok = 1 AND ${m}.tool IN (${DOING_TOOLS.map((t) => `'${t}'`).join(", ")}))`;
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const addDays = (d: string, n: number) => day(Date.parse(d + "T00:00:00Z") + n * DAY);
@@ -203,7 +203,7 @@ export async function retentionReport(
 ): Promise<RetentionReport> {
   const db = env.DB;
   const now = opts.now ?? Date.now();
-  const owner = adminEmails(env);
+  const owner = await ourEmails(env);
   const today = day(now);
   const thisWeek = weekOf(new Date(now).toISOString());
   const nWeeks = Math.min(Math.max(opts.weeks ?? 12, 1), 52);
@@ -316,7 +316,7 @@ export async function retentionReport(
 /** The founders WAF counts now: a doing call in the last 7 days (today
  *  included), as waf.last7. For the countries (founder-country.ts). */
 export async function weeklyActiveFounderIds(env: { DB: D1Database; ADMIN_EMAILS?: string }, now = Date.now()): Promise<string[]> {
-  const { rows } = await activity(env.DB, addDays(day(now), -6), now, adminEmails(env));
+  const { rows } = await activity(env.DB, addDays(day(now), -6), now, await ourEmails(env));
   const doing = new Map<string, number>();
   for (const r of rows) doing.set(r.user_id, (doing.get(r.user_id) ?? 0) + r.doing_calls);
   return [...doing].filter(([, n]) => n > 0).map(([u]) => u);

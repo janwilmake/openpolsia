@@ -23,6 +23,9 @@
 // Not in the API (beta): renewals by call, transfers out, contact updates.
 // Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
 import type { Env } from "../../platform/types";
+import { alertOwner } from "../../platform/owner-alert";
+import { CNAME_TARGET } from "./domain-guide";
+import { ZONE_FAILED, ZONE_NEW, atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -57,10 +60,11 @@ export interface ResultInfo {
   cursors?: { after?: string };
 }
 
-async function call<T>(env: Env, method: string, path: string, body?: unknown): Promise<CfAnswer<T>> {
+async function call<T>(env: Env, method: string, path: string, body?: unknown, waitMs?: number): Promise<CfAnswer<T>> {
   try {
     const res = await fetch(API + path, {
       method,
+      ...(waitMs ? { signal: AbortSignal.timeout(waitMs) } : {}),
       headers: { Authorization: `Bearer ${env.CF_REGISTRAR_TOKEN}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
@@ -104,6 +108,8 @@ export interface DomainCheck {
 
 /** POST domain-check: 1 to 20 names. */
 export async function checkDomains(env: Env, sandbox: boolean, names: string[]): Promise<CfAnswer<{ domains: DomainCheck[] }>> {
+  // (our callers ask for one ending at a time, or for none of Openprovider's)
+  if (!sandbox && openproviderConfigured(env) && names.length && names.every(atOpenprovider)) return opCheck(env, names.slice(0, 20));
   const p = await registrarPath(env, sandbox, "/domain-check");
   if (!p) return noAccount();
   return call(env, "POST", p, { domains: names.slice(0, 20) });
@@ -125,6 +131,10 @@ export interface RegistrantContact {
   postalCode: string;
   /** ISO 3166-1 alpha-2, e.g. NL */
   countryCode: string;
+  /** The company's numbers, only for an ending that asks them (openprovider.ts
+   *  holderNumbers), kept with that purchase and not in the saved details */
+  registrationNumber?: string;
+  vatNumber?: string;
 }
 
 export interface Registration {
@@ -192,11 +202,94 @@ export function contactBody(c: RegistrantContact) {
   };
 }
 
+/** What an ending asks from the holder beyond a name, address, phone and
+ *  email (Cloudflare's GET extensions/{ending}, its registration_schema). */
+export interface HolderNeeds {
+  /** postal_info.organization is required (.io, .ai, .co, .me, .uk and more) */
+  organization: boolean;
+  /** Required contact_extensions we can't fill in (.us, .ca, a .uk schema that changed) */
+  extra: boolean;
+  /** The fewest years (.ai: 2) */
+  minYears: number;
+}
+
+const endingName = (domain: string): string => domain.toLowerCase().slice(domain.indexOf(".") + 1);
+const isUk = (ending: string): boolean => ending === "uk" || ending.endsWith(".uk");
+/** When Cloudflare doesn't answer: what it asked on 20 December 2026. A name
+ *  that needs more than we know is refused by Cloudflare, and refunded. */
+const NEEDS_ORGANIZATION = new Set(["ac", "ai", "art", "ca", "co", "io", "me", "us"]);
+const needsSeen = new Map<string, { until: number; needs: HolderNeeds }>();
+export const resetHolderNeeds = () => needsSeen.clear();
+
+/** Asked before anything is paid (kept for an hour; no answer in 3 seconds:
+ *  what we know, for a minute). */
+export async function holderNeeds(env: Env, sandbox: boolean, domain: string, now = Date.now()): Promise<HolderNeeds> {
+  const none = { organization: false, extra: false, minYears: 1 };
+  if (atOpenprovider(domain)) return none;
+  const ending = endingName(domain);
+  const seen = needsSeen.get(ending);
+  if (seen && now < seen.until) return seen.needs;
+  const p = await registrarPath(env, sandbox, `/extensions/${encodeURIComponent(ending)}`);
+  const r = p ? await call<{ registration_schema?: any }>(env, "GET", p, undefined, 3000) : null;
+  const s = r?.ok ? r.result?.registration_schema : null;
+  if (!s?.properties) {
+    if (r?.status === 401 || r?.status === 403) await alertOwner(env, "registrar_extensions", "Cloudflare doesn't let us read what an ending needs", `<p>GET registrar/extensions answered ${r.status}: CF_REGISTRAR_TOKEN needs to read the Registrar. Until then only the endings in NEEDS_ORGANIZATION (registrar.ts) are asked for it before payment.</p>`, 86400_000).catch(() => undefined);
+    const needs = { organization: isUk(ending) || NEEDS_ORGANIZATION.has(ending), extra: ending === "us" || ending === "ca" || ending.endsWith(".ca"), minYears: ending === "ai" ? 2 : 1 };
+    needsSeen.set(ending, { until: now + 60_000, needs });
+    return needs;
+  }
+  const asks = (o: any): string[] => (Array.isArray(o?.required) ? o.required : []);
+  const known = isUk(ending) ? ["registrant_type"] : [];
+  const ext = asks(s).includes("contact_extensions") ? s.properties.contact_extensions : null;
+  const needs: HolderNeeds = {
+    organization: asks(s.properties.contacts?.properties?.registrant?.properties?.postal_info).includes("organization"),
+    extra: !!ext && (!known.length || asks(ext).some((k) => !known.includes(k))),
+    minYears: Math.max(1, Number(s.properties.years?.minimum) || 1)
+  };
+  needsSeen.set(ending, { until: now + 3600_000, needs });
+  return needs;
+}
+
+/** Why this holder can't have that name, before anything is paid, or null. */
+export function holderRefusal(domain: string, needs: HolderNeeds, c: RegistrantContact, years: number): string | null {
+  const ending = "." + endingName(domain);
+  if (needs.extra) return `A ${ending} domain needs details of its holder that we can't pass on yet: it can't be bought here.`;
+  if (years < needs.minYears) return `A ${ending} domain is bought for at least ${needs.minYears} years.`;
+  if (needs.organization && !c.organization) return `A ${ending} domain needs an organization in the holder's details: your company's name, or your own full name if you have no company.`;
+  if (isUk(endingName(domain)) && c.countryCode.toUpperCase() === "GB") return `A ${ending} domain for a holder in the UK needs a kind of holder and a company number, which we can't pass on yet: it can't be bought here.`;
+  return null;
+}
+
+const LEGAL_FORM = /(^|[\s,])(b\.?v\.?|n\.?v\.?|b\.?v\.?b\.?a\.?|s\.?r\.?l\.?|gmbh|a\.?g\.?|u\.?g\.?|ltd\.?|limited|inc\.?|incorporated|corp\.?|corporation|llc|l\.l\.c\.|plc|s\.?a\.?|s\.?a\.?s\.?|s\.?[aà]\.?r\.?l\.?|kg|a\/s|lda\.?|ltda\.?|oü|kft\.?|llp|sasu|s\.?l\.?u\.?|s\.?p\.?a\.?|s\.?l\.?|a\.?b\.?|a\.?s\.?|aps|oy|oyj|sp\. z o\.o\.|s\.r\.o\.|d\.o\.o\.|pty|pte)$/i;
+/** Nominet's kind of holder, for one outside the UK (holderRefusal): a
+ *  person, a company by its legal form, else another kind of organization. */
+export function ukHolder(c: RegistrantContact): "FIND" | "FCORP" | "FOTHER" {
+  const same = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!c.organization || same(c.organization) === same(c.name)) return "FIND";
+  return LEGAL_FORM.test(c.organization.trim()) ? "FCORP" : "FOTHER";
+}
+
 /** POST registrations: bills our account's card (not in the sandbox). The
  *  founder is the registrant; WHOIS privacy where the registry allows it;
  *  auto-renew on (domain-sales.ts charges the founder before Cloudflare
  *  does, and turns it off when that fails). */
-export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact }): Promise<CfAnswer<Workflow>> {
+export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact; madeZone?: (id: string) => Promise<unknown> }): Promise<CfAnswer<Workflow>> {
+  if (!sandbox && atOpenprovider(o.domain)) {
+    // Its DNS is ours: the zone first, for its nameservers
+    const f = await findRegistrarZone(env, o.domain);
+    const made = f.ok && !f.zone ? await createZone(env, o.domain) : null;
+    if (made?.result?.id) await o.madeZone?.(made.result.id);
+    const z = (f.ok && f.zone) || made?.result;
+    if (!z?.name_servers || z.name_servers.length < 2) return { ok: false, status: 503, result: null, error: { code: ZONE_FAILED, message: `Its DNS zone couldn't be made right now (${(!f.ok && f.error) || made?.error?.message || "no nameservers"}).` } };
+    // .de: the registry wants an address in the zone before it registers the name. The record connecting it makes anyway
+    if (endingOf(o.domain)?.zoneFirst) {
+      const have = await listDns(env, z.id);
+      const at = have.ok && (have.result || []).some((r) => r.name.toLowerCase() === o.domain && ["A", "AAAA", "CNAME"].includes(r.type));
+      if (!have.ok || (!at && !(await addDns(env, z.id, { type: "CNAME", name: o.domain, content: CNAME_TARGET, proxied: false, ttl: 1 })).ok)) return { ok: false, status: 503, result: null, error: { code: ZONE_NEW, message: "Its DNS zone isn't ready yet." } };
+      if (made || !at) return { ok: false, status: 503, result: null, error: { code: ZONE_NEW, message: "Its DNS zone was made just now: the next try registers it." } };
+    }
+    return opRegister(env, { domain: o.domain, contact: o.contact, nameServers: z.name_servers });
+  }
   const p = await registrarPath(env, sandbox, "/registrations");
   if (!p) return noAccount();
   return call(env, "POST", p, {
@@ -204,12 +297,14 @@ export async function registerDomain(env: Env, sandbox: boolean, o: { domain: st
     years: o.years,
     auto_renew: true,
     privacy_mode: "redaction",
-    contacts: { registrant: contactBody(o.contact) }
+    contacts: { registrant: contactBody(o.contact) },
+    ...(isUk(endingName(o.domain)) ? { contact_extensions: { registrant_type: ukHolder(o.contact) } } : {})
   });
 }
 
 /** GET registration-status (404: no workflow for the domain). */
 export async function registrationStatus(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Workflow>> {
+  if (!sandbox && atOpenprovider(domain)) return opRegistrationStatus(env, domain);
   const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}/registration-status`);
   if (!p) return noAccount();
   return call(env, "GET", p);
@@ -217,6 +312,7 @@ export async function registrationStatus(env: Env, sandbox: boolean, domain: str
 
 /** GET registrations/{domain} (404: not in our account). */
 export async function getRegistration(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Registration>> {
+  if (!sandbox && atOpenprovider(domain)) return opRegistration(env, domain);
   const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}`);
   if (!p) return noAccount();
   return call(env, "GET", p);
@@ -229,6 +325,7 @@ export async function getRegistration(env: Env, sandbox: boolean, domain: string
  *  registered (domain-check prices only names that are free). Read only:
  *  domainRenewalFee reads the price from it. 404 or an error: not known. */
 export async function getRegistrarDomain(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Record<string, unknown>>> {
+  if (!sandbox && atOpenprovider(domain)) return opRenewalFee(env, domain);
   const p = await registrarPath(env, sandbox, `/domains/${encodeURIComponent(domain)}`);
   if (!p) return noAccount();
   return call(env, "GET", p);
@@ -266,6 +363,7 @@ export function domainRenewalFee(o: unknown): { cents: number; field: string } |
 /** PATCH registrations/{domain} {auto_renew}. A 202 (still running) counts
  *  as done: the next status read shows it. */
 export async function setAutoRenew(env: Env, sandbox: boolean, domain: string, on: boolean): Promise<CfAnswer<Workflow>> {
+  if (!sandbox && atOpenprovider(domain)) return opSetAutoRenew(env, domain, on);
   const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}`);
   if (!p) return noAccount();
   return call(env, "PATCH", p, { auto_renew: on });
@@ -276,9 +374,27 @@ export async function setAutoRenew(env: Env, sandbox: boolean, domain: string, o
  *  Cloudflare's result_info: a cursor (cursor / cursors.after) or page
  *  numbers (total_pages), at most 50 requests. `complete` only when
  *  result_info's total_count is known and equals what was collected: a
- *  caller never concludes "not there" from a list that may be cut short.
+ *  caller never concludes "not there" from a list that may be cut short (listCovers).
  *  null when Cloudflare didn't answer. */
-export async function listRegistrations(env: Env, sandbox: boolean): Promise<{ items: Registration[]; complete: boolean } | null> {
+export async function listRegistrations(env: Env, sandbox: boolean): Promise<RegistrationList | null> {
+  const here = await cloudflareRegistrations(env, sandbox);
+  if (!here || sandbox || !openproviderConfigured(env)) return here;
+  // Openprovider's too; its silence says nothing about Cloudflare's domains
+  const there = await opRegistrations(env);
+  return { items: [...here.items, ...(there?.items || [])], complete: here.complete, opComplete: !!there?.complete };
+}
+
+/** complete: Cloudflare's part; opComplete: Openprovider's (left out: not asked). */
+export interface RegistrationList {
+  items: Registration[];
+  complete: boolean;
+  opComplete?: boolean;
+}
+
+/** Whether a domain that isn't in the list is really not there: its own registrar's part is complete. */
+export const listCovers = (l: RegistrationList, sandbox: boolean, domain: string): boolean => (!sandbox && atOpenprovider(domain) ? l.opComplete === true : l.complete);
+
+async function cloudflareRegistrations(env: Env, sandbox: boolean): Promise<{ items: Registration[]; complete: boolean } | null> {
   const items: Registration[] = [];
   const seen = new Set<string>();
   let total: number | null = null;
@@ -354,7 +470,7 @@ export async function createZone(env: Env, domain: string): Promise<CfAnswer<{ i
 }
 
 /** A zone of the registrar account by id: its status (pending, active, moved) */
-export async function getZone(env: Env, zoneId: string): Promise<CfAnswer<{ id: string; name: string; status?: string; name_servers?: string[] }>> {
+export async function getZone(env: Env, zoneId: string): Promise<CfAnswer<{ id: string; name: string; status?: string; name_servers?: string[]; created_on?: string }>> {
   return call(env, "GET", `/zones/${encodeURIComponent(zoneId)}`);
 }
 

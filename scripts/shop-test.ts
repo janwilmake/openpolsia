@@ -1,7 +1,8 @@
 // Tests for the shop recipe of the launch skill (skills/launch/shop.md and
 // shop-app.md): its files exactly as the skill serves them, deployed to a
 // preview (scripts/recipe-app.ts) and run: the catalogue (prices, stock,
-// shipping costs before checkout, the legal links, escaped); POST /checkout
+// shipping costs before checkout, the legal links, escaped), sizes with their
+// own price and stock, a product's own page, the brand; POST /checkout
 // (quantities only, prices from config.js, the shipping options and
 // countries, the hold of the stock, the last piece once, wrong orders, other
 // sites, the limit per visitor, Stripe down); the webhook (signed only; a
@@ -102,11 +103,11 @@ await test("shop: the page shows the products, prices, what is left, the shippin
   const t = await shop();
   const html = await (await t.req("/")).text();
   assert.match(html, /<h1>Klei &#38; &#60;Co&#62;<\/h1>/);
-  assert.match(html, /Stoneware mug<\/b><br>Handmade, 300 ml\.<br>24\.00 EUR &middot; 3 left/);
+  assert.match(html, /<a href="\/p\/mug"><img src="\/images\/mug\.jpg" alt="Stoneware mug" loading="lazy"><b>Stoneware mug<\/b><\/a><br>Handmade, 300 ml\.<div class="row"><span>€24\.00 &middot; 3 left<\/span>/);
   assert.match(html, /Vase &#60;b&#62;/);
   assert.match(html, /name="qty_mug" min="0" max="3"/);
   assert.match(html, /name="qty_print" min="0" max="10"/);
-  assert.match(html, /Standard: 6\.95 EUR \(2-4 working days\)<br>Pick up: free/);
+  assert.match(html, /Standard: €6\.95 \(2-4 working days\)<br>Pick up: free/);
   assert.match(html, /Shipping<\/b> to NL, BE/);
   assert.match(html, /Prices include 21% VAT\./);
   assert.match(html, /<button type="submit">Order and pay<\/button>/);
@@ -138,7 +139,63 @@ await test("shop: checkout uses config's prices (never the form's), the shipping
   assert.match(b.get("cancel_url")!, /\/\?cancel=[0-9a-f]{24}$/);
   assert.match(b.get("success_url")!, /\/thanks\?session_id=\{CHECKOUT_SESSION_ID\}$/);
   assert.ok(!b.has("application_fee_amount"));
-  assert.match(await (await t.req("/")).text(), /24\.00 EUR &middot; 1 left/);
+  assert.match(await (await t.req("/")).text(), /€24\.00 &middot; 1 left/);
+});
+
+await test("shop: sizes have their own price and stock, and reach Stripe, the order and /admin by their full name; each product has its own page", async () => {
+  const t = await setup("shop", { ...FILES, "config.js": CONFIG.replace('{ id: "print", name: "Print", amount: 1500, stock: null }', `{ id: "print", name: "Print", description: "On <paper>", details: "Line one\\nLine two", images: ["/images/a.jpg", "/images/b.jpg"], options: [
+      { id: "print-a4", name: "A4", amount: 1500, stock: 1 },
+      { id: "print-a3", name: "A3", amount: 2600, stock: null }
+    ] }`).replace("currency:", 'intro: "Pots & prints", brand: { ink: "#123456", paper: "red;}", primary: "#abcdef", font: "x}</style>", logo: "javascript:1" }, currency:') }, { stripe: true, auth: true });
+  const home = await (await t.req("/")).text();
+  assert.match(home, /A4 &middot; €15\.00 &middot; 1 left<\/span><input type="number" name="qty_print-a4" min="0" max="1"/);
+  assert.match(home, /A3 &middot; €26\.00<\/span><input type="number" name="qty_print-a3" min="0" max="10"/);
+  assert.doesNotMatch(home, /name="qty_print"/, "the product itself can't be ordered without a size");
+  // The brand: its colors; what isn't a color, a font or an address is left out
+  assert.match(home, /--ink:#123456;--paper:#ffffff;--primary:#abcdef/);
+  assert.doesNotMatch(home, /red;\}|x\}<|javascript:1/);
+  assert.match(home, /<meta name="description" content="Pots &#38; prints">[\s\S]*og:image" content="https:\/\/[^"]+\/images\/mug\.jpg"/);
+  const own = await (await t.req("/p/print")).text();
+  assert.match(own, /images\/a\.jpg[\s\S]*images\/b\.jpg/);
+  assert.match(own, /On &#60;paper&#62;<\/p><p>Line one<br>Line two/);
+  assert.match(own, /name="qty_print-a4"[\s\S]*Standard: €6\.95[\s\S]*Order and pay[\s\S]*klei\.example\/terms/);
+  assert.match(await (await t.req("/p/mug")).text(), /name="qty_mug" min="0" max="3" value="1"/);
+  for (const path of ["/p/nope", "/p/", "/p/%3Cscript%3E", "/p/print-a4"]) assert.equal((await t.req(path)).status, 404, path);
+  stripeCalls.length = 0;
+  assert.equal((await order(t, { "qty_print-a4": "1", "qty_print-a3": "2", qty_print: "5" })).status, 303);
+  const b = stripeCalls[0].body;
+  assert.deepEqual([0, 1, 2].map((n) => ["[quantity]", "[price_data][unit_amount]", "[price_data][product_data][name]"].map((k) => b.get(`line_items[${n}]${k}`))), [["1", "1500", "Print, A4"], ["2", "2600", "Print, A3"], [null, null, null]]);
+  const sold = await order(t, { "qty_print-a4": "1" });
+  assert.equal(sold.status, 409, "the last A4 is held; A3 still sells");
+  assert.match(await sold.text(), /Only 0 of Print, A4 left/);
+  await t.webhook("checkout.session.completed", pay(lastId()));
+  assert.deepEqual(await t.rows("SELECT product, qty, until FROM reserved ORDER BY product"), [{ product: "print-a3", qty: 2, until: null }, { product: "print-a4", qty: 1, until: null }]);
+  const cookie = await login(t, "sam@klei.example");
+  assert.match(await (await t.req("/admin", { cookie })).text(), /Print, A4: 0 left &middot; Print, A3: made to order/);
+});
+
+await test("shop: a mistake in config.js stops the app with what is wrong, before it sells anything; yen have no cents; odd ids and photo paths work", async () => {
+  const print = '{ id: "print", name: "Print", amount: 1500, stock: null }';
+  const shop = (product: string, currency = "eur") => setup("shop", { ...FILES, "config.js": CONFIG.replace(print, product).replace('currency: "eur"', `currency: "${currency}"`) });
+  for (const bad of [
+    '{ id: "print", name: "Print", amount: 1500 }',
+    '{ id: "print", name: "Print", amount: 15.5, stock: 1 }',
+    '{ id: "print", name: "Print", options: [{ id: "a4", name: "A4", amount: 1500 }] }',
+    '{ id: "print", name: "Print", options: [{ id: "a4", name: "A4", stock: 3 }] }',
+    '{ id: "print", name: "Print", stock: 3, options: [{ id: "a4", name: "A4", amount: 1500, stock: 3 }] }',
+    '{ id: "print", name: "Print", options: [{ id: "mug", name: "A4", amount: 1500, stock: 3 }] }'
+  ]) {
+    const t = await shop(bad);
+    const said = await t.req("/").then(async (r) => `${r.status} ${await r.text()} ${(await t.logs()).join(" ")}`, (e) => String(e));
+    assert.match(said, /config\.js, "/, `${bad}: ${said.slice(0, 300)}`);
+  }
+  const t = await shop('{ id: "art print é", name: "Print", amount: 1500, stock: null, image: "images/a.jpg" }', "jpy");
+  const home = await (await t.req("/")).text();
+  const link = home.match(/href="(\/p\/art[^"]+)"/)![1];
+  const page = await t.req(link);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes("¥1,500") && html.includes('src="/images/a.jpg"'));
 });
 
 await test("shop: wrong orders come back: nothing chosen, a bad quantity, more than left; the last piece goes once; other sites refused", async () => {
@@ -201,9 +258,9 @@ await test("shop: a paid checkout becomes an order once, with the buyer's and th
   assert.equal(emails.length, 2);
   const buyer = emails.find((e) => e.to === "ada@example.com");
   assert.equal(buyer.subject, "Your order 1 at Klei & <Co>");
-  assert.match(buyer.text, /2 x Stoneware mug \(24\.00 EUR\)[\s\S]*Shipping \(Pick up\) 0\.00 EUR\nTotal 48\.00 EUR[\s\S]*Ada Lovelace\nMain St 1\n1011 AB Amsterdam\nNL[\s\S]*Right of withdrawal: you can withdraw within 14 days of receiving the goods\. Klei, Main St 2, Utrecht/);
+  assert.match(buyer.text, /2 x Stoneware mug \(€24\.00\)[\s\S]*Shipping \(Pick up\) €0\.00\nTotal €48\.00[\s\S]*Ada Lovelace\nMain St 1\n1011 AB Amsterdam\nNL[\s\S]*Right of withdrawal: you can withdraw within 14 days of receiving the goods\. Klei, Main St 2, Utrecht/);
   const founder = emails.find((e) => e.to === "sam@klei.example");
-  assert.equal(founder.subject, "New order 1: 48.00 EUR");
+  assert.equal(founder.subject, "New order 1: €48.00");
   assert.equal(founder.reply_to, "ada@example.com");
   assert.match(founder.text, /\+31 6 1234 5678/);
   // Stripe sends it again: nothing new
@@ -228,7 +285,7 @@ await test("shop: the thanks page settles a paid checkout before the webhook; an
   pay(id, { shipping: 695 });
   const html = await (await t.req(`/thanks?session_id=${id}`)).text();
   assert.match(html, /Order 1:/);
-  assert.match(html, /Total 21\.95 EUR, with Pick up/);
+  assert.match(html, /Total €21\.95, with Pick up/);
   assert.deepEqual(await t.rows("SELECT status, total FROM orders"), [{ status: "paid", total: 2195 }]);
 });
 

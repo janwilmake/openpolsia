@@ -17,6 +17,7 @@
     "check:domain-proxy": "node scripts/check.mjs domain-proxy",
     "check:app-user-domains": "node scripts/check.mjs app-user-domains",
     "check:domain-sales": "node scripts/check.mjs domain-sales",
+    "check:openprovider": "node scripts/check.mjs openprovider",
     "check:catchall": "node scripts/check.mjs catchall",
     "check:dns-move": "node scripts/check.mjs dns-move",
     "check:repos": "node scripts/check.mjs repos",

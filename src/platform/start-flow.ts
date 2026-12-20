@@ -55,7 +55,7 @@ import { aiStepOf, type AiStep } from "./founder-step";
 import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
 import { cappedText } from "./capped-body";
 import { reserveDailyLimit } from "./caps";
-import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceName, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
+import { channelRef, firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceName, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { FIRST_RUN_PATH } from "./first-run";
 import { standing, takesLink, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
@@ -257,8 +257,9 @@ export const FOR_INTERVIEW = "interview";
 /** One more of a step today (with request: also per kind of browser, for a
  *  page seen and /start, and per system).
  *  field: what was given in the home page's website field (waitlist.ts).
+ *  ref: a first visit by a channel's link (firstVisit).
  *  Never throws. */
-export async function countStart(db: D1Database, step: "seen" | "person" | "start" | "signin" | "stuck" | "field", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
+export async function countStart(db: D1Database, step: "seen" | "person" | "start" | "signin" | "stuck" | "field" | "ref", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
   if (o.request && (step === "seen" || (step === "start" && o.detail !== FOR_INTERVIEW))) await countDevice(db, step, o.request, o.brand);
   if (o.request && (step === "person" || step === "start" || step === "signin")) await countSystem(db, step, o.request, o.brand);
   await db
@@ -275,6 +276,22 @@ export async function countField(db: D1Database, request: Request, brand: Brand,
   for (const detail of details) await countStart(db, "field", { detail, brand, lang });
 }
 const FIELD_PER_DAY = 5000;
+
+/** A page view: the first-visit cookie (withFirstTouch), and when it is new
+ *  and the address has a channel's ?ref= (channelRef), one more for that tag
+ *  today: once per browser per 30 days, at most REFS_PER_DAY a day. The tag
+ *  and the site only, nothing of the visitor. */
+export function firstVisit(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, res: Response): Response {
+  const out = withFirstTouch(request, url, res);
+  const ref = out === res ? null : channelRef(url);
+  if (ref && humanPage(request)) ctx.waitUntil(countRef(env.DB, ref, brandOfHost(url.hostname)));
+  return out;
+}
+async function countRef(db: D1Database, ref: string, brand: Brand): Promise<void> {
+  if (!(await reserveDailyLimit(db, "ref_visit", REFS_PER_DAY).catch(() => false))) return console.error("ref visit not counted: the day's limit, or no database");
+  await countStart(db, "ref", { detail: ref, brand });
+}
+const REFS_PER_DAY = 5000;
 
 /** The landing page's language: its address says it, except at the root
  *  (and /mcp), which follows the visitor. Crawlers get English there. */
@@ -394,7 +411,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (!session) {
     // "Get started"
     if (!step && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { brand, lang: visitorLang(request, null), request }));
-    return withFirstTouch(request, url, signInRedirect(request, p));
+    return firstVisit(request, env, ctx, url, signInRedirect(request, p));
   }
 
   // --- Signed in ---
@@ -726,7 +743,7 @@ export function periodOf(days: number, now: number): { since: string; until: str
  *  two periods in a row share none). Before sign-in: totals. From sign-up
  *  on: people (no eval users) who came through /start, each once per step,
  *  on the day they first reached it. The tool calls go back 30 days.
- *  leaveOut: the owner's addresses (adminEmails), lowercase. */
+ *  leaveOut: our own addresses (our-emails.ts), lowercase. */
 export async function startFunnel(db: D1Database, days = 30, now = Date.now(), leaveOut: string[] = []): Promise<StartFunnelReport> {
   const { since, until } = periodOf(days, now);
   const all = async <T>(sql: string, ...b: unknown[]) => (await db.prepare(sql).bind(...b).all<T>()).results ?? [];
