@@ -79,6 +79,7 @@ writeFileSync(
     `export { default as docsPageHTML } from ${JSON.stringify(join(root, "public/docs.html"))};`,
     `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
     `export { inSiteLook, withSiteFooter, INFO_PAGES, SITE_FOOTER_MARKER } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
+    `export { MAKER_SALE_JS, COUNTRIES, ETSY_SOURCES } from ${JSON.stringify(join(root, "src/platform/pages/for-makers.ts"))};`,
     `export { COMPANIONS, GAPS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
@@ -847,7 +848,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/for/makers", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -1037,7 +1038,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/for/agencies"')
   );
   // The footer (site-kit.ts): Who it's for, Your AI (Claude, Grok, Grok Bot, All AIs), What it does, OpenPolsia, in that order; each "For" page once
-  const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/teams", "For teams"], ["/for/social-media", "For social media"], ["/for/seo", "For SEO/AEO"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"]];
+  const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/teams", "For teams"], ["/for/social-media", "For social media"], ["/for/seo", "For SEO/AEO"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"], ["/for/makers", "For makers"]];
   check(
     "footer: Who it's for (every For page, once, in this order), Your AI (Claude, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
     Object.values(m.GUIDE_PAGES).every((h) => {
@@ -1154,6 +1155,25 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     ["ChatGPT Sites", "ChatGPT + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by OpenAI", "https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites"].every((t) => gw.includes(t)) &&
       m.SITE_PATHS.includes("/can-chatgpt-build-a-website") &&
       ["/chatgpt", "/website", "/can-claude-build-a-website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-chatgpt-build-a-website"'))
+  );
+  // /for/makers (for-makers.ts): when Etsy alone is better comes first, Etsy's rule, the example is marked, its sources; the sums, worked out by hand
+  const mk = m.GUIDE_PAGES["/for/makers"];
+  check(
+    "/for/makers: Etsy alone first, Etsy's rule on its buyers, the example marked as one, every source linked, not affiliated; in the sitemap; linked from /payments",
+    mk.indexOf("Stay with Etsy alone") > 0 && mk.indexOf("Stay with Etsy alone") < mk.indexOf("What you get") &&
+      ["Etsy doesn't allow you to send its buyers", "An example, made up to test the shop", "not affiliated with or endorsed by Etsy", ...Object.values(m.ETSY_SOURCES)].every((t) => mk.includes(t)) &&
+      m.SITE_PATHS.includes("/for/makers") && m.GUIDE_PAGES["/payments"].includes('href="/for/makers"')
+  );
+  const makerSale = new Function(`return (${m.MAKER_SALE_JS})`)();
+  const saleIn = (c, price, charged, o = {}) => makerSale({ price, charged, post: 0, material: 0, hours: 0, payment: m.COUNTRIES[c][2], fixed: m.COUNTRIES[c][3], regulatory: m.COUNTRIES[c][4], ...o });
+  const feesOf = (s) => ["etsy", "ad", "link", "own"].map((k) => s[k].fee.toFixed(2)).join(" ");
+  const us = saleIn("US", 25, 5, { post: 6, material: 4, hours: 2 });
+  check(
+    "/for/makers: the calculator: $25 + $5 in the US, the ad fee's $100 cap, our 0.30 minimum, nothing sold",
+    feesOf(us) === "3.30 7.80 2.10 3.00" && us.etsy.left.toFixed(2) === "16.70" && us.own.hour.toFixed(2) === "8.50" &&
+      (saleIn("US", 1000, 0).ad.fee - saleIn("US", 1000, 0).etsy.fee).toFixed(2) === "100.00" && saleIn("NL", 2, 0).own.fee.toFixed(2) === "0.30" &&
+      feesOf(saleIn("GB", 0, 0)) === "0.00 0.00 0.00 0.00" && mk.includes(m.MAKER_SALE_JS),
+    feesOf(us)
   );
   // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
   const cof =m.GUIDE_PAGES["/cofounder"];
