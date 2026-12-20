@@ -91,7 +91,7 @@ import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { CONFIRM_DAYS, askRegistrant, registrantProof, registrantState, type RegistrantProof } from "./registrant-email";
-import { OP_NO_BALANCE, ZONE_NEW, atOpenprovider, endingOf, holderProblem, opBalance, openproviderOpen, registrarCompany, registrarOf } from "./openprovider";
+import { OP_NO_BALANCE, OP_NO_CONTRACT, SIGN_CONTRACT, ZONE_NEW, atOpenprovider, endingOf, holderNumbers, holderProblem, numbersAsked, offSale, opBalance, openproviderOpen, registrarCompany, registrarOf } from "./openprovider";
 import {
   addDns,
   checkDomains,
@@ -280,8 +280,11 @@ export const renewalChargeDay = (expiresAt: string): string => new Date(Date.par
 export const marginText = (domain: string) => `${registrarOf(domain)}'s price + ${DOMAIN_SALES.marginBps / 100}% (rounded up to the cent)`;
 
 /** Why this buyer can't buy that name here whatever its price, or null:
- *  Openprovider's endings aren't open to everyone yet, and go per year. */
-export function notSold(env: Env, domain: string, userEmail: string | null | undefined): string | null {
+ *  an ending not sold now (`who`: who says so, offSale), and Openprovider's
+ *  endings aren't open to everyone yet. */
+export function notSold(env: Env, domain: string, userEmail: string | null | undefined, who?: string): string | null {
+  const off = offSale(domain, who);
+  if (off) return off;
   return atOpenprovider(domain) && !openproviderOpen(env, userEmail) ? REASONS.extension_not_supported_via_api : null;
 }
 /** The most years a name can be bought for at once (Openprovider's endings: one) */
@@ -549,7 +552,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   const nl = endingOf(c.domain);
   if (nl) {
     const owner = await env.DB.prepare(`SELECT u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.companyId).first<{ email: string }>();
-    const no = notSold(env, c.domain, owner?.email);
+    const no = notSold(env, c.domain, owner?.email, "OpenPolsia");
     if (no) return { domain: c.domain, available: false, reason: no };
   }
   const taken = await liveReg(env.DB, c.domain);
@@ -568,6 +571,8 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   const el = await eligibility(env, o.companyId);
   const out = {
     ...(needs.minYears > years ? { minYears: needs.minYears } : {}),
+    ...(nl?.companyOnly ? { holder: `sold to companies only${numbersAsked(c.domain) ? `: the page asks ${numbersAsked(c.domain)}` : ""}` } : {}),
+    ...(nl?.before ? { registering: nl.before } : {}),
     ...(needs.organization ? { holder: "needs an organization in the holder's details: the company's name, or the holder's own full name" } : {}),
     domain: q.domain,
     available: true,
@@ -655,7 +660,7 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
     payment_intent_data: { metadata: tax ? { ...o.metadata, net_cents: String(o.cents) } : o.metadata, description: o.description, setup_future_usage: "off_session" as const },
     metadata: o.metadata,
     invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
-    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at ${registrarOf(o.metadata.domain || "")} in your name right after payment. Not refundable once registered; refunded at once if registration fails.`.slice(0, 1200) } },
+    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at ${registrarOf(o.metadata.domain || "")} in your name ${endingOf(o.metadata.domain || "")?.before ? "once its registry has approved it" : "right after payment"}. Not refundable once registered; refunded at once if registration fails.`.slice(0, 1200) } },
     expires_at: Math.floor(Date.now() / 1000) + DOMAIN_SALES.checkoutMinutes * 60 + 60,
     success_url: o.successUrl,
     cancel_url: o.cancelUrl
@@ -790,7 +795,7 @@ export async function startPurchase(
   if (!el.ok) return el;
   const c = cleanBuyName(o.form.domain);
   if ("error" in c) return { ok: false, error: c.error };
-  const no = notSold(env, c.domain, o.userEmail);
+  const no = notSold(env, c.domain, o.userEmail, o.brand.name);
   if (no) return { ok: false, error: `${c.domain} can't be bought: ${no}.` };
   if (o.agent && atOpenprovider(c.domain)) return { ok: false, error: "The founder buys this one on its page: the registry's terms are theirs to accept." };
   // A zone an admin gave another company by hand stays theirs: not sold
@@ -829,6 +834,8 @@ export async function startPurchase(
     contact = saved ? { contact: contactOf(saved) } : { error: "The saved company details are incomplete: fill in the form." };
   } else contact = cleanContact(o.form);
   if ("error" in contact) return { ok: false, error: contact.error };
+  // The company's numbers, where the ending asks them: only for this purchase
+  contact = { contact: { ...contact.contact, ...holderNumbers(c.domain, contact.contact.countryCode, { registration: o.form.registration_number, vat: o.form.vat_number }) } };
   // What the registry would refuse, before anything is paid
   const refused = atOpenprovider(c.domain)
     ? holderProblem(contact.contact, c.domain)
@@ -1056,7 +1063,7 @@ export async function agentBuyDomain(
   // The registry's terms are the holder's own to accept, on the page
   const name = cleanBuyName(o.domain);
   if ("error" in name) return { error: name.error };
-  const no = notSold(env, name.domain, o.userEmail);
+  const no = notSold(env, name.domain, o.userEmail, "OpenPolsia");
   if (no) return { error: `${name.domain} can't be bought: ${no}.` };
   if (atOpenprovider(name.domain)) return { bought: false, url: `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains?buy=${encodeURIComponent(name.domain)}`, why: `A ${endingOf(name.domain)?.ending} domain is bought on its page: the founder accepts the registry's terms there.`, note: "Nothing was charged. Give the founder this link." };
   if (!(await completeIdentity(env.DB, o.companyId))) return { error: "The company's details (registrant: name, address, phone, email) are incomplete: updateCompany identity first, or give the founder buyUrl." };
@@ -1398,6 +1405,9 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
     // Nothing started at Cloudflare: back to paid, the tick tries again
     await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', error = ?, updated_at = ? WHERE id = ? AND state = 'registering'`).bind(why.slice(0, 300), nowIso(), c.id).run();
   };
+  // Paid on a checkout from before its ending went off sale
+  const off = offSale(c.domain);
+  if (off) return giveUp(env, c, off);
   const q = await quote(env, c.domain, c.years, sandbox);
   if (!q.ok) return later(q.error);
   // Gone or dearer: on a later try it may be gone because an earlier try
@@ -1437,9 +1447,18 @@ export async function registerPaid(env: Env, row: RegRow): Promise<void> {
     await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ?`).bind((r.error?.message || "no answer").slice(0, 300), nowIso(), c.id).run();
     return;
   }
+  // Ours to solve, not the founder's: they hear that, the owner what to do
+  if (atOpenprovider(c.domain) && r.error?.code === OP_NO_CONTRACT) {
+    const { ending } = endingOf(c.domain)!;
+    await alertOwner(env, `openprovider_contract:${ending}`, `Openprovider: our contract for ${ending} isn't signed`, `<p>${escapeHtml(c.domain)} (company ${escapeHtml(c.company_id)}) was paid and refused for it, so it is refunded. ${SIGN_CONTRACT} Until then every ${ending} bought here is refused.</p>`, DAY);
+    return giveUp(env, c, `our own contract for ${ending} domains ${CONTRACT_WHY}`);
+  }
   // 409 and other refusals: giveUp asks whether it is ours anyway first
   return giveUp(env, c, r.error?.message || `${registrarOf(c.domain)} refused the registration`);
 }
+
+/** In the reason of a purchase that failed on our own contract (failReason) */
+const CONTRACT_WHY = "isn't signed yet: that is our mistake, nothing is wrong with your details";
 
 /**
  * The registration won't happen: but a call was made, so first ask
@@ -1465,8 +1484,19 @@ async function afterWorkflow(env: Env, row: RegRow, w: Workflow): Promise<void> 
   if (w.state === "succeeded") return onRegistered(env, row, w.context?.registration);
   if (w.state === "failed" || w.state === "blocked") return giveUp(env, row, String(w.error?.message || `registration ${w.state}`));
   // Taken by Openprovider: if it is gone later, the registry refused it
-  // (followRegistration), and asking again would pay for it again
-  if (atOpenprovider(row.domain)) await env.DB.prepare(`UPDATE domain_registration SET cf_status = 'requested' WHERE id = ? AND state = 'registering'`).bind(row.id).run();
+  // (followRegistration), and asking again would pay for it again.
+  // 'waiting': it waits for something of ours; 'requested': the registry has
+  // it. Never back from that one, so the founder hears it once
+  if (atOpenprovider(row.domain)) {
+    const asked = w.state === "in_progress";
+    const first = await env.DB.prepare(`UPDATE domain_registration SET cf_status = ?1 WHERE id = ?2 AND state = 'registering' AND COALESCE(cf_status, '') NOT IN ('requested', ?1) RETURNING id`)
+      .bind(asked ? "requested" : "waiting", row.id)
+      .first();
+    const before = endingOf(row.domain)?.before;
+    // Takes days, or waits for the holder
+    if (first && before && asked)
+      await emailFounder(env, row, `${row.domain} is being registered`, [`Your payment is in and the registration is asked for at ${registrarCompany(row.domain)}.`, before, `We email you when it is registered. The domain page: ${pageUrl(env, row)}`], `domain-requested-${row.id}`);
+  }
   if (w.state === "action_required") {
     await alertOwner(
       env,
@@ -1484,18 +1514,21 @@ async function afterWorkflow(env: Env, row: RegRow, w: Workflow): Promise<void> 
  * workflow. "Not started" only when Cloudflare says exactly 404 for both the
  * workflow and the registration, and the try is older than followAfterMs
  * (a webhook's own call may still be on its way); then it is tried again.
- * Any other answer (5xx, a timeout) decides nothing.
+ * Any other answer (5xx, a timeout) decides nothing. One Openprovider took
+ * is refunded only when two runs in a row don't find it (missing_since: the
+ * first one; a run that finds it starts over).
  */
 export async function followRegistration(env: Env, row: RegRow, now = Date.now()): Promise<void> {
   if (row.state !== "registering") return;
   const sandbox = row.sandbox === 1;
   const s = await registrationStatus(env, sandbox, row.domain);
-  // Nothing final after a day: the owner looks
+  // Nothing final after a day (or the days its registry takes): the owner looks
   const stuck = async () => {
-    if (!row.registering_at || now - Date.parse(row.registering_at) <= DAY) return;
+    if (!row.registering_at || now - Date.parse(row.registering_at) <= DAY * (endingOf(row.domain)?.days || 1)) return;
     await alertOwner(env, `domain_stuck:${row.id}`, `Domain ${row.domain}: registration stuck`, `<p>Registering since ${escapeHtml(row.registering_at)}. Check it at ${registrarOf(row.domain)}; refund the founder if it isn't there.</p>`, DAY);
   };
   if (s.ok && s.result) {
+    if (row.missing_since) await env.DB.prepare(`UPDATE domain_registration SET missing_since = NULL WHERE id = ? AND state = 'registering'`).bind(row.id).run();
     if (s.result.state === "pending" || s.result.state === "in_progress") await stuck();
     return afterWorkflow(env, row, s.result);
   }
@@ -1504,7 +1537,15 @@ export async function followRegistration(env: Env, row: RegRow, now = Date.now()
     const g = await getRegistration(env, sandbox, row.domain);
     if (g.ok && g.result) return onRegistered(env, row, g.result);
     if (g.status !== 404) return;
-    if (atOpenprovider(row.domain) && row.cf_status === "requested") return refundPurchase(env, row, `${registrarOf(row.domain)} took the request, then the registry didn't register it`);
+    if (atOpenprovider(row.domain) && (row.cf_status === "requested" || row.cf_status === "waiting")) {
+      if (!row.missing_since) {
+        await env.DB.prepare(`UPDATE domain_registration SET missing_since = ? WHERE id = ? AND state = 'registering' AND missing_since IS NULL`).bind(nowIso(now), row.id).run();
+        return;
+      }
+      // (another run at the same moment isn't a second look)
+      if (now - Date.parse(row.missing_since) < DOMAIN_SALES.followAfterMs) return;
+      return refundPurchase(env, row, `${registrarOf(row.domain)} took the request, then the registry didn't register it`);
+    }
     const back = await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', updated_at = ? WHERE id = ? AND state = 'registering' AND registering_at = ? RETURNING *`)
       .bind(nowIso(now), row.id, row.registering_at)
       .first<RegRow>();
@@ -1530,13 +1571,15 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
   // (Its date says whether nobody had the name before: asked for when it isn't there)
   const full = reg?.expires_at && isoOf(reg.created_at) ? reg : { ...reg, ...(await getRegistration(env, sandbox, row.domain)).result };
   const now = nowIso();
-  // Marked as being connected with the state: cut off after this, the tick goes on
+  // Marked as being connected with the state: cut off after this, the tick goes on.
+  // registering_at: until now, so the day connecting is tried again counts from
+  // here (a slow ending is registered days after it was paid or asked for)
   const turn = sandbox ? null : newTurn(row.company_id, Date.now());
   const done = await env.DB.prepare(
-    `UPDATE domain_registration SET state = 'registered', registered_at = COALESCE(registered_at, ?1), expires_at = ?2, auto_renew = ?3, cf_status = ?4, connect_error = ?6, error = NULL, checked_at = ?1, updated_at = ?1
+    `UPDATE domain_registration SET state = 'registered', registered_at = COALESCE(registered_at, ?1), expires_at = ?2, auto_renew = ?3, cf_status = ?4, connect_error = ?6, error = NULL, missing_since = NULL, registering_at = ?7, checked_at = ?1, updated_at = ?1
      WHERE id = ?5 AND state = 'registering' RETURNING *`
   )
-    .bind(isoOf(full.created_at) || now, isoOf(full.expires_at), full.auto_renew === false ? 0 : 1, full.status || "active", row.id, turn)
+    .bind(isoOf(full.created_at) || now, isoOf(full.expires_at), full.auto_renew === false ? 0 : 1, full.status || "active", row.id, turn, now)
     .first<RegRow>();
   if (!done) {
     const cur = await getReg(env.DB, row.id);
@@ -1624,14 +1667,17 @@ async function takeTurn(db: D1Database, row: RegRow, now: number): Promise<{ row
 /** Connect a purchase. Registered for the first time by this purchase
  *  (`createdAt`: Cloudflare's date, not before it was paid), nobody owned
  *  the name until now: what other companies set up on it goes first
- *  (domain-claims.ts). The tick tries one that failed again for a day.
+ *  (domain-claims.ts). The tick tries one that failed again for a day, from
+ *  when we saw it registered (registering_at, onRegistered).
  *  `turn`: this job's (newTurn). */
 const CONNECT_RETRY_MS = DAY;
 async function connectNew(env: Env, row: RegRow, turn: string, createdAt: string | null | undefined, again = false): Promise<Connected> {
   const created = isoOf(createdAt || undefined);
   const fresh = !!created && !!row.paid_at && !row.imported_at && Date.parse(created) >= Date.parse(row.paid_at) - 5 * 60_000;
   // Until when claims made without a proof go (releaseClaims)
-  const until = new Date((again ? Date.parse(row.registered_at || created || "") : Date.now()) + 3600_000);
+  // (until we saw the registration, nobody here knew it was bought)
+  const seen = Math.max(Date.parse(row.registered_at || created || "") || 0, atOpenprovider(row.domain) ? Date.parse(row.registering_at || "") || 0 : 0);
+  const until = new Date((again ? seen : Date.now()) + 3600_000);
   const r = await connectBought(env, row, { turn, fresh: fresh ? { until: until.toISOString(), again } : undefined });
   // Theirs from before, where the date didn't say it is a first registration
   const left = r.ok ? await claimsLeft(env.DB, row) : [];
@@ -1781,7 +1827,8 @@ export function failReason(row: Pick<RegRow, "domain" | "error">): string {
   const why = row.error || "";
   if (/missing required properties: organization/i.test(why)) return `a .${row.domain.slice(row.domain.indexOf(".") + 1)} domain needs an organization in the holder's details: your company's name, or your own full name`;
   if (why && !atOpenprovider(row.domain)) return why;
-  return /is no longer available|price went up|another checkout|paid twice|the limit of|paused for today|can't buy domains now/.test(why) ? why : `${registrarOf(row.domain)} didn't accept the registration`;
+  if (why.includes(CONTRACT_WHY)) return why;
+  return /is no longer available|price went up|another checkout|paid twice|the limit of|paused for today|can't buy domains now|we don't sell \.\w+ domains/.test(why) ? why : `${registrarOf(row.domain)} didn't accept the registration`;
 }
 
 /** The zone this purchase made (its zone_id, set then), for a name that
@@ -1847,7 +1894,7 @@ export async function refundPurchase(env: Env, row: RegRow, why: string, opts: {
     [
       `We couldn't register ${failed.domain}: ${failReason({ domain: failed.domain, error: why })}.`,
       refunded ? `Your payment of ${usd(refundedCents)} is refunded: it shows on your card within a few days.` : failed.sandbox ? "" : "Your payment will be refunded; we'll email you when it is.",
-      "Ask your AI to check another name (domainStatus price)."
+      why.includes(CONTRACT_WHY) ? `Try ${failed.domain} again later, or ask your AI to check another ending (domainStatus price).` : "Ask your AI to check another name (domainStatus price)."
     ].filter(Boolean),
     `domain-failed-${failed.id}${refunded ? "-refunded" : ""}`
   );
@@ -2896,15 +2943,20 @@ export async function unclaimedRegistrations(env: Env): Promise<{ sandbox: boole
 export async function domainSalesTick(env: Env, now = Date.now()): Promise<void> {
   const db = env.DB;
   const old = new Date(now - DOMAIN_SALES.followAfterMs).toISOString();
-  const { results: running } = await db.prepare(`SELECT * FROM domain_registration WHERE state = 'registering' AND registering_at < ? LIMIT 20`).bind(old).all<RegRow>();
-  for (const r of running || []) await followRegistration(env, r, now);
-  const { results: paid } = await db.prepare(`SELECT * FROM domain_registration WHERE state = 'paid' AND updated_at < ? LIMIT 20`).bind(old).all<RegRow>();
+  // The longest unchecked first: some take days, and they don't hold up the
+  // others (checked_at; marked before the call, so one that fails moves on too)
+  const { results: running } = await db.prepare(`SELECT * FROM domain_registration WHERE state = 'registering' AND registering_at < ? ORDER BY COALESCE(checked_at, ''), registering_at LIMIT 20`).bind(old).all<RegRow>();
+  for (const r of running || []) {
+    await db.prepare(`UPDATE domain_registration SET checked_at = ? WHERE id = ? AND state = 'registering'`).bind(nowIso(now), r.id).run();
+    await followRegistration(env, r, now);
+  }
+  const { results: paid } = await db.prepare(`SELECT * FROM domain_registration WHERE state = 'paid' AND updated_at < ? ORDER BY updated_at LIMIT 20`).bind(old).all<RegRow>();
   for (const r of paid || []) await registerPaid(env, r);
-  // Bought less than a day ago, not connected or cut off: again (connectNew),
+  // Registered less than a day ago as we saw it (registering_at), not connected or cut off: again (connectNew),
   // for the company that bought it only
   const { results: loose } = await db
     .prepare(
-      `SELECT * FROM domain_registration WHERE state = 'registered' AND sandbox = 0 AND imported_at IS NULL AND paid_at > ?1 AND connected_at IS NULL
+      `SELECT * FROM domain_registration WHERE state = 'registered' AND sandbox = 0 AND imported_at IS NULL AND paid_at IS NOT NULL AND MAX(paid_at, COALESCE(registering_at, '')) > ?1 AND connected_at IS NULL
          AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = domain_registration.company_id)
          AND ((instr(connect_error, '${RETRY}' || company_id || ' ') = 1 AND updated_at < ?2)
            OR (instr(connect_error, '${TURN}' || company_id || ' ') = 1 AND substr(connect_error, length('${TURN}' || company_id || ' ') + 1, 24) <= ?3))

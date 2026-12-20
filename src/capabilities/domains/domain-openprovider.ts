@@ -25,7 +25,7 @@ import { recordAudit } from "../../platform/audit";
 import { reserveDailyLimit } from "../../platform/caps";
 import { importRegistration } from "./domain-admin";
 import { cleanBuyName, emailFounder, isoOf, liveReg, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
-import { ENDINGS, endingOf, OP_ENDINGS, OP_NO_BALANCE, OP_NOT_SENT, OP_TOO_EARLY, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
+import { ENDINGS, endingOf, OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, OP_NOT_SENT, OP_TOO_EARLY, SIGN_CONTRACT, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
 import { domainRenewalFee, getRegistrarDomain, getRegistration, registrarConfigured } from "./registrar";
 
 const DAY = 86_400_000;
@@ -115,6 +115,8 @@ function refusal(domain: string, code: number | undefined): { text: string; ours
       return { text: `${domain} ends too soon to move. Renew it at your registrar first, then try again.` };
     case 326:
       return { text: `${domain} is in our registrar account already. We are looking at it.`, ours: true };
+    case OP_NO_CONTRACT:
+      return { text: `${domain} can't be moved yet: our own contract for ${endingOf(domain)?.ending} domains isn't signed. That is our mistake, your transfer code is fine. Nothing changed, and we are looking at it.`, ours: true };
     default:
       return { text: `${domain} couldn't be moved right now. Nothing changed, and we are looking at it.`, ours: true };
   }
@@ -180,7 +182,7 @@ export async function startTransferIn(
     const why = r.status === 429 ? { text: "Too many requests right now. Try again in half an hour.", ours: false } : refusal(domain, r.error?.code);
     await fail(env, id, why.text);
     await audit(false, `${domain}: ${why.text}`);
-    if (why.ours) await alertOwner(env, `domain_transfer_in:${domain}`, `Move in of ${domain} refused`, `<p>Openprovider: ${r.error?.code ?? r.status} ${escapeHtml(r.error?.message || "")}</p>`, HOUR);
+    if (why.ours) await alertOwner(env, `domain_transfer_in:${domain}`, `Move in of ${domain} refused`, `<p>Openprovider: ${r.error?.code ?? r.status} ${escapeHtml(r.error?.message || "")}</p>${r.error?.code === OP_NO_CONTRACT ? `<p>Our contract for ${endingOf(domain)?.ending} isn't signed. ${SIGN_CONTRACT}</p>` : ""}`, HOUR);
     return { ok: false, error: why.text };
   }
   await audit(true, `${domain}: moving in`);

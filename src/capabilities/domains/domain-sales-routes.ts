@@ -52,7 +52,7 @@ import {
 import { confirmedFor, registrantState } from "./registrant-email";
 import { holderNeeds, registrarConfigured, sandboxOn } from "./registrar";
 import { companyTransfersIn, startTransferIn, transferInEndings, transferInView } from "./domain-openprovider";
-import { openproviderOpen } from "./openprovider";
+import { endingOf, openproviderOpen } from "./openprovider";
 import { setDomainAutoRenew } from "./domain-manage";
 import { askRenewOff, renewOffWaits } from "../../mcp/confirmed-act";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
@@ -129,7 +129,7 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     // The registrant's address gets a link first (registrant-email.ts): the same page, to buy on after the click
     const waits = !!r.confirm;
     // The one-button form (saved details): shown again as it was, with the new price; the full form: as typed (an unticked "save" isn't sent)
-    return render(env, url, company, user, { notice: { ok: waits, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? { registrant: form.registrant } : { form: { save: "0", ...form } }) }, waits ? 200 : 400);
+    return render(env, url, company, user, { notice: { ok: waits, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? { registrant: form.registrant, numbers: { registration_number: form.registration_number || "", vat_number: form.vat_number || "" } } : { form: { save: "0", ...form } }) }, waits ? 200 : 400);
   }
   // The company's details (its identity: the registrant of new domains): save, or delete
   if (api![5] === "identity") {
@@ -209,7 +209,10 @@ export function purchaseNotice(row: RegRow, pending = false, now = Date.now()): 
       ? { ok: true, text: `The payment for ${domain} is being confirmed: this page updates in a minute. Don't pay again.` }
       : { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
   }
-  if (row.state === "paid" || row.state === "registering") return { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
+  if (row.state === "paid" || row.state === "registering") {
+    const before = endingOf(domain)?.before;
+    return { ok: true, text: before ? `Paid. ${domain} is being registered${box}. ${before}` : `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
+  }
   if (row.state === "registered") return { ok: true, text: `${domain} is registered${box}.` };
   const money = row.sandbox ? "" : row.refunded_at ? " Your payment is refunded." : " Your payment will be refunded.";
   return { ok: false, text: `${domain} couldn't be registered${box}: ${failReason(row)}.${money} Fix it below and try again.` };
@@ -236,7 +239,7 @@ async function render(
   url: URL,
   company: Company,
   user: { id: string; email: string },
-  o: { notice?: SalesPageInput["notice"]; /** The domain of the move-in form */ transfer?: string; buyName?: string; years?: number; form?: Record<string, string>; /** Whose name they chose on the one-button form */ registrant?: string; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
+  o: { notice?: SalesPageInput["notice"]; /** The domain of the move-in form */ transfer?: string; buyName?: string; years?: number; form?: Record<string, string>; /** Whose name they chose on the one-button form, and the company numbers typed there */ registrant?: string; numbers?: Record<string, string>; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
   status = 200
 ): Promise<Response> {
   // Registrations still running: finished here only when Cloudflare says it
@@ -266,7 +269,7 @@ async function render(
     const c = cleanBuyName(buyName);
     const needs = "error" in c ? null : await holderNeeds(env, sandboxOn(env), c.domain);
     const years = Math.min("error" in c ? 1 : maxYears(c.domain), Math.max(needs?.minYears || 1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
-    const no = "error" in c ? null : notSold(env, c.domain, user.email) || (needs?.extra ? "this ending can't be bought here yet" : null);
+    const no = "error" in c ? null : notSold(env, c.domain, user.email, brandOfHost(url.hostname).name) || (needs?.extra ? "this ending can't be bought here yet" : null);
     let q: Quote;
     let live: RegRow | null = null;
     if ("error" in c) q = { ok: false, error: c.error };
@@ -284,11 +287,11 @@ async function render(
       refusal: el.ok ? null : el.error,
       sandbox: sandboxOn(env),
       tax: taxOn(env),
-      form: o.form || { ...(other ? { email: other.email, save: "0" } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self") },
+      form: o.form || { ...(other ? { email: other.email, save: "0" } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self"), ...o.numbers },
       saved,
       unconfirmed: !!email && !email.confirmed,
       // A failed submit, or the founder's "change": the full form
-      edit: !!o.form || !!other || url.searchParams.get("edit") === "1" || (!!needs?.organization && !!saved && !saved.organization),
+      edit: !!o.form || !!other || url.searchParams.get("edit") === "1" || ((!!needs?.organization || (!("error" in c) && !!endingOf(c.domain)?.companyOnly)) && !!saved && !saved.organization),
       purchaseId: newPurchaseId(),
       needsOrganization: needs?.organization,
       minYears: needs?.minYears,
