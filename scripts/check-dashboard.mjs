@@ -736,13 +736,18 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   for (const f of ["privacy.html", "privacy-2027-02-01.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
     check(`${f}: the interview plan by email, only the plan kept`, p.includes("by email (to plan@ our domain") && p.includes("Of an email we keep only the plan, not the email itself.") && !p.includes("If you paste it on the plan page"));
+    // Published totals of what people want to build: new sign-ups only, so nobody's data gets a new use they weren't told about
+    check(
+      `${f}: totals of what people want to build, new sign-ups only, no group under 10`,
+      p.includes("If you sign up on or after 22 December 2026, we count what you tell us you want to build") && p.includes("no group smaller than 10 people") && p.includes("and what they want to build (our legitimate interest)")
+    );
   }
 }
 
 // ---------- Terms and privacy: who runs it, for the MCP-only product ----------
 {
   const text = (f) => readFileSync(join(root, "public", f), "utf8").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const [path, file, updated] of [["/terms", "terms.html", "19 December 2026"], ["/privacy", "privacy.html", "19 December 2026"]]) {
+  for (const [path, file, updated] of [["/terms", "terms.html", "19 December 2026"], ["/privacy", "privacy.html", "20 December 2026"]]) {
     const t = text(file);
     check(`${path}: run by W, KvK 64843769, both brands`, t.includes("made and run by W, a sole proprietorship in Groningen") && t.includes("KvK 64843769") && t.includes("&#79;penPolsia and Firmkit"));
     check(`${path}: no company AI, dashboard, credits or human advisors`, !/company AI|dashboard|credits|advisor/i.test(t), t.match(/.{0,60}(company AI|dashboard|credits|advisor).{0,60}/i)?.[0]);
