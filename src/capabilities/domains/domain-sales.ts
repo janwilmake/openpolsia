@@ -99,7 +99,8 @@ import {
   deleteZone,
   domainRenewalFee,
   getZone,
-  needsOrganization,
+  holderNeeds,
+  holderRefusal,
   getRegistrarDomain,
   updateDns,
   getRegistration,
@@ -562,8 +563,12 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
     const alts = await alternatives(env, c.domain, sandboxOn(env));
     return { domain: c.domain, available: false, reason: q.reason, ...(alts.length ? { freeAlternatives: alts } : {}) };
   }
+  const needs = await holderNeeds(env, sandboxOn(env), c.domain);
+  if (needs.extra) return { domain: c.domain, available: false, reason: REASONS.extension_not_supported_via_api };
   const el = await eligibility(env, o.companyId);
   const out = {
+    ...(needs.minYears > years ? { minYears: needs.minYears } : {}),
+    ...(needs.organization ? { holder: "needs an organization in the holder's details: the company's name, or the holder's own full name" } : {}),
     domain: q.domain,
     available: true,
     years,
@@ -827,9 +832,7 @@ export async function startPurchase(
   // What the registry would refuse, before anything is paid
   const refused = atOpenprovider(c.domain)
     ? holderProblem(contact.contact, c.domain)
-    : needsOrganization(c.domain) && !contact.contact.organization
-      ? "A .uk domain needs an organization in the holder's details: your company's name, or your own full name if you have no company."
-      : null;
+    : holderRefusal(c.domain, await holderNeeds(env, sandboxOn(env), c.domain), contact.contact, years);
   if (refused) return { ok: false, error: refused };
   // Whose name: the founder's (default), or the client's (the business's
   // owner, for an agency or a friend building it for them): then their email
@@ -1773,7 +1776,7 @@ export async function connectBought(env: Env, row: RegRow, opts: { turn?: string
  *  words not: they can be about our account (its balance). */
 export function failReason(row: Pick<RegRow, "domain" | "error">): string {
   const why = row.error || "";
-  if (/organization/i.test(why) && needsOrganization(row.domain)) return "a .uk domain needs an organization in the holder's details: your company's name, or your own full name";
+  if (/missing required properties: organization/i.test(why)) return `a .${row.domain.slice(row.domain.indexOf(".") + 1)} domain needs an organization in the holder's details: your company's name, or your own full name`;
   if (why && !atOpenprovider(row.domain)) return why;
   return /is no longer available|price went up|another checkout|paid twice|the limit of|paused for today|can't buy domains now/.test(why) ? why : `${registrarOf(row.domain)} didn't accept the registration`;
 }

@@ -50,7 +50,7 @@ import {
   type RegRow
 } from "./domain-sales";
 import { confirmedFor, registrantState } from "./registrant-email";
-import { registrarConfigured, sandboxOn } from "./registrar";
+import { holderNeeds, registrarConfigured, sandboxOn } from "./registrar";
 import { companyTransfersIn, startTransferIn, transferInEndings, transferInView } from "./domain-openprovider";
 import { openproviderOpen } from "./openprovider";
 import { setDomainAutoRenew } from "./domain-manage";
@@ -264,8 +264,9 @@ async function render(
   const other = just && just.email !== saved?.email.trim().toLowerCase() ? just : null;
   if (buyName) {
     const c = cleanBuyName(buyName);
-    const years = Math.min("error" in c ? 1 : maxYears(c.domain), Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
-    const no = "error" in c ? null : notSold(env, c.domain, user.email);
+    const needs = "error" in c ? null : await holderNeeds(env, sandboxOn(env), c.domain);
+    const years = Math.min("error" in c ? 1 : maxYears(c.domain), Math.max(needs?.minYears || 1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
+    const no = "error" in c ? null : notSold(env, c.domain, user.email) || (needs?.extra ? "this ending can't be bought here yet" : null);
     let q: Quote;
     let live: RegRow | null = null;
     if ("error" in c) q = { ok: false, error: c.error };
@@ -287,8 +288,10 @@ async function render(
       saved,
       unconfirmed: !!email && !email.confirmed,
       // A failed submit, or the founder's "change": the full form
-      edit: !!o.form || !!other || url.searchParams.get("edit") === "1",
+      edit: !!o.form || !!other || url.searchParams.get("edit") === "1" || (!!needs?.organization && !!saved && !saved.organization),
       purchaseId: newPurchaseId(),
+      needsOrganization: needs?.organization,
+      minYears: needs?.minYears,
       // One click: not in the sandbox, and not while Stripe Tax is on (the total would differ from the button)
       card: saved && !sandboxOn(env) && !taxOn(env) && q.ok && q.available ? ((await savedCard(env, user.id).catch(() => null))?.label ?? null) : null
     };

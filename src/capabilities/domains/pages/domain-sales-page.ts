@@ -7,7 +7,6 @@ import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, marginText, maxYears, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
 import { ENDINGS, endingOf, registrarCompany } from "../openprovider";
-import { needsOrganization } from "../registrar";
 import type { TransferInRow, TransferInView } from "../domain-openprovider";
 import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
@@ -44,6 +43,10 @@ export interface BuyView {
   card?: string | null;
   /** The purchase id of this form (a repeated submit is the same purchase) */
   purchaseId?: string;
+  /** The ending wants an organization in the holder's details (holderNeeds) */
+  needsOrganization?: boolean;
+  /** The fewest years it is sold for (default 1) */
+  minYears?: number;
 }
 
 export interface RegItem {
@@ -182,13 +185,14 @@ ${buy}
 </form></div>`;
   }
   const options = Array.from({ length: maxYears(q.domain) }, (_, i) => i + 1)
+    .filter((n) => n >= (b.minYears || 1))
     .map((n) => `<option value="${n}"${n === b.years ? " selected" : ""}>${n} year${n > 1 ? "s" : ""}: ${usd(priceFor(q.regCostCents, q.renewalCostCents, n).priceCents)}${vat}</option>`)
     .join("");
   return `${head}
 <div class="row one"><label>Term<select name="years">${options}</select></label></div>
 ${choice("Yours")}
 <p class="muted" style="margin-top:12px">Registrant (the domain is theirs: these details go to the registrar and the registry)</p>
-<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>${endingOf(q.domain)?.companyOnly ? "Organization" : needsOrganization(q.domain) ? "Organization (or your own full name)" : "Organization (optional)"}<input name="organization"${needsOrganization(q.domain) ? " required" : ""} maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
+<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>${endingOf(q.domain)?.companyOnly ? "Organization" : b.needsOrganization ? "Organization (or your own full name)" : "Organization (optional)"}<input name="organization"${b.needsOrganization ? " required" : ""} maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
 <div class="row"><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email" value="${f("email")}"></label><label>Phone, with country code<input name="phone" required maxlength="30" autocomplete="tel" placeholder="+31 6 12345678" value="${f("phone")}"></label></div>
 <div class="row one"><label>Street and number<input name="street" required maxlength="200" autocomplete="street-address" value="${f("street")}"></label></div>
 <div class="row"><label>City<input name="city" required maxlength="100" autocomplete="address-level2" value="${f("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" autocomplete="postal-code" value="${f("postal_code")}"></label></div>

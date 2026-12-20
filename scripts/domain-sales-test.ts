@@ -65,7 +65,7 @@ import { boughtHere, checkDomainForAi, maybeEmailLive, setupDomain } from "../sr
 import { connectDomain, releaseDomain, type CustomDomainRow } from "../src/capabilities/domains/domains";
 import { addWildcard } from "../src/capabilities/domains/domain-wildcard";
 import { resolveCompanyHost } from "../src/capabilities/hosting/company-host";
-import { domainRenewalFee, eppPhone, errorText } from "../src/capabilities/domains/registrar";
+import { domainRenewalFee, eppPhone, errorText, resetHolderNeeds, ukHolder } from "../src/capabilities/domains/registrar";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { toolNames, MCP_TOOL_NAMES } from "../src/mcp/tools";
@@ -179,7 +179,20 @@ interface FakeCf {
   resendFails: boolean;
 }
 let cf: FakeCf;
+/** Cloudflare's rules per ending (as read on 20 December 2026); null: no answer */
+const UK = { org: true, ext: ["registrant_type"], keys: ["registrant_type", "company_number"] };
+let EXT: Record<string, { org?: boolean; ext?: string[]; keys?: string[]; years?: number } | null> = {};
+const schemaOf = (x: { org?: boolean; ext?: string[]; keys?: string[]; years?: number }) => ({
+  required: ["domain_name", ...(x.ext ? ["contact_extensions"] : [])],
+  properties: {
+    years: { type: "integer", minimum: x.years || 1, maximum: 10 },
+    contacts: { required: ["registrant"], properties: { registrant: { required: ["phone", "email", "postal_info"], properties: { postal_info: { required: ["name", "address", ...(x.org ? ["organization"] : [])] } } } } },
+    ...(x.ext ? { contact_extensions: { required: x.ext, properties: Object.fromEntries((x.keys || x.ext).map((k) => [k, { type: "string" }])) } } : {})
+  }
+});
 function resetCf() {
+  resetHolderNeeds();
+  EXT = { "co.uk": UK, io: { org: true }, ai: { org: true, years: 2 }, us: { org: true, ext: ["nexus_category", "application_purpose"] } };
   cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), domains: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] }, releaseFails: false, refused: new Set(), onHostname: null, onRegister: null, noDate: false, onRecord: null, resendDeleted: [], resendFails: false };
 }
 const REG_ACCOUNT = "acc_reg";
@@ -257,6 +270,13 @@ globalThis.fetch = (async (input: any, init?: any) => {
       assert.equal(method, "GET", "the domain object is only read");
       const d = cf.domains.get(decodeURIComponent(dom[1]));
       return d ? cfJson({ name: decodeURIComponent(dom[1]), ...d }) : cfJson(null, 404, [{ code: 404, message: "not found" }]);
+    }
+    const ext = rest.match(/^\/extensions\/([^/]+)$/);
+    if (ext) {
+      assert.equal(method, "GET", "an ending's rules are only read");
+      const x = EXT[decodeURIComponent(ext[1])];
+      if (x === null) return new Response("bad gateway", { status: 502 });
+      return cfJson({ metadata: { name: ext[1] }, registration_schema: schemaOf(x || {}) });
     }
     if (rest === "/domain-check" && method === "POST") {
       return cfJson({
@@ -2275,17 +2295,52 @@ await test("the banner after a purchase says what really happened: refused (sand
   assert.doesNotMatch(odd, /&lt;b&gt;|%3Cb%3E/);
 });
 
-await test("a .uk domain: the holder's organization is asked before paying (Cloudflare refuses without)", async () => {
+await test("what an ending asks from its holder is asked before paying (Cloudflare refuses without)", async () => {
+  for (const answers of [true, false]) {
+    resetCf();
+    stripeCalls.length = 0;
+    const { db, d1 } = freshDb();
+    const env = envOf(d1);
+    const buy = async (f: Record<string, string>) => {
+      cf.prices.set(f.domain, { registrable: true });
+      const res = (await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, ...f }))!;
+      return res.status === 303 ? "ok" : res.text();
+    };
+    // (Cloudflare doesn't say: the endings we know)
+    if (!answers) for (const k of Object.keys(EXT)) EXT[k] = null;
+    for (const domain of ["first.co.uk", "first.io"]) assert.match(await buy({ domain }), /needs an organization/, domain);
+    assert.match(await buy({ domain: "first.ai", organization: "Acme BV" }), /at least 2 years/);
+    assert.match(await buy({ domain: "first.us", organization: "Acme BV" }), /can(&#39;|')t be bought here/);
+    assert.match(await buy({ domain: "first.co.uk", organization: "Acme Ltd", country: "GB", state: "London" }), /holder in the UK/);
+    assert.equal(q(db, `SELECT * FROM domain_registration`).length, 0);
+    assert.equal(stripeCalls.filter((c) => /checkout/.test(JSON.stringify(c))).length, 0);
+    assert.equal(await buy({ domain: "first.co.uk", organization: "Acme BV" }), "ok");
+    assert.equal(await buy({ domain: "first.ai", organization: "Acme BV", years: "2" }), "ok");
+  }
+  // The page asks for it, and starts at the fewest years
   resetCf();
-  stripeCalls.length = 0;
+  const env = envOf(freshDb().d1);
+  cf.prices.set("first.ai", { registrable: true });
+  const html = await (await route(env, "GET", "/dashboard/c1/domains?buy=first.ai"))!.text();
+  assert.match(html, /Organization \(or your own full name\)<input name="organization" required/);
+  assert.doesNotMatch(html, /<option value="1"/);
+  cf.prices.set("first.us", { registrable: true });
+  assert.match(await (await route(env, "GET", "/dashboard/c1/domains?buy=first.us"))!.text(), /can(&#39;|')t be bought here/);
+});
+
+await test("a .uk registration says what kind of holder it is; others send nothing extra", async () => {
+  const c = { name: "Ada Lovelace", email: "a@b.com", phone: "+31612345678", street: "x 1", city: "y", postalCode: "1", countryCode: "NL", state: "NH" };
+  for (const [organization, kind] of [["Wilmake B.V.", "FCORP"], ["Acme GmbH", "FCORP"], ["Acme, Inc.", "FCORP"], ["ada  lovelace", "FIND"], ["Stichting Acme", "FOTHER"], ["Alibaba", "FOTHER"], [undefined, "FIND"]] as const)
+    assert.equal(ukHolder({ ...c, organization }), kind, String(organization));
+  resetCf();
   const { db, d1 } = freshDb();
   const env = envOf(d1);
-  cf.prices.set("first.co.uk", { registrable: true });
-  const no = await (await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.co.uk" }))!.text();
-  assert.match(no, /needs an organization/);
-  assert.equal(q(db, `SELECT * FROM domain_registration`).length, 0);
-  assert.equal(stripeCalls.filter((c) => /checkout/.test(JSON.stringify(c))).length, 0);
-  assert.equal((await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.co.uk", organization: "Acme BV" }))!.status, 303);
+  for (const domain of ["first.co.uk", "first.com"]) {
+    cf.prices.set(domain, { registrable: true });
+    await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain, organization: "Acme BV" });
+    await pay(env, db, domain);
+    assert.deepEqual(registerCalls().at(-1)!.body.contact_extensions, domain === "first.co.uk" ? { registrant_type: "FCORP" } : undefined, domain);
+  }
 });
 
 // ---------- The company identity: buy again in one click ----------
