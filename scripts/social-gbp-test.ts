@@ -35,6 +35,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { whose } from "../src/capabilities/social/personal";
+import { linkConnectable } from "../src/capabilities/social/social-link";
+import { connectableByAnyone } from "../src/platform/business-fit";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
@@ -291,11 +293,14 @@ await test("GBP_TEST_COMPANIES: only those companies can connect it (our own liv
   assert.ok(r.json.error.startsWith(NA), r.json.error);
   assert.equal((await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "gbp").status, NA);
   assert.equal((await pickInChatEarly()).json.error, NA, "the chat's pick too");
+  assert.equal(linkConnectable(env, "gbp"), false, "links and the Connect page show it as coming");
   env.GBP_TEST_COMPANIES = "other, c1";
+  assert.equal(linkConnectable(env, "gbp"), false, "a test company connects it in the chat");
   assert.equal((await tool("connectSocial", { network: "gbp" })).isError, false);
   assert.equal((await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "gbp").status, "not connected");
   env.GBP_TEST_COMPANIES = undefined;
   assert.equal((await tool("connectSocial", { network: "gbp" })).isError, false);
+  assert.equal(linkConnectable(env, "gbp"), connectableByAnyone("gbp"));
 });
 function pickInChatEarly() {
   return tool("pickSocialAccount", { location: "9001" });
