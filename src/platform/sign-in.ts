@@ -65,12 +65,11 @@ import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { isReviewAddress, reviewLogin, reviewPage, reviewSignIn } from "./review-login";
 import { recordCountry } from "./founder-country";
-import { FOR_INTERVIEW, START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath } from "./start-flow";
+import { FOR_INTERVIEW, START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, firstVisit, inAppOf, isOpenPath, isStartPath } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { FROM_FIELD } from "./pages/sign-in-choices";
 import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
 import { START_DRAFT } from "./start-hooks";
-import { withFirstTouch } from "./signup-source";
 import { recordAccepted } from "./terms-versions";
 import { keepFromLink, rememberForLink, takesLink } from "./waitlist";
 import { waitlistOn, type Env } from "./types";
@@ -212,7 +211,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     const error = url.searchParams.get("failed") === "microsoft" ? s.microsoftFailed : undefined;
     // switch=1 (another account asked for): Google's account chooser too
     const html = signInPage(request, env, at, { error, signedInAs: session ? String(session.user.email || "") : undefined, chooseAccount: url.searchParams.get("switch") === "1" });
-    return withFirstTouch(request, url, new Response(html, { status: 200, headers: CONSENT_HEADERS }));
+    return firstVisit(request, env, ctx, url, new Response(html, { status: 200, headers: CONSENT_HEADERS }));
   }
 
   // --- Its buttons ---
