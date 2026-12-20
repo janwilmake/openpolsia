@@ -65,7 +65,7 @@ Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Thre
 
 - A **test Facebook Page** "Firmkit Review Cafe", owned by Jan.
 - A **test Instagram professional account** in a business portfolio Jan manages, with **Allow access to messages** on (Instagram app: Settings → Messages and story replies → Message controls → Connected tools), and its **Threads profile**. While the app is in development it needs the **Instagram Tester** role (App roles; accept it in Instagram on the web: Settings → Website permissions → Apps and websites → Tester invites). Meta's test users don't work for this login.
-- A **second, personal account** (Instagram + Facebook + Threads) to comment, mention and DM from in the video. On Threads it needs the **Threads Tester** role too (App roles; accept it in Threads: Settings → Account → Website permissions → Invites): before the approval Meta's `/mentions` returns only mentions made by a tester of our app ([Meta's docs](https://developers.facebook.com/docs/threads/threads-mentions/)). Replies come in without it.
+- A **second, personal account** (Instagram + Facebook + Threads) to comment, mention and DM from in the video. On Threads it needs the **Threads Tester** role too (App roles; accept it in the browser, signed in as that account: threads.com → Settings → More settings → Website permissions → Invitations): before the approval Meta's `/mentions` returns only mentions made by a tester of our app ([Meta's docs](https://developers.facebook.com/docs/threads/threads-mentions/)). Replies come in without it.
 - An Instagram mention arrives as ids only. Firmkit asks Meta for its text, and for a post who wrote it (`mentioned_media`, `mentioned_comment`); Meta gives no author for a comment and no link for either.
 - A **reviewer login**: a new Google account, signed up on firmkit.ai with a company "Firmkit Review", and a claude.ai account (Continue with Google) with Firmkit added as a connector. Jan connects the test Page, Instagram and Threads to that company once and uploads one photo as `photos/review.jpg`, so reviewers can try everything without Meta passwords of ours. 2-step verification off.
 
@@ -80,7 +80,7 @@ Meta wants one successful API call per permission within 30 days before submitti
 **Instagram**
 - `instagram_basic` (scenes 1, 4): Read the professional account's id and username, to show the owner which account is connected and to publish to it.
 - `instagram_content_publish` (4): Publish the photo, video or carousel posts the owner approved in Firmkit to their own account.
-- `instagram_manage_comments` (6, 7, 8): Show comments and mentions on the business's own posts in the owner's inbox, reply to them as the business after the owner approves each reply, and send one private reply to a commenter.
+- `instagram_manage_comments` (6, 7, 8): Show comments on the business's own posts, and the comments and captions of others that mention the business, in the owner's inbox, reply to them as the business after the owner approves each reply, and send one private reply to a commenter.
 - `instagram_manage_messages` (6, 8): Show DMs sent to the business, and answer them within 24 hours of the customer's last message, each answer approved by the owner. Private replies to comments.
 - `instagram_manage_insights` (5): Show the owner the views and shares of their own posts, next to likes and comments, so they see what worked.
 
