@@ -25,7 +25,9 @@
 // - A 401: the token renewed once, the read sent again.
 // - The day: calls and profiles per X account and per owner, profiles for
 //   the platform; a whole page reserved, what X didn't return given back,
-//   nothing kept of a reservation that didn't fit.
+//   nothing kept of a reservation that didn't fit (nor of the call when the
+//   post read's day is full).
+// - A post X answers 200 without its author (only errors[]): one line, no list.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -201,17 +203,23 @@ await test("X's errors as one line of ours: rate limit (retryAfter), credits, mo
   assert.doesNotMatch(xPeopleProblem(ans(500, { detail: "internal secret detail" }), "likes", { scopes: ALL })!.error, /secret/);
 });
 
-await test("a 403 on likes: our app's own refusal and a post that isn't the author's come before the missing permission, also with scopes not stored", () => {
+await test("a 403 on likes: our app's own refusal and a protected account come before the missing permission, also with scopes not stored", () => {
   const forbidden = { title: "Client Forbidden", type: "https://api.twitter.com/2/problems/client-forbidden", reason: "client-not-enrolled" };
   for (const scopes of [null, BASE, ALL]) {
     const ours = xPeopleProblem(ans(403, forbidden), "likes", { scopes })!;
     assert.match(ours.error, /on our side/, String(scopes));
     assert.equal(ours.reconnect, undefined);
-    const author = xPeopleProblem(ans(403, { title: "Forbidden", detail: "You are not the author of this Tweet." }), "likes", { scopes })!;
-    assert.match(author.error, /only to the account that posted it/, String(scopes));
-    assert.equal(author.reconnect, undefined);
+    const prot = xPeopleProblem(ans(403, { title: "Forbidden", detail: "Sorry, you are not authorized to see the Tweet's likes: the account is protected." }), "likes", { scopes })!;
+    assert.match(prot.error, /protected account's posts/, String(scopes));
+    assert.equal(prot.reconnect, undefined);
   }
   for (const scopes of [null, BASE]) assert.equal(xPeopleProblem(ans(403, { title: "Forbidden" }), "likes", { scopes })!.error, X_LIKES_RECONNECT, String(scopes));
+  // Likes are asked only of the account's own post (its author_id): an "Authorization Error" there is the missing permission, not someone else's post
+  for (const scopes of [null, BASE]) {
+    const authz = xPeopleProblem(ans(403, { title: "Authorization Error", detail: "You are not authorized to perform this action.", type: "about:blank" }), "likes", { scopes })!;
+    assert.equal(authz.error, X_LIKES_RECONNECT, String(scopes));
+    assert.equal(authz.reconnect, true);
+  }
   assert.equal(xPeopleProblem(ans(403, { title: "Forbidden", detail: "Missing required scope like.read" }), "likes", { scopes: ALL })!.error, X_LIKES_RECONNECT);
   assert.match(xPeopleProblem(ans(403, { title: "Forbidden" }), "likes", { scopes: ALL })!.error, /protected/);
   assert.match(xPeopleProblem(ans(403), "reposts", { scopes: null })!.error, /protected account/);
@@ -333,6 +341,13 @@ await test("a connection whose scopes weren't stored: X's 403 on likes of its ow
   assert.match(r.json.likedBy.note, /on our side/);
   assert.match(r.json.problem, /on our side/);
   assert.equal(r.json.notes, undefined);
+  // X's "Authorization Error" title is the missing permission too, not "not the author"
+  reset();
+  answer.liking_users = () => Response.json({ title: "Authorization Error", detail: "You are not authorized to perform this action.", type: "about:blank", status: 403 }, { status: 403 });
+  r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.json.repostedBy.count, 1);
+  assert.equal(r.json.likedBy.note, X_LIKES_RECONNECT);
+  assert.match(r.json.notes[0], /connect their X account again/);
   setScopes(ALL);
 });
 
@@ -367,6 +382,34 @@ await test("X's errors stop the call with one line: a rate limit (retryAfter), c
   r = await tool({ post: "1869999999999999999" });
   assert.match(r.json.error, /no post with this id/);
   assert.deepEqual(reads(), [], "no list asked after the post");
+});
+
+await test("a post X answers without its author (200, only errors[]: a protected account's): one clear line, no list asked", async () => {
+  assert.match(xPeopleProblem(ans(200, { errors: [{ type: "https://api.twitter.com/2/problems/not-authorized-for-resource", title: "Forbidden", detail: "Sorry, you are not authorized to see the Tweet with id: [1]." }] }), "post", { scopes: ALL })!.error, /protected account/);
+  assert.ok(xPeopleProblem(ans(200, { data: { id: "1", text: "hi" } }), "post", { scopes: ALL })!.stop, "data without author_id");
+  assert.equal(xPeopleProblem(ans(200, { data: [] }), "likes", { scopes: ALL }), null, "a list: no author asked");
+  reset();
+  answer.post = () => Response.json({ errors: [{ type: "https://api.twitter.com/2/problems/not-authorized-for-resource", title: "Forbidden", detail: "Sorry, you are not authorized to see the Tweet with id: [1869999999999999999]." }] });
+  const r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.json.error, /didn't show this post to this account \(it may be from a protected account\): nothing was read/);
+  assert.deepEqual(reads(), [], "no list asked (or billed) without the post's author");
+  assert.equal(capN("x_people:c1:42"), 0);
+});
+
+await test("the post read's day full (the account's, or ours for the platform): the places already taken given back, X not asked", async () => {
+  reset();
+  setCap("x_read:c1", 500);
+  let r = await tool({ post: "1869999999999999999" });
+  assert.match(r.json.error, /500 posts read today/);
+  assert.equal(seen.length, 0);
+  for (const k of ["x_engagement:c1:42", "x_engagement_acct:u1"]) assert.equal(capN(k), 0, `${k} given back`);
+  reset();
+  setCap("x_read", 5000);
+  r = await tool({ post: "1869999999999999999" });
+  assert.match(r.json.error, /paused for today on our side/);
+  assert.equal(seen.length, 0);
+  for (const k of ["x_read:c1", "x_engagement:c1:42", "x_engagement_acct:u1"]) assert.equal(capN(k), 0, `${k} given back`);
 });
 
 await test("a later error keeps what was read: the reposters, the line, its retryAfter; a stop before any list keeps why likes weren't asked and the notes", async () => {

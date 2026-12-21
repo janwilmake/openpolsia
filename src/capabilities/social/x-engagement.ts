@@ -173,15 +173,26 @@ export function xPeopleProblem(r: Answer, list: "post" | "likes" | "reposts", ro
   if (r.status === 404 || ((r.status === 200 || r.status === 400) && !data && is("resource-not-found", "not found"))) return { error: "X has no post with this id: it was deleted, or the link is wrong.", stop: true };
   if (r.status === 400) return { error: "X didn't take this post id: check the link.", stop: true };
   if (r.status === 403) {
-    // Our app's own access first, then whose post it is: only a refusal left
-    // over on likes, from a connection without like.read, is the missing permission
+    // Our app's own access first, then a protected account: only a refusal left
+    // over on likes, from a connection without like.read, is the missing permission.
+    // Whose post it is was settled by the post's author_id before likes are asked
+    // (no "author" test here: it would match X's "Authorization Error" title).
     if (is("client-forbidden", "client-not-enrolled")) return { error: "X refused our app this read for now (on our side, not the founder's): try again later.", stop: true };
     if (list === "likes") {
-      if (!is("author", "protected", "not authorized to see") && (is("scope") || !hasScope(row, "like.read"))) return { error: X_LIKES_RECONNECT, reconnect: true };
+      if (!is("protected", "not authorized to see") && (is("scope") || !hasScope(row, "like.read"))) return { error: X_LIKES_RECONNECT, reconnect: true };
       return { error: "X shows who liked a post only to the account that posted it, and not for a protected account's posts: X refused it for this post (403)." };
     }
     return { error: list === "post" ? "X refused to show this post (403): it may be from a protected account." : "X refused to show who reposted this post (403): it may be from a protected account.", stop: list === "post" };
   }
+  // The post: X answers 200 with only errors[] for a post this account may not
+  // see (a protected account's): without its author, nothing more is asked
+  if (r.status === 200 && list === "post" && !ID.test(String(data?.author_id ?? "")))
+    return {
+      error: is("not-authorized", "authorization", "protected")
+        ? "X didn't show this post to this account (it may be from a protected account): nothing was read."
+        : "X didn't say whose post this is: nothing was read. Try again in a minute.",
+      stop: true,
+    };
   if (r.status === 200) return null;
   return { error: `X didn't give them (${r.status}): try again later.`, stop: list === "post" || r.status >= 500 };
 }
@@ -268,8 +279,17 @@ export function xEngagementTools(ctx: ToolContext) {
           withToken(env, row, (token) => call(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } })).catch(() => ({ error: "X didn't answer: try again in a minute." }));
 
         // The post first (one post read, like the numbers' x_read): whose it is, and how many liked and reposted
-        if (!(await reserveDailyLimit(env.DB, `x_read:${row.company_id}`, X_READS_PER_DAY))) return { error: `X: ${X_READS_PER_DAY} posts read today, the most a day for this account. Try again tomorrow.` };
-        if (!(await reserveDailyCap(env.DB, "x_read"))) return { error: "Reading from X is paused for today on our side. Try again tomorrow." };
+        // A refused place gives back the ones already taken: nothing was read
+        const readKey = `x_read:${row.company_id}`;
+        if (!(await reserveDailyLimit(env.DB, readKey, X_READS_PER_DAY))) {
+          await releaseAll(env.DB, day, 1, keys.calls);
+          return { error: `X: ${X_READS_PER_DAY} posts read today, the most a day for this account. Try again tomorrow.` };
+        }
+        if (!(await reserveDailyCap(env.DB, "x_read"))) {
+          await releaseDailyAmount(env.DB, readKey, 1, day);
+          await releaseAll(env.DB, day, 1, keys.calls);
+          return { error: "Reading from X is paused for today on our side. Try again tomorrow." };
+        }
         const p = await send(`${X_API.tweets}/${ref.id}?${new URLSearchParams({ "tweet.fields": "author_id,public_metrics" })}`);
         if ("error" in p) return { error: plainLine(p.error) };
         const pp = xPeopleProblem(p, "post", row);
