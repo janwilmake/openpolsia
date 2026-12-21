@@ -22,7 +22,10 @@
 // from the trash stays one (private), moved it arrives private;
 // commitFolder, repoPushLink and restoreFiles leave it alone; the repo of
 // all documents and the files repo are never made public.
-import { fakeCompany, fakeLoader, edgeControlOf } from "./app-fakes";
+import { fakeCompany, fakeLoader, edgeControlOf, fakeStorage } from "./app-fakes";
+import { AppOpen } from "../src/capabilities/hosting/app-open-object";
+import { openStub } from "../src/capabilities/hosting/app-open-gate";
+import { mintKey } from "../src/capabilities/hosting/app-open-pages";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -372,13 +375,13 @@ await test("a rollback signs the version again: live since now, today's hosts, t
 
 const A = company();
 let first: Record<string, any> = {};
-function edgeOf(c: ReturnType<typeof company>) {
+function edgeOf(c: ReturnType<typeof company>, extra: Record<string, unknown> = {}) {
   const edge = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(c.co.apps), limits: { flushMs: 5 } });
-  const env: any = { LOADER: fakeLoader().loader, BETTER_AUTH_SECRET: "test-auth-secret", FILES: {}, APP_HOST: c.co.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: (r: Request) => c.co.apps.serveFromWorker(r) }) } };
+  const env: any = { ...extra, LOADER: fakeLoader().loader, BETTER_AUTH_SECRET: "test-auth-secret", FILES: {}, APP_HOST: c.co.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: (r: Request) => c.co.apps.serveFromWorker(r) }) } };
   const pending: Promise<unknown>[] = [];
   const ctx: any = { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: { AppGateway: (o: any) => ({ gateway: o.props }), AppFiles: (o: any) => ({ files: o.props }) } };
-  return async (app: string, path = "/", at = host(app), method = "GET") => {
-    const res = await edge.serve(new Request(`https://${at}${path}`, { method }), env, ctx, { companyId: c.companyId, slug: SLUG, app, env: "production", via: at === host(app) ? "app-host" : "custom-domain" } as AppTarget);
+  return async (app: string, path = "/", at = host(app), method = "GET", headers: Record<string, string> = {}) => {
+    const res = await edge.serve(new Request(`https://${at}${path}`, { method, headers }), env, ctx, { companyId: c.companyId, slug: SLUG, app, env: "production", via: at === host(app) ? "app-host" : "custom-domain" } as AppTarget);
     await Promise.all(pending.splice(0));
     return res;
   };
@@ -605,6 +608,61 @@ await test("/.well-known/app-provenance is the platform's on every app host: a 3
   assert.equal(viaDo.status, 404);
   assert.ok(!(await viaDo.text()).includes("the app answered"));
   for (const n of ["liar", "plain", "seen", "plain2"]) await A.co.apps.deleteApp(n, SLUG);
+});
+
+await test('Open Access and "source": "public" together: paid and free answers carry the platform\'s Link; /.well-known/app-provenance stays the platform\'s, never counted or charged; a preflight keeps the Link, no body', async () => {
+  // The Open Access objects (app-open-object.ts) and a D1 that takes the registry's writes
+  const objects = new Map<string, AppOpen>();
+  const ns = (): any => ({
+    idFromName: (n: string) => ({ name: n }),
+    get: (id: { name: string }) => objects.get(id.name) || (objects.set(id.name, new AppOpen({ storage: fakeStorage(), id } as any, env)), objects.get(id.name)),
+    jurisdiction: () => ns()
+  });
+  const db: any = { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null, all: async () => ({ results: [] }) }) }) };
+  const env: any = { APP_OPEN: ns(), DB: db, BETTER_AUTH_SECRET: "test-auth-secret" };
+  const app = 'export default { fetch(r) { return new Response(r.method === "OPTIONS" ? "the paid preflight" : "the paid answer", { headers: { "Access-Control-Allow-Origin": "*" } }); } };';
+  const d = await A.deploy("meter", { "index.js": app, "openpolsia.json": JSON.stringify({ source: "public", open: { free: { ip: 1 }, price: 5 } }) });
+  assert.equal(d.error, undefined, String(d.error));
+  const visit = edgeOf(A, env);
+  const ip = { "cf-connecting-ip": "203.0.113.9" };
+  const link = `<${linkOf(A, "meter")}>; rel="provenance"`;
+  // The free call: the app's answer, with our Link
+  const free = await visit("meter", "/run", host("meter"), "GET", ip);
+  assert.equal(await free.text(), "the paid answer");
+  assert.equal(free.headers.get("Firmkit-Free-Left"), "0");
+  assert.equal(free.headers.get("Link"), link);
+  // No free calls left: the well-known path is still the platform's, any number of times, uncounted
+  for (let i = 0; i < 3; i++) {
+    const wk = await visit("meter", "/.well-known/app-provenance", host("meter"), "GET", ip);
+    assert.equal(wk.status, 302);
+    assert.equal(wk.headers.get("Location"), linkOf(A, "meter"));
+    assert.equal(wk.headers.get("Firmkit-Free-Left"), null, "not a call");
+  }
+  const refused = await visit("meter", "/run", host("meter"), "GET", ip);
+  assert.equal(refused.status, 402);
+  // A paid call with a key that has credit: our Link on it
+  const name = [...objects.keys()].find((n) => /:__open:[^/]+\/ip-\d+$/.test(n))!;
+  const [, key, appEnv, inc] = /^[^:]+:([^:]+):([^:]+):__open:([^/]+)\//.exec(name)!;
+  const ref = { companyId: A.companyId, key, env: appEnv as "production", inc };
+  const id = "o_" + "m".repeat(24);
+  const fk = await mintKey(env, ref, id, "key");
+  await openStub(env, ref, id).credit({ ref, id, kind: "key", pi: "pi_meter", cents: 100, currency: "eur" });
+  const paid = await visit("meter", "/run", host("meter"), "GET", { ...ip, authorization: `Bearer ${fk}` });
+  assert.equal(await paid.text(), "the paid answer");
+  assert.equal(paid.headers.get("Firmkit-Balance"), "95");
+  assert.equal(paid.headers.get("Link"), link);
+  // The well-known path with the key: still a 302, nothing charged
+  const wk = await visit("meter", "/.well-known/app-provenance", host("meter"), "GET", { ...ip, authorization: `Bearer ${fk}` });
+  assert.equal(wk.status, 302);
+  assert.equal(wk.headers.get("Firmkit-Balance"), null);
+  // A preflight: the app's CORS headers and our Link, no body
+  const pre = await visit("meter", "/run", host("meter"), "OPTIONS", ip);
+  assert.equal(await pre.text(), "");
+  assert.equal(pre.headers.get("Access-Control-Allow-Origin"), "*");
+  assert.equal(pre.headers.get("Link"), link);
+  const again = await visit("meter", "/run", host("meter"), "GET", { ...ip, authorization: `Bearer ${fk}` });
+  assert.equal(again.headers.get("Firmkit-Balance"), "90", "only the two paid calls cost anything");
+  await A.co.apps.deleteApp("meter", SLUG);
 });
 
 await test("the page: /provenance/<host> a summary, @<version> the files, hashes and statement; <host>.json the live version's envelope, @<version>.json that version's", async () => {

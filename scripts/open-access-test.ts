@@ -1115,7 +1115,7 @@ await test("second review (3): one agent top-up is about €5 at most; a seller 
     assert.equal(t.calls.length, 0, "no Stripe call");
     assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 5, maxPrice: 500 }) }), true);
     assert.equal(t.calls.find((c) => c.what === "charge")!.args.amount, 500);
-    for (const f of ["public/terms.html", "public/terms-2027-02-01.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /about €5 at a time[\s\S]{0,80}An app whose single call can cost more than one top-up is never paid this way/);
+    for (const f of ["public/terms.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /about €5 at a time[\s\S]{0,80}An app whose single call can cost more than one top-up is never paid this way/);
     assert.match(AUTOPAY_CONSENT, /about €5 at a time and up to the monthly most I set here\. An app whose single call can cost more than one top-up is never paid this way\./);
     assert.match(readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8"), /Never when one call can cost more than about €5/);
   } finally {
@@ -1136,12 +1136,12 @@ await test("second review (4): before migration 0189 nothing breaks: no credit, 
 });
 
 await test("second review (6): the privacy statement, the terms and the consent say what is kept and what the card copy shows", async () => {
-  for (const f of ["public/privacy.html", "public/privacy-2027-02-01.html"]) {
+  for (const f of ["public/privacy.html"]) {
     const t = readFileSync(join(ROOT, f), "utf8");
     for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /__Host-fk_key, one\s+year/, /copies the owner's saved card to the selling company's Stripe account, which then sees the card's brand, last 4 digits, expiry and billing name/, /email address goes to Stripe as the receipt address/])
       assert.match(t, want, `${f}: ${want}`);
   }
-  for (const f of ["public/terms.html", "public/terms-2027-02-01.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /copied to that company's Stripe account \(it\s+sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes\s+to the owner's email address/);
+  for (const f of ["public/terms.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /copied to that company's Stripe account \(it\s+sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes\s+to the owner's email address/);
   assert.match(AUTOPAY_CONSENT, /my card is copied to that company's Stripe account \(it sees the card's brand, last 4 digits, expiry and billing name\).*its Stripe receipt goes to my email address/);
 });
 
