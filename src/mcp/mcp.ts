@@ -83,6 +83,7 @@ import { UNIPILE_OFF, unipileConnectOn } from "../capabilities/social/unipile";
 import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, showsApps, viewTool, type McpAppStub } from "./mcp-apps";
 import { FILES_EXTENSION, SAVE_FILE, fileTransfersOn, loggedFiles, saveFileCall, saveFileTool, showsSaveFile, type SaveFileOutcome, type SaveFileStub } from "./mcp-file-transfer";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillText, skillsRequest, type SkillsAnswer } from "./mcp-skills";
+import { companySkillResources, companySkillUri, companySkillsFor, companySkillsLine, companySkillsOf, readCompanySkill, withCompanySkills } from "./company-skills";
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
 import { NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
@@ -178,6 +179,8 @@ export function withCompanyArg(tool: McpToolDef): McpToolDef {
 export interface McpStub {
   mcpTools(caller: McpCaller): Promise<McpToolDef[]>;
   mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer>;
+  /** A company skill's file (skill-index.ts) */
+  companySkillFile(name: string, path: string): Promise<string | null>;
 }
 
 const CORS = {
@@ -756,6 +759,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       started.id ? { [SESSION_HEADER]: started.id } : {}
     );
   }
+  // The skills of the person's companies (company-skills.ts): a connection
+  // bound to one company, that one's only
+  const ownSkills = () => companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null, SKILL_NAMES);
   switch (msg.method) {
     case "ping":
       return done({});
@@ -763,12 +769,13 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     case "skills/list":
     case "skills/get":
       skillUse(msg.method === "skills/list" ? "list" : "read");
-      return skillsAnswer(skillsRequest(msg.method, msg.params, brand, editions) as Promise<SkillsAnswer>);
+      // With the companies' own (company-skills.ts): theirs, private
+      return skillsAnswer(Promise.all([skillsRequest(msg.method, msg.params, brand, editions) as Promise<SkillsAnswer>, ownSkills()]).then(([ours, theirs]) => withCompanySkills(msg.method, msg.params, ours, theirs)));
     // The MCP apps' views (ui://, mcp-apps.ts) and the skills' files
     // (skill://): static, the same for everyone
     case "resources/list":
       skillUse("list");
-      return skillsAnswer(skillResources(brand, editions).then((resources) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)).filter((r) => editions.hasTool(r.name)), ...resources], ...PRIVATE_CACHE } })));
+      return skillsAnswer(Promise.all([skillResources(brand, editions), ownSkills()]).then(([resources, theirs]) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)).filter((r) => editions.hasTool(r.name)), ...resources, ...companySkillResources(theirs)], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
@@ -777,6 +784,11 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // By scheme: skill:// is a skill's file, the rest an app's view
       if (uri.startsWith("skill://")) {
         skillUse("read");
+        // A company's own skill: its bytes as written, not in our brand
+        if (companySkillUri(uri)) {
+          const own = await readCompanySkill(uri, await ownSkills(), stubOf).catch((e) => (console.error("company skill not read", String(e).slice(0, 160)), null));
+          return own && "result" in own ? done(own.result) : reply(rpcError(id, -32602, "Unknown resource"));
+        }
         ctx.waitUntil(localOrdersRead(env.DB, grant.user_id, { file: uri, asked: false }));
         return skillsAnswer(readSkillResource(uri, brand, editions));
       }
@@ -893,6 +905,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // Whether this chat called nothing on the company yet (whoami's nudge),
       // read beside the call
       let firstCall: Promise<boolean> | null = null;
+      // Whether this chat called nothing on the company yet, scheduled runs
+      // too (the company's own skills, company-skills.ts)
+      let firstOnCompany: Promise<boolean> | null = null;
       try {
         // A deleted company is in none of them: restored beside the company tools
         const restores = name === "restoreFromTrash" && typeof args.id === "string" && args.id.startsWith(COMPANY_TRASH_PREFIX);
@@ -919,7 +934,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const lowered = auto && companyTool && full?.role === "owner" && !ownerHere(name);
         const target = lowered ? { ...full!, role: "admin" as const } : full;
         // (never in a scheduled run: inRun, as nextStep)
-        if (companyTool && target && name !== "whoami") firstCall = Promise.all([firstCallIn(env.DB, grant.id, target.id, started), inRun(env.DB, grant.id)]).then(([first, running]) => first && !running);
+        if (companyTool && target && name !== "whoami") {
+          firstOnCompany = firstCallIn(env.DB, grant.id, target.id, started);
+          firstCall = Promise.all([firstOnCompany, inRun(env.DB, grant.id)]).then(([first, running]) => first && !running);
+        }
         // The action or its arguments are wrong (tool-surface.ts): nothing
         // runs (a tool this connection doesn't get says that instead, below)
         const closed = buildRefuses(grant, name, callArgs) || (!!trial && !TRIAL_TOOLS.includes(name)) || (auto && autoNot(name, callArgs));
@@ -1143,6 +1161,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // clients have no MCP session to tell a chat by)
       if (ok && firstCall && !files && !run && !fromView && (await firstCall) && !whoamiBeside(grant.id, [ref, companyId], started)) {
         answer = withLine(answer, "whoami", WHOAMI_LINE);
+      }
+      // The company's own skills (company-skills.ts), in every AI: with
+      // whoami, and on a chat's first call on the company
+      if (ok && companyId && companyTool && !files && !fromView && (name === "whoami" || (firstOnCompany && (await firstOnCompany)))) {
+        const line = companySkillsLine(await companySkillsOf(env.DB, companyId));
+        if (line) answer = withLine(answer, "companySkills", line);
       }
       const logged = logMcpCall(env.DB, {
         at: new Date(started).toISOString(),
