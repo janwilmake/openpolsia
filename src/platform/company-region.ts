@@ -13,14 +13,26 @@
 //   than 60 s: the call waits for the new one. A query gets 3 s; after a
 //   failed one, 5 s before the next try (the earlier list meanwhile).
 // - a company not on it: its own row, read once (then known here: default,
-//   or no such company for 30 s). A company made a moment ago in the EU
+//   or no such company for 5 s). A company made a moment ago in the EU
 //   (company-place.ts) is not on another isolate's list yet: its row says so.
-// - with D1 down in a new isolate: the copy of the list and of the rows
-//   that this colo's other isolates read (the Cache API), else an error.
+//   After a failed row read, 5 s before the next (the colo's copy meanwhile).
+// - with D1 down in a new isolate: the copy of the list and of the "default"
+//   rows that this colo's other isolates read (the Cache API), at most 30 s
+//   old, else an error.
 // The list wins over what one row said: a move (region_moving_at) shows on
 // it within 60 s, unless D1 can't be read (an earlier list is used, then:
 // the old object itself must refuse a moved company, step 2). Can't know:
 // the call fails. Never a guess.
+//
+// Why "no row" is never copied and kept here only 5 s: a company made after
+// (in the EU) would be sent to the default meanwhile, a second, empty object
+// (a split). Its id is new, so a few seconds are safe; an hour wasn't.
+// Why a copy counts for 30 s only (its own time, not just the Cache API's
+// max-age): a move waits over 60 s + 3 s after region_moving_at is set
+// (research/eu-region.md). A copy at most 30 s old was read after that, so
+// it says "moving" too, and no copy from before a move or a flip is used
+// once the move goes on. Older copies, and ones without a time (the hour-long
+// ones of the release before), are not used.
 
 export type CompanyRegion = "eu";
 export const COMPANY_REGIONS: readonly CompanyRegion[] = ["eu"];
@@ -30,13 +42,18 @@ export const REGION_LIST_TTL_MS = 30_000;
 export const REGION_LIST_MAX_AGE_MS = 60_000;
 /** One query's time */
 export const REGION_QUERY_TIMEOUT_MS = 3_000;
-/** After a failed query, how long before the next */
+/** After a failed query, how long before the next (the list's, a row's) */
 export const REGION_RETRY_MS = 5_000;
+/** How long "no such company" counts in this isolate (never copied) */
+export const REGION_NO_ROW_MS = 5_000;
+/** How old a copy of the colo's may be to be used: well within a move's
+ *  wait (REGION_LIST_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS) */
+export const REGION_COPY_MAX_AGE_MS = REGION_LIST_TTL_MS;
 /** Companies known here to be in the default region (then cleared) */
 const MAX_KNOWN = 50_000;
 /** The colo's copy (Cache API): only read when D1 can't be */
 const COPY_ORIGIN = "https://company-region.openpolsia.invalid";
-const COPY_SECONDS = 3600;
+const COPY_SECONDS = Math.ceil(REGION_COPY_MAX_AGE_MS / 1000);
 
 export interface RegionEnv {
   DB: D1Database;
@@ -59,6 +76,9 @@ let listAt = 0;
 let loading: Promise<void> | null = null;
 let failedAt = 0;
 let failure = "";
+/** The last failed row read (any company: D1 is down for all of them) */
+let rowFailedAt = 0;
+let rowFailure = "";
 /** Companies whose row said default */
 const known = new Set<string>();
 /** Ids with no row (neither company nor trash), and since when */
@@ -73,6 +93,8 @@ export function resetCompanyRegions(): void {
   loading = null;
   failedAt = 0;
   failure = "";
+  rowFailedAt = 0;
+  rowFailure = "";
   known.clear();
   absent.clear();
   reading.clear();
@@ -111,17 +133,20 @@ function colo(): Cache | null {
     return null;
   }
 }
-function putCopy(path: string, value: unknown): void {
+/** at: when the query that read it began */
+function putCopy(path: string, value: { at: number; [k: string]: unknown }): void {
   const c = colo();
   if (!c) return;
   background(c.put(COPY_ORIGIN + path, new Response(JSON.stringify(value), { headers: { "cache-control": `max-age=${COPY_SECONDS}` } })).catch(() => {}));
 }
-async function readCopy<T>(path: string): Promise<T | null> {
+/** A copy younger than REGION_COPY_MAX_AGE_MS, else null */
+async function readCopy<T extends { at: number }>(path: string): Promise<T | null> {
   const c = colo();
   if (!c) return null;
   try {
     const r = await c.match(COPY_ORIGIN + path);
-    return r ? ((await r.json()) as T) : null;
+    const v = r ? ((await r.json()) as T) : null;
+    return v && typeof v === "object" && typeof v.at === "number" && Date.now() - v.at < REGION_COPY_MAX_AGE_MS ? v : null;
   } catch {
     return null;
   }
@@ -130,6 +155,7 @@ async function readCopy<T>(path: string): Promise<T | null> {
 // ---------- The list ----------
 
 async function loadList(env: RegionEnv): Promise<void> {
+  const asked = Date.now();
   let rows: { id: string; region: string | null; moving: string | null }[];
   try {
     rows =
@@ -153,7 +179,7 @@ async function loadList(env: RegionEnv): Promise<void> {
     rows = [];
   }
   list = new Map(rows.map((r) => [String(r.id), { region: r.region ?? null, moving: r.moving ?? null }]));
-  listAt = Date.now();
+  listAt = asked;
   failedAt = 0;
   putCopy("/list", { at: listAt, rows: [...list] });
 }
@@ -181,8 +207,17 @@ async function listReady(env: RegionEnv): Promise<void> {
 
 // ---------- One company's row ----------
 
-/** One company's row (a deleted one's in the trash); null: no such company. */
+/** One company's row (a deleted one's in the trash); null: no such company.
+ *  D1 down (now or within 5 s of a failed read): the colo's copy of a
+ *  "default" row, else an error. */
 async function readOne(env: RegionEnv, companyId: string): Promise<Place | null> {
+  const path = "/c/" + encodeURIComponent(companyId);
+  const fromCopy = async (why: string) => {
+    if ((await readCopy<{ at: number; place: string }>(path))?.place === "default") return { region: null, moving: null };
+    throw new Error("company region can't be read: " + why);
+  };
+  if (Date.now() - rowFailedAt < REGION_RETRY_MS) return fromCopy(rowFailure);
+  const asked = Date.now();
   try {
     const r = await inTime(
       env.DB.prepare(
@@ -194,15 +229,15 @@ async function readOne(env: RegionEnv, companyId: string): Promise<Place | null>
       "company region"
     );
     const row = r ? { region: r.region ?? null, moving: r.moving ?? null } : null;
-    if (!row || (row.region === null && !row.moving)) putCopy("/c/" + encodeURIComponent(companyId), row ? "default" : "none");
+    // Only "default": no row is never copied (see the top)
+    if (row && row.region === null && !row.moving) putCopy(path, { at: asked, place: "default" });
     return row;
   } catch (e) {
     if (noColumn(e)) return { region: null, moving: null };
+    rowFailedAt = Date.now();
+    rowFailure = said(e);
     // D1 down: what this colo's other isolates read of it
-    const copy = await readCopy<"default" | "none">("/c/" + encodeURIComponent(companyId));
-    if (copy === "default") return { region: null, moving: null };
-    if (copy === "none") return null;
-    throw new Error("company region can't be read: " + said(e));
+    return fromCopy(rowFailure);
   }
 }
 
@@ -226,7 +261,7 @@ function regionOf(companyId: string, p: Place): CompanyRegion | null {
  *  Throws while it moves, and when it can't be known. */
 async function placeOf(env: RegionEnv, companyId: string): Promise<CompanyRegion | null | "none"> {
   const gone = absent.get(companyId);
-  const goneYet = gone !== undefined && Date.now() - gone < REGION_LIST_TTL_MS;
+  const goneYet = gone !== undefined && Date.now() - gone < REGION_NO_ROW_MS;
   if (gone !== undefined && !goneYet) absent.delete(companyId);
   const ask = !known.has(companyId) && !goneYet && !list?.has(companyId);
   const [listError, one] = await Promise.all([
