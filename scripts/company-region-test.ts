@@ -774,6 +774,13 @@ await test("a founder in Europe, once EU_REGION_FROM has come: the row says 'eu'
   assert.equal(regionForPlace(env, "eeur"), "eu");
   for (const p of ["wnam", "enam", "apac", "oc", "me", "afr", undefined] as const) assert.equal(regionForPlace(env, p), null, String(p));
   assert.equal(regionForPlace({ COMPANY_DO: f.ns }, "weur"), null, "unset: off");
+  // A test founder: in the EU before EU_REGION_FROM, from any place; others not
+  const test = { COMPANY_DO: f.ns, EU_REGION_FROM: "", EU_REGION_USERS: " u9 , u8" };
+  assert.equal(regionForPlace(test, undefined, Date.now(), "u9"), "eu");
+  assert.equal(regionForPlace(test, "wnam", Date.now(), "u8"), "eu");
+  assert.equal(regionForPlace(test, "weur", Date.now(), "u1"), null);
+  assert.equal(regionForPlace(test, "weur"), null, "no user: not a test founder");
+  assert.equal(regionForPlace({ ...test, EU_REGION_USERS: "" }, "weur", Date.now(), ""), null);
   assert.deepEqual((newCompanyObject({ COMPANY_DO: f.ns }, "z", "apac"), f.gets.at(-1)), { ns: "default", name: "z", hint: "apac" });
 });
 
