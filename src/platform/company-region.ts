@@ -223,13 +223,15 @@ async function listReady(env: RegionEnv): Promise<void> {
 /** One company's row (a deleted one's in the trash); null: no such company.
  *  D1 down (now, or backing off): the colo's copy of a "default" row, else
  *  an error. */
-async function readOne(env: RegionEnv, companyId: string): Promise<Place | null> {
+async function readOne(env: RegionEnv, companyId: string, direct = false): Promise<Place | null> {
   const path = "/c/" + encodeURIComponent(companyId);
   const fromCopy = async (why: string) => {
     if ((await readCopy<{ at: number; place: string }>(path))?.place === "default") return { region: null, moving: null };
     throw new Error("company region can't be read: " + why);
   };
-  if (Date.now() - rowFailedAt < REGION_RETRY_MS) return fromCopy(rowFailure);
+  // direct: a new company's object asks (ObjectRegionCheck): D1 itself, not
+  // refused for another read that failed a moment ago
+  if (!direct && Date.now() - rowFailedAt < REGION_RETRY_MS) return fromCopy(rowFailure);
   const asked = Date.now();
   try {
     const r = await inTime(
@@ -259,11 +261,12 @@ async function readOne(env: RegionEnv, companyId: string): Promise<Place | null>
   }
 }
 
-function readOnce(env: RegionEnv, companyId: string): Promise<Place | null> {
-  let r = reading.get(companyId);
+function readOnce(env: RegionEnv, companyId: string, direct = false): Promise<Place | null> {
+  const key = (direct ? "!" : "") + companyId;
+  let r = reading.get(key);
   if (!r) {
-    r = readOne(env, companyId).finally(() => reading.delete(companyId));
-    reading.set(companyId, r);
+    r = readOne(env, companyId, direct).finally(() => reading.delete(key));
+    reading.set(key, r);
   }
   return r;
 }
@@ -277,7 +280,7 @@ function regionOf(companyId: string, p: Place): CompanyRegion | null {
 
 /** What is known of a company: its region, or "none" (no row anywhere).
  *  Throws while it moves, and when it can't be known. */
-async function placeOf(env: RegionEnv, companyId: string): Promise<CompanyRegion | null | "none"> {
+async function placeOf(env: RegionEnv, companyId: string, direct = false): Promise<CompanyRegion | null | "none"> {
   const gone = absent.get(companyId);
   const goneYet = gone !== undefined && Date.now() - gone < REGION_NO_ROW_MS;
   if (gone !== undefined && !goneYet) absent.delete(companyId);
@@ -287,7 +290,7 @@ async function placeOf(env: RegionEnv, companyId: string): Promise<CompanyRegion
       () => null,
       (e: unknown) => e
     ),
-    ask ? readOnce(env, companyId).then((row) => ({ row }), (error: unknown) => ({ error })) : null
+    ask ? readOnce(env, companyId, direct).then((row) => ({ row }), (error: unknown) => ({ error })) : null
   ]);
   const listed = list?.get(companyId);
   if (listed) return regionOf(companyId, listed);
@@ -385,21 +388,27 @@ export function companyDo(env: CompanyDoEnv, companyId: string): DurableObjectSt
  *  row unreadable or backing off, no row yet):
  *  - an object that ran /init (its companyId stored): the call goes on, and
  *    the next one 5 s later checks again;
- *  - one that never did (a stray, made by a wrong get): refused, every call,
- *    until the row says it is in the right region. A new company's object
- *    is fine: its row is written before its first get (company-place.ts). */
+ *  - one that never did and holds no tables (a stray, made by a wrong get):
+ *    refused, every call, until the row says it is in the right region. Its
+ *    row is read from D1 itself (within the query's time), past the row
+ *    back-off: a new company's object (its row written before its first
+ *    get, company-place.ts) isn't refused for another read's timeout.
+ *  An object with tables but no stored id holds data: it goes on, as one
+ *  that ran /init. */
 export class ObjectRegionCheck {
   done = false;
   private unknownAt = -Infinity;
   constructor(private objectRegion: CompanyRegion | null) {}
   /** stored: the companyId the object stored at /init; name: its id's name
-   *  (empty in some runtimes: then a stray is refused) */
-  async check(env: RegionEnv, stored: string | null | undefined, name?: string | null): Promise<void> {
-    if (this.done || (stored && Date.now() - this.unknownAt < REGION_RETRY_MS)) return;
+   *  (empty in some runtimes: then a stray is refused); hasTables: its
+   *  SQLite holds tables (data) */
+  async check(env: RegionEnv, stored: string | null | undefined, name?: string | null, hasTables = false): Promise<void> {
+    const initialised = !!stored || hasTables;
+    if (this.done || (initialised && Date.now() - this.unknownAt < REGION_RETRY_MS)) return;
     const companyId = stored || name;
-    const wrong = companyId ? await regionMismatch(env, companyId, this.objectRegion) : undefined;
+    const wrong = companyId ? await regionMismatch(env, companyId, this.objectRegion, !initialised) : undefined;
     if (wrong === undefined) {
-      if (!stored) throw new Error(`This company object (${companyId || "no name"}) never ran /init and its region can't be checked now: refused, so no data is split between regions (company-region.ts). Try again in a minute.`);
+      if (!initialised) throw new Error(`This company object (${companyId || "no name"}) never ran /init and its region can't be checked now: refused, so no data is split between regions (company-region.ts). Try again in a minute.`);
       this.unknownAt = Date.now();
     } else if (wrong === null) this.done = true;
     else {
@@ -415,10 +424,10 @@ export class ObjectRegionCheck {
  *  undefined: can't say now (the row unreadable, or no row), asked again at
  *  the next start; a string: the error to refuse with. Throws while the
  *  company moves. */
-export async function regionMismatch(env: RegionEnv, companyId: string, objectRegion: CompanyRegion | null): Promise<string | null | undefined> {
+export async function regionMismatch(env: RegionEnv, companyId: string, objectRegion: CompanyRegion | null, direct = false): Promise<string | null | undefined> {
   let row: CompanyRegion | null | "none";
   try {
-    row = await placeOf(env, companyId);
+    row = await placeOf(env, companyId, direct);
   } catch (e) {
     if (e instanceof CompanyMovingError) throw e;
     return undefined;

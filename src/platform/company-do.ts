@@ -104,17 +104,20 @@ export class CompanyDO extends DurableObject<Env> {
    *  this first: does the company's row say the region this object's id
    *  has? No: every call refuses, rather than its apps' objects or files
    *  index being made in the wrong one. Not known now (D1 unreadable or
-   *  backing off, no row): an object that ran /init goes on and checks again
-   *  5 s later; one that never did (a stray) refuses (ObjectRegionCheck).
-   *  check:company-region fails on a public method without it. */
+   *  backing off, no row): an object that ran /init or holds tables goes on
+   *  and checks again 5 s later; one with neither (a stray) refuses
+   *  (ObjectRegionCheck). check:company-region fails on a public method
+   *  whose first statement isn't this. */
   private regionChecked = false;
   private regionCheck?: ObjectRegionCheck;
   private async regionGate(): Promise<void> {
     if (this.regionChecked) return;
     if (!this.env.DB || !canBeEu(this.env.COMPANY_DO)) return void (this.regionChecked = true);
     const stored = (await this.ctx.storage.get("companyId")) as string | undefined;
+    // Tables of its own (not Cloudflare's _cf_ ones): it holds data, no stray
+    const hasTables = !stored && this.ctx.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' LIMIT 1`).toArray().length > 0;
     this.regionCheck ??= new ObjectRegionCheck(this.region() ?? null);
-    await this.regionCheck.check(this.env, stored, this.ctx.id.name);
+    await this.regionCheck.check(this.env, stored, this.ctx.id.name, hasTables);
     this.regionChecked = this.regionCheck.done;
   }
 
@@ -236,6 +239,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The next base64 documents from before into company files (doc-files.ts moveDocFilesCron). */
   async docFilesMove(companyId: string, o: { max?: number } = {}): Promise<unknown> {
+    await this.regionGate();
     if (!this.hasApps() || (await this.ctx.storage.get("companyId")) !== companyId) return { error: "not this company" };
     await this.ensureInit();
     return (await late()).moveDocFilesHere({ sql: this.ctx.storage.sql, env: this.env, companyId, onSize: (d) => this.apps.noteFilesDelta(d) }, { max: Number(o?.max) || undefined });
@@ -251,6 +255,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
   /** ... and the version it shows now (start-build.ts putLive) */
   async appPreview(name: string): Promise<{ url: string; version: string } | null> {
+    await this.regionGate();
     await this.ensureInit();
     await this.apps.ownDomains().catch(() => null);
     const app = this.apps.list(await this.storedSlug()).find((a) => a.name === String(name));
@@ -260,6 +265,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** New preview addresses for every app: someone who knew the old ones is
    *  out (start-build.ts removeBuilder). How many changed. */
   async renewPreviewAddresses(): Promise<number> {
+    await this.regionGate();
     await this.ensureInit();
     return this.hasApps() ? this.apps.rotatePreviewTokens() : 0;
   }
@@ -438,6 +444,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  the regions forget its apps, its repos' links end, what was read from
    *  its social accounts goes. Can run again. */
   async trashOn(): Promise<void> {
+    await this.regionGate();
     await this.ensureInit(true);
     this.flushAnalytics();
     this.apps.writeHeld();
@@ -452,11 +459,12 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Back, under this slug. Can run again. */
   async trashOff(slug: string): Promise<void> {
-    await this.ctx.storage.put("companySlug", slug);
+    await this.regionGate();
     // (trashOn never got here)
-    if (!this.inTrash()) return;
+    if (!this.inTrash()) return void (await this.ctx.storage.put("companySlug", slug));
     // (first: a newer release may have added tables and columns)
     await this.ensureInit(true);
+    await this.ctx.storage.put("companySlug", slug);
     this.ctx.storage.sql.exec("DROP TABLE company_trashed");
     this.trashed = false;
     this.apps.fromTrash();
@@ -467,6 +475,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** What a delete takes along that only this object knows. */
   async deleteFacts(): Promise<{ apps: { name: string; live: boolean }[]; repos: string[]; documents: number; signups: number; subscribers: number }> {
+    await this.regionGate();
     await this.ensureInit();
     const count = (q: string) => Number(([...this.ctx.storage.sql.exec(q)][0] as { n: number } | undefined)?.n) || 0;
     const apps = this.apps.list(await this.storedSlug());
@@ -487,6 +496,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The record of one app environment, or "unchanged" for this stamp. */
   async appEdgeRecord(app: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }> {
+    await this.regionGate();
     if (!this.hasApps()) return missingRecord(String(app), env === "preview" ? "preview" : "production");
     await this.ensureInit();
     return this.apps.edgeRecord(String(app), env === "preview" ? "preview" : "production", typeof known === "string" ? known : undefined);
@@ -494,6 +504,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A worker version's code and env strings, for a cold load at the edge. */
   async appEdgeCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode> {
+    await this.regionGate();
     if (!this.hasApps()) throw new Error("This company has no apps.");
     await this.ensureInit();
     return this.apps.edgeCode(String(app), env === "preview" ? "preview" : "production", String(versionId));
@@ -503,6 +514,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The record for a region's object, which is told of its changes. */
   async appNearRecord(app: string, env: AppEnv, known: string | undefined, region: string): Promise<NearRecord | NearUnchanged> {
+    await this.regionGate();
     if (!this.hasApps()) return missingRecord(String(app), this.envOf(env));
     await this.ensureInit();
     return this.apps.nearRecord(String(app), this.envOf(env), typeof known === "string" ? known : undefined, String(region));
@@ -510,6 +522,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A version's code for a copy of it, with what it is a copy of. */
   async appNearCode(app: string, env: AppEnv, versionId: string): Promise<BuiltCode> {
+    await this.regionGate();
     if (!this.hasApps()) throw new Error("This company has no apps.");
     await this.ensureInit();
     return this.apps.nearCode(String(app), this.envOf(env), String(versionId));
@@ -517,6 +530,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** An app empties its cache (ctx.cache.purge, app-cache.ts). */
   async appCachePurge(app: string, env: AppEnv): Promise<void> {
+    await this.regionGate();
     if (!this.hasApps()) return;
     await this.ensureInit();
     this.apps.purgeCache(String(app), env === "preview" ? "preview" : "production");
@@ -525,6 +539,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** An app's own domain went live (domain-setup.ts): its live pages
    *  offered to search engines there (IndexNow). */
   async appDomainLive(app: string): Promise<number> {
+    await this.regionGate();
     if (!this.hasApps()) return 0;
     await this.ensureInit();
     return this.apps.ownDomainLive(String(app));
@@ -532,6 +547,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** One file of a version, for the edge's file cache. */
   async appEdgeFile(filesId: string, path: string): Promise<string | null> {
+    await this.regionGate();
     if (!this.hasApps()) return null;
     await this.ensureInit();
     return this.apps.edgeFile(String(filesId), String(path));
@@ -539,6 +555,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A sign-up on a static site, from the edge (static-signups.ts). */
   async appStaticSignup(app: string, env: AppEnv, signup: StaticSignup, visitor: string): Promise<StaticSignupAnswer> {
+    await this.regionGate();
     if (!this.hasApps()) return { ok: false, error: "This site isn't here anymore.", status: 404 };
     await this.ensureInit();
     return this.apps.staticSignup(String(app), env === "preview" ? "preview" : "production", signup, String(visitor));
@@ -546,6 +563,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Its apps' names (old-forms-gate.ts's dry run). */
   async appNames(): Promise<string[]> {
+    await this.regionGate();
     if (!this.hasApps()) return [];
     await this.ensureInit();
     return this.apps.list(await this.storedSlug()).map((a) => a.name);
@@ -553,6 +571,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Its old sign-up forms save from now on, or no more (old-forms-gate.ts). */
   async oldFormsChanged(): Promise<void> {
+    await this.regionGate();
     if (!this.hasApps()) return;
     await this.ensureInit();
     this.apps.oldFormsChanged();
@@ -561,6 +580,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** A batch of counts, usage, log lines, errors and hits from the edge (or
    *  an AppHost, or an object's WebSocket handlers). */
   async appEdgeReport(report: EdgeReport): Promise<ReportAnswer> {
+    await this.regionGate();
     // A deleted company: what the edge counted for it is dropped
     if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
@@ -570,6 +590,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** May this app add a hostname for one of its users now
    *  (app-user-domains.ts): "on", "off", "gone" or "old" (its runtime). */
   async appDomainsSwitch(app: string): Promise<"on" | "off" | "gone" | "old"> {
+    await this.regionGate();
     if (this.inTrash() || !this.hasApps()) return "gone";
     await this.ensureInit();
     return this.apps.domainsSwitch(String(app));
@@ -577,11 +598,13 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
   async appAiHold(app: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
+    await this.regionGate();
     if (!this.hasApps()) return "This company has no apps.";
     await this.ensureInit();
     return this.apps.aiHold(String(app), this.envOf(env), String(id), Number(neurons));
   }
   async appAiSettle(id: string, neurons: number): Promise<void> {
+    await this.regionGate();
     if (!this.hasApps()) return;
     await this.ensureInit();
     await this.apps.aiSettle(String(id), Number(neurons));
@@ -589,11 +612,13 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** An app's Google Places call before it runs, and after (app-places-api.ts placesDeps). */
   async appPlacesHold(app: string, env: AppEnv, id: string, micros: number, _sku?: string): Promise<string | null> {
+    await this.regionGate();
     if (!this.hasApps()) return "This company has no apps.";
     await this.ensureInit();
     return this.apps.placesHold(String(app), this.envOf(env), String(id), Number(micros));
   }
   async appPlacesSettle(app: string, env: AppEnv, id: string, micros: number, sku: string): Promise<void> {
+    await this.regionGate();
     if (!this.hasApps()) return;
     await this.ensureInit();
     await this.apps.placesSettle(String(app), this.envOf(env), String(id), Number(micros), String(sku || ""));
@@ -607,6 +632,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A worker version's code and env strings (also class App), for an AppHost. */
   async appHostCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode> {
+    await this.regionGate();
     if (!this.hasApps()) throw new Error("This company has no apps.");
     await this.ensureInit();
     return this.apps.edgeCode(String(app), this.envOf(env), String(versionId));
@@ -614,6 +640,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The current spec of an object, for its alarm (null: do nothing). */
   async appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string; ms?: number } | { gone: string }> {
+    await this.regionGate();
     // (in the trash: its alarm waits, a restore brings it back)
     if (this.inTrash()) return { wait: "The company was deleted." };
     if (!this.hasApps()) return { gone: "This company has no apps." };
@@ -623,6 +650,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A cron's runner reports a run's result (app-cron-runner.ts). */
   async appCronDone(report: CronReport): Promise<void> {
+    await this.regionGate();
     if (!this.hasApps()) return;
     await this.ensureInit();
     await this.apps.cronDone(report);
@@ -630,6 +658,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A runner of a bulk R2 import asks for a page (app-import-runner.ts). */
   async appImportClaim(job: string, slot: number): Promise<ImportClaim> {
+    await this.regionGate();
     if (!this.hasApps()) return { stop: "This company has no apps." };
     await this.ensureInit();
     return this.apps.importClaim(String(job), Number(slot));
@@ -637,6 +666,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A runner of a bulk R2 import reports a page (app-import-runner.ts). */
   async appImportReport(report: R2Report & { id: string; lease: string }): Promise<{ go: boolean }> {
+    await this.regionGate();
     if (!this.hasApps()) return { go: false };
     await this.ensureInit();
     return this.apps.importReport(report);
@@ -644,6 +674,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** An object is used for the first time (the limits count it). */
   async appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
     return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation));
@@ -652,6 +683,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Reconciliation (usage-reconcile.ts): Cloudflare's numbers for the
    *  complete days; the answer has ours for the days asked. */
   async appUsageCloud(input: { settled?: unknown; days?: unknown }): Promise<CloudAnswer | null> {
+    await this.regionGate();
     if (!this.hasApps()) return null;
     await this.ensureInit();
     return this.apps.usageCloud(input || {});
@@ -660,6 +692,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Admin: the app versions per runtime (runtimes/index.ts), after moving
    *  those on an insecure or retired runtime to the current one. */
   async appRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> {
+    await this.regionGate();
     if (!this.hasApps()) return { runtimes: {}, moved: {} };
     await this.ensureInit();
     return this.apps.settleRuntimes();
@@ -667,6 +700,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Admin: move an app to the current runtime after its check (apps.ts upgradeRuntime). */
   async appUpgradeRuntime(app: string, opts: { force?: boolean; paths?: string[] } = {}): Promise<Record<string, unknown>> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
     return this.apps.upgradeRuntime(String(app), { force: opts?.force === true, paths: Array.isArray(opts?.paths) ? opts.paths.map(String) : undefined });
@@ -676,6 +710,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  field for it): lower than the default (usage.ts USAGE_CAPS), or above it up to $500
    *  for a paid company while raising is allowed (usage.ts raiseAllowed). */
   async appSetBudget(value: unknown, force = false): Promise<{ usage: UsageStatus } | { error: string }> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
     const out = await this.apps.setBudget(value, force === true);
@@ -687,6 +722,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  wallet-stripe.ts notifyCompanies): the budget is decided again, so a
    *  stop for an empty wallet lifts at once. */
   async appWalletChanged(): Promise<{ ok: true }> {
+    await this.regionGate();
     if (!this.hasApps()) return { ok: true };
     await this.ensureInit();
     await this.apps.walletChanged();
@@ -696,6 +732,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Who pays for the company changed (payer.ts): what was used until now
    *  stays with who paid, from here on the new payer's. */
   async appPayerChanged(): Promise<{ ok: true }> {
+    await this.regionGate();
     if (!this.hasApps()) return { ok: true };
     await this.ensureInit();
     await this.apps.payerChanged();
@@ -711,6 +748,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  owner's wallet is booked for the last time, and its months close.
    *  toTrash: what a restore in the same month needs is kept. */
   async appWalletFinal(toTrash = false): Promise<{ ok: true }> {
+    await this.regionGate();
     if (this.inTrash()) return { ok: true };
     await this.ensureInit();
     await this.apps.walletFinal(toTrash);
@@ -720,6 +758,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The admin's override of reconciliation: a month's Cloudflare numbers
    *  set aside (ignore) or taken again. */
   async appIgnoreCloud(month: string, ignore = true): Promise<{ usage: UsageStatus } | { error: string }> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "This company has no apps." };
     if (!/^\d{4}-\d{2}$/.test(String(month))) return { error: "month must be YYYY-MM" };
     await this.ensureInit();
@@ -732,6 +771,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Does this app environment sign in ("auth"; a preview on its app
    *  host only with its token)? */
   async appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<AppAuthInfo | { error: string }> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "no apps" };
     await this.ensureInit();
     return this.apps.authInfo(String(app), this.envOf(env), typeof previewToken === "string" ? previewToken : null);
@@ -739,6 +779,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A sign-in token's id, taken once: false when it was used before. */
   async appAuthConsume(jti: string, exp: number): Promise<boolean> {
+    await this.regionGate();
     if (!this.hasApps()) return false;
     await this.ensureInit();
     return this.apps.authConsume(String(jti), Number(exp));
@@ -747,6 +788,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** env.COMPANY's pass for a person the platform verified (AppGateway's
    *  /verify, app-auth.ts), or null without "auth": true. */
   async appCompanyPass(app: string, env: AppEnv, email: string): Promise<string | null> {
+    await this.regionGate();
     if (!this.hasApps()) return null;
     await this.ensureInit();
     return this.apps.companyPass(String(app), this.envOf(env), String(email));
@@ -768,6 +810,7 @@ export class CompanyDO extends DurableObject<Env> {
   // the unsubscribe page and the admin API call these ---
 
   async appMailSend(app: string, env: AppEnv, email: AppEmail, idempotencyKey?: string): Promise<AppMailAnswer> {
+    await this.regionGate();
     if (!this.hasApps()) return { status: 403, body: { statusCode: 403, name: "restricted_api_key", message: "This company has no apps." } };
     await this.ensureInit();
     const out = await this.apps.appMailSend(String(app), this.envOf(env), email, typeof idempotencyKey === "string" ? idempotencyKey : undefined);
@@ -776,6 +819,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async appMailEvent(ev: AppMailEvent): Promise<{ ok: true }> {
+    await this.regionGate();
     if (!this.hasApps(true)) return { ok: true };
     await this.ensureInit(true);
     const out = this.apps.appMailEvent({ ...ev, env: this.envOf(ev?.env) });
@@ -828,6 +872,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async appMailSuppress(address: string, reason: SuppressReason): Promise<{ ok: true }> {
+    await this.regionGate();
     if (!this.hasApps(true)) return { ok: true };
     await this.ensureInit(true);
     const r: SuppressReason[] = ["bounced", "complained", "suppressed", "unsubscribed"];
@@ -842,6 +887,7 @@ export class CompanyDO extends DurableObject<Env> {
   // and the confirm and unsubscribe pages call these ---
 
   async listSubscribe(app: string, env: AppEnv, input: SubscribeInput): Promise<SubscribeAnswer> {
+    await this.regionGate();
     if (!this.hasApps()) return { ok: false, error: "This company has no apps." };
     await this.ensureInit();
     const i = input && typeof input === "object" ? input : ({} as SubscribeInput);
@@ -849,12 +895,14 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async listConfirm(env: AppEnv, email: string, askedAt: number): Promise<{ ok: true; already?: boolean } | { error: string }> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "This sign-up isn't known (anymore)." };
     await this.ensureInit();
     return this.apps.newsletter.confirm(this.envOf(env), String(email), Number(askedAt));
   }
 
   async listUnsubscribe(email: string): Promise<{ ok: true }> {
+    await this.regionGate();
     if (!this.hasApps(true)) return { ok: true };
     await this.ensureInit(true);
     recordUnsubscribed(this.ctx.storage.sql, "newsletter", String(email));
@@ -864,6 +912,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Admin: the company's app email (paused, today's numbers). */
   async appMailStatus(): Promise<Record<string, unknown>> {
+    await this.regionGate();
     if (!this.hasApps()) return { apps: false };
     await this.ensureInit();
     return { ...(await this.apps.mail.status()), record: await mailRecordOf(this.ctx.storage.sql) };
@@ -871,6 +920,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Admin: pause (with a reason) or turn back on the company's live app email. */
   async appMailSetPaused(paused: boolean, reason?: string): Promise<Record<string, unknown>> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
     if (!paused) return this.apps.mail.unpause();
@@ -880,6 +930,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** All companies' rates were over and this one caused it (app-mail.ts
    *  checkBreaker, which tells the owner): paused. */
   async appMailStop(reason: string): Promise<{ paused: boolean }> {
+    await this.regionGate();
     await this.ensureInit();
     return { paused: this.apps.mail.pause(String(reason).slice(0, 300), Date.now(), true) };
   }
@@ -914,6 +965,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A bounce, suppression or complaint of one of the company's emails. */
   async outreachEvent(ev: OutreachEvent): Promise<{ ok: true }> {
+    await this.regionGate();
     await this.ensureInit(true);
     const type = ev?.type === "complained" || ev?.type === "suppressed" ? ev.type : "bounced";
     const out = outreachEvent(this.ctx.storage.sql, {
@@ -929,6 +981,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The opt-out link: the company (and the founder's other companies)
    *  never write to the address again. */
   async outreachOptOut(address: string): Promise<{ ok: true }> {
+    await this.regionGate();
     await this.ensureInit(true);
     outreachSuppress(this.ctx.storage.sql, String(address), "optout");
     await this.blockForFounder(String(address), "optout");
@@ -940,6 +993,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Someone the company knows now: an authenticated forwarded mail, a live
    *  Stripe buyer who paid (inbound-mail.ts, stripe-connect.ts). */
   async outreachContact(address: string, source: "forward" | "stripe" | "invoice", ref?: string): Promise<{ ok: true }> {
+    await this.regionGate();
     await this.ensureInit();
     if (source === "stripe") recordStripeContact(this.ctx.storage.sql, String(address), String(ref || ""));
     else recordContact(this.ctx.storage.sql, String(address), source === "invoice" ? "invoice" : "forward");
@@ -949,6 +1003,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Mail of a person that a routing rule forwarded or dropped
    *  (inbound-mail.ts): a clear stop blocks them. */
   async outreachHeard(mail: { from_addr: string; subject: string; body: string; contact?: string }): Promise<{ ok: true }> {
+    await this.regionGate();
     await this.ensureInit();
     const block = readStop(this.ctx.storage.sql, { from_addr: String(mail?.from_addr || ""), subject: String(mail?.subject || "").slice(0, 1000), body: String(mail?.body || "").slice(0, 20_000) }, !!mail?.contact);
     if (block) await this.blockForFounder(block.address, block.reason);
@@ -958,6 +1013,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A full refund or a dispute: the buyers those payments made known aren't any more. */
   async outreachForgetPayments(refs: string[]): Promise<{ ok: true }> {
+    await this.regionGate();
     await this.ensureInit();
     forgetStripeContacts(this.ctx.storage.sql, (Array.isArray(refs) ? refs : []).map(String).slice(0, 10));
     return { ok: true };
@@ -972,12 +1028,14 @@ export class CompanyDO extends DurableObject<Env> {
   /** An object's database size. */
   /** An object is busy: its place among the company's busy objects. */
   async appObjectLease(app: string, env: AppEnv, cls: string, name: string, alarm = false): Promise<{ ok: true; ms: number; free: number } | { error: string; retryMs?: number }> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
     return this.apps.objectLease(String(app), this.envOf(env), String(cls), String(name), Date.now(), alarm === true);
   }
 
   async appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void> {
+    await this.regionGate();
     if (!this.hasApps()) return;
     await this.ensureInit();
     this.apps.noteObjectSize(String(app), this.envOf(env), String(cls), String(name), Number(bytes));
@@ -1042,6 +1100,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The owner's account secrets changed in another of their companies
    *  (secrets.ts accountSecretsChanged): this one's apps read them again. */
   async accountSecretsChanged(): Promise<void> {
+    await this.regionGate();
     await this.ensureInit();
     this.apps.accountSecretsChanged();
   }
@@ -1051,6 +1110,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  the apps that use each, never a value; the owner's account secrets for
    *  the owner. */
   async secretsCard(userId: string): Promise<SecretsCardView> {
+    await this.regionGate();
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const account = await this.apps.accountSecrets(true);
@@ -1067,6 +1127,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  action; moving a secret is the MCP's moveSecret), after the worker
    *  checked the session is an admin or the owner. */
   async secretsCardAction(userId: string, input: { op?: unknown; on?: unknown }): Promise<{ ok: true } | { error: string }> {
+    await this.regionGate();
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const account = await this.apps.accountSecrets(true);
@@ -1082,6 +1143,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Only its owner is or was ever in it (stripe-owner.ts onlyItsOwner, the
    *  account secrets' rule): Get paid's "Stripe once per founder" (get-paid.ts) */
   async onlyItsOwner(): Promise<boolean> {
+    await this.regionGate();
     await this.ensureInit();
     const account = await this.apps.accountSecrets(true);
     return !!account.ownerId && !account.failed && !account.shared;
@@ -1121,6 +1183,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  the founder's confirm link: stripe-approval-link.ts). by: who decides
    *  (their email), approver: their user id (social.ts tiktokOwnYes). */
   async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string, approver?: string): Promise<FounderCardAnswer> {
+    await this.regionGate();
     const { companyRequest, founderCard, mcpFounderDeps } = await late();
     await this.ensureInit();
     const deps = { ...mcpFounderDeps(await this.founderCardDeps(companyRequest(company))), approver };
@@ -1146,6 +1209,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  the signed link and found their accounts): the post card as it goes
    *  to those channels, or null. */
   async socialColleaguePost(company: McpAppCompany, id: string, channels: string[]): Promise<ColleaguePost | null> {
+    await this.regionGate();
     const { colleaguePost, companyRequest } = await late();
     await this.ensureInit();
     return colleaguePost(this.ctx.storage.sql, await this.site(companyRequest(company)), String(id), (channels || []).map(String));
@@ -1153,11 +1217,13 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Social messages a poll or webhook read, and an account's going (social/inbox.ts) */
   async socialInboxIngest(msgs: unknown[]) {
+    await this.regionGate();
     await this.ensureInit();
     return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
   }
   /** key: one account's; "" with network: a whole network's (WhatsApp) */
   async socialInboxForget(key: string, network?: string) {
+    await this.regionGate();
     await this.ensureInit();
     return (await late()).forgetInboxAccount(this.ctx.storage.sql, key, network);
   }
@@ -1165,11 +1231,13 @@ export class CompanyDO extends DurableObject<Env> {
    *  connected accounts own stays, within 29 days; apply false: counted
    *  only. null: a wiped or trashed object (nothing made again). */
   async socialDataBackfill(live: { keys: string[]; channels: string[] }, apply = false) {
+    await this.regionGate();
     if (!this.hasApps()) return null;
     await this.ensureInit();
     return (await late()).keepOnlySocialData(this.ctx.storage.sql, live, apply === true);
   }
   async socialInboxPrune() {
+    await this.regionGate();
     if (!this.hasApps()) return 0;
     await this.ensureInit();
     return (await late()).pruneInboxMessages(this.ctx.storage.sql);
@@ -1178,6 +1246,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The pending post cards for a colleague's accounts (the invite email's
    *  link lists them: social-team.ts waitingForColleague). */
   async socialColleagueCards(_company: McpAppCompany, channels: string[]): Promise<{ id: string; title: string }[]> {
+    await this.regionGate();
     const { colleagueCards } = await late();
     await this.ensureInit();
     return colleagueCards(this.ctx.storage.sql, (channels || []).map(String));
@@ -1194,6 +1263,7 @@ export class CompanyDO extends DurableObject<Env> {
     who: string,
     seen?: string
   ): Promise<{ status: string; result: string | null } | { error: string; changed?: true }> {
+    await this.regionGate();
     const { colleagueDecide, companyRequest, decideSocialReplyForColleague } = await late();
     await this.ensureInit();
     const deps = await this.founderCardDeps(companyRequest(company));
@@ -1217,6 +1287,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  link-only actions, and post cards. seen: a post as its page showed it
    *  (mcpPostSeen); cards.ts checks it next to the post's claim. */
   async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string, via: "link" | "chat" = "link", seen?: string, markOnly?: boolean, approver?: string): Promise<FounderCardAnswer> {
+    await this.regionGate();
     const { companyRequest, linkCardDecision } = await late();
     await this.ensureInit();
     const out = await linkCardDecision({ sql: this.ctx.storage.sql, deps: { ...(await this.founderCardDeps(companyRequest(company))), approver }, id: String(id), decision, by, via, seen, markOnly });
@@ -1230,6 +1301,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** A post card's confirm page (stripe-approval-link.ts): the post and
    *  its hash, from one read of the card (post-approval.ts postSeenOf) */
   async mcpPostSeen(company: McpAppCompany, id: string): ReturnType<typeof postSeenOf> {
+    await this.regionGate();
     const { companyRequest, postSeenOf } = await late();
     await this.ensureInit();
     return postSeenOf(this.ctx.storage.sql, (await this.founderCardDeps(companyRequest(company))).publisher, String(id));
@@ -1238,6 +1310,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** postRule allow over MCP (mcp-apps.ts): a card asking the owner for the
    *  posting rule, approved only by their confirm link (post-rule.ts). */
   async mcpPostRuleCard(company: McpAppCompany, rule: { networks: string[]; maxPerDay: number | null }, by?: string): Promise<{ cardId: string } | { error: string }> {
+    await this.regionGate();
     const { postRuleCard, companyRequest } = await late();
     await this.ensureInit();
     const slug = await this.slug(companyRequest(company));
@@ -1249,6 +1322,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** stripeRule allow over MCP (mcp-apps.ts) for a kind the founder
    *  refused: a card asking them again, approved only by a confirm link. */
   async mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }, by?: string): Promise<{ cardId: string; existing: boolean } | { error: string }> {
+    await this.regionGate();
     const { appRuleCard, companyRequest } = await late();
     await this.ensureInit();
     const slug = await this.slug(companyRequest(company));
@@ -1261,6 +1335,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  apps, cards, mail and usage of the overview. origin: the connection's
    *  host (mcp.ts issuer): addresses on its brand's apps domain. */
   async mcpAppData(company: McpAppCompany, what: "cards" | "overview", origin?: string) {
+    await this.regionGate();
     const { appDataInDo, companyRequest } = await late();
     await this.ensureInit();
     // Counted visits first, as before the dashboard reads numbers
@@ -1289,6 +1364,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The owner's own reply to a forwarded email, sent on to who wrote it
    *  (owner-reply.ts); the worker proved it is the owner's */
   async ownerReply(company: { id: string; slug: string; name: string }, reply: { code: string; proof: string; text: string; check?: boolean }) {
+    await this.regionGate();
     const { ownerReplyInDo } = await late();
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
@@ -1343,6 +1419,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async passMaterial(): Promise<PassMaterial> {
+    await this.regionGate();
     await this.ensureInit();
     let apps: { name: string; kind?: string | null; production?: unknown; preview?: unknown; disabled?: unknown }[] = [];
     try {
@@ -1352,6 +1429,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async passWrite(o: { profileMarkdown?: string; did: string }): Promise<ReturnType<typeof passWrite>> {
+    await this.regionGate();
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const { passWrite, pushMomentum } = await late();
@@ -1376,6 +1454,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Someone who was in the team deleted their account (account.ts): the
    *  cards they proposed or decided name "deleted account" instead. */
   async forgetPerson(email: string): Promise<number> {
+    await this.regionGate();
     if (!this.hasApps(true)) return 0;
     await this.ensureInit(true);
     const e = String(email || "").trim().toLowerCase();
@@ -1398,6 +1477,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  who), and the company log. Reads only; a wiped DO (no app table)
    *  answers nothing. */
   async accountExport(docBudget: number): Promise<Record<string, unknown>> {
+    await this.regionGate();
     if (!this.hasApps()) return { empty: true };
     const { listRepos, logExport } = await late();
     await this.ensureInit();
@@ -1448,6 +1528,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** An image document of a post card, for Meta to fetch (the worker has
    *  checked the signed media link: social-meta.ts handleMetaMedia). */
   async socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> {
+    await this.regionGate();
     await this.ensureInit();
     const { docImage } = await late();
     const d = docImage(this.ctx.storage.sql, String(path));
@@ -1459,6 +1540,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  side. companyId must be this DO's own (a step meant for another
    *  company stops here). */
   async moveStep(companyId: string, step: string, a: Record<string, any>): Promise<unknown> {
+    await this.regionGate();
     await this.ensureInit();
     const own = (await this.ctx.storage.get("companyId")) as string | undefined;
     if (!own || own !== companyId) return { error: "This step is for another company." };
@@ -1494,6 +1576,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Accounts stop here (social.ts stopPersonalIn): the posts scheduled on
    *  them are cancelled, and the chat says so. How many. */
   async socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: AccountsGone): Promise<number> {
+    await this.regionGate();
     if (!this.hasApps()) return 0;
     await this.ensureInit();
     const { n, note } = (await late()).accountsLeft(this.ctx.storage.sql, accounts, who, why);
@@ -1503,12 +1586,14 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** An account goes on here under another key (social.ts takeOverProfiles) */
   async socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number> {
+    await this.regionGate();
     if (!this.hasApps()) return 0;
     await this.ensureInit();
     return (await late()).renameAccountOnCards(this.ctx.storage.sql, a);
   }
 
   async mcpAccountNote(what: string, actor?: string): Promise<void> {
+    await this.regionGate();
     await this.ensureInit();
     mcpNote({ sql: this.ctx.storage.sql, onDataChange: (type) => this.onTaskData(type), mcp: { actor: typeof actor === "string" ? actor.slice(0, 320) : undefined } }, String(what).slice(0, 300));
   }
@@ -1518,12 +1603,14 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Hand one RealtimeKit event to the app that made the meeting. */
   async meetDeliver(app: string, env: AppEnv, payload: string, eventId?: string): Promise<{ status: number; error?: string; unwanted?: boolean }> {
+    await this.regionGate();
     await this.ensureInit();
     return this.apps.deliverMeetEvent(String(app), env === "preview" ? "preview" : "production", String(payload), await this.storedSlug(), typeof eventId === "string" ? eventId.slice(0, 100) : undefined);
   }
 
   /** Write a call's notes document (and its follow-up draft card). */
   async meetNotes(input: MeetNotesInput): Promise<{ title?: string; card?: string; error?: string }> {
+    await this.regionGate();
     await this.ensureInit();
     const slug = await this.storedSlug();
     const companyName = ((await this.ctx.storage.get("companyName")) as string) || slug;
@@ -1536,6 +1623,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** A note about the team (mcp-members.ts: someone joined, a transfer),
    *  said as it is: a person did it on a page, not an agent. */
   async teamNote(text: string): Promise<void> {
+    await this.regionGate();
     await this.ensureInit();
     if (chatNote(this.ctx.storage.sql, String(text).slice(0, 300), "team")) this.onTaskData("chat");
   }
@@ -1545,6 +1633,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  would run without their secrets, live key or phone key once judged, or
    *  match nothing in the history (app-trust.ts). Writes nothing. */
   async appTrustDryRun(): Promise<DryRunVersion[]> {
+    await this.regionGate();
     await this.ensureInit();
     return this.apps.trustDryRun();
   }
@@ -1555,6 +1644,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  (they knew the old ones). The repo links revoked; throws when a repo
    *  couldn't be done. */
   async teamLinksOff(previews: boolean): Promise<{ repoLinks: number; previews: number }> {
+    await this.regionGate();
     await this.ensureInit();
     const rotated = previews ? this.apps.rotatePreviewTokens() : 0;
     const repoLinks = await (await late()).revokeTeamRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
@@ -1565,6 +1655,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  (the old owner's live Stripe ones) are rejected, so the new owner
    *  can't approve what was asked in the old owner's name. The count. */
   async teamCloseCards(actions: string[], why: string): Promise<number> {
+    await this.regionGate();
     await this.ensureInit();
     const list = (Array.isArray(actions) ? actions : []).map(String).slice(0, 20);
     if (!list.length) return 0;
@@ -1583,6 +1674,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** A new owner (an ownership transfer, mcp-members.ts): the founder's
    *  address the company's own emails go to (weekly review, alerts). */
   async teamOwner(email: string, name: string): Promise<void> {
+    await this.regionGate();
     await this.ensureInit();
     await this.ctx.storage.put({ userEmail: String(email || "").slice(0, 320), userName: String(name || "").slice(0, 200) });
     // Only the new owner's account secrets count here now, once they turn
@@ -2674,9 +2766,9 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async alarm() {
+    await this.regionGate();
     // Before ensureInit, which would make a deleted company's tables again
     if (await this.wipeDestroyed()) return;
-    await this.regionGate();
     // In the trash: only what still has to stop
     if (this.inTrash()) {
       await this.apps.sweepObjects();
