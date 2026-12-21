@@ -630,6 +630,7 @@ await test("inside the company's object too: a member's promote, rollback, goLiv
     liveLocked: async () => null,
     accountSecrets: async () => ({}),
     settleTrust: async () => {},
+    sourceSettled: async () => ({}),
     promote: (name: string, _slug: string, seen: string | undefined, by: any) => (calls.push(`promote ${name} ${seen ?? "-"} ${by.role} ${by.who ?? "-"}`), { live: true }),
     rollback: (name: string) => (calls.push(`rollback ${name}`), { live: true }),
     deploy: async (input: any) => (calls.push(`deploy ${input.name} ${input.goLive ? "live" : "preview"} ${input.by.role}`), { ok: true }),
