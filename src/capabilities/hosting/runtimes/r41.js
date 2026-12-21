@@ -1,5 +1,5 @@
 // Frozen app runtime r41: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 3f10cf64), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of e5d2b29b), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r41 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -3414,7 +3414,8 @@ function tagOf(path) {
 /** Serve the app's own files, like a static app: GET and HEAD only, 404.html for missing pages.
  *  The browser asks again each time (a deploy shows at once); the cache in front may keep a file a minute.
  *  When the visitor has the file already (If-None-Match) and the app answers with this very
- *  response, the wrapper sends a 304 instead: a page the app changes is sent whole. */
+ *  response, the wrapper sends a 304 instead: a page the app changes is sent whole (copying
+ *  its headers to the changed page? headers.delete("etag"): the file's tag isn't the page's). */
 export function serveFiles(request) {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
   let file = findFile(new URL(request.url).pathname), status = 200;

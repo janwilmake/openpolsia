@@ -471,7 +471,7 @@
       ],
       "assets": null,
       "wrapper": "34405af726a180058e33dfb74ceb03b9ac38f0f1ad264e78324910570248e633",
-      "helper": "bd87c2fdc25d08f8657bae963a445e71fd3167bb3dbb5c880d78cd18979d356d"
+      "helper": "0c7abeb54948fff916f4c460825f9c6b8041cfb885e679f2070d42d599c6c23c"
     },
     "app": {
       "compatibilityDate": "2026-11-01",
@@ -505,7 +505,8 @@
           "public/app.js",
           "public/index.html",
           "public/z.js"
-        ]
+        ],
+        "notModified": true
       },
       "wrapper": "0d80a160291791be24016bdf88013e31e061137c5c5a72c2848a035862ace1d0",
       "helper": null

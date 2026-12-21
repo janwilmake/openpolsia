@@ -331,7 +331,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./runtime-api";
-import { DOMAINS_MIN_RUNTIME, FTS_MIN_RUNTIME } from "./runtime-api";
+import { ASSETS_304_MIN_RUNTIME, DOMAINS_MIN_RUNTIME, FTS_MIN_RUNTIME } from "./runtime-api";
 import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
@@ -5464,7 +5464,7 @@ export class CompanyApps {
     if (script) modules[script.path] = { js: script.source };
     // The assets binding (env.ASSETS or its own name; app-assets.ts)
     const assets = config?.assets?.binding
-      ? { assets: { ...config.assets, binding: config.assets.binding, filesId: v.source_version || v.id, paths: meta.files.filter((p) => !meta.serverModules.includes(p) && !isPrivateFile(p)) } }
+      ? { assets: { ...config.assets, binding: config.assets.binding, filesId: v.source_version || v.id, paths: meta.files.filter((p) => !meta.serverModules.includes(p) && !isPrivateFile(p)), ...(runtimeAtLeast(this.runtimeOf(v).id, ASSETS_304_MIN_RUNTIME) ? { notModified: true as const } : {}) } }
       : {};
     return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, ...assets };
   }

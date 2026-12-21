@@ -141,6 +141,11 @@ export const EMAIL_OP = "email";
  *  a visit, so nothing is sent there (apps.ts deliverEmail) */
 export const EMAIL_MIN_RUNTIME = "r40";
 
+/** The first runtime whose env.ASSETS answers a 304 when the request has the
+ *  file's ETag (app-assets.ts): an app on an older one may take only ok
+ *  answers as files (if (res.ok) return res), so it gets the file */
+export const ASSETS_304_MIN_RUNTIME = "r41";
+
 /** Internal operations of app scripts (OP_HEADER values; see apps.ts
  *  runScript and app-scripts.ts). */
 export const SCRIPT_OP = "script";

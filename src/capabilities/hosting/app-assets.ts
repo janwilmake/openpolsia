@@ -138,6 +138,8 @@ export interface AssetsBinding extends AssetsSetting {
   filesId: string;
   /** The paths it may serve */
   paths: string[];
+  /** A 304 for a request that has the file's ETag (ASSETS_304_MIN_RUNTIME) */
+  notModified?: true;
 }
 
 export interface AppAssetsProps extends AssetsBinding {
@@ -200,10 +202,11 @@ export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
       remember(key, content);
     }
     // As Cloudflare's binding: the file's ETag, a 304 when the request has
-    // it; the cache in front may keep it a minute, the browser not
+    // it (from r41 on: before, an app may take only ok answers as files);
+    // the cache in front may keep it a minute, the browser not
     const bytes = isBase64Title(file) ? imageBytes(content) : null;
     const tag = status === 200 ? await fileTag(bytes || content, (bytes ? "img\u0000" : "") + p.filesId + "\u0000" + file) : undefined;
-    const same = tag && notModified(request, tag, FILE_CACHE_FRONT);
+    const same = tag && p.notModified && notModified(request, tag, FILE_CACHE_FRONT);
     if (same) return same;
     if (isBase64Title(file) && (bytes || !wasTextBefore(file))) {
       const res = imageBytesResponse(bytes, file, status === 200 ? request.headers.get("Range") : null, tag, FILE_CACHE_FRONT);

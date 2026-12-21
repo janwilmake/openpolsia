@@ -2398,17 +2398,25 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const { budgetAlertText, payerAlertText } = await late();
+    // The texts are in the second part; the alert is claimed for the month
+    // already, so a part that doesn't load still gets the card and email out
+    const l = await late().catch((e) => (console.error("budget alert texts didn't load", String(e).slice(0, 120)), null));
     // Someone in the team pays (payer-of.ts): the email goes to them too, each their own text
     const who = await payerOf(this.env, companyId).catch(() => null);
     const pays =
       who?.arrangement
         ? await this.env.DB.prepare(`SELECT u.email, u.brand, c.name FROM "user" u, "company" c WHERE u.id = ? AND c.id = ?`).bind(who.userId, companyId).first<{ email: string; brand: string | null; name: string }>().catch(() => null)
         : null;
-    const texts = pays ? payerAlertText(kind, s, { company: pays.name || slug, payer: pays.email, limitUsd: who!.limitCents! / 100, page: payerPageUrl(await companyBrand(this.env.DB, companyId), companyId) }) : null;
+    const texts = pays && l ? l.payerAlertText(kind, s, { company: pays.name || slug, payer: pays.email, limitUsd: who!.limitCents! / 100, page: payerPageUrl(await companyBrand(this.env.DB, companyId), companyId) }) : null;
     // (the owner's own limit, without what a payer before them spent: wallet.ts skip)
     const cap = who && !pays && s.wallet && (await payersReady(this.env).catch(() => false)) ? await companyCap(this.env.DB, companyId).catch(() => s.wallet!.cap) : null;
-    const { title, line, next } = texts?.owner ?? budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } });
+    const { title, line, next } =
+      texts?.owner ??
+      (l
+        ? l.budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } })
+        : kind === "reached"
+          ? { title: "Your apps paused: this month's budget is reached", line: "Your apps used what this month allows, so their code is paused.", next: "In Claude, ask Open Polsia what costs most (appUsage) and how to start them again." }
+          : { title: "Your apps used most of this month's budget", line: "Your apps used most of what this month allows.", next: "In Claude, ask Open Polsia what costs most (appUsage)." });
     // The free allowance is the account's: all its companies find it used up
     // within minutes. One email and card, not one per company (two when the
     // wallet pays for some and not for others: each text is told once).

@@ -979,14 +979,12 @@ async function imageOf(v: RecordVersion, path: string, deps: ServeDeps, request:
     const content = await deps.file(v, path);
     bytes = content === null ? null : imageBytes(content);
   }
-  if (!bytes && wasTextBefore(path)) {
-    // Saved as text before this type was an image: served as before
-    const text = await deps.file(v, path);
-    if (text !== null) return new Response(text, { headers: { "Content-Type": contentType(path), "Cache-Control": FILE_CACHE, "X-Content-Type-Options": "nosniff" } });
-  }
-  const tag = bytes && whole ? await fileTag(bytes, "img\u0000" + v.filesId + "\u0000" + path) : undefined;
+  // Saved as text before this type was an image: served as before
+  const text = !bytes && wasTextBefore(path) ? await deps.file(v, path) : null;
+  const tag = whole && (bytes || text !== null) ? await fileTag(bytes || text!, (bytes ? "img\u0000" : "") + v.filesId + "\u0000" + path) : undefined;
   const same = tag && notModified(request, tag);
   if (same) return same;
+  if (text !== null) return new Response(request.method === "HEAD" ? null : text, { headers: { "Content-Type": contentType(path), "Cache-Control": FILE_CACHE, "X-Content-Type-Options": "nosniff", ...(tag ? { ETag: tag } : {}) } });
   const img = imageBytesResponse(bytes, path, whole ? request.headers.get("Range") : null, tag);
   img.headers.set("X-Content-Type-Options", "nosniff");
   return img;

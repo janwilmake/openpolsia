@@ -14,6 +14,7 @@ import { fakeCompany } from "./app-fakes";
 import { FILE_CACHE, FILE_CACHE_FRONT, fileTag, notModified } from "../src/capabilities/hosting/file-tag";
 import { asksToBeKept } from "../src/capabilities/hosting/app-edge";
 import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
+import { FROZEN, RUNTIMES } from "../src/capabilities/hosting/runtimes/index";
 
 let passed = 0;
 let failed = 0;
@@ -31,8 +32,8 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 type Files = Record<string, string>;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
-function company() {
-  const c = fakeCompany();
+function company(runtime?: string) {
+  const c = fakeCompany(runtime ? { runtimes: { ...RUNTIMES, current: runtime, builds: FROZEN } } : {});
   const deploy = async (name: string, files: Files, goLive = false) => {
     for (const [p, content] of Object.entries(files)) c.write(`apps/${name}/${p}`, content);
     const out = (await c.apps.deploy({ name, goLive }, "acme")) as any;
@@ -149,6 +150,50 @@ await test("a worker's assets folder: before the code as a static app; env.ASSET
     assert.deepEqual([viaSame.status, viaSame.text, viaSame.cc], [304, "", FILE_CACHE_FRONT]);
     const own = await get("shop", "/api/own", { "if-none-match": '"mine"' });
     assert.deepEqual([own.status, own.cc, own.etag, own.text], [200, "public, max-age=600", '"mine"', "own"], "the app's answer as it is");
+  } finally {
+    c.cleanup();
+  }
+});
+
+const ROUTER = `export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/direct.css") return env.ASSETS.fetch(new Request(new URL("/app.css", url), { headers: request.headers }));
+    // As AI-written apps do: the file when there is one, else the router
+    const a = await env.ASSETS.fetch(request);
+    if (a.ok) return a;
+    return new Response("router " + a.status, { status: 404 });
+  }
+};`;
+
+await test("env.ASSETS before r41: the ETag and max-age=0 but never a 304, so an app that takes only ok answers as files still gets the file; from r41 on a 304, as Cloudflare's binding", async () => {
+  for (const runtime of ["r40", RUNTIME_VERSION]) {
+    const { c, deploy, get } = company(runtime);
+    try {
+      await deploy("old", { "wrangler.toml": WRANGLER.replace('run_worker_first = ["/api/*"]', "run_worker_first = true"), "src/index.js": ROUTER, "public/app.css": "h1{color:red}" });
+      const css = await get("old", "/app.css");
+      assert.deepEqual([css.status, css.cc, css.text], [200, FILE_CACHE_FRONT, "h1{color:red}"], runtime);
+      assert.match(css.etag || "", /^"[0-9a-f]{32}"$/);
+      const direct = await get("old", "/direct.css", { "if-none-match": css.etag! });
+      if (runtime === "r40") {
+        assert.deepEqual([direct.status, direct.text], [200, "h1{color:red}"], runtime);
+        const routed = await get("old", "/app.css", { "if-none-match": css.etag! });
+        assert.deepEqual([routed.status, routed.text], [200, "h1{color:red}"], "the returning visitor gets the file, not the router's 404");
+      } else assert.deepEqual([direct.status, direct.text, direct.etag], [304, "", css.etag], runtime);
+    } finally {
+      c.cleanup();
+    }
+  }
+});
+
+await test("a file saved as text before its type was binary (an .ico): an ETag and a 304 too", async () => {
+  const { c, deploy, get } = company();
+  try {
+    await deploy("site", { "index.html": "<h1>Hi</h1>", "favicon.ico": "not base64 ~~~" });
+    const ico = await get("site", "/favicon.ico");
+    assert.deepEqual([ico.status, ico.text, ico.cc], [200, "not base64 ~~~", FILE_CACHE]);
+    assert.match(ico.etag || "", /^"[0-9a-f]{32}"$/);
+    assert.deepEqual([(await get("site", "/favicon.ico", { "if-none-match": ico.etag! })).status, (await get("site", "/favicon.ico", {}, "HEAD")).text], [304, ""]);
   } finally {
     c.cleanup();
   }
