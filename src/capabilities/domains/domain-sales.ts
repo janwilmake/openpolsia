@@ -1033,8 +1033,8 @@ export async function startPurchase(
       if (noVat) {
         // The VAT invoice couldn't be made: nothing charged, the founder pays on Stripe's page (it asks the address); we hear of it
         await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "VAT invoice couldn't be made" });
-        limitNote = "The VAT couldn't be worked out for the saved card (Stripe needs the billing address): the founder pays on this page.";
-        await alertOwner(env, `domain_buy_tax:${o.userId}`, `Domain ${c.domain}: the AI's purchase went to Checkout`, `<p>Its VAT invoice couldn't be made (${escapeHtml(noVat)}); nothing was charged.</p>`, DAY).catch(() => null);
+        limitNote = "The VAT couldn't be worked out for the saved card: the founder pays on this page (Stripe asks the billing address there).";
+        await alertOwner(env, `domain_buy_tax:${o.userId}`, `A domain bought by an AI went to Checkout (first: ${c.domain})`, `<p>Its VAT invoice couldn't be made (${escapeHtml(noVat)}); nothing was charged.</p>`, DAY).catch(() => null);
       } else {
         await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "card declined or needs the founder's confirmation" });
         declined = true;
