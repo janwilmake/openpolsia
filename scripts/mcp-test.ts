@@ -146,6 +146,7 @@ import { shellLoader } from "./bash-fakes";
 import { setPaid } from "./paid-fixture";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, toolAlias, type McpCaller } from "../src/mcp/mcp-tools";
+import { indexedSkills, skillFileText, skillIndexKey, writeSkillIndex } from "../src/platform/skill-index";
 import { textBooleans } from "../src/mcp/arg-help";
 import { PAYWALL_WHY } from "../src/platform/paywall";
 import { OLD_NAMES, SURFACE, UNLISTED } from "../src/mcp/tool-surface";
@@ -282,6 +283,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 // Domains on their way in (deleteCompany waits for them): the table only
 main.exec(readFileSync(join(ROOT, "migrations/0185_domain_transfer_in.sql"), "utf8").split(/^ALTER TABLE/m)[0]);
 main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
+// The companies' own skills (skill-index.ts)
+main.exec(readFileSync(join(ROOT, "migrations/0186_company_skills.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, task_credits INTEGER DEFAULT 50, tasks_used INTEGER DEFAULT 0, subscription_status TEXT DEFAULT 'none',
@@ -500,8 +503,14 @@ const COMPANY_DO = {
       doCalls.push({ company: id, caller, name });
       const deps = depsOf(id);
       await deps.apps.ownDomains().catch(() => ({}));
-      return mcpRunTool(mcpContext(deps, caller), name, args);
+      try {
+        return await mcpRunTool(mcpContext(deps, caller), name, args);
+      } finally {
+        // As company-do.ts syncRepoIndex: the company's own skills to D1
+        await writeSkillIndex(DB, id, await indexedSkills(deps.sql)).catch((e) => console.error("skill index not written", String(e).slice(0, 160)));
+      }
     },
+    companySkillFile: async (name: string, path: string) => skillFileText(depsOf(id).sql, name, path),
     mcpUpload: async (caller: McpCaller, u: any, body: ReadableStream<Uint8Array>) => {
       doCalls.push({ company: id, caller, name: "(upload)" });
       return receiveUpload(depsOf(id), caller, u, body);
@@ -8228,6 +8237,86 @@ await test("skills over MCP: initialize declares the extension and resources; sk
   assert.ok(start.description.length > 50);
   // Without a token: 401, like everything here
   assert.equal((await call(MCP_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "skills/list" }) })).status, 401);
+});
+
+await test("company skills: a company's skills/<name>/ folders are listed over MCP as <slug>--<name> (skills/list, skills/get, resources/list and /read with digests of the bytes), only to its people; whoami and a chat's first call name them with how to read them; the limits", async () => {
+  const init = await initSession(sk.access_token);
+  const sid = init.sid;
+  const write = (title: string, content: string) => sessionTool(sk.access_token, sid, "writeFile", { company: "alpha", title, content });
+  const skill = "---\nname: pricing\ndescription: When to give a discount: our rules for quotes and offers.\n---\n\n# Pricing\n\nNever more than 10% off. See rules.md.\n";
+  const rules = "# Rules\n\nOnly for orders over 500 euro.\n";
+  assert.ok(!(await write("skills/pricing/SKILL.md", skill)).isError);
+  await write("skills/pricing/rules.md", rules);
+  await write("skills/pricing/logo.png", "not text");
+  await write("skills/pricing/big.md", "x".repeat(100_001));
+  // Lenient: a folded description; a skill without one is named to be fixed
+  await write("skills/voice/SKILL.md", "---\nname: voice\ndescription: >\n  How we write:\n  short and warm.\n---\nUse 'we'.\n");
+  await write("skills/broken/SKILL.md", "No frontmatter here.");
+  await write("skills/Bad Name/SKILL.md", "---\ndescription: x\n---\n");
+  await write("skills/no-skill-md/notes.md", "just notes");
+  const listed = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 2, method: "skills/list", params: {} })).json()) as any;
+  assert.equal(listed.result.cacheScope, "private", "the person's own list");
+  const own = listed.result.skills.filter((x: any) => x.uri.includes("--"));
+  assert.deepEqual(own.map((x: any) => x.uri), ["skill://alpha--pricing/SKILL.md", "skill://alpha--voice/SKILL.md"]);
+  assert.deepEqual(listed.result.skills.slice(0, SKILL_NAMES.length).map((x: any) => x.uri), SKILL_NAMES.map((n) => `skill://${n}/SKILL.md`), "ours first, unchanged");
+  const pricing = own[0];
+  assert.deepEqual(pricing.frontmatter, { name: "alpha-pricing", description: "When to give a discount: our rules for quotes and offers." });
+  assert.deepEqual(pricing.resources.map((r: any) => r.uri), ["skill://alpha--pricing/SKILL.md", "skill://alpha--pricing/rules.md"], "text files only, none over 100 KB");
+  assert.equal(own[1].frontmatter.description, "How we write: short and warm.");
+  for (const [r, text] of [[pricing.resources[0], skill], [pricing.resources[1], rules]]) {
+    assert.equal(r.digest, sha256(text));
+    assert.equal(r.size, Buffer.byteLength(text, "utf8"));
+    const read = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: r.uri } })).json()) as any;
+    assert.equal(read.result.contents[0].text, text, `${r.uri}: the bytes as written`);
+    assert.equal(read.result.cacheScope, "private");
+  }
+  const got = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 4, method: "skills/get", params: { uri: pricing.uri } })).json()) as any;
+  assert.deepEqual(got.result.skill, pricing);
+  const res = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 5, method: "resources/list", params: {} })).json()) as any;
+  const entry = res.result.resources.find((r: any) => r.uri === "skill://alpha--pricing/SKILL.md");
+  assert.equal(entry.name, "alpha-pricing");
+  // The names by the Agent Skills rule: lowercase, single hyphens, at most 64
+  for (const x of listed.result.skills) assert.match(x.frontmatter.name, /^[a-z0-9]+(-[a-z0-9]+)*$/), assert.ok(x.frontmatter.name.length <= 64);
+  assert.ok(res.result.resources.some((r: any) => r.uri === "skill://alpha--pricing/rules.md"));
+  const bad = async (token: string, method: string, params: Record<string, unknown>) => ((await (await rpc(token, { jsonrpc: "2.0", id: 6, method, params })).json()) as any).error?.code;
+  assert.equal(await bad(sk.access_token, "resources/read", { uri: "skill://alpha--pricing/big.md" }), -32602, "over the limit: not served");
+  assert.equal(await bad(sk.access_token, "resources/read", { uri: "skill://alpha--pricing/../voice/SKILL.md" }), -32602);
+  assert.equal(await bad(sk.access_token, "resources/read", { uri: "skill://beta--pricing/SKILL.md" }), -32602);
+  // Someone else: none of it
+  const otherList = (await (await rpc(skNone.access_token, { jsonrpc: "2.0", id: 7, method: "skills/list", params: {} })).json()) as any;
+  assert.equal(otherList.result.cacheScope, "public");
+  assert.ok(!otherList.result.skills.some((x: any) => x.uri.includes("--")));
+  assert.equal(await bad(skNone.access_token, "resources/read", { uri: "skill://alpha--pricing/SKILL.md" }), -32602);
+  assert.equal(await bad(skNone.access_token, "skills/get", { uri: "skill://alpha--pricing/SKILL.md" }), -32602);
+  // In every AI: whoami names them, and the one to fix
+  const who = (await sessionTool(sk.access_token, sid, "whoami", { company: "alpha" })).json;
+  assert.deepEqual(who.companySkills.skills.map((x: any) => x.name), ["broken", "pricing", "voice"]);
+  assert.equal(who.companySkills.skills[1].read, "skills/pricing/SKILL.md");
+  assert.match(who.companySkills.skills[0].fix, /no description/);
+  assert.match(who.companySkills.about, /readFile/);
+  const beta = (await sessionTool(sk.access_token, sid, "whoami", { company: "beta" })).json;
+  assert.equal(beta.companySkills, undefined, "another company: its own, none");
+  // A chat's first call on the company: once
+  await DB.prepare(`DELETE FROM mcp_call WHERE company_id = ?`).bind("a1").run();
+  const first = (await sessionTool(sk.access_token, sid, "listFiles", { company: "alpha", folder: "skills/" })).json;
+  assert.ok(first.companySkills, "the first call on it names them");
+  const second = (await sessionTool(sk.access_token, sid, "listFiles", { company: "alpha", folder: "skills/" })).json;
+  assert.equal(second.companySkills, undefined, "not again in the same chat");
+  // A skill folder that goes is gone from the list
+  await sessionTool(sk.access_token, sid, "deleteFile", { company: "alpha", path: "skills/voice/SKILL.md" });
+  const after = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 8, method: "skills/list", params: {} })).json()) as any;
+  assert.deepEqual(after.result.skills.filter((x: any) => x.uri.includes("--")).map((x: any) => x.uri), ["skill://alpha--pricing/SKILL.md"]);
+  // The DO's key changes with any edit
+  const key = skillIndexKey(depsOf("a1").sql);
+  await sessionTool(sk.access_token, sid, "editFile", { company: "alpha", title: "skills/pricing/rules.md", edits: [{ oldText: "500", newText: "600" }] });
+  assert.notEqual(skillIndexKey(depsOf("a1").sql), key);
+  const edited = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 9, method: "skills/list", params: {} })).json()) as any;
+  assert.equal(edited.result.skills.find((x: any) => x.uri === "skill://alpha--pricing/SKILL.md").resources[1].digest, sha256(rules.replace("500", "600")));
+  // Gone again for the checks after this one
+  for (const path of ["skills/pricing/SKILL.md", "skills/pricing/rules.md", "skills/pricing/logo.png", "skills/pricing/big.md", "skills/broken/SKILL.md", "skills/Bad Name/SKILL.md", "skills/no-skill-md/notes.md"]) await sessionTool(sk.access_token, sid, "deleteFile", { company: "alpha", path });
+  const none = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 10, method: "skills/list", params: {} })).json()) as any;
+  assert.equal(none.result.cacheScope, "public");
+  assert.equal((await sessionTool(sk.access_token, sid, "whoami", { company: "alpha" })).json.companySkills, undefined);
 });
 
 await test("readSkill: the skills as a tool for clients without skills over MCP (list, SKILL.md with its files, one file, errors); skill use is counted per connection (declared at initialize, protocol reads, tool reads) for /admin/metrics", async () => {
