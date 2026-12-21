@@ -63,8 +63,10 @@ export async function handleRevenuePage(request: Request, env: Env, url: URL, wa
     return fail(503, "Not available just now: try again in a minute.");
   }
   // None yet (the first one failed, or it is still being computed): a view never asks for one
-  if (!snap) return fail(503, "Not computed yet: the numbers are read from Stripe within a day.");
   const pageUrl = revenueUrl(brand, co.slug);
+  // None yet, or made for another address (the slug or the brand changed
+  // since): not shown until the next run makes one for this page
+  if (!snap || snap.intoto?.subject?.[0]?.name !== pageUrl) return fail(503, "Not computed yet: the numbers are read from Stripe within a day.");
   const res =
     kind === "json"
       ? Response.json(jsonOf(snap, brand, co.name, pageUrl), { headers: { ...HEADERS, "Access-Control-Allow-Origin": "*", "Cache-Control": `public, max-age=${EDGE_SECONDS}` } })
@@ -106,8 +108,8 @@ const shown = (s: Shown | null | undefined) => (s ? e(s.text) : "");
 const plural = (n: string, one: string, many: string) => (n === "1" ? one : many);
 const dayName = (ymd: string) => new Date(ymd + "T00:00:00Z").toLocaleString("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 /** A month's line: closed as of its day; settling or so far */
-const stateText = (mo: RevenueMonth) =>
-  mo.state === "closed" && mo.asOf ? `as of ${dayName(mo.asOf)}` : mo.state === "current" ? "so far" : "settling";
+export const stateText = (mo: RevenueMonth) =>
+  mo.revised ? "revised: later refunds" : mo.state === "closed" && mo.asOf ? `as of ${dayName(mo.asOf)}` : mo.state === "current" ? "so far" : "settling";
 
 function bodyOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUrl: string): string {
   const st = snap.statement;
@@ -130,7 +132,7 @@ function bodyOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUrl: stri
         .map((mo) => `<tr><td>${e(monthName(mo.month))}</td>${apps.map((a) => `<td class="n">${shown(mo.apps.find((x) => x.app === a)?.revenue) || "–"}</td>`).join("")}<td class="n">${shown(mo.other) || "–"}</td></tr>`)
         .join("")}</table><p class="small">Through an app: what the app sold through ${e(brand.name)}'s Stripe API. Other sales: the rest (payment links, invoices, sales from before).</p>`
     : "";
-  return `${head}<p class="small">All amounts and counts are rounded. A month is shown ${SETTLE_DAYS} days after it ends, as of that day: later refunds not shown. Until then, and this month so far, a range.</p>${mrr}${table}${split}${how(snap, brand, pageUrl)}`;
+  return `${head}<p class="small">All amounts and counts are rounded. A month is shown ${SETTLE_DAYS} days after it ends, as of that day: later refunds not shown, unless they pass 10% of it (then a range, revised). Until then, and this month so far, a range.</p>${mrr}${table}${split}${how(snap, brand, pageUrl)}`;
 }
 
 function how(snap: RevenueSnapshot, brand: Brand, pageUrl: string): string {
@@ -141,7 +143,7 @@ function how(snap: RevenueSnapshot, brand: Brand, pageUrl: string): string {
       : `<a href="${e(pageUrl)}.json">Statement</a> (not signed).`;
   const left = [
     st.notCounted.otherCurrencyPayments !== "0" ? `${st.notCounted.otherCurrencyPayments} ${plural(st.notCounted.otherCurrencyPayments, "payment", "payments")} in another currency not counted.` : "",
-    st.notCounted.subscriptionsNotInMrr !== "0" ? `${st.notCounted.subscriptionsNotInMrr} ${plural(st.notCounted.subscriptionsNotInMrr, "subscription", "subscriptions")} not counted in MRR (tiered, metered or fractional prices, another currency, or a discount that couldn't be read).` : "",
+    st.notCounted.subscriptionsNotInMrr !== "0" ? `${st.notCounted.subscriptionsNotInMrr} ${plural(st.notCounted.subscriptionsNotInMrr, "subscription", "subscriptions")} not counted in MRR (less than 14 days old or not paid yet, tiered, metered or fractional prices, another currency, or a discount that couldn't be read).` : "",
     st.notCounted.pausedSubscriptions !== "0" ? `${st.notCounted.pausedSubscriptions} ${plural(st.notCounted.pausedSubscriptions, "subscription", "subscriptions")} paused, not counted.` : ""
   ]
     .filter(Boolean)

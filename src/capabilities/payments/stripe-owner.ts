@@ -393,20 +393,27 @@ export const APP_TAG = "firmkit_app";
 
 /** The app tag taken out of what any caller sends, at any depth
  *  (metadata[firmkit_app], payment_intent_data[metadata][firmkit_app], ...),
- *  and every "unset all metadata" (metadata=, payment_intent_data[metadata]=),
- *  which would drop it, as protectTag does. The names taken out (the proxy
+ *  and, on what carries it (TAG_CARRIERS), every "unset all metadata"
+ *  (metadata=, payment_intent_data[metadata]=), which would drop it. The names taken out (the proxy
  *  lists them in openpolsia-stripped-params). */
-export function protectAppTag(list: URLSearchParams): string[] {
+export function protectAppTag(list: URLSearchParams, path: string): string[] {
   const out: string[] = [];
+  const carrier = TAG_CARRIERS.test(path);
   for (const name of [...list.keys()]) {
     const p = nameParts(name);
     const m = p.indexOf("metadata");
-    if (m < 0 || (m < p.length - 1 && p[m + 1] !== APP_TAG)) continue;
+    // The tag itself everywhere; a bare or empty metadata (which clears it)
+    // only on what carries it: elsewhere it does what Stripe says
+    if (m < 0 || (m < p.length - 1 ? p[m + 1] !== APP_TAG : !carrier)) continue;
     list.delete(name);
     if (!out.includes(name)) out.push(name);
   }
   return out;
 }
+
+/** What carries an app's tag (stripe-proxy.ts APP_SALES, and the charges
+ *  and invoices the revenue reads it from), made or changed */
+const TAG_CARRIERS = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|subscriptions|subscription_schedules|invoices|charges)(\/[^/]+)?$/;
 
 /** Stripe's creates that take metadata, and so the tag. */
 const TAGGED =

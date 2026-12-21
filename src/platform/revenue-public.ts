@@ -35,6 +35,8 @@ export const FROZEN_KEY = "revenuePublicFrozen";
 /** The last run that worked: kept when the switch goes off, so turning it
  *  on again within the hour doesn't read Stripe again */
 export const LAST_OK_KEY = "revenuePublicLastOk";
+/** Bumped by every clear (revenueClear): a run that began before it keeps nothing */
+export const GEN_KEY = "revenuePublicGen";
 /** Turned on within this long of a run that worked: no new run (the daily one comes) */
 export const ON_AGAIN_MS = 3600_000;
 /** After a failure, no new try for this long (the switch, the daily run) */
@@ -54,7 +56,7 @@ export const revenueUrl = (brand: Brand, slug: string) => `https://${brand.siteD
 
 /** What the owner reads (and agrees to) before it goes on; kept with the switch */
 export const revenueConfirmText = (url: string) =>
-  `Anyone can then see this company's revenue at ${url}: per month for the last 12 months, split per app, by app name, its MRR and its number of paying customers, read by us from its Stripe account every day. Totals only, rounded; built so single payments or customers can't be worked out: amounts rounded to 2 significant figures, counts in bands, a month shown ${SETTLE_DAYS} days after it ends and then not changed (later refunds not shown), the current month as a range, MRR once a month, and a range wherever fewer than ${MIN_CUSTOMERS} paying customers, or one or two of them, make up most of a month, its MRR or an app's part. Turn it off here at any time: the page goes at once.`;
+  `Anyone can then see this company's revenue at ${url}: per month for the last 12 months, split per app, by app name, its MRR and its number of paying customers, read by us from its Stripe account every day. Totals only, rounded; single payments or customers are made hard to work out: amounts rounded to 2 significant figures, counts in bands, a month shown ${SETTLE_DAYS} days after it ends and then not changed (later refunds not shown, unless they pass 10% of it: then a range, revised), the current month as a range, months that closed before it was last turned on as ranges, MRR once a month, and a range wherever fewer than ${MIN_CUSTOMERS} paying customers make up a month, its MRR or an app's part, or one of them more than 20% of it, or two more than 35%. Someone who buys in the same month can still narrow down what others paid. Turn it off here at any time: the page goes at once.`;
 
 /** Before migration 0190 there is none: off everywhere */
 const missing = (e: unknown) => /no such table: revenue_public/i.test(String((e as Error)?.message ?? e));
@@ -147,6 +149,7 @@ async function computeAndKeep(env: Env, companyId: string, storage: Storage, now
   // Turned on again within the hour of a run that worked: the daily run reads it
   const lastOk = (await storage.get(LAST_OK_KEY)) as string | undefined;
   if (why === "on" && lastOk && nowMs - Date.parse(lastOk) < ON_AGAIN_MS) return { skipped: true, lastOk };
+  const gen = ((await storage.get(GEN_KEY)) as number | undefined) ?? 0;
   const was = ((await storage.get(STATE_KEY)) as RevenueState | undefined) ?? { triedAt: null, failedAt: null, error: null, computedAt: null };
   if (was.failedAt && nowMs - Date.parse(was.failedAt) < RETRY_AFTER_FAILURE_MS) return { error: was.error || "failed", wait: true };
   const now = new Date(nowMs).toISOString();
@@ -158,7 +161,9 @@ async function computeAndKeep(env: Env, companyId: string, storage: Storage, now
     const brand = brandOf(co.brand);
     const sources = await sourcesOf(env, companyId, nowMs);
     const frozenBefore = ((await storage.get(FROZEN_KEY)) as RevenueFrozen | undefined) ?? null;
-    const out = await computeRevenue({ slug: co.slug, sources, nowMs, frozen: frozenBefore, get: (path, params, account) => platformCall(env, "live", "GET", path, params, account ? { account } : {}) });
+    // Shown before (a run worked) but nothing frozen now: the switch went on
+    // again (or a new owner); months that closed before now only as ranges
+    const out = await computeRevenue({ slug: co.slug, sources, nowMs, frozen: frozenBefore, since: !frozenBefore && lastOk ? nowMs : 0, get: (path, params, account) => platformCall(env, "live", "GET", path, params, account ? { account } : {}) });
     statement = out.statement;
     frozen = out.frozen;
     snap = await signedSnapshot(statement, { page: revenueUrl(brand, co.slug), operator: brand.siteDomain }, await revenueSigner(env, brand.siteDomain));
@@ -173,6 +178,9 @@ async function computeAndKeep(env: Env, companyId: string, storage: Storage, now
     await clearRevenueStorage(storage);
     return { off: true };
   }
+  // Cleared since this run began (off, a handover): keep nothing. Checked
+  // right before writing, nothing that waits on D1 in between
+  if ((((await storage.get(GEN_KEY)) as number | undefined) ?? 0) !== gen) return { off: true };
   // Closed months and the month's MRR: frozen from now on
   if (frozen) await storage.put(FROZEN_KEY, frozen);
   else await storage.delete(FROZEN_KEY);
@@ -187,6 +195,8 @@ async function computeAndKeep(env: Env, companyId: string, storage: Storage, now
  *  frozen months and the last try's state go, so the owner's card never
  *  speaks of numbers the page doesn't show. LAST_OK_KEY stays (ON_AGAIN_MS). */
 export async function clearRevenueStorage(storage: Storage): Promise<void> {
+  // First the generation: a run still reading Stripe sees it and keeps nothing
+  await storage.put(GEN_KEY, (((await storage.get(GEN_KEY)) as number | undefined) ?? 0) + 1);
   for (const key of [SNAPSHOT_KEY, FROZEN_KEY, STATE_KEY]) await storage.delete(key);
 }
 

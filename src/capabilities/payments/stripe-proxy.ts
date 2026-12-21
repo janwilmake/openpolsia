@@ -782,12 +782,6 @@ function refundTarget(lists: URLSearchParams[]): string | null {
   return null;
 }
 
-/** When the app tag (firmkit_app) shipped: set to the deploy time in the
- *  release commit (or the var APP_TAG_RELEASE, which wins). For 24 hours
- *  after it a request with an Idempotency-Key gets no tag, so a retry of a
- *  request first sent before the release sends Stripe the same form. */
-export const APP_TAG_RELEASE = "2026-12-22T12:00:00Z";
-export const appTagsIdempotent = (nowMs: number, release = APP_TAG_RELEASE) => nowMs >= (Date.parse(release) || Date.parse(APP_TAG_RELEASE)) + 864e5;
 /** Stripe's most metadata keys on one object */
 const STRIPE_METADATA_KEYS = 50;
 /** The metadata keys a form sets at one place (metadata, payment_intent_data[metadata], ...) */
@@ -890,7 +884,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   // On the founder's own account the company's tag is ours alone (set below)
   if (founders) for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectTag(list)) if (!stripped.includes(name)) stripped.push(name);
   // ... and which app made it is ours alone, on every account (set below)
-  for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectAppTag(list)) if (!stripped.includes(name)) stripped.push(name);
+  for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectAppTag(list, path)) if (!stripped.includes(name)) stripped.push(name);
   const lists = [query.params, ...(body ? [body] : [])];
   const refused = refusedParam(method, path, lists);
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
@@ -952,19 +946,23 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   // where Stripe passes metadata on, so its payments count as that app's in
   // the company's public revenue (payments/revenue.ts). Only what sells.
   // Untagged (the sale counts as "other"): a schedule made from a
-  // subscription (Stripe takes nothing else then), a request with an
-  // Idempotency-Key in the release's first day (a retry of one sent before
-  // must send the same form), a place that already has Stripe's 50 keys, and
-  // a payment link whose prices couldn't be read (not a reason to refuse it)
-  const idemKey = request.headers.get("idempotency-key");
-  if (app && method === "POST" && body && APP_SALES.test(path) && !(path === "/v1/subscription_schedules" && body.has("from_subscription")) && !(idemKey && !appTagsIdempotent(Date.now(), (env as { APP_TAG_RELEASE?: string }).APP_TAG_RELEASE || APP_TAG_RELEASE))) {
+  // subscription (Stripe takes nothing else then), a place that already has
+  // Stripe's 50 keys, and a payment link whose prices couldn't be read (not
+  // a reason to refuse it). A retry Stripe refuses as another request under
+  // the same Idempotency-Key (first sent untagged): sent again untagged, below
+  const appTagged: string[] = [];
+  if (app && method === "POST" && body && APP_SALES.test(path) && !(path === "/v1/subscription_schedules" && body.has("from_subscription"))) {
     let places: string[] = [];
     try {
       places = sharedPlaces ?? (await metadataPlaces(env, path, body, { accountId: k.accountId!, mode: k.mode }));
     } catch {
       console.error("app tag not set", path);
     }
-    for (const at of places) if (metadataKeys(body, at) < STRIPE_METADATA_KEYS) body.set(`${at}[${APP_TAG}]`, app);
+    for (const at of places) {
+      if (metadataKeys(body, at) >= STRIPE_METADATA_KEYS) continue;
+      body.set(`${at}[${APP_TAG}]`, app);
+      appTagged.push(`${at}[${APP_TAG}]`);
+    }
   }
   // The first live write on the founder's own account, once it is tagged:
   // the company shares from now on (nobody joins until it has its own). A
@@ -989,15 +987,23 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   }
   if (body) headers["content-type"] = "application/x-www-form-urlencoded";
   const qs = query.params.toString();
-  let res: Response;
-  try {
-    res = await fetch(`https://api.stripe.com${path}${qs ? "?" + qs : ""}`, {
+  const send = () =>
+    fetch(`https://api.stripe.com${path}${qs ? "?" + qs : ""}`, {
       method,
       headers,
       body: body ? body.toString() : undefined,
       redirect: "manual",
       signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs)
     });
+  let res: Response;
+  try {
+    res = await send();
+    // The app tag made a retry differ from its first send (one sent before
+    // the tag, or untagged then): once more without it, as first sent
+    if (appTagged.length && idem && res.status === 400 && ((await res.clone().json().catch(() => null)) as { error?: { type?: string } } | null)?.error?.type === "idempotency_error") {
+      for (const name of appTagged) body!.delete(name);
+      res = await send();
+    }
   } catch {
     return logged(env, caller, k, method, path, stripeError(502, "Stripe couldn't be reached. Try again.", { type: "api_error" }), started);
   }

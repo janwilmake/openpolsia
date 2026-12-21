@@ -26,17 +26,23 @@
 // conversion); a payment that settled in another currency isn't counted.
 //
 // Privacy (PRIVACY_RULE, the owner's confirm text and /privacy say the
-// same): totals only, rounded; built so single payments or customers can't
-// be worked out, also by comparing one day's numbers with the next:
+// same): totals only, rounded; single payments or customers are made hard
+// to work out, also by comparing one day's numbers with the next (someone
+// who buys in the same month can still narrow it down):
 // - a month is published 10 days after it ends (late SEPA, ACH and Bacs
 //   payments, late captures) and then frozen in the company's object
 //   (RevenueFrozen): never computed again, so a later refund or dispute
-//   doesn't show; until then (the current month, an unsettled one) a range;
-// - MRR once a month, taken at the first run of the month and frozen;
+//   doesn't show; until then (the current month, an unsettled one) a range.
+//   Refunds and disputes after that are added up per month: past 10% of
+//   the published value the month becomes a range marked "revised";
+// - months that closed before the switch went on again (or before another
+//   default currency) are ranges: never exact after the fact;
+// - MRR once a month, taken at the first run of the month and frozen; only
+//   subscriptions that paid an invoice and were active 14 days before;
 // - every amount rounded to 2 significant figures, every count a band;
-// - a range wherever fewer than 5 people make it up, or the largest holds
-//   more than half of it, or the top two more than 80% (dominance): a
-//   month, an app's part (then every part of that month), MRR.
+// - exact only when 5 or more people make it up, the largest holds at most
+//   20% and the top two at most 35% (dominance); else a range: a month,
+//   an app's part (then every part of that month), MRR.
 //
 // In the second part (late-part.ts): a visit never loads this.
 import { KEYS_PATH, signStatement, signingKey } from "../hosting/app-provenance";
@@ -55,8 +61,12 @@ export const REVENUE_MONTHS = 12;
 /** A month is closed (published, then frozen) this many days after it ends */
 export const SETTLE_DAYS = 10;
 /** Dominance: a range when the largest person holds more than this share, or the top two more than the next */
-export const DOMINANT_ONE = 0.5;
-export const DOMINANT_TWO = 0.8;
+export const DOMINANT_ONE = 0.2;
+export const DOMINANT_TWO = 0.35;
+/** A frozen month whose later refunds and disputes pass this share of its published value: a range, "revised" */
+export const REVISED_SHARE = 0.1;
+/** MRR counts a subscription only when it was active this many days before the day MRR is taken */
+export const MRR_MIN_AGE_DAYS = 14;
 /** The metadata key the platform sets on what an app makes through the
  *  Stripe API (stripe-proxy.ts); also the agreed field for any other
  *  platform path that charges for an app (Open Access top-ups) */
@@ -66,11 +76,11 @@ export const RANGE_BOUNDS = [100, 500, 1000] as const;
 /** Pages of 100 read per list and account. More payments or subscriptions:
  *  the snapshot fails (the old one stays). Invoices only name the app: past
  *  their limit the rest counts as "other". */
-export const REVENUE_LIMITS = { chargePages: 50, invoicePages: 50, subscriptionPages: 20, disputePages: 10, coupons: 50 };
+export const REVENUE_LIMITS = { chargePages: 50, invoicePages: 50, subscriptionPages: 20, disputePages: 10, refundPages: 20, coupons: 50, paidChecks: 200 };
 
 export const COUNTED =
-  "Payments made in each month that went through, minus what was refunded and disputes lost on them by the day the month was closed, valued at their balance transaction in the Stripe account's default currency (Stripe's own conversion). Payments that settled in another currency are not counted. Paying customers: the people with a payment kept in that month, one per Stripe customer, billing email or card. MRR: active subscriptions on the day it was taken, including those set to cancel at the end of their period, after their discounts; past-due, unpaid, trialing and paused subscriptions are not counted, nor prices that are tiered, metered or in fractions of a cent.";
-export const PRIVACY_RULE = `Totals only, rounded; built so single payments or customers can't be worked out. A month is shown ${SETTLE_DAYS} days after it ends and then not changed (later refunds not shown); the current month as a range. MRR once a month, as on the 1st. Amounts rounded to 2 significant figures; counts in bands (5–9, 10–19, 20–49, 50–99, 100–199, then rounded). A range wherever fewer than ${MIN_CUSTOMERS} paying customers, or one or two of them, make up most of it: a month, its MRR, or an app's part (then every part of that month).`;
+  "Payments made in each month that went through, minus what was refunded and disputes lost on them by the day the month was closed, valued at their balance transaction in the Stripe account's default currency (Stripe's own conversion). Payments that settled in another currency are not counted. Paying customers: the people with a payment kept in that month, one per Stripe customer, billing email or card. MRR: active subscriptions on the day it was taken that paid an invoice and were active 14 days before, including those set to cancel at the end of their period, after their discounts; past-due, unpaid, trialing, paused and newer subscriptions are not counted, nor prices that are tiered, metered or in fractions of a cent.";
+export const PRIVACY_RULE = `Totals only, rounded; single payments or customers are made hard to work out, though someone who buys in the same month can narrow it down. A month is shown ${SETTLE_DAYS} days after it ends and then not changed (later refunds not shown, unless they pass 10% of it: then a range, revised); the current month as a range; months that closed before it was last turned on as ranges. MRR once a month, as on the 1st. Amounts rounded to 2 significant figures; counts in bands (5–9, 10–19, 20–49, 50–99, 100–199, then rounded). A range wherever fewer than ${MIN_CUSTOMERS} paying customers make it up, or one of them more than 20% of it, or two more than 35%: a month, its MRR, or an app's part (then every part of that month).`;
 
 /** An amount as published: rounded to 2 significant figures (in the
  *  currency's smallest unit, like Stripe), or a range */
@@ -84,6 +94,8 @@ export interface RevenueMonth {
   state: "closed" | "settling" | "current";
   /** closed: the day it was closed (YYYY-MM-DD); later refunds not shown */
   asOf?: string;
+  /** closed, then refunds and disputes passed 10% of it: shown as a range since */
+  revised?: true;
   revenue: Shown;
   /** A band: "0", "fewer than 5", "5–9", ..., "100–199", then rounded ("1,200") */
   customers: string;
@@ -150,7 +162,15 @@ export interface RevenueSnapshot {
  *  default currency starts it over. */
 export interface RevenueFrozen {
   currency: string;
-  months: Record<string, { shown: RevenueMonth; otherCurrency: number }>;
+  /** Months that closed before this time (ms) were frozen as ranges: the
+   *  switch went on again, or another default currency (never exact after
+   *  the fact). 0: from the first time it was on */
+  since: number;
+  /** Refunds and disputes after a month was frozen are read up to here (unix s) */
+  adjustedTo: number;
+  /** value, parts (app, "" for other): what was published, exact (never
+   *  published as such); later: refunds and disputes since */
+  months: Record<string, { shown: RevenueMonth; otherCurrency: number; value: number; parts: Record<string, number>; later: number }>;
   mrr: { month: string; shown: RevenueStatement["mrr"]; notInMrr: number; paused: number } | null;
 }
 
@@ -179,7 +199,7 @@ const monthStart = (month: string): number => {
   return Date.UTC(y, m - 1, 1) / 1000;
 };
 
-/** More than half by one, or more than 80% by two (of what is positive) */
+/** More than 20% by one, or more than 35% by two (of what is positive) */
 export function dominated(perPerson: Iterable<number>): boolean {
   const v = [...perPerson].filter((x) => x > 0).sort((a, b) => b - a);
   const total = v.reduce((t, x) => t + x, 0);
@@ -379,7 +399,7 @@ async function subscriptionMonthly(s: any, currency: string, nowSec: number, get
 /** The statement: read with `get` (Stripe as the platform), nothing
  *  written. `frozen`: what the company's object kept (closed months, the
  *  month's MRR), used as it is; the answer has it with what closed now. */
-export async function computeRevenue(o: { slug: string; sources: RevenueSource[]; get: StripeGet; nowMs: number; frozen?: RevenueFrozen | null }): Promise<{ statement: RevenueStatement; frozen: RevenueFrozen | null }> {
+export async function computeRevenue(o: { slug: string; sources: RevenueSource[]; get: StripeGet; nowMs: number; frozen?: RevenueFrozen | null; since?: number }): Promise<{ statement: RevenueStatement; frozen: RevenueFrozen | null }> {
   const { months, current } = revenueWindow(o.nowMs);
   const nowSec = Math.floor(o.nowMs / 1000);
   const today = new Date(o.nowMs).toISOString().slice(0, 10);
@@ -392,17 +412,25 @@ export async function computeRevenue(o: { slug: string; sources: RevenueSource[]
   };
   const stateOf = (m: string): RevenueMonth["state"] => (m === current ? "current" : o.nowMs >= closesAt(m) ? "closed" : "settling");
   if (!o.sources.length) {
-    const none = (month: string): RevenueMonth => ({ month, state: stateOf(month), revenue: { kind: "rounded", amount: 0, text: "0" }, customers: "0", apps: [], other: null });
+    const none = (month: string): RevenueMonth => ({ month, state: stateOf(month), revenue: { kind: "rounded", amount: 0, text: "0" }, customers: stateOf(month) === "closed" ? "0" : FEWER, apps: [], other: null });
     return { statement: { ...base, currency: null, months: [...months, current].map(none), mrr: null, notCounted: { otherCurrencyPayments: "0", subscriptionsNotInMrr: "0", pausedSubscriptions: "0" } }, frozen: null };
   }
   // The default currency: the company's own account's (the first source)
   const acct = await o.get(`/v1/accounts/${o.sources[0].account}`, {});
   const currency = String(acct?.default_currency || "").toLowerCase();
   if (!/^[a-z]{3}$/.test(currency)) throw new Error("The Stripe account has no default currency yet.");
-  // What was frozen, in this currency and window (another currency: over again)
+  // What was frozen, in this currency and window. Another currency: over
+  // again, and months that closed before now only as ranges (as after the
+  // switch went on again: o.since)
   const kept = o.frozen && o.frozen.currency === currency ? o.frozen : null;
-  const frozen: RevenueFrozen = { currency, months: {}, mrr: kept?.mrr ?? null };
-  for (const m of months) if (kept?.months[m]) frozen.months[m] = kept.months[m];
+  const since = kept ? (kept.since ?? 0) : o.frozen ? o.nowMs : (o.since ?? 0);
+  const frozen: RevenueFrozen = { currency, since, adjustedTo: kept?.adjustedTo ?? nowSec, months: {}, mrr: kept?.mrr ?? null };
+  for (const m of months) if (kept?.months[m]) frozen.months[m] = { ...kept.months[m], parts: { ...kept.months[m].parts }, later: kept.months[m].later ?? 0 };
+  const frozenBefore = new Set(Object.keys(frozen.months));
+  const monthOfFrozen = (created: unknown) => {
+    const m = monthOf(Number(created));
+    return frozenBefore.has(m) ? m : null;
+  };
   // Read only from the first month that isn't frozen (at least the current one)
   const open = [...months.filter((m) => !frozen.months[m]), current];
   const start = monthStart(open[0]);
@@ -414,8 +442,19 @@ export async function computeRevenue(o: { slug: string; sources: RevenueSource[]
   const otherCurrency = new Map<string, number>();
   let notInMrr = 0;
   let paused = 0;
+  let paidChecks = 0;
   const perSubscriber = new Map<string, number>();
   const coupons = new Map<string, Promise<Coupon | null>>();
+  // MRR counts what had been running and paying for 14 days by its day
+  const mrrCutoff = nowSec - MRR_MIN_AGE_DAYS * 86400;
+  /** Paid an invoice of more than 0: its latest, else one of its last 3 paid */
+  const paidOnce = async (s: any, account: string): Promise<boolean> => {
+    const last = objOr(s.latest_invoice);
+    if (last?.status === "paid" && int(last.amount_paid) > 0) return true;
+    if (++paidChecks > REVENUE_LIMITS.paidChecks) return false;
+    const r = await o.get("/v1/invoices", { subscription: s.id, status: "paid", limit: 3 }, account).catch(() => null);
+    return (r?.data || []).some((inv: any) => inv?.status === "paid" && int(inv.amount_paid) > 0);
+  };
 
   for (const src of o.sources) {
     const its = src.its || (() => true);
@@ -468,15 +507,39 @@ export async function computeRevenue(o: { slug: string; sources: RevenueSource[]
       const app = appTagOf(ch.metadata) || appOfPayment.get(idOf(ch.payment_intent) || "") || appOfPayment.get(ch.id) || null;
       sales.push({ month, value, person: people.add(personKeys(ch, src.account)), app });
     }
+    // Refunds and disputes since the last run on payments of months frozen
+    // before it: added up per month (past 10% of it: a range, revised)
+    if (frozenBefore.size && frozen.adjustedTo < nowSec) {
+      const window = { gte: frozen.adjustedTo, lt: nowSec };
+      const later = (ch: any, amount: number) => {
+        const m = ch && typeof ch === "object" && its(ch) ? monthOfFrozen(ch.created) : null;
+        if (m && amount > 0) frozen.months[m].later += amount;
+      };
+      for (const r of await listAll(o.get, "/v1/refunds", { created: window, expand: ["data.charge", "data.balance_transaction"] }, src.account, REVENUE_LIMITS.refundPages, "refunds")) {
+        if (r?.object !== "refund" || r.status === "failed" || r.status === "canceled") continue;
+        const bt = objOr(r.balance_transaction);
+        const amount = bt && String(bt.currency || "").toLowerCase() === currency ? Math.abs(int(bt.amount)) : String(r.currency || "").toLowerCase() === currency ? int(r.amount) : 0;
+        later(objOr(r.charge), amount);
+      }
+      for (const d of await listAll(o.get, "/v1/disputes", { created: window, expand: ["data.charge"] }, src.account, REVENUE_LIMITS.disputePages, "disputes")) {
+        if (d?.object !== "dispute" || d.status === "won") continue;
+        later(objOr(d.charge), String(d.currency || "").toLowerCase() === currency ? int(d.amount) : 0);
+      }
+    }
     // MRR, once a month: active subscriptions in the default currency, after
-    // discounts (the subscription's and each item's; Stripe gives coupons by id)
+    // discounts (the subscription's and each item's; Stripe gives coupons by
+    // id); only those that paid an invoice and were active 14 days before
     if (!needMrr) continue;
     const subs = (
-      await listAll(o.get, "/v1/subscriptions", { status: "active", expand: ["data.discounts", "data.items.data.discounts"] }, src.account, REVENUE_LIMITS.subscriptionPages, "active subscriptions")
+      await listAll(o.get, "/v1/subscriptions", { status: "active", expand: ["data.discounts", "data.items.data.discounts", "data.latest_invoice"] }, src.account, REVENUE_LIMITS.subscriptionPages, "active subscriptions")
     ).filter((s) => s?.object === "subscription" && s.status === "active" && its(s));
     for (const s of subs) {
       if (s.pause_collection) {
         paused++;
+        continue;
+      }
+      if (!(Number(s.start_date || s.created) <= mrrCutoff && (!s.trial_end || Number(s.trial_end) <= mrrCutoff) && (await paidOnce(s, src.account)))) {
+        notInMrr++;
         continue;
       }
       const monthly = await subscriptionMonthly(s, currency, nowSec, o.get, src.account, coupons);
@@ -495,17 +558,17 @@ export async function computeRevenue(o: { slug: string; sources: RevenueSource[]
     for (const s of list) m.set(people.of(s.person), (m.get(people.of(s.person)) || 0) + s.value);
     return m;
   };
-  /** A range: fewer than 5 people with something kept, or one or two of them most of it */
+  /** A range: fewer than 5 people with something kept, or one or two of them too much of it (dominated) */
   const thin = (list: Sale[]) => {
     const per = byPerson(list);
     const n = [...per.values()].filter((v) => v > 0).length;
     return (n > 0 && n < MIN_CUSTOMERS) || dominated(per.values());
   };
-  const monthOut = (month: string, state: RevenueMonth["state"]): RevenueMonth => {
+  const monthOut = (month: string, state: RevenueMonth["state"], forceRange = false) => {
     const these = sales.filter((s) => s.month === month);
     const n = [...byPerson(these).values()].filter((v) => v > 0).length;
     const total = these.reduce((t, s) => t + s.value, 0);
-    const ranged = state !== "closed" || thin(these);
+    const ranged = forceRange || state !== "closed" || thin(these);
     // Its parts: each app, then the rest; one part a range: every part
     const parts = new Map<string | null, Sale[]>();
     for (const s of these) parts.set(s.app, [...(parts.get(s.app) || []), s]);
@@ -513,24 +576,42 @@ export async function computeRevenue(o: { slug: string; sources: RevenueSource[]
     const partsRanged = ranged || [...parts.values()].some(thin);
     const sum = (list: Sale[]) => list.reduce((t, s) => t + s.value, 0);
     const rest = parts.get(null);
-    return {
+    const shown: RevenueMonth = {
       month,
       state,
       ...(state === "closed" ? { asOf: today } : {}),
       revenue: show(total, ranged),
-      customers: countText(n),
+      // An open month: never fewer than 5 told apart from none
+      customers: state === "closed" ? countText(n) : n < MIN_CUSTOMERS ? FEWER : countText(n),
       // An app's parts only when the month has one (else it is all "other")
       apps: apps.map((app) => ({ app, revenue: show(sum(parts.get(app)!), partsRanged) })),
       other: apps.length && rest ? show(sum(rest), partsRanged) : null
     };
+    const exact: Record<string, number> = {};
+    for (const [app, list] of parts) exact[app ?? ""] = sum(list);
+    return { shown, value: total, parts: exact };
+  };
+  /** A frozen month whose later refunds and disputes passed 10% of it: ranges, revised */
+  const revised = (f: RevenueFrozen["months"][string]): RevenueMonth => {
+    if (!(f.later > f.value * REVISED_SHARE)) return f.shown;
+    const r = (v: number) => rangeOf(Math.max(0, v), currency);
+    return {
+      ...f.shown,
+      revised: true,
+      revenue: r(f.value - f.later),
+      apps: f.shown.apps.map((a) => ({ app: a.app, revenue: r(f.parts[a.app] ?? 0) })),
+      other: f.shown.other ? r(f.parts[""] ?? 0) : null
+    };
   };
   const shown = [...months, current].map((m) => {
-    if (frozen.months[m]) return frozen.months[m].shown;
+    if (frozen.months[m]) return revised(frozen.months[m]);
     const state = stateOf(m);
-    const out = monthOut(m, state);
-    if (state === "closed") frozen.months[m] = { shown: out, otherCurrency: otherCurrency.get(m) || 0 };
-    return out;
+    // Closed before the switch went on again (or another currency): a range
+    const out = monthOut(m, state, state === "closed" && closesAt(m) < frozen.since);
+    if (state === "closed") frozen.months[m] = { shown: out.shown, otherCurrency: otherCurrency.get(m) || 0, value: out.value, parts: out.parts, later: 0 };
+    return out.shown;
   });
+  frozen.adjustedTo = nowSec;
   if (needMrr) {
     const subscribers = perSubscriber.size;
     const total = [...perSubscriber.values()].reduce((t, v) => t + v, 0);
