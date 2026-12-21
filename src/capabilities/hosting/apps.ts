@@ -1863,7 +1863,7 @@ export interface AppsHostOptions {
   /** An app was deleted for good (purged from the trash): release what
    *  lives outside this DO (its custom domains, payment keys and rules,
    *  files in R2, analytics). */
-  onAppDeleted?: (name: string, deletedAt?: string) => void;
+  onAppDeleted?: (name: string, deletedAt?: string, key?: string) => void;
   /** The live crons changed (the next alarm may have to come earlier). */
   onCronsChanged?: () => void;
   /** Send a promote's changed pages to IndexNow (submitIndexNow in
@@ -3588,11 +3588,11 @@ export class CompanyApps {
    *  with the most credit. Null: no app has it. */
   private async openAccessReport(): Promise<unknown> {
     const companyId = await this.o.companyId();
-    const apps: { app: string; env: AppEnv; ref: { companyId: string; key: string; env: AppEnv; region?: "eu" } }[] = [];
+    const apps: { app: string; env: AppEnv; ref: { companyId: string; key: string; env: AppEnv; inc: string; region?: "eu" } }[] = [];
     for (const a of this.sql.exec("SELECT * FROM app ORDER BY name").toArray() as unknown as AppRow[]) {
       for (const env of ["production", "preview"] as const) {
         const v = this.version(env === "preview" ? a.preview_version : a.production_version);
-        if (v?.kind === "worker" && this.configOf(v)?.open) apps.push({ app: a.name, env, ref: { companyId, key: a.facet_key || a.name, env, ...this.regionPart() } });
+        if (v?.kind === "worker" && this.configOf(v)?.open) apps.push({ app: a.name, env, ref: { companyId, key: a.facet_key || a.name, env, inc: a.created_at, ...this.regionPart() } });
       }
     }
     if (!apps.length || !this.o.env) return null;
@@ -4893,6 +4893,9 @@ export class CompanyApps {
       const t = validAppName(name) ? inTrash(this.sql, "app", name) : undefined;
       return { error: t ? `${name} is already in the trash (id ${t.id}).` : noApp(name) };
     }
+    // Callers' unused Open Access credit: refunded first (their money)
+    const credit = await this.openCreditBlock(a);
+    if (credit) return { error: credit };
     // What stops with it (asked before it goes; a failed check doesn't stop the delete)
     const warnings = await this.deleteWarnings(a).catch(() => [] as string[]);
     // It may have changed while that was checked
@@ -4919,6 +4922,19 @@ export class CompanyApps {
         `${name} is offline now and in the trash until ${item.purgeAt.slice(0, 10)}: its code, data and files are kept, and restoreFromTrash {id: "${item.id}"} brings it back as it was. ` +
         `After ${TRASH_DAYS} days it is deleted for good. Tell the founder in one line${warnings.length ? ", and tell them what the warnings say" : ""}.`
     };
+  }
+
+  /** An app with "open" (now or before) whose callers have unused credit:
+   *  what the founder refunds first (app-open-pages.ts openCreditLeft).
+   *  A check that fails refuses too: it is the callers' money. */
+  private async openCreditBlock(a: AppRow): Promise<string | null> {
+    const env = this.o.env;
+    if (!env?.DB || !env.APP_OPEN) return null;
+    try {
+      return (await (await late()).openCreditLeft(env, await this.o.companyId(), a.facet_key || a.name))?.text ?? null;
+    } catch (e) {
+      return `The app's callers' prepaid credit couldn't be checked (${String((e as Error)?.message || e).slice(0, 120)}); try again in a minute.`;
+    }
   }
 
   /** What stops when this app goes, for the founder: a live custom domain,
@@ -5070,7 +5086,7 @@ export class CompanyApps {
     }
     this.removeAppData(row, { before: deletedAt }); // (later ones are for the next app of the name)
     try {
-      this.o.onAppDeleted?.(row.name, deletedAt);
+      this.o.onAppDeleted?.(row.name, deletedAt, row.facet_key || row.name);
     } catch (e) {
       console.error("apps: onAppDeleted failed", String(e).slice(0, 200));
     }

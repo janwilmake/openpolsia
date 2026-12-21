@@ -159,7 +159,7 @@ import { hitFrom, visitorHash } from "../analytics/analytics";
 import { handleStaticSignup, withSavedForms, type SaveOldForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 import { companyDo } from "../../platform/company-region";
-import { openCall, type OpenHooks } from "./app-open-gate";
+import { openCall, withoutKeyCookie, type OpenHooks } from "./app-open-gate";
 import { OPEN_PREFIX } from "./app-open-config";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
@@ -859,7 +859,8 @@ export class AppEdge {
               crashed = res.headers.has(FRONT_CRASHED);
               return res;
             };
-            return open ? openCall(env, target, open, request, req, go, this.openHooks, (o) => (timing.open = o)) : go(req);
+            // (without "open", a key cookie it left behind never reaches the app)
+            return open ? openCall(env, target, open, request, req, go, this.openHooks, (o) => (timing.open = o)) : go(withoutKeyCookie(req));
           },
           forms: (html, page) => withSavedForms(this.saveOldForms, html, page),
           signup: (req) =>

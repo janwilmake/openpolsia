@@ -913,7 +913,8 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
 /** The agents' top-ups switch of one company on /billing (billing.ts agentPayHTML) */
 async function agentPayView(db: D1Database, companyId: string, userId: string) {
   const [row, w] = await Promise.all([
-    db.prepare(`SELECT month_max_cents, consented_at FROM open_autopay WHERE company_id = ?`).bind(companyId).first<{ month_max_cents: number; consented_at: string | null }>(),
+    // On only while the person who turned it on owns the company (their card)
+    db.prepare(`SELECT a.month_max_cents, a.consented_at FROM open_autopay a JOIN "company" c ON c.id = a.company_id AND c.user_id = a.user_id WHERE a.company_id = ?`).bind(companyId).first<{ month_max_cents: number; consented_at: string | null }>(),
     walletSettings(db, userId)
   ]);
   const def = OPEN_LIMITS.autoDefaultMonthCents / 100;

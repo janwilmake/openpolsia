@@ -10,53 +10,69 @@
 { "open": { "free": { "ip": 5, "email": 10, "google": 50, "microsoft": 50, "firmkit": 100 }, "price": 1 } }
 ```
 
-`free` is per caller per UTC day. `"free": 20` means `{"ip": 20}`. `price` is in cents of the company's Stripe currency; 0 means free calls only (then a 429).
+`free` is per caller per UTC day. `"free": 20` means `{"ip": 20}`. `price` is in cents of the company's Stripe currency; 0 means free calls only (then a 429). `maxPrice` (optional, default `price`) is the most the app's X-Price may set one call to; it is in the 402 (`max_price`) and on the buy page.
 
 ## One call
 
 ```
 visitor ─► edge (app-edge.ts answer) ─► openCall (app-open-gate.ts)
-              │  key (Bearer fk_… or cookie) ──► AppOpen <id>        take: free, else price off the balance
-              │  AppGateway proof (firmkit)  ──► AppOpen f_<hmac>    (402 + allowed: one agent top-up, once more)
+              │  key (Bearer fk_… or cookie) ──► AppOpen o_<name>    take: free, else maxPrice held from the balance
+              │  AppGateway proof (firmkit)  ──► AppOpen o_<hmac>    (402 + allowed: one agent top-up, once more)
               │  nothing                     ──► AppOpen ip-<0..15>  takeIp: today's count per hashed IP
+              │  OPTIONS (CORS preflight)    ──► straight to the app, uncounted
               ▼
-            the app (CALLER_HEADER → getCaller) ─► X-Price? settle ─► Firmkit-Free-Left / Firmkit-Balance
+            the app (CALLER_HEADER → getCaller) ─► settle (X-Price, 5xx, a throw) ─► Firmkit-Free-Left / Firmkit-Balance
 ```
 
-- One object call per call, only for apps with `open`. A second one only when X-Price differs or the answer was a 5xx (which costs nothing). Static assets are never counted. The front cache is off for these apps.
-- **Tier:** the highest proof. A key carries the kind of its identity: `g_` Google, `m_` Microsoft, `e_` email, `k_` bought without signing in (0 free calls), `f_` a Firmkit company.
+- One object call per call, only for apps with `open`. A second one (settle) when the price differs from what was held, X-Price was sent, the answer was a 5xx (which costs nothing) or the app threw (the hold goes back, source `failed`, the error goes on). Static assets are never counted. The front cache is off for these apps.
+- **Names:** an object is `o_` + 24 characters: an HMAC of the company and what was proven (a sign-in's per-company id, a calling company), or random for a key bought without signing in. Keys are `fk_<name>.<secret>`. The kind is stored in the object, never read from the name. The id the app sees (getCaller) is another HMAC (`u_…`, per app incarnation); the overview shows that one too. Stripe's metadata carries object names only.
+- **Tier:** the highest proof: Google, Microsoft, email, a Firmkit company, or `key` (bought without signing in: 0 free calls). Paying never gives a sign-in's tier.
 - **Firmkit proof:** AppGateway signs `x-openpolsia-from` (HMAC, bound to the host, 60 s) for a live app's outbound request to our own hosts. callApp can't prove a company to another company's app: it only calls the company's own apps, in-process.
 - **X-Price:** the app's own price for a paid call (at most 10000), removed before the caller sees it. A free call ignores it.
-- **Below zero:** only through X-Price on the call that went over (the work is done, as stripeflare's `allowNegativeBalance` in its middleware). The next call is refused.
+- **Held, then settled:** a paid call holds `maxPrice` when it starts (refused when the balance doesn't cover it), and settle keeps what it cost, never more than it held. A call never takes the balance below zero; only a refund or a dispute of credit already spent does. While below zero, no agent top-up is tried.
 - **Headers:** no `X-Balance`/`X-PaymentLink`. The 402 body carries the buy link; `Firmkit-*` headers can't be confused with an app's own. X-Price is honoured, so a stripeflare app's pricing still works.
 
 ## Storage
 
-`AppOpen` (binding `APP_OPEN`, migration v6). The name is `company:app:env:__open:<id>`, the AppHost naming, in the company's jurisdiction (`inRegion`).
+`AppOpen` (binding `APP_OPEN`, migration v6). The name is `company:app:env:__open:<incarnation>/<name>`, the AppHost naming, in the company's jurisdiction (`inRegion`). The incarnation is the app's creation time, so an app made again under the same name never reaches the old balances.
 
 | Table | What | Kept |
 |---|---|---|
-| who | id, kind, alias, balance, today's free count | always |
+| who | name, kind, alias, balance and its currency (set by the first top-up; another currency is refused), today's free count | always |
 | keys | SHA-256 of each key (at most 20) | always |
-| calls | one row per paid call: time, method and path, cents, version, source (config, header, failed); written in the same transaction as the charge | 90 days, then deleted by the alarm |
+| calls | one row per paid call: time, method and path, held, cents, version, source (config, header, failed); written in the same transaction as the hold | 90 days, then deleted by the alarm |
 | days | free, paid and cents per day (counted as calls happen, so the rollup only deletes rows) | 400 days |
-| topups | Stripe PaymentIntent, cents, refunded total, auto | always |
-| ips (ip-N objects only) | HMAC(IP or IPv6 /64, daily key), today's count | 24 h (alarm) |
+| topups | Stripe PaymentIntent, cents, refunded and disputed totals, auto | always |
+| disputes | Stripe dispute id, whether its funds are withdrawn | always |
+| sessions | the Checkout Session /buy made this identity for (its key is shown once) | always |
+| ips, limits (ip-N objects only) | HMAC(IP or IPv6 /64, daily key): today's free calls, and the pages' per-IP limits (keys, email links, payment pages) | 24 h (alarm) |
 
-A card object `c_<hmac(company, fingerprint)>` names the first identity that paid with that card. A later `k_` key paid with the same card gets an alias to it: login by payment.
+IP hashes are pseudonyms, not anonymous: with our secret every IPv4 address can be tried. So they live only in the IP counters, at most 24 hours; D1 holds no IP-derived key (the email links' per-app count has none). D1's `open_object` lists each object's name per company, app, environment and incarnation, for a delete.
+
+A card object `c_<hmac(company, fingerprint)>` names the first identity bought without signing in that paid with that card. A later such identity, with no balance, paid with the same card gets an alias to it: login by payment. An alias points only at a final identity (never itself, never a loop, never one with a balance), and is followed at most 4 deep. Calls, credit, refunds and disputes follow it.
+
+`/.firmkit/buy` uses a key's identity only when its object confirms the key; otherwise it makes a new random one and records the Checkout Session in it. `/.firmkit/buy/done` shows a key only for that identity and that session, once.
 
 ## Money
 
 - **Checkout** (`/.firmkit/buy`): a direct charge on the company's live account. That is its own connected account, or the founder's own account (stripe-owner.ts `sharedRoute`, `beginSharing`, `openpolsia_company` tag). The minimum is €5, or about €5 in the currency (FEE_MIN's ratios). The webhook and the return page both credit, once per PaymentIntent.
 - **Our fee:** the Platform pricing rule's, as on every other payment on those accounts. No `application_fee_amount` is set; the proxy strips one for the same reason: one rule, company rates included, the fee checks and refund fee returns as they are.
-- **Refunds:** the founder refunds with stripeWrite. `charge.refunded` sets the refunded total (idempotent, also before the credit).
+- **Refunds:** the founder refunds with stripeWrite. `charge.refunded` sets the refunded total (idempotent, also before the credit), on the identity the payment's metadata names or where its alias points.
+- **Disputes:** land on the selling company's account (it is the merchant of record), also for agents' top-ups. `charge.dispute.funds_withdrawn` takes the credit like a refund, `funds_reinstated` gives it back, once each per dispute.
 - **Agents' top-ups:**
-  - On when the owner turned it on on /billing (company view): `open_autopay` stores the cap, the consent text, the time and whose card pays (migration 0189). It is off by default.
+  - On when the owner turned it on on /billing (company view): `open_autopay` stores the cap, the consent text, the time and whose card pays (migration 0189). It is off by default, works only while that person still owns the company, and a handover turns it off.
   - What happens: the owner's wallet card (platform customer) is cloned to the seller's account, then an off-session PaymentIntent is confirmed there. There is never a transfer, transfer_data or on_behalf_of. The payer gets the seller's Stripe receipt. Disputes land on the seller's account.
-  - Each top-up is about €5 (at least one call), within the month's most (in about-EUR). One is in flight per caller at a time; after a refusal, that seller is not tried again for a day. It has one idempotency key (`fkap_<uuid>:pm` / `:pi`). SCA, a decline or the cap means the normal 402.
+  - Each top-up is about €5 (at least one call's maxPrice), within the month's most (in about-EUR; a refused payment that reached Stripe counts, as it may still be paid). One is in flight per caller at a time; after a refusal, that seller is not tried again for a day. It has one idempotency key (`fkap_<uuid>:pm` / `:pi`). SCA, a decline or the cap means the normal 402; a payment left needing the cardholder is cancelled. One top-up per call at most, never while the balance is below zero or in another currency.
+  - The webhook (`payment_intent.succeeded`) credits an agent's top-up only when its `open_autopay_charge` row (`fk_charge`) exists, and marks it succeeded.
   - Logged: a line in the payer company's log (the first one names the seller), and a row in `open_autopay_charge`.
-- **Metadata on every top-up** (session and PaymentIntent): `openpolsia_company`, `firmkit_app` (the app's name: revenue per app), `fk_*`.
+- **Metadata on every top-up** (session and PaymentIntent): `openpolsia_company`, `firmkit_app` (the app's name: revenue per app), `fk_*` (object names, the incarnation; never a person).
+
+## Deleting
+
+An app with callers' unused credit (or a company with such apps) can't be deleted: deleteApp and deleteCompany (also from the dashboard, which hands the AI the same call) answer how much, for how many callers, and the refunds to make with stripeWrite (`POST /v1/refunds {payment_intent, amount}`). Once refunded the delete works. When the app is deleted for good (the trash's 7 days), its objects are wiped; a company's go with it.
 
 ## Owner side
 
 appUsage's answer has `openAccess` per app. The calls by kind and how (free, paid, refused) and the cents come from APP_VISITS (blob11, blob12, double17; read with the SQL API, which needs `APP_VISITS_ACCOUNT_ID` and `APP_VISITS_READ_TOKEN`). Agents' top-ups come from D1. Exact balances and the last calls of the top payers come from their objects. A caller's statement is `GET /.firmkit/balance` with their key.
+
+The key cookie is stripped from requests to apps without `open` (an app that had it).

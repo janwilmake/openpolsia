@@ -20,7 +20,7 @@ import { hostName, type AppTarget, type HostRef, type RecordVersion } from "./ap
 import { visitorNet } from "./static-signups";
 import { CALLER_HEADER } from "./runtime-api";
 import type { PriceSource, Statement } from "./app-open-object";
-import { OPEN_MAX_PRICE, type CallerKind, type OpenConfig, type OpenKind } from "./app-open-config";
+import { maxPriceOf, type CallerKind, type OpenConfig, type OpenKind } from "./app-open-config";
 
 declare module "../../platform/types" {
   interface Env {
@@ -40,20 +40,24 @@ export { CALLER_HEADER };
 export const FROM_HEADER = "x-openpolsia-from";
 /** A browser's key (set by the key and buy pages) */
 export const KEY_COOKIE = "__Host-fk_key";
-/** fk_<identity id>.<secret>: the id names the object, the object holds the key's SHA-256 */
-export const KEY_RE = /^fk_([a-z]_[A-Za-z0-9_-]{8,40})\.([A-Za-z0-9_-]{43})$/;
+/** fk_<object name>.<secret>: the name (opaque, o_...) names the object,
+ *  the object holds the key's SHA-256 */
+export const KEY_RE = /^fk_(o_[A-Za-z0-9_-]{24})\.([A-Za-z0-9_-]{43})$/;
 /** How long AppGateway's proof is good for */
 export const FROM_MS = 60_000;
 
-/** Where an app environment's Open Access objects are */
-export type OpenRef = Pick<HostRef, "companyId" | "key" | "env" | "region">;
+/** Where an app environment's Open Access objects are. inc: the app's
+ *  incarnation (its creation time): an app made again under the same name
+ *  never reaches the old one's balances. */
+export type OpenRef = Pick<HostRef, "companyId" | "key" | "env" | "region"> & { inc?: string };
 
-/** What a call's object answers. */
+/** What a call's object answers. A paid call's charged: what it holds
+ *  until it is settled (maxPrice). */
 export type TakeAnswer =
-  | { ok: true; how: "free"; left: number; id: string; kind: CallerKind; balance: number }
+  | { ok: true; how: "free"; left: number; id: string; kind: CallerKind; balance: number; made?: true }
   | { ok: true; how: "paid"; charged: number; call: number; id: string; kind: CallerKind; balance: number }
   | { ok: false; why: "key" }
-  | { ok: false; why: "pay"; id: string; kind: CallerKind; balance: number };
+  | { ok: false; why: "pay"; id: string; kind: CallerKind; balance: number; made?: true };
 
 /** What the visit point says of the call (app-visits.ts) */
 export interface OpenOutcome {
@@ -74,23 +78,29 @@ export interface OpenHooks {
 
 /** An AppOpen's RPC methods the edge and the second part use */
 export interface OpenStub {
-  take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; free: OpenConfig["free"]; price: number; day: string; op?: string; version?: string }): Promise<TakeAnswer>;
+  take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; hops?: number }): Promise<TakeAnswer>;
   takeIp(a: { hash: string; day: string; free: number }): Promise<{ ok: boolean; left: number }>;
-  settle(a: { ref: OpenRef; call: number; diff: number; day: string; source: PriceSource }): Promise<{ balance: number }>;
+  limit(a: { key: string; day: string; max: number }): Promise<boolean>;
+  settle(a: { ref: OpenRef; call: number; cents: number; day: string; source: PriceSource; hops?: number }): Promise<{ balance: number; cents: number }>;
+  checkKey(keyHash: string): Promise<{ ok: boolean; currency: string | null }>;
   statement(a: { ref: OpenRef; keyHash: string }): Promise<Statement | null>;
-  ledger(): Promise<Statement | null>;
+  ledger(a?: { ref: OpenRef; hops?: number }): Promise<Statement | null>;
   addKey(a: { ref: OpenRef; id: string; kind: CallerKind; keyHash: string }): Promise<{ ok: true } | { error: string }>;
-  credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number }): Promise<{ credited: boolean; balance: number }>;
-  refund(a: { ref?: OpenRef; pi: string; refunded: number }): Promise<{ changed: boolean; balance: number }>;
+  expectSession(a: { id: string; session: string }): Promise<void>;
   keyForSession(session: string): Promise<boolean>;
+  credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; mixed?: true }>;
+  refund(a: { ref: OpenRef; pi: string; refunded: number; hops?: number }): Promise<{ changed: boolean; balance: number }>;
+  dispute(a: { ref: OpenRef; id: string; pi: string; amount: number; withdrawn: boolean; hops?: number }): Promise<{ changed: boolean; balance: number }>;
+  final(hops?: number): Promise<string>;
   claimCard(owner: string): Promise<string>;
-  setAlias(a: { id: string; to: string }): Promise<void>;
+  setAlias(a: { ref: OpenRef; id: string; to: string }): Promise<boolean>;
+  wipe(): Promise<void>;
 }
 
 export function openStub(env: Pick<Env, "APP_OPEN">, ref: OpenRef, name: string): OpenStub {
   if (!env.APP_OPEN) throw new Error("Open Access isn't available here (no APP_OPEN binding).");
   const ns = inRegion(env.APP_OPEN, ref.region);
-  return ns.get(ns.idFromName(hostName(ref, OPEN_CLASS, name))) as unknown as OpenStub;
+  return ns.get(ns.idFromName(hostName(ref, OPEN_CLASS, ref.inc ? `${ref.inc}/${name}` : name))) as unknown as OpenStub;
 }
 
 // ---------- Keys of ours (HKDF from BETTER_AUTH_SECRET, one per purpose) ----------
@@ -115,18 +125,50 @@ export async function openMac(secret: string, purpose: string, data: string): Pr
   return new Uint8Array(await crypto.subtle.sign("HMAC", await macKey(secret, purpose), enc.encode(data)));
 }
 
-/** A caller's IP (IPv6: its /64) hashed with today's salt: the salt is
- *  derived per UTC day and never stored, so yesterday's hashes can't be
- *  linked to today's or reversed without our secret. */
+/** A caller's IP (IPv6: its /64) hashed with today's salt (derived from
+ *  our secret per UTC day, never stored): a day's hashes don't match the
+ *  next day's. They are pseudonyms, not anonymous: with the secret, every
+ *  IPv4 address (and every /64 of a known range) can be tried, so the rows
+ *  stay only in the IP counters, at most 24 hours. */
 export async function ipHash(secret: string, ip: string, day: string): Promise<{ hash: string; shard: number }> {
   const mac = await openMac(secret, "ip|" + day, visitorNet(ip));
   return { hash: b64url(mac.slice(0, 16)), shard: mac[16] % OPEN_IP_SHARDS };
 }
 
-/** A Firmkit company as a caller of another company's app: its own id
- *  there, unlinkable between the companies it calls */
-export async function firmkitId(secret: string, sellerCompanyId: string, callerCompanyId: string): Promise<string> {
-  return "f_" + b64url((await openMac(secret, "id", `${sellerCompanyId}|firmkit:${callerCompanyId}`)).slice(0, 18));
+/** An identity's object name: opaque, per company (o_ + 24 characters).
+ *  who: what was proven (a sign-in's per-company user id, "firmkit:" and
+ *  the calling company). A key bought without signing in gets a random one
+ *  (newOpenName). Stripe's metadata, the overview and keys carry only these. */
+export async function openName(secret: string, companyId: string, who: string): Promise<string> {
+  return "o_" + b64url((await openMac(secret, "object", `${companyId}|${who}`)).slice(0, 18));
+}
+export const newOpenName = () => "o_" + b64url(crypto.getRandomValues(new Uint8Array(18)));
+/** A Firmkit company as a caller of another company's app */
+export const firmkitName = (secret: string, sellerCompanyId: string, callerCompanyId: string) => openName(secret, sellerCompanyId, `firmkit:${callerCompanyId}`);
+
+/** The id the app sees (getCaller): per app, opaque, stable per identity
+ *  (for "ip" new each UTC day); never the object's name or a key's part */
+export async function callerId(secret: string, ref: OpenRef, name: string): Promise<string> {
+  return "u_" + b64url((await openMac(secret, "caller", `${ref.companyId}|${ref.key}|${ref.inc || ""}|${name}`)).slice(0, 16));
+}
+
+/** An identity's object in the list of the company's Open Access objects
+ *  (D1 open_object): what a delete checks for credit and wipes */
+export async function registerOpen(env: Pick<Env, "DB">, ref: OpenRef, object: string): Promise<void> {
+  await env.DB.prepare(`INSERT OR IGNORE INTO open_object (company_id, app_key, env, inc, region, object, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .bind(ref.companyId, ref.key, ref.env, ref.inc || "", ref.region || "", object, new Date().toISOString())
+    .run();
+}
+
+/** A request without the key cookie (an app without "open" never sees it) */
+export function withoutKeyCookie(req: Request): Request {
+  const cookie = req.headers.get("cookie");
+  if (!cookie || !cookie.includes(KEY_COOKIE + "=")) return req;
+  const headers = new Headers(req.headers);
+  const rest = cookie.split(/;\s*/).filter((c) => !c.startsWith(KEY_COOKIE + "="));
+  if (rest.length) headers.set("cookie", rest.join("; "));
+  else headers.delete("cookie");
+  return new Request(req, { headers });
 }
 
 /** AppGateway's proof that an app of this company sends the request (to
@@ -164,17 +206,13 @@ export function keyOf(request: Request): { key: string; id: string; from: "heade
   return k ? { key: c![1], id: k[1], from: "cookie" } : null;
 }
 
-/** The kind of an identity id: g_ Google, m_ Microsoft, e_ email, f_ Firmkit, k_ a bought key */
-export function kindOfId(id: string): CallerKind {
-  return ({ g: "google", m: "microsoft", e: "email", f: "firmkit", k: "key" } as Record<string, CallerKind>)[id[0]] || "key";
-}
-
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const today = (now: number) => new Date(now).toISOString().slice(0, 10);
 
-/** One call to an app with "open": counted (and charged) first, then the
- *  app (run), then X-Price settled. `original`: the visitor's request as it
- *  came (FROM_HEADER is read there); `req`: what the app gets (visitorRequest). */
+/** One call to an app with "open": counted (and a paid one's most held)
+ *  first, then the app (run), then what it cost settled. `original`: the
+ *  visitor's request as it came (FROM_HEADER is read there); `req`: what
+ *  the app gets (visitorRequest). A CORS preflight passes uncounted. */
 export async function openCall(
   env: Env,
   target: AppTarget,
@@ -186,68 +224,76 @@ export async function openCall(
   note: (o: OpenOutcome) => void,
   now = Date.now()
 ): Promise<Response> {
+  if (original.method === "OPTIONS") return run(withoutKeyCookie(req));
   const cfg = v.open!;
   const secret = env.BETTER_AUTH_SECRET || "";
   if (!env.APP_OPEN || !secret || !v.host) return json(503, { error: "This app's access can't be counted right now. Try again in a minute." });
-  const ref: OpenRef = { companyId: target.companyId, key: v.host.key, env: target.env, ...(v.host.region ? { region: v.host.region } : {}) };
+  const ref: OpenRef = { companyId: target.companyId, key: v.host.key, env: target.env, inc: v.host.incarnation, ...(v.host.region ? { region: v.host.region } : {}) };
   const url = new URL(original.url);
   const day = today(now);
   const key = keyOf(original);
   if (key === "bad") return json(401, { error: "This isn't a key of this app: fk_ keys come from " + url.origin + "/.firmkit/key." });
   const from = key ? null : await readFrom(secret, original.headers.get(FROM_HEADER), url.hostname, now);
+  const hold = maxPriceOf(cfg);
   let answer: TakeAnswer;
   let stub: OpenStub | null = null;
   if (key || from) {
-    const id = key ? key.id : await firmkitId(secret, target.companyId, from!.companyId);
+    const id = key ? key.id : await firmkitName(secret, target.companyId, from!.companyId);
     stub = openStub(env, ref, id);
     const op = `${original.method} ${url.pathname}`.slice(0, 200);
-    const ask = async () => stub!.take({ ref, id, ...(key ? { keyHash: await sha256Hex(key.key) } : { kind: "firmkit" as const }), free: cfg.free, price: cfg.price, day, op, version: v.id });
+    const ask = async () => stub!.take({ ref, id, ...(key ? { keyHash: await sha256Hex(key.key) } : { kind: "firmkit" as const }), free: cfg.free, price: cfg.price, hold, day, op, version: v.id });
     answer = await ask();
+    if ("made" in answer && answer.made) await registerOpen(env, ref, id).catch((e) => console.error("open: object not listed", String(e).slice(0, 160)));
     // An agent of a Firmkit company: one top-up from its saved card, when
-    // its founder allowed it, and this call once more (never a loop)
-    if (!answer.ok && answer.why === "pay" && from && cfg.price > 0 && hooks && (await hooks.autoPay(env, { target, v, ref, id: answer.id, payer: { companyId: from.companyId, app: from.app } }).catch(() => false))) answer = await ask();
+    // its founder allowed it and it owes nothing, then this call once more
+    // (never a loop, never twice a call)
+    if (!answer.ok && answer.why === "pay" && from && answer.balance >= 0 && cfg.price > 0 && hooks && (await hooks.autoPay(env, { target, v, ref, id: answer.id, payer: { companyId: from.companyId, app: from.app } }).catch(() => false))) answer = await ask();
   } else {
     const ip = original.headers.get("cf-connecting-ip") || "";
     const h = await ipHash(secret, ip, day);
     const got = await openStub(env, ref, `ip-${h.shard}`).takeIp({ hash: h.hash, day, free: Number(cfg.free.ip) || 0 });
-    answer = got.ok ? { ok: true, how: "free", left: got.left, id: "i_" + h.hash, kind: "ip", balance: 0 } : { ok: false, why: "pay", id: "i_" + h.hash, kind: "ip", balance: 0 };
+    const id = "ip:" + h.hash;
+    answer = got.ok ? { ok: true, how: "free", left: got.left, id, kind: "ip", balance: 0 } : { ok: false, why: "pay", id, kind: "ip", balance: 0 };
   }
   if (!answer.ok) {
     if (answer.why === "key") return json(401, { error: "This key isn't valid (any more) for this app. Get one at " + url.origin + "/.firmkit/key." });
     note({ kind: answer.kind, how: "refused", cents: 0 });
     return hooks ? hooks.refused(env, { target, v, url, kind: answer.kind, balance: answer.balance }) : json(402, { error: "Payment required" });
   }
-  // What the app gets: the caller, never the key or the proof
-  const headers = new Headers(req.headers);
+  // What the app gets: the caller, never the key, its object's name or the proof
+  const headers = new Headers(withoutKeyCookie(req).headers);
   if (key?.from === "header") headers.delete("authorization");
-  const cookie = headers.get("cookie");
-  if (cookie && cookie.includes(KEY_COOKIE + "=")) {
-    const rest = cookie.split(/;\s*/).filter((c) => !c.startsWith(KEY_COOKIE + "="));
-    if (rest.length) headers.set("cookie", rest.join("; "));
-    else headers.delete("cookie");
-  }
-  headers.set(CALLER_HEADER, JSON.stringify({ id: answer.id, kind: answer.kind, paid: answer.how === "paid", balance: answer.balance }));
+  headers.set(CALLER_HEADER, JSON.stringify({ id: await callerId(secret, ref, answer.id), kind: answer.kind, paid: answer.how === "paid", balance: answer.balance }));
   const appReq = new Request(req, { headers });
-  let res = await run(appReq);
-  let charged = answer.how === "paid" ? answer.charged : 0;
-  let balance = answer.balance;
-  const raw = res.headers.get("x-price");
-  // The app's own price for this paid call (stripeflare's X-Price), or
-  // nothing for an answer that failed (5xx): one more object call, only then.
-  // A free call stays free. Over the balance: allowed once (the work is
-  // done), and the next call is refused until credit is added
-  if (answer.how === "paid" && stub) {
-    const own = raw !== null && /^\d{1,6}$/.test(raw.trim());
-    const asked = own ? Math.min(Number(raw!.trim()), OPEN_MAX_PRICE) : charged;
-    const price = res.status >= 500 ? 0 : asked;
-    if (price !== charged) {
-      try {
-        balance = (await stub.settle({ ref, call: answer.call, diff: price - charged, day, source: res.status >= 500 ? "failed" : "header" })).balance;
-        charged = price;
-      } catch (e) {
-        console.error("open: price not settled", target.companyId, target.app, String(e).slice(0, 200));
-      }
+  const paid = answer.how === "paid" && stub ? answer : null;
+  // What a paid call cost, at most what it held: the rest goes back
+  const settle = async (cents: number, source: PriceSource) => {
+    if (!paid || !stub) return;
+    try {
+      const out = await stub.settle({ ref, call: paid.call, cents, day, source });
+      charged = out.cents;
+      balance = out.balance;
+    } catch (e) {
+      console.error("open: price not settled", target.companyId, target.app, String(e).slice(0, 200));
     }
+  };
+  let charged = paid ? paid.charged : 0;
+  let balance = answer.balance;
+  let res: Response;
+  try {
+    res = await run(appReq);
+  } catch (e) {
+    await settle(0, "failed");
+    throw e;
+  }
+  if (paid) {
+    // The app's own price for this paid call (stripeflare's X-Price), up to
+    // maxPrice; nothing for an answer that failed (5xx). A free call stays free.
+    const raw = res.headers.get("x-price");
+    const own = raw !== null && /^\d{1,6}$/.test(raw.trim());
+    const cents = res.status >= 500 ? 0 : own ? Math.min(Number(raw!.trim()), hold) : cfg.price;
+    const source: PriceSource = res.status >= 500 ? "failed" : own ? "header" : "config";
+    if (cents !== charged || source !== "config") await settle(cents, source);
   }
   if (res.status === 101) return res;
   res = new Response(res.body, res);

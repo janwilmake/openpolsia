@@ -7,7 +7,8 @@
 -- open_autopay_charge: each top-up tried, for the month's most, one at a
 -- time per caller and app ('pending'), no retry of a refused seller for a
 -- day ('failed'), and the owner's overview ('succeeded'). Stripe is the
--- source of truth for the money; this is the cap's count.
+-- source of truth for the money; this is the cap's count. open_object:
+-- below.
 -- Additive only.
 CREATE TABLE IF NOT EXISTS open_autopay (
   company_id TEXT PRIMARY KEY,
@@ -33,3 +34,17 @@ CREATE TABLE IF NOT EXISTS open_autopay_charge (
 );
 CREATE INDEX IF NOT EXISTS open_autopay_charge_payer ON open_autopay_charge (payer_company_id, created_at);
 CREATE INDEX IF NOT EXISTS open_autopay_charge_seller ON open_autopay_charge (seller_company_id, app, created_at);
+-- open_object: the Open Access objects of a company's apps (one per caller
+-- identity, card and app environment incarnation; object: its opaque name,
+-- never a person or an IP). A delete reads their balances (refused while a
+-- caller has credit) and wipes them with the app.
+CREATE TABLE IF NOT EXISTS open_object (
+  company_id TEXT NOT NULL,
+  app_key TEXT NOT NULL,
+  env TEXT NOT NULL,
+  inc TEXT NOT NULL,
+  region TEXT NOT NULL,
+  object TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (company_id, app_key, env, inc, object)
+);

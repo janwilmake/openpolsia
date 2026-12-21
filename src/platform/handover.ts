@@ -235,6 +235,8 @@ async function handOver(
           )
         ]),
     bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${here}`),
+    // Agents' top-ups were the old owner's card: off (Open Access, app-open-pages.ts)
+    ...(legacy ? [] : [bind(`UPDATE open_autopay SET month_max_cents = 0, updated_at = ?3 WHERE company_id = ?2 AND ${here}`)]),
     // Any other handover of the company (the old owner's) goes
     bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash != ?5 AND ${here}`),
     bind(`UPDATE company_invite SET revoked_at = ?6 WHERE company_id = ?2 AND role = 'owner' AND token_hash != ?5 AND accepted_at IS NULL AND revoked_at IS NULL AND ${here}`),

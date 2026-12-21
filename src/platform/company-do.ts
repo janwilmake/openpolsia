@@ -345,8 +345,15 @@ export class CompanyDO extends DurableObject<Env> {
       },
       // An app with "source": "public" commits each live version (app-provenance.ts)
       repoCtx: async () => this.ownRepoCtx(((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString()),
-      onAppDeleted: (name, deletedAt) => {
+      onAppDeleted: (name, deletedAt, key) => {
         this.releaseAppDomains(name, deletedAt);
+        // Its Open Access objects (credit was refunded before the delete)
+        this.ctx.waitUntil(
+          (async () => {
+            const companyId = (await this.ctx.storage.get("companyId")) as string;
+            if (companyId) await (await late()).openWipe(this.env, companyId, key || name);
+          })().catch((e) => console.error("app open access wipe failed", String(e).slice(0, 200)))
+        );
         // Its payment keys stop working (stripe-apps.ts)
         this.ctx.waitUntil(this.apps.stripe.revokeApp(name).catch((e) => console.error("app payment keys revoke failed", String(e).slice(0, 200))));
         // Its files (both environments) in R2, in the background; queued in

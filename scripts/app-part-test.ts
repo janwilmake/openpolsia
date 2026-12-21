@@ -60,14 +60,21 @@ import { build, type Metafile } from "esbuild";
 // 8 KB: a class is exported by the first part) and the config check
 // (app-open-config.ts, 2 KB) are here; its pages, Stripe, agents' top-ups
 // and the owner's overview are behind late() (app-open-pages.ts)
-const MAX_FIRST_KB = 1333;
+// 1349: its money review (21 Dec 2026): the object holds what a call may
+// cost and settles it, follows aliases to the end, records disputes, and
+// keeps the pages' per-IP limits (so no IP-derived key goes to D1); the
+// gate names objects and callers opaquely. (#867 raises the cap from 1326
+// to 1329 too: whichever merges second needs 1352.)
+const MAX_FIRST_KB = 1349;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
 // per part and parameter, and /.well-known/app-provenance, in app-serve.ts
 // and app-edge.ts, which every visit runs, 1 KB
 // 387: Open Access's gate in the edge (21 Dec 2026, app-open-gate.ts, 7 KB)
-const MAX_DOOR_KB = 381;
+// 389: its money review (21 Dec 2026): opaque names, the hold and its
+// settle around a throwing app, CORS preflights, the key cookie stripped
+const MAX_DOOR_KB = 389;
 
 const options = {
   bundle: true,

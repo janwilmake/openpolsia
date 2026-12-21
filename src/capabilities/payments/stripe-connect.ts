@@ -76,7 +76,9 @@ export const RETRY_DELAYS_MS = [15 * 60_000, 60 * 60_000, 4 * 60 * 60_000, 12 * 
 export const MAX_DELIVERY_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 const MAX_EVENT_BYTES = 1024 * 1024;
 /** Open Access's events (app-open-pages.ts openStripeEvent) */
-const OPEN_EVENTS = new Set(["checkout.session.completed", "checkout.session.async_payment_succeeded", "payment_intent.succeeded", "charge.refunded"]);
+const OPEN_EVENTS = new Set(["checkout.session.completed", "checkout.session.async_payment_succeeded", "payment_intent.succeeded", "charge.refunded", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]);
+/** Of those, the ones whose object carries no metadata of ours (asked from Stripe then) */
+const OPEN_ASK = new Set(["charge.refunded", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]);
 const SIGNATURE_TOLERANCE_S = 300;
 
 export const LIVE_NOT_SET_UP = "Live payments aren't set up for this company yet: the founder connects Stripe on the dashboard first.";
@@ -1050,9 +1052,10 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   if (!acct) return Response.json({ received: true });
   const company = acct;
   // Open Access (app-open-pages.ts): an app's prepaid credit, bought or
-  // refunded. Credit is once per payment, a refund Stripe's total: an event
-  // again changes nothing; when it fails Stripe sends it again
-  if (former !== "gone" && OPEN_EVENTS.has(event.type) && (event.data?.object?.metadata?.fk_open === "1" || event.type === "charge.refunded")) {
+  // refunded or disputed. Credit is once per payment, a refund Stripe's
+  // total, a dispute once per change: an event again changes nothing; when
+  // it fails Stripe sends it again
+  if (former !== "gone" && OPEN_EVENTS.has(event.type) && (event.data?.object?.metadata?.fk_open === "1" || OPEN_ASK.has(event.type))) {
     try {
       await (await late()).openStripeEvent(env, mode, company.company_id, event.account, event);
     } catch (e) {
