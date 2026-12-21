@@ -209,10 +209,10 @@ function errText(e: unknown): string {
 /** Clone URLs carry a token (https://x:<token>@...), and so do raw Artifacts
  *  tokens (art_v1_...): blank them out of anything that is stored or shown
  *  to the AI. */
+export const URL_CREDENTIALS = /(https?:\/\/)[^\s/:@"'<>]+:[^\s/@"'<>]+@/gi;
+export const ARTIFACTS_TOKEN = /art_v1_[A-Za-z0-9_-]+(\?expires=\d+)?/g;
 export function redactSecrets(text: string): string {
-  return text
-    .replace(/(https?:\/\/)[^\s/:@"'<>]+:[^\s/@"'<>]+@/gi, "$1[redacted]@")
-    .replace(/art_v1_[A-Za-z0-9_-]+(\?expires=\d+)?/g, "art_v1_[redacted]");
+  return text.replace(URL_CREDENTIALS, "$1[redacted]@").replace(ARTIFACTS_TOKEN, "art_v1_[redacted]");
 }
 
 // One commit or restore per repo at a time (tasks and chat share the DO).

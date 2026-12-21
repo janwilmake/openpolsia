@@ -107,6 +107,7 @@ import {
   adjustHeaders,
   provenanceUrl,
   PROVENANCE_WELL_KNOWN,
+  provenanceWellKnown,
   visitorRequest,
   usersDomainRequest,
   withoutAuthCookies,
@@ -811,9 +812,8 @@ export class AppEdge {
     // preview address, so it goes there (after the token was checked, so a
     // wrong token still looks like no app at all)
     if (target.ownHost && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, target.env, target.twin);
-    // App Provenance: the host's statement, without running the app
-    const provenance = url.pathname === PROVENANCE_WELL_KNOWN && (request.method === "GET" || request.method === "HEAD") ? provenanceUrl(rec.version, target.env, url.hostname) : null;
-    if (provenance) return new Response(null, { status: 302, headers: { Location: provenance, "Cache-Control": "public, max-age=60" } });
+    // App Provenance: the platform owns this path on every app host; the app never sees it
+    if (url.pathname === PROVENANCE_WELL_KNOWN) return provenanceWellKnown(provenanceUrl(rec.version, target.env, url.hostname));
     if (gate.counted && rec.overLimit) return tooManyVisits();
     // Bursts: a per-company limit on requests that run app code
     // (with a cache in front: only what isn't answered by it, front below)

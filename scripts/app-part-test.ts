@@ -49,11 +49,18 @@ import { build, type Metafile } from "esbuild";
 // private (apps.ts), the Link rel="provenance" and /.well-known/app-provenance
 // (app-serve.ts, app-edge.ts), the source repo's column; the commit, the
 // signing, the secrets check and the page are behind late()
-// (app-provenance.ts, pages/provenance-page.ts), 5 KB
-const MAX_FIRST_KB = 1331;
+// (app-provenance.ts, pages/provenance-page.ts), 5 KB. 1333: its second
+// review (21 Dec 2026): the app's Link parsed per part and parameter
+// (app-serve.ts), /.well-known/app-provenance on every app host (app-edge.ts,
+// apps.ts serveFromWorker), the member refusal and the files a version adds
+// (apps.ts promote, deploy, listApps), 2 KB
+const MAX_FIRST_KB = 1333;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
-const MAX_DOOR_KB = 380;
+// 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
+// per part and parameter, and /.well-known/app-provenance, in app-serve.ts
+// and app-edge.ts, which every visit runs, 1 KB
+const MAX_DOOR_KB = 381;
 
 const options = {
   bundle: true,

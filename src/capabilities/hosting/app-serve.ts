@@ -780,19 +780,78 @@ export function contentType(path: string): string {
  */
 /** App Provenance (app-provenance.ts, https://github.com/janwilmake/app-provenance):
  *  where a live app's signed statement is, for a host its statement names
- *  (null otherwise). Its answers carry it as Link rel="provenance", and the
- *  host's /.well-known/app-provenance leads there; an app's own
- *  rel="provenance" links are dropped (adjustHeaders) */
+ *  (null otherwise): the envelope of the version that answers. Its answers
+ *  carry it as the first Link, rel="provenance", and the host's
+ *  /.well-known/app-provenance leads there (app-edge.ts owns that path); the
+ *  platform owns the header: the app's own provenance links are dropped
+ *  (adjustHeaders) */
 export const PROVENANCE_WELL_KNOWN = "/.well-known/app-provenance";
 export function provenanceUrl(v: RecordVersion | null | undefined, env: AppEnv, host: string): string | null {
   const h = host.toLowerCase();
-  return v?.provenance && env === "production" && v.provenanceHosts?.includes(h) ? `https://${v.provenance}/provenance/${h}.json` : null;
+  return v?.provenance && env === "production" && v.provenanceHosts?.includes(h) ? `https://${v.provenance}/provenance/${h}@${v.id}.json` : null;
 }
-const PROVENANCE_REL = /;\s*rel\s*=\s*"?[^";,]*(?<![\w#-])(provenance|https:\/\/github\.com\/janwilmake\/app-provenance#provenance)(?![\w-])/i;
-/** A Link header without its rel="provenance" links (null: none left) */
-function withoutProvenanceLinks(link: string): string | null {
-  const parts = link.split(/,(?=\s*<)/).filter((p) => !PROVENANCE_REL.test(p));
-  return parts.length ? parts.map((p) => p.trim()).join(", ") : null;
+
+/** The platform's answer at /.well-known/app-provenance on an app host
+ *  (never the app's): a 302 to the statement, or 404 without one */
+export function provenanceWellKnown(target: string | null): Response {
+  return target
+    ? new Response(null, { status: 302, headers: { Location: target, "Cache-Control": "public, max-age=60" } })
+    : new Response("This app publishes no App Provenance statement here.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+const mentionsProvenance = (text: string) => {
+  let t = text;
+  try {
+    t = decodeURIComponent(text.replace(/%(?![0-9a-f]{2})/gi, "%25"));
+  } catch {}
+  return /provenance/i.test(t);
+};
+/** A Link header's parts, split at commas outside <...> and quotes */
+function linkParts(link: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let angle = false;
+  let quote = false;
+  for (let i = 0; i < link.length; i++) {
+    const c = link[i];
+    if (quote) {
+      if (c === "\\") {
+        cur += c + (link[i + 1] ?? "");
+        i++;
+        continue;
+      }
+      if (c === '"') quote = false;
+    } else if (angle) {
+      if (c === ">") angle = false;
+    } else if (c === "<") angle = true;
+    else if (c === '"') quote = true;
+    else if (c === ",") {
+      out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += c;
+  }
+  out.push(cur);
+  return out.map((p) => p.trim()).filter(Boolean);
+}
+/** The app's Link header without anything a reader could take for a
+ *  provenance link (null: nothing left): a part goes when anything after its
+ *  <target> (a rel, rev, or any parameter, percent-encoded too) mentions
+ *  provenance, or when it isn't a <target> with parameters at all. If a
+ *  simpler reader (split at ", <") would still see one, the whole header
+ *  goes. */
+export function withoutProvenanceLinks(link: string): string | null {
+  const kept = linkParts(link).filter((p) => {
+    const m = p.match(/^<[^>]*>(.*)$/s);
+    return !!m && !mentionsProvenance(m[1]);
+  });
+  const out = kept.join(", ");
+  const naive = out.split(/,(?=\s*<)/).some((p) => {
+    const m = p.match(/^\s*<([^>]*)>(.*)$/s);
+    return !m || mentionsProvenance(m[2]);
+  });
+  return out && !naive ? out : null;
 }
 
 export function adjustHeaders(res: Response, set: Record<string, string> = {}, provenance?: string | null): Response {
@@ -808,15 +867,16 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}, p
   headers.delete("x-openpolsia-busy");
   headers.delete(FRONT_CRASHED);
   const link = headers.get("link");
-  if (link && PROVENANCE_REL.test(link)) {
-    const kept = withoutProvenanceLinks(link);
+  const kept = link ? withoutProvenanceLinks(link) : null;
+  if (kept !== link) {
     if (kept) headers.set("link", kept);
     else headers.delete("link");
   }
   headers.delete("set-cookie");
   for (const c of cookies) if (!/;\s*domain\s*=/i.test(c)) headers.append("set-cookie", c);
   for (const [k, v] of Object.entries(set)) headers.set(k, v);
-  if (provenance) headers.append("Link", `<${provenance}>; rel="provenance"`);
+  // The platform's link first
+  if (provenance) headers.set("Link", `<${provenance}>; rel="provenance"${kept ? `, ${kept}` : ""}`);
   const ws = (res as any).webSocket;
   if (ws || res.status === 101) return new Response(null, { status: 101, headers, webSocket: ws } as ResponseInit);
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });

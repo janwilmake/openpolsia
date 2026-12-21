@@ -246,6 +246,9 @@ import {
   websiteNotLive,
   tooManyVisits,
   adjustHeaders,
+  provenanceUrl,
+  provenanceWellKnown,
+  PROVENANCE_WELL_KNOWN,
   visitorRequest,
   visitGate,
   serveRecord,
@@ -384,7 +387,7 @@ import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, mee
 import type { buildApp } from "./app-build";
 import { FIRST_LIVE_SKILLS } from "../../mcp/mcp-stage";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
-import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
+import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, isSourcePublished, storedConfig, type AppConfig } from "./app-config";
 import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type PassKey, type PassTarget, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 import { companyDo, inRegion, type CompanyRegion } from "../../platform/company-region";
 import { regionEnv } from "../../platform/region-files";
@@ -1189,7 +1192,9 @@ export function ensureAppTables(sql: any) {
  *  signed statement exist (status "signed"), "failed" with why (tried again,
  *  SOURCE_TRIES times per key and day), "cancelled" once another version is
  *  live (never published later); hosts: the signer's site and the hosts its
- *  statement names. Kept after the version itself is pruned (the history) */
+ *  statement names; stale: signed, but live again (a rollback): signed again
+ *  with the hosts and liveSince (created_at) of now, the old statement
+ *  served meanwhile. Kept after the version itself is pruned (the history) */
 const APP_SOURCE_SQL = `CREATE TABLE IF NOT EXISTS app_source (
   version_id TEXT PRIMARY KEY,
   app TEXT NOT NULL,
@@ -1202,7 +1207,8 @@ const APP_SOURCE_SQL = `CREATE TABLE IF NOT EXISTS app_source (
   tries INTEGER NOT NULL DEFAULT 0,
   tried_key TEXT,
   tried_at TEXT,
-  hosts TEXT
+  hosts TEXT,
+  stale INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS app_source_by_app ON app_source (app, created_at)`;
 
@@ -3878,7 +3884,7 @@ export class CompanyApps {
         // What it runs without: a member's version (app-trust.ts)
         const withheld = this.withheldOf(v);
         // A preview that turns "source" on (app-provenance.ts)
-        const first = v === p && this.configOf(v)?.source === "public" && (!l || (l.source_version !== v.id && this.configOf(l)?.source !== "public"));
+        const adds = v === p && (!l || l.source_version !== v.id) ? this.sourceAdds(v, l) : null;
         return {
           id: v.id,
           hash: v.hash,
@@ -3887,7 +3893,11 @@ export class CompanyApps {
           created_at: v.created_at,
           ...(v.by_role ? { by: v.by_role === "legacy" ? "before roles" : v.by_role } : {}),
           ...(withheld.length ? { withheld, withheldNote: WITHHELD_NOTE } : {}),
-          ...(first ? { sourceFirst: "Promoting this version makes the app's source repo public with its files (its deployApp answer listed them): anyone can read and clone them." } : {})
+          ...(adds
+            ? {
+                sourceFirst: `Promoting this version publishes ${adds.length} file${adds.length === 1 ? "" : "s"} in the app's public source repo: anyone can read and clone them.${v.by_role === "member" ? " A member deployed it: an admin or the owner deploys it before promoteApp." : ""}`
+              }
+            : {})
         };
       };
       const earlier = l
@@ -4330,7 +4340,12 @@ export class CompanyApps {
     // "source" turns on with this version: what promoting it publishes (a
     // member's deploy, an admin's promote)
     const live0 = this.version(existing?.production_version ?? null);
-    const sourceFirst = appSource && (!live0 || this.configOf(live0)?.source !== "public") ? { sourceFirst: (await late()).sourceFirst(this.sql, name, files) } : {};
+    const live0On = !!live0 && this.configOf(live0)?.source === "public";
+    const before0 = live0On ? new Set(this.versionPaths(live0!).filter(isSourcePublished)) : null;
+    const sourceFirst =
+      appSource && (!before0 || files.some((f) => isSourcePublished(f.path) && !before0.has(f.path)))
+        ? { sourceFirst: (await late()).sourceFirst(this.sql, name, before0 ? files.filter((f) => !before0.has(f.path)) : files, { adds: !!before0, member: by.role === "member" }) }
+        : {};
     const configJson = Object.keys(config).length ? JSON.stringify(config) : null;
     // (a preview on an older runtime is deployed again: deploys get the current one)
     if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson && this.runtimeOf(current).id === this.runtimes.current) {
@@ -4523,14 +4538,27 @@ export class CompanyApps {
 
   /** A version just live with "source": "public": its row waits for its
    *  commit and signed statement, its tries from 0 (also a rollback to it) */
-  private sourceMark(name: string, id: string, v: VersionRow) {
+  private sourceMark(name: string, id: string, v: VersionRow, again = false) {
     if (this.configOf(v)?.source === "public")
       this.sql.exec(
-        "INSERT INTO app_source (version_id, app, created_at) VALUES (?, ?, ?) ON CONFLICT (version_id) DO UPDATE SET tries = 0, status = CASE status WHEN 'signed' THEN 'signed' ELSE 'pending' END",
+        // Live again (a rollback): live since now, signed again with today's hosts
+        `INSERT INTO app_source (version_id, app, created_at) VALUES (?, ?, ?) ON CONFLICT (version_id) DO UPDATE SET tries = 0, ${again ? "created_at = excluded.created_at, stale = CASE status WHEN 'signed' THEN 1 ELSE 0 END, " : ""}status = CASE status WHEN 'signed' THEN 'signed' ELSE 'pending' END`,
         id,
         name,
         new Date().toISOString()
       );
+  }
+
+  /** "source": "public" (app-provenance.ts): the files a version would add
+   *  to the app's public repo once live (all of them when the live version
+   *  doesn't publish), or null when it adds none */
+  private sourceAdds(v: VersionRow, live: VersionRow | undefined): string[] | null {
+    if (this.configOf(v)?.source !== "public") return null;
+    const paths = this.versionPaths(v).filter(isSourcePublished).sort();
+    if (!live || this.configOf(live)?.source !== "public") return paths;
+    const before = new Set(this.versionPaths(live).filter(isSourcePublished));
+    const added = paths.filter((p) => !before.has(p));
+    return added.length ? added : null;
   }
 
   /** At the object's start and in its alarm: each app with a source repo or
@@ -4623,6 +4651,15 @@ export class CompanyApps {
           error: `${this.settingsName(v)} lists secrets that don't exist yet: ${missing.join(", ")}. The app can't go live without them: ask the founder with uploadSecretLink {"name": "${missing[0]}"} (never in chat), or hand them over from the old worker with the move kit, then promoteApp again.`
         };
       }
+    }
+    // A member's version that would publish files (turns "source" on, or
+    // adds to its public repo): only once an admin or the owner deployed it
+    const adds = v.by_role === "member" ? this.sourceAdds(v, live) : null;
+    if (adds) {
+      const shown = adds.slice(0, 10).join(", ") + (adds.length > 10 ? `, and ${adds.length - 10} more` : "");
+      return {
+        error: `This version would publish ${adds.length} file${adds.length === 1 ? "" : "s"} in the app's public source repo ("source": "public"): ${shown}. ${v.by_who || "A member"} deployed it as a member, and a member's deploy can't make files public: an admin or the owner deploys it (deployApp, the same folder), then promoteApp.`
+      };
     }
     // The pages before (makeLive may prune that version's files)
     const before = live ? this.pagesOf(live) : null;
@@ -4792,7 +4829,7 @@ export class CompanyApps {
     const prev = this.previousLive(name, cur);
     if (!prev) return { error: "There is no earlier live version to go back to." };
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", prev.id, name);
-    this.sourceMark(name, prev.id, prev);
+    this.sourceMark(name, prev.id, prev, true);
     this.invalidateSignups(name);
     this.syncCrons(name);
     this.syncStripeKeysLater(name);
@@ -6490,9 +6527,12 @@ export class CompanyApps {
     this.writeRequests();
     if (gate.counted && Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily)) return tooManyVisits();
     if (gate.shared && rec.tier !== "paid" && !(await this.takeAccountRequest().catch(() => true))) return tooManyVisits();
+    // App Provenance (app-provenance.ts): the platform's path, its Link
+    const host = new URL(rawUrl).hostname;
+    if (new URL(rawUrl).pathname === PROVENANCE_WELL_KNOWN) return provenanceWellKnown(provenanceUrl(rec.version, env, host));
     const appRequest = visitorRequest(request, rawUrl);
     const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
-    const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {}, provenanceUrl(rec.version, env, host));
     try {
       this.o.onServed?.({ app: name, env, via, kind: kind ?? null, request: appRequest, response: out, country, exception });
     } catch (e) {

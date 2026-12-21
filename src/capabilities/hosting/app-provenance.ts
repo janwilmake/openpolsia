@@ -34,9 +34,9 @@
 // object's start: sourceCheck).
 //
 // In the second part (late-part.ts): a visit never loads this.
-import { commitSourceFiles, repoCloneUrl, repoPageUrl, setSourcePublic, sourceRepo, sourceRepoName, type RepoCtx } from "../git/repos";
+import { ARTIFACTS_TOKEN, URL_CREDENTIALS, commitSourceFiles, repoCloneUrl, repoPageUrl, setSourcePublic, sourceRepo, sourceRepoName, type RepoCtx } from "../git/repos";
 import { imageBytes, isBase64Title } from "../files/images";
-import { storedConfig } from "./app-config";
+import { SOURCE_BUILT as BUILT, SOURCE_SETTINGS as SETTINGS, isSourcePublished as published, storedConfig } from "./app-config";
 import { platformAppUrl } from "./app-address";
 import { RUNTIMES, runtimeFor } from "./runtimes/index";
 import { companyBrand } from "../../platform/brand";
@@ -52,27 +52,26 @@ export const SPEC_URL = "https://github.com/janwilmake/app-provenance";
 export const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
 export const PREDICATE_TYPE = "https://github.com/janwilmake/app-provenance/deployment/v1";
 export const PAYLOAD_TYPE = "application/vnd.in-toto+json";
-/** What a statement never promises (the spec's four, and the settings files) */
+/** What a statement never promises: the spec's (0.2) five, word for word,
+ *  then this platform's own */
 export const NOT_COVERED = [
   "secrets",
   "data",
   "outside services the app calls",
-  "changes the operator makes while serving (for example canonical links and saved forms)",
-  "settings files (openpolsia.json, firmkit.json, wrangler config), which aren't published: they can hold vars"
+  "changes the operator makes while serving (for example canonical links)",
+  "the operator's runtime around the code (named in runtime) and its own routes",
+  "forms the operator saves for the app (saved forms)",
+  "settings files (openpolsia.json, firmkit.json, the wrangler config): not published, they can hold vars"
 ];
 /** The same for people (the page) */
 export const NOT_COVERED_TEXT =
-  "This covers the code. It doesn't cover the app's secrets (the keys it is given), its settings files, its data, the outside services it calls, or what the platform changes while serving (such as canonical links).";
+  "This covers the code. It doesn't cover the app's secrets (the keys it is given), its settings files, its data, the outside services it calls, what the platform changes while serving (such as canonical links and saved forms), or the platform's runtime around the code and its own routes.";
 /** Tries per live version, counted again when the key or the live version
  *  changes, and a day after the last try */
 export const SOURCE_TRIES = 5;
 export const SOURCE_RETRY_MS = 24 * 3600_000;
 /** Statements kept per app (the page's history) */
 export const SOURCE_KEEP = 200;
-/** Where the platform keeps an app's built modules (app-build.ts): served, not in git */
-const BUILT = "__openpolsia/";
-/** Settings files: never served, can hold vars; not published */
-const SETTINGS = /^(openpolsia\.json|firmkit\.json|wrangler\.(toml|json|jsonc))$/i;
 /** What the answer says while a live version has no statement */
 const RETRY_TEXT = "The app is live without a statement for now: it is tried again by itself (within a day, and as soon as the platform's signing key changes). Nothing unsigned is published.";
 
@@ -268,10 +267,27 @@ const SECRET_NAMES: [RegExp, string][] = [
   [/(^|\/)\.dev\.vars(\.(?!example$|sample$)[^/]+)?$/i, "a wrangler secrets file"],
   [/\.(pem|key|p12|pfx|jks|keystore|ppk)$/i, "a key file"],
   [/(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/i, "an SSH key"],
-  [/(^|\/)\.npmrc$/i, "an npm config (it can hold a token)"]
+  [/(^|\/)\.npmrc$/i, "an npm config (it can hold a token)"],
+  [/(^|\/)\.envrc$/i, "a direnv file"],
+  [/(^|\/)_?\.netrc$/i, "a netrc file (passwords)"],
+  [/(^|\/)\.git-credentials$/i, "a git credentials file"],
+  [/(^|\/)credentials\.json$/i, "a credentials file"],
+  [/(^|\/)service-account[^/]*\.json$/i, "a service account key"]
 ];
-/** Keys with a shape of their own (not a browser's public keys) */
-const SECRET_TEXT: [RegExp, string][] = [
+/** A JWT whose payload says role service_role (Supabase's secret key) */
+const supabaseServiceRole = (t: string) => {
+  for (const m of t.matchAll(/\beyJ[A-Za-z0-9_-]{8,}\.(eyJ[A-Za-z0-9_-]{8,})\.[A-Za-z0-9_-]{8,}/g)) {
+    try {
+      if (/"role"\s*:\s*"service_role"/.test(new TextDecoder().decode(fromB64url(m[1])))) return true;
+    } catch {}
+  }
+  return false;
+};
+/** A pattern without its g flag (test() with g keeps a position) */
+const once = (re: RegExp) => new RegExp(re.source, re.flags.replace("g", ""));
+/** Keys with a shape of their own (not a browser's public keys), or a name
+ *  next to them */
+const SECRET_TEXT: [RegExp | ((t: string) => boolean), string][] = [
   [/-----BEGIN ((RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?PRIVATE KEY( BLOCK)?-----/, "a private key"],
   [/\b(sk|rk)_(live|test)_[0-9a-zA-Z]{16,}/, "a Stripe secret key"],
   [/\bwhsec_[0-9a-zA-Z+/=]{20,}/, "a Stripe webhook secret"],
@@ -286,12 +302,18 @@ const SECRET_TEXT: [RegExp, string][] = [
   [/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/, "a SendGrid key"],
   [/\bAC[0-9a-f]{32}\b[\s\S]{0,200}\b[0-9a-f]{32}\b/, "a Twilio account and token"],
   [/\bnpm_[A-Za-z0-9]{36}\b/, "an npm token"],
-  [/\b_authToken\s*=/, "an npm token"]
+  [/\b_authToken\s*=/, "an npm token"],
+  // The platform's own: Artifacts tokens, a clone URL with its token (repos.ts redactSecrets)
+  [once(ARTIFACTS_TOKEN), "an Artifacts token"],
+  [once(URL_CREDENTIALS), "a URL with a password or token in it"],
+  [supabaseServiceRole, "a Supabase service role key"],
+  [/\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b/, "a Telegram bot token"],
+  [/\b(CLOUDFLARE|CF)_?(API_?)?(TOKEN|KEY)["']?\s*[:=]\s*["']?[A-Za-z0-9_-]{37,}/i, "a Cloudflare API token"],
+  [/\b(TWILIO_?)?AUTH_?TOKEN["']?\s*[:=]\s*["']?[0-9a-f]{32}\b/i, "a Twilio auth token"]
 ];
 
 /** Whether a version's file goes to the repo: not the platform's built
  *  modules (listed in the statement, not in git), not its settings files */
-const published = (path: string) => !path.startsWith(BUILT) && !SETTINGS.test(path);
 
 /** The paths a live version commits (deployApp's note) */
 export const sourcePaths = (files: { path: string }[]) => files.map((f) => f.path).filter(published).sort();
@@ -320,7 +342,8 @@ export function secretLookalikes(files: { path: string; content: string }[]): st
       continue;
     }
     if (!published(f.path)) continue;
-    const text = SECRET_TEXT.find(([re]) => re.test(textOf(f)));
+    const t = textOf(f);
+    const text = SECRET_TEXT.find(([re]) => (typeof re === "function" ? re(t) : re.test(t)));
     if (text) out.push(`${f.path} (${text[1]})`);
   }
   return out;
@@ -336,22 +359,21 @@ export function sourceLeakError(file: string, files: { path: string; content: st
 }
 /** deployApp's note for an app with "source": "public" */
 export const SOURCE_DEPLOY_NOTE =
-  "App Provenance (https://github.com/janwilmake/app-provenance): each live version's files go to the app's public repo, one commit per version, with a statement the platform signs (every file's sha256, the commit, the hosts): https://<site>/provenance/<live host>. Its answers carry Link: <https://<site>/provenance/<host>.json>; rel=\"provenance\", and /.well-known/app-provenance on its host leads there. Its settings files (openpolsia.json, firmkit.json, the wrangler config) aren't published: they can hold vars. The repo refuses commitFolder, repoPushLink and restoreFiles: only live versions write to it. Not covered: secrets, settings, data, the outside services it calls, what the platform changes while serving.";
+  "App Provenance (https://github.com/janwilmake/app-provenance): each live version's files go to the app's public repo, one commit per version, with a statement the platform signs (every file's sha256, the commit, the hosts): https://<site>/provenance/<live host>. Its answers carry Link: <https://<site>/provenance/<host>@<version>.json>; rel=\"provenance\" (the platform's; the app's own provenance links are dropped), and /.well-known/app-provenance on its host leads there. Its settings files (openpolsia.json, firmkit.json, the wrangler config) aren't published: they can hold vars. The repo refuses commitFolder, repoPushLink and restoreFiles: only live versions write to it. Not covered: secrets, settings, data, the outside services it calls, what the platform changes while serving, its runtime around the code. Promoting a version that makes files public needs an admin's or the owner's deploy of it.";
 
 /** deployApp's warning when this version would make the source public for
  *  the first time (the live version doesn't): a member can deploy it, an
  *  admin's promote publishes it */
-export function sourceFirst(sql: any, app: string, files: { path: string }[]): string {
+export function sourceFirst(sql: any, app: string, files: { path: string }[], o: { adds?: boolean; member?: boolean } = {}): string {
   let repo = app;
   try {
-    repo = sourceRepoName(sql, app);
+    repo = o.adds ? String(rows<{ name: string }>(sql, "SELECT name FROM repo WHERE source_app = ? LIMIT 1", app)[0]?.name || app) : sourceRepoName(sql, app);
   } catch {}
-  return sourceFirstNote(repo, files);
-}
-function sourceFirstNote(repo: string, files: { path: string }[]): string {
   const paths = sourcePaths(files);
-  const shown = paths.slice(0, 30).join(", ");
-  return `Promoting this version makes the repo ${repo} public with these ${paths.length} files: ${shown}${paths.length > 30 ? `, and ${paths.length - 30} more` : ""}. Anyone can then read and clone them. Ask the founder before promoteApp.`;
+  const shown = paths.slice(0, 30).join(", ") + (paths.length > 30 ? `, and ${paths.length - 30} more` : "");
+  const what = o.adds ? `adds these ${paths.length} files to the public repo ${repo}` : `makes the repo ${repo} public with these ${paths.length} files`;
+  const member = o.member ? " You deployed it as a member: promoteApp refuses it until an admin or the owner deploys it." : "";
+  return `Promoting this version ${what}: ${shown}. Anyone can then read and clone them. Ask the founder before promoteApp.${member}`;
 }
 
 // ---------- Publishing ----------
@@ -394,6 +416,7 @@ interface Row {
   tries: number;
   tried_key: string | null;
   tried_at: string | null;
+  stale: number;
 }
 interface Version {
   id: string;
@@ -469,7 +492,10 @@ export async function publishSource(p: SourcePort): Promise<SourceAnswer & { sig
   const rowOf = () => rows<Row>(p.sql, "SELECT * FROM app_source WHERE version_id = ?", live.id)[0];
   let row = rowOf();
   let signed = false;
-  if (row.status !== "signed") {
+  // Not signed yet, or live again (a rollback): signed now with today's
+  // hosts and liveSince; a statement signed before is served meanwhile
+  const again = row.status === "signed" && Number(row.stale) === 1;
+  if (row.status !== "signed" || again) {
     const key = await signingKey(p.env);
     const tag = "error" in key ? "" : key.kid;
     // Counted again with another key, and a day after the last try
@@ -479,7 +505,8 @@ export async function publishSource(p: SourcePort): Promise<SourceAnswer & { sig
       p.sql.exec("UPDATE app_source SET tries = tries + 1, tried_key = ?, tried_at = ? WHERE version_id = ?", tag, new Date().toISOString(), live.id);
       const error = await publishOne(p, a.folder, rowOf(), key).catch((e) => "The statement couldn't be made: " + String((e as Error)?.message || e).slice(0, 200));
       if (error === SUPERSEDED) p.sql.exec("UPDATE app_source SET status = 'cancelled' WHERE version_id = ? AND status != 'signed'", live.id);
-      else p.sql.exec("UPDATE app_source SET status = ?, error = ? WHERE version_id = ?", error ? "failed" : "signed", error, live.id);
+      else if (!error) p.sql.exec("UPDATE app_source SET status = 'signed', error = NULL, stale = 0 WHERE version_id = ?", live.id);
+      else p.sql.exec("UPDATE app_source SET status = ?, error = ? WHERE version_id = ?", again ? "signed" : "failed", error, live.id);
       signed = !error;
       if (error === SUPERSEDED) return {};
     }
@@ -563,6 +590,8 @@ export interface SourceVersionView {
   /** No reasons here: they are for the owner (the tool's answer), not the public page */
   status: "signed" | "waiting";
   commit: string | null;
+  /** The repo its statement names (where its commit is), for a signed one */
+  repo: string | null;
 }
 export interface SourceView {
   app: string;
@@ -590,7 +619,11 @@ export function sourceView(sql: any, app: string, version?: string): SourceView 
     const r = rows<{ name: string; public: number }>(sql, "SELECT name, public FROM repo WHERE source_app = ? ORDER BY created_at LIMIT 1", app)[0];
     repo = r ? { name: r.name, public: Number(r.public) === 1 } : null;
   } catch {}
-  const view = (r: Row): SourceVersionView => ({ version: r.version_id, liveSince: r.created_at, status: r.status === "signed" && r.envelope ? "signed" : "waiting", commit: r.commit_sha });
+  const view = (r: Row): SourceVersionView => {
+    const signed = r.status === "signed" && !!r.envelope;
+    const st = signed ? statementOf(JSON.parse(r.envelope!) as DsseEnvelope) : null;
+    return { version: r.version_id, liveSince: st?.predicate.liveSince || r.created_at, status: signed ? "signed" : "waiting", commit: st?.predicate.source.commit || r.commit_sha, repo: st?.predicate.source.repository || null };
+  };
   const shown = rows<Row>(sql, "SELECT * FROM app_source WHERE app = ? AND (status = 'signed' OR version_id = ?) ORDER BY created_at DESC LIMIT 50", app, a.production_version);
   const want = version === "live" ? a.production_version : version;
   const r = want ? rows<Row>(sql, "SELECT * FROM app_source WHERE version_id = ? AND app = ? AND (status = 'signed' OR version_id = ?)", want, app, a.production_version)[0] : undefined;

@@ -66,6 +66,13 @@ import { parseRedirects, type RedirectRule } from "./app-seo";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
+/** "source": "public" (app-provenance.ts): whether a version's file goes in
+ *  its public repo. Not the built modules (__openpolsia/, served but not in
+ *  git) or the settings files (never served, can hold vars) */
+export const SOURCE_SETTINGS = /^(openpolsia\.json|firmkit\.json|wrangler\.(toml|json|jsonc))$/i;
+export const SOURCE_BUILT = "__openpolsia/";
+export const isSourcePublished = (path: string) => !path.startsWith(SOURCE_BUILT) && !SOURCE_SETTINGS.test(path);
+
 /** What a version's settings add (stored as JSON with the version). */
 export interface AppConfig {
   assets?: AssetsSetting;

@@ -78,14 +78,17 @@ export async function handleProvenanceSite(request: Request, env: Env, url: URL,
   const hit = cache ? await cache.match(key).catch(() => undefined) : undefined;
   if (hit) return hit;
   const res = await answer(request, env, p, brand);
-  if (cache && (res.status === 200 || res.status === 404)) waitUntil(cache.put(key, res.clone()).catch(() => {}));
+  // (not a version's "not signed yet": the Link may point there any moment)
+  if (cache && (res.status === 200 || (res.status === 404 && !p.includes("@")))) waitUntil(cache.put(key, res.clone()).catch(() => {}));
   return res;
 
   async function answer(request: Request, env: Env, p: string, brand: Brand): Promise<Response> {
     const m = p.toLowerCase().match(ROUTE);
     const json = !!m?.[3];
     const cors = { ...HEADERS, "Access-Control-Allow-Origin": "*" };
-    const missing = (text: string) => (json ? Response.json({ error: text }, { status: 404, headers: cors }) : page(404, brand, "Not found", `<p>${e(text)}</p>`));
+    // (a version's: not kept, it may be signed any moment)
+    const missing = (text: string) =>
+      json ? Response.json({ error: text }, { status: 404, headers: m?.[2] ? { ...cors, "Cache-Control": "no-store" } : cors }) : page(404, brand, "Not found", `<p>${e(text)}</p>`);
     if (!m) return missing("Give a live address: /provenance/<host>.");
     const host = m[1];
     const version = m[2] || null;
@@ -107,8 +110,13 @@ export async function handleProvenanceSite(request: Request, env: Env, url: URL,
     const repo = view.repo?.public ? repoPageUrl(target.slug, view.repo.name, brand.siteDomain) : null;
     const base = `https://${brand.siteDomain}${PROVENANCE_PATH}/${host}`;
     const keys = `https://${brand.siteDomain}${KEYS_PATH}`;
-    // Exactly what was signed: the envelope of the live version (or the one asked)
-    if (json) return view.one?.envelope ? Response.json(view.one.envelope, { headers: cors }) : Response.json({ error: "This version's statement isn't signed (yet)." }, { status: 404, headers: cors });
+    // Exactly what was signed: the envelope of the live version (people's
+    // "live now"), or of the version asked (where the app's Link points: kept
+    // a day; signed again after a rollback, the one before still checks)
+    if (json)
+      return view.one?.envelope
+        ? Response.json(view.one.envelope, { headers: version ? { ...cors, "Cache-Control": "public, max-age=86400" } : cors })
+        : Response.json({ error: "This version's statement isn't signed (yet)." }, { status: 404, headers: { ...cors, "Cache-Control": "no-store" } });
     return page(200, brand, `App Provenance of ${host}`, version ? one({ host, base, keys, repo, slug: target.slug, view }) : summary({ host, base, keys, repo, slug: target.slug, view }));
   }
 }
@@ -161,7 +169,7 @@ function summary(o: PageIn): string {
   const rows: [string, string][] = [
     ["Live version", live ? `<a class="mono" href="${e(o.base)}@${e(live.version)}">${e(live.version)}</a>` : e(o.view.live || "")],
     ...(live ? ([["Live since", day(live.liveSince)]] as [string, string][]) : []),
-    ...(live?.commit && o.repo ? ([["Commit", commitCell(o.repo, live.commit)]] as [string, string][]) : []),
+    ...(live?.commit && live.repo ? ([["Commit", commitCell(live.repo, live.commit)]] as [string, string][]) : []),
     [
       "Statement",
       live?.status === "signed"
@@ -180,7 +188,7 @@ function one(o: PageIn): string {
   const rows: [string, string][] = [
     ["Version", `<span class="mono">${e(v.version)}</span>${v.version === o.view.live ? ` <span class="pill">Live</span>` : ""}`],
     ["Live since", day(v.liveSince)],
-    ...(o.repo && v.commit ? ([["Commit", commitCell(o.repo, v.commit)]] as [string, string][]) : []),
+    ...(v.repo && v.commit ? ([["Commit", commitCell(v.repo, v.commit)]] as [string, string][]) : []),
     ...(st ? ([["Runtime", e(st.predicate.runtime)]] as [string, string][]) : []),
     [
       "Statement",
@@ -204,7 +212,7 @@ function history(o: PageIn): string {
   const rows = o.view.versions
     .map(
       (v) =>
-        `<tr><td class="name"><a class="mono" href="${e(o.base)}@${e(v.version)}">${e(v.version)}</a>${v.version === o.view.live ? ` <span class="pill">Live</span>` : ""}<div class="hash">live since ${day(v.liveSince)}${v.commit ? ` · commit ${short(v.commit)}` : ""} · ${v.status === "signed" ? `<a href="${e(o.base)}@${e(v.version)}.json">statement</a>` : "not signed yet"}</div></td></tr>`
+        `<tr><td class="name"><a class="mono" href="${e(o.base)}@${e(v.version)}">${e(v.version)}</a>${v.version === o.view.live ? ` <span class="pill">Live</span>` : ""}<div class="hash">live since ${day(v.liveSince)}${v.commit && v.repo ? ` · commit <a class="mono" href="${e(v.repo)}/commits">${short(v.commit)}</a> in ${e(v.repo.replace(/^https:\/\//, ""))}` : ""} · ${v.status === "signed" ? `<a href="${e(o.base)}@${e(v.version)}.json">statement</a>` : "not signed yet"}</div></td></tr>`
     )
     .join("");
   return `<h2>Versions</h2><div class="box"><table class="files">${rows}</table></div>`;

@@ -1,8 +1,4 @@
-// Fixture: verify.js of the App Provenance spec, copied as is from
-// https://github.com/janwilmake/app-provenance (draft 0.1, 21 Dec 2026).
-// scripts/app-provenance-test.ts checks this platform's envelopes with it;
-// when the spec's verify.js changes, copy it again.
-// App Provenance verifier, draft 0.1. MIT. No dependencies.
+// App Provenance verifier, draft 0.2. MIT. No dependencies.
 // Usage (Node 20+): node verify.js https://shop.example.com [trusted-operator ...]
 // Or import { verifyHost, verifyEnvelope } in any runtime with fetch and WebCrypto.
 
@@ -21,19 +17,25 @@ function pae(type, payload) {
   return out;
 }
 
-/** The provenance URL from a Link header, or null. */
+/** The provenance URL from a Link header, or null. More than one different target is refused. */
 export function provenanceLink(link) {
+  const found = new Set();
   for (const part of String(link || "").split(/,(?=\s*<)/)) {
-    const m = part.match(/<([^>]+)>(.*)/);
+    const m = part.match(/^\s*<([^>]+)>(.*)$/s);
     if (!m) continue;
-    const rels = (m[2].match(/rel="?([^";]+)"?/) || [])[1]?.split(/\s+/) || [];
-    if (rels.some((r) => RELS.includes(r))) return m[1];
+    for (const param of m[2].split(";").slice(1)) {
+      const [name, ...rest] = param.split("=");
+      if (name.trim().toLowerCase() !== "rel") continue;
+      const rels = rest.join("=").trim().replace(/^"|"$/g, "").split(/\s+/);
+      if (rels.some((r) => RELS.includes(r.toLowerCase()) || RELS.includes(r))) found.add(m[1]);
+    }
   }
-  return null;
+  if (found.size > 1) throw new Error("more than one provenance link");
+  return found.size ? [...found][0] : null;
 }
 
 /** Checks one envelope for one host. trusted: operator domains you accept. */
-export async function verifyEnvelope(envelope, host, trusted) {
+export async function verifyEnvelope(envelope, host, trusted, from) {
   if (envelope.payloadType !== "application/vnd.in-toto+json") throw new Error("not an in-toto envelope");
   const payload = b64(envelope.payload);
   const st = JSON.parse(new TextDecoder().decode(payload));
@@ -41,11 +43,14 @@ export async function verifyEnvelope(envelope, host, trusted) {
   const p = st.predicate || {};
   if (!p.hosts?.includes(host)) throw new Error(`statement is not for ${host}`);
   if (!trusted.includes(p.operator)) throw new Error(`operator ${p.operator} is not one you trust`);
+  if (from && new URL(from).host !== p.operator) throw new Error(`statement was not served by its operator ${p.operator}`);
   // Keys only from the operator's own well-known address, never from the envelope
   const set = await (await fetch(`https://${p.operator}/.well-known/provenance-keys.json`)).json();
   for (const s of envelope.signatures || []) {
     const jwk = set.keys?.find((k) => k.kid === s.keyid && k.kty === "OKP" && k.crv === "Ed25519");
     if (!jwk) continue;
+    // A retired key only counts for statements from before it stopped signing
+    if (jwk.exp && Date.parse(p.liveSince) / 1000 > jwk.exp) continue;
     const key = await crypto.subtle.importKey("jwk", { kty: "OKP", crv: "Ed25519", x: jwk.x }, { name: "Ed25519" }, false, ["verify"]);
     if (await crypto.subtle.verify({ name: "Ed25519" }, key, b64(s.sig), pae(envelope.payloadType, payload))) {
       return { ok: true, keyid: s.keyid, statement: st };
@@ -60,7 +65,7 @@ export async function verifyHost(url, trusted) {
   const target = provenanceLink(res.headers.get("link"));
   if (!target) throw new Error("no provenance link on this response");
   const envelope = await (await fetch(target)).json();
-  return verifyEnvelope(envelope, new URL(res.url).host, trusted);
+  return verifyEnvelope(envelope, new URL(res.url).host, trusted, target);
 }
 
 if (typeof process !== "undefined" && process.argv?.[1]?.endsWith("verify.js") && process.argv[2]) {

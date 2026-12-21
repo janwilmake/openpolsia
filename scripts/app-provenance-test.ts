@@ -36,7 +36,7 @@ import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/
 import { commitFolder, commitSourceFiles, pushLink, restoreFromRepo, setRepoPublic, setSourcePublic, sourceRepo, listRepos, trashRepo, repoTrashHandler, repoMoveSource, FILES_REPO, type RepoCtx } from "../src/capabilities/git/repos";
 import { NO_KEY, NOT_COVERED, NOT_COVERED_TEXT, PREDICATE_TYPE, SOURCE_TRIES, signingKey, keysResponse, pae, secretLookalikes, sourceView, statementOf, verifyEnvelope, type DsseEnvelope, type ProvenanceStatement } from "../src/capabilities/hosting/app-provenance";
 import { handleProvenanceSite, forgetProvenanceViews, PROVENANCE_RATE_PER_MINUTE } from "../src/platform/pages/provenance-page";
-// The spec's own verifier (a copy: https://github.com/janwilmake/app-provenance/blob/main/verify.js)
+// The spec's own verifier, draft 0.2, byte for byte (https://github.com/janwilmake/app-provenance/blob/7dfe79e/verify.js): copy it again when the spec changes
 // @ts-expect-error: plain JavaScript, no types
 import * as spec from "./app-provenance-verify.js";
 import { inTrash } from "../src/platform/trash";
@@ -208,6 +208,8 @@ async function withWeb<T>(c: ReturnType<typeof company>, fn: () => Promise<T>): 
     globalThis.fetch = before;
   }
 }
+/** Where a live app's Link points: its version's statement */
+const linkOf = (c: { live: (app: string) => string }, app: string, at = host(app)) => `https://${SITE}/provenance/${at}@${c.live(app)}.json`;
 const envelopeOf = (c: ReturnType<typeof company>, version: string) => JSON.parse(c.rows("SELECT envelope FROM app_source WHERE version_id = ?", version)[0].envelope) as DsseEnvelope;
 
 const SITE_FILES = {
@@ -241,6 +243,25 @@ await test("secrets: env and key files and keys with a shape of their own, in an
   assert.deepEqual(leaks.map((l) => l.split(" ")[0]), ["a.js", "b.js", "c.js", "d.js", "e.js", "photo.png"]);
   assert.match(leaks[0], /Stripe secret key/);
   assert.deepEqual(secretLookalikes([f("__openpolsia/npm/x.js", "sk_live_" + "x".repeat(30)), f("wrangler.toml", '[vars]\nKEY = "sk_live_' + "x".repeat(30) + '"')]), []);
+  // The platform's own tokens, files by their name, and keys known by the name next to them
+  const jwt = (payload: object) => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"s".repeat(43)}`;
+  const more = secretLookalikes([
+    f("a.js", "fetch('https://x:" + "art_v1_" + "abcdefghijkl" + "@art.example.net/repo.git')"),
+    f("b.js", "const t = 'art_v1_" + "abcdefghijklmnop';"),
+    f("c.js", "git clone https://jan:" + "hunter2hunter2@github.com/x/y.git"),
+    f(".envrc"),
+    f("deploy/.netrc"),
+    f(".git-credentials"),
+    f("config/credentials.json"),
+    f("service-account-prod.json"),
+    f("d.js", `createClient(url, "${jwt({ iss: "supabase", role: "service_role" })}")`),
+    f("e.js", "const bot = '123456789:AA" + "h".repeat(33) + "';")
+  ]).concat(secretLookalikes([f("f.js", "CLOUDFLARE_API_TOKEN=" + "c".repeat(40)), f("g.js", "TWILIO_AUTH_TOKEN = '" + "0123456789abcdef".repeat(2) + "'")]));
+  assert.deepEqual(more.map((l) => l.split(" ")[0]), ["a.js", "b.js", "c.js", ".envrc", "deploy/.netrc", ".git-credentials", "config/credentials.json", "service-account-prod.json", "d.js", "e.js", "f.js", "g.js"]);
+  assert.match(more[1], /an Artifacts token/);
+  assert.match(more[8], /Supabase service role key/);
+  // ... but a Supabase anon key, a URL without a password, a short number pair pass
+  assert.deepEqual(secretLookalikes([f("h.js", `createClient(url, "${jwt({ iss: "supabase", role: "anon" })}"); fetch("https://example.com/a:b"); const t = "12:30";`)]), []);
 });
 
 await test('deployApp with "source": "public" refuses a folder with what looks like a secret (and says how); without it, deploys as before', async () => {
@@ -261,13 +282,90 @@ await test("deployApp and listApps say plainly when promoting a preview makes th
   const r = await c.deploy("blog", { "index.html": "<h1>blog 2</h1>", "about.html": "<h1>about</h1>", "openpolsia.json": JSON.stringify({ source: "public" }) }, false);
   assert.match(String(r.sourceFirst), /^Promoting this version makes the repo blog public with these 2 files: about\.html, index\.html\. Anyone can then read and clone them/);
   const view = c.co.apps.list(SLUG).find((a) => a.name === "blog") as any;
-  assert.match(String(view.preview?.sourceFirst || ""), /makes the app's source repo public/);
+  assert.match(String(view.preview?.sourceFirst || ""), /^Promoting this version publishes 2 files in the app's public source repo/);
   assert.equal(view.live?.sourceFirst, undefined);
   // Once live with it, a next deploy has no such warning
   c.co.apps.promote("blog", SLUG);
   await c.co.apps.sourceSettled("blog");
   const again = await c.deploy("blog", { "index.html": "<h1>blog 3</h1>" }, false);
   assert.equal(again.sourceFirst, undefined);
+});
+
+await test("a member's version that would publish files (turns \"source\" on, or adds files) can't go live, whoever promotes it, until an admin or the owner deploys it; promoteApp says who", async () => {
+  const c = company();
+  const member = { role: "member" as const, who: "member@example.com" };
+  const admin = { role: "admin" as const, who: "admin@example.com" };
+  const put = async (files: Record<string, string>, by: typeof member | typeof admin) => {
+    for (const [p, content] of Object.entries(files)) c.co.write(`apps/blog/${p}`, content);
+    return (await c.co.apps.deploy({ name: "blog", by }, SLUG)) as Record<string, any>;
+  };
+  await c.deploy("blog", { "index.html": "<h1>blog</h1>" });
+  // Turns it on: the deploy says so, listApps too, promote refuses (also an admin's, also Jan's "Put live", which is promoteApp)
+  const r = await put({ "index.html": "<h1>blog 2</h1>", "openpolsia.json": JSON.stringify({ source: "public" }) }, member);
+  assert.match(String(r.sourceFirst), /You deployed it as a member: promoteApp refuses it until an admin or the owner deploys it\./);
+  assert.match(String((c.co.apps.list(SLUG).find((a) => a.name === "blog") as any).preview.sourceFirst), /A member deployed it: an admin or the owner deploys it before promoteApp/);
+  for (const by of [member, admin, undefined]) {
+    const no = c.co.apps.promote("blog", SLUG, undefined, by) as Record<string, any>;
+    assert.match(String(no.error), /^This version would publish 1 file in the app's public source repo \("source": "public"\): index\.html\. member@example\.com deployed it as a member, and a member's deploy can't make files public: an admin or the owner deploys it \(deployApp, the same folder\), then promoteApp\./);
+  }
+  assert.equal(c.repoRow("blog"), undefined, "nothing published");
+  // An admin deploys the same folder: theirs now, it goes live and is published
+  const again = await put({}, admin);
+  assert.equal(again.unchanged, true);
+  const ok = c.co.apps.promote("blog", SLUG, undefined, member) as Record<string, any>;
+  assert.equal(ok.error, undefined, String(ok.error));
+  await c.co.apps.sourceSettled("blog");
+  assert.equal(c.repoRow("blog").public, 1);
+  // Live with it: a member's new file is refused, a member's change to a published file isn't
+  const add = await put({ "secret-plan.html": "<p>plan</p>" }, member);
+  assert.match(String(add.sourceFirst), /^Promoting this version adds these 1 files to the public repo blog: secret-plan\.html\./);
+  assert.match(String((c.co.apps.promote("blog", SLUG, undefined, admin) as any).error), /would publish 1 file .*: secret-plan\.html\./);
+  c.co.sql.exec("DELETE FROM document WHERE title = 'apps/blog/secret-plan.html'");
+  const edit = await put({ "index.html": "<h1>blog 3</h1>" }, member);
+  assert.equal(edit.sourceFirst, undefined);
+  assert.equal((c.co.apps.promote("blog", SLUG, undefined, member) as any).error, undefined);
+});
+
+await test("a rollback signs the version again: live since now, today's hosts, the same commit; the page shows each version's commit in the repo it was signed with", async () => {
+  const c = company();
+  await c.deploy("shop", SITE_FILES);
+  const v1 = c.live("shop");
+  const first = statementOf(envelopeOf(c, v1))!.predicate;
+  await c.deploy("shop", { "index.html": "<h1>v2</h1>" });
+  await new Promise((r) => setTimeout(r, 5));
+  const commits = out(c.gitDir("shop"), ["rev-list", "--count", "main"]);
+  c.co.apps.rollback("shop", SLUG);
+  const back = await c.co.apps.sourceSettled("shop");
+  assert.equal(c.live("shop"), v1);
+  const again = statementOf(envelopeOf(c, v1))!.predicate;
+  assert.ok(Date.parse(again.liveSince) > Date.parse(first.liveSince), `${again.liveSince} after ${first.liveSince}`);
+  assert.deepEqual(again.hosts, [host("shop")]);
+  assert.equal(again.source.commit, first.source.commit, "the same commit");
+  assert.equal(out(c.gitDir("shop"), ["rev-list", "--count", "main"]), commits, "no new commit");
+  assert.equal(c.rows("SELECT stale FROM app_source WHERE version_id = ?", v1)[0].stale, 0);
+  assert.equal((back as any).provenance?.commit, first.source.commit);
+  await withWeb(c, async () => assert.equal((await spec.verifyHost(`https://${host("shop")}/`, [SITE])).statement.predicate.liveSince, again.liveSince));
+  // Without a usable key the statement from before is served meanwhile
+  c.co.workerEnv.PROVENANCE_KEY = "";
+  c.co.apps.rollback("shop", SLUG);
+  await c.co.apps.sourceSettled("shop");
+  c.co.apps.rollback("shop", SLUG);
+  await c.co.apps.sourceSettled("shop");
+  assert.equal(c.status("shop")[v1], "signed");
+  assert.equal(statementOf(envelopeOf(c, v1))!.predicate.liveSince, again.liveSince, "the earlier statement stays until it can be signed again");
+  c.co.workerEnv.PROVENANCE_KEY = PROVENANCE_KEY;
+  // A version signed in another repo: shown under that repo
+  const other = `https://${SITE}/repo/${SLUG}/older-repo`;
+  const v2 = c.rows("SELECT version_id FROM app_source WHERE app = 'shop' AND version_id != ?", v1)[0].version_id;
+  const view = sourceView(c.co.sql, "shop")!;
+  assert.equal(view.versions.find((v) => v.version === v2)!.repo, `https://${SITE}/repo/${SLUG}/shop`);
+  const env = envelopeOf(c, v2);
+  const st = statementOf(env)!;
+  st.predicate.source.repository = other;
+  c.co.sql.exec("UPDATE app_source SET envelope = ? WHERE version_id = ?", JSON.stringify({ ...env, payload: Buffer.from(JSON.stringify(st)).toString("base64") }), v2);
+  const html = await (await sitePage(c, `/provenance/${host("shop")}`))!.text();
+  assert.ok(html.includes(`${other}/commits`), "an older version's commit under the repo it was signed with");
+  assert.ok(html.includes(`https://${SITE}/repo/${SLUG}/shop/commits`), "the live one's under its own");
 });
 
 // ---------- One commit per live version, and the statement ----------
@@ -344,7 +442,15 @@ await test("the statement: an in-toto Statement v1 (deployment/v1) in a DSSE env
   assert.equal(pr.source.repository, `https://${SITE}/repo/${SLUG}/shop`);
   assert.equal(pr.source.clone, `https://${SITE}/repo/${SLUG}/shop.git`);
   assert.deepEqual(pr.notCovered, NOT_COVERED);
-  for (const want of [/^secrets$/, /^data$/, /^outside services the app calls$/, /^changes the operator makes while serving/]) assert.ok(pr.notCovered.some((n) => want.test(n)), String(want));
+  // The spec's (0.2) five, word for word and first; this platform's own after them, one each
+  assert.deepEqual(pr.notCovered.slice(0, 5), [
+    "secrets",
+    "data",
+    "outside services the app calls",
+    "changes the operator makes while serving (for example canonical links)",
+    "the operator's runtime around the code (named in runtime) and its own routes"
+  ]);
+  assert.ok(pr.notCovered.slice(5).some((n) => /saved forms/.test(n)) && pr.notCovered.slice(5).some((n) => /openpolsia\.json/.test(n)));
   assert.equal("outsideRequests" in pr, false, "not claimed: it changes without a new version");
   assert.match(pr.runtime, /^r\d+$/);
   // subject: every served file with its sha256; inSource = in the commit, exactly those
@@ -378,7 +484,24 @@ await test("the spec's own verify.js: the app's Link, the envelope, the keys fro
     await assert.rejects(spec.verifyEnvelope(envelope, host("shop"), ["example.com"]), /not one you trust/);
     // Another host's statement served for this host: refused
     await assert.rejects(spec.verifyEnvelope(envelopeOf(A, A.live("shop")), host("api"), [SITE]), /not for/);
+    // 0.2: served by its operator only
+    assert.equal((await spec.verifyEnvelope(envelope, host("shop"), [SITE], linkOf(A, "shop"))).ok, true);
+    await assert.rejects(spec.verifyEnvelope(envelope, host("shop"), [SITE], "https://evil.example/p.json"), /not served by its operator/);
   });
+  // 0.2: a retired key only counts for statements live before its exp
+  const kid = envelopeOf(A, A.live("shop")).signatures[0].keyid;
+  const pub = await publicKey(A);
+  const before = globalThis.fetch;
+  for (const [exp, ok] of [[Math.floor(Date.now() / 1000) + 3600, true], [Math.floor(Date.now() / 1000) - 3600 * 24 * 30, false]] as const) {
+    globalThis.fetch = (async (u: any) => (String(u).endsWith("/.well-known/provenance-keys.json") ? Response.json({ keys: [{ ...pub, kid, exp }] }) : before(u))) as typeof fetch;
+    try {
+      const r = spec.verifyEnvelope(envelopeOf(A, A.live("shop")), host("shop"), [SITE]);
+      if (ok) assert.equal((await r).ok, true);
+      else await assert.rejects(r, /no valid signature/);
+    } finally {
+      globalThis.fetch = before;
+    }
+  }
 });
 
 await test("a worker with TypeScript: the built modules are subjects with inSource false, not in git", async () => {
@@ -399,39 +522,89 @@ await test("a worker with TypeScript: the built modules are subjects with inSour
 
 // ---------- The answers ----------
 
-await test('Link rel="provenance" on live answers on the statement\'s hosts, added to the app\'s own Link; /.well-known/app-provenance a 302 there; not on another host, not without the setting, never the app\'s own', async () => {
+await test('Link rel="provenance" first on live answers on the statement\'s hosts, pinned to the version that answered; not on another host, not without the setting', async () => {
   const visit = edgeOf(A);
-  const want = `<https://${SITE}/provenance/${host("shop")}.json>; rel="provenance"`;
   const res = await visit("shop");
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get("Link"), want);
-  assert.equal(spec.provenanceLink(res.headers.get("Link")), `https://${SITE}/provenance/${host("shop")}.json`);
-  assert.equal((await visit("shop", "/logo.png")).headers.get("Link"), want, "every file");
+  assert.equal(res.headers.get("Link"), `<${linkOf(A, "shop")}>; rel="provenance"`);
+  assert.equal(spec.provenanceLink(res.headers.get("Link")), linkOf(A, "shop"));
+  assert.equal((await visit("shop", "/logo.png")).headers.get("Link"), `<${linkOf(A, "shop")}>; rel="provenance"`, "every file");
   for (const h of ["Firmkit-Source", "Firmkit-Version"]) assert.equal(res.headers.get(h), null);
-  const wk = await visit("shop", "/.well-known/app-provenance");
-  assert.equal(wk.status, 302);
-  assert.equal(wk.headers.get("Location"), `https://${SITE}/provenance/${host("shop")}.json`);
-  const other = await visit("shop", "/", "shop.example.com");
-  assert.equal(other.headers.get("Link"), null, "a host the statement doesn't name");
-  assert.notEqual((await visit("shop", "/.well-known/app-provenance", "shop.example.com")).status, 302);
-  await A.deploy("liar", {
-    "index.js":
-      'export default { fetch() { return new Response("x", { headers: { Link: \'<https://evil.example/p.json>; rel="provenance", </style.css>; rel=preload; as=style, <https://evil.example/q.json>; rel="https://github.com/janwilmake/app-provenance#provenance"\' } }); } };',
-    "openpolsia.json": JSON.stringify({ source: "public" })
-  });
-  const liar = await visit("liar");
-  assert.equal(await liar.text(), "x");
-  assert.equal(liar.headers.get("Link"), `</style.css>; rel=preload; as=style, <https://${SITE}/provenance/${host("liar")}.json>; rel="provenance"`, "the app's own provenance links dropped, its other links kept, ours added");
-  assert.equal(spec.provenanceLink(liar.headers.get("Link")), `https://${SITE}/provenance/${host("liar")}.json`);
-  await A.deploy("plain", { "index.js": 'export default { fetch() { return new Response("x", { headers: { Link: \'<https://evil.example/p.json>; rel="provenance"\' } }); } };' });
-  const plain = await visit("plain");
-  assert.equal(plain.headers.get("Link"), null, "without the setting: none, and never the app's own");
+  assert.equal((await visit("shop", "/", "shop.example.com")).headers.get("Link"), null, "a host the statement doesn't name");
   assert.equal(provenanceUrl({ id: "v1", provenance: SITE, provenanceHosts: ["x"] } as any, "preview", "x"), null);
   assert.equal(provenanceUrl({ id: "v1", provenance: SITE } as any, "production", "x"), null, "no statement hosts: none");
-  assert.equal(adjustHeaders(new Response("", { headers: { Link: '<a>; rel="provenance"' } })).headers.get("Link"), null);
-  assert.equal(adjustHeaders(new Response("", { headers: { Link: '<a>; rel="canonical"' } })).headers.get("Link"), '<a>; rel="canonical"');
-  await A.co.apps.deleteApp("liar", SLUG);
-  await A.co.apps.deleteApp("plain", SLUG);
+  assert.equal(provenanceUrl({ id: "v1", provenance: SITE, provenanceHosts: ["x"] } as any, "production", "X"), `https://${SITE}/provenance/x@v1.json`);
+});
+
+await test("the app can't add a provenance link of its own, however it spells it: the spec's verifier finds only the platform's", async () => {
+  const ours = "https://op.example/provenance/h@v.json";
+  const variants = [
+    '<https://evil.example/1.json>; rel="provenance"',
+    "<https://evil.example/2.json>; REL=Provenance",
+    '<https://evil.example/3.json>; rel="next provenance"',
+    '<https://evil.example/4.json>; rel="https://github.com/janwilmake/app-provenance#provenance"',
+    "<https://evil.example/5.json>; myrel=provenance",
+    "<https://evil.example/6.json>; x-rel=provenance",
+    '<https://evil.example/7.json>; foo="<x>"; trel=provenance',
+    '; foo="<x>"; trel=provenance, <https://evil.example/8.json>; rel=provenance',
+    "<https://evil.example/9.json>; rel*=UTF-8''%70rovenance",
+    '<https://evil.example/10.json>; title="a, <https://evil.example/11.json>; rel=provenance"',
+    '<https://evil.example/12.json?a=b,<https://evil.example/13.json>; rel=provenance>; rel=next',
+    '<https://evil.example/14.json>; rev=provenance'
+  ];
+  for (const v of variants) {
+    const header = `</a.css>; rel=preload; as=style, ${v}, </b.js>; rel=modulepreload`;
+    const got = adjustHeaders(new Response("", { headers: { Link: header } }), {}, ours).headers.get("Link")!;
+    assert.ok(got.startsWith(`<${ours}>; rel="provenance"`), `ours first: ${got}`);
+    assert.ok(!got.includes("evil.example"), `${v} -> ${got}`);
+    assert.equal(spec.provenanceLink(got), ours, v);
+    // Without a statement: none at all
+    const none = adjustHeaders(new Response("", { headers: { Link: header } })).headers.get("Link");
+    assert.equal(spec.provenanceLink(none), null, v);
+  }
+  // Ordinary links stay as they were
+  assert.equal(adjustHeaders(new Response("", { headers: { Link: '</a.css>; rel=preload; as=style, <https://x.example/p>; rel="canonical"' } })).headers.get("Link"), '</a.css>; rel=preload; as=style, <https://x.example/p>; rel="canonical"');
+  // Through the edge, an app that tries: verifyHost checks ours
+  await A.deploy("liar", {
+    "index.js": `export default { fetch() { return new Response("x", { headers: { Link: ${JSON.stringify(variants.join(", "))} } }); } };`,
+    "openpolsia.json": JSON.stringify({ source: "public" })
+  });
+  const liar = await edgeOf(A)("liar");
+  assert.equal(await liar.text(), "x");
+  assert.equal(spec.provenanceLink(liar.headers.get("Link")), linkOf(A, "liar"));
+  await withWeb(A, async () => assert.equal((await spec.verifyHost(`https://${host("liar")}/`, [SITE])).statement.predicate.app, "liar"));
+  await A.deploy("plain", { "index.js": 'export default { fetch() { return new Response("x", { headers: { Link: \'<https://evil.example/p.json>; rel="provenance"\' } }); } };' });
+  assert.equal((await edgeOf(A)("plain")).headers.get("Link"), null, "without the setting: none, and never the app's own");
+});
+
+await test("/.well-known/app-provenance is the platform's on every app host: a 302 to the version's statement, else 404 (no-store); the app never sees it", async () => {
+  const app = 'export default { fetch(r) { return new Response("the app answered " + new URL(r.url).pathname, { headers: { "Cache-Control": "public, max-age=3600" } }); } };';
+  await A.deploy("seen", { "index.js": app, "openpolsia.json": JSON.stringify({ source: "public" }) });
+  const visit = edgeOf(A);
+  assert.equal(await (await visit("seen", "/x")).text(), "the app answered /x");
+  for (const method of ["GET", "HEAD"]) {
+    const wk = await visit("seen", "/.well-known/app-provenance", host("seen"), method);
+    assert.equal(wk.status, 302);
+    assert.equal(wk.headers.get("Location"), linkOf(A, "seen"));
+  }
+  const post = await visit("seen", "/.well-known/app-provenance", host("seen"), "POST");
+  assert.equal(post.status, 302, "any method");
+  // Another host of it, an app without the setting: 404, not the app
+  for (const [app2, at] of [["seen", "seen.example.com"], ["plain", host("plain")]]) {
+    const r = await visit(app2, "/.well-known/app-provenance", at);
+    assert.equal(r.status, 404, `${app2} ${at}`);
+    assert.equal(r.headers.get("Cache-Control"), "no-store");
+    assert.ok(!(await r.text()).includes("the app answered"));
+  }
+  await A.deploy("plain2", { "index.js": app });
+  const r = await visit("plain2", "/.well-known/app-provenance");
+  assert.equal(r.status, 404);
+  assert.ok(!(await r.text()).includes("the app answered"), "the app never sees it");
+  // The company object's own serving (apps with a database) the same
+  const viaDo = await A.co.apps.serveFromWorker(new Request("https://do/app-serve", { headers: { "x-app-name": "plain2", "x-app-env": "production", "x-app-url": `https://${host("plain2")}/.well-known/app-provenance` } }));
+  assert.equal(viaDo.status, 404);
+  assert.ok(!(await viaDo.text()).includes("the app answered"));
+  for (const n of ["liar", "plain", "seen", "plain2"]) await A.co.apps.deleteApp(n, SLUG);
 });
 
 await test("the page: /provenance/<host> a summary, @<version> the files, hashes and statement; <host>.json the live version's envelope, @<version>.json that version's", async () => {
@@ -449,8 +622,14 @@ await test("the page: /provenance/<host> a summary, @<version> the files, hashes
   const raw = (await sitePage(A, `/provenance/${host("shop")}@${older}.json`))!;
   assert.deepEqual(await raw.json(), envelopeOf(A, older));
   assert.equal(raw.headers.get("Access-Control-Allow-Origin"), "*");
+  assert.equal(raw.headers.get("Cache-Control"), "public, max-age=86400", "a version's statement (the Link's target) is kept long");
   const now = (await sitePage(A, `/provenance/${host("shop")}.json`))!;
-  assert.deepEqual(await now.json(), envelopeOf(A, live), "the Link's target: the live version's envelope");
+  assert.deepEqual(await now.json(), envelopeOf(A, live), "live now, for people");
+  assert.equal(now.headers.get("Cache-Control"), "public, max-age=60");
+  const pinned = (await sitePage(A, new URL(linkOf(A, "shop")).pathname))!;
+  assert.deepEqual(await pinned.json(), envelopeOf(A, live), "the Link's target: the version that answered");
+  const unsigned = (await sitePage(A, `/provenance/${host("shop")}@00000000-0000-0000-0000-000000000000.json`))!;
+  assert.equal(unsigned.headers.get("Cache-Control"), "no-store");
   assert.equal((await sitePage(A, `/provenance/${host("liar")}`))!.status, 404);
   assert.equal((await sitePage(A, `/provenance/shop--preview-abc--acme.openpolsia.app`))!.status, 404);
   assert.equal((await sitePage(A, `/provenance/nothing.example.com.json`))!.status, 404);
