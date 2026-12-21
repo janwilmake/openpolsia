@@ -1255,9 +1255,9 @@ await test("the text to agree to says what the page and /privacy say: split per 
   assert.ok(!t.includes("never single payments"));
   for (const part of ["single payments or customers are made hard to work out", "someone who buys in the same month can narrow it down", "rounded to 2 significant figures", "later refunds not shown, unless they pass 10% of it: then a range, revised", "the current month as a range", "months that closed before it was last turned on as ranges", "MRR once a month", "or one of them more than 20% of it, or two more than 35%"]) assert.ok(PRIVACY_RULE.includes(part), "PRIVACY_RULE: " + part);
   // Never the stronger claim (third review F1)
-  for (const text of [t, PRIVACY_RULE, readFileSync(join(ROOT, "public/privacy.html"), "utf8"), readFileSync(join(ROOT, "public/privacy-2027-02-01.html"), "utf8"), readFileSync(join(ROOT, "skills/launch/SKILL.md"), "utf8"), readFileSync(join(ROOT, "research/verified-revenue.md"), "utf8")])
+  for (const text of [t, PRIVACY_RULE, readFileSync(join(ROOT, "public/privacy.html"), "utf8"), readFileSync(join(ROOT, "public/privacy-2027-02-01-c.html"), "utf8"), readFileSync(join(ROOT, "skills/bookkeeping/SKILL.md"), "utf8"), readFileSync(join(ROOT, "research/verified-revenue.md"), "utf8")])
     assert.ok(!/can.t be worked out|never single payments/i.test(text.replace(/&rsquo;/g, "'")), text.slice(0, 60));
-  for (const f of ["public/privacy.html", "public/privacy-2027-02-01.html"]) {
+  for (const f of ["public/privacy.html", "public/privacy-2027-02-01-c.html"]) {
     const html = readFileSync(join(ROOT, f), "utf8").replace(/&rsquo;/g, "'");
     for (const part of ["split per app by app name", ...SAME]) assert.ok(html.includes(part), `${f}: ${part}`);
   }

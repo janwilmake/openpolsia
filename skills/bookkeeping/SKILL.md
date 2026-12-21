@@ -46,6 +46,10 @@ SELECT date, supplier, description, amount, vat FROM expense WHERE date >= '2026
 
 The VAT overview for a quarter is at <books>/q/2026-Q4: VAT on sales (from `salesVatRate`), VAT on expenses, and the difference. Show the founder its numbers with the one-line note above, and point to the accountant for the return. Stripe's and OpenPolsia's fees are shown apart: whether they carry VAT differs by country (the accountant knows).
 
+## Revenue in public
+
+"Show revenue publicly" on the company page shows anyone the revenue per month, MRR and paying customers at https://openpolsia.com/revenue/<slug>, read from the company's Stripe account daily: totals only, rounded, so single payments or customers are made hard to work out (someone who buys in the same month can narrow it down), a month 10 days after it ends, MRR once a month. Only the owner turns it on or off, there; you can't. `companyOverview` has the link when it is on. Sales an app makes with its own key count per app.
+
 ## Costs and limits
 
 The "stripe" cron runs every night and reads at most 2,000 new Stripe transactions a run (the next run goes on). Dates are UTC. The books only see Stripe and the expenses added here: cash sales, other bank accounts and invoices paid outside Stripe aren't in them (say so when you show totals; the accountant adds them). Add a line to the privacy text when the accountant gets the CSV: the books are shared with the company's accountant.

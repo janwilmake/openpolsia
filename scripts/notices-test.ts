@@ -283,7 +283,8 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   const at = Date.parse("2026-12-21T00:00:00Z");
   assert.deepEqual(SCHEDULED_VERSIONS.map((v) => [v.id, v.effectiveAt]), [
     ["2027-02-01", "2026-12-21T00:00:00Z"],
-    ["2027-02-01-b", "2026-12-22T12:00:00Z"]
+    ["2027-02-01-b", "2026-12-22T12:00:00Z"],
+    ["2027-02-01-c", "2026-12-23T12:00:00Z"]
   ]);
   // One start for the prices, the terms, old domains' renewals and the move: they can't drift apart
   const started = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars.PRICING_V3_BILLING_FROM;
@@ -385,6 +386,7 @@ await test("the terms of 2027-02-01-b: 2027-02-01 (locked) plus only Open Access
   assert.equal(legalPageAt("terms", at - 1), raw("terms-2027-02-01"), "2027-02-01 until the date");
   assert.equal(legalPageAt("terms", at), t.html);
   assert.equal(legalPageAt("privacy", at), p.html);
+  assert.equal(legalPageAt("privacy", Date.parse("2026-12-23T12:00:00Z") - 1), p.html, "until 2027-02-01-c takes effect");
   // Nothing else changed: without the added paragraphs, the line under the title and the link to its own privacy page, it is 2027-02-01 byte for byte
   const head = (id: string, eff: string, changed: string) => `<p class="updated">Version ${id}, in force from ${eff}. Last changed: ${changed}</p>`;
   const base = (h: string) => h.replace(head("2027-02-01-b", "22 December 2026", "22 December 2026"), head("2027-02-01", "21 December 2026", "20 December 2026")).replace('<a href="/privacy/2027-02-01-b">', '<a href="/privacy/2027-02-01">');
@@ -929,6 +931,37 @@ await test("three promises of the move: what you buy is sold by the BV, cancelli
   assert.match(page("privacy"), /Your payments to us from 16 December 2026, and our ads service: Wilmake B\.V\./);
   // Consumers: 14 days for wallet credit, in both versions
   for (const f of ["terms", "terms-2027-02-01"]) assert.match(page(f), /withdraw from adding credit within 14 days of paying it/, f);
+});
+
+await test("the terms of 2027-02-01-c: 2027-02-01-b (published, locked from its date) plus only Verified revenue's privacy item; readable now, served as /terms and /privacy from its date; its hashes as the admin publishes them", async () => {
+  const at = Date.parse("2026-12-23T12:00:00Z");
+  const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
+  const t = versionPage("/terms/2027-02-01-c")!;
+  const p = versionPage("/privacy/2027-02-01-c")!;
+  assert.ok(t.page === "terms" && p.page === "privacy");
+  assert.equal(t.html, raw("terms-2027-02-01-c"));
+  assert.equal(p.html, raw("privacy-2027-02-01-c"));
+  assert.equal(legalPageAt("terms", at - 1), raw("terms-2027-02-01-b"), "2027-02-01-b until the date");
+  assert.equal(legalPageAt("terms", at), t.html);
+  assert.equal(legalPageAt("privacy", at), p.html);
+  // Nothing else changed: without the added item, the line under the title and the link to its own privacy page, it is 2027-02-01-b byte for byte
+  const head = (id: string, eff: string, changed: string) => `<p class="updated">Version ${id}, in force from ${eff}. Last changed: ${changed}</p>`;
+  const base = (h: string) => h.replace(head("2027-02-01-c", "23 December 2026", "22 December 2026"), head("2027-02-01-b", "22 December 2026", "22 December 2026")).replace('<a href="/privacy/2027-02-01-c">', '<a href="/privacy/2027-02-01-b">');
+  assert.equal(base(t.html), raw("terms-2027-02-01-b"));
+  const item = / {6}<li><strong>Public revenue\.<\/strong>[^\n]*<\/li>\n/;
+  assert.match(p.html, item);
+  assert.equal(base(p.html).replace(item, ""), raw("privacy-2027-02-01-b"));
+  // The item is the live page's, word for word
+  assert.equal(p.html.match(item)![0], raw("privacy").match(item)![0]);
+  const flat = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  for (const want of [/single payments or customers are made hard to work out/, /MRR once a month/, /Someone who buys in the same month can still narrow down what others paid/]) assert.match(flat(p.html), want);
+  // The final text, rendered as written; the hashes the admin publishes are the files' own, and the live hashes from the date
+  assert.doesNotMatch(t.html + p.html, /\{\{|<!--\/?if:/);
+  const anyEnv = { ...env, STRIPE_TAX: "1", FEE_FLAT_FROM: "2027-02-01T00:00:00Z", PRICING_V3_BILLING_FROM: "2027-02-01T00:00:00Z" };
+  assert.equal(await renderLegalPage("terms", t.html, anyEnv), t.html);
+  assert.equal(await renderLegalPage("privacy", p.html, anyEnv), p.html);
+  const live = await liveTermsHashes(env, at);
+  assert.deepEqual(live, { terms: await sha256Hex(t.html), privacy: await sha256Hex(p.html) });
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

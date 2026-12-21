@@ -50,6 +50,8 @@ import terms20270201HTML from "../../public/terms-2027-02-01.html";
 import privacy20270201HTML from "../../public/privacy-2027-02-01.html";
 import terms20270201bHTML from "../../public/terms-2027-02-01-b.html";
 import privacy20270201bHTML from "../../public/privacy-2027-02-01-b.html";
+import terms20270201cHTML from "../../public/terms-2027-02-01-c.html";
+import privacy20270201cHTML from "../../public/privacy-2027-02-01-c.html";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import { BV, partyOf } from "./entity";
@@ -72,7 +74,13 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // the key cookie. No notice: it describes an opt-in feature, /billing
   // asks before anything is charged (Jan's rule, 21 Dec 2026). Set to just
   // after the ship; published then (research/notice-mailer.md).
-  { id: "2027-02-01-b", effectiveAt: "2026-12-22T12:00:00Z", terms: terms20270201bHTML, privacy: privacy20270201bHTML }
+  { id: "2027-02-01-b", effectiveAt: "2026-12-22T12:00:00Z", terms: terms20270201bHTML, privacy: privacy20270201bHTML },
+  // 2027-02-01-b (locked from its date) and Verified revenue: what "Show
+  // revenue publicly" keeps and publishes (privacy only; the terms differ in
+  // their line under the title and their privacy link). No notice: opt-in,
+  // the owner agrees to the text first. effectiveAt is a placeholder: set to
+  // just after #870 ships, then published (research/notice-mailer.md).
+  { id: "2027-02-01-c", effectiveAt: "2026-12-23T12:00:00Z", terms: terms20270201cHTML, privacy: privacy20270201cHTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled
