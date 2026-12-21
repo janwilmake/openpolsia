@@ -30,12 +30,18 @@ const APPS: { name: string; title: [string, string]; host: string; by: string; t
   { name: "onboarding", title: ["New hire", "Onboarding"], host: "onboarding.tidewater.team", by: "Lina", tags: ["Checklist", "Docs"], stats: [["Starting", "3"], ["Steps done", "82%"]] }
 ];
 
-const appsPanel = () => `<div class="tm-panel" role="img" aria-label="Example: the apps of a made-up company, Tidewater, each on its own address">
-  <div class="tm-head"><div><small>Example · ${APPS.length} live</small><h3>Apps of Tidewater.</h3></div><div class="tm-who"><span class="on">Everyone</span><span>Sara</span></div></div>
-  <div class="tm-apps">${APPS.map(
-    (a) => `<div class="tm-app"><div class="tm-shot"><div class="tm-t"><span class="tm-logo">T</span><b><span>${a.title[0]}</span> ${a.title[1]}</b></div><div class="tm-tags">${a.tags.map((t) => `<span>${t}</span>`).join("")}</div><div class="tm-stats">${a.stats.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("")}</div></div><div class="tm-foot"><div class="tm-name"><b>${a.name}</b><span class="tm-live">Live</span></div><div class="tm-host">${a.host}</div><div class="tm-by"><span class="tm-av">${a.by[0]}</span>${a.by}<span class="tm-files">Files</span></div></div></div>`
-  ).join("")}</div>
-</div>`;
+// A browser window with the company's own apps page, as a screenshot:
+// light whatever the visitor's theme, each app's preview cut off
+const appsPanel = () => `<figure class="tm-shotwin" role="img" aria-label="Example: the apps page of a made-up company, Tidewater, each app on its own address">
+  <div class="tm-bar"><i></i><i></i><i></i><span>apps.tidewater.team</span></div>
+  <div class="tm-page">
+    <div class="tm-top"><span class="tm-brand"><span class="tm-logo">T</span>Tidewater</span><span class="tm-me">sara@tidewater.team<span class="tm-btn">Sign out</span></span></div>
+    <div class="tm-head"><div><small>Admin · ${APPS.length} live</small><h3>Apps of Tidewater.</h3></div><div class="tm-who"><span class="on">Everyone</span><span>Sara</span></div></div>
+    <div class="tm-apps">${APPS.map(
+      (a) => `<div class="tm-app"><div class="tm-prev"><div class="tm-t"><span class="tm-logo">T</span><b><span>${a.title[0]}</span> ${a.title[1]}</b></div><div class="tm-upd">Updated · 18 Dec 2026</div><div class="tm-tags">${a.tags.map((t) => `<span>${t}</span>`).join("")}</div><div class="tm-stats">${a.stats.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("")}</div></div><div class="tm-foot"><div class="tm-name"><b>📌 ${a.name}</b><span class="tm-live">Live</span></div><div class="tm-host">${a.host}</div><div class="tm-by"><span class="tm-av">${a.by[0]}</span>${a.by}<span class="tm-files">Files</span></div></div></div>`
+    ).join("")}</div>
+  </div>
+</figure>`;
 
 const FAQ: [string, string][] = [
   ["Which AIs?", 'Claude, Grok Bot, Gemini, ChatGPT and any other AI that adds an MCP server. <a href="/agents">All AIs</a>'],
@@ -92,32 +98,46 @@ const CSS = `
 .tm-get a{color:var(--forest)}
 .tm-big{font-size:18px;line-height:1.5;max-width:36em;margin:16px 0 20px}
 .band .ctas{margin-top:0}
-.tm-panel{background:var(--card2);border:1px solid var(--rule);border-radius:22px;padding:24px;max-width:1000px;box-shadow:var(--shadow)}
+.tm-shotwin{margin:8px 0 0;max-width:1040px;border-radius:14px;overflow:hidden;border:1px solid rgba(20,19,15,.18);box-shadow:0 2px 6px rgba(0,0,0,.08),0 24px 60px rgba(0,0,0,.18);color:#14130f;font-family:var(--sans)}
+.tm-bar{display:flex;align-items:center;gap:7px;background:#e9e6df;padding:10px 14px;border-bottom:1px solid rgba(20,19,15,.1)}
+.tm-bar i{width:11px;height:11px;border-radius:50%;background:#d6d2c9}
+.tm-bar i:first-child{background:#ec6a5e}.tm-bar i:nth-child(2){background:#f4bf4f}.tm-bar i:nth-child(3){background:#61c554}
+.tm-bar span{margin:0 auto;background:#fff;border-radius:7px;padding:4px 16px;font-size:12.5px;color:#6b6a62;min-width:40%;text-align:center}
+.tm-page{position:relative;background:#f3f0eb;padding:22px 30px 0;max-height:470px;overflow:hidden}
+.tm-page:before,.tm-page:after{content:"";position:absolute;border-radius:50%;filter:blur(60px);pointer-events:none}
+.tm-page:before{width:420px;height:420px;right:-120px;top:-140px;background:rgba(160,130,230,.55)}
+.tm-page:after{width:360px;height:360px;left:-140px;bottom:-160px;background:rgba(120,160,230,.45)}
+.tm-page>*{position:relative;z-index:1}
+.tm-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:26px}
+.tm-brand{display:flex;align-items:center;gap:9px;font-weight:800;font-size:19px}
+.tm-me{display:flex;align-items:center;gap:12px;font-size:13px;color:#8a8880}
+.tm-btn{background:#fff;color:#14130f;border:1px solid rgba(20,19,15,.12);border-radius:99px;padding:6px 14px;font-weight:700}
 .tm-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:18px}
-.tm-head small{display:block;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
-.tm-head h3{font-size:28px;margin:4px 0 0;letter-spacing:-.02em}
+.tm-head small{display:block;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8a8880}
+.tm-head h3{font-family:var(--sans);font-size:34px;font-weight:800;margin:4px 0 0;letter-spacing:-.03em;color:#14130f}
 .tm-who{display:flex;gap:6px}
-.tm-who span{border:1px solid var(--rule);border-radius:99px;padding:5px 12px;font-size:13px;font-weight:600;background:var(--card)}
-.tm-who .on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
-.tm-apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
-.tm-app{background:var(--card);border:1px solid var(--rule);border-radius:18px;overflow:hidden}
-.tm-shot{padding:16px 16px 14px;border-bottom:1px solid var(--rule);height:168px;overflow:hidden}
-.tm-t{display:flex;align-items:center;gap:10px;font-size:17px}
-.tm-t span{color:var(--muted);font-weight:600}
+.tm-who span{border:1px solid rgba(20,19,15,.12);border-radius:99px;padding:6px 14px;font-size:13px;font-weight:700;background:#fff}
+.tm-who .on{background:#14130f;color:#fff;border-color:#14130f}
+.tm-apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px;padding-bottom:26px}
+.tm-app{background:#fff;border:1px solid rgba(80,90,200,.25);border-radius:18px;overflow:hidden;box-shadow:0 4px 14px rgba(20,19,15,.06)}
+.tm-prev{padding:16px 16px 0;height:172px;overflow:hidden;border-bottom:1px solid rgba(20,19,15,.08);background:#fbfaf8}
+.tm-t{display:flex;align-items:center;gap:10px;font-size:18px}
+.tm-t span{color:#9a9890;font-weight:700}
 .tm-logo{width:30px;height:30px;border-radius:8px;background:#1f5fd6;color:#fff !important;display:grid;place-items:center;font-size:14px;font-weight:800;flex:none}
-.tm-tags{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0}
-.tm-tags span{border:1px solid var(--rule);border-radius:99px;padding:2px 9px;font-size:11.5px;color:var(--muted)}
+.tm-upd{display:inline-block;margin-top:10px;background:#efeafc;color:#7a5ad8;border-radius:99px;padding:3px 10px;font-size:11px;font-weight:700}
+.tm-tags{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 10px}
+.tm-tags span{border:1px solid rgba(20,19,15,.12);border-radius:99px;padding:2px 9px;font-size:11px;font-weight:600;color:#55544d;background:#fff}
 .tm-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.tm-stats div{border:1px solid var(--rule);border-radius:12px;padding:9px 11px}
-.tm-stats small{display:block;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
-.tm-stats b{font-size:22px}
+.tm-stats div{border:1px solid rgba(20,19,15,.1);border-radius:12px;padding:9px 11px 30px;background:#fff}
+.tm-stats small{display:block;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8a8880}
+.tm-stats b{font-size:24px}
 .tm-foot{padding:14px 16px 16px}
 .tm-name{display:flex;justify-content:space-between;align-items:center}
 .tm-name b{font-size:17px}
-.tm-live{border:1px solid var(--rule);border-radius:99px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.tm-live{border:1px solid rgba(20,19,15,.14);border-radius:99px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
 .tm-live:before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#1f5fd6;margin-right:6px;vertical-align:1px}
-.tm-host{color:var(--muted);font-size:14px;margin:4px 0 10px}
-.tm-by{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--muted)}
-.tm-av{width:22px;height:22px;border-radius:50%;background:var(--leaf);color:var(--forest);display:grid;place-items:center;font-size:11px;font-weight:700}
-.tm-files{margin-left:auto;color:#1f5fd6;font-weight:600}
+.tm-host{color:#55544d;font-size:14px;margin:4px 0 10px}
+.tm-by{display:flex;align-items:center;gap:8px;font-size:13.5px;color:#55544d}
+.tm-av{width:22px;height:22px;border-radius:50%;background:#efeafc;color:#7a5ad8;display:grid;place-items:center;font-size:11px;font-weight:700}
+.tm-files{margin-left:auto;color:#1f5fd6;font-weight:700}
 `;

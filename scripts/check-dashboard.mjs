@@ -1126,7 +1126,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/for/teams: the team's skills and apps in every AI; the example apps panel (a made-up company); Claude, Grok, Gemini, ChatGPT; the waiting-list form and Talk to us to /call; SSO, audit logs and per-folder rights only as \"talk to us\"; no prices, no Add to Claude; in the sitemap and on both brands",
       !!tm &&
         tmMain.includes("<h1>Your team's skills and apps. In every AI.</h1>") &&
-        tmMain.includes('class="tm-panel"') && tmMain.includes("Example · 3 live") &&
+        tmMain.includes('class="tm-shotwin"') && tmMain.includes("Apps of Tidewater.") &&
         ["Claude", "Grok", "Gemini", "ChatGPT", "any AI with MCP", "Switch AI and keep everything."].every((t) => tmMain.includes(t)) &&
         tmMain.includes('<form class="join" method="post" action="/waitlist" novalidate>') &&
         tmMain.includes('name="op_hp"') &&
