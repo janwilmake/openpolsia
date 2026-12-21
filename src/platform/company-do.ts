@@ -131,8 +131,9 @@ export class CompanyDO extends DurableObject<Env> {
       // ids and revisions), so a visit doesn't load the second part
       const gate = String(([...this.ctx.storage.sql.exec(`SELECT group_concat(d.id || ':' || COALESCE(r.rev, 0)) AS g FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.title LIKE 'skills/%'`)][0] as any)?.g ?? "");
       if (this.skillGate === undefined) this.skillGate = ((await this.ctx.storage.get("skillGate")) as string | undefined) ?? null;
-      // (never written and none: nothing to do, as most companies)
-      if (force || gate !== (this.skillGate ?? ""))
+      // (never written and none: nothing to do, as most companies; force
+      // too, so the backfill writes nothing for them)
+      if ((force && gate) || gate !== (this.skillGate ?? ""))
         await (await late())
           .syncSkillIndex(this.ctx.storage, this.env.DB, companyId, force)
           .then(() => this.ctx.storage.put("skillGate", (this.skillGate = gate)))
@@ -1983,7 +1984,9 @@ export class CompanyDO extends DurableObject<Env> {
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
       await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS, this.env.DB, destroyedId);
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
-      if (destroyedId && this.env.DB) await (await late()).writeSkillIndex(this.env.DB, destroyedId, []).catch((e) => console.error("skill index not cleared", String(e).slice(0, 200)));
+      // Its skills' rows, only if it ever had an index (most companies never do)
+      if (destroyedId && this.env.DB && (await this.ctx.storage.get("skillIndex")) !== undefined)
+        await (await late()).writeSkillIndex(this.env.DB, destroyedId, []).catch((e) => console.error("skill index not cleared", String(e).slice(0, 200)));
       // Its apps' objects are wiped on their own: with more than one
       // invocation reaches, the list of them stays until the alarm has
       // done it (wipeDestroyed)
