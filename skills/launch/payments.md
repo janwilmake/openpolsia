@@ -36,23 +36,22 @@ To get Stripe's events: {"stripe": {"webhook": "/stripe/webhook", "events": ["ch
 
 Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST form; a 303 to checkout.stripe.com is a working checkout), `testAppWrite` with type sends a Stripe test event to the preview's webhook, `appLogs webhooks` shows how events were delivered.
 
-## Pay per call: "open" (agents and people without an account)
+## Pay per call: "open"
 
-For an API or tool that agents call: a few free calls a day per kind of caller, then prepaid credit. OpenPolsia counts and charges before the app runs; the app's code stays as it is. Worker apps only. In apps/<app>/openpolsia.json:
+Free calls a day for callers without an account (agents), then prepaid credit. Worker apps, openpolsia.json:
 
 ```json
-{ "open": { "free": { "ip": 5, "email": 10, "google": 50, "microsoft": 50, "firmkit": 100 }, "price": 1 } }
+{ "open": { "free": { "ip": 5, "email": 10, "google": 50, "firmkit": 100 }, "price": 1, "maxPrice": 20 } }
 ```
 
-- `free`: free calls per caller per UTC day, by what the caller proved: `ip` nothing, `email` an email link, `google`/`microsoft` that sign-in, `firmkit` another OpenPolsia company's app that asks for it on that request (its `fetch` sets the header `Firmkit-Pay` to the host it calls, e.g. `Firmkit-Pay: api--acme.openpolsia.app`; the platform swaps it for a signed proof of its company, for that host only, and never sends it on; a redirect to another host gets no proof; without it the call is anonymous). A kind left out gets 0; `"free": 20` means `{"ip": 20}`.
-- `price`: cents per call in the currency of the company's Stripe account (whole number). 0 or none: free calls only (then a 429 until the next day). `maxPrice` (optional): the most `X-Price` may set one call to; that much is held while the call runs (or what is left, when less: the last of the credit buys a last call). Buying credit starts at about €5, or one call's `maxPrice` when that is more.
-- A free call's answer has `Firmkit-Free-Left`; a paid one `Firmkit-Balance` (cents). When neither is left: a 402 with `price`, `max_price` (when set), `currency`, `more` (what gives more free calls, and `key`: the page that gives a key) and `buy` (only with live payments). It has the shape of x402, with Stripe instead of crypto; it isn't x402.
-- `/.firmkit/key`: sign in, get a key (`Authorization: Bearer fk_...`, shown once). `/.firmkit/buy`: Stripe Checkout, at least about €5, paid to the company's own Stripe account; the same card brings the same credit back. `/.firmkit/balance` with the key: the balance, each paid call and the top-ups.
-- The app may answer `X-Price: <cents>` to price that call itself (removed before the caller sees it; at most `maxPrice`). A 5xx answer, or an error the app throws, costs nothing. CORS preflights (OPTIONS with `Origin` and `Access-Control-Request-Method`) are answered by the platform, never counted, without running the app: they allow the origin, method and headers asked for, for 10 minutes, without credentials. The real call is counted and carries the app's own CORS headers. Any other OPTIONS is a call like the others. The app's own `Firmkit-*` headers are dropped: only the platform's reach the caller. `getCaller(request, env)` from "./__openpolsia.js" gives `{ id, kind, paid, balance }`: the id is stable and anonymous (for `ip` new each day), e.g. for `env.OBJECTS.User.get(caller.id)`.
-- Agents of another OpenPolsia company (its app's requests with `Firmkit-Pay: <the host it calls>`) whose founder turned it on (/billing, a company, "Agents buying in other apps") top up by themselves: one top-up of about €5 from that founder's saved card when their credit runs out, as a payment to this company, within their monthly most. Their card is copied to this company's Stripe account (it shows the brand, last 4 digits, expiry and billing name) and their email gets the Stripe receipt. Never when one call can cost more than about €5 (`maxPrice`): then the agent gets the 402 and a person decides. Declined, a bank check or the most reached: the normal 402. A dispute of such a top-up comes to this company's Stripe account, as for any of its payments.
-- appUsage shows per app the calls by kind, free and paid, revenue, agents' top-ups and the callers with the most credit (by the id getCaller gives). A refund: stripeWrite POST /v1/refunds with the payment_intent; the refund lowers that caller's credit. Disputes come to the company's Stripe account, as for any of its payments; a lost one takes that credit too.
-- While callers have unused credit, the app (and the company) can't be deleted: the answer lists the refunds to make first. Take "open" out and deploy first (no new credit then), refund, then delete. An app made again under the same name starts with no callers' credit.
-- The terms (legal.md) must say whether unused credit is refunded.
+- `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof). `price`: cents a call. The app may answer `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free.
+- Callers: `/.firmkit/key`, `/.firmkit/buy` (from about €5, to the company's Stripe), `/.firmkit/balance`.
+- Other companies' agents top up alone if their founder allows it (/billing). Never when one call can cost more than about €5.
+- A refund lowers that caller's credit. Unused credit blocks a delete: take "open" out, refund, delete. Say in legal.md if it is refunded.
+
+```js
+import { getCaller } from "./__openpolsia.js"; // { id, kind, paid, balance }
+```
 
 ## Live mode
 

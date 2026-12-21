@@ -42,7 +42,7 @@ The subscription renews every {period} at {price} until you cancel. Cancel any t
 
 5. Withdrawal and refunds
 See our refund policy: {site}/refunds.
-{Prepaid credit only (an app with "open")} Credit you buy pays for calls to {app} at the price shown in its answers. Unused credit {is refunded on request | isn't refunded} [CONFIRM]; it doesn't expire [CONFIRM].
+{Prepaid credit (an app with "open")} Credit pays for calls to {app}. Unused credit {is refunded on request | isn't refunded} [CONFIRM] and doesn't expire [CONFIRM].
 
 6. Liability
 We deliver what we describe with care. Our liability for a purchase is limited to its price [CONFIRM], except where the law doesn't allow a limit (such as intent, gross negligence or injury). Nothing here limits your rights as a consumer.

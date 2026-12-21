@@ -907,9 +907,11 @@ await test("each visit is one data point: numbers, fixed words, the company, the
     const first = await visit("api", "/who?email=x@example.com");
     assert.equal(first.res.headers.get("server-timing"), null);
     assert.deepEqual(first.indexes, ["c1"]);
-    assert.deepEqual(first.blobs.toSpliced(7, 1).toSpliced(4, 1), ["api", "production", "page", "cold", "", RUNTIME_VERSION, "release-1", ""]);
+    // The last two: Open Access's caller kind and free/paid/refused, fixed words ("" without "open")
+    assert.deepEqual(first.blobs.toSpliced(7, 1).toSpliced(4, 1), ["api", "production", "page", "cold", "", RUNTIME_VERSION, "release-1", "", "", ""]);
     assert.equal([...t.c.sql.exec("SELECT 1 FROM app_version WHERE id = ?", first.blobs[7])].length, 1);
-    assert.equal(first.doubles.length, VISIT_NUMBERS.length);
+    assert.equal(first.doubles.length, VISIT_NUMBERS.length + 1, "and Open Access's cents");
+    assert.equal(first.doubles.at(-1), 0);
     assert.ok(first.doubles.every((n) => Number.isInteger(n) && n >= 0));
     assert.ok(!/who|example|someone|private/.test(JSON.stringify(first.blobs)));
     const json = await visit("api", "/json");
