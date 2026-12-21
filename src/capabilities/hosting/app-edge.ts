@@ -105,6 +105,9 @@ import {
   plainStop,
   runCpu,
   adjustHeaders,
+  provenanceUrl,
+  PROVENANCE_WELL_KNOWN,
+  provenanceWellKnown,
   visitorRequest,
   usersDomainRequest,
   withoutAuthCookies,
@@ -809,6 +812,8 @@ export class AppEdge {
     // preview address, so it goes there (after the token was checked, so a
     // wrong token still looks like no app at all)
     if (target.ownHost && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, target.env, target.twin);
+    // App Provenance: the platform owns this path on every app host; the app never sees it
+    if (url.pathname === PROVENANCE_WELL_KNOWN) return provenanceWellKnown(provenanceUrl(rec.version, target.env, url.hostname));
     if (gate.counted && rec.overLimit) return tooManyVisits();
     // Bursts: a per-company limit on requests that run app code
     // (with a cache in front: only what isn't answered by it, front below)
@@ -861,7 +866,8 @@ export class AppEdge {
       console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable(request);
     }
-    let response = adjustHeaders(out.response, noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    // (a live app with "source": "public": Link rel="provenance" to its signed statement, app-provenance.ts)
+    let response = adjustHeaders(out.response, noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {}, provenanceUrl(rec.version, target.env, url.hostname));
     if (timing.asked) timing.sandbox(out.response.headers.get(TIMING_HEADER));
     // A preview's answer says where its time went (app-timing.ts)
     if (target.env === "preview" && response.status !== 101) response.headers.append("Server-Timing", timing.header());

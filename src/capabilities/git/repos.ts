@@ -126,6 +126,8 @@ interface RepoRow {
   docs_commit?: string | null;
   push_until?: number | null;
   exec?: string | null;
+  /** The live source of this app (app-provenance.ts): written by the platform only */
+  source_app?: string | null;
 }
 
 const branchOf = (r: RepoRow) => r.branch || "main";
@@ -207,10 +209,10 @@ function errText(e: unknown): string {
 /** Clone URLs carry a token (https://x:<token>@...), and so do raw Artifacts
  *  tokens (art_v1_...): blank them out of anything that is stored or shown
  *  to the AI. */
+export const URL_CREDENTIALS = /(https?:\/\/)[^\s/:@"'<>]+:[^\s/@"'<>]+@/gi;
+export const ARTIFACTS_TOKEN = /art_v1_[A-Za-z0-9_-]+(\?expires=\d+)?/g;
 export function redactSecrets(text: string): string {
-  return text
-    .replace(/(https?:\/\/)[^\s/:@"'<>]+:[^\s/@"'<>]+@/gi, "$1[redacted]@")
-    .replace(/art_v1_[A-Za-z0-9_-]+(\?expires=\d+)?/g, "art_v1_[redacted]");
+  return text.replace(URL_CREDENTIALS, "$1[redacted]@").replace(ARTIFACTS_TOKEN, "art_v1_[redacted]");
 }
 
 // One commit or restore per repo at a time (tasks and chat share the DO).
@@ -415,7 +417,7 @@ function folderTitles(sql: any, folder: string): Map<string, string> {
 
 /** Check a new repo's name, folder and the repo limit, and take its place
  *  (its row, without a remote yet). */
-function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined): { name: string; artifactName: string } | Err {
+function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined, sourceApp?: string): { name: string; artifactName: string } | Err {
   const name = normalizeRepoName(rawName);
   if (!name) return fail("name is required: letters, digits, dots, dashes or underscores (max 25).");
   if (name === FILES_REPO) return fail(`"${FILES_REPO}" is taken: it is the page of all the company's files. Pick another name.`);
@@ -426,7 +428,8 @@ function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined
   const trashed = inTrash(ctx.sql, "repo", name);
   if (trashed) return fail(`A repo named "${name}" is in the trash (until ${trashed.purge_at.slice(0, 10)}). Restore it with restoreFromTrash {id: "${trashed.id}"}, or pick another name.`);
   const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
-  const limit = repoLimit(ctx.paidSubscriber);
+  // An app's live source (one per app with "source": "public") isn't the founder's repo to count
+  const limit = sourceApp ? null : repoLimit(ctx.paidSubscriber);
   if (limit !== null && count >= limit) {
     const error = `This company has ${count} of ${limit} repos. With a saved card (a monthly top-up or auto-recharge): no limit. Or reuse an existing repo.`;
     return { error, ...paywall("more_repos") };
@@ -435,18 +438,19 @@ function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined
   // this insert), so two runs at once can't both pass the limit
   const artifactName = `${ctx.companyId}--${name}`;
   ctx.sql.exec(
-    "INSERT INTO repo (name, artifact_name, folder, remote, created_at) VALUES (?, ?, ?, '', ?)",
+    "INSERT INTO repo (name, artifact_name, folder, remote, created_at, source_app) VALUES (?, ?, ?, '', ?, ?)",
     name,
     artifactName,
     folder,
-    new Date().toISOString()
+    new Date().toISOString(),
+    sourceApp ?? null
   );
   return { name, artifactName };
 }
 
-export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: string }): Promise<{ repo: RepoView } | Err> {
+export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: string }, sourceApp?: string): Promise<{ repo: RepoView } | (Err & { taken?: true })> {
   if (!ctx.artifacts) return fail(NO_BINDING);
-  const placed = reserveRow(ctx, input.name, input.folder);
+  const placed = reserveRow(ctx, input.name, input.folder, sourceApp);
   if ("error" in placed) return placed;
   const { name, artifactName } = placed;
   let remote: string;
@@ -463,6 +467,12 @@ export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: s
     );
   } catch (e) {
     try {
+      // An app's live source never builds on storage it didn't make (its
+      // history must be what ran): sourceRepo picks another name
+      if (sourceApp && (e as any)?.code === "ALREADY_EXISTS") {
+        ctx.sql.exec("DELETE FROM repo WHERE name = ?", name);
+        return { error: `Storage for a repo named "${name}" exists already.`, taken: true };
+      }
       // Created before, but the row was lost: take it over
       if ((e as any)?.code !== "ALREADY_EXISTS") throw e;
       remote = (await withRepo(ctx.artifacts, artifactName, (r) => r.info())).remote;
@@ -657,7 +667,9 @@ export async function repoMoveSource(
     return {
       name: row.name,
       folder: row.folder,
-      public: Number(row.public) === 1,
+      // An app's live source arrives private: there it is an ordinary repo
+      // (the platform's commits stop), for the founder to make public
+      public: Number(row.public) === 1 && !row.source_app,
       empty,
       remote,
       secret: token.plaintext.split("?expires=")[0],
@@ -835,6 +847,7 @@ export async function pushLink(ctx: RepoCtx, input: { repo: string; hours?: numb
   if (!ctx.artifacts) return fail(NO_BINDING);
   const found = getRow(ctx.sql, input.repo);
   if (!found) return fail(`No repo named "${input.repo}".`);
+  if (found.source_app) return fail(sourceRepoRefusal(found));
   // After a running import or commit (its lock): the row is complete then
   return serialized(found.artifact_name, async () => {
     const row = getRow(ctx.sql, found.name);
@@ -892,6 +905,7 @@ export type CommitResult =
 export function commitFolder(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
   const row = getRow(ctx.sql, input.repo);
   if (!row) return Promise.resolve(fail(`No repo named "${input.repo}". Use createRepo first.`));
+  if (row.source_app) return Promise.resolve(fail(sourceRepoRefusal(row)));
   return serialized(row.artifact_name, async () => {
     // The branch's head now (one read), not up to SYNC_EVERY_MS late: else a
     // push just made looks "unchanged" to documents that match the commit before it
@@ -1244,6 +1258,140 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
     if (e instanceof OutOfSync) return outOfSyncError(row, e.head);
     return fail("Commit failed: " + errText(e));
   }
+}
+
+// ---------- An app's live source (app-provenance.ts) ----------
+
+/** Why commitFolder, restoreFiles and repoPushLink leave a live source repo
+ *  alone: its history is the app's deploy history, one commit per live version */
+function sourceRepoRefusal(row: RepoRow): string {
+  return `${row.name} is the live source of the app ${row.source_app} ("source": "public"): the platform adds one commit per live version, so its history is what ran. Work in another repo (createRepo with the folder ${row.folder || "apps/" + row.source_app}); an older version comes back with promoteApp back: true.`;
+}
+
+/** The names an app's live source repo may get, in order */
+export function sourceRepoNames(app: string): string[] {
+  const base = normalizeRepoName(app);
+  const short = base.slice(0, MAX_NAME - 9);
+  return [...new Set([base, normalizeRepoName(`${base}-source`), normalizeRepoName(`${short}-source`), ...[2, 3, 4, 5].map((n) => normalizeRepoName(`${short}-source${n}`))])].filter(
+    (n): n is string => !!n && n !== FILES_REPO
+  );
+}
+
+/** The repo an app's live source has or would get now (deployApp's note) */
+export function sourceRepoName(sql: any, app: string): string {
+  const own = [...sql.exec("SELECT name FROM repo WHERE source_app = ? ORDER BY created_at LIMIT 1", app)][0] as { name: string } | undefined;
+  return own?.name || sourceRepoNames(app).find((n) => !getRow(sql, n) && !inTrash(sql, "repo", n)) || `${app}-source`;
+}
+
+/** The repo of an app's live source: the one made for it before, else a new
+ *  one named after the app (or <app>-source, ... when that name is taken,
+ *  in the trash, or its storage exists: never one built on an old head),
+ *  on the app's folder. Never the repo of all documents. */
+export async function sourceRepo(ctx: RepoCtx, app: string, folder: string): Promise<{ name: string; created: boolean } | Err> {
+  const own = [...ctx.sql.exec("SELECT name FROM repo WHERE source_app = ? ORDER BY created_at LIMIT 1", app)][0] as { name: string } | undefined;
+  if (own) return { name: own.name, created: false };
+  if (!normalizeFolder(folder)) return fail(`The app's folder "${folder}" can't be a repo's folder.`);
+  const names = sourceRepoNames(app);
+  for (const name of names) {
+    if (getRow(ctx.sql, name) || inTrash(ctx.sql, "repo", name)) continue;
+    const made = await createRepo(ctx, { name, folder }, app);
+    if (!("error" in made)) return { name: made.repo.name, created: true };
+    if (!made.taken) return made;
+  }
+  return fail(`No free repo name for ${app}'s live source (${names.join(", ")} are taken, in the trash or their storage exists).`);
+}
+
+/** One commit of exactly these files on the branch's head of an app's live
+ *  source repo (not the documents: what the version runs), pushed. Each
+ *  call is a commit, also when the files didn't change (a live version is
+ *  one commit). */
+export function commitSourceFiles(
+  ctx: RepoCtx,
+  name: string,
+  files: Map<string, Uint8Array>,
+  message: string,
+  stillWanted: () => boolean = () => true
+): Promise<{ commit: string; files: number; bytes: number } | { superseded: true } | Err> {
+  const found = getRow(ctx.sql, name);
+  if (!found || !found.source_app) return Promise.resolve(fail(`No live source repo named "${name}".`));
+  if (!ctx.artifacts) return Promise.resolve(fail(NO_BINDING));
+  const artifacts = ctx.artifacts;
+  return serialized(found.artifact_name, async () => {
+    const row = getRow(ctx.sql, name);
+    if (!row || row.artifact_name !== found.artifact_name) return fail(`No live source repo named "${name}".`);
+    if (files.size > MAX_COMMIT_FILES) return fail(`Too many files for one commit (${files.size}, at most ${MAX_COMMIT_FILES}).`);
+    const blobs: GitObject[] = [];
+    const shaByPath = new Map<string, string>();
+    let bytes = 0;
+    for (const [path, b] of files) {
+      if (!isValidGitPath(path)) return fail(`${path} can't be a path in git.`);
+      const o = await gitObject("blob", b);
+      blobs.push(o);
+      shaByPath.set(path, o.sha);
+      bytes += b.length;
+    }
+    if (bytes > MAX_COMMIT_BYTES) return fail(`The version is too large for one commit (${Math.ceil(bytes / 1048576)} MB, at most ${MAX_COMMIT_BYTES / 1048576} MB).`);
+    const { root, trees } = await buildTrees(shaByPath, new Set());
+    const capped = await reserveToday(ctx, "repo_commit");
+    if (capped) return capped;
+    const ref = `refs/heads/${branchOf(row)}`;
+    const authorEmail = companyAddress(ctx.companySlug, await companyBrand(ctx.db, ctx.companyId));
+    try {
+      return await withRepo(artifacts, row.artifact_name, async (repo) => {
+        const token = await repo.createToken("write", 600);
+        try {
+          const target = { remote: row.remote || (await repo.info()).remote, token: token.plaintext };
+          const { refs, caps } = await advertisedRefs(target);
+          const head = refs.get(ref) || ZERO_SHA;
+          // Only on its own history: a new, empty repo, then the platform's commits
+          if (head !== (row.last_commit || ZERO_SHA)) return fail(`The repo ${row.name} has commits the platform didn't make, so the live version isn't committed on top of them.`);
+          let known = new Set<string>();
+          if (head !== ZERO_SHA && head === row.last_commit) {
+            try {
+              known = new Set(Object.values(JSON.parse(row.files || "{}")) as string[]);
+            } catch {}
+          }
+          const commit = await buildCommit({ tree: root, parent: head, authorName: ctx.companyName || ctx.companySlug, authorEmail, message });
+          const pack = await buildPack([commit, ...trees, ...blobs.filter((b) => !known.has(b.sha))]);
+          // Not live any more (promoted or rolled back meanwhile): nothing pushed
+          if (!stillWanted()) return { superseded: true as const };
+          await pushPack(target, ref, head, commit.sha, pack, caps);
+          ctx.sql.exec(
+            "UPDATE repo SET last_commit = ?, docs_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, exec = '[]', remote = ? WHERE name = ?",
+            commit.sha,
+            commit.sha,
+            new Date().toISOString(),
+            message.split("\n")[0].slice(0, 200),
+            root,
+            JSON.stringify(Object.fromEntries(shaByPath)),
+            target.remote,
+            row.name
+          );
+          return { commit: commit.sha, files: files.size, bytes };
+        } finally {
+          await repo.revokeToken(token.id).catch(() => {});
+        }
+      }).then((out) => {
+        if (!("commit" in out)) releaseDailyCount(ctx.sql, "repo_commit");
+        return out;
+      });
+    } catch (e) {
+      releaseDailyCount(ctx.sql, "repo_commit");
+      return fail("Commit failed: " + errText(e));
+    }
+  });
+}
+
+/** An app's live source repo public or private: only a repo the platform
+ *  made for that app's source, never one of all documents or the files
+ *  repo (whatever a row says). Going private drops the clone proxy's tokens. */
+export async function setSourcePublic(ctx: RepoCtx, app: string, isPublic: boolean): Promise<{ repo: string; public: boolean } | null | Err> {
+  const row = [...ctx.sql.exec("SELECT * FROM repo WHERE source_app = ? ORDER BY created_at LIMIT 1", app)][0] as RepoRow | undefined;
+  if (!row) return null;
+  if (isPublic && (!row.folder || row.name === FILES_REPO)) return fail(`${row.name} holds all of the company's documents: it is never made public for an app's source.`);
+  if ((Number(row.public) === 1) === isPublic) return { repo: row.name, public: isPublic };
+  const out = await setRepoPublic(ctx, row.name, isPublic);
+  return "error" in out ? out : { repo: row.name, public: isPublic };
 }
 
 // ---------- Git pushes and imports: the row follows the branch ----------
@@ -1637,6 +1785,7 @@ export async function restoreFromRepo(ctx: RepoCtx, input: { repo: string; commi
   if (!ctx.artifacts) return fail(NO_BINDING);
   const row = getRow(ctx.sql, input.repo);
   if (!row) return fail(`No repo named "${input.repo}".`);
+  if (row.source_app) return fail(sourceRepoRefusal(row));
   const hash = String(input.commit || "").trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(hash)) return fail("commit must be a full 40-character commit hash from listRepos history.");
   const out = await serialized(row.artifact_name, () => restoreRow(ctx, row.name, hash));
@@ -2488,11 +2637,17 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
       const r = rowOf(trashData(t));
       if (!r) return { error: "This trash entry isn't a repo of this company." };
       if (getRow(ctx.sql, r.name)) return { error: `A repo named "${r.name}" exists again; it can't be restored next to it.`, keep: true };
+      // An app's live source comes back as one (the platform's alone),
+      // private until its app's live version makes it public again
+      // (sourceCheck); unless the app has another source repo by now: then
+      // also private, for the founder to decide
+      const sourceApp = typeof r.source_app === "string" && r.source_app ? r.source_app : null;
+      const relink = sourceApp && ![...ctx.sql.exec("SELECT 1 FROM repo WHERE source_app = ? LIMIT 1", sourceApp)].length ? sourceApp : null;
       const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
-      const limit = repoLimit(ctx.paidSubscriber);
+      const limit = relink ? null : repoLimit(ctx.paidSubscriber);
       if (limit !== null && count >= limit) return { error: `Not restored: this company has ${count} of ${limit} repos. Delete one first.`, keep: true };
       ctx.sql.exec(
-        "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public, branch, docs_commit, push_until, exec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public, branch, docs_commit, push_until, exec, source_app) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         r.name,
         r.artifact_name,
         r.folder || "",
@@ -2503,12 +2658,13 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
         r.last_message ?? null,
         r.tree_sha ?? null,
         r.files ?? null,
-        Number(r.public) === 1 ? 1 : 0,
+        Number(r.public) === 1 && !sourceApp ? 1 : 0,
         typeof r.branch === "string" && r.branch ? r.branch : BRANCH,
         r.docs_commit ?? null,
         // Pushed to before it went to the trash: the pages read its head once
         r.push_until ? Date.now() : null,
-        typeof r.exec === "string" ? r.exec : null
+        typeof r.exec === "string" ? r.exec : null,
+        relink
       );
       return {
         restored: `repo ${r.name}`,

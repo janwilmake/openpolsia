@@ -246,6 +246,9 @@ import {
   websiteNotLive,
   tooManyVisits,
   adjustHeaders,
+  provenanceUrl,
+  provenanceWellKnown,
+  PROVENANCE_WELL_KNOWN,
   visitorRequest,
   visitGate,
   serveRecord,
@@ -282,6 +285,8 @@ import { APP_MOVE_IN_SQL, APP_MOVE_OUT_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, 
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import { validAppName } from "./company-host";
 import { late } from "../../late";
+import type { RepoCtx } from "../git/repos";
+import type { SourceAnswer } from "./app-provenance";
 import { DOMAINS_ENV_NAMES, domainsEnv, isAppDomainsRequest } from "./app-domains-key";
 import {
   INDEXNOW,
@@ -382,7 +387,7 @@ import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, mee
 import type { buildApp } from "./app-build";
 import { FIRST_LIVE_SKILLS } from "../../mcp/mcp-stage";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
-import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
+import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, isSourcePublished, storedConfig, type AppConfig } from "./app-config";
 import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type PassKey, type PassTarget, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 import { companyDo, inRegion, type CompanyRegion } from "../../platform/company-region";
 import { regionEnv } from "../../platform/region-files";
@@ -1098,6 +1103,9 @@ export function ensureAppTables(sql: any) {
   sql.exec(APP_MOVE_OUT_SQL);
   // The live home page's speed, the latest run per app (app-pagespeed.ts)
   sql.exec("CREATE TABLE IF NOT EXISTS app_pagespeed (app TEXT PRIMARY KEY, at TEXT NOT NULL, result TEXT NOT NULL)");
+  // App Provenance (app-provenance.ts): per live version of an app with
+  // "source": "public", its commit and the platform's signed statement
+  sql.exec(APP_SOURCE_SQL);
   // Deleted apps wait in the trash (trash.ts)
   sql.exec(TRASH_SQL);
   // Payment keys of the apps and the AI (stripe-apps.ts)
@@ -1179,6 +1187,30 @@ export function ensureAppTables(sql: any) {
     }
   }
 }
+
+/** A live version's source (app-provenance.ts): pending until its commit and
+ *  signed statement exist (status "signed"), "failed" with why (tried again,
+ *  SOURCE_TRIES times per key and day), "cancelled" once another version is
+ *  live (never published later); hosts: the signer's site and the hosts its
+ *  statement names; stale: signed, but live again (a rollback): signed again
+ *  with the hosts and liveSince (created_at) of now, the old statement
+ *  served meanwhile. Kept after the version itself is pruned (the history) */
+const APP_SOURCE_SQL = `CREATE TABLE IF NOT EXISTS app_source (
+  version_id TEXT PRIMARY KEY,
+  app TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  repo TEXT,
+  commit_sha TEXT,
+  envelope TEXT,
+  error TEXT,
+  tries INTEGER NOT NULL DEFAULT 0,
+  tried_key TEXT,
+  tried_at TEXT,
+  hosts TEXT,
+  stale INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS app_source_by_app ON app_source (app, created_at)`;
 
 /** The Durable Objects of apps (AppHosts, app-host.ts), registered when
  *  first used (the limits count them), with their database size; and the
@@ -1430,17 +1462,18 @@ function mb(n: number): string {
 
 /** apps/<app>/openpolsia.json (or firmkit.json, `file`): {"secrets": ["NAME", ...], "crons":
  *  [{"name", "schedule"}], "stripe": ..., "email": true, "ai": true,
- *  "browser": true, "auth": true, "places": true, "sitemap": ["/path", ...]}
+ *  "browser": true, "auth": true, "places": true, "sitemap": ["/path", ...],
+ *  "source": "public"}
  *  (the secrets the app gets in its env, its scheduled jobs, see
  *  app-crons.ts, payments, see stripe-apps.ts, email, see app-mail.ts,
  *  sign-in, see app-auth.ts, env.AI, see app-ai.ts,
- *  env.BROWSER, see app-browser.ts, Google Places, see app-places.ts, and pages for sitemap.xml besides its
- *  HTML files, see app-seo.ts). Only these keys are read; anything else is
+ *  env.BROWSER, see app-browser.ts, Google Places, see app-places.ts, pages for sitemap.xml besides its
+ *  HTML files, see app-seo.ts, and its live source public, see app-provenance.ts). Only these keys are read; anything else is
  *  refused, so a typo doesn't pass silently. */
 export function parseAppSettings(
   content: string,
   file = APP_SETTINGS_FILE
-): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: true; sitemap?: string[]; meet?: MeetAppSettings; phone?: PhoneAppSettings; places?: true; domains?: true } | { error: string } {
+): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: true; sitemap?: string[]; meet?: MeetAppSettings; phone?: PhoneAppSettings; places?: true; domains?: true; source?: "public" } | { error: string } {
   const example = `{"secrets": ["OPENAI_API_KEY"]}`;
   let j: unknown;
   try {
@@ -1450,8 +1483,12 @@ export function parseAppSettings(
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
   // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects" and "entry" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects" and "entry" are read, like ${example}.` };
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects" and "entry" are read, like ${example}.` };
+  // Its live source public (app-provenance.ts): "public", or "private" (the same as leaving it out)
+  const rawSource = (j as { source?: unknown }).source;
+  if (rawSource !== undefined && rawSource !== "public" && rawSource !== "private") return { error: `"source" in ${file} is "public" (anyone can read the code that runs live, signed by the platform) or "private", like {"source": "public"}.` };
+  const source = rawSource === "public" ? ({ source: "public" } as const) : {};
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -1529,12 +1566,12 @@ export function parseAppSettings(
     if (clash.length) return { error: `${file} asks for "domains", which sets ${DOMAINS_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets" (or remove "domains" to use your own Cloudflare account).` };
   }
   const rawStripe = (j as { stripe?: unknown }).stripe;
-  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains };
+  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains, ...source };
   const stripe = parseStripeSettings(rawStripe, file);
   if ("error" in stripe) return stripe;
   const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
   if (clash.length) return { error: `${file} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
-  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains };
+  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains, ...source };
 }
 
 /** The env name of app email's placeholder key (app-mail.ts). */
@@ -1848,6 +1885,9 @@ export interface AppsHostOptions {
   onImportQueued?: () => void;
   /** The app runtimes (runtimes/index.ts); tests give their own */
   runtimes?: RuntimeRegistry;
+  /** The company's repos (repos.ts), for apps with "source": "public"
+   *  (app-provenance.ts); without it their statements wait */
+  repoCtx?: () => Promise<RepoCtx>;
 }
 
 /** A version in listApps: who put it there, what it runs without (app-trust.ts) */
@@ -1860,6 +1900,8 @@ export interface VersionView {
   by?: string;
   withheld?: string[];
   withheldNote?: string;
+  /** A preview that turns "source" on: promoting it makes the source repo public */
+  sourceFirst?: string;
 }
 
 export interface AppView {
@@ -3841,7 +3883,22 @@ export class CompanyApps {
         if (!v) return null;
         // What it runs without: a member's version (app-trust.ts)
         const withheld = this.withheldOf(v);
-        return { id: v.id, hash: v.hash, files: v.file_count, bytes: v.bytes, created_at: v.created_at, ...(v.by_role ? { by: v.by_role === "legacy" ? "before roles" : v.by_role } : {}), ...(withheld.length ? { withheld, withheldNote: WITHHELD_NOTE } : {}) };
+        // A preview that turns "source" on (app-provenance.ts)
+        const adds = v === p && (!l || l.source_version !== v.id) ? this.sourceAdds(v, l) : null;
+        return {
+          id: v.id,
+          hash: v.hash,
+          files: v.file_count,
+          bytes: v.bytes,
+          created_at: v.created_at,
+          ...(v.by_role ? { by: v.by_role === "legacy" ? "before roles" : v.by_role } : {}),
+          ...(withheld.length ? { withheld, withheldNote: WITHHELD_NOTE } : {}),
+          ...(adds
+            ? {
+                sourceFirst: `Promoting this version publishes ${adds.length} file${adds.length === 1 ? "" : "s"} in the app's public source repo: anyone can read and clone them.${v.by_role === "member" ? " A member deployed it: an admin or the owner deploys it before promoteApp." : ""}`
+              }
+            : {})
+        };
       };
       const earlier = l
         ? !![...this.sql.exec(
@@ -4062,6 +4119,7 @@ export class CompanyApps {
     let appPhone: PhoneAppSettings | null = null;
     let appPlaces = false;
     let appDomains = false;
+    let appSource = false;
     const settings = byPath.get(settingsName);
     if (settings !== undefined) {
       const parsed = parseAppSettings(settings, settingsName);
@@ -4094,6 +4152,12 @@ export class CompanyApps {
       if (parsed.places && kind !== "worker") return { error: `${prefix}${settingsName} asks for "places", but only worker apps (index.js) get the key: a static app's files are public. Make it a worker app, or remove "places".` };
       if (parsed.places && !this.o.env?.GOOGLE_MAPS_KEY) return { error: `${prefix}${PLACES_OFF} Remove "places" from ${settingsName}, or use a Google key of your own (a secret).` };
       appPlaces = !!parsed.places;
+      // Its live source public (app-provenance.ts): never a folder with what looks like a secret
+      appSource = parsed.source === "public";
+      if (appSource) {
+        const leak = (await late()).sourceLeakError(settingsName, files);
+        if (leak) return { error: prefix + leak };
+      }
       const asked = Object.keys(appUses);
       if (asked.length && kind !== "worker") {
         return { error: `${prefix}${settingsName} asks for ${asked.map((k) => `"${k}"`).join(" and ")}, but only worker apps (index.js) run code. Make it a worker app, or remove ${asked.length > 1 ? "them" : "it"}.` };
@@ -4272,6 +4336,16 @@ export class CompanyApps {
     const token = existing?.preview_token || newPreviewToken();
     const previewUrl = this.address(name, slug, "preview", token);
     if (kind === "worker" && appUses.ai) config.aiKeys = true;
+    if (appSource) config.source = "public";
+    // "source" turns on with this version: what promoting it publishes (a
+    // member's deploy, an admin's promote)
+    const live0 = this.version(existing?.production_version ?? null);
+    const live0On = !!live0 && this.configOf(live0)?.source === "public";
+    const before0 = live0On ? new Set(this.versionPaths(live0!).filter(isSourcePublished)) : null;
+    const sourceFirst =
+      appSource && (!before0 || files.some((f) => isSourcePublished(f.path) && !before0.has(f.path)))
+        ? { sourceFirst: (await late()).sourceFirst(this.sql, name, before0 ? files.filter((f) => !before0.has(f.path)) : files, { adds: !!before0, member: by.role === "member" }) }
+        : {};
     const configJson = Object.keys(config).length ? JSON.stringify(config) : null;
     // (a preview on an older runtime is deployed again: deploys get the current one)
     if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson && this.runtimeOf(current).id === this.runtimes.current) {
@@ -4291,6 +4365,7 @@ export class CompanyApps {
         previewUrl,
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         ...this.withheldNote(this.version(current.id)!, by, vouched),
+        ...sourceFirst,
         ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files, this.o.env) : {}),
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
@@ -4387,6 +4462,7 @@ export class CompanyApps {
       ...(appAuth ? { auth: authDeployNote((await companyBrand(this.o.env?.DB, await this.o.companyId())).name) } : {}),
       ...(appPhone ? { phone: await this.phoneDeployNote(name, appPhone) } : {}),
       ...(appDomains ? { domains: DOMAINS_DEPLOY_NOTE } : {}),
+      ...(appSource ? { provenanceNote: (await late()).SOURCE_DEPLOY_NOTE, ...sourceFirst } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
       ...(appUses.ai
@@ -4449,13 +4525,90 @@ export class CompanyApps {
       "made" in by ? (by.made ?? null) : null
     );
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", id, name);
+    this.sourceMark(name, id, v);
     this.prune(name);
     this.invalidateSignups(name);
     this.syncCrons(name);
     this.syncStripeKeysLater(name);
     this.changed();
     this.near.changed({ app: name, env: "production" });
+    this.sourceLater(name);
     return now;
+  }
+
+  /** A version just live with "source": "public": its row waits for its
+   *  commit and signed statement, its tries from 0 (also a rollback to it) */
+  private sourceMark(name: string, id: string, v: VersionRow, again = false) {
+    if (this.configOf(v)?.source === "public")
+      this.sql.exec(
+        // Live again (a rollback): live since now, signed again with today's hosts
+        `INSERT INTO app_source (version_id, app, created_at) VALUES (?, ?, ?) ON CONFLICT (version_id) DO UPDATE SET tries = 0, ${again ? "created_at = excluded.created_at, stale = CASE status WHEN 'signed' THEN 1 ELSE 0 END, " : ""}status = CASE status WHEN 'signed' THEN 'signed' ELSE 'pending' END`,
+        id,
+        name,
+        new Date().toISOString()
+      );
+  }
+
+  /** "source": "public" (app-provenance.ts): the files a version would add
+   *  to the app's public repo once live (all of them when the live version
+   *  doesn't publish), or null when it adds none */
+  private sourceAdds(v: VersionRow, live: VersionRow | undefined): string[] | null {
+    if (this.configOf(v)?.source !== "public") return null;
+    const paths = this.versionPaths(v).filter(isSourcePublished).sort();
+    if (!live || this.configOf(live)?.source !== "public") return paths;
+    const before = new Set(this.versionPaths(live).filter(isSourcePublished));
+    const added = paths.filter((p) => !before.has(p));
+    return added.length ? added : null;
+  }
+
+  /** At the object's start and in its alarm: each app with a source repo or
+   *  a statement waiting gets publishSource again (the repo follows its
+   *  app's live version even when a run was lost with an instance) */
+  sourceCheck(): void {
+    let names: string[] = [];
+    try {
+      names = ([...this.sql.exec("SELECT source_app AS n FROM repo WHERE source_app IS NOT NULL UNION SELECT app FROM app_source WHERE status IN ('pending', 'failed')")] as any[]).map((r) => r.n);
+    } catch {}
+    for (const n of names) this.sourceLater(n);
+  }
+
+  /** Each app's source work running now (sourceLater), one at a time */
+  private sourceRuns = new Map<string, Promise<SourceAnswer>>();
+
+  /** After the live version changed: its commit and signed statement
+   *  ("source": "public"), or the source repo private again (app-provenance.ts),
+   *  in the background; sourceSettled waits for it */
+  private sourceLater(name: string): void {
+    const before = this.sourceRuns.get(name) || Promise.resolve({});
+    const run: Promise<SourceAnswer> = before
+      .catch(() => ({}))
+      .then(async (): Promise<SourceAnswer> => {
+        if (!this.o.repoCtx) {
+          const v = this.version(this.app(name)?.production_version ?? null);
+          return v && this.configOf(v)?.source ? { provenanceError: "Git repositories aren't available here, so the statement waits." } : {};
+        }
+        const { signed, ...out } = await (await late()).publishSource({ sql: this.sql, env: this.o.env, app: name, repo: await this.o.repoCtx(), companyId: await this.o.companyId() });
+        // Its answers carry Link rel="provenance" from now on
+        if (signed) this.recordsChanged();
+        return out;
+      })
+      .catch((e) => {
+        console.error("apps: source not published", name, String(e).slice(0, 200));
+        return { provenanceError: "The statement couldn't be made just now; it is tried again by itself within a day." };
+      });
+    this.sourceRuns.set(name, run);
+    run.finally(() => {
+      if (this.sourceRuns.get(name) === run) this.sourceRuns.delete(name);
+    });
+    try {
+      this.o.state.waitUntil?.(run);
+    } catch {}
+  }
+
+  /** What the last sourceLater of an app said ({} without "source"): for
+   *  promoteApp's and deployApp's answers */
+  sourceSettled(name: string): Promise<SourceAnswer> {
+    return this.sourceRuns.get(name) || Promise.resolve({});
   }
 
   /** A copy of a live version keeps who put it there; one not judged yet
@@ -4498,6 +4651,15 @@ export class CompanyApps {
           error: `${this.settingsName(v)} lists secrets that don't exist yet: ${missing.join(", ")}. The app can't go live without them: ask the founder with uploadSecretLink {"name": "${missing[0]}"} (never in chat), or hand them over from the old worker with the move kit, then promoteApp again.`
         };
       }
+    }
+    // A member's version that would publish files (turns "source" on, or
+    // adds to its public repo): only once an admin or the owner deployed it
+    const adds = v.by_role === "member" ? this.sourceAdds(v, live) : null;
+    if (adds) {
+      const shown = adds.slice(0, 10).join(", ") + (adds.length > 10 ? `, and ${adds.length - 10} more` : "");
+      return {
+        error: `This version would publish ${adds.length} file${adds.length === 1 ? "" : "s"} in the app's public source repo ("source": "public"): ${shown}. ${v.by_who || "A member"} deployed it as a member, and a member's deploy can't make files public: an admin or the owner deploys it (deployApp, the same folder), then promoteApp.`
+      };
     }
     // The pages before (makeLive may prune that version's files)
     const before = live ? this.pagesOf(live) : null;
@@ -4667,11 +4829,14 @@ export class CompanyApps {
     const prev = this.previousLive(name, cur);
     if (!prev) return { error: "There is no earlier live version to go back to." };
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", prev.id, name);
+    this.sourceMark(name, prev.id, prev, true);
     this.invalidateSignups(name);
     this.syncCrons(name);
     this.syncStripeKeysLater(name);
     this.changed();
     this.near.changed({ app: name, env: "production" });
+    // The source repo follows the version now live ("source" on or off)
+    this.sourceLater(name);
     return {
       name,
       liveUrl: this.address(name, slug, "production"),
@@ -4707,6 +4872,12 @@ export class CompanyApps {
     const liveUrl = now.production_version ? this.address(name, slug, "production") : null;
     this.takeOut(now);
     const item = addTrash(this.sql, { kind: "app", name, data: { row: now, liveUrl }, by });
+    // Its source repo goes private (app-provenance.ts)
+    let sourceRepo: string | undefined;
+    try {
+      sourceRepo = ([...this.sql.exec("SELECT name FROM repo WHERE source_app = ? AND public = 1", name)][0] as any)?.name;
+    } catch {}
+    this.sourceLater(name);
     const trashed: Trashed[] = [{ id: item.id, line: item.line }];
     return {
       deleted: name,
@@ -4714,6 +4885,7 @@ export class CompanyApps {
       trashed,
       restoreUntil: item.purgeAt,
       ...(warnings.length ? { warnings } : {}),
+      ...(sourceRepo ? { provenance: `Its public source repo ${sourceRepo} is private now (App Provenance); restoring the app makes it public again.` } : {}),
       note:
         `${name} is offline now and in the trash until ${item.purgeAt.slice(0, 10)}: its code, data and files are kept, and restoreFromTrash {id: "${item.id}"} brings it back as it was. ` +
         `After ${TRASH_DAYS} days it is deleted for good. Tell the founder in one line${warnings.length ? ", and tell them what the warnings say" : ""}.`
@@ -4833,7 +5005,7 @@ export class CompanyApps {
     // Its objects were left read-only by the move: they write again
     if (movedTo) await this.moveOut.unfreeze(row.name, row as any).catch((e) => console.error("restore: objects not unfrozen", String(e).slice(0, 200)));
     // The rest can't undo that, and a failure doesn't fail the restore
-    for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed()]) {
+    for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed(), () => this.sourceLater(name)]) {
       try {
         step();
       } catch (e) {
@@ -4933,6 +5105,13 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_version WHERE app = ?", name);
     this.sql.exec("DELETE FROM app WHERE name = ?", name);
     this.sql.exec("DELETE FROM app_script_run WHERE app = ?", name);
+    // Its statements, and its source repo (private by now) an ordinary one:
+    // a later app of the name starts afresh; a public one first goes private
+    this.sql.exec("DELETE FROM app_source WHERE app = ?", name);
+    try {
+      this.sql.exec("UPDATE repo SET source_app = NULL WHERE source_app = ? AND public = 0", name);
+    } catch {}
+    this.sourceLater(name);
     // The sign-ups OpenPolsia saved for it (static-signups.ts)
     deleteStaticSignups(this.sql, name);
     // Its schedule and cron runs
@@ -5557,6 +5736,17 @@ export class CompanyApps {
     this.near.changed();
   }
 
+  /** A live version's signed statement: the site that signed it and the
+   *  hosts it names, where its answers carry Link rel="provenance" (app-provenance.ts) */
+  private sourceOf(id: string): { provenance?: string; provenanceHosts?: string[] } {
+    try {
+      const h = JSON.parse(([...this.sql.exec("SELECT hosts FROM app_source WHERE version_id = ? AND status = 'signed'", id)][0] as any)?.hosts || "null");
+      return h?.site ? { provenance: h.site, provenanceHosts: h.hosts } : {};
+    } catch {
+      return {};
+    }
+  }
+
   /** onChange for the dashboard, and the records are built again. */
   private changed() {
     this.recordsChanged();
@@ -5654,6 +5844,8 @@ export class CompanyApps {
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(runs && origins !== null ? { copy: copyTag(origins) } : {}),
           ...(runs ? this.cpuOf(v) : {}),
+          // "source": "public" (app-provenance.ts): its answers say where the source is
+          ...(env === "production" ? this.sourceOf(v.id) : {}),
           ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes, ...this.storesOf(v), ...this.regionPart() } } : {})
         };
       }
@@ -5829,7 +6021,7 @@ export class CompanyApps {
         this.trustGen++;
         this.trustSettled = false;
         this.trustTriedAt = 0;
-        for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed()]) {
+        for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed(), () => this.sourceLater(name)]) {
           try {
             step();
           } catch (e) {
@@ -6335,9 +6527,12 @@ export class CompanyApps {
     this.writeRequests();
     if (gate.counted && Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily)) return tooManyVisits();
     if (gate.shared && rec.tier !== "paid" && !(await this.takeAccountRequest().catch(() => true))) return tooManyVisits();
+    // App Provenance (app-provenance.ts): the platform's path, its Link
+    const host = new URL(rawUrl).hostname;
+    if (new URL(rawUrl).pathname === PROVENANCE_WELL_KNOWN) return provenanceWellKnown(provenanceUrl(rec.version, env, host));
     const appRequest = visitorRequest(request, rawUrl);
     const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
-    const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {}, provenanceUrl(rec.version, env, host));
     try {
       this.o.onServed?.({ app: name, env, via, kind: kind ?? null, request: appRequest, response: out, country, exception });
     } catch (e) {
