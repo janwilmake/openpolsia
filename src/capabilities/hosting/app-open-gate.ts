@@ -87,10 +87,11 @@ export interface OpenStub {
   ledger(a?: { ref: OpenRef; hops?: number }): Promise<Statement | null>;
   addKey(a: { ref: OpenRef; id: string; kind: CallerKind; keyHash: string }): Promise<{ ok: true } | { error: string }>;
   expectSession(a: { id: string; session: string }): Promise<void>;
-  keyForSession(session: string): Promise<boolean>;
-  credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; mixed?: true }>;
-  refund(a: { ref: OpenRef; pi: string; refunded: number; hops?: number }): Promise<{ changed: boolean; balance: number }>;
-  dispute(a: { ref: OpenRef; id: string; pi: string; amount: number; withdrawn: boolean; hops?: number }): Promise<{ changed: boolean; balance: number }>;
+  keyForSession(a: { session: string; keyHash: string }): Promise<boolean>;
+  credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; added: number; mixed?: true }>;
+  refund(a: { ref: OpenRef; pi: string; refunded: number; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }>;
+  dispute(a: { ref: OpenRef; id: string; pi: string; amount: number; withdrawn: boolean; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }>;
+  aliasTarget(from: string): Promise<boolean>;
   final(hops?: number): Promise<string>;
   claimCard(owner: string): Promise<string>;
   setAlias(a: { ref: OpenRef; id: string; to: string }): Promise<boolean>;
@@ -153,11 +154,18 @@ export async function callerId(secret: string, ref: OpenRef, name: string): Prom
 }
 
 /** An identity's object in the list of the company's Open Access objects
- *  (D1 open_object): what a delete checks for credit and wipes */
-export async function registerOpen(env: Pick<Env, "DB">, ref: OpenRef, object: string): Promise<void> {
-  await env.DB.prepare(`INSERT OR IGNORE INTO open_object (company_id, app_key, env, inc, region, object, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .bind(ref.companyId, ref.key, ref.env, ref.inc || "", ref.region || "", object, new Date().toISOString())
-    .run();
+ *  (D1 open_object): what a delete wipes; credited: it got credit once
+ *  (what a delete checks). Before migration 0189: nothing. */
+export async function registerOpen(env: Pick<Env, "DB">, ref: OpenRef, object: string, credited = false): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO open_object (company_id, app_key, env, inc, region, object, credited, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+     ON CONFLICT(company_id, app_key, env, inc, object) DO UPDATE SET credited = MAX(credited, excluded.credited)`
+  )
+    .bind(ref.companyId, ref.key, ref.env, ref.inc || "", ref.region || "", object, credited ? 1 : 0, new Date().toISOString())
+    .run()
+    .catch((e) => {
+      if (!/no such table/i.test(String((e as Error)?.message ?? e))) throw e;
+    });
 }
 
 /** A request without the key cookie (an app without "open" never sees it) */
@@ -224,7 +232,7 @@ export async function openCall(
   note: (o: OpenOutcome) => void,
   now = Date.now()
 ): Promise<Response> {
-  if (original.method === "OPTIONS") return run(withoutKeyCookie(req));
+  if (original.method === "OPTIONS") return preflight(await run(withoutKeyCookie(req)));
   const cfg = v.open!;
   const secret = env.BETTER_AUTH_SECRET || "";
   if (!env.APP_OPEN || !secret || !v.host) return json(503, { error: "This app's access can't be counted right now. Try again in a minute." });
@@ -291,7 +299,7 @@ export async function openCall(
     // maxPrice; nothing for an answer that failed (5xx). A free call stays free.
     const raw = res.headers.get("x-price");
     const own = raw !== null && /^\d{1,6}$/.test(raw.trim());
-    const cents = res.status >= 500 ? 0 : own ? Math.min(Number(raw!.trim()), hold) : cfg.price;
+    const cents = res.status >= 500 ? 0 : own ? Math.min(Number(raw!.trim()), paid.charged) : Math.min(cfg.price, paid.charged);
     const source: PriceSource = res.status >= 500 ? "failed" : own ? "header" : "config";
     if (cents !== charged || source !== "config") await settle(cents, source);
   }
@@ -302,6 +310,19 @@ export async function openCall(
   else res.headers.set("Firmkit-Balance", String(balance));
   note({ kind: answer.kind, how: answer.how, cents: charged });
   return res;
+}
+
+/** A CORS preflight's answer from the app: only its status and its CORS
+ *  headers (Access-Control-*, Vary), never a body. It is uncounted, so it
+ *  can carry nothing the app would charge for. */
+function preflight(res: Response): Response {
+  res.body?.cancel().catch(() => {});
+  const headers = new Headers();
+  res.headers.forEach((v, k) => {
+    if (/^access-control-/i.test(k) || k.toLowerCase() === "vary") headers.append(k, v);
+  });
+  const status = res.status < 200 ? 204 : res.status;
+  return new Response(null, { status, headers });
 }
 
 /** A free-tier kind given more free calls than this one: the 402's "more" */

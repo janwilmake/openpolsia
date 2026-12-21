@@ -1863,7 +1863,10 @@ export interface AppsHostOptions {
   /** An app was deleted for good (purged from the trash): release what
    *  lives outside this DO (its custom domains, payment keys and rules,
    *  files in R2, analytics). */
-  onAppDeleted?: (name: string, deletedAt?: string, key?: string) => void;
+  onAppDeleted?: (name: string, deletedAt?: string) => void;
+  /** An app incarnation was purged (deleted for good, or its old one when
+   *  another app has the name now): its Open Access objects go */
+  onOpenGone?: (name: string, key: string, incarnation: string) => void;
   /** The live crons changed (the next alarm may have to come earlier). */
   onCronsChanged?: () => void;
   /** Send a promote's changed pages to IndexNow (submitIndexNow in
@@ -5082,15 +5085,27 @@ export class CompanyApps {
       // Another app has the name: only the old incarnation's objects go,
       // nothing the new one has (versions, logs, files, domains)
       this.destroyHosts(row);
+      this.openGone(row);
       return;
     }
     this.removeAppData(row, { before: deletedAt }); // (later ones are for the next app of the name)
+    this.openGone(row);
     try {
-      this.o.onAppDeleted?.(row.name, deletedAt, row.facet_key || row.name);
+      this.o.onAppDeleted?.(row.name, deletedAt);
     } catch (e) {
       console.error("apps: onAppDeleted failed", String(e).slice(0, 200));
     }
     this.changed();
+  }
+
+  /** A purged incarnation's Open Access objects (onOpenGone: they are
+   *  wiped unless callers' credit came after the delete's check) */
+  private openGone(row: AppRow) {
+    try {
+      this.o.onOpenGone?.(row.name, row.facet_key || row.name, row.created_at);
+    } catch (e) {
+      console.error("apps: onOpenGone failed", String(e).slice(0, 200));
+    }
   }
 
   /** The trash's handler for apps (trash.ts). */

@@ -919,7 +919,7 @@ async function agentPayView(db: D1Database, companyId: string, userId: string) {
   ]);
   const def = OPEN_LIMITS.autoDefaultMonthCents / 100;
   const eur = Math.round((Number(row?.month_max_cents) || 0) / 100);
-  return { monthMaxEur: eur, defaultEur: def, maxEur: OPEN_LIMITS.autoMaxMonthCents / 100, consentedAt: row?.consented_at || null, hasCard: !!w.paymentMethod, consent: AUTOPAY_CONSENT(`€${eur || def}`) };
+  return { monthMaxEur: eur, defaultEur: def, maxEur: OPEN_LIMITS.autoMaxMonthCents / 100, consentedAt: row?.consented_at || null, hasCard: !!w.paymentMethod, consent: AUTOPAY_CONSENT };
 }
 
 /** /billing (billing.ts billingV3HTML). GET: the page.

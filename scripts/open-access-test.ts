@@ -73,9 +73,9 @@ function d1(db: DatabaseSync): D1Database {
       if (/^\s*(UPDATE|INSERT|DELETE)/i.test(q) && !/\bRETURNING\b/i.test(q)) return { success: true, results: [], meta: { changes: Number(p.run(...args).changes) } };
       return { success: true, results: (p.all(...args) as any[]).map((r) => ({ ...r })), meta: { changes: 0 } };
     };
-    return { bind: (...a: unknown[]) => stmt(q, a.map(conv)), first: async () => exec().results[0] ?? null, all: async () => exec(), run: async () => exec() };
+    return { bind: (...a: unknown[]) => stmt(q, a.map(conv)), first: async () => exec().results[0] ?? null, all: async () => exec(), run: async () => exec(), _exec: exec };
   };
-  return { prepare: (q: string) => stmt(q) } as unknown as D1Database;
+  return { prepare: (q: string) => stmt(q), batch: async (list: any[]) => list.map((x) => x._exec()) } as unknown as D1Database;
 }
 
 // ---------- The world: AppOpen objects, Stripe, a company's object ----------
@@ -325,7 +325,13 @@ await test("keys: fk_<name>.<secret>, shown once, only the SHA-256 kept; a wrong
 async function funded(w: World, id: string, cents: number, kind: "google" | "key" = "key", r = ref) {
   const key = await mintKey(w.env, r, id, kind);
   await openStub(w.env, r, id).credit({ ref: r, id, kind, pi: "pi_fund_" + id, cents, currency: "eur" });
+  noteCredit(w, id, cents, r);
   return key;
+}
+/** What the real credit paths note in D1 (open_object credited, open_app_credit) */
+function noteCredit(w: World, id: string, cents: number, r: { companyId: string; key: string; env: string; inc?: string } = ref) {
+  w.main.prepare(`INSERT INTO open_object (company_id, app_key, env, inc, region, object, credited, created_at) VALUES (?, ?, ?, ?, '', ?, 1, 'x') ON CONFLICT(company_id, app_key, env, inc, object) DO UPDATE SET credited = 1`).run(r.companyId, r.key, r.env, r.inc || "", id);
+  w.main.prepare(`INSERT INTO open_app_credit (company_id, app_key, env, inc, region, cents) VALUES (?, ?, ?, ?, '', ?) ON CONFLICT(company_id, app_key, env, inc) DO UPDATE SET cents = cents + excluded.cents`).run(r.companyId, r.key, r.env, r.inc || "", cents);
 }
 
 await test("paid: charged before the app, X-Price settles it up to maxPrice, a 5xx is free, the key and X-Price never pass", async () => {
@@ -611,11 +617,18 @@ await test("(3) maxPrice: held when the call starts, settled down to the price, 
   const r = await call(w, { v, headers: bearer(key), answer: () => ((during = balanceOf(w, id)), new Response("x", { headers: { "X-Price": "30" } })) });
   assert.equal(during, 10, "50 held while it runs");
   assert.equal(r.res.headers.get("Firmkit-Balance"), "30");
-  // 30 left, 50 to hold: refused before the app runs, nothing goes below zero
+  // (8 of the second review) 30 left, 50 to hold: the last of the credit buys a last call; X-Price clamped to it
+  let held = -1;
+  const last = await call(w, { v, headers: bearer(key), answer: () => ((held = balanceOf(w, id)), new Response("x", { headers: { "X-Price": "45" } })) });
+  assert.equal(last.res.status, 200);
+  assert.equal(held, 0, "all 30 held");
+  assert.equal(last.res.headers.get("Firmkit-Balance"), "0", "X-Price 45 clamped to the 30 held");
+  // Less than the price: refused before the app runs, nothing goes below zero
+  sqlOf(w, id).prepare("UPDATE who SET balance = 4").run();
   const no = await call(w, { v, headers: bearer(key) });
   assert.equal(no.res.status, 402);
   assert.equal(no.got, null);
-  assert.equal(balanceOf(w, id), 30);
+  assert.equal(balanceOf(w, id), 4);
   // An agent below zero (a refund of spent credit): no top-up
   const firm = await firmkitName(SECRET, "co1", "co2");
   await openStub(w.env, ref, firm).take({ ref, id: firm, kind: "firmkit", free: CFG.free, price: 5, day: new Date().toISOString().slice(0, 10) });
@@ -726,11 +739,11 @@ await test("agents: off by default (no consent: no Stripe call); the switch stor
     await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
     const row = t.w.q("SELECT * FROM open_autopay")[0];
     assert.equal(row.month_max_cents, 2000);
-    assert.equal(row.consent_text, AUTOPAY_CONSENT("€20.00"));
+    assert.equal(row.consent_text, AUTOPAY_CONSENT);
     assert.ok(Date.parse(row.consented_at) > Date.now() - 60_000);
     await setAutoPay(t.w.env.DB, "co2", "u_payer", 0);
     assert.equal(await openAutoPay(t.w.env, t.a), false, "off again");
-    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, AUTOPAY_CONSENT("€20.00"), "what they agreed to stays on record");
+    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, AUTOPAY_CONSENT, "what they agreed to stays on record");
   } finally {
     t.done();
   }
@@ -1000,6 +1013,8 @@ await test("delete: refused while callers have credit, with the refunds to make;
   ]));
   assert.equal(left.refunds.reduce((n, r) => n + r.amount, 0), 1295, "they cover the balances exactly");
   assert.match(left.text, /^Not deleted: 2 callers still have €12\.95 of unused prepaid credit here/);
+  assert.match(left.text, /First take "open" out of the app's openpolsia\.json and deploy/, "(5) no new credit while refunding");
+  assert.match(left.text, /If Stripe refuses one, pay that caller back another way and tell us/, "(5) a way out when a refund fails");
   assert.match(left.text, /stripeWrite POST \/v1\/refunds \{payment_intent: "pi_/);
   assert.equal(await openCreditLeft(w.env, "co1", "other"), null, "another app's");
   // Refunded (Stripe's events): the delete may go on
@@ -1021,7 +1036,7 @@ await test("delete: refused while callers have credit, with the refunds to make;
   assert.match(apps, /const credit = await this\.openCreditBlock\(a\);\n\s+if \(credit\) return \{ error: credit \};/);
   const del = readFileSync(join(ROOT, "src/mcp/delete-company.ts"), "utf8");
   assert.match(del, /const credit = await openCreditBlock\(env, companyId\);\n\s+if \(credit\) return \{ error: credit \};/);
-  assert.match(readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8"), /openWipe\(this\.env, companyId, key \|\| name\)/);
+  assert.match(readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8"), /openWipe\(this\.env, companyId, key, inc\)/);
   assert.match(readFileSync(join(ROOT, "src/platform/companies.ts"), "utf8"), /\.openWipe\(env, companyId\)/);
 });
 
@@ -1044,6 +1059,169 @@ await test("currencies: a balance keeps its currency, another is refused; zero-d
     assert.match(html, /step="1" value="900"/);
   } finally {
     s.restore();
+  }
+});
+
+// ---------- The second money review: one test each ----------
+
+await test("second review (1): an OPTIONS gets only the status and the CORS headers, never the app's paid answer", async () => {
+  const w = world();
+  for (let i = 0; i < 3; i++) await call(w); // the free calls used, then refused
+  assert.equal((await call(w)).res.status, 402);
+  const r = await call(w, {
+    method: "OPTIONS",
+    answer: () => new Response("the paid answer", { status: 200, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST", Vary: "Origin", "X-Secret": "s", "Content-Type": "text/plain" } })
+  });
+  assert.equal(r.res.status, 200);
+  assert.equal(await r.res.text(), "", "no body");
+  assert.equal(r.res.headers.get("access-control-allow-origin"), "*");
+  assert.equal(r.res.headers.get("access-control-allow-methods"), "GET, POST");
+  assert.equal(r.res.headers.get("vary"), "Origin");
+  assert.equal(r.res.headers.get("x-secret"), null);
+  assert.equal(r.res.headers.get("content-type"), null);
+  assert.equal(r.outcome, null, "uncounted");
+});
+
+await test("second review (2): the delete check reads every credited object, page by page, none when the total is 0; the wipe pages too", async () => {
+  const w = world();
+  // Many objects that never had credit (sign-ins, unpaid /buy): not read
+  const ins = w.main.prepare(`INSERT INTO open_object (company_id, app_key, env, inc, region, object, credited, created_at) VALUES ('co1', 'api', 'production', ?, '', ?, ?, 'x')`);
+  for (let i = 0; i < 300; i++) ins.run(INC, "o_" + String(i).padStart(24, "a"), 0);
+  const before = w.made.length;
+  assert.equal(await openCreditLeft(w.env, "co1", "api"), null);
+  assert.equal(w.made.length, before, "a total of 0: no object call");
+  // 250 credited ones (more than a page), the one with credit last in order
+  for (let i = 0; i < 250; i++) ins.run(INC, "o_" + String(i).padStart(24, "b"), 1);
+  const last = "o_" + "z".repeat(24);
+  await funded(w, last, 700);
+  const left = (await openCreditLeft(w.env, "co1", "api"))!;
+  assert.equal(left.callers, 1);
+  assert.equal(left.owed, "€7.00");
+  // The wipe: refused while that credit is there, then every row goes
+  assert.match((await openWipe(w.env, "co1", "api"))!.kept, /^Its Open Access data was kept: 1 caller still has €7\.00/);
+  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_object")[0].n, 551);
+  await openStub(w.env, ref, last).refund({ ref, pi: "pi_fund_" + last, refunded: 700 });
+  assert.equal(await openWipe(w.env, "co1", "api"), null);
+  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_object")[0].n, 0, "all pages wiped");
+  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_app_credit")[0].n, 0);
+});
+
+await test("second review (3): one agent top-up is about €5 at most; a seller whose call can cost more is never auto-paid", async () => {
+  const t = agentWorld();
+  try {
+    await setAutoPay(t.w.env.DB, "co2", "u_payer", 100_000);
+    assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 10_000 }) }), false, "price 10000: a person decides");
+    assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 5, maxPrice: 600 }) }), false, "maxPrice over €5");
+    assert.equal(t.calls.length, 0, "no Stripe call");
+    assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 5, maxPrice: 500 }) }), true);
+    assert.equal(t.calls.find((c) => c.what === "charge")!.args.amount, 500);
+    for (const f of ["public/terms.html", "public/terms-2027-02-01.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /about €5 at a time[\s\S]{0,80}An app whose single call can cost more than one top-up is never paid this way/);
+    assert.match(AUTOPAY_CONSENT, /about €5 at a time and up to the monthly most I set here\. An app whose single call can cost more than one top-up is never paid this way\./);
+    assert.match(readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8"), /Never when one call can cost more than about €5/);
+  } finally {
+    t.done();
+  }
+});
+
+await test("second review (4): before migration 0189 nothing breaks: no credit, nothing listed, handovers skip the switch", async () => {
+  const w = world();
+  for (const tb of ["open_object", "open_app_credit"]) w.main.exec(`DROP TABLE ${tb}`);
+  assert.equal(await openCreditLeft(w.env, "co1", "api"), null);
+  assert.equal(await openWipe(w.env, "co1", "api"), null);
+  const key = await mintKey(w.env, ref, oid("A"), "google");
+  assert.equal((await call(w, { headers: bearer(key) })).res.status, 200);
+  const src = readFileSync(join(ROOT, "src/platform/handover.ts"), "utf8");
+  assert.match(src, /if \(autopayMissing\(e\)\) done = await handOver\(db, way, v, false, false\);/);
+  assert.match(src, /const autopayMissing = \(e: unknown\) => \/no such table: open_autopay\/i/);
+});
+
+await test("second review (6): the privacy statement, the terms and the consent say what is kept and what the card copy shows", async () => {
+  for (const f of ["public/privacy.html", "public/privacy-2027-02-01.html"]) {
+    const t = readFileSync(join(ROOT, f), "utf8");
+    for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /__Host-fk_key, one\s+year/, /copies the owner's saved card to the selling company's Stripe account, which then sees the card's brand, last 4 digits, expiry and billing name/, /email address goes to Stripe as the receipt address/])
+      assert.match(t, want, `${f}: ${want}`);
+  }
+  for (const f of ["public/terms.html", "public/terms-2027-02-01.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /copied to that company's Stripe account \(it\s+sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes\s+to the owner's email address/);
+  assert.match(AUTOPAY_CONSENT, /my card is copied to that company's Stripe account \(it sees the card's brand, last 4 digits, expiry and billing name\).*its Stripe receipt goes to my email address/);
+});
+
+await test("second review (7): credit that came after the delete's check keeps the objects; an old incarnation's objects go when another app has the name", async () => {
+  const w = world();
+  const oldRef = { ...ref, inc: "old" };
+  const kOld = await funded(w, oid("O"), 500, "key", oldRef);
+  const kNew = await funded(w, oid("N"), 0, "key");
+  assert.match((await openWipe(w.env, "co1", "api", "old"))!.kept, /1 caller still has €5\.00/);
+  assert.equal((w.storages.get(`co1:api:production:__open:old/${oid("O")}`).db.prepare("SELECT balance FROM who").get() as any).balance, 500, "kept");
+  await openStub(w.env, oldRef, oid("O")).refund({ ref: oldRef, pi: "pi_fund_" + oid("O"), refunded: 500 });
+  assert.equal(await openWipe(w.env, "co1", "api", "old"), null);
+  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_object WHERE inc = 'old'")[0].n, 0);
+  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_object WHERE inc = ?", INC)[0].n, 1, "the live incarnation's stay");
+  assert.equal((await call(w, { headers: bearer(kNew) })).res.status, 402, "the new app's key still works (no credit, no free calls)");
+  void kOld;
+  const apps = readFileSync(join(ROOT, "src/capabilities/hosting/apps.ts"), "utf8");
+  const purge = apps.slice(apps.indexOf("purgeTrashedApp(data"), apps.indexOf("/** A purged incarnation's Open Access objects"));
+  assert.equal(purge.match(/this\.openGone\(row\);/g)?.length, 2, "both ways a purge goes");
+  assert.match(readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8"), /if \(out\) l\.addEntry\(/, "kept: in the company's log");
+});
+
+await test("second review (8): the least to buy is one call's maxPrice when that is more than about €5", async () => {
+  const w = world();
+  liveAccount(w);
+  const s = stripe({ "GET /v1/accounts/acct_co1": () => ({ id: "acct_co1", default_currency: "eur" }) });
+  try {
+    const rec = { version: version({ free: {}, price: 5, maxPrice: 900 }) } as any;
+    const html = await (await openPages(new Request("https://api.example.test/.firmkit/buy"), w.env, {} as any, target(), rec)).text();
+    assert.match(html, /at least €9\.00/);
+    assert.equal((await openPages(new Request("https://api.example.test/.firmkit/buy?amount=8", { headers: { "cf-connecting-ip": "203.0.113.30" } }), w.env, {} as any, target(), rec)).status, 400);
+  } finally {
+    s.restore();
+  }
+});
+
+await test("second review (9): the key and the session's mark in one step; the consent as shown; the footer's brand; no answer is unknown; an alias target never becomes an alias", async () => {
+  const w = world();
+  // The key and the mark together, once
+  const a = oid("A");
+  await openStub(w.env, ref, a).expectSession({ id: a, session: "cs_1" });
+  assert.equal(await openStub(w.env, ref, a).keyForSession({ session: "cs_other", keyHash: "h0" }), false);
+  assert.equal(sqlOf(w, a).prepare("SELECT COUNT(*) AS n FROM keys").get()!.n, 0);
+  assert.equal(await openStub(w.env, ref, a).keyForSession({ session: "cs_1", keyHash: "h1" }), true);
+  assert.equal(await openStub(w.env, ref, a).keyForSession({ session: "cs_1", keyHash: "h2" }), false);
+  assert.deepEqual((sqlOf(w, a).prepare("SELECT hash FROM keys").all() as any[]).map((r) => r.hash), ["h1"]);
+  // The footer follows the host's brand
+  liveAccount(w);
+  const s = stripe({ "GET /v1/accounts/acct_co1": () => ({ id: "acct_co1", default_currency: "eur" }) });
+  try {
+    const rec = { version: version(CFG) } as any;
+    const foot = async (host: string) => (await (await openPages(new Request(`https://${host}/.firmkit/buy`), w.env, {} as any, target(), rec)).text()).match(/Access and payments by ([^<]+) for this app/)![1];
+    assert.equal(await foot("api.firmkit.cloud"), "Firmkit");
+    assert.equal(await foot("api.openpolsia.app"), "OpenPolsia");
+  } finally {
+    s.restore();
+  }
+  // An alias target never points anywhere itself
+  const [b, c, d] = [oid("B"), oid("C"), oid("D")];
+  for (const x of [b, c, d]) await openStub(w.env, ref, x).expectSession({ id: x, session: "s" });
+  assert.equal(await openStub(w.env, ref, a).setAlias({ ref, id: a, to: b }), true);
+  assert.equal(await openStub(w.env, ref, c).setAlias({ ref, id: c, to: b }), true, "b may be pointed to twice");
+  assert.equal(await openStub(w.env, ref, b).setAlias({ ref, id: b, to: d }), false, "b is pointed to: it stays final");
+  assert.equal(await openStub(w.env, ref, d).setAlias({ ref, id: d, to: a }), false, "a points elsewhere: never a target");
+  // No answer from Stripe while charging: unknown, with the key, counted toward the cap
+  const t = agentWorld();
+  try {
+    await setAutoPay(t.w.env.DB, "co2", "u_payer", 900);
+    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, AUTOPAY_CONSENT, "the text /billing shows, exactly");
+    t.setCharge(() => {
+      throw new Error("network lost");
+    });
+    assert.equal(await openAutoPay(t.w.env, t.a), false);
+    const row = t.w.q("SELECT id, status, reason FROM open_autopay_charge")[0];
+    assert.equal(row.status, "unknown");
+    assert.ok(row.reason.includes(`${row.id}:pi`), "its idempotency key");
+    t.setCharge((p) => ({ id: "pi_ok", status: "succeeded", amount: p.amount }));
+    assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("Y") }), false, "it may still be paid: 500 + 500 is over 900");
+  } finally {
+    t.done();
   }
 });
 

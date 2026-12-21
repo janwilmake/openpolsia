@@ -102,7 +102,7 @@
     </div>
 
     <h2>Privacy Policy</h2>
-    <p class="updated">Version 2027-02-01, in force from 21 December 2026. Last changed: 20 December 2026</p>
+    <p class="updated">Version 2027-02-01, in force from 21 December 2026. Last changed: 21 December 2026</p>
 
     <h3>1. Who we are</h3>
     <p>
@@ -130,7 +130,7 @@
       <li><strong>How we help you get going.</strong> We look at what you do with the service: what you told us when you signed up, the steps you reached, who is in your company, your AI's calls to our tools in short and their errors, how far your payment setup is, what waits for your OK, your payments to us, your public pages, what we looked up about you, and your answers and mails to us. We use it to help you when you are stuck and to improve the product, and keep short notes on it. We do this with Claude, an AI made by Anthropic, so Anthropic receives it. We don't use Claude to read your company's mail, your customer lists, your documents or your apps' data; where a call in the log holds any of that, we leave it out. Only we see the notes; we delete them when you delete your account. Our legitimate interest: helping the people who use the service, and making it better. To object, email us; we then stop and delete our notes.</li>
       <li><strong>Your companies.</strong> Names, documents, apps with their code and data, files, Git repos, secrets (never shown back), domains, and the company's email: what it sends and receives, with the contents. Unless the owner turns it off, each email a person writes to a company is also sent to the owner's confirmed account email address, through Resend.</li>
       <li><strong>Teams.</strong> Who is in each company and their role, and the email address of each person invited (kept with the invite). If a company lets its Claude organization in, that organization can send us its colleagues' names and email addresses, to let them in without signing in here. Everyone in a company sees its data and each other's name and email. Who agreed to pay for a company, when, and their limit for it; its owner sees that they pay, never their card or wallet.</li>
-      <li><strong>Payments.</strong> Your Stripe customer and subscription ids, your wallet's top-ups, usage and statements. Per company its Stripe account ids, and per payment the amount, currency, refunds, our fee and the description, to count the fee. Card details go to Stripe, never to us.</li>
+      <li><strong>Payments.</strong> Your Stripe customer and subscription ids, your wallet's top-ups, usage and statements. Per company its Stripe account ids, and per payment the amount, currency, refunds, our fee and the description, to count the fee. Card details go to Stripe, never to us. <strong>Agents' top-ups:</strong> if a company's owner turns on buying credit in other companies' apps, each top-up copies the owner's saved card to the selling company's Stripe account, which then sees the card's brand, last 4 digits, expiry and billing name, and the owner's email address goes to Stripe as the receipt address; we keep each top-up's amount, seller, app and Stripe payment id, and the consent text and time.</li>
       <li><strong>Phone.</strong> For companies that turn phone on: their numbers, calls and texts (with recordings and transcriptions where the company uses them), and the business and representative details a country's numbers require.</li>
       <li><strong>Domains bought here.</strong> The registrant's name, organization, email address, phone number and postal address you give when you buy a domain, with the purchase and renewal records. For some country endings also the company's registration or VAT number, because the registry asks for it (we don't ask for a person's id or tax number). When you choose your client as the registrant, these are your client's details, and we also keep their email address on the domain, to recognize them when you hand the company over.</li>
       <li><strong>Payments set up for a client.</strong> When you set up live payments in your client's name, their email address and name (to email them Stripe's link and to recognize them when you hand the company over), who sent it, and when they opened it and finished. What they give Stripe goes to Stripe, never to us or to you.</li>
@@ -163,6 +163,18 @@
       different for every company. We keep none of it, and no Google tokens; only a random id of each sign-in for
       a few minutes, so it can&rsquo;t be used twice, and daily counts per app and, for email sign-in links, per visitor (under a hash of the IP address that changes every day). Email sign-in links are sent from the
       company's address like any app email. What the app then stores belongs to the company, as above.
+    </p>
+    <p>
+      <strong>Pay-per-call apps (Open Access).</strong> When a company's app lets callers use it without an
+      account and pay per call, we count and charge each call for that company (as its processor). For each caller
+      we keep an id that isn't their name or address: for a sign-in a code made from it, for a key bought
+      without signing in a random one, and for a call without either a hash of the IP address that changes every
+      day, deleted after 24 hours. With it we keep: the SHA-256 of each key (never the key), the credit and its
+      currency, each paid call for 90 days (when, the method and path, what it cost and the app's version),
+      daily totals of free and paid calls for 400 days, and each top-up (Stripe's payment id, amount, refunds and
+      disputes) for as long as the app exists. A browser that gets a key keeps it in a cookie (__Host-fk_key, one
+      year). Payments go to the company's own Stripe account; card details go to Stripe, never to us. All of it is
+      deleted with the app, after its callers' unused credit is refunded.
     </p>
     <p>
       To protect everyone's email delivery (our legitimate interest), we keep a hashed form of an email address,
@@ -298,7 +310,7 @@
       one cookie (op_start, at most 7 days) keeps your answer until you sign in. If you choose a language, op_lang remembers it for a year. If you use a passkey,
       one cookie (op_stepup, at most 10 minutes) remembers that you did. No third-party or
       advertising cookies. A customer signing in to an app with Google gets a cookie on our site for that sign-in
-      only (at most 10 minutes). Apps you host may set their own cookies; that is up to the company that runs them.
+      only (at most 10 minutes). A browser that gets a key for a pay-per-call app keeps it in a cookie on that app (__Host-fk_key, one year). Apps you host may set their own cookies; that is up to the company that runs them.
     </p>
 
     <h3>10. Your rights</h3>

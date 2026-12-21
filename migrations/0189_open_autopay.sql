@@ -36,8 +36,9 @@ CREATE INDEX IF NOT EXISTS open_autopay_charge_payer ON open_autopay_charge (pay
 CREATE INDEX IF NOT EXISTS open_autopay_charge_seller ON open_autopay_charge (seller_company_id, app, created_at);
 -- open_object: the Open Access objects of a company's apps (one per caller
 -- identity, card and app environment incarnation; object: its opaque name,
--- never a person or an IP). A delete reads their balances (refused while a
--- caller has credit) and wipes them with the app.
+-- never a person or an IP). credited: it got credit once; a delete reads
+-- only those balances (refused while a caller has credit), and wipes all of
+-- them with the app.
 CREATE TABLE IF NOT EXISTS open_object (
   company_id TEXT NOT NULL,
   app_key TEXT NOT NULL,
@@ -45,6 +46,19 @@ CREATE TABLE IF NOT EXISTS open_object (
   inc TEXT NOT NULL,
   region TEXT NOT NULL,
   object TEXT NOT NULL,
+  credited INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   PRIMARY KEY (company_id, app_key, env, inc, object)
+);
+-- open_app_credit: per app environment and incarnation, the credit added
+-- minus what was refunded or disputed (spending isn't counted): 0 means
+-- no caller can have credit, and a delete needs no object call.
+CREATE TABLE IF NOT EXISTS open_app_credit (
+  company_id TEXT NOT NULL,
+  app_key TEXT NOT NULL,
+  env TEXT NOT NULL,
+  inc TEXT NOT NULL,
+  region TEXT NOT NULL,
+  cents INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (company_id, app_key, env, inc)
 );

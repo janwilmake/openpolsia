@@ -37,7 +37,7 @@ import { regionEnv } from "../../platform/region-files";
 import { openStub, type OpenRef, type TakeAnswer } from "./app-open-gate";
 import type { CallerKind, OpenConfig } from "./app-open-config";
 
-const SCHEMA = `CREATE TABLE IF NOT EXISTS who (one INTEGER PRIMARY KEY CHECK (one = 1), id TEXT NOT NULL, kind TEXT NOT NULL, alias TEXT, balance INTEGER NOT NULL DEFAULT 0, currency TEXT, day TEXT, used INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+const SCHEMA = `CREATE TABLE IF NOT EXISTS who (one INTEGER PRIMARY KEY CHECK (one = 1), id TEXT NOT NULL, kind TEXT NOT NULL, alias TEXT, targets INTEGER NOT NULL DEFAULT 0, balance INTEGER NOT NULL DEFAULT 0, currency TEXT, day TEXT, used INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS keys (hash TEXT PRIMARY KEY, at INTEGER NOT NULL, last TEXT);
 CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, free INTEGER NOT NULL DEFAULT 0, paid INTEGER NOT NULL DEFAULT 0, cents INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS topups (pi TEXT PRIMARY KEY, session TEXT, cents INTEGER NOT NULL DEFAULT 0, currency TEXT, credited INTEGER NOT NULL DEFAULT 0, refunded INTEGER NOT NULL DEFAULT 0, disputed INTEGER NOT NULL DEFAULT 0, auto INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
@@ -135,10 +135,15 @@ export class AppOpen extends DurableObject<Env> {
       return { ok: true, how: "free", left: free - used - 1, id: w!.id, kind, balance: Number(w!.balance), ...made };
     }
     const price = Math.max(0, Math.floor(a.price));
-    const held = Math.max(price, Math.floor(Number(a.hold) || 0));
+    const most = Math.max(price, Math.floor(Number(a.hold) || 0));
     if (price > 0) {
-      // The hold, its row and the day's totals: all or nothing
+      // The hold, its row and the day's totals: all or nothing. The hold is
+      // maxPrice, or what is left when that is less (but at least the
+      // price): the last of the credit buys a last call
       const paid = this.ctx.storage.transactionSync(() => {
+        const bal = Number(this.one("SELECT balance FROM who WHERE one = 1")?.balance) || 0;
+        if (bal < price) return null;
+        const held = Math.min(most, bal);
         const r = this.one("UPDATE who SET balance = balance - ?1, day = ?2, used = ?3 WHERE one = 1 AND balance >= ?1 RETURNING balance", held, a.day, used);
         if (!r) return null;
         const row = this.one(
@@ -151,12 +156,12 @@ export class AppOpen extends DurableObject<Env> {
           a.version ?? null
         )!;
         this.count(a.day, "paid", held);
-        return { balance: Number(r.balance), call: Number(row.n) };
+        return { balance: Number(r.balance), call: Number(row.n), held };
       });
       if (paid) {
         this.prune(a.day);
         await this.rollupLater();
-        return { ok: true, how: "paid", charged: held, call: paid.call, id: w!.id, kind, balance: paid.balance };
+        return { ok: true, how: "paid", charged: paid.held, call: paid.call, id: w!.id, kind, balance: paid.balance };
       }
     }
     return { ok: false, why: "pay", id: w!.id, kind, balance: Number(w!.balance), ...made };
@@ -232,24 +237,32 @@ export class AppOpen extends DurableObject<Env> {
     this.create(a.id, "key");
     this.sql.exec("INSERT OR IGNORE INTO sessions (session, at) VALUES (?, ?)", a.session, Date.now());
   }
-  /** The buy page's key, once per paid Checkout Session it made this identity for */
-  async keyForSession(session: string): Promise<boolean> {
+  /** The buy page's key (its SHA-256), once per paid Checkout Session it
+   *  made this identity for: the key and the mark in one step, so a page
+   *  that fails before it shows the key changes nothing (try again) */
+  async keyForSession(a: { session: string; keyHash: string }): Promise<boolean> {
     const w = this.who();
     if (!w || w.kind !== "key") return false;
-    return !!this.one("UPDATE sessions SET keyed = 1 WHERE session = ? AND keyed = 0 RETURNING session", session);
+    return this.ctx.storage.transactionSync(() => {
+      if (!this.one("UPDATE sessions SET keyed = 1 WHERE session = ? AND keyed = 0 RETURNING session", a.session)) return false;
+      const n = Number(this.one("SELECT COUNT(*) AS n FROM keys")?.n) || 0;
+      if (n >= OPEN_OBJECT_LIMITS.keys) this.sql.exec("DELETE FROM keys WHERE hash = (SELECT hash FROM keys ORDER BY at LIMIT 1)");
+      this.sql.exec("INSERT OR IGNORE INTO keys (hash, at) VALUES (?, ?)", a.keyHash, Date.now());
+      return true;
+    });
   }
 
   /** A paid top-up (Checkout or an agent's charge), once per PaymentIntent
    *  whichever of the webhook and the return page comes first; refunds and
    *  disputes seen before it are taken off then. Another currency than the
    *  balance's: refused (mixed; the payment needs a refund). */
-  async credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; mixed?: true }> {
+  async credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; added: number; mixed?: true }> {
     const w = this.who() || this.create(a.id, a.kind);
     if (w.alias) return openStub(this.env, a.ref, w.alias).credit({ ...a, id: w.alias, hops: hop(a.hops) });
     const currency = String(a.currency || "").toLowerCase();
     const t = this.one("SELECT * FROM topups WHERE pi = ?", a.pi);
-    if (t?.credited) return { credited: false, balance: Number(w.balance), to: String(w.id) };
-    if (w.currency && w.currency !== currency) return { credited: false, balance: Number(w.balance), to: String(w.id), mixed: true };
+    if (t?.credited) return { credited: false, balance: Number(w.balance), to: String(w.id), added: 0 };
+    if (w.currency && w.currency !== currency) return { credited: false, balance: Number(w.balance), to: String(w.id), added: 0, mixed: true };
     const cents = Math.max(0, Math.floor(a.cents));
     // What Stripe says was refunded or disputed already: by an event seen before, or the charge itself
     const refunded = Math.min(cents, Math.max(Number(t?.refunded) || 0, Math.floor(Number(a.refunded) || 0)));
@@ -268,49 +281,60 @@ export class AppOpen extends DurableObject<Env> {
         Date.now()
       );
       const r = this.one("UPDATE who SET balance = balance + ?, currency = ? WHERE one = 1 RETURNING balance", cents - refunded - disputed, currency)!;
-      return { credited: true, balance: Number(r.balance), to: String(w.id) };
+      return { credited: true, balance: Number(r.balance), to: String(w.id), added: cents - refunded - disputed };
     });
   }
 
   /** A refund of a top-up: Stripe's refunded total, so a repeated or late
    *  event changes nothing twice. Before its credit: kept for then. */
-  async refund(a: { ref: OpenRef; pi: string; refunded: number; hops?: number }): Promise<{ changed: boolean; balance: number }> {
+  async refund(a: { ref: OpenRef; pi: string; refunded: number; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }> {
     const w = this.who();
     if (w?.alias) return openStub(this.env, a.ref, w.alias).refund({ ...a, hops: hop(a.hops) });
     const total = Math.max(0, Math.floor(a.refunded));
     const t = this.one("SELECT * FROM topups WHERE pi = ?", a.pi);
     if (!t) {
       this.sql.exec("INSERT INTO topups (pi, refunded, at) VALUES (?, ?, ?)", a.pi, total, Date.now());
-      return { changed: false, balance: Number(w?.balance) || 0 };
+      return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
     }
     const more = Math.min(total, t.credited ? Number(t.cents) - Number(t.disputed) : total) - Number(t.refunded);
-    if (more <= 0) return { changed: false, balance: Number(w?.balance) || 0 };
+    if (more <= 0) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
     return this.ctx.storage.transactionSync(() => {
       this.sql.exec("UPDATE topups SET refunded = refunded + ? WHERE pi = ?", more, a.pi);
-      if (!t.credited || !w) return { changed: false, balance: Number(w?.balance) || 0 };
+      if (!t.credited || !w) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
       const r = this.one("UPDATE who SET balance = balance - ? WHERE one = 1 RETURNING balance", more)!;
-      return { changed: true, balance: Number(r.balance) };
+      return { changed: true, balance: Number(r.balance), delta: -more };
     });
   }
 
   /** A dispute of a top-up: its funds withdrawn (the credit goes, as a
    *  refund) or reinstated (it comes back), once each per dispute */
-  async dispute(a: { ref: OpenRef; id: string; pi: string; amount: number; withdrawn: boolean; hops?: number }): Promise<{ changed: boolean; balance: number }> {
+  async dispute(a: { ref: OpenRef; id: string; pi: string; amount: number; withdrawn: boolean; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }> {
     const w = this.who();
     if (w?.alias) return openStub(this.env, a.ref, w.alias).dispute({ ...a, hops: hop(a.hops) });
     const amount = Math.max(0, Math.floor(a.amount));
     return this.ctx.storage.transactionSync(() => {
       const d = this.one("SELECT withdrawn FROM disputes WHERE id = ?", a.id);
       const now = a.withdrawn ? 1 : 0;
-      if (d ? Number(d.withdrawn) === now : !a.withdrawn) return { changed: false, balance: Number(w?.balance) || 0 };
+      if (d ? Number(d.withdrawn) === now : !a.withdrawn) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
       this.sql.exec("INSERT INTO disputes (id, pi, amount, withdrawn, at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET withdrawn = ?4", a.id, a.pi, amount, now, Date.now());
       const t = this.one("SELECT credited FROM topups WHERE pi = ?", a.pi);
       if (!t) this.sql.exec("INSERT INTO topups (pi, at) VALUES (?, ?)", a.pi, Date.now());
       const delta = a.withdrawn ? amount : -amount;
       this.sql.exec("UPDATE topups SET disputed = MAX(0, disputed + ?) WHERE pi = ?", delta, a.pi);
-      if (!t?.credited || !w) return { changed: false, balance: Number(w?.balance) || 0 };
+      if (!t?.credited || !w) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
       const r = this.one("UPDATE who SET balance = balance - ? WHERE one = 1 RETURNING balance", delta)!;
-      return { changed: true, balance: Number(r.balance) };
+      return { changed: true, balance: Number(r.balance), delta: -delta };
+    });
+  }
+
+  /** An identity another is about to point to: only a final one (no
+   *  alias of its own); from then on it never gets one (no loops) */
+  async aliasTarget(from: string): Promise<boolean> {
+    return this.ctx.storage.transactionSync(() => {
+      const w = this.who();
+      if (!w || w.alias || w.id === from) return false;
+      this.sql.exec("UPDATE who SET targets = targets + 1 WHERE one = 1");
+      return true;
     });
   }
 
@@ -330,13 +354,17 @@ export class AppOpen extends DurableObject<Env> {
    *  that is another (final) anonymous identity's: its calls and credit go
    *  there. Refused for anything else (a loop, itself, a balance). */
   async setAlias(a: { ref: OpenRef; id: string; to: string }): Promise<boolean> {
-    const w = this.create(a.id, "key");
-    if (w.id !== a.id || w.kind !== "key" || w.alias || Number(w.balance) !== 0 || !a.to || a.to === a.id) return false;
-    // The target's own end: never back here (a loop), never another alias
-    const end = await openStub(this.env, a.ref, a.to).final();
-    if (end !== a.to) return false;
+    const ok = (w: Row) => w.id === a.id && w.kind === "key" && !w.alias && Number(w.balance) === 0 && Number(w.targets || 0) === 0 && !!a.to && a.to !== a.id;
+    if (!ok(this.create(a.id, "key"))) return false;
+    // The target's own end: never back here (a loop), never another alias;
+    // it notes that something points to it (then it can't point anywhere)
+    if (!(await openStub(this.env, a.ref, a.to).aliasTarget(a.id))) return false;
     await this.ctx.storage.put("ref", a.ref);
-    return !!this.one("UPDATE who SET alias = ? WHERE one = 1 AND alias IS NULL AND balance = 0 RETURNING id", a.to);
+    // Checked again and set in one step (another request may have come between)
+    return this.ctx.storage.transactionSync(() => {
+      if (!ok(this.who()!)) return false;
+      return !!this.one("UPDATE who SET alias = ? WHERE one = 1 AND alias IS NULL AND balance = 0 RETURNING id", a.to);
+    });
   }
 
   /** An IP counter: today's free calls of one hashed IP */

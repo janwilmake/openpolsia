@@ -238,9 +238,13 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await retireDpa(env.DB, companyId).catch((e) => console.log("dpa retire on company delete failed", String(e).slice(0, 120)));
   await forgetOldForms(env.DB, companyId).catch((e) => console.log("old forms forget on company delete failed", String(e).slice(0, 120)));
   // ... its apps' Open Access objects, and its agents' top-up switch (app-open-pages.ts)
+  // (credit that came after the delete's check: kept, so its refunds still reach it)
   await (await late())
     .openWipe(env, companyId)
-    .then(() => env.DB.prepare(`DELETE FROM open_autopay WHERE company_id = ?`).bind(companyId).run())
+    .then((kept) => {
+      if (kept) console.error("open access kept on company delete", companyId, kept.kept.slice(0, 200));
+      return env.DB.prepare(`DELETE FROM open_autopay WHERE company_id = ?`).bind(companyId).run();
+    })
     .catch((e) => console.log("open access forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
   // Its slug stays its own for a year (slug-hold.ts): deleted at once (an
