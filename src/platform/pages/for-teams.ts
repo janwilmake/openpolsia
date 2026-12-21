@@ -20,7 +20,9 @@ const GET: [ic: string, title: string, text: string][] = [
   ["bolt", "Skills your whole team shares", "Write down once how your team works. Every colleague's AI follows it, whichever AI they use."],
   ["site", "Apps, not throwaway artifacts", "A dashboard or tool your AI builds gets its own address on your domain, a sign-in for your team and its own database."],
   ["plug", "Any AI, any subscription", "Each colleague uses the AI they already pay for. Switch AI and keep everything."],
-  ["user", "Everyone their own account", "Colleagues sign in with Google, Microsoft or a link by email. People outside your organisation too."]
+  ["user", "Everyone their own account", "Colleagues sign in with Google, Microsoft or a link by email. People outside your organisation too."],
+  ["shield", "Or only the AI you approve", "Hold customer data? Allow only your organisation's AI, with everyone signed in already. From January, starting with Claude."],
+  ["lock", "Stored in the EU", "Your company's files, apps and their data stay in the EU. From January."]
 ];
 
 // An example of what a team builds (a made-up company, made-up numbers):
