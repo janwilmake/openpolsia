@@ -599,10 +599,16 @@ export async function sweepFileTransfers(env: Pick<Env, "DB" | "FILES">, now = D
     if (rows.length < 500) break;
   }
   // (every region's bucket: a list of all companies' staging)
+  // (up to 10 pages of 1000 a run; the rest at the next)
   for (const bucket of filesEverywhere(env.FILES)) {
-    const { objects } = await bucket.list({ prefix: STAGING_PREFIX, limit: 1000 });
-    const old = objects.filter((o) => o.uploaded.getTime() < now - STATE_TTL.several - PUT_MS).map((o) => o.key);
-    if (old.length) await bucket.delete(old);
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const r = await bucket.list({ prefix: STAGING_PREFIX, limit: 1000, ...(cursor ? { cursor } : {}) });
+      const old = r.objects.filter((o) => o.uploaded.getTime() < now - STATE_TTL.several - PUT_MS).map((o) => o.key);
+      if (old.length) await bucket.delete(old);
+      if (!r.truncated) break;
+      cursor = r.cursor;
+    }
   }
   await env.DB.prepare(`DELETE FROM mcp_file_call WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM mcp_file_upload f WHERE f.state_hash = mcp_file_call.state_hash)`).bind(now).run();
   return gone;

@@ -28,6 +28,7 @@
 // (over the cap, or the call failed) count as not reached: companiesUnread.
 import { notEvalUser } from "./evals";
 import { isChatGptClient } from "../mcp/mcp-chatgpt";
+import { companyDo } from "./company-region";
 
 const DAY = 86400_000;
 /** How long mcp_call is kept (mcp.ts, the daily cleanup) */
@@ -173,8 +174,7 @@ export async function sourceFunnel(
     const facts: FactsOf =
       opts.facts ??
       ((id) => {
-        const ns = env.COMPANY_DO!;
-        return (ns.get(ns.idFromName(id)) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts();
+        return (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO! }, id) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts();
       });
     const todo = list.slice(0, MAX_COMPANIES);
     for (let i = 0; i < todo.length; i += FACTS_PARALLEL) {

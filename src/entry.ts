@@ -13,8 +13,14 @@ import { firstHere } from "./platform/fresh-server";
 import { isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain } from "./platform/hosts";
 import { asksThis, withRelease } from "./platform/release-check";
 import { regionEnv } from "./platform/region-files";
+import { regionWaitUntil } from "./platform/company-region";
+import * as workers from "cloudflare:workers";
 import { setSelfHandler } from "./platform/self-fetch";
 import type { Env } from "./platform/types";
+
+// The region list's background refreshes outlive their request
+// (company-region.ts): cloudflare:workers' waitUntil, for any request
+regionWaitUntil((workers as { waitUntil?: (p: Promise<unknown>) => void }).waitUntil);
 
 export { CompanyDO } from "./platform/company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)

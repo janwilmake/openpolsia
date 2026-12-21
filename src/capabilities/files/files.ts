@@ -51,6 +51,7 @@ import { fileIndex, type FileIndex, type Reservation } from "./file-index";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
 import { isBase64Path } from "./image-types";
 import { filesEverywhere } from "../../platform/region-files";
+import { canBeEu, companyHasRow } from "../../platform/company-region";
 
 export const MB = 1024 * 1024;
 
@@ -911,10 +912,14 @@ const CLEANUP_PREFIX = /^[A-Za-z0-9_-]{1,80}\/(apps\/[a-z0-9-]{2,30}\/)?$/;
 
 /** The index a cleanup works on: an app's, its company's (in the company's
  *  object); none for a whole company's prefix: that only goes once the
- *  company is deleted, its object wiped with its index. */
-const cleanupIndex = (env: FilesBindings, prefix: string): FileIndex | null => {
+ *  company is deleted, its object wiped with its index. None either for a
+ *  company with no row left: asking its object would make an empty one
+ *  (company-region.ts companyHasRow). */
+const cleanupIndex = async (env: FilesBindings, prefix: string): Promise<FileIndex | null> => {
   const companyId = companyOfKey(prefix);
-  return prefix === `${companyId}/` ? null : fileIndex(env, companyId);
+  if (prefix === `${companyId}/`) return null;
+  if (env.COMPANY_DO && canBeEu(env.COMPANY_DO) && !(await companyHasRow(env, companyId))) return null;
+  return fileIndex(env, companyId);
 };
 
 /** Delete everything under a prefix, in batches of 1000 (safe to repeat
@@ -924,7 +929,7 @@ const cleanupIndex = (env: FilesBindings, prefix: string): FileIndex | null => {
 export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts: { maxBatches?: number; until?: number } = {}): Promise<{ deleted: number; done: boolean }> {
   if (!CLEANUP_PREFIX.test(prefix)) throw new Error(`files cleanup: refusing prefix ${JSON.stringify(prefix)}`);
   if (!env.FILES) return { deleted: 0, done: false };
-  const index = cleanupIndex(env, prefix);
+  const index = await cleanupIndex(env, prefix);
   let deleted = 0;
   let done = true;
   for (const bucket of filesEverywhere(env.FILES)) {
@@ -1013,7 +1018,7 @@ export async function runFilesCleanup(env: FilesBindings, prefix: string, opts: 
     await env.DB.prepare("DELETE FROM file_cleanup WHERE prefix = ?").bind(prefix).run().catch(() => {});
     // Rows of keys R2 no longer lists (a put that was still running)
     await cleanupIndex(env, prefix)
-      ?.forgetPrefix(prefix, until === undefined ? "9" : new Date(until).toISOString())
+      .then((index) => index?.forgetPrefix(prefix, until === undefined ? "9" : new Date(until).toISOString()))
       .catch(() => {});
     // A whole company: its rows in D1 go too (its object wrote file_total)
     if (prefix === `${companyId}/`) {

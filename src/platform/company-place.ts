@@ -8,8 +8,9 @@
 // newCompanyObject. Every other get() stays without a hint.
 //
 // A founder in Europe (weur, eeur) gets a company in the EU (region 'eu',
-// company-region.ts): its row says so before the object's first get(), and
-// that get() is of the EU id (the EU jurisdiction places it; no hint).
+// company-region.ts) from EU_REGION_FROM on (empty: off): its row says so
+// before the object's first get(), and that get() is of the EU id (the EU
+// jurisdiction places it; no hint).
 
 import { canBeEu, inRegion, type CompanyRegion } from "./company-region";
 
@@ -42,11 +43,18 @@ export async function placeForFounder(db: D1Database, userId: string): Promise<D
   }
 }
 
-/** The region of a company made from this place: the EU for Europe. Null:
- *  the default (also where the namespace can't hold EU objects: a test's
- *  fake). */
-export function regionForPlace(ns: DurableObjectNamespace, place: DurableObjectLocationHint | undefined): CompanyRegion | null {
-  return (place === "weur" || place === "eeur") && canBeEu(ns) ? "eu" : null;
+/** New companies made in the EU: from EU_REGION_FROM (ISO time, UTC;
+ *  unset, empty or not a time: off) */
+export function euRegionOn(env: { EU_REGION_FROM?: string }, now = Date.now()): boolean {
+  const from = Date.parse(String(env.EU_REGION_FROM || "").trim());
+  return Number.isFinite(from) && now >= from;
+}
+
+/** The region of a company made from this place: the EU for Europe, once
+ *  EU_REGION_FROM has come. Null: the default (also where the namespace
+ *  can't hold EU objects: a test's fake, workerd on this machine). */
+export function regionForPlace(env: { COMPANY_DO: DurableObjectNamespace; EU_REGION_FROM?: string }, place: DurableObjectLocationHint | undefined, now = Date.now()): CompanyRegion | null {
+  return (place === "weur" || place === "eeur") && euRegionOn(env, now) && canBeEu(env.COMPANY_DO) ? "eu" : null;
 }
 
 /** The stub of a company made just now: the first get() of its object.

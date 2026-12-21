@@ -81,7 +81,7 @@ import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordSt
 import { alertAdmins, alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
-import type { CompanyRegion } from "./company-region";
+import { canBeEu, regionMismatch, type CompanyRegion } from "./company-region";
 import { regionEnv } from "./region-files";
 
 /** Storage key of a deleted company whose apps' objects are still being wiped. */
@@ -99,6 +99,23 @@ export class CompanyDO extends DurableObject<Env> {
    *  Its apps' objects and runners are made there too. */
   private region(): CompanyRegion | undefined {
     return (this.ctx.id as { jurisdiction?: string } | undefined)?.jurisdiction === "eu" ? "eu" : undefined;
+  }
+
+  /** Once per start (ensureInit): does the company's row say the region
+   *  this object's id has? No: every call refuses (regionMismatch), rather
+   *  than its apps' objects being made in the wrong one. Not known now (D1
+   *  unreadable, no row yet: a company being made): on. */
+  private regionChecked = false;
+  private async checkRegion(): Promise<void> {
+    if (!this.env.DB || !canBeEu(this.env.COMPANY_DO)) return void (this.regionChecked = true);
+    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+    if (!companyId) return void (this.regionChecked = true);
+    const wrong = await regionMismatch(this.env, companyId, this.region() ?? null);
+    if (wrong) {
+      console.error(wrong);
+      throw new Error(wrong);
+    }
+    this.regionChecked = true;
   }
 
   /** Does this object run that release, and does the second part load in it
@@ -1668,6 +1685,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  (inTrash) refuses, except who says it is meant. */
   private async ensureInit(alsoTrashed = false) {
     if (!alsoTrashed && this.inTrash()) throw new Error("This company was deleted.");
+    if (!this.regionChecked) await this.checkRegion();
     if (this.initialized) {
       if (!this.alarmsChecked) await this.scheduleDueAlarm();
       return;

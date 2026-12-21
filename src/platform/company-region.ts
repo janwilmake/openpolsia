@@ -6,23 +6,37 @@
 // EU company, or an empty object would be made and its data split in two.
 // check:company-region fails on any other COMPANY_DO.idFromName or .get.
 //
-// How a call finds the region, in this isolate:
+// How a call finds the region, in this isolate, without D1 on a visit:
 // - the list: every company outside the default (region or
-//   region_moving_at set), one query per 30 s whatever the number of
-//   companies (a covering scan of a small index), one load at a time;
-// - a company not on it: its own row, read once (then known to be default
-//   here). A company made a moment ago in the EU (company-place.ts) is not
-//   on another isolate's list yet: its row says so.
+//   region_moving_at set). Read when there is none; older than 30 s: used
+//   as it is while a new one is read in the background (waitUntil); older
+//   than 60 s: the call waits for the new one. A query gets 3 s; after a
+//   failed one, 5 s before the next try (the earlier list meanwhile).
+// - a company not on it: its own row, read once (then known here: default,
+//   or no such company for 30 s). A company made a moment ago in the EU
+//   (company-place.ts) is not on another isolate's list yet: its row says so.
+// - with D1 down in a new isolate: the copy of the list and of the rows
+//   that this colo's other isolates read (the Cache API), else an error.
 // The list wins over what one row said: a move (region_moving_at) shows on
-// it within 30 s. Can't read the list and no earlier copy, or can't read
-// the row: the call fails. Never a guess.
+// it within 60 s, unless D1 can't be read (an earlier list is used, then:
+// the old object itself must refuse a moved company, step 2). Can't know:
+// the call fails. Never a guess.
 
 export type CompanyRegion = "eu";
 export const COMPANY_REGIONS: readonly CompanyRegion[] = ["eu"];
-/** How old the list may be before a call reads it again */
+/** How old the list may be before a new one is read, in the background */
 export const REGION_LIST_TTL_MS = 30_000;
+/** ... and before a call waits for the new one. A move waits longer than this */
+export const REGION_LIST_MAX_AGE_MS = 60_000;
+/** One query's time */
+export const REGION_QUERY_TIMEOUT_MS = 3_000;
+/** After a failed query, how long before the next */
+export const REGION_RETRY_MS = 5_000;
 /** Companies known here to be in the default region (then cleared) */
 const MAX_KNOWN = 50_000;
+/** The colo's copy (Cache API): only read when D1 can't be */
+const COPY_ORIGIN = "https://company-region.openpolsia.invalid";
+const COPY_SECONDS = 3600;
 
 export interface RegionEnv {
   DB: D1Database;
@@ -43,7 +57,12 @@ export class CompanyMovingError extends Error {
 let list: Map<string, Place> | null = null;
 let listAt = 0;
 let loading: Promise<void> | null = null;
+let failedAt = 0;
+let failure = "";
+/** Companies whose row said default */
 const known = new Set<string>();
+/** Ids with no row (neither company nor trash), and since when */
+const absent = new Map<string, number>();
 /** Rows being read, one read per company at a time */
 const reading = new Map<string, Promise<Place | null>>();
 
@@ -52,57 +71,138 @@ export function resetCompanyRegions(): void {
   list = null;
   listAt = 0;
   loading = null;
+  failedAt = 0;
+  failure = "";
   known.clear();
+  absent.clear();
   reading.clear();
 }
 
 /** Before migration 0188 there is no column: then no company is elsewhere. */
 const noColumn = (e: unknown) => /no such (column|table)|has no column/i.test(String((e as Error)?.message ?? e));
+const said = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 200);
+
+function inTime<T>(p: Promise<T>, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([p, new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`${what}: no answer in ${REGION_QUERY_TIMEOUT_MS / 1000} s`)), REGION_QUERY_TIMEOUT_MS)))]).finally(() => clearTimeout(timer));
+}
+
+/** cloudflare:workers' waitUntil, given by entry.ts (this module is also in
+ *  bundles without that module: the dashboard's checks) */
+let keepAlive: ((p: Promise<unknown>) => void) | undefined;
+export function regionWaitUntil(fn: ((p: Promise<unknown>) => void) | undefined): void {
+  keepAlive = fn;
+}
+/** Work that outlives the request (a refresh nobody waits for) */
+function background(p: Promise<unknown>): void {
+  try {
+    keepAlive?.(p);
+  } catch {
+    // outside a request: it runs on anyway
+  }
+}
+
+// ---------- The colo's copy (Cache API), for an isolate with D1 down ----------
+
+function colo(): Cache | null {
+  try {
+    return (globalThis as { caches?: { default?: Cache } }).caches?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+function putCopy(path: string, value: unknown): void {
+  const c = colo();
+  if (!c) return;
+  background(c.put(COPY_ORIGIN + path, new Response(JSON.stringify(value), { headers: { "cache-control": `max-age=${COPY_SECONDS}` } })).catch(() => {}));
+}
+async function readCopy<T>(path: string): Promise<T | null> {
+  const c = colo();
+  if (!c) return null;
+  try {
+    const r = await c.match(COPY_ORIGIN + path);
+    return r ? ((await r.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- The list ----------
 
 async function loadList(env: RegionEnv): Promise<void> {
   let rows: { id: string; region: string | null; moving: string | null }[];
   try {
     rows =
       (
-        await env.DB.prepare(`SELECT id, region, region_moving_at AS moving FROM "company" WHERE region IS NOT NULL OR region_moving_at IS NOT NULL`).all<{
-          id: string;
-          region: string | null;
-          moving: string | null;
-        }>()
+        await inTime(
+          env.DB.prepare(`SELECT id, region, region_moving_at AS moving FROM "company" WHERE region IS NOT NULL OR region_moving_at IS NOT NULL`).all<{
+            id: string;
+            region: string | null;
+            moving: string | null;
+          }>(),
+          "company regions"
+        )
       ).results ?? [];
   } catch (e) {
-    if (!noColumn(e)) throw e;
+    if (!noColumn(e)) {
+      failedAt = Date.now();
+      failure = said(e);
+      console.error("company regions: list not read", list ? `(the one from ${new Date(listAt).toISOString()} used)` : "", failure);
+      return;
+    }
     rows = [];
   }
   list = new Map(rows.map((r) => [String(r.id), { region: r.region ?? null, moving: r.moving ?? null }]));
   listAt = Date.now();
+  failedAt = 0;
+  putCopy("/list", { at: listAt, rows: [...list] });
 }
 
-async function freshList(env: RegionEnv): Promise<void> {
-  if (list && Date.now() - listAt < REGION_LIST_TTL_MS) return;
-  loading ??= loadList(env).finally(() => (loading = null));
-  try {
-    await loading;
-  } catch (e) {
-    // An earlier copy: still better than failing every call
-    if (!list) throw new Error("company regions can't be read: " + String((e as Error)?.message ?? e).slice(0, 200));
-    console.error("company regions: list not read, the one from", new Date(listAt).toISOString(), "used", String(e).slice(0, 200));
+/** A list to go by. Throws only when there is none at all. */
+async function listReady(env: RegionEnv): Promise<void> {
+  const now = Date.now();
+  if (list && now - listAt < REGION_LIST_TTL_MS) return;
+  if (!loading && now - failedAt >= REGION_RETRY_MS) {
+    loading = loadList(env).finally(() => (loading = null));
+    background(loading);
   }
+  // Young enough: this call goes on with it
+  if (list && now - listAt < REGION_LIST_MAX_AGE_MS) return;
+  if (loading) await loading;
+  if (list) return;
+  // A new isolate and D1 down: the colo's copy
+  const copy = await readCopy<{ at: number; rows: [string, Place][] }>("/list");
+  if (copy && !list) {
+    list = new Map(copy.rows);
+    listAt = copy.at;
+  }
+  if (!list) throw new Error("company regions can't be read: " + (failure || "no list"));
 }
+
+// ---------- One company's row ----------
 
 /** One company's row (a deleted one's in the trash); null: no such company. */
 async function readOne(env: RegionEnv, companyId: string): Promise<Place | null> {
   try {
-    const r = await env.DB.prepare(
-      `SELECT region, region_moving_at AS moving FROM "company" WHERE id = ?1
-       UNION ALL SELECT json_extract(company, '$.region'), json_extract(company, '$.region_moving_at') FROM company_trash WHERE company_id = ?1`
-    )
-      .bind(companyId)
-      .first<{ region: string | null; moving: string | null }>();
-    return r ? { region: r.region ?? null, moving: r.moving ?? null } : null;
+    const r = await inTime(
+      env.DB.prepare(
+        `SELECT region, region_moving_at AS moving FROM "company" WHERE id = ?1
+         UNION ALL SELECT json_extract(company, '$.region'), json_extract(company, '$.region_moving_at') FROM company_trash WHERE company_id = ?1`
+      )
+        .bind(companyId)
+        .first<{ region: string | null; moving: string | null }>(),
+      "company region"
+    );
+    const row = r ? { region: r.region ?? null, moving: r.moving ?? null } : null;
+    if (!row || (row.region === null && !row.moving)) putCopy("/c/" + encodeURIComponent(companyId), row ? "default" : "none");
+    return row;
   } catch (e) {
     if (noColumn(e)) return { region: null, moving: null };
-    throw new Error("company region can't be read: " + String((e as Error)?.message ?? e).slice(0, 200));
+    // D1 down: what this colo's other isolates read of it
+    const copy = await readCopy<"default" | "none">("/c/" + encodeURIComponent(companyId));
+    if (copy === "default") return { region: null, moving: null };
+    if (copy === "none") return null;
+    throw new Error("company region can't be read: " + said(e));
   }
 }
 
@@ -122,21 +222,53 @@ function regionOf(companyId: string, p: Place): CompanyRegion | null {
   throw new Error(`company ${companyId}: unknown region ${JSON.stringify(p.region)}`);
 }
 
-/** Where a company is: "eu", or null (the default). Throws while it moves,
- *  and when it can't be known. */
-export async function companyRegion(env: RegionEnv, companyId: string): Promise<CompanyRegion | null> {
-  const ask = !known.has(companyId) && !list?.has(companyId);
-  const [, one] = await Promise.all([freshList(env), ask ? readOnce(env, companyId).then((row) => ({ row }), (error: unknown) => ({ error })) : null]);
+/** What is known of a company: its region, or "none" (no row anywhere).
+ *  Throws while it moves, and when it can't be known. */
+async function placeOf(env: RegionEnv, companyId: string): Promise<CompanyRegion | null | "none"> {
+  const gone = absent.get(companyId);
+  const goneYet = gone !== undefined && Date.now() - gone < REGION_LIST_TTL_MS;
+  if (gone !== undefined && !goneYet) absent.delete(companyId);
+  const ask = !known.has(companyId) && !goneYet && !list?.has(companyId);
+  const [listError, one] = await Promise.all([
+    listReady(env).then(
+      () => null,
+      (e: unknown) => e
+    ),
+    ask ? readOnce(env, companyId).then((row) => ({ row }), (error: unknown) => ({ error })) : null
+  ]);
   const listed = list?.get(companyId);
   if (listed) return regionOf(companyId, listed);
-  if (one && "error" in one) throw one.error;
-  if (!one?.row) return null;
-  const region = regionOf(companyId, one.row);
-  if (region === null) {
-    if (known.size >= MAX_KNOWN) known.clear();
-    known.add(companyId);
+  // Its row says more than no list: a company read now, or known here
+  if (one && "error" in one) throw listError ?? one.error;
+  if (one) {
+    if (!one.row) {
+      absent.set(companyId, Date.now());
+      return "none";
+    }
+    const region = regionOf(companyId, one.row);
+    if (region === null) {
+      if (known.size >= MAX_KNOWN) known.clear();
+      known.add(companyId);
+    }
+    return region;
   }
-  return region;
+  if (known.has(companyId)) return null;
+  if (goneYet) return "none";
+  throw listError ?? new Error(`company ${companyId}: region not known`);
+}
+
+/** Where a company is: "eu", or null (the default; also a company with no
+ *  row). Throws while it moves, and when it can't be known. */
+export async function companyRegion(env: RegionEnv, companyId: string): Promise<CompanyRegion | null> {
+  const p = await placeOf(env, companyId);
+  return p === "none" ? null : p;
+}
+
+/** Is there a row of this company (or of it in the trash)? For cleanups
+ *  after it is deleted: no row, no object to ask (it would make an empty
+ *  one). */
+export async function companyHasRow(env: RegionEnv, companyId: string): Promise<boolean> {
+  return (await placeOf(env, companyId)) !== "none";
 }
 
 /** The namespace of a region: ns.jurisdiction("eu") for the EU. */
@@ -191,4 +323,23 @@ export function companyDo(env: CompanyDoEnv, companyId: string): DurableObjectSt
       };
     }
   }) as DurableObjectStub;
+}
+
+/** The company's own object, on its first start: is it where the company's
+ *  row says (its id's jurisdiction)? An object in the wrong one would make
+ *  its apps' objects there too, so it refuses, loudly. Null: it is;
+ *  undefined: can't say now (the row unreadable, or no row), asked again at
+ *  the next start; a string: the error to refuse with. Throws while the
+ *  company moves. */
+export async function regionMismatch(env: RegionEnv, companyId: string, objectRegion: CompanyRegion | null): Promise<string | null | undefined> {
+  let row: CompanyRegion | null | "none";
+  try {
+    row = await placeOf(env, companyId);
+  } catch (e) {
+    if (e instanceof CompanyMovingError) throw e;
+    return undefined;
+  }
+  if (row === "none") return undefined;
+  if (row === objectRegion) return null;
+  return `This company's object (${companyId}) is in the ${objectRegion ?? "default"} region, but the company is in the ${row ?? "default"} one: refused, so no data is split between them (company-region.ts).`;
 }

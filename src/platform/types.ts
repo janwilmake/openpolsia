@@ -136,6 +136,11 @@ export interface Env {
    *  organisation's people in without a sign-in here (Claude's auto-connect:
    *  claude-org.ts, mcp/auto-connect.ts); unset or empty: off, not advertised */
   EMA_FROM?: string;
+  /** From when (ISO time, UTC) new companies of founders in Europe are made
+   *  in the EU (company-place.ts regionForPlace); unset, empty or not a
+   *  time: off, every new company in the default as before. Routing of EU
+   *  companies (company-region.ts) works either way */
+  EU_REGION_FROM?: string;
   /** ... for which companies: ids, comma-separated; "*": all; unset or empty:
    *  none, so off */
   EMA_COMPANIES?: string;

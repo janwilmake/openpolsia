@@ -117,17 +117,17 @@
     </div>
 
     <h2>Security</h2>
-    <p class="updated">Last updated: 21 December 2026</p>
+    <p class="updated">Last updated: 20 December 2026</p>
 
     <h3 id="data">Where data lives</h3>
     <table>
-      <tr><td>Accounts, companies, billing</td><td>Cloudflare D1, Western Europe, no read copies elsewhere. A location, not yet EU-only</td></tr>
-      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. In the EU for EU companies (below). Others: placed by Cloudflare where first used; for founders in the Middle East and Africa we ask for a place near them (a request, not a guarantee)</td></tr>
-      <tr><td>Files</td><td>Cloudflare R2: in the EU for EU companies, Western Europe for the others</td></tr>
+      <tr><td>Accounts, companies, billing</td><td>Cloudflare D1, Western Europe, no read copies elsewhere</td></tr>
+      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. Placed by Cloudflare where it was first used; for new companies of founders in Europe, the Middle East and Africa we ask for a place near the founder (a request, not a guarantee); no region pin</td></tr>
+      <tr><td>Files</td><td>Cloudflare R2, Western Europe</td></tr>
       <tr><td>Git repos</td><td>Cloudflare Artifacts</td></tr>
       <tr><td>Apps with code</td><td>Each in its own Cloudflare Workers sandbox</td></tr>
-      <tr><td>Copies of apps' files and code</td><td>Cloudflare Workers KV and Durable Objects near the apps' visitors, worldwide, also of EU companies. The code is encrypted with our own key. Gone within 7 days after their last use. App databases, sign-ups, email and uploads are not copied</td></tr>
-      <tr><td>EU companies</td><td>New companies of founders in Europe (from 21 December 2026): the company's object, its app databases and its files are stored only in the EU (Cloudflare's EU jurisdiction). Not EU-only: the accounts database (above), the copies near visitors, Git repos, and providers outside the EU. Requests are processed by Cloudflare worldwide. Companies made before stay where they are for now</td></tr>
+      <tr><td>Copies of apps' files and code</td><td>Cloudflare Workers KV and Durable Objects near the apps' visitors, worldwide. The code is encrypted with our own key. Gone within 7 days after their last use. App databases, sign-ups, email and uploads are not copied</td></tr>
+      <tr><td>EU-only storage</td><td>Not yet. On the roadmap. Western Europe is a location, not an EU-only guarantee: Cloudflare may process data elsewhere to deliver and protect the service</td></tr>
     </table>
 
     <h3 id="encryption">Encryption</h3>

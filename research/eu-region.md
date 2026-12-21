@@ -1,6 +1,6 @@
 # EU region (step 1 of 3)
 
-21 Dec 2026. A company can live in Cloudflare's EU jurisdiction. New companies of founders in Europe (`placeForFounder` weur or eeur) are made there. Existing companies stay until the move (step 2). The platform's D1 is step 3. Design background: research/eu-storage.md.
+21 Dec 2026. A company can live in Cloudflare's EU jurisdiction. Routing ships first; new companies of founders in Europe (`placeForFounder` weur or eeur) are made there only once `EU_REGION_FROM` is set (ISO time; empty: off). Existing companies stay until the move (step 2). The platform's D1 is step 3. Design background: research/eu-storage.md.
 
 ## What is in the EU for an EU company
 
@@ -16,27 +16,44 @@ Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_RE
 ## Routing
 
 - **D1** `company.region` (NULL default, `'eu'`) and `company.region_moving_at` (migration 0188). Kept through the trash (the row's JSON) and restore.
-- **`company-region.ts`** is the one way to a company's object: `companyDo(env, companyId)`. Its region comes from an isolate-wide list of the companies not in the default (refreshed when older than 30 s, one load at a time, a covering partial index) plus the company's own row once (a new EU company isn't on another isolate's list yet). An unreadable list with no earlier copy, or an unreadable row, throws: an EU company is never sent to the default. A list that can't be refreshed is used as it was (logged).
+- **`company-region.ts`** is the one way to a company's object: `companyDo(env, companyId)`. Per isolate:
+  - the list of companies not in the default (a covering partial index). None yet: the call waits for it. Older than 30 s: used, and a new one read in the background (`waitUntil`). Older than 60 s: the call waits. A query gets 3 s; after a failed one, 5 s before the next try, the earlier list meanwhile.
+  - a company not on it: its own row, read once (a new EU company isn't on another isolate's list yet). Then known here: default, or no row (for 30 s).
+  - D1 down in a new isolate: the copy that this colo's other isolates put in the Cache API (the list, and "default" or "no row" per company), else an error. An EU company is never sent to the default on a guess.
+  - In steady state no D1 read on a visit.
 - **`companyDo` returns a stand-in stub** (a Proxy): `then` is undefined, every other property is an async function that resolves the region, gets the real stub once and calls it. Fetch and RPC work; RPC pipelining (`stub.x().y()`) does not, and nothing here uses it.
 - **`newCompanyObject`** (company-place.ts) writes the row with `region = 'eu'` before the object's first `get`, of the EU id, without a location hint.
+- **The company object checks itself** on each start (`CompanyDO.checkRegion`, `regionMismatch`): its id's jurisdiction against its row. A mismatch: every call refuses with a clear error, so its apps' objects are never made in the wrong region. D1 unreadable or no row: allowed, checked at the next start.
 - **App objects**: the company object knows its region from `ctx.id.jurisdiction` and passes `region` in every `HostRef`; the version record, `delete-retry` refs and edge specs carry it, so a host can be reached without D1.
-- **Files**: `regionEnv(env)` in every entry point (worker fetch, scheduled, email, each Durable Object and WorkerEntrypoint constructor) replaces `env.FILES` with a router that picks the bucket by the key's company (`<companyId>/...`, `mcp-staging/<companyId>/...`). Other keys go to the default bucket. A router instead of `filesFor(env, id)` at ~200 call sites: new code is routed without thinking about it, and the check below fails a class without it. Copies between companies are get then put, so they cross buckets. A purged company's folder is emptied in both buckets (`filesEverywhere`), since its row is gone.
+- **Files**: `regionEnv(env)` in every entry point (worker fetch, scheduled, email, each Durable Object and WorkerEntrypoint constructor) replaces `env.FILES` with a router that picks the bucket by the key's company (`<companyId>/...`, `mcp-staging/<companyId>/...`). Other keys go to the default bucket. A router instead of `filesFor(env, id)` at ~200 call sites: new code is routed without thinking about it, and the check below fails a class without it. Copies between companies are get then put, so they cross buckets. A purged company's folder is emptied in both buckets (`filesEverywhere`), since its row is gone; its app folders' cleanup doesn't ask its object (that would make an empty one).
 - **Workerd on a dev machine** has no `jurisdiction()` ("not implemented"): `canBeEu` is false there and every company is in the default, as before.
+
+## Deploy, turn on, roll back
+
+1. Create the buckets `openpolsia-files-eu` and `openpolsia-files-eu-dev` with jurisdiction `eu`, and apply migration 0188, before this release (the deploy fails without the buckets).
+2. Deploy with `EU_REGION_FROM` empty: routing only, every company in the default.
+3. Prove it on Cloudflare with one EU company first (`ctx.id.jurisdiction` is "eu" in its object, its app objects and files in the EU; the workerd test can only fake this): set the region of a fresh test company by hand before its first use, or set `EU_REGION_FROM` with a list of test founders.
+4. Turn on: set `EU_REGION_FROM` in the same PR that updates the public texts below (a check fails when the switch and /security disagree).
+5. **Rollback below this release is unsafe once any EU company exists**: older code routes every company to the default, so an EU company would get a second, empty object and bucket folder. Turn `EU_REGION_FROM` off instead, and roll back only to releases that have this routing.
+
+### The texts for the turn-on PR (date: EU_REGION_FROM's)
+
+- /security, "Where data lives": Accounts row adds "A location, not yet EU-only". Each company's data: "... In the EU for EU companies (below). Others: placed by Cloudflare where first used; for founders in the Middle East and Africa we ask for a place near them (a request, not a guarantee)". Files: "Cloudflare R2: in the EU for EU companies, Western Europe for the others". Copies: "... worldwide, also of EU companies". The "EU-only storage: Not yet" row becomes "EU companies: New companies of founders in Europe (from <date>): the company's object, its app databases and its files are stored only in the EU (Cloudflare's EU jurisdiction). Not EU-only: the accounts database (above), account exports, the copies near visitors, Git repos, and providers outside the EU. Requests are processed by Cloudflare worldwide. Companies made before stay where they are for now".
+- /dpa §9: "The platform database is stored in Cloudflare's Western Europe region (D1: a location, not an EU-only guarantee). A company made by a founder in Europe (from <date>) is an EU company: its own database, its apps' databases and its files are stored only in the EU (Cloudflare's EU jurisdiction). Other companies' files are stored in Western Europe (R2: a location), and their own database is placed by Cloudflare where it is first used; for founders in the Middle East and Africa we ask Cloudflare to place it near the founder (a request, not a guarantee). Copies of apps' code and static files are kept near visitors worldwide, also of EU companies, and Cloudflare processes requests and may process data elsewhere to deliver and protect the service. Nothing is EU-only: the platform database, account exports, those copies and some sub-processors (Annex 3) are outside the EU." Annex 2 "Where" the same, short. The DPA's date (a new version).
+- Sub-processor list, Cloudflare's region: "Global network; D1 in Western Europe; EU companies' objects and files in the EU, the others' files (R2) in Western Europe".
+- compliance-pack skill: "Accounts are at Cloudflare in Western Europe. An EU company (made by a founder in Europe from <date>) keeps its own data, app databases and files in Cloudflare's EU jurisdiction; other companies' files are in Western Europe and their own data where it was first used. Copies of apps' code and files are near visitors worldwide" (and a way for the AI to see the region, or [CONFIRM]).
+- Apps' own `jurisdiction` (app-config.ts NO_JURISDICTION, deployApp's note): "can't keep data in one region yet" is too strong for EU companies.
 
 ## Moving (for step 2)
 
-`region_moving_at` set: every call for the company (objects and files) throws `CompanyMovingError` ("being moved to another region right now. Try again in a minute."). Isolates see it within 30 s. A move:
+`region_moving_at` set: every call for the company (objects and files) throws `CompanyMovingError` ("being moved to another region right now. Try again in a minute."), and its object refuses at its next start. Isolates see it within 60 s while D1 answers. A move:
 
-1. Set `region_moving_at`; wait over 30 s (the list's age), then for running cron and import runs to finish.
-2. Copy the company object's data, each app object (with facets), and the R2 keys under `<id>/` to the new region.
+1. Set `region_moving_at`; wait over 60 s plus 3 s (the list's maximum age and a query's time), then for running cron and import runs to finish.
+2. Copy the company object's data, each app object (with facets), and the R2 keys under `<id>/` and `mcp-staging/<id>/` to the new region.
 3. Set `region`, clear `region_moving_at`. Delete the old objects and keys after a check.
 
-An isolate whose D1 read fails keeps its earlier list for longer than 30 s, so the old objects must refuse writes once a move starts (a flag in the object itself), not rely on the list alone. Deletes and trash should wait while `region_moving_at` is set.
+An isolate whose D1 reads fail keeps its earlier list (and the colo's copy, up to an hour) for longer, so the old objects must refuse writes once a move starts (a flag in the object itself), not rely on the list alone.
 
 ## Checks
 
-`node scripts/check.mjs company-region`: the cache, the moving error, never the default for an EU company, the EU ids, a new company of a founder in Europe, the trash, file routing; source checks: no `COMPANY_DO` get/idFromName outside company-region.ts and company-place.ts, `APP_HOST`/`APP_CRON`/`APP_IMPORT` only through `inRegion`, `regionEnv` in every entry point, `FILES_EU` read only in region-files.ts, wrangler.json binds it in the EU. A workerd test runs the stand-in stub on real stubs, D1 and R2 (jurisdiction faked).
-
-## Before deploy
-
-Create the buckets `openpolsia-files-eu` and `openpolsia-files-eu-dev` with jurisdiction `eu`, and apply migration 0188, before the code ships.
+`node scripts/check.mjs company-region`: the list (one load at a time, the background refresh, the maximum age, the timeout and back-off, the colo's copy), the moving error, never the default for an EU company, the EU ids, the object's own check, a new company of a founder in Europe (and not while EU_REGION_FROM is off), the trash, file routing; source checks: no `COMPANY_DO` get/idFromName (also with `!` or `?`) outside company-region.ts and company-place.ts, `APP_HOST`/`APP_CRON`/`APP_IMPORT` only through `inRegion`, `regionEnv` in every entry point, `FILES_EU` read only in region-files.ts, wrangler.json binds it in the EU, and /security agrees with `EU_REGION_FROM`. A workerd test runs the stand-in stub on real stubs, D1 and R2 (jurisdiction faked).

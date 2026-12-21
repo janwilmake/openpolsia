@@ -95,7 +95,7 @@ export async function createCompanyRecord(
   const place = await placeForFounder(env.DB, user.id);
   // ... and a founder in Europe: in the EU (company-region.ts), said by the
   // row before the object is made
-  const region = regionForPlace(env.COMPANY_DO, place);
+  const region = regionForPlace(env, place);
 
   // Active (pricing v3: no slots, plan.ts). Its brand is the founder's
   // (the host they signed up on, brand.ts), or the one asked (createCompany
