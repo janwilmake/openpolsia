@@ -44,6 +44,7 @@ import { walletRenewal,
   toCents,
   refreshRegistrations,
   remindAutoRenewOff,
+  remindRegistrantConfirm,
   checkRenewalPrices,
   overRenewalCap,
   requestTransferOut,
@@ -3456,6 +3457,57 @@ await test("import after a move (shufflesite.com): Cloudflare's on says nothing 
   assert.equal(reg(db, "stayson.com")!.auto_renew_off_at, null);
   assert.ok(!cf.calls.slice(calls).some((c) => c.method === "PATCH"));
   assert.ok(!stripeCalls.some((c) => c.op === "charge"));
+});
+
+
+await test("Cloudflare's own confirm link: the owner is reminded on day 7 and day 12 (once each, the address named), not after day 15, not for a moved-in or suspended one; a suspension tells us and the owner once", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  for (const d of ["confirm.com", "movedin2.com"]) {
+    cf.prices.set(d, { registrable: true });
+    await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: d });
+    await pay(env, db, d);
+    assert.equal(reg(db, d)!.state, "registered", d);
+  }
+  db.prepare(`UPDATE domain_registration SET imported_at = registered_at WHERE domain = 'movedin2.com'`).run();
+  const at = (days: number) => db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE domain IN ('confirm.com', 'movedin2.com')`).run(new Date(Date.now() - days * DAY).toISOString());
+  const told = () => emails.filter((m) => /click Cloudflare's link/.test(m.subject));
+  emails.length = 0;
+  at(3);
+  assert.equal(await remindRegistrantConfirm(env), 0, "too early");
+  at(8);
+  assert.equal(await remindRegistrantConfirm(env), 1);
+  assert.equal(await remindRegistrantConfirm(env), 0, "once");
+  assert.equal(told().length, 1);
+  assert.match(told()[0].subject, /^confirm\.com: click Cloudflare's link by /);
+  assert.equal(told()[0].to, "ada@acme.example");
+  assert.match(told()[0].text, /suspends the domain/);
+  const contactEmail = JSON.parse(reg(db, "confirm.com")!.contact).email;
+  assert.ok(told()[0].text.includes(contactEmail), "the address the link went to");
+  at(13);
+  assert.equal(await remindRegistrantConfirm(env), 1, "day 12");
+  assert.equal(await remindRegistrantConfirm(env), 0);
+  at(16);
+  assert.equal(await remindRegistrantConfirm(env), 0, "after day 15: the suspension mail instead");
+  // Suspended at day 10 (missed both): no reminder, the refresh tells
+  at(10);
+  db.prepare(`DELETE FROM billing_notice`).run();
+  db.prepare(`UPDATE domain_registration SET cf_status = 'suspended' WHERE domain = 'confirm.com'`).run();
+  assert.equal(await remindRegistrantConfirm(env), 0, "suspended: none");
+  db.prepare(`UPDATE domain_registration SET cf_status = 'active' WHERE domain = 'confirm.com'`).run();
+  cf.registrations.set("confirm.com", { ...cf.registrations.get("confirm.com"), status: "suspended" });
+  emails.length = 0;
+  await refreshRegistrations(env);
+  assert.equal(reg(db, "confirm.com")!.cf_status, "suspended");
+  const founder = emails.filter((m) => /is suspended by the registrar/.test(m.subject));
+  assert.equal(founder.length, 1);
+  assert.equal(founder[0].to, "ada@acme.example");
+  assert.match(founder[0].text, /wasn't clicked within 15 days/);
+  assert.equal(emails.filter((m) => m.to === "owner@op.example" && /is suspended at Cloudflare/.test(m.subject)).length, 1, "we hear of it");
+  await refreshRegistrations(env);
+  assert.equal(emails.filter((m) => /is suspended by the registrar/.test(m.subject)).length, 1, "once per suspension");
 });
 
 await test("imported with --auto-renew off: the owner still gets the email before the end, once; turned off here later by the founder: none", async () => {

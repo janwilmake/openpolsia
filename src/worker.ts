@@ -60,7 +60,7 @@ import { renamedTo } from "./platform/slug-hold";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
 import { carryOutRenewals, checkOpenproviderBalance, transferInTick } from "./capabilities/domains/domain-openprovider";
-import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
+import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, remindRegistrantConfirm, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains } from "./capabilities/domains/domain-setup";
 import { REACH_PATH, reachAnswer } from "./capabilities/domains/domain-reach";
@@ -450,6 +450,9 @@ const worker = {
             // Auto-renew off without the founder's choice (e.g. imported off): the owner told before the end
             const told = await remindAutoRenewOff(env).catch((e) => (console.log("domain auto-renew-off reminders failed", String(e).slice(0, 120)), 0));
             if (told) console.log("domain auto-renew-off reminders", told);
+            // Bought at Cloudflare 7 and 12 days ago: click the registrar's own link (ICANN, 15 days)
+            const confirm = await remindRegistrantConfirm(env).catch((e) => (console.log("domain registrant-confirm reminders failed", String(e).slice(0, 120)), 0));
+            if (confirm) console.log("domain registrant-confirm reminders", confirm);
             await reconcileRegistrations(env);
             await checkOpenproviderBalance(env).catch((e) => console.log("openprovider balance failed", String(e).slice(0, 120)));
           })().catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
