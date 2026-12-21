@@ -717,7 +717,8 @@ await test("the daily request limit (free plan; paid companies have none, their 
     for (let i = 0; i < 5; i++) assert.equal((await t.visit("api", "/")).status, 200, "the limit lags: served until the DO has the counts");
     for (let i = 0; i < 3; i++) assert.equal((await t.visit(MAIN_APP, "/")).status, 200);
     await t.settle();
-    assert.equal(t.rpc.reports.at(-1)!.requests, 5, "the website's pages aren't counted");
+    // Summed: a batch may be split (an empty one after it is fine); the website's 3 never count
+    assert.equal(t.rpc.reports.reduce((n: number, r: any) => n + (r.requests ?? 0), 0), 5, "the website's pages aren't counted");
     assert.equal((t.c.sql.exec("SELECT n FROM mail_quota WHERE day = ? AND kind = 'app_request'", day)[0] as any).n, limit + 2);
     const blocked = await t.visit("api", "/");
     assert.equal(blocked.status, 429, "this isolate knows at once from the report's answer");
