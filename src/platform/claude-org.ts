@@ -505,6 +505,8 @@ export interface AutoConnectView {
   domains: string[];
   /** "Only our organisation's AI" is on (ai-access.ts; false before migration 0187) */
   managed: boolean;
+  /** It sells through its owner's own Stripe account: that switch can't go on */
+  sharing: boolean;
 }
 /** null: before migration 0162 */
 export async function autoConnectView(db: D1Database, companyId: string): Promise<AutoConnectView | null> {
@@ -532,7 +534,7 @@ export async function autoConnectView(db: D1Database, companyId: string): Promis
       .bind(companyId)
       .first<{ ai_access: string | null }>()
       .then((r) => r?.ai_access === "managed", (e) => (isMissing(e) ? false : Promise.reject(e)));
-    return { trusts: (trusts.results ?? []).map((t) => ({ ...t, proven: !!t.proven })), joined, blocked: (blocked.results ?? []).map((b) => b.person), domains: await knownDomains(db, companyId), managed };
+    return { trusts: (trusts.results ?? []).map((t) => ({ ...t, proven: !!t.proven })), joined, blocked: (blocked.results ?? []).map((b) => b.person), domains: await knownDomains(db, companyId), managed, sharing: await isSharing(db, companyId) };
   } catch (e) {
     if (isMissing(e)) return null;
     throw e;

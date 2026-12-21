@@ -356,7 +356,8 @@ async function claimAndFire(deps: RoutineDeps, companyId: string, event: Routine
       .run();
 
   // A company that takes only its own organisation's AI (ai-access.ts), and
-  // this connection isn't one: the events wait the same way.
+  // this connection isn't one: the events wait the same way (turned off,
+  // they go at the next run: ai-access.ts setAiAccess, by this text's start).
   // A company that holds customer data (customer-data.ts): a run of this
   // connection's routine reads it, and the event (a sender's address) goes to
   // Anthropic: only after its person ticked it for this connection. Until then

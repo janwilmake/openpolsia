@@ -39,6 +39,8 @@ import { deleteAccount, buildExport } from "../src/platform/account";
 import { fileObjects, withFileIndex } from "./file-index-fakes";
 import { stepupFor } from "./stepup-fake";
 import { makeFileLink } from "../src/mcp/mcp-files";
+import { openSocialLink, socialLinkTools } from "../src/capabilities/social/social-link";
+import { shareBlocked } from "../src/capabilities/payments/stripe-owner";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -160,6 +162,7 @@ function connect(userId: string): { token: string; grant: string } {
 
 const doCalls: { company: string; name: string; caller: any }[] = [];
 const notes: { company: string; text: string }[] = [];
+const linksOff: { company: string; previews: boolean }[] = [];
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
@@ -171,7 +174,7 @@ const COMPANY_DO = {
     mcpAppData: async () => ({ cards: [] }),
     mcpAccountNote: async () => {},
     teamNote: async (text: string) => void notes.push({ company: id, text }),
-    teamLinksOff: async () => ({}),
+    teamLinksOff: async (previews: boolean) => (linksOff.push({ company: id, previews }), {}),
     forgetPerson: async () => 0,
     fetch: async () => Response.json({ ok: true })
   })
@@ -1563,6 +1566,72 @@ await test("only our organisation's AI: on by the owner's passkey with a live tr
   assert.notEqual(await fileFor(owner.grant), 404);
   assert.equal((await call(path, post(await sessionCookie("u1"), "managed=on"))).status, 400, "no trust now: not on again");
   await turnOn();
+});
+
+await test("only our organisation's AI, review: a social link leaves the company out; not while it sells through the owner's Stripe account, nor starts to; previews rotate; routine events go at once when off; earlier ideas about it left out; every link with a company asks", async () => {
+  uncap();
+  if (!live().some((t) => t.company_id === "c1")) await turnOn();
+  const path = `${ORIGIN}/api/company/c1/auto-connect`;
+  const managed = () => q(`SELECT ai_access FROM "company" WHERE id = 'c1'`)[0].ai_access;
+  const turnOnManaged = async () => {
+    const r = await call(path, post(await sessionCookie("u1"), "managed=on"));
+    assert.equal(r.status, 303);
+    await confirm(r.headers.get("location")!.split("/").pop()!, { dns: false });
+    assert.equal(managed(), "managed");
+  };
+  // Not while it sells through its owner's own Stripe account: the card says why
+  run(`INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text) VALUES ('c1', 'acct_owner', 'u1', ?, 'x')`, nowIso);
+  const shared = await call(path, post(await sessionCookie("u1"), "managed=on"));
+  assert.equal(shared.status, 400);
+  assert.match(await shared.text(), /Move this company to its own Stripe account first/);
+  assert.match(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /role="switch"[^>]*disabled[^>]*>Only our organisation's AI<\/label><span class="hint" id="ai-access-line">Move this company to its own Stripe account first/);
+  run(`DELETE FROM stripe_shared_company WHERE company_id = 'c1'`);
+  // ... and while it is on, a company can't start to (MAY_SHARE)
+  assert.equal(await shareBlocked(DB, "c2"), false, "Secret Beta may share");
+  run(`UPDATE "company" SET ai_access = 'managed' WHERE id = 'c2'`);
+  assert.equal(await shareBlocked(DB, "c2"), true);
+  run(`UPDATE "company" SET ai_access = NULL WHERE id = 'c2'`);
+
+  // On: the repos' links and the preview addresses rotate
+  linksOff.length = 0;
+  run(`INSERT INTO social_link (id, user_id, grant_id, companies, networks, created_at, expires_at) VALUES ('sl_review', 'u1', ?, '["c1","c2"]', '["bluesky"]', ?, ?)`, owner.grant, nowIso, Date.now() + 86400_000);
+  run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at, last_result, blocked_until) VALUES ('c1', 'email', 't1', 'x', ?, ?, ?, NULL, NULL), ('c1', 'signup', 't2', 'x', ?, ?, ?, 'waiting: this company holds customer data, and so on', ?)`, owner.grant, nowIso, nowIso, owner.grant, nowIso, nowIso, new Date(Date.now() + 3600_000).toISOString());
+  run(`INSERT INTO idea (id, user_id, company_id, email_id, code, token_hash, lang, kind, title, pitch, prompt, sent_at) VALUES ('id1', 'u1', 'c1', 'e1', 'K001', 'h-id1', 'en', 'fix', 'Acme idea', 'p', 'p', ?), ('id2', 'u1', 'c2', 'e1', 'K002', 'h-id2', 'en', 'fix', 'Beta idea', 'p', 'p', ?)`, nowIso, nowIso);
+  await turnOnManaged();
+  assert.deepEqual(linksOff, [{ company: "c1", previews: true }]);
+
+  // A social link made by the owner's own AI: the company is off it, the rest stays
+  const open = (await openSocialLink(DB, "sl_review")) as any;
+  assert.deepEqual(JSON.parse(open.companies), ["c2"]);
+  assert.equal(((await openSocialLink(DB, "sl_review", "c1")) as any).status, 403);
+  assert.ok(!("error" in ((await openSocialLink(DB, "sl_review", "c2")) as any)));
+  // ... and a new one can't name it, nor take it by default
+  const ctxFor = (grantId: string) => ({ env, db: DB, mcp: { userId: "u1", grantId, origin: ORIGIN } }) as any;
+  const made: any = await (socialLinkTools(ctxFor(owner.grant)).socialLink as any).execute({ companies: ["acme-care"], networks: ["bluesky"] }, {});
+  assert.match(made.error, /Acme Care works only with its own organisation's AI/);
+  const byDefault: any = await (socialLinkTools(ctxFor(owner.grant)).socialLink as any).execute({ networks: ["bluesky"] }, {});
+  assert.equal(byDefault.error, undefined, JSON.stringify(byDefault));
+  assert.deepEqual(JSON.parse(q(`SELECT companies FROM social_link WHERE id != 'sl_review' ORDER BY created_at DESC LIMIT 1`)[0].companies), ["c2"]);
+
+  // A routine trigger waits while it is on; off: it goes at the next run, not in an hour
+  run(`UPDATE routine_trigger SET last_result = 'waiting: this company takes only its own organisation''s AI, and the connection that set this trigger isn''t one', blocked_until = ? WHERE event = 'email'`, new Date(Date.now() + 3600_000).toISOString());
+
+  // Earlier ideas about it aren't in the daily ideas of a connection it refuses
+  const ideas = await tool(owner.token, "dailyIdeas", {});
+  assert.equal(ideas.isError, false, ideas.text);
+  assert.deepEqual(ideas.data.earlierIdeas.map((i: any) => i.title), ["Beta idea"]);
+  assert.ok(ideas.data.leftOut.includes("Acme Care"));
+
+  // Every link a connection left that names its company asks with it; the
+  // ones without are what a signed-in person decides in the browser
+  const one = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && /\busableGrant\(env, [\w.]+\)/.test(readFileSync(join(ROOT, "src", f), "utf8")));
+  assert.deepEqual(one.sort(), ["capabilities/payments/stripe-approval-link.ts", "mcp/attest.ts", "mcp/mcp-members.ts", "platform/approvals.ts", "platform/connect-setup.ts"], "a link a connection made for a company: usableGrant(env, grant, company)");
+
+  assert.equal((await call(path, post(await sessionCookie("u2"), "managed=off"))).status, 303);
+  assert.deepEqual(q(`SELECT event, blocked_until FROM routine_trigger WHERE company_id = 'c1' ORDER BY event`).map((r) => [r.event, !!r.blocked_until]), [["email", false], ["signup", true]]);
+  assert.deepEqual(JSON.parse(((await openSocialLink(DB, "sl_review")) as any).companies), ["c1", "c2"], "off: back on the link");
+  run(`DELETE FROM routine_trigger WHERE company_id = 'c1'`);
+  run(`DELETE FROM idea WHERE id IN ('id1', 'id2')`);
 });
 
 await test("the database fails: nothing is given", async () => {

@@ -11,10 +11,14 @@
 //   query per call, so a change counts at once;
 // - the links a connection left (upload links and drop zones, secret links,
 //   file links, files sent by saveFile) ask it too: claude-org.ts usableGrant
-//   with the company; and a confirmInChat code (confirm-in-chat.ts). What a
+//   with the company; a confirmInChat code (confirm-in-chat.ts); a social
+//   link (social-link.ts) leaves such a company out. What a
 //   signed-in person decides in the browser (/approvals) stays as it was;
 // - listCompanies names such a company and that it is closed, nothing more;
-// - turning it on revokes the repos' clone and push links (team-shrank.ts).
+// - turning it on revokes the repos' clone and push links (team-shrank.ts);
+// - not while the company sells through its owner's own Stripe account
+//   (stripe-sharing.ts: the owner's other companies read that account), and
+//   while it is on, the company can't start to (stripe-owner.ts MAY_SHARE).
 // The dashboard and apps with sign-in are not affected: people signed in to
 // us, not an AI connection.
 // Only the owner turns it on, with a passkey check made for it alone
@@ -23,13 +27,15 @@
 // admin turns it off, at once. A trust turned off or suspended later leaves
 // it on (no silent opening): the company's page says so. Each change is in
 // the company's activity and its team notes.
+import { attestationMissing } from "./attest-check";
 import { recordAudit } from "./audit";
 import { isAutoGrant, liveTrusts } from "./claude-org";
 import { addConfirmation, type ConfirmationRow } from "./confirmations";
 import { accessSql, companyWithRole } from "./members";
 import { teamLinksOff } from "./team-shrank";
 import type { Env } from "./types";
-import { AI_ACCESS_LABEL } from "./ai-access-text";
+import { AI_ACCESS_LABEL, ROUTINE_WAIT, SHARING_FIRST } from "./ai-access-text";
+import { isSharing } from "../capabilities/payments/stripe-sharing";
 
 export { AI_ACCESS_LABEL, closedLine, managedRefusal } from "./ai-access-text";
 
@@ -48,6 +54,13 @@ export async function aiManaged(db: D1Database, companyId: string): Promise<bool
     if (isMissing(e)) return false;
     throw e;
   }
+}
+
+/** Is this company closed to this connection now (a read that fails counts
+ *  as closed): for what names companies by id (socialLink) */
+export async function closedTo(db: D1Database, grantId: string, companyId: string): Promise<boolean> {
+  const no = await attestationMissing(db, grantId, companyId);
+  return !!no && !("since" in no);
 }
 
 /** The companies of this connection's person that refuse it (listCompanies,
@@ -73,6 +86,7 @@ export async function closedFor(db: D1Database, grant: { user_id: string; client
  *  On only with a live trust. In the company's activity and team notes. */
 export async function setAiAccess(env: Env, companyId: string, on: boolean, by: { id: string; email: string | null; via: string }): Promise<{ ok: boolean; text: string }> {
   if (on && !(await liveTrusts(env, companyId))) return { ok: false, text: "Nothing was done: no Claude organisation lets your team in now, so no AI would reach this company. Turn auto-connect on first." };
+  if (on && (await isSharing(env.DB, companyId))) return { ok: false, text: `Nothing was done. ${SHARING_FIRST}` };
   let changed: unknown;
   try {
     changed = await env.DB.prepare(`UPDATE "company" SET ai_access = ? WHERE id = ? AND ai_access IS ${on ? "NOT 'managed'" : "'managed'"} RETURNING id`).bind(on ? "managed" : null, companyId).first();
@@ -82,9 +96,16 @@ export async function setAiAccess(env: Env, companyId: string, on: boolean, by: 
   }
   let text = on ? "Only your organisation's AI reaches this company now: every other AI connection is refused." : "Any AI your team connects reaches this company again.";
   if (!changed) return { ok: true, text };
-  // The repos' clone and push links an AI made before stop too (they aren't
-  // per person: anyone in the team makes a new one, by the allowed route)
-  if (on && !(await teamLinksOff(env, companyId, false))) text += " The repos' clone and push links made before couldn't be revoked right now: revoke them on each repo's page.";
+  // The repos' clone and push links and the preview addresses an AI had
+  // stop too (they aren't per person: anyone in the team makes new ones, by
+  // the allowed route)
+  if (on && !(await teamLinksOff(env, companyId, true))) text += " The repos' clone and push links made before couldn't be revoked right now: revoke them on each repo's page.";
+  // Off: the routine events that waited for it go at the next run, not in an hour (routine-triggers.ts)
+  if (!on)
+    await env.DB.prepare(`UPDATE routine_trigger SET blocked_until = NULL WHERE company_id = ? AND last_result LIKE ?`)
+      .bind(companyId, `${ROUTINE_WAIT}%`)
+      .run()
+      .catch((e) => console.log("ai access: routine triggers not freed", String(e).slice(0, 120)));
   await recordAudit(env.DB, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, action: AI_ACCESS_ACTION, detail: on ? "on" : "off" });
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { teamNote(text: string): Promise<void> };
   await stub
@@ -97,6 +118,7 @@ export async function setAiAccess(env: Env, companyId: string, on: boolean, by: 
  *  /approvals for their passkey. The caller checked that they own it. */
 export async function askAiAccess(env: Env, o: { userId: string; companyId: string; companyName: string }): Promise<{ id: string } | { error: string }> {
   if (!(await liveTrusts(env, o.companyId))) return { error: "Turn auto-connect on first: with this on, only people who come in through your Claude organisation reach this company with their AI." };
+  if (await isSharing(env.DB, o.companyId)) return { error: SHARING_FIRST };
   return addConfirmation(env.DB, {
     userId: o.userId,
     companyId: o.companyId,

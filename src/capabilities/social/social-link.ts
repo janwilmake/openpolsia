@@ -42,6 +42,7 @@ import { b64url, sha256Hex } from "../../platform/encode";
 import { brandOf, type Brand } from "../../platform/brand";
 import { companyWithRole, withMembers } from "../../platform/members";
 import { connectableByAnyone } from "../../platform/business-fit";
+import { closedTo, managedRefusal } from "../../platform/ai-access";
 import { liveGrant } from "../../mcp/grants";
 import { chatGptRefusal } from "../../mcp/mcp-chatgpt";
 import { claudeRefusal, networksFor } from "../../mcp/mcp-claude";
@@ -119,7 +120,9 @@ const idList = (v: unknown): string[] => {
 
 /** A link that may still be used (not stopped, not expired, its connection
  *  live), for this business and network when given (on the link, the
- *  founder still an owner or admin of it), or why not. */
+ *  founder still an owner or admin of it), or why not. A business that
+ *  takes only its own organisation's AI now, and the connection that made
+ *  the link isn't one (ai-access.ts), is off the link. */
 export async function openSocialLink(db: D1Database, id: string, companyId?: string, network?: SocialNetwork): Promise<SocialLinkRow | Refusal> {
   const row = await db.prepare(`SELECT * FROM social_link WHERE id = ?`).bind(id).first<SocialLinkRow>().catch(() => null);
   if (!row) return { error: "This isn't a social link.", status: 404 };
@@ -127,6 +130,9 @@ export async function openSocialLink(db: D1Database, id: string, companyId?: str
   if (Number(row.expires_at) <= Date.now()) return { error: "This link expired. Ask the owner for a new one.", status: 410 };
   const grant = await liveGrant(db, row.grant_id);
   if (!grant || grant.user_id !== row.user_id) return { error: "The owner stopped this link.", status: 410 };
+  const open: string[] = [];
+  for (const c of idList(row.companies)) if (!(await closedTo(db, grant.id, c))) open.push(c);
+  row.companies = JSON.stringify(open);
   if (companyId !== undefined && (!idList(row.companies).includes(companyId) || !(await companyWithRole(db, companyId, row.user_id, "admin", "c.id")))) {
     return { error: "This business isn't on the link.", status: 403 };
   }
@@ -463,10 +469,13 @@ export function socialLinkTools(ctx: ToolContext) {
           for (const ref of companies.slice(0, MAX_LINK_COMPANIES + 1)) {
             const c = await namedCompany(db, userId, String(ref));
             if (!c) return { error: `No business of the founder's (as owner or admin) is ${JSON.stringify(String(ref).slice(0, 80))}. listCompanies shows their slugs.` };
+            // One that takes only its own organisation's AI, and this connection isn't one (ai-access.ts)
+            if (await closedTo(db, ctx.mcp.grantId, c.id)) return { error: managedRefusal(c.name) };
             if (!chosen.some((x) => x.id === c.id)) chosen.push(c);
           }
         } else {
           for (const c of await ownedCompanies(db, userId)) {
+            if (await closedTo(db, ctx.mcp.grantId, c.id)) continue;
             const rows = await companyAccounts(db, c.id);
             if (wanted.some((n) => !ownAccount(rows, n))) chosen.push(c);
           }

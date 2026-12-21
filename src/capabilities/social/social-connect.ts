@@ -291,7 +291,7 @@ async function linkOwner(env: AutoConnectEnv, link: Pick<LinkRow, "grant_id" | "
     const u = await db.prepare(`SELECT id FROM "user" WHERE id = ?`).bind(user).first();
     return u ? { grantId: "", clientName: "", ownerId: user, companyName: "your account", admin: false } : null;
   }
-  const grant = await usableGrant(env, link.grant_id);
+  const grant = await usableGrant(env, link.grant_id, link.company_id);
   if (!grant) return null;
   const co = await companyWithRole<{ name: string }>(db, link.company_id, grant.user_id, "member", `c.name`);
   if (!co) return null;
