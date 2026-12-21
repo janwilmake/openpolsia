@@ -22,7 +22,7 @@ import { companyDo } from "./company-region";
 import { getAccount, platformCall } from "../capabilities/payments/stripe-connect";
 import { sharedChargesOf } from "../capabilities/payments/stripe-owner";
 import { REVENUE_HANDOVER_SQL } from "./handover";
-import { computeRevenue, revenueSigner, signedSnapshot, type RevenueSnapshot, type RevenueSource } from "../capabilities/payments/revenue";
+import { MIN_CUSTOMERS, SETTLE_DAYS, computeRevenue, revenueSigner, signedSnapshot, type RevenueFrozen, type RevenueSnapshot, type RevenueSource } from "../capabilities/payments/revenue";
 
 /** /revenue/<slug>, .json and .svg (pages/revenue-page.ts) */
 export const REVENUE_PATH = "/revenue";
@@ -30,6 +30,13 @@ export const REVENUE_SWITCH_LABEL = "Show revenue publicly";
 /** Where the company's object keeps its snapshot, and its last try */
 export const SNAPSHOT_KEY = "revenuePublic";
 export const STATE_KEY = "revenuePublicState";
+/** The closed months and the month's MRR, as published: never computed again (RevenueFrozen) */
+export const FROZEN_KEY = "revenuePublicFrozen";
+/** The last run that worked: kept when the switch goes off, so turning it
+ *  on again within the hour doesn't read Stripe again */
+export const LAST_OK_KEY = "revenuePublicLastOk";
+/** Turned on within this long of a run that worked: no new run (the daily one comes) */
+export const ON_AGAIN_MS = 3600_000;
 /** After a failure, no new try for this long (the switch, the daily run) */
 export const RETRY_AFTER_FAILURE_MS = 3600_000;
 /** Companies refreshed per daily run, the longest untried first */
@@ -47,7 +54,7 @@ export const revenueUrl = (brand: Brand, slug: string) => `https://${brand.siteD
 
 /** What the owner reads (and agrees to) before it goes on; kept with the switch */
 export const revenueConfirmText = (url: string) =>
-  `Anyone can then see this company's revenue at ${url}: per month for the last 12 finished months, split per app, by app name, its MRR and its number of paying customers, read by us from its Stripe account every day. Totals only, never single payments or customers: amounts rounded to 2 significant figures, counts in bands, the current month as a range, and a range for a month with fewer than 5 paying customers. Turn it off here at any time: the page goes at once.`;
+  `Anyone can then see this company's revenue at ${url}: per month for the last 12 months, split per app, by app name, its MRR and its number of paying customers, read by us from its Stripe account every day. Totals only, rounded; built so single payments or customers can't be worked out: amounts rounded to 2 significant figures, counts in bands, a month shown ${SETTLE_DAYS} days after it ends and then not changed (later refunds not shown), the current month as a range, MRR once a month, and a range wherever fewer than ${MIN_CUSTOMERS} paying customers, or one or two of them, make up most of a month, its MRR or an app's part. Turn it off here at any time: the page goes at once.`;
 
 /** Before migration 0190 there is none: off everywhere */
 const missing = (e: unknown) => /no such table: revenue_public/i.test(String((e as Error)?.message ?? e));
@@ -121,31 +128,39 @@ function failureText(e: unknown): string {
  *  the numbers read from Stripe now, kept in its storage (its region) while
  *  the switch is on. Off (also when it went off while reading): nothing
  *  kept. Within an hour of a failure: not tried (wait). */
-export function refreshRevenue(env: Env, companyId: string, storage: Storage, nowMs = Date.now()): Promise<Refreshed> {
+export function refreshRevenue(env: Env, companyId: string, storage: Storage, nowMs = Date.now(), why: "on" | "daily" = "daily"): Promise<Refreshed> {
   // One at a time per company (its object is in one isolate): a second ask gets the running one's answer
   let run = running.get(companyId);
   if (!run) {
-    run = computeAndKeep(env, companyId, storage, nowMs).finally(() => running.delete(companyId));
+    run = computeAndKeep(env, companyId, storage, nowMs, why).finally(() => running.delete(companyId));
     running.set(companyId, run);
   }
   return run;
 }
-type Refreshed = { ok: true; computedAt: string } | { off: true } | { error: string; wait?: true };
+type Refreshed = { ok: true; computedAt: string } | { off: true } | { error: string; wait?: true } | { skipped: true; lastOk: string };
 const running = new Map<string, Promise<Refreshed>>();
 
-async function computeAndKeep(env: Env, companyId: string, storage: Storage, nowMs: number): Promise<Refreshed> {
+async function computeAndKeep(env: Env, companyId: string, storage: Storage, nowMs: number, why: "on" | "daily"): Promise<Refreshed> {
   if (!(await revenueSwitch(env.DB, companyId)).on) return { off: true };
   const co = await env.DB.prepare(`SELECT slug, brand FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string; brand: string | null }>();
   if (!co) return { off: true };
+  // Turned on again within the hour of a run that worked: the daily run reads it
+  const lastOk = (await storage.get(LAST_OK_KEY)) as string | undefined;
+  if (why === "on" && lastOk && nowMs - Date.parse(lastOk) < ON_AGAIN_MS) return { skipped: true, lastOk };
   const was = ((await storage.get(STATE_KEY)) as RevenueState | undefined) ?? { triedAt: null, failedAt: null, error: null, computedAt: null };
   if (was.failedAt && nowMs - Date.parse(was.failedAt) < RETRY_AFTER_FAILURE_MS) return { error: was.error || "failed", wait: true };
   const now = new Date(nowMs).toISOString();
   await storage.put(STATE_KEY, { ...was, triedAt: now });
   let snap: RevenueSnapshot;
+  let statement: Awaited<ReturnType<typeof computeRevenue>>["statement"];
+  let frozen: RevenueFrozen | null;
   try {
     const brand = brandOf(co.brand);
     const sources = await sourcesOf(env, companyId, nowMs);
-    const statement = await computeRevenue({ slug: co.slug, sources, nowMs, get: (path, params, account) => platformCall(env, "live", "GET", path, params, account ? { account } : {}) });
+    const frozenBefore = ((await storage.get(FROZEN_KEY)) as RevenueFrozen | undefined) ?? null;
+    const out = await computeRevenue({ slug: co.slug, sources, nowMs, frozen: frozenBefore, get: (path, params, account) => platformCall(env, "live", "GET", path, params, account ? { account } : {}) });
+    statement = out.statement;
+    frozen = out.frozen;
     snap = await signedSnapshot(statement, { page: revenueUrl(brand, co.slug), operator: brand.siteDomain }, await revenueSigner(env, brand.siteDomain));
   } catch (e) {
     const error = failureText(e);
@@ -155,13 +170,24 @@ async function computeAndKeep(env: Env, companyId: string, storage: Storage, now
   }
   // Turned off meanwhile: keep nothing
   if (!(await revenueSwitch(env.DB, companyId)).on) {
-    await storage.delete(SNAPSHOT_KEY);
+    await clearRevenueStorage(storage);
     return { off: true };
   }
+  // Closed months and the month's MRR: frozen from now on
+  if (frozen) await storage.put(FROZEN_KEY, frozen);
+  else await storage.delete(FROZEN_KEY);
   await storage.put(SNAPSHOT_KEY, snap);
+  await storage.put(LAST_OK_KEY, now);
   await storage.put(STATE_KEY, { triedAt: now, failedAt: null, error: null, computedAt: snap.statement.computedAt });
   await env.DB.prepare(`UPDATE revenue_public SET snapshot_at = ? WHERE company_id = ?`).bind(snap.statement.computedAt, companyId).run();
   return { ok: true, computedAt: snap.statement.computedAt };
+}
+
+/** In the company's object (company-do.ts revenueClear): its numbers, the
+ *  frozen months and the last try's state go, so the owner's card never
+ *  speaks of numbers the page doesn't show. LAST_OK_KEY stays (ON_AGAIN_MS). */
+export async function clearRevenueStorage(storage: Storage): Promise<void> {
+  for (const key of [SNAPSHOT_KEY, FROZEN_KEY, STATE_KEY]) await storage.delete(key);
 }
 
 /** The object's numbers deleted (the switch went off) */
@@ -171,8 +197,8 @@ export async function clearRevenue(env: Env, companyId: string): Promise<void> {
 }
 
 /** Computed now in the company's object (the switch just went on, and daily) */
-export const refreshInObject = (env: Env, companyId: string) =>
-  (companyDo(env, companyId) as unknown as { revenueRefresh(id: string): Promise<Awaited<ReturnType<typeof refreshRevenue>>> }).revenueRefresh(companyId);
+export const refreshInObject = (env: Env, companyId: string, why: "on" | "daily" = "daily") =>
+  (companyDo(env, companyId) as unknown as { revenueRefresh(id: string, why: string): Promise<Awaited<ReturnType<typeof refreshRevenue>>> }).revenueRefresh(companyId, why);
 
 /** The owner's card line while it is on: the last numbers' time, or why there are none */
 export function revenueStatusLine(st: RevenueState | null): string {

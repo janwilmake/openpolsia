@@ -48,6 +48,7 @@ import {
   REVENUE_SIGNED,
   computeRevenue,
   countText,
+  dominated,
   rangeOf,
   revenueSigner,
   revenueWindow,
@@ -59,9 +60,9 @@ import {
   type RevenueStatement,
   type StripeGet
 } from "../src/capabilities/payments/revenue";
-import { RETRY_AFTER_FAILURE_MS, SNAPSHOT_KEY, STATE_KEY, refreshPublicRevenue, refreshRevenue, revenueConfirmText, revenueStatusLine, revenueSwitch, setRevenuePublic } from "../src/platform/revenue-public";
+import { FROZEN_KEY, LAST_OK_KEY, RETRY_AFTER_FAILURE_MS, SNAPSHOT_KEY, STATE_KEY, clearRevenueStorage, refreshPublicRevenue, refreshRevenue, revenueConfirmText, revenueStateOf, revenueStatusLine, revenueSwitch, setRevenuePublic } from "../src/platform/revenue-public";
 import { jsonOf } from "../src/platform/pages/revenue-page";
-import { handleStripeApi } from "../src/capabilities/payments/stripe-proxy";
+import { APP_TAG_RELEASE, appTagsIdempotent, handleStripeApi } from "../src/capabilities/payments/stripe-proxy";
 import { STRIPE_API_HOST, newApiKey, registerKey } from "../src/capabilities/payments/stripe-connect";
 import { protectAppTag } from "../src/capabilities/payments/stripe-owner";
 import { completeTransfer } from "../src/platform/handover";
@@ -241,13 +242,17 @@ function mainAccount(): Account {
       sub({ cus: "cus_c", amount: 1000, interval: "week" }), // 4333.33
       sub({ cus: "cus_d", amount: 5000, coupons: [{ id: "SAVE20" }] }), // 4000
       sub({ cus: "cus_e", amount: 3000, coupons: [{ id: "TENOFF" }, { id: "HALF", end: NOW / 1000 - 10 }] }), // 2000 (the 50% ended)
-      sub({ cus: "cus_f", amount: 9900, currency: "usd" }) // dollars: not in MRR
+      sub({ cus: "cus_f", amount: 9900, currency: "usd" }), // dollars: not in MRR
+      { ...sub({ cus: "cus_p", amount: 50000 }), pause_collection: { behavior: "void", resumes_at: null } } // paused: not counted, listed
     ],
     coupons: { SAVE20: { percent_off: 20 }, TENOFF: { amount_off: 1000, currency: "eur" }, HALF: { percent_off: 50 } }
   };
 }
 
 // ---------- The numbers ----------
+
+/** The statement alone (no frozen months: the first run) */
+const rev = async (o: Parameters<typeof computeRevenue>[0]) => (await computeRevenue(o)).statement;
 
 await test("12 finished months and this one, from the first of the first", () => {
   const w = revenueWindow(NOW);
@@ -281,7 +286,7 @@ await test("privacy: amounts rounded to 2 significant figures, counts in bands (
 });
 
 accounts.acct_main = mainAccount();
-const st = await computeRevenue({ slug: "rose", sources: [{ account: "acct_main", its: null }], get: fakeGet, nowMs: NOW });
+const st = await rev({ slug: "rose", sources: [{ account: "acct_main", its: null }], get: fakeGet, nowMs: NOW });
 const month = (s: RevenueStatement, m: string) => s.months.find((x) => x.month === m)!;
 
 await test("a finished month with 8 paying customers: rounded, a band; refunds and a lost dispute off it, dollars at their balance transaction, pounds left out", () => {
@@ -292,8 +297,9 @@ await test("a finished month with 8 paying customers: rounded, a band; refunds a
   // 5 × 100 (shop) + 200 − 50 refunded + 0 (lost dispute) + 46 (USD settled in EUR) + 20 (members) = 716
   assert.deepEqual(nov.revenue, { kind: "rounded", amount: 72000, text: "€720" });
   assert.equal(nov.customers, "5–9", "8: a, b, c, d, e, f, h, j; not g (all lost), not the pounds, the failed or the test payment");
-  assert.deepEqual(st.notCounted, { otherCurrencyPayments: FEWER, subscriptionsNotInMrr: FEWER }, "the pounds payment; the dollar subscription");
-  assert.ok(!nov.partial);
+  assert.deepEqual(st.notCounted, { otherCurrencyPayments: FEWER, subscriptionsNotInMrr: FEWER, pausedSubscriptions: FEWER }, "the pounds payment; the dollar subscription; the paused one");
+  assert.equal(nov.state, "closed");
+  assert.equal(nov.asOf, "2026-12-15", "closed (10 days after it ended), as of this run");
   assert.deepEqual(month(st, "2026-06").revenue, { kind: "rounded", amount: 0, text: "€0" });
   assert.equal(month(st, "2026-06").customers, "0");
   assert.ok(calls.some((c) => c.path === "/v1/charges" && (c.params as any).created.gte === Date.UTC(2025, 11, 1) / 1000), "asked from the first month's start");
@@ -306,7 +312,7 @@ await test("a month with fewer than 5: ranges and \"fewer than 5\"; the current 
   assert.deepEqual(oct.revenue, { kind: "range", min: 100000, max: null, text: "over €1,000" });
   assert.equal(oct.customers, FEWER);
   const dec = month(st, "2026-12");
-  assert.equal(dec.partial, true);
+  assert.equal(dec.state, "current");
   assert.equal(dec.revenue.text, "under €100");
   assert.equal(dec.revenue.kind, "range");
   assert.equal(dec.customers, FEWER);
@@ -315,7 +321,8 @@ await test("a month with fewer than 5: ranges and \"fewer than 5\"; the current 
 await test("a day's payment doesn't show: the current month a range even with many customers, finished months rounded (item 1)", async () => {
   const many = (n: number, amount: number, created: number) => Array.from({ length: n }, () => charge({ amount, created }));
   accounts.acct_daily = { ...blank(), charges: [...many(10, 10000, at(2026, 11)), ...many(6, 40000, at(2026, 12, 3))] };
-  const day1 = await computeRevenue({ slug: "d", sources: [{ account: "acct_daily", its: null }], get: fakeGet, nowMs: NOW });
+  const run1 = await computeRevenue({ slug: "d", sources: [{ account: "acct_daily", its: null }], get: fakeGet, nowMs: NOW });
+  const day1 = run1.statement;
   const dec = month(day1, "2026-12");
   assert.deepEqual(dec.revenue, { kind: "range", min: 100000, max: null, text: "over €1,000" }, "6 customers, still a range: it is not finished");
   assert.equal(dec.customers, "5–9");
@@ -324,8 +331,100 @@ await test("a day's payment doesn't show: the current month a range even with ma
   // The next day: a new €40 payment this month, €3 refunded of one in November
   accounts.acct_daily.charges.push(charge({ amount: 4000, created: at(2026, 12, 15) }));
   accounts.acct_daily.charges[0].amount_refunded = 300;
-  const day2 = await computeRevenue({ slug: "d", sources: [{ account: "acct_daily", its: null }], get: fakeGet, nowMs: NOW + 86400_000 });
+  const day2 = (await computeRevenue({ slug: "d", sources: [{ account: "acct_daily", its: null }], get: fakeGet, nowMs: NOW + 86400_000, frozen: run1.frozen })).statement;
   assert.deepEqual(day2.months, day1.months, "nothing published changed");
+});
+
+// ---------- The second review's attacks (regressions) ----------
+
+await test("attack 1, MRR diffed day by day: MRR is taken once a month and frozen, so a new or cancelled subscriber doesn't show until the next month; no subscriptions read meanwhile (second review 1)", async () => {
+  const subs = Array.from({ length: 6 }, (_, i) => sub({ cus: "cus_m" + i, amount: 2000 }));
+  accounts.acct_mrrday = { ...blank(), subscriptions: subs };
+  const dec1 = Date.UTC(2026, 11, 1, 7);
+  const run1 = await computeRevenue({ slug: "m", sources: [{ account: "acct_mrrday", its: null }], get: fakeGet, nowMs: dec1 });
+  assert.deepEqual(run1.statement.mrr, { asOf: "2026-12-01", revenue: { kind: "rounded", amount: 12000, text: "€120" }, subscriptions: "5–9" });
+  // The next day one new subscriber at €300 a month, and one cancelled
+  accounts.acct_mrrday.subscriptions = [...subs.slice(1), sub({ cus: "cus_new", amount: 30000 })];
+  const unfrozen = await rev({ slug: "m", sources: [{ account: "acct_mrrday", its: null }], get: fakeGet, nowMs: dec1 + 86400_000 });
+  assert.notDeepEqual(unfrozen.mrr?.revenue, run1.statement.mrr?.revenue, "the attack is real: without freezing it would show");
+  const before = calls.filter((c) => c.path === "/v1/subscriptions").length;
+  const run2 = await computeRevenue({ slug: "m", sources: [{ account: "acct_mrrday", its: null }], get: fakeGet, nowMs: dec1 + 86400_000, frozen: run1.frozen });
+  assert.deepEqual(run2.statement.mrr, run1.statement.mrr, "the same MRR all month");
+  assert.equal(calls.filter((c) => c.path === "/v1/subscriptions").length, before, "subscriptions not read again this month");
+  // The first run of January: taken again (the whale now dominates: a range)
+  const jan = await computeRevenue({ slug: "m", sources: [{ account: "acct_mrrday", its: null }], get: fakeGet, nowMs: Date.UTC(2027, 0, 1, 7), frozen: run2.frozen });
+  assert.equal(jan.statement.mrr?.asOf, "2027-01-01");
+  assert.equal(jan.statement.mrr?.revenue.kind, "range", "€300 of €400: one subscriber holds most of it");
+});
+
+await test("attack 2, a late refund or payment in a published month: a month is shown 10 days after it ends, then frozen; later changes never show and the month isn't read again (second review 2)", async () => {
+  const people = (n: number, amount: number, created: number) => Array.from({ length: n }, () => charge({ amount, created }));
+  accounts.acct_late = { ...blank(), charges: [...people(8, 10000, at(2026, 11, 20)), ...people(5, 10000, at(2026, 12, 2))] };
+  // 5 December: November ended 5 days ago, still settling (SEPA, ACH, Bacs)
+  const dec5 = await computeRevenue({ slug: "l", sources: [{ account: "acct_late", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 11, 5, 7) });
+  const novSettling = month(dec5.statement, "2026-11");
+  assert.equal(novSettling.state, "settling");
+  assert.equal(novSettling.revenue.kind, "range");
+  assert.equal(month(dec5.statement, "2026-10").state, "closed");
+  // 11 December: closed, as of that day
+  const dec11 = await computeRevenue({ slug: "l", sources: [{ account: "acct_late", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 11, 11, 7), frozen: dec5.frozen });
+  const nov = month(dec11.statement, "2026-11");
+  assert.deepEqual({ state: nov.state, asOf: nov.asOf, revenue: nov.revenue }, { state: "closed", asOf: "2026-12-11", revenue: { kind: "rounded", amount: 80000, text: "€800" } });
+  // Then a €100 refund and a late SEPA payment made in November
+  accounts.acct_late.charges[0].amount_refunded = 10000;
+  accounts.acct_late.charges.push(charge({ amount: 7000, created: at(2026, 11, 28) }));
+  const unfrozen = await rev({ slug: "l", sources: [{ account: "acct_late", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 11, 12, 7) });
+  assert.notDeepEqual(month(unfrozen, "2026-11").revenue, nov.revenue, "the attack is real: recomputed, November would change");
+  const before = calls.length;
+  const dec12 = await computeRevenue({ slug: "l", sources: [{ account: "acct_late", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 11, 12, 7), frozen: dec11.frozen });
+  assert.deepEqual(dec12.statement.months.filter((m) => m.state === "closed"), dec11.statement.months.filter((m) => m.state === "closed"), "every closed month as published");
+  const read = calls.slice(before).find((c) => c.path === "/v1/charges")!;
+  assert.equal(read.params.created.gte, Date.UTC(2026, 11, 1) / 1000, "only the month not frozen is read");
+  // Another default currency: over again (nothing frozen in euros is shown in dollars)
+  accounts.acct_late.currency = "usd";
+  const usd = await computeRevenue({ slug: "l", sources: [{ account: "acct_late", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 11, 12, 7), frozen: dec12.frozen });
+  assert.equal(usd.frozen?.currency, "usd");
+  assert.ok(Object.values(usd.frozen!.months).every((m) => m.shown.asOf === "2026-12-12"));
+});
+
+await test("attack 3, one big customer among five or more: a month, an app's part or MRR is a range when one person holds more than half, or two more than 80% (second review 3)", async () => {
+  assert.equal(dominated([100, 100, 100, 100, 100]), false);
+  assert.equal(dominated([501, 100, 100, 100, 100, 99]), true, "one over half");
+  assert.equal(dominated([500, 100, 100, 100, 100, 100]), false, "exactly half: not over");
+  assert.equal(dominated([400, 400, 40, 40, 40, 40]), true, "two over 80%");
+  assert.equal(dominated([400, 400, 100, 100]), false, "exactly 80%: not over");
+  assert.equal(dominated([]), false);
+  const oct = at(2026, 10);
+  const sep = at(2026, 9);
+  const aug = at(2026, 8);
+  accounts.acct_whale = {
+    ...blank(),
+    charges: [
+      // October: one whale and four small buyers (the reviewer's case)
+      charge({ cus: "cus_whale", amount: 100000, created: oct }),
+      ...Array.from({ length: 4 }, (_, i) => charge({ cus: "cus_s" + i, amount: 1000, created: oct })),
+      // September: two big and four small
+      charge({ cus: "cus_b1", amount: 40000, created: sep }),
+      charge({ cus: "cus_b2", amount: 40000, created: sep }),
+      ...Array.from({ length: 4 }, (_, i) => charge({ cus: "cus_t" + i, amount: 2000, created: sep })),
+      // August: the month spread out, but the shop app's part is one buyer's
+      charge({ cus: "cus_shopwhale", amount: 30000, created: aug, app: "shop" }),
+      ...Array.from({ length: 4 }, (_, i) => charge({ cus: "cus_shop" + i, amount: 1000, created: aug, app: "shop" })),
+      ...Array.from({ length: 10 }, (_, i) => charge({ cus: "cus_o" + i, amount: 10000, created: aug }))
+    ],
+    subscriptions: [sub({ cus: "cus_bigsub", amount: 90000 }), ...Array.from({ length: 5 }, (_, i) => sub({ cus: "cus_ss" + i, amount: 1000 }))]
+  };
+  const s = await rev({ slug: "w", sources: [{ account: "acct_whale", its: null }], get: fakeGet, nowMs: NOW });
+  const o = month(s, "2026-10");
+  assert.equal(o.revenue.kind, "range", "the whale's €1,000 can't be read off €1,040");
+  assert.equal(o.customers, "5–9");
+  assert.equal(month(s, "2026-09").revenue.kind, "range", "two hold 91%");
+  const a = month(s, "2026-08");
+  assert.deepEqual(a.revenue, { kind: "rounded", amount: 130000, text: "€1,300" }, "the month itself is spread out");
+  assert.equal(a.apps[0].revenue.kind, "range", "the shop's part: one buyer holds 88%");
+  assert.equal(a.other?.kind, "range", "then every part of the month, so the other can't give it away");
+  assert.equal(s.mrr?.revenue.kind, "range", "MRR: one subscriber holds €900 of €950");
+  assert.equal(s.mrr?.subscriptions, "5–9");
 });
 
 await test("paying customers: one per Stripe customer, billing email or card; all anonymous payments one person together (item 2)", async () => {
@@ -346,7 +445,7 @@ await test("paying customers: one per Stripe customer, billing email or card; al
       charge({ cus: "cus_s", amount: 1000, created: jun })
     ]
   };
-  const s = await computeRevenue({ slug: "p", sources: [{ account: "acct_people", its: null }], get: fakeGet, nowMs: NOW });
+  const s = await rev({ slug: "p", sources: [{ account: "acct_people", its: null }], get: fakeGet, nowMs: NOW });
   assert.equal(month(s, "2026-07").customers, FEWER, "not 5");
   assert.equal(month(s, "2026-07").revenue.kind, "range");
   assert.equal(month(s, "2026-08").customers, FEWER, "not 6");
@@ -377,7 +476,7 @@ await test("per app, rounded when every part has 5 or more; invoices not read wh
     charges: [...[1, 2, 3, 4, 5].map((i) => charge({ cus: "cus_s" + i, amount: 1000, created: sep, app: "shop" })), ...[1, 2, 3, 4, 5].map((i) => charge({ cus: "cus_o" + i, amount: 2000, created: sep, pi: null }))]
   };
   const before = calls.length;
-  const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_split", its: null }], get: fakeGet, nowMs: NOW });
+  const s = await rev({ slug: "x", sources: [{ account: "acct_split", its: null }], get: fakeGet, nowMs: NOW });
   const m = month(s, "2026-09");
   assert.deepEqual(m.revenue, { kind: "rounded", amount: 15000, text: "€150" });
   assert.equal(m.customers, "10–19");
@@ -391,14 +490,14 @@ await test("per app, rounded when every part has 5 or more; invoices not read wh
 
 await test("invoices past their limit: the rest counts as other, the snapshot still made (item 4)", async () => {
   accounts.acct_inv = { ...blank(), endlessInvoices: true, charges: [1, 2, 3, 4, 5].map((i) => charge({ cus: "cus_v" + i, amount: 1000, created: at(2026, 5) })) };
-  const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_inv", its: null }], get: fakeGet, nowMs: NOW });
+  const s = await rev({ slug: "x", sources: [{ account: "acct_inv", its: null }], get: fakeGet, nowMs: NOW });
   assert.deepEqual(month(s, "2026-05").revenue, { kind: "rounded", amount: 5000, text: "€50" });
   assert.equal(calls.filter((c) => c.account === "acct_inv" && c.path === "/v1/invoices").length, 50, "read up to the same limit as payments");
 });
 
 await test("MRR: active subscriptions per month (year, week, quantity, cancel at the period's end), coupons read by id, ended ones not; rounded, 5 subscribers a band (item 3)", () => {
   // 2000 + 1000 + 1000·52/12 + 5000·0.8 + (3000 − 1000) = 13333
-  assert.deepEqual(st.mrr, { revenue: { kind: "rounded", amount: 13000, text: "€130" }, subscriptions: "5–9" });
+  assert.deepEqual(st.mrr, { asOf: "2026-12-15", revenue: { kind: "rounded", amount: 13000, text: "€130" }, subscriptions: "5–9" }, "the paused one (pause_collection) not in it (item 11)");
   const listed = calls.find((c) => c.account === "acct_main" && c.path === "/v1/subscriptions")!;
   assert.deepEqual(listed.params.expand, ["data.discounts", "data.items.data.discounts"]);
   const read = calls.filter((c) => c.account === "acct_main" && c.path.startsWith("/v1/coupons/"));
@@ -422,22 +521,22 @@ await test("MRR: item-level discounts, a coupon for some products only, an amoun
     ],
     coupons: { ITEM50: { percent_off: 50 }, ONLYA: { percent_off: 50, applies_to: { products: ["prod_a"] } }, BIGOFF: { amount_off: 2500, currency: "eur" } }
   };
-  const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_mrr", its: null }], get: fakeGet, nowMs: NOW });
+  const s = await rev({ slug: "x", sources: [{ account: "acct_mrr", its: null }], get: fakeGet, nowMs: NOW });
   // 5000 + 8000 + 0 + 3000 + 7000 = 23000
-  assert.deepEqual(s.mrr, { revenue: { kind: "rounded", amount: 23000, text: "€230" }, subscriptions: "5–9" });
+  assert.deepEqual(s.mrr, { asOf: "2026-12-15", revenue: { kind: "rounded", amount: 23000, text: "€230" }, subscriptions: "5–9" });
   assert.equal(s.notCounted.subscriptionsNotInMrr, FEWER, "4: tiered, metered, decimal, the coupon that can't be read");
 });
 
 await test("MRR with fewer than 5 subscribers: a range", async () => {
   accounts.acct_few = { ...blank(), subscriptions: [sub({ cus: "cus_1", amount: 200000 }), sub({ cus: "cus_2", amount: 500 })] };
-  const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_few", its: null }], get: fakeGet, nowMs: NOW });
-  assert.deepEqual(s.mrr, { revenue: { kind: "range", min: 100000, max: null, text: "over €1,000" }, subscriptions: FEWER });
+  const s = await rev({ slug: "x", sources: [{ account: "acct_few", its: null }], get: fakeGet, nowMs: NOW });
+  assert.deepEqual(s.mrr, { asOf: "2026-12-15", revenue: { kind: "range", min: 100000, max: null, text: "over €1,000" }, subscriptions: FEWER });
 });
 
 await test("many payments: read page by page; more than the limit: an error, nothing half counted", async () => {
   const aug = at(2026, 8);
   accounts.acct_many = { ...blank(), charges: Array.from({ length: 250 }, (_, i) => charge({ cus: "cus_m" + i, amount: 100, created: aug })) };
-  const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_many", its: null }], get: fakeGet, nowMs: NOW });
+  const s = await rev({ slug: "x", sources: [{ account: "acct_many", its: null }], get: fakeGet, nowMs: NOW });
   assert.deepEqual(month(s, "2026-08").revenue, { kind: "rounded", amount: 25000, text: "€250" });
   assert.equal(month(s, "2026-08").customers, "250");
   const tooMany: StripeGet = async (path, params, account) => (path === "/v1/charges" ? { object: "list", data: [charge({ amount: 1, created: aug })], has_more: true } : fakeGet(path, params, account));
@@ -452,14 +551,14 @@ await test("the founder's shared account: only this company's own payments and s
     subscriptions: [sub({ cus: "cus_x", amount: 700, meta: { openpolsia_company: "co_rose" } }), sub({ cus: "cus_y", amount: 9000, meta: { openpolsia_company: "co_other" } })]
   };
   const its = (o: any) => o?.metadata?.openpolsia_company === "co_rose";
-  const s = await computeRevenue({ slug: "rose", sources: [{ account: "acct_shared", its }], get: fakeGet, nowMs: NOW });
+  const s = await rev({ slug: "rose", sources: [{ account: "acct_shared", its }], get: fakeGet, nowMs: NOW });
   assert.equal(month(s, "2026-11").revenue.text, "under €100", "40, not 130");
   assert.equal(s.mrr?.revenue.text, "under €100");
 });
 
 await test("no live Stripe account: no currency, nothing sold, no Stripe call", async () => {
   const before = calls.length;
-  const s = await computeRevenue({ slug: "new", sources: [], get: fakeGet, nowMs: NOW });
+  const s = await rev({ slug: "new", sources: [], get: fakeGet, nowMs: NOW });
   assert.equal(s.currency, null);
   assert.equal(s.months.length, 13);
   assert.equal(s.mrr, null);
@@ -577,6 +676,7 @@ const NOW_ISO = new Date().toISOString();
 const SECRET = "test-better-auth-secret-0123456789abcdef";
 const ORIGIN = "https://openpolsia.com";
 
+let priceReads = 0;
 /** Requests that reached Stripe: path, the Stripe-Account, the form */
 const sent: { path: string; account: string | null; form: URLSearchParams; method: string }[] = [];
 globalThis.fetch = (async (input: any, init: any = {}) => {
@@ -592,8 +692,9 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   // A GET: the fake accounts above, the query as Stripe's form encoding
   const params: Record<string, string> = {};
   for (const [k, v] of url.searchParams) params[k] = v;
-  const price = url.pathname.match(/^\/v1\/prices\/(\w+)$/);
+  const price = url.pathname.match(/^\/v1\/prices\/([\w-]+)$/);
   if (price) {
+    priceReads++;
     if (price[1] === "price_gone") return Response.json({ error: { type: "api_error", message: "An error occurred with our connection to Stripe." } }, { status: 500 });
     return Response.json({ id: price[1], object: "price", recurring: price[1].endsWith("rec") ? { interval: "month", interval_count: 1, usage_type: "licensed" } : null });
   }
@@ -622,10 +723,10 @@ let doNow = NOW;
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
-    revenueRefresh: async (cid: string) => (doCalls.push("refresh:" + cid), refreshRevenue(env, cid, storeOf(id), doNow)),
+    revenueRefresh: async (cid: string, why?: string) => (doCalls.push("refresh:" + cid), refreshRevenue(env, cid, storeOf(id), doNow, why === "on" ? "on" : "daily")),
     revenueSnapshot: async () => (doCalls.push("read:" + id), (await storeOf(id).get(SNAPSHOT_KEY)) ?? null),
     revenueState: async () => (await storeOf(id).get(STATE_KEY)) ?? null,
-    revenueClear: async () => (doCalls.push("clear:" + id), void (await storeOf(id).delete(SNAPSHOT_KEY)))
+    revenueClear: async () => (doCalls.push("clear:" + id), await clearRevenueStorage(storeOf(id)))
   })
 };
 const env: any = { DB, COMPANY_DO, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x", STRIPE_CONNECT_LIVE_KEY: "rk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform" };
@@ -702,7 +803,7 @@ await test("the proxy: a bare or empty metadata= can't clear the tag, from an ap
   assert.equal(f.get("metadata[note]"), "kept", "setting one key stays allowed");
 });
 
-await test("the proxy: a place that already has Stripe's 50 metadata keys gets no tag (the sale is other); a payment link whose prices can't be read isn't sent, so a retry sends the same form (nits)", async () => {
+await test("the proxy: a place that already has Stripe's 50 metadata keys gets no tag (the sale is other) (nits)", async () => {
   sent.length = 0;
   const fifty = Array.from({ length: 50 }, (_, i) => `metadata[k${i}]=v`).join("&");
   let r = await proxy(shopKey, "/v1/checkout/sessions", `mode=payment&line_items[0][price]=price_1&line_items[0][quantity]=1&${fifty}`);
@@ -710,12 +811,60 @@ await test("the proxy: a place that already has Stripe's 50 metadata keys gets n
   const f = sent.at(-1)!.form;
   assert.equal(f.get("metadata[firmkit_app]"), null, "51 keys: Stripe would refuse the request");
   assert.equal(f.get("payment_intent_data[metadata][firmkit_app]"), "shop", "the payment's own metadata has room");
-  const before = sent.length;
-  r = await proxy(shopKey, "/v1/payment_links", "line_items[0][price]=price_gone&line_items[0][quantity]=1", { "idempotency-key": "link-1" });
-  assert.equal(r.status, 503);
-  assert.match((await r.json()).error.message, /prices couldn't be read just now\. Try again/);
-  assert.equal(sent.length, before, "nothing sent to Stripe under that key");
 });
+
+await test("the proxy: payment links: a price id Stripe never makes is sent with the tag on the link only, without a read; a read that fails on the app's own account is sent untagged, not refused (item 6)", async () => {
+  sent.length = 0;
+  let reads = priceReads;
+  let r = await proxy(shopKey, "/v1/payment_links", "line_items[0][price]=price-custom-1&line_items[0][quantity]=1");
+  assert.equal(r.status, 200, await r.clone().text());
+  let f = sent.at(-1)!.form;
+  assert.equal(f.get("metadata[firmkit_app]"), "shop", "the link itself");
+  assert.ok(![...f.keys()].some((k) => k.startsWith("payment_intent_data") || k.startsWith("subscription_data")), "no payment place: its sales count as other");
+  assert.equal(priceReads, reads, "nothing read: the same form every time");
+  r = await proxy(shopKey, "/v1/payment_links", "line_items[0][price]=price_gone&line_items[0][quantity]=1");
+  assert.equal(r.status, 200, "not a 503");
+  f = sent.at(-1)!.form;
+  assert.ok(![...f.keys()].some((k) => k.includes("firmkit_app")), "untagged: " + f.toString());
+  // A recurring price_data line: no read needed at all
+  reads = priceReads;
+  r = await proxy(shopKey, "/v1/payment_links", "line_items[0][price_data][currency]=eur&line_items[0][price_data][unit_amount]=500&line_items[0][price_data][product]=prod_1&line_items[0][price_data][recurring][interval]=month&line_items[0][quantity]=1&line_items[1][price]=price_one&line_items[1][quantity]=1");
+  assert.equal(sent.at(-1)!.form.get("subscription_data[metadata][firmkit_app]"), "shop");
+  assert.equal(priceReads, reads, "known recurring: the other price isn't read");
+});
+
+await test("the proxy: a schedule made from a subscription gets no tag (item 7); with an Idempotency-Key in the release's first day none either, and no price read (item 5)", async () => {
+  sent.length = 0;
+  let r = await proxy(shopKey, "/v1/subscription_schedules", "from_subscription=sub_123");
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.equal(sent.at(-1)!.form.toString(), "from_subscription=sub_123");
+  r = await proxy(shopKey, "/v1/subscription_schedules", "customer=cus_1&phases[0][items][0][price]=price_rec&start_date=now");
+  assert.equal(sent.at(-1)!.form.get("phases[0][metadata][firmkit_app]"), "shop", "a new schedule: tagged");
+  const release = Date.parse(APP_TAG_RELEASE);
+  assert.ok(Number.isFinite(release));
+  assert.equal(appTagsIdempotent(release), false);
+  assert.equal(appTagsIdempotent(release + 24 * 3600_000 - 1), false);
+  assert.equal(appTagsIdempotent(release + 24 * 3600_000), true);
+  assert.equal(appTagsIdempotent(release + 24 * 3600_000, "not a time"), true, "a bad var: the constant");
+  // Released an hour ago (the var wins over the constant)
+  env.APP_TAG_RELEASE = new Date(Date.now() - 3600_000).toISOString();
+  try {
+    const reads = priceReads;
+    r = await proxy(shopKey, "/v1/payment_links", "line_items[0][price]=price_one&line_items[0][quantity]=1", { "idempotency-key": "link-1" });
+    assert.equal(r.status, 200);
+    assert.ok(![...sent.at(-1)!.form.keys()].some((k) => k.includes("firmkit_app")), "a retry of a request from before the release sends the same form");
+    assert.equal(priceReads, reads);
+    r = await proxy(shopKey, "/v1/payment_links", "line_items[0][price]=price_one&line_items[0][quantity]=1");
+    assert.equal(sent.at(-1)!.form.get("payment_intent_data[metadata][firmkit_app]"), "shop", "without a key: tagged at once");
+    // A day and more after the release: with a key too
+    env.APP_TAG_RELEASE = new Date(Date.now() - 25 * 3600_000).toISOString();
+    r = await proxy(shopKey, "/v1/payment_links", "line_items[0][price]=price_one&line_items[0][quantity]=1", { "idempotency-key": "link-2" });
+    assert.equal(sent.at(-1)!.form.get("payment_intent_data[metadata][firmkit_app]"), "shop");
+  } finally {
+    delete env.APP_TAG_RELEASE;
+  }
+});
+
 
 await test("protectAppTag: the tag at any depth and every bare or empty metadata; other keys stay", () => {
   const l = new URLSearchParams("metadata[firmkit_app]=a&subscription_data[metadata][firmkit_app]=b&metadata[other]=c&firmkit_app=d&metadata=&payment_intent_data[metadata]=x");
@@ -748,13 +897,15 @@ await test("only the owner turns it on: signed out 401, an admin or a member 404
   assert.deepEqual(callers.sort(), ["platform/revenue-public.ts", "worker.ts"]);
 });
 
-await test("the text to agree to says what the page and /privacy say: 12 finished months, split per app by app name, rounded, bands, the current month a range, under 5 a range (items 1, 6)", () => {
+const SAME = ["Totals only, rounded; built so single payments or customers can't be worked out", "rounded to 2 significant figures", "counts in bands", "10 days after it ends", "later refunds not shown", "the current month as a range", "MRR once a month", "fewer than 5 paying customers, or one or two of them, make up most of"];
+await test("the text to agree to says what the page and /privacy say: split per app by app name, rounded, bands, closed 10 days after, MRR once a month, ranges for fewer than 5 or one or two most of it (second review 4)", () => {
   const t = revenueConfirmText("https://openpolsia.com/revenue/rose");
-  for (const part of ["12 finished months", "split per app, by app name", "never single payments or customers", "rounded to 2 significant figures", "counts in bands", "the current month as a range", "fewer than 5 paying customers"]) assert.ok(t.includes(part), part);
-  for (const part of ["never single payments or customers", "rounded to 2 significant figures", "the current month as a range", "fewer than 5 paying customers"]) assert.ok(PRIVACY_RULE.includes(part), "PRIVACY_RULE: " + part);
+  for (const part of ["split per app, by app name", ...SAME]) assert.ok(t.includes(part), part);
+  assert.ok(!t.includes("never single payments"));
+  for (const part of ["built so single payments or customers can't be worked out", "rounded to 2 significant figures", "later refunds not shown", "the current month as a range", "MRR once a month", "one or two of them, make up most of it"]) assert.ok(PRIVACY_RULE.includes(part), "PRIVACY_RULE: " + part);
   for (const f of ["public/privacy.html", "public/privacy-2027-02-01.html"]) {
     const html = readFileSync(join(ROOT, f), "utf8").replace(/&rsquo;/g, "'");
-    for (const part of ["12 finished months", "split per app by app name", "never single payments or customers", "rounded to 2 significant figures", "counts in bands", "the current month as a range", "fewer than 5 paying customers"]) assert.ok(html.includes(part), `${f}: ${part}`);
+    for (const part of ["split per app by app name", ...SAME]) assert.ok(html.includes(part), `${f}: ${part}`);
   }
 });
 
@@ -786,7 +937,9 @@ await test("the page: read by the brand from Stripe, rounded, the months, MRR, p
   assert.ok(html.includes("Paying customers (rounded)") && html.includes("Revenue (rounded)") && html.includes("All amounts and counts are rounded"));
   assert.ok(html.includes("€720") && html.includes("over €1,000") && html.includes(FEWER) && html.includes("5–9"), "rounded, ranges and bands");
   assert.ok(!html.includes("€716"), "never the exact amount");
-  assert.ok(html.includes("€130") && html.includes("MRR, 5–9 subscriptions (rounded)"));
+  assert.ok(html.includes("€130") && html.includes("MRR on Dec 15, 2026, 5–9 subscriptions (rounded; taken once a month)"), "MRR once a month");
+  assert.ok(html.includes("as of Dec 15, 2026") && html.includes("later refunds not shown") && html.includes("so far"), "closed months as of their day");
+  assert.ok(html.includes("fewer than 5 subscriptions paused, not counted."), "paused (item 11)");
   assert.ok(html.includes("past-due") && html.includes("set to cancel at the end of their period"));
   assert.ok(html.includes("fewer than 5 payments in another currency not counted.") && html.includes("fewer than 5 subscriptions not counted in MRR"), "no \"(s)\"");
   assert.ok(!html.includes("(s)"));
@@ -816,10 +969,14 @@ await test("the JSON: the in-toto statement as published, signed: false until #8
   const svg = await open(`${ORIGIN}/revenue/rose.svg`);
   assert.equal(svg.headers.get("content-type"), "image/svg+xml; charset=utf-8");
   const s = await svg.text();
-  assert.ok(s.includes("revenue (Stripe)") && s.includes("€130 MRR") && !/verified/i.test(s), s);
-  // firmkit.ai: the same, in its brand
-  const fk = await (await open(`https://firmkit.ai/revenue/rose`)).text();
-  assert.ok(fk.includes("Revenue read by Firmkit from the company") && fk.includes("Firmkit reads these totals"));
+  assert.ok(s.includes("revenue (Stripe)") && s.includes("€130 MRR on Dec 15, 2026") && !/verified/i.test(s), s);
+  // The other brand's site: to the company's own (item 10)
+  for (const ext of ["", ".json", ".svg"]) {
+    const fk = await open(`https://firmkit.ai/revenue/rose${ext}`);
+    assert.equal(fk.status, 301);
+    assert.equal(fk.headers.get("location"), `https://openpolsia.com/revenue/rose${ext}`);
+  }
+  assert.equal((await open(`https://firmkit.ai/revenue/nobody`)).status, 404, "nothing said of a company that doesn't show it");
 });
 
 await test("the company page: the owner's switch with the text to agree to, and why there are no numbers; others only the link while it is on", () => {
@@ -887,6 +1044,32 @@ await test("off: the page, the JSON and the badge are gone at once, the object's
   const row = q(`SELECT * FROM revenue_public WHERE company_id = 'co_rose'`)[0];
   assert.ok(row.off_at && row.off_by === "ann" && row.on_at === null && row.snapshot_at === null);
   assert.ok(q(`SELECT detail FROM company_audit WHERE company_id = 'co_rose' AND action = 'company.revenuePublic'`).some((a) => a.detail === "off"));
+});
+
+await test("off resets the object: no numbers, no frozen months, no last try, so the owner's card never speaks of numbers the page doesn't show (second review 8)", async () => {
+  const m = stores.get("co_rose")!;
+  assert.equal(m.get(SNAPSHOT_KEY), undefined);
+  assert.equal(m.get(FROZEN_KEY), undefined);
+  assert.equal(m.get(STATE_KEY), undefined);
+  assert.equal(revenueStatusLine((await revenueStateOf(env, "co_rose")) ?? null), "Not computed yet: the numbers are read from Stripe within a day.");
+  assert.ok(m.get(LAST_OK_KEY), "the last good run's time stays (for turning on again)");
+});
+
+await test("on again within the hour of a good run: Stripe isn't read again (the daily run does); later it is (second review 9)", async () => {
+  await setRevenuePublic(DB, "co_rose", true, { userId: "ann" }, "text");
+  const st = storeOf("co_rose");
+  await st.put(LAST_OK_KEY, new Date(NOW - 30 * 60_000).toISOString());
+  const before = calls.length;
+  const r = await refreshRevenue(env, "co_rose", st, NOW, "on");
+  assert.ok("skipped" in r, JSON.stringify(r));
+  assert.equal(calls.length, before, "nothing read");
+  assert.ok("ok" in (await refreshRevenue(env, "co_rose", st, NOW, "daily")), "the daily run reads it");
+  await st.put(LAST_OK_KEY, new Date(NOW - 2 * 3600_000).toISOString());
+  noTry("co_rose");
+  assert.ok("ok" in (await refreshRevenue(env, "co_rose", st, NOW, "on")), "after the hour: read");
+  assert.ok(stores.get("co_rose")!.get(FROZEN_KEY), "the closed months frozen in the object");
+  await setRevenuePublic(DB, "co_rose", false, { userId: "ann" }, "text");
+  await clearRevenueStorage(st);
 });
 
 await test("off while it was being computed: nothing kept", async () => {

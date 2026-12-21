@@ -990,7 +990,7 @@ const worker = {
       if (body.on && body.agreed !== true) return Response.json({ error: `Read and agree first: ${revenueConfirmText(page)}` }, { status: 400 });
       const out = await setRevenuePublic(env.DB, company.id, body.on, { userId: session.user.id, label: session.user.email }, revenueConfirmText(page));
       if ("error" in out) return Response.json(out, { status: 400 });
-      if (out.on) ctx.waitUntil(refreshInObject(env, company.id).catch((e) => console.error("revenue snapshot not made", company.id, String(e).slice(0, 160))));
+      if (out.on) ctx.waitUntil(refreshInObject(env, company.id, "on").catch((e) => console.error("revenue snapshot not made", company.id, String(e).slice(0, 160))));
       else ctx.waitUntil(clearRevenue(env, company.id).catch((e) => console.error("revenue snapshot not deleted", company.id, String(e).slice(0, 160))));
       return Response.json({ ok: true, on: out.on, ...(out.on ? { page } : {}) });
     }

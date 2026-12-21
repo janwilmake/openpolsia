@@ -413,8 +413,10 @@ const TAGGED =
   /^\/v1\/(products|prices|customers|checkout\/sessions|payment_links|payment_intents|setup_intents|payment_methods|subscriptions|subscription_items|subscription_schedules|invoices|invoiceitems|coupons|promotion_codes|refunds|tax_rates|billing_portal\/configurations|customers\/[^/]+\/(balance_transactions|sources))$/;
 
 /** A payment link sells a subscription (a recurring price in it): true or
- *  false, null when a price couldn't be read. */
-async function linkRecurring(env: Env, accountId: string, form: URLSearchParams, mode: "test" | "live" = "live"): Promise<boolean | null> {
+ *  false; null when a price couldn't be read; "bad" when a price id isn't
+ *  one Stripe makes (nothing read: the same answer every time). Prices are
+ *  read only until one is recurring. */
+async function linkRecurring(env: Env, accountId: string, form: URLSearchParams, mode: "test" | "live" = "live"): Promise<boolean | null | "bad"> {
   const items = new Map<string, { price?: string; recurring?: boolean }>();
   for (const [k, v] of form) {
     const p = nameParts(k);
@@ -424,18 +426,16 @@ async function linkRecurring(env: Env, accountId: string, form: URLSearchParams,
     if (p[2] === "price_data" && p[3] === "recurring") it.recurring = true;
     items.set(p[1], it);
   }
-  let any = false;
-  if (items.size > 20) return null;
+  if (items.size > 20) return "bad";
+  if ([...items.values()].some((it) => it.recurring)) return true;
+  if ([...items.values()].some((it) => it.price !== undefined && !/^[A-Za-z0-9_]{3,100}$/.test(it.price))) return "bad";
   for (const it of items.values()) {
-    if (it.recurring) any = true;
-    else if (it.price !== undefined) {
-      if (!/^[A-Za-z0-9_]{3,100}$/.test(it.price)) return null;
-      const price = await platformCall(env, mode, "GET", `/v1/prices/${it.price}`, undefined, { account: accountId }).catch(() => null);
-      if (!price) return null;
-      if (price.recurring) any = true;
-    }
+    if (it.price === undefined) continue;
+    const price = await platformCall(env, mode, "GET", `/v1/prices/${it.price}`, undefined, { account: accountId }).catch(() => null);
+    if (!price) return null;
+    if (price.recurring) return true;
   }
-  return any;
+  return false;
 }
 
 /** Where a create's metadata goes, also where Stripe passes it on: the
@@ -460,9 +460,11 @@ export async function metadataPlaces(env: Env, path: string, body: URLSearchPara
     else if (mode === "setup") out.push("setup_intent_data[metadata]");
   } else if (path === "/v1/payment_links") {
     const recurring = await linkRecurring(env, o.accountId, body, o.mode ?? "live");
-    // Not knowing whether it sells a subscription: no link without its tag
+    // A price that couldn't be read: an error (the caller says try again,
+    // or sends it untagged); a price id Stripe never makes: the link only
+    // (Stripe refuses it anyway; the same form every time)
     if (recurring === null) throw new Error("a payment link's price couldn't be read");
-    out.push(recurring ? "subscription_data[metadata]" : "payment_intent_data[metadata]");
+    if (recurring !== "bad") out.push(recurring ? "subscription_data[metadata]" : "payment_intent_data[metadata]");
   } else if (path === "/v1/prices" && [...body.keys()].some((k) => nameParts(k)[0] === "product_data")) out.push("product_data[metadata]");
   else if (path === "/v1/subscription_schedules") {
     const phases = new Set<string>();
@@ -476,11 +478,12 @@ export async function metadataPlaces(env: Env, path: string, body: URLSearchPara
 }
 
 /** The tag on a create through a founder's account, at every place
- *  metadataPlaces finds. And the company's name after the founder's on card
- *  statements, unless the caller gave a statement text. */
-export async function tagCreate(env: Env, path: string, body: URLSearchParams, o: { companyId: string; accountId: string }): Promise<void> {
+ *  metadataPlaces finds (returned: the app's tag goes to the same places
+ *  without reading again). And the company's name after the founder's on
+ *  card statements, unless the caller gave a statement text. */
+export async function tagCreate(env: Env, path: string, body: URLSearchParams, o: { companyId: string; accountId: string }): Promise<string[]> {
   const places = await metadataPlaces(env, path, body, { accountId: o.accountId });
-  if (!places.length) return;
+  if (!places.length) return places;
   const has = (test: (p: string[]) => boolean) => [...body.keys()].some((k) => test(nameParts(k)));
   const suffix = async (at: string | null) => {
     const own = (p: string[]) => (at ? p[0] === at && p.length === 2 : p.length === 1) && /^statement_descriptor(_suffix)?$/.test(p[p.length - 1]);
@@ -492,6 +495,7 @@ export async function tagCreate(env: Env, path: string, body: URLSearchParams, o
   for (const at of places) body.set(`${at}[${TAG}]`, o.companyId);
   if (places.includes("payment_intent_data[metadata]")) await suffix("payment_intent_data");
   else if (path === "/v1/payment_intents") await suffix(null);
+  return places;
 }
 
 // ---------- Payment links made the old way ----------

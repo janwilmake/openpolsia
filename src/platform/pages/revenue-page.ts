@@ -14,7 +14,7 @@ import { brandOfHost, type Brand } from "../brand";
 import { companyDo } from "../company-region";
 import { siteFooter } from "./account-pages";
 import { REVENUE_PATH, revenueUrl, shownCompany } from "../revenue-public";
-import { COUNTED, PRIVACY_RULE, type RevenueSnapshot, type Shown } from "../../capabilities/payments/revenue";
+import { COUNTED, PRIVACY_RULE, SETTLE_DAYS, type RevenueMonth, type RevenueSnapshot, type Shown } from "../../capabilities/payments/revenue";
 
 const e = escapeHtml;
 const ROUTE = /^\/revenue\/([a-z0-9]+(?:-[a-z0-9]+)*)(\.json|\.svg)?$/;
@@ -48,6 +48,8 @@ export async function handleRevenuePage(request: Request, env: Env, url: URL, wa
   const co = await shownCompany(env.DB, m[1]).catch((err) => (console.error("revenue page: switch not read", String(err).slice(0, 160)), undefined));
   if (co === undefined) return fail(503, "Not available just now: try again in a minute.");
   if (!co) return fail(404, "This company doesn't show its revenue.");
+  // On the other brand's site: to its own (one page per company)
+  if (co.brand.siteDomain !== brand.siteDomain) return new Response(null, { status: 301, headers: { Location: revenueUrl(co.brand, co.slug) + (m[2] || ""), "Cache-Control": "public, max-age=300", ...HEADERS } });
   // The edge's copy: only of this time the switch went on
   const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
   const key = new Request(`https://${url.hostname}${REVENUE_PATH}/${co.slug}${m[2] || ""}?on=${encodeURIComponent(co.onAt)}`);
@@ -101,15 +103,21 @@ const monthName = (ym: string) => new Date(ym + "-01T00:00:00Z").toLocaleString(
 const shown = (s: Shown | null | undefined) => (s ? e(s.text) : "");
 
 const plural = (n: string, one: string, many: string) => (n === "1" ? one : many);
+const dayName = (ymd: string) => new Date(ymd + "T00:00:00Z").toLocaleString("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+/** A month's line: closed as of its day; settling or so far */
+const stateText = (mo: RevenueMonth) =>
+  mo.state === "closed" && mo.asOf ? `as of ${dayName(mo.asOf)}` : mo.state === "current" ? "so far" : "settling";
 
 function bodyOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUrl: string): string {
   const st = snap.statement;
   const head = `<h1>${e(name)}</h1><p class="when">${e(readLine(brand, st.computedAt))}</p>`;
   if (!st.currency) return `${head}<p>No live Stripe account yet: nothing sold through ${e(brand.name)} so far.</p>${how(snap, brand, pageUrl)}`;
-  const mrr = st.mrr ? `<p class="big">${shown(st.mrr.revenue)} <span class="muted">MRR, ${e(st.mrr.subscriptions)} ${plural(st.mrr.subscriptions, "subscription", "subscriptions")} (rounded)</span></p>` : "";
+  const mrr = st.mrr
+    ? `<p class="big">${shown(st.mrr.revenue)} <span class="muted">MRR on ${e(dayName(st.mrr.asOf))}, ${e(st.mrr.subscriptions)} ${plural(st.mrr.subscriptions, "subscription", "subscriptions")} (rounded; taken once a month)</span></p>`
+    : "";
   const rows = [...st.months]
     .reverse()
-    .map((mo) => `<tr><td>${e(monthName(mo.month))}${mo.partial ? ` <span class="muted">so far</span>` : ""}</td><td class="n">${shown(mo.revenue)}</td><td class="n">${e(mo.customers)}</td></tr>`)
+    .map((mo) => `<tr><td>${e(monthName(mo.month))} <span class="muted">${e(stateText(mo))}</span></td><td class="n">${shown(mo.revenue)}</td><td class="n">${e(mo.customers)}</td></tr>`)
     .join("");
   const table = `<table><tr><th>Month</th><th class="n">Revenue (rounded)</th><th class="n">Paying customers (rounded)</th></tr>${rows}</table>`;
   // Per app, where we know it for sure; the rest is "other sales"
@@ -121,7 +129,7 @@ function bodyOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUrl: stri
         .map((mo) => `<tr><td>${e(monthName(mo.month))}</td>${apps.map((a) => `<td class="n">${shown(mo.apps.find((x) => x.app === a)?.revenue) || "–"}</td>`).join("")}<td class="n">${shown(mo.other) || "–"}</td></tr>`)
         .join("")}</table><p class="small">Through an app: what the app sold through ${e(brand.name)}'s Stripe API. Other sales: the rest (payment links, invoices, sales from before).</p>`
     : "";
-  return `${head}<p class="small">All amounts and counts are rounded; this month so far is a range.</p>${mrr}${table}${split}${how(snap, brand, pageUrl)}`;
+  return `${head}<p class="small">All amounts and counts are rounded. A month is shown ${SETTLE_DAYS} days after it ends, as of that day: later refunds not shown. Until then, and this month so far, a range.</p>${mrr}${table}${split}${how(snap, brand, pageUrl)}`;
 }
 
 function how(snap: RevenueSnapshot, brand: Brand, pageUrl: string): string {
@@ -132,7 +140,8 @@ function how(snap: RevenueSnapshot, brand: Brand, pageUrl: string): string {
       : `<a href="${e(pageUrl)}.json">Statement</a> (not signed yet).`;
   const left = [
     st.notCounted.otherCurrencyPayments !== "0" ? `${st.notCounted.otherCurrencyPayments} ${plural(st.notCounted.otherCurrencyPayments, "payment", "payments")} in another currency not counted.` : "",
-    st.notCounted.subscriptionsNotInMrr !== "0" ? `${st.notCounted.subscriptionsNotInMrr} ${plural(st.notCounted.subscriptionsNotInMrr, "subscription", "subscriptions")} not counted in MRR (tiered, metered or fractional prices, another currency, or a discount that couldn't be read).` : ""
+    st.notCounted.subscriptionsNotInMrr !== "0" ? `${st.notCounted.subscriptionsNotInMrr} ${plural(st.notCounted.subscriptionsNotInMrr, "subscription", "subscriptions")} not counted in MRR (tiered, metered or fractional prices, another currency, or a discount that couldn't be read).` : "",
+    st.notCounted.pausedSubscriptions !== "0" ? `${st.notCounted.pausedSubscriptions} ${plural(st.notCounted.pausedSubscriptions, "subscription", "subscriptions")} paused, not counted.` : ""
   ]
     .filter(Boolean)
     .join(" ");
@@ -164,12 +173,12 @@ footer { display: flex; flex-wrap: wrap; gap: 20px; font-size: 14px; border-top:
 
 // ---------- The badge ----------
 
-/** MRR when there is any, else the last finished month */
+/** MRR (taken once a month) when there is any, else the last closed month */
 export function badgeOf(snap: RevenueSnapshot): string {
   const st = snap.statement;
   if (!st.currency) return badge("revenue (Stripe)", "none yet");
-  if (st.mrr) return badge("revenue (Stripe)", `${st.mrr.revenue.text} MRR`);
-  const last = st.months.filter((mo) => !mo.partial).at(-1);
+  if (st.mrr) return badge("revenue (Stripe)", `${st.mrr.revenue.text} MRR on ${dayName(st.mrr.asOf)}`);
+  const last = st.months.filter((mo) => mo.state === "closed").at(-1);
   return badge("revenue (Stripe)", last ? `${last.revenue.text} in ${monthName(last.month)}` : "none yet");
 }
 

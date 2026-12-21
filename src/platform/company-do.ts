@@ -192,10 +192,10 @@ export class CompanyDO extends DurableObject<Env> {
    *  company's Stripe account now and kept here (its region) while the
    *  owner's switch is on; the page reads them (revenueSnapshot), off
    *  deletes them (revenueClear). */
-  async revenueRefresh(companyId: string) {
+  async revenueRefresh(companyId: string, why?: string) {
     await this.regionGate();
     // One at a time: a second ask gets the running one's answer
-    return (await late()).refreshRevenue(this.env, String(companyId), this.ctx.storage);
+    return (await late()).refreshRevenue(this.env, String(companyId), this.ctx.storage, Date.now(), why === "on" ? "on" : "daily");
   }
   async revenueSnapshot(): Promise<unknown> {
     await this.regionGate();
@@ -208,7 +208,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
   async revenueClear(): Promise<void> {
     await this.regionGate();
-    await this.ctx.storage.delete("revenuePublic");
+    await (await late()).clearRevenueStorage(this.ctx.storage);
   }
 
   /** Admin backfill (admin.ts, POST /admin/api/firm-md/backfill): the

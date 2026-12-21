@@ -782,6 +782,12 @@ function refundTarget(lists: URLSearchParams[]): string | null {
   return null;
 }
 
+/** When the app tag (firmkit_app) shipped: set to the deploy time in the
+ *  release commit (or the var APP_TAG_RELEASE, which wins). For 24 hours
+ *  after it a request with an Idempotency-Key gets no tag, so a retry of a
+ *  request first sent before the release sends Stripe the same form. */
+export const APP_TAG_RELEASE = "2026-12-22T00:00:00Z";
+export const appTagsIdempotent = (nowMs: number, release = APP_TAG_RELEASE) => nowMs >= (Date.parse(release) || Date.parse(APP_TAG_RELEASE)) + 864e5;
 /** Stripe's most metadata keys on one object */
 const STRIPE_METADATA_KEYS = 50;
 /** The metadata keys a form sets at one place (metadata, payment_intent_data[metadata], ...) */
@@ -933,9 +939,10 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     body.set("metadata[openpolsia_fee]", FEE_BY_STRIPE);
   }
   // Whose it is, on everything made on the founder's own account
+  let sharedPlaces: string[] | null = null;
   if (shared && method === "POST" && body) {
     try {
-      await tagCreate(env, path, body, { companyId: k.companyId, accountId: k.accountId! });
+      sharedPlaces = await tagCreate(env, path, body, { companyId: k.companyId, accountId: k.accountId! });
     } catch (e) {
       console.error("stripe tag not set", String((e as Error)?.message || e).slice(0, 160));
       return logged(env, caller, k, method, path, stripeError(503, "Payments aren't available right now. Try again in a minute.", { type: "api_error" }), started);
@@ -943,16 +950,19 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   }
   // The app whose own key made it (not the AI's: it acts for no app), also
   // where Stripe passes metadata on, so its payments count as that app's in
-  // the company's public revenue (payments/revenue.ts). Only what sells. A
-  // payment link whose prices can't be read: not sent (a retry with the
-  // same Idempotency-Key must send the same form). A place that already
-  // has Stripe's 50 keys gets none: that sale counts as "other"
-  if (app && method === "POST" && body && APP_SALES.test(path)) {
-    let places: string[];
+  // the company's public revenue (payments/revenue.ts). Only what sells.
+  // Untagged (the sale counts as "other"): a schedule made from a
+  // subscription (Stripe takes nothing else then), a request with an
+  // Idempotency-Key in the release's first day (a retry of one sent before
+  // must send the same form), a place that already has Stripe's 50 keys, and
+  // a payment link whose prices couldn't be read (not a reason to refuse it)
+  const idemKey = request.headers.get("idempotency-key");
+  if (app && method === "POST" && body && APP_SALES.test(path) && !(path === "/v1/subscription_schedules" && body.has("from_subscription")) && !(idemKey && !appTagsIdempotent(Date.now(), (env as { APP_TAG_RELEASE?: string }).APP_TAG_RELEASE || APP_TAG_RELEASE))) {
+    let places: string[] = [];
     try {
-      places = await metadataPlaces(env, path, body, { accountId: k.accountId!, mode: k.mode });
+      places = sharedPlaces ?? (await metadataPlaces(env, path, body, { accountId: k.accountId!, mode: k.mode }));
     } catch {
-      return logged(env, caller, k, method, path, stripeError(503, "The payment link's prices couldn't be read just now. Try again in a minute.", { type: "api_error" }), started);
+      console.error("app tag not set", path);
     }
     for (const at of places) if (metadataKeys(body, at) < STRIPE_METADATA_KEYS) body.set(`${at}[${APP_TAG}]`, app);
   }

@@ -8,12 +8,12 @@
 - Off by default. Before it goes on the owner reads what it does (a confirm with `revenueConfirmText`); the request must say `agreed: true`.
 - D1 `revenue_public` (migration 0190): `on_at`, `on_by`, the text agreed, `off_at`, `off_by`, `snapshot_at`, `tried_at`. In the company's activity (`company.revenuePublic`).
 - Shown only while `on_at` is set and `on_by` is still the company's owner. A handover (handover.ts, in its batch) sets `on_at = NULL`, `off_by = 'handover'`, so handing the company back doesn't turn it on again without new consent; the daily run does the same for any row whose owner changed.
-- Off: every view reads the row first, so the page, JSON and badge are gone at once (a browser may keep its copy up to 60 s). The company object's numbers are deleted.
+- Off: every view reads the row first, so the page, JSON and badge are gone at once (a browser may keep its copy up to 60 s). The company object's numbers, frozen months and last-try state are deleted (`clearRevenueStorage`), so the owner's card never speaks of numbers the page doesn't show. Turned on again within an hour of a run that worked, it doesn't read Stripe again; the daily run does. Off also deletes the frozen months, so turned on again later the closed months are taken again as of that day (only the owner can do this).
 - While on, the owner's card shows when the numbers were read, or why they couldn't be ("Couldn't be computed at …: More than 5,000 payments …").
 
 ## The numbers
 
-Computed in the company's Durable Object (its EU or default region), one computation at a time: at once when the switch goes on, then daily in the 07:00 UTC cron (`refreshPublicRevenue`, up to 500 companies, the longest untried first by `tried_at`). The object keeps its last try and last failure (`revenuePublicState`); within an hour of a failure it doesn't try again. A page view never computes: no snapshot yet is "Not computed yet" (503). The edge keeps a copy for an hour, under a key that changes each time the switch goes on.
+Computed in the company's Durable Object (its EU or default region), one computation at a time. Each run reads only from the first month that isn't frozen yet (usually the previous and the current month), and subscriptions only when the month has no MRR yet: at once when the switch goes on, then daily in the 07:00 UTC cron (`refreshPublicRevenue`, up to 500 companies, the longest untried first by `tried_at`). The object keeps its last try and last failure (`revenuePublicState`); within an hour of a failure it doesn't try again. A page view never computes: no snapshot yet is "Not computed yet" (503). The edge keeps a copy for an hour, under a key that changes each time the switch goes on.
 
 Read as the platform (`STRIPE_CONNECT_LIVE_KEY`, live mode only) from the company's live account, plus its own payments on the founder's shared account (stripe-owner.ts `sharedChargesOf`: tagged `openpolsia_company`, or placed by an event):
 
@@ -23,7 +23,8 @@ Read as the platform (`STRIPE_CONNECT_LIVE_KEY`, live mode only) from the compan
 | Revenue per month | charges created in the month that went through (`paid`, live), `amount_captured − amount_refunded − lost disputes`, valued at the charge's balance transaction when it settled in the default currency (Stripe's own conversion). Another settlement currency: not counted |
 | Paying customers | people with something kept that month. One person per Stripe customer, billing (or receipt) email, or card fingerprint; keys seen on one payment join (a guest who paid 5 times with one card is one person). Payments with none of the three are one person together |
 | MRR | active subscriptions in the default currency, also those set to cancel at the period's end: unit amount × quantity per month (day, week, year scaled), minus discounts still running: the subscription's (on the items its coupon `applies_to`) and each item's own. On 2026-02-25.clover a discount names its coupon by id (`source.coupon`): read with `GET /v1/coupons/<id>` (`expand: applies_to`), once per account. Past-due, unpaid, paused and trialing subscriptions are not counted. Tiered, metered and fractional-cent prices, another currency, or a coupon that can't be read: the subscription is left out of MRR and counted in `notCounted.subscriptionsNotInMrr` |
-| Months | the last 12 finished months, UTC, and the current month as a range |
+| Months | the last 12 finished months, UTC, and the current month as a range. A month closes 10 days after it ends (late SEPA, ACH and Bacs payments, late captures): then it is published as of that day and frozen in the object (`revenuePublicFrozen`), never computed again; later refunds and disputes don't show. Until it closes, a range ("settling") |
+| MRR on | taken once a month, at the first run of the month (the daily run on the 1st; or when the switch goes on), frozen for the month, shown as "MRR on <day>". Subscriptions with `pause_collection` are not counted and are listed as paused |
 
 Why charges and not balance transactions: a refund or lost dispute belongs to the month of its sale, so a month says what was sold then and kept, and a single list gives each payment's app and customer. Each charge's own balance transaction still gives the default-currency value. Stripe's "lost" disputes only. One still open isn't subtracted until it is lost.
 
@@ -31,20 +32,20 @@ Limits: 5,000 payments in 13 months per account (50 pages of 100) and 2,000 acti
 
 ## Privacy
 
-Totals only, never single payments or customers. No payment, customer, email, name or id is in the output, and no account id or hash of one (a hash would link two companies to one owner). PRIVACY_RULE (payments/revenue.ts), the owner's confirm text and /privacy say the same:
+Totals only, rounded; built so single payments or customers can't be worked out, also by comparing one day's numbers with the next. No payment, customer, email, name or id is in the output, and no account id or hash of one (a hash would link two companies to one owner). PRIVACY_RULE (payments/revenue.ts), the owner's confirm text and /privacy say the same:
 
-- Only finished months as amounts; the current month only as a range. A daily snapshot of the current month would otherwise show each day's payments.
-- Every amount (a month, a part per app, MRR) is rounded to 2 significant figures (€716 → €720), so one payment in a finished month changing (a refund) mostly doesn't show.
+- A month is published 10 days after it ends and then frozen (later refunds not shown); the current month and one still settling only as a range. A daily snapshot then never shows one day's payment or refund.
+- MRR once a month, frozen: a new or cancelled subscriber doesn't show the next day.
+- Every amount (a month, a part per app, MRR) is rounded to 2 significant figures (€716 → €720).
 - Counts in bands: "fewer than 5", 5–9, 10–19, 20–49, 50–99, 100–199, then 2 significant figures. Subscribers the same.
-- A month with fewer than 5 paying customers: each amount is a range (`under €100`, `€100–€500`, `€500–€1,000`, `over €1,000`, in the currency's whole units).
-- The split per app: when any part of a month has fewer than 5, every part of that month is a range.
-- MRR with fewer than 5 subscribers: a range.
+- A range (`under €100`, `€100–€500`, `€500–€1,000`, `over €1,000`, in the currency's whole units) wherever fewer than 5 people make it up, or one person holds more than 50% of it, or the top two more than 80% (dominance): a month, MRR (per subscriber), an app's part. When one part of a month is a range, every part of that month is.
+- The checks hold the reviewer's three attacks as regression tests: a daily MRR diff, a late refund in a published month, one dominant buyer among five.
 
 ## Per app
 
 The platform sets `metadata.firmkit_app = <app>` where it makes or forwards the Stripe call for an app, and only there:
 
-- **stripe-proxy.ts**: every create made with an app's own key (`env.STRIPE_KEY`, holder `app:<app>:<env>`). It goes on the object and where Stripe passes metadata on: Checkout's `payment_intent_data` or `subscription_data`, a payment link's (one-time or recurring, from its prices), the payment intent itself. A payment link whose prices can't be read is not sent (503, try again), so a retry with the same Idempotency-Key sends the same form. A place that already has Stripe's 50 metadata keys gets no tag; that sale counts as "other".
+- **stripe-proxy.ts**: every create made with an app's own key (`env.STRIPE_KEY`, holder `app:<app>:<env>`). It goes on the object and where Stripe passes metadata on: Checkout's `payment_intent_data` or `subscription_data`, a payment link's (one-time or recurring, from its prices; on the founder's shared account the prices `tagCreate` read already), the payment intent itself. Untagged, counted as "other": a schedule `from_subscription` (Stripe takes nothing else then); a request with an Idempotency-Key in the first 24 hours after `APP_TAG_RELEASE` (set in the release commit), so a retry of one first sent before the release sends the same form; a place that already has Stripe's 50 metadata keys; a payment link whose price id isn't one Stripe makes (nothing read), or whose prices couldn't be read on the app's own account (sent untagged, never refused for it).
 - Any caller's own `firmkit_app`, at any depth, and every "unset all metadata" (`metadata=`, `payment_intent_data[metadata]=`), which would drop the tag, are taken out first (`protectAppTag`), on every account, also on updates, and named in the `openpolsia-stripped-params` header: an app can't claim another app's sales, and nothing can clear or move one.
 - A subscription's payments carry no metadata. They are counted for the app named in their paid invoice's `parent.subscription_details.metadata` (the subscription's metadata when the invoice was made) or the invoice's own.
 - **Other sales**: payment links and invoices the AI makes (`stripeWrite` acts for no app), anything from before this shipped, and the founder's own Stripe dashboard.
@@ -65,11 +66,11 @@ App Provenance (https://github.com/janwilmake/app-provenance, #867): an in-toto 
     "company": "<slug>",
     "period": { "from": "2025-12", "to": "2026-11", "current": "2026-12" },
     "currency": "eur",
-    "months": [{ "month": "2026-11", "revenue": { "kind": "rounded", "amount": 72000, "text": "€720" }, "customers": "5–9",
+    "months": [{ "month": "2026-11", "state": "closed", "asOf": "2026-12-11", "revenue": { "kind": "rounded", "amount": 72000, "text": "€720" }, "customers": "5–9",
                  "apps": [{ "app": "shop", "revenue": { "kind": "range", "min": 50000, "max": 100000, "text": "€500–€1,000" } }],
                  "other": { "kind": "range", "min": 10000, "max": 50000, "text": "€100–€500" } }],
-    "mrr": { "revenue": { "kind": "rounded", "amount": 13000, "text": "€130" }, "subscriptions": "5–9" },
-    "counted": "...", "privacy": "...", "notCounted": { "otherCurrencyPayments": "fewer than 5", "subscriptionsNotInMrr": "0" },
+    "mrr": { "asOf": "2026-12-01", "revenue": { "kind": "rounded", "amount": 13000, "text": "€130" }, "subscriptions": "5–9" },
+    "counted": "...", "privacy": "...", "notCounted": { "otherCurrencyPayments": "fewer than 5", "subscriptionsNotInMrr": "0", "pausedSubscriptions": "0" },
     "computedAt": "2026-12-21T07:00:00.000Z"
   }
 }
@@ -84,5 +85,5 @@ Amounts are in the currency's smallest unit, like Stripe's. Signed through `reve
 
 ## Pages
 
-- `/revenue/<slug>`: "Revenue read by <brand> from the company's Stripe account. Updated <time>.", months, MRR, per app, "Where these numbers come from", the site's footer. `.json` and `.svg` (a badge "revenue (Stripe)": MRR, else the last finished month). On both brand sites, no script.
+- `/revenue/<slug>`: "Revenue read by <brand> from the company's Stripe account. Updated <time>.", months (each "as of <day>", "settling" or "so far"), "MRR on <day>", per app, "Where these numbers come from", the site's footer. `.json` and `.svg` (a badge "revenue (Stripe)": the month's MRR, else the last closed month). No script. On the company's own brand site; the other brand's `/revenue/<slug>` answers 301 there.
 - Not in the sitemap or llms.txt: there is no public list of companies yet (a separate opt-in later).

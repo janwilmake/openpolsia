@@ -58,7 +58,7 @@ export { passMaterial, passWrite, profilePath } from "./platform/context-pass";
 // The document "Business Profile" becomes FIRM.md, once per company (firm-md.ts)
 export { firmMdOnce } from "./platform/firm-md";
 // "Show revenue publicly" (revenue-public.ts): the numbers, in the company's object
-export { refreshRevenue } from "./platform/revenue-public";
+export { clearRevenueStorage, refreshRevenue } from "./platform/revenue-public";
 
 // What deployApp and AppGateway say about the free limits (apps.ts)
 export { FREE_PLAN_NOTE, fetchNote, sayFreeRefused, signupNudge } from "./capabilities/hosting/app-free-notes";
