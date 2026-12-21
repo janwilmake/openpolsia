@@ -215,14 +215,11 @@ export const SOCIAL_SCOPES = {
   // the member administers (organizationAcls)
   linkedin_page: "w_organization_social r_organization_admin",
   // Post (with images: media.write), read the account's own id and
-  // username, a refresh token, and who liked the account's own posts
-  // (like.read: x-engagement.ts; who reposted needs only tweet.read and
-  // users.read). Connections made before media.write was asked for post
-  // text only until connected again (X_MEDIA_RECONNECT); those made before
-  // like.read see who reposted, not who liked (X_LIKES_RECONNECT).
-  // DMs (X_DM_SCOPES) only once they are on (xScopes): an app without DM
-  // access may refuse the sign-in
-  x: "tweet.read tweet.write users.read offline.access media.write like.read",
+  // username, and a refresh token. Connections made before media.write was
+  // asked for post text only until connected again (X_MEDIA_RECONNECT).
+  // Likes (X_LIKE_SCOPES) and DMs (X_DM_SCOPES) only where xScopes says:
+  // an app without DM access may refuse the sign-in
+  x: "tweet.read tweet.write users.read offline.access media.write",
   // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
   tiktok: "user.info.basic,video.publish"
 } as const;
@@ -231,7 +228,16 @@ export const SOCIAL_SCOPES = {
  *  account's (personal.ts) DMs are never read, and with
  *  the scopes X would make their chats open with our key */
 export const X_DM_SCOPES = "dm.read dm.write";
-export const xScopes = (env: Partial<Env>, founder: boolean) => (founder && xchatConfig(env) ? `${SOCIAL_SCOPES.x} ${X_DM_SCOPES}` : SOCIAL_SCOPES.x);
+/** Who liked the account's own posts (x-engagement.ts; who reposted needs
+ *  only tweet.read and users.read): asked of every account that is read for
+ *  it, the company's own and a person's own, never of an invited colleague's
+ *  (never read). A connection made before it was asked sees who reposted,
+ *  not who liked (X_LIKES_RECONNECT). */
+export const X_LIKE_SCOPES = "like.read";
+/** The scopes an X sign-in asks: DMs for the founder's company account while
+ *  they are on, likes for all but an invited colleague */
+export const xScopes = (env: Partial<Env>, founder: boolean, likes = true) =>
+  [SOCIAL_SCOPES.x, ...(likes ? [X_LIKE_SCOPES] : []), ...(founder && xchatConfig(env) ? [X_DM_SCOPES] : [])].join(" ");
 
 const FETCH_MS = 15_000;
 const LINK_TOKEN = /^opsc_[A-Za-z0-9_-]{43}$/;

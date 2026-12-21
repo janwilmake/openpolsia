@@ -2,7 +2,10 @@
 // src/capabilities/social/x-engagement.ts): node scripts/check.mjs
 // x-engagement (also part of social and mcp). D1 on Node's SQLite, the
 // company tools on a fake company (app-fakes.ts), X mocked at fetch.
-// - The scopes asked on connect: like.read with the others, also with DMs.
+// - The scopes asked on connect: like.read for all but an invited
+//   colleague, also with DMs (the sign-in itself: social-team-test).
+// - The post read first: whose it is by its author_id (not a handle in the
+//   link), a list X counts as empty not asked, a post that isn't there.
 // - A post's link or id read (x.com, twitter.com, /i/web/status), others refused.
 // - The answer: one page of each list (max_results 100, the user.fields
 //   asked), the people one line each, most followers first, inside the
@@ -12,10 +15,17 @@
 //   with the step to connect X again.
 // - Another account's post: likes not asked (X shows them only to the author).
 // - X's errors as one line: a rate limit with retryAfter, credits run out,
-//   the monthly cap, a post that isn't there, a refusal; nothing more asked.
-// - Whose connection: the company's own, the caller's own personal one;
-//   never a colleague's or another member's own.
-// - The day's reads: a whole page reserved, what X didn't return given back.
+//   the monthly cap, a post that isn't there, a refusal (our app's own
+//   before a missing permission); nothing more asked, a list read before
+//   kept with the line, its retryAfter and notes. Our own words, never
+//   "approve again".
+// - Whose connection: the company's own (also a person's connection
+//   standing in for it), the caller's own personal one; never a
+//   colleague's or another member's own.
+// - A 401: the token renewed once, the read sent again.
+// - The day: calls and profiles per X account and per owner, profiles for
+//   the platform; a whole page reserved, what X didn't return given back,
+//   nothing kept of a reservation that didn't fit.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,7 +33,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { SOCIAL_SCOPES, saveAccount, xScopes, type Answer } from "../src/capabilities/social/social";
-import { X_LIKES_RECONNECT, X_PEOPLE_FIELDS, X_PEOPLE_PAGE, peopleLines, xPeople, xPeopleProblem, xPostRef } from "../src/capabilities/social/x-engagement";
+import { X_ENGAGEMENT_CALLS_PER_DAY, X_LIKES_RECONNECT, X_PEOPLE_FIELDS, X_PEOPLE_PAGE, X_PEOPLE_PLATFORM_PER_DAY, X_PEOPLE_READS_PER_DAY, peopleLines, plainLine, xEngagementTools, xPeople, xPeopleProblem, xPostRef } from "../src/capabilities/social/x-engagement";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -104,19 +114,33 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   seen.push({ url, auth: req.headers.get("authorization") || "" });
   const list = url.pathname.match(/\/2\/tweets\/\d+\/(liking_users|retweeted_by)$/)?.[1];
   if (list && answer[list]) return answer[list]();
+  if (/^\/2\/tweets\/\d+$/.test(url.pathname)) return answer.post();
   if (url.pathname === "/2/oauth2/token") return Response.json({ access_token: "xat-renewed", refresh_token: "xrt-renewed", expires_in: 7200 });
   return new Response("not mocked: " + req.url, { status: 500 });
 }) as typeof fetch;
+/** The lists read (the post's own read apart) */
 const reads = () => seen.filter((s) => /liking_users|retweeted_by/.test(s.url.pathname)).map((s) => s.url.pathname.split("/").pop());
+const postReads = () => seen.filter((s) => /^\/2\/tweets\/\d+$/.test(s.url.pathname));
+let author = "42";
+let metrics: Record<string, number> = { like_count: 2, retweet_count: 1 };
 const reset = () => {
   seen.length = 0;
+  author = "42";
+  metrics = { like_count: 2, retweet_count: 1, reply_count: 0 };
+  // Each test its own day of caps
+  main.exec("DELETE FROM daily_cap");
   answer = {
+    post: () => Response.json({ data: { id: "1869999999999999999", text: "hi", author_id: author, public_metrics: metrics } }),
     liking_users: () => Response.json({ data: [user("small", 5), user("big", 12_500, { verified: true })], meta: { result_count: 2 } }),
     retweeted_by: () => Response.json({ data: [user("rt_one", 40)], meta: { result_count: 1, next_token: "7140dibdnow9c7btw4" } })
   };
 };
+const day = new Date().toISOString().slice(0, 10);
+const capN = (k: string) => Number(q(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`, day, k)[0]?.n ?? 0);
+const setCap = (k: string, n: number) => main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?) ON CONFLICT(day, kind) DO UPDATE SET n = excluded.n`).run(day, k, n);
 const fresh = { expiresAt: Date.now() + 3600_000 };
-const ALL = "tweet.read tweet.write users.read offline.access media.write like.read";
+const BASE = "tweet.read tweet.write users.read offline.access media.write";
+const ALL = `${BASE} like.read`;
 
 const own = await saveAccount(env, "c1", "x", { profile: { id: "42", handle: "acme" }, tokens: { access: "xat-secret-acme", refresh: "xrt-secret-acme", scopes: ALL, ...fresh }, grantId: "g1", connectedBy: "u1" });
 assert.ok(!("error" in own));
@@ -124,10 +148,13 @@ const setScopes = (s: string | null) => main.prepare(`UPDATE social_account SET 
 
 // ---------- What is asked on connect ----------
 
-await test("connect asks like.read with X's other scopes, also with DMs on; the rest unchanged", () => {
-  assert.equal(SOCIAL_SCOPES.x, "tweet.read tweet.write users.read offline.access media.write like.read");
-  assert.ok(xScopes({ X_CHAT_KEYS: "k", X_CHAT_KEY_VERSION: "1", X_CHAT_OWNER_ID: "1", X_CHAT_APP_ID: "1" } as any, true).split(" ").includes("like.read"));
-  assert.equal(xScopes({}, false), SOCIAL_SCOPES.x);
+await test("connect asks like.read with X's other scopes for the company's own and a person's own, also with DMs on; never of an invited colleague", () => {
+  assert.equal(SOCIAL_SCOPES.x, BASE);
+  assert.equal(xScopes({}, true), ALL);
+  assert.equal(xScopes({}, false), ALL, "a person's own or a contributor's: likes, no DMs");
+  assert.equal(xScopes({}, false, false), BASE, "an invited colleague: neither");
+  const dms = { X_CHAT_KEYS: "A".repeat(86) + "==", X_CHAT_KEY_VERSION: "1", X_CHAT_OWNER_ID: "1", X_CHAT_APP_ID: "2" } as any;
+  assert.equal(xScopes(dms, true), `${ALL} dm.read dm.write`);
 });
 
 // ---------- Reading the post ----------
@@ -166,32 +193,49 @@ await test("X's errors as one line of ours: rate limit (retryAfter), credits, mo
   assert.match(xPeopleProblem(ans(429, { title: "UsageCapExceeded", type: "https://api.twitter.com/2/problems/usage-capped" }), "likes", { scopes: ALL })!.error, /monthly X limit/);
   assert.match(xPeopleProblem(ans(402, { title: "CreditsDepleted" }), "likes", { scopes: ALL })!.error, /X credits ran out/);
   assert.match(xPeopleProblem(ans(404), "reposts", { scopes: ALL })!.error, /no post with this id/);
-  assert.match(xPeopleProblem(ans(200, { errors: [{ type: "https://api.twitter.com/2/problems/resource-not-found", title: "Not Found Error" }] }), "reposts", { scopes: ALL })!.error, /no post with this id/);
-  const old = xPeopleProblem(ans(403, { title: "Forbidden" }), "likes", { scopes: null })!;
-  assert.equal(old.error, X_LIKES_RECONNECT);
-  assert.ok(old.reconnect && !old.stop);
-  assert.match(xPeopleProblem(ans(403, { title: "Forbidden" }), "likes", { scopes: ALL })!.error, /only to the account that posted it/);
-  assert.match(xPeopleProblem(ans(403), "reposts", { scopes: null })!.error, /protected account/);
-  assert.match(xPeopleProblem(ans(403, { title: "Client Forbidden", type: "https://api.twitter.com/2/problems/client-forbidden" }), "reposts", { scopes: ALL })!.error, /on our side/);
+  assert.match(xPeopleProblem(ans(200, { errors: [{ type: "https://api.twitter.com/2/problems/resource-not-found", title: "Not Found Error" }] }), "post", { scopes: ALL })!.error, /no post with this id/);
+  assert.ok(xPeopleProblem(ans(403), "post", { scopes: ALL })!.stop, "the post refused: nothing more");
   assert.match(xPeopleProblem(ans(0), "reposts", { scopes: ALL })!.error, /didn't answer/);
   assert.equal(xPeopleProblem(ans(200, { meta: { result_count: 0 } }), "likes", { scopes: ALL }), null);
   // Never X's own text
   assert.doesNotMatch(xPeopleProblem(ans(500, { detail: "internal secret detail" }), "likes", { scopes: ALL })!.error, /secret/);
 });
 
+await test("a 403 on likes: our app's own refusal and a post that isn't the author's come before the missing permission, also with scopes not stored", () => {
+  const forbidden = { title: "Client Forbidden", type: "https://api.twitter.com/2/problems/client-forbidden", reason: "client-not-enrolled" };
+  for (const scopes of [null, BASE, ALL]) {
+    const ours = xPeopleProblem(ans(403, forbidden), "likes", { scopes })!;
+    assert.match(ours.error, /on our side/, String(scopes));
+    assert.equal(ours.reconnect, undefined);
+    const author = xPeopleProblem(ans(403, { title: "Forbidden", detail: "You are not the author of this Tweet." }), "likes", { scopes })!;
+    assert.match(author.error, /only to the account that posted it/, String(scopes));
+    assert.equal(author.reconnect, undefined);
+  }
+  for (const scopes of [null, BASE]) assert.equal(xPeopleProblem(ans(403, { title: "Forbidden" }), "likes", { scopes })!.error, X_LIKES_RECONNECT, String(scopes));
+  assert.equal(xPeopleProblem(ans(403, { title: "Forbidden", detail: "Missing required scope like.read" }), "likes", { scopes: ALL })!.error, X_LIKES_RECONNECT);
+  assert.match(xPeopleProblem(ans(403, { title: "Forbidden" }), "likes", { scopes: ALL })!.error, /protected/);
+  assert.match(xPeopleProblem(ans(403), "reposts", { scopes: null })!.error, /protected account/);
+});
+
+await test("our own words: never approve again (accessToken's lines are for posts)", () => {
+  assert.equal(plainLine("X is being renewed right now. Approve again in a minute."), "X is being renewed right now. Try again in a minute.");
+  assert.equal(plainLine("The X connection stopped working: the founder connects it again (connectSocial), then approves again."), "The X connection stopped working: the founder connects it again (connectSocial), then asks again.");
+});
+
 // ---------- The tool ----------
 
-await test("both lists, one page each with the fields asked, with the account's token; people inside the untrusted markers; more when X has more; no token in the answer", async () => {
+await test("the post first, then both lists, one page each with the fields asked, with the account's token; people inside the untrusted markers; more when X has more; no token in the answer", async () => {
   reset();
   const r = await tool({ post: "https://x.com/acme/status/1869999999999999999" });
   assert.equal(r.isError, false, r.text);
-  assert.deepEqual(reads(), ["retweeted_by", "liking_users"]);
-  for (const s of seen) {
+  assert.deepEqual(seen.map((s) => s.url.pathname.split("/").pop()), ["1869999999999999999", "retweeted_by", "liking_users"]);
+  assert.equal(postReads()[0].url.searchParams.get("tweet.fields"), "author_id,public_metrics");
+  for (const s of seen.filter((s) => /liking_users|retweeted_by/.test(s.url.pathname))) {
     assert.equal(s.url.searchParams.get("max_results"), String(X_PEOPLE_PAGE));
     assert.equal(s.url.searchParams.get("user.fields"), X_PEOPLE_FIELDS);
-    assert.equal(s.auth, "Bearer xat-secret-acme");
     assert.match(s.url.pathname, /^\/2\/tweets\/1869999999999999999\//);
   }
+  assert.ok(seen.every((s) => s.auth === "Bearer xat-secret-acme"));
   assert.equal(r.json.post, "https://x.com/acme/status/1869999999999999999");
   assert.equal(r.json.account, `x:${(own as any).key}`);
   assert.equal(r.json.likedBy.count, 2);
@@ -201,16 +245,56 @@ await test("both lists, one page each with the fields asked, with the account's 
   assert.match(r.json.repostedBy.more, /more than 100/);
   assert.equal(r.json.likedBy.more, undefined);
   assert.equal(r.json.notes, undefined);
+  assert.equal(r.json.problem, undefined);
   assert.doesNotMatch(r.text, /xat-|xrt-|secret-acme/);
 });
 
-await test("the day's reads: a whole page reserved per list, what X didn't return given back", async () => {
-  const day = new Date().toISOString().slice(0, 10);
-  const n = (k: string) => Number(q(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`, day, k)[0]?.n ?? 0);
-  const before = [n("x_people:c1"), n("x_people")];
+await test("the tool says the follow-up is on X, not a lookup elsewhere", async () => {
+  const d = String(xEngagementTools(mcpContext(deps() as any, caller)).postEngagement.description);
+  assert.match(d, /follow up with on X itself/);
+  assert.match(d, /Not for looking these people up elsewhere or matching them with data from outside X/);
+});
+
+await test("a list X counts as empty isn't asked", async () => {
+  reset();
+  metrics = { like_count: 0, retweet_count: 3 };
+  const r = await tool({ post: "1869999999999999999" });
+  assert.deepEqual(reads(), ["retweeted_by"]);
+  assert.deepEqual(r.json.likedBy, { count: 0, people: "nobody yet" });
+});
+
+await test("the day: calls and profiles per X account and per owner, profiles for the platform; a whole page reserved, what X didn't return given back", async () => {
   reset();
   await tool({ post: "1869999999999999999" });
-  assert.deepEqual([n("x_people:c1") - before[0], n("x_people") - before[1]], [3, 3], "2 likes + 1 repost");
+  assert.equal(capN("x_engagement:c1:42"), 1);
+  assert.equal(capN("x_engagement_acct:u1"), 1);
+  for (const k of ["x_people:c1:42", "x_people_acct:u1", "x_people"]) assert.equal(capN(k), 3, `${k}: 2 likes + 1 repost`);
+  assert.equal(capN("x_read:c1"), 1, "the post: one post read");
+  assert.equal(capN("x_engagement:c1"), 0, "nothing per company: an owner's companies share");
+});
+
+await test("the calls' day: full for the X account, or for the owner's companies; refused before X is asked, nothing else taken", async () => {
+  for (const k of ["x_engagement:c1:42", "x_engagement_acct:u1"]) {
+    reset();
+    setCap(k, X_ENGAGEMENT_CALLS_PER_DAY);
+    const r = await tool({ post: "1869999999999999999" });
+    assert.match(r.json.error, /30 reads of who liked and reposted today/, k);
+    assert.equal(seen.length, 0, k);
+    assert.equal(capN(k === "x_engagement:c1:42" ? "x_engagement_acct:u1" : "x_engagement:c1:42"), 0, `${k}: the other key not kept`);
+  }
+});
+
+await test("the profiles' day: full for the account or the owner (or the platform): the list says so, the keys that had room are given back", async () => {
+  for (const [k, limit] of [["x_people:c1:42", X_PEOPLE_READS_PER_DAY], ["x_people_acct:u1", X_PEOPLE_READS_PER_DAY], ["x_people", X_PEOPLE_PLATFORM_PER_DAY]] as const) {
+    reset();
+    setCap(k, limit - 50);
+    const r = await tool({ post: "1869999999999999999" });
+    assert.deepEqual(reads(), [], k);
+    assert.match(r.json.likedBy.note, /profiles read today/, k);
+    assert.match(r.json.repostedBy.note, /profiles read today/, k);
+    for (const other of ["x_people:c1:42", "x_people_acct:u1", "x_people"].filter((o) => o !== k)) assert.equal(capN(other), 0, `${k} full: ${other} given back`);
+    assert.equal(capN(k), limit - 50);
+  }
 });
 
 await test("only: one list, half the reads", async () => {
@@ -222,7 +306,7 @@ await test("only: one list, half the reads", async () => {
 });
 
 await test("a connection from before like.read (stored scopes): likes not asked, the reposters come, with the step to connect X again", async () => {
-  setScopes("tweet.read tweet.write users.read offline.access media.write");
+  setScopes(BASE);
   reset();
   const r = await tool({ post: "1869999999999999999" });
   assert.equal(r.isError, false, r.text);
@@ -234,22 +318,36 @@ await test("a connection from before like.read (stored scopes): likes not asked,
   setScopes(ALL);
 });
 
-await test("a connection whose scopes weren't stored: X's 403 on likes says it; the reposters still come", async () => {
+await test("a connection whose scopes weren't stored: X's 403 on likes of its own post says it; the reposters still come; our app's own 403 doesn't", async () => {
   setScopes(null);
   reset();
   answer.liking_users = () => Response.json({ title: "Forbidden", type: "about:blank", status: 403 }, { status: 403 });
-  const r = await tool({ post: "1869999999999999999" });
+  let r = await tool({ post: "1869999999999999999" });
   assert.deepEqual(reads(), ["retweeted_by", "liking_users"]);
   assert.equal(r.json.repostedBy.count, 1);
   assert.equal(r.json.likedBy.note, X_LIKES_RECONNECT);
+  reset();
+  answer.liking_users = () => Response.json({ title: "Client Forbidden", type: "https://api.twitter.com/2/problems/client-forbidden", reason: "client-not-enrolled" }, { status: 403 });
+  r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.json.repostedBy.count, 1, "the reposters read before stay");
+  assert.match(r.json.likedBy.note, /on our side/);
+  assert.match(r.json.problem, /on our side/);
+  assert.equal(r.json.notes, undefined);
   setScopes(ALL);
 });
 
-await test("another account's post: likes not asked (X shows them only to the author), the reposters come", async () => {
+await test("whose post: by its author_id, not the link's handle: another account's post (any link) has no likes asked; the account's own under an old handle does", async () => {
   reset();
-  const r = await tool({ post: "https://x.com/someone_else/status/1869999999999999999" });
+  author = "777";
+  let r = await tool({ post: "https://x.com/acme/status/1869999999999999999" });
   assert.deepEqual(reads(), ["retweeted_by"]);
-  assert.match(r.json.likedBy.note, /only to the account that posted it: this post is @someone_else's, not @acme's/);
+  assert.match(r.json.likedBy.note, /only to the account that posted it, and this post isn't @acme's/);
+  assert.equal(r.json.repostedBy.count, 1);
+  reset();
+  r = await tool({ post: "https://x.com/acme_old_name/status/1869999999999999999" });
+  assert.deepEqual(reads(), ["retweeted_by", "liking_users"]);
+  assert.equal(r.json.likedBy.count, 2);
+  assert.equal(r.json.post, "https://x.com/acme/status/1869999999999999999", "the account's handle now");
 });
 
 await test("X's errors stop the call with one line: a rate limit (retryAfter), credits, a post that isn't there; nothing else asked", async () => {
@@ -265,16 +363,31 @@ await test("X's errors stop the call with one line: a rate limit (retryAfter), c
   assert.match(r.json.error, /X credits ran out/);
   assert.doesNotMatch(r.text, /enrolled/);
   reset();
-  answer.retweeted_by = () => Response.json({ errors: [{ type: "https://api.twitter.com/2/problems/resource-not-found", title: "Not Found Error", detail: "Could not find tweet" }] });
+  answer.post = () => Response.json({ errors: [{ type: "https://api.twitter.com/2/problems/resource-not-found", title: "Not Found Error", detail: "Could not find tweet" }] });
   r = await tool({ post: "1869999999999999999" });
   assert.match(r.json.error, /no post with this id/);
-  assert.deepEqual(reads(), ["retweeted_by"]);
-  // Reposters read, then likes rate limited: the reposters kept, likes say why
+  assert.deepEqual(reads(), [], "no list asked after the post");
+});
+
+await test("a later error keeps what was read: the reposters, the line, its retryAfter; a stop before any list keeps why likes weren't asked and the notes", async () => {
   reset();
   answer.liking_users = () => Response.json({ title: "Too Many Requests" }, { status: 429, headers: { "retry-after": "120" } });
-  r = await tool({ post: "1869999999999999999" });
+  let r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.isError, false, r.text);
   assert.equal(r.json.repostedBy.count, 1);
   assert.match(r.json.likedBy.note, /about 2 minutes/);
+  assert.match(r.json.problem, /about 2 minutes/);
+  assert.equal(r.json.retryAfter, 120);
+  // An old connection, and the reposters rate limited: the line, and the step to connect X again
+  setScopes(BASE);
+  reset();
+  answer.retweeted_by = () => Response.json({ title: "Too Many Requests" }, { status: 429, headers: { "retry-after": "60" } });
+  r = await tool({ post: "1869999999999999999" });
+  assert.match(r.json.error, /limiting these reads/);
+  assert.equal(r.json.retryAfter, 60);
+  assert.equal(r.json.likedBy.note, X_LIKES_RECONNECT);
+  assert.match(r.json.notes.join(" "), /connectSocial x/);
+  setScopes(ALL);
 });
 
 await test("a wrong post or account is refused before X is asked", async () => {
@@ -282,30 +395,68 @@ await test("a wrong post or account is refused before X is asked", async () => {
   assert.match((await tool({ post: "https://example.com/x" })).json.error, /X post's link/);
   assert.match((await tool({ post: "1", account: "linkedin:3fa9c2d1e0" })).json.error, /an X account's id/);
   assert.match((await tool({ post: "1", account: "x:0000000000" })).json.error, /No such X account/);
-  assert.deepEqual(reads(), []);
+  assert.equal(seen.length, 0);
 });
 
-await test("whose connection: never a colleague's or another member's own; the caller's own personal one, yes", async () => {
-  const colleague = (await saveAccount(env, "c1", "x", { profile: { id: "43", handle: "colleague" }, tokens: { access: "xat-c", scopes: ALL, ...fresh }, grantId: "g1", owner: { kind: "colleague", label: "Bob", email: null, inviteId: "inv1" } })) as any;
-  const anns = (await saveAccount(env, "user:u2", "x", { profile: { id: "44", handle: "ann" }, tokens: { access: "xat-ann", scopes: ALL, ...fresh }, grantId: "g2", owner: { kind: "user" } })) as any;
-  const mine = (await saveAccount(env, "user:u1", "x", { profile: { id: "45", handle: "founder" }, tokens: { access: "xat-mine", scopes: ALL, ...fresh }, grantId: "g1", owner: { kind: "user" } })) as any;
+const colleague = (await saveAccount(env, "c1", "x", { profile: { id: "43", handle: "colleague" }, tokens: { access: "xat-c", scopes: BASE, ...fresh }, grantId: "g1", owner: { kind: "colleague", label: "Bob", email: null, inviteId: "inv1" } })) as any;
+const anns = (await saveAccount(env, "user:u2", "x", { profile: { id: "44", handle: "ann" }, tokens: { access: "xat-ann", scopes: ALL, ...fresh }, grantId: "g2", owner: { kind: "user" } })) as any;
+const mine = (await saveAccount(env, "user:u1", "x", { profile: { id: "45", handle: "founder" }, tokens: { access: "xat-mine", scopes: ALL, ...fresh }, grantId: "g1", owner: { kind: "user" } })) as any;
+
+await test("whose connection: never a colleague's or another member's own; the caller's own personal one, yes, its day counted once for all its companies", async () => {
   reset();
   assert.match((await tool({ post: "1", account: `x:${colleague.key}` })).json.error, /Bob's own: who liked or reposted its posts is theirs to see/);
   assert.match((await tool({ post: "1", account: `x:${anns.key}` })).json.error, /Ann's own: .*Ann can ask their own AI/);
-  assert.deepEqual(reads(), []);
-  const r = await tool({ post: "https://x.com/founder/status/1", account: `x:${mine.key}` });
+  assert.equal(seen.length, 0);
+  author = "45";
+  const r = await tool({ post: "https://x.com/founder/status/1869999999999999999", account: `x:${mine.key}` });
   assert.equal(r.isError, false, r.text);
   assert.equal(r.json.likedBy.count, 2);
   assert.ok(seen.every((s) => s.auth === "Bearer xat-mine"));
+  assert.equal(capN("x_engagement:user:u1:45"), 1);
+  assert.equal(capN("x_people:user:u1:45"), 3);
+  assert.equal(capN("x_read:user:u1"), 1);
 });
 
-await test("a connection that stopped (reconnect): said at once, X not asked", async () => {
+await test("a person's connection standing in for the company's own (the same X account; the company's stopped): it reads", async () => {
+  const standIn = (await saveAccount(env, "user:u2", "x", { profile: { id: "42", handle: "acme" }, tokens: { access: "xat-ann-acme", scopes: ALL, ...fresh }, grantId: "g2", owner: { kind: "user" } })) as any;
+  assert.ok(!("error" in standIn), JSON.stringify(standIn));
+  main.prepare(`UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'c1' AND account_id = '42'`).run();
+  reset();
+  const r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.json.likedBy.count, 2);
+  assert.ok(seen.every((s) => s.auth === "Bearer xat-ann-acme"), "the standing-in connection's token");
+  main.prepare(`UPDATE social_account SET last_error = NULL WHERE company_id = 'c1' AND account_id = '42'`).run();
+  main.prepare(`DELETE FROM social_account WHERE company_id = 'user:u2' AND account_id = '42'`).run();
+});
+
+await test("a connection that stopped (reconnect): said at once in our own words, X not asked", async () => {
   main.prepare(`UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'c1' AND account_id = '42'`).run();
   reset();
   const r = await tool({ post: "1" });
   assert.match(r.json.error, /connects it again \(connectSocial\), then asks again/);
-  assert.deepEqual(reads(), []);
+  assert.doesNotMatch(r.text, /approve/i);
+  assert.equal(seen.length, 0);
   main.prepare(`UPDATE social_account SET last_error = NULL WHERE company_id = 'c1' AND account_id = '42'`).run();
+});
+
+await test("a 401: the token renewed once, the read sent again with the new one", async () => {
+  reset();
+  let first = true;
+  answer.post = () => {
+    if (first) {
+      first = false;
+      return Response.json({ title: "Unauthorized" }, { status: 401 });
+    }
+    return Response.json({ data: { id: "1869999999999999999", author_id: "42", public_metrics: { like_count: 2, retweet_count: 1 } } });
+  };
+  const r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(seen.map((s) => s.url.pathname.split("/").pop()), ["1869999999999999999", "token", "1869999999999999999", "retweeted_by", "liking_users"]);
+  assert.equal(seen[0].auth, "Bearer xat-secret-acme");
+  assert.ok(seen.slice(2).every((s) => s.auth === "Bearer xat-renewed"));
+  assert.equal(r.json.likedBy.count, 2);
+  assert.doesNotMatch(r.text, /xat-|xrt-/);
 });
 
 await test("X off (no app keys): not available", async () => {
