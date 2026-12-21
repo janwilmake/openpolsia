@@ -39,6 +39,7 @@ import { teamLinksOff } from "./team-shrank";
 import type { Env } from "./types";
 import { AI_ACCESS_LABEL, ROUTINE_WAIT, SHARING_FIRST } from "./ai-access-text";
 import { isSharing } from "../capabilities/payments/stripe-sharing";
+import { companyDo } from "./company-region";
 
 export { AI_ACCESS_LABEL, closedLine, managedRefusal } from "./ai-access-text";
 
@@ -110,7 +111,7 @@ export async function setAiAccess(env: Env, companyId: string, on: boolean, by: 
       .run()
       .catch((e) => console.log("ai access: routine triggers not freed", String(e).slice(0, 120)));
   await recordAudit(env.DB, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, action: AI_ACCESS_ACTION, detail: on ? "on" : "off" });
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { teamNote(text: string): Promise<void> };
+  const stub = companyDo(env, companyId) as unknown as { teamNote(text: string): Promise<void> };
   await stub
     .teamNote(`${by.email || "Someone"} turned ${on ? "on" : "off"} "${AI_ACCESS_LABEL}"${on ? ": only connections through the company's Claude organisation reach it now." : "."}`)
     .catch((e: unknown) => console.log("ai access: team note failed", String(e).slice(0, 120)));
