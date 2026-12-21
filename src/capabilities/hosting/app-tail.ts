@@ -16,6 +16,7 @@ import { APP_LIMITS, cpuPart, stoppedText, type AppEnv, type SandboxCpu } from "
 import { appEdge } from "./app-edge";
 import { OP_HEADER } from "./runtime-api";
 import { usageBuffer, companySink } from "../../platform/usage";
+import { regionEnv } from "../../platform/region-files";
 
 export interface AppTailProps extends SandboxCpu {
   companyId: string;
@@ -54,6 +55,10 @@ export function cutOffs(events: unknown): { why: "cpu" | "memory"; cpuTime: numb
 }
 
 export class AppTail extends WorkerEntrypoint<Env, AppTailProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   async tail(events: unknown[]): Promise<void> {
     firstHere();
     const p = (this.ctx.props || {}) as Partial<AppTailProps>;

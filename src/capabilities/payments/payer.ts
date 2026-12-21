@@ -34,6 +34,7 @@ import { usageMarkupOn, usageMarkupStart } from "../../platform/usage";
 import { sendPlatformEmail } from "../email/mail";
 import { ARRANGEMENT_SQL, PAYER_GRACE_DAYS, payerOf, payerTables, payersOn, payersReady } from "./payer-of";
 import { AVAILABLE_SQL, WALLET, companyCap, money, walletNumbers, walletSettings } from "./wallet";
+import { companyDo } from "../../platform/company-region";
 
 type MarkupEnv = Partial<Pick<Env, "USAGE_MARKUP_FROM" | "PRICING_V3_BILLING_FROM">>;
 export type PayerCtx = Pick<Env, "DB" | "COMPANY_DO"> & Partial<Pick<Env, "RESEND_API_KEY" | "TEAM_PAYER">> & MarkupEnv;
@@ -66,7 +67,7 @@ const id = () => crypto.randomUUID();
 async function tell(env: PayerCtx, companyId: string): Promise<boolean> {
   for (let i = 0; i < 2; i++) {
     try {
-      await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appPayerChanged(): Promise<unknown> }).appPayerChanged();
+      await (companyDo(env, companyId) as unknown as { appPayerChanged(): Promise<unknown> }).appPayerChanged();
       return true;
     } catch (e) {
       console.error("payer: company not told", String((e as Error)?.message || e).slice(0, 160));

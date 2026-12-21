@@ -4,6 +4,7 @@
 // second part (late-part.ts); serving an app needs none.
 
 import { one, prefixEnd, type FileIndexDoor, type FileIndexOp, type FileTotals, type LocalFileRows, type RecountAnswer } from "./file-index";
+import { companyDo } from "../../platform/company-region";
 
 /** The ops on the DO's rows that LocalFileRows.run leaves to this part. */
 export function coldLocal(rows: LocalFileRows, op: FileIndexOp): unknown {
@@ -49,7 +50,7 @@ export function coldLocal(rows: LocalFileRows, op: FileIndexOp): unknown {
 // ---------- The admin's backfill and check of file_total (admin.ts) ----------
 
 type Env = { DB: D1Database; COMPANY_DO: DurableObjectNamespace };
-const door = (env: Env, id: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as FileIndexDoor;
+const door = (env: Env, id: string) => companyDo(env, id) as unknown as FileIndexDoor;
 
 /** Each of these companies' objects writes its totals to file_total now.
  *  noObject: no index there (a deleted company). */

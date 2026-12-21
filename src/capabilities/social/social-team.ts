@@ -72,6 +72,7 @@ import {
   type AccountRow,
   type SocialNetwork
 } from "./social";
+import { companyDo } from "../../platform/company-region";
 
 export const INVITE_PATH = "/connect/invite/";
 export const APPROVE_PATH = "/connect/approve/";
@@ -525,7 +526,7 @@ export async function handleTeamLink(request: Request, env: Env, ctx: Pick<Execu
   }
   const co = { id: company.id, slug: String(company.slug || ""), name: String(company.name) };
   const rows = await personAccounts(env.DB, secret, co.id, f.p);
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(co.id)) as unknown as TeamStub;
+  const stub = companyDo(env, co.id) as unknown as TeamStub;
   const who = cleanLabel(rows[0]?.label) || "A colleague";
   const leave = await leaveUrl(secret, url.origin, co.id, f.p);
   const note = (what: string) => ctx.waitUntil(stub.mcpAccountNote(what).catch((e) => console.error("social note failed", String((e as Error)?.name || "error").slice(0, 60))));
@@ -621,7 +622,7 @@ export async function waitingForColleague(env: Env, origin: string, inv: InviteR
   if (!rows.length) return [];
   const company = await env.DB.prepare(`SELECT id, slug, name FROM "company" WHERE id = ?`).bind(inv.company_id).first<{ id: string; slug: string | null; name: string }>();
   if (!company) return [];
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(inv.company_id)) as unknown as TeamStub;
+  const stub = companyDo(env, inv.company_id) as unknown as TeamStub;
   const cards = await stub.socialColleagueCards({ id: company.id, slug: String(company.slug || ""), name: String(company.name) }, rows.map(accountChannel)).catch(() => []);
   return Promise.all(cards.map(async (c) => ({ title: c.title, url: await approvalUrl(env.BETTER_AUTH_SECRET, origin, inv.company_id, c.id, person) })));
 }

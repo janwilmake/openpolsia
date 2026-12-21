@@ -29,6 +29,7 @@ import { isAutomatedEmail } from "../../platform/cards";
 import { isFromOwner, ownAddresses, type InboundMail } from "./inbound-mail";
 import { addressIn, replyFromFor, sendCompanyEmail, sendPlatformEmail, type MailSender } from "./mail";
 import { followUrl, isReplyProof } from "./owner-mail";
+import { companyDo } from "../../platform/company-region";
 
 /** Emails to the owner a company and day about a reply that wasn't sent */
 export const TOLD_PER_DAY = 5;
@@ -135,7 +136,7 @@ type ReplyEnv = Pick<Env, "DB" | "COMPANY_DO" | "RESEND_API_KEY" | "BETTER_AUTH_
 export async function handleOwnerReply(env: ReplyEnv, company: Pick<Company, "id" | "slug" | "user_id" | "name"> & { brand?: string | null }, mail: InboundMail, tag: { code: string; proof: string }): Promise<string> {
   const own = await ownAddresses(env.DB, company);
   if (isAutomatedEmail(mail.headers, mail.envelopeFrom ?? addressIn(mail.from), own, mail.subject)) return "automated: dropped";
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { ownerReply: (c: { id: string; slug: string; name: string }, r: { code: string; proof: string; text: string; check?: boolean }) => Promise<OwnerReplyOutcome> };
+  const stub = companyDo(env, company.id) as unknown as { ownerReply: (c: { id: string; slug: string; name: string }, r: { code: string; proof: string; text: string; check?: boolean }) => Promise<OwnerReplyOutcome> };
   const who = { id: company.id, slug: String(company.slug), name: company.name };
   const proven = await stub.ownerReply(who, { code: tag.code, proof: tag.proof, text: "", check: true });
   if ("why" in proven && proven.why === "proof") return "no email has this proof: dropped";

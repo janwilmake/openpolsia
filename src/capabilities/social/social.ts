@@ -172,6 +172,7 @@ import {
   unipileOffer,
   unipilePublish
 } from "./unipile";
+import { companyDo } from "../../platform/company-region";
 
 export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon", ...MORE_NETWORKS] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
@@ -889,15 +890,18 @@ export const accountChannel = (row: Pick<AccountRow, "network" | "account_key">)
 export const accountPerson = (row: AccountRow): string | null =>
   row.owner_kind === "colleague" ? cleanLabel(row.label) || "colleague" : row.owner_kind === "user" ? cleanLabel(row.user_name) || cleanLabel(String(row.user_email || "").split("@")[0]) || "a member" : null;
 
-/** A post on somebody's own TikTok is theirs alone to approve: TikTok wants
- *  the person whose account it is to agree to each post. row: the account
+/** A post on somebody's own TikTok or YouTube is theirs alone to approve:
+ *  TikTok wants the person whose account it is to agree to each post, and
+ *  so does YouTube (Google's review, 21 Dec 2026: the channel owner approves
+ *  every upload). OWN_YES_NETWORKS. row: the account
  *  it goes out on; approver: the id of the user who approved it. Null: go
  *  ahead (they did, or it isn't a person's own TikTok). Checked before
  *  anything is posted or scheduled (socialPublisher cantPost) and again on
  *  the very account right before it posts (publishPost), so every way to
  *  approve passes it; an unknown approver is never the person. */
+export const OWN_YES_NETWORKS: readonly string[] = ["tiktok", "youtube"];
 export async function tiktokOwnYes(db: D1Database, companyId: string, row: AccountRow | null, approver: string | null | undefined): Promise<{ name: string; line: string } | null> {
-  const person = row?.network === "tiktok" ? userOfScope(row.company_id) : null;
+  const person = row && OWN_YES_NETWORKS.includes(row.network) ? userOfScope(row.company_id) : null;
   if (!row || !person || person === approver) return null;
   const name = accountPerson(row) || "a member";
   const role = (await db.prepare(`SELECT role FROM company_member WHERE company_id = ? AND user_id = ?`).bind(companyId, person).first<{ role: string }>().catch(() => null))?.role;
@@ -905,14 +909,16 @@ export async function tiktokOwnYes(db: D1Database, companyId: string, row: Accou
     role === "member"
       ? `${name} is a member here, and members can't approve posts: the owner makes them an admin first.`
       : `${name} does it with their own AI (listApprovals), which gives them the post's confirm link.`;
-  return { name, line: `Only ${name} can approve a post on ${name}'s own TikTok account. ${how}` };
+  const n = row.network === "youtube" ? "YouTube channel" : "TikTok account";
+  return { name, line: `Only ${name} can approve a post on ${name}'s own ${n}. ${how}` };
 }
 /** The same for the channels a card posts on. by: who proposed it; more: it goes to other networks too */
 export async function othersTiktok(db: D1Database, companyId: string, channels: string[], by: string | null | undefined, approver: string | null | undefined, more = channels.length > 1): Promise<{ name: string; line: string } | null> {
   for (const ch of channels) {
-    if (channelNetwork(ch) !== "tiktok") continue;
+    const net = channelNetwork(ch);
+    if (!net || !OWN_YES_NETWORKS.includes(net)) continue;
     const theirs = await tiktokOwnYes(db, companyId, await channelAccount(db, companyId, ch, by), approver);
-    if (theirs) return more ? { ...theirs, line: `${theirs.line} Its other networks wait with it: to post those now, propose a card without TikTok.` } : theirs;
+    if (theirs) return more ? { ...theirs, line: `${theirs.line} Its other networks wait with it: to post those now, propose a card without ${net === "youtube" ? "YouTube" : "TikTok"}.` } : theirs;
   }
   return null;
 }
@@ -2069,7 +2075,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     cantPost: async (channel, text, payload) => {
       const network = netOf(channel);
       if (!network) return null;
-      if (network === "tiktok") {
+      if (OWN_YES_NETWORKS.includes(network)) {
         const id = await companyId();
         const theirs = id && (await othersTiktok(env.DB, id, [channel], by, card?.approver, Array.isArray(payload.channels) && payload.channels.length > 1));
         if (theirs) return theirs.line;
@@ -2450,7 +2456,7 @@ interface CardsStub {
   socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: AccountsGone): Promise<number>;
   socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number>;
 }
-const cardsStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as CardsStub;
+const cardsStub = (env: Env, companyId: string) => companyDo(env, companyId) as unknown as CardsStub;
 /** Personal accounts no longer used in this company: the scheduled posts
  *  there that name them are cancelled, and the numbers read for their posts
  *  go (social-retention.ts). Also when the company still has another

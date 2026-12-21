@@ -87,6 +87,7 @@ import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletVie
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
 import { meterPhoneUsage } from "../capabilities/phone/phone";
 import { lastReconciledAt, raiseAllowed } from "./usage";
+import { companyDo } from "./company-region";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -274,7 +275,7 @@ async function companyStub(env: Env, id: string) {
     .bind(id, id)
     .first<any>();
   if (!company) return null;
-  return { company, stub: env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) };
+  return { company, stub: companyDo(env, company.id) };
 }
 
 /** Handles everything under /admin. Returns null for other paths. */
@@ -581,7 +582,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // time (?limit=1..200&after=<id>), one company's material, and the write
   if (path === "/admin/api/context/companies" && method === "GET") {
     await audit(env, actor, request);
-    const stubOf = (id: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as PassStub;
+    const stubOf = (id: string) => companyDo(env, id) as unknown as PassStub;
     try {
       return json(await passCompanies(env.DB, stubOf, { limit: Number(url.searchParams.get("limit")) || undefined, after: url.searchParams.get("after") || undefined }));
     } catch (e) {
@@ -737,7 +738,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const failed: string[] = [];
     for (const id of ids) {
       try {
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { repoIndexBackfill(): Promise<{ repos: number; apps?: number }> };
+        const stub = companyDo(env, id) as unknown as { repoIndexBackfill(): Promise<{ repos: number; apps?: number }> };
         const out = await stub.repoIndexBackfill();
         repos += out.repos;
         apps += out.apps || 0;
@@ -786,7 +787,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const failed: string[] = [];
     for (const id of ids) {
       try {
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { firmMdBackfill(): Promise<{ result: string; olderCopies: number }> };
+        const stub = companyDo(env, id) as unknown as { firmMdBackfill(): Promise<{ result: string; olderCopies: number }> };
         const out = await stub.firmMdBackfill();
         if (out.result === "renamed") renamed++;
         else if (out.result === "both") both.push(id);
@@ -851,7 +852,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const failed: string[] = [];
     for (const c of rows) {
       try {
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { appTrustDryRun(): Promise<unknown[]> };
+        const stub = companyDo(env, c.id) as unknown as { appTrustDryRun(): Promise<unknown[]> };
         const versions = await stub.appTrustDryRun();
         if (versions.length) companies.push({ ...c, versions });
       } catch (e) {
@@ -895,7 +896,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const failed: string[] = [];
     for (const id of ids) {
       try {
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { appRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> };
+        const stub = companyDo(env, id) as unknown as { appRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> };
         const r = await stub.appRuntimes();
         for (const [k, n] of Object.entries(r.runtimes)) versions[k] = (versions[k] || 0) + n;
         for (const [k, n] of Object.entries(r.moved)) moved[k] = (moved[k] || 0) + n;
@@ -1145,7 +1146,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await forgetSocialAccounts(env, row.id).catch((e) => console.log("eval company social accounts forget failed", String(e).slice(0, 120)));
     await forgetMeet(env, row.id).catch((e) => console.log("eval company meet forget failed", String(e).slice(0, 120)));
     await forgetAudit(env.DB, row.id).catch((e) => console.log("eval company audit forget failed", String(e).slice(0, 120)));
-    await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.id)).fetch(new Request("https://do/destroy", { method: "DELETE" }));
+    await companyDo(env, row.id).fetch(new Request("https://do/destroy", { method: "DELETE" }));
     await removeCompanyDomains(env, row.id, true).catch((e) => console.log("eval company domain release failed", String(e).slice(0, 120)));
     await removeMailDomain(env, row.id, true).catch((e) => console.log("eval company mail domain release failed", String(e).slice(0, 120)));
     await env.DB.batch([

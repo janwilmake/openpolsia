@@ -19,6 +19,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { ScopedFiles, FilesError, type FilesTier, type FilesEnv } from "../files/files";
 import { usageBuffer, companySink, type UsageMetric } from "../../platform/usage";
+import { regionEnv } from "../../platform/region-files";
 
 export interface AppFilesProps {
   companyId: string;
@@ -114,6 +115,10 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   private files(): ScopedFiles {
     const p = (this.ctx.props || {}) as Partial<AppFilesProps>;
     // Its size changes go to the company DO with the usage (billed at once)

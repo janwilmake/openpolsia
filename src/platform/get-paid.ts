@@ -30,6 +30,7 @@ import { GET_PAID_PATH, STEPS } from "./founder-step";
 import { nextLine, ROUTINES_LINE, ROUTINES_SCRIPT, type RoutinesButton } from "./pages/routines-button";
 import type { Brand } from "./brand";
 import { escapeHtml, type Env } from "./types";
+import { companyDo } from "./company-region";
 
 export { GET_PAID_PATH };
 
@@ -45,7 +46,7 @@ export async function aloneIn(env: Pick<Env, "DB" | "COMPANY_DO">, companyId: st
   // The MCP's rule (onlyItsOwner: members, accepted invites, an agent's
   // trial, a previous owner), from the company's own object; and nobody
   // invited now (they'd join a company selling through someone's account)
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { onlyItsOwner(): Promise<boolean> };
+  const stub = companyDo(env, companyId) as unknown as { onlyItsOwner(): Promise<boolean> };
   const [only, open] = await Promise.all([
     stub.onlyItsOwner().catch(() => false),
     env.DB.prepare(`SELECT 1 AS x FROM company_invite WHERE company_id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ? LIMIT 1`).bind(companyId, now).first().catch(() => ({ x: 1 }))

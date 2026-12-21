@@ -25,6 +25,7 @@ import { timingSafeEqual } from "../../platform/encode";
 import { companyInboxOn, inboxReads, inboxState, ingestSocialMessages, type InboxMessage } from "./inbox";
 import { inboxRowOf, messageOfWebhook } from "./inbox-unipile";
 import { UNIPILE_HOOK_PATH, UNIPILE_LABEL, UNIPILE_NOTIFY_PATH, activateUnipile, notifySignature, unipileAgain, unipileConfigured, unipileConnectOn, type UnipileRow } from "./unipile";
+import { companyDo } from "../../platform/company-region";
 
 /** Unipile's POSTs: the notify URL of a sign-in, and its webhooks. null:
  *  not one. ingest: the social inbox's (tests pass their own). */
@@ -138,6 +139,6 @@ async function accountStatus(env: Env, s: any): Promise<void> {
 
 async function note(env: Env, companyId: string, what: string): Promise<void> {
   try {
-    await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { mcpAccountNote(w: string): Promise<void> }).mcpAccountNote(what);
+    await (companyDo(env, companyId) as unknown as { mcpAccountNote(w: string): Promise<void> }).mcpAccountNote(what);
   } catch {}
 }

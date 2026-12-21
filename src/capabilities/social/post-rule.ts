@@ -14,7 +14,9 @@
 //   with "Confirm in the chat" on (confirm-in-chat.ts) their yes in the chat
 //   presses it. Also a post with no connected account (Mark as posted).
 // Never covered by the rule: TikTok (TikTok asks for the creator's consent
-// on each post, tiktokConsent), and any other account the owner didn't
+// on each post, tiktokConsent), YouTube (Google's review, 21 Dec 2026: the
+// channel owner approves every upload; still in RULE_NETWORKS because that
+// list is the frozen MCP schema's enum, ruleGap refuses it), and any other account the owner didn't
 // connect: the company's that someone else connected, a colleague's
 // (connectSocial invite) and every one through Unipile (a person's own login).
 //
@@ -74,6 +76,7 @@ export function cleanRuleInput(a: { networks?: unknown; maxPerDay?: unknown }): 
   const list = a.networks === undefined || a.networks === null ? [] : Array.isArray(a.networks) ? a.networks.map((n) => String(n).trim().toLowerCase()).filter(Boolean) : null;
   if (!list) return { error: "networks: a list, e.g. [\"linkedin\", \"x\"] (leave it out for every network)." };
   if (list.includes("tiktok")) return { error: "TikTok can't be in a posting rule: TikTok asks for the founder's own consent on each post." };
+  if (list.includes("youtube")) return { error: "YouTube can't be in a posting rule: the founder approves every YouTube upload themselves." };
   const bad = list.filter((n) => !RULE_NETWORKS.includes(n));
   if (bad.length) return { error: `networks: unknown ${bad.slice(0, 3).join(", ")}. One of ${RULE_NETWORKS.join(", ")}.` };
   let maxPerDay: number | null = null;
@@ -87,7 +90,9 @@ export function cleanRuleInput(a: { networks?: unknown; maxPerDay?: unknown }): 
 
 /** What a rule lets the AI do, in one line. */
 export function ruleText(r: { networks: string[]; maxPerDay: number | null }): string {
-  return `the owner's own AI may approve its own post cards on ${r.networks.length ? names(r.networks) : "every network but TikTok"}${r.maxPerDay ? `, at most ${r.maxPerDay} a day` : ""}, from the accounts the owner connected and the members' own, until the owner stops it (TikTok and any other account still need their own approval)`;
+  // A rule saved before 21 Dec may still name YouTube: ruleGap refuses it, so it isn't shown
+  const shown = r.networks.filter((n) => n !== "youtube");
+  return `the owner's own AI may approve its own post cards on ${r.networks.length ? (shown.length ? names(shown) : "no network") : "every network but TikTok and YouTube"}${r.maxPerDay ? `, at most ${r.maxPerDay} a day` : ""}, from the accounts the owner connected and the members' own, until the owner stops it (TikTok, YouTube and any other account still need their own approval)`;
 }
 
 /** The owner's click on the rule's confirm link (company-do.ts founderCardDeps). */
@@ -159,6 +164,7 @@ export async function ruleChannels(db: D1Database, companyId: string, ownerId: s
 export function ruleGap(r: PostRule, postsTo: string[], covered: string[]): string | null {
   const nets: string[] = networksOf(postsTo);
   if (nets.includes("tiktok")) return "a post on TikTok always needs the founder's own approval (TikTok asks for it on each post)";
+  if (nets.includes("youtube")) return "a video on YouTube always needs the founder's own approval (YouTube asks for it on each upload)";
   if (postsTo.some((ch) => !covered.includes(ch))) return "it posts on an account the owner didn't connect themselves (the company's that someone else connected, a colleague's, one connected by a social link or through Unipile, or one from before posting rules: the owner can connect it again), so the founder approves it";
   const out = r.networks.length ? nets.filter((n) => !r.networks.includes(n)) : [];
   if (out.length) return `the founder's posting rule doesn't cover ${names(out)}`;
@@ -202,7 +208,7 @@ export function postRuleCard(c: { sql: any; slug: SiteRef }, r: { networks: stri
       kind: "decision",
       title: "Let your AI approve its own posts",
       body: `Your connected AI asks: ${ruleText(r)}. Without it, each post waits for your own approval.`,
-      payload: { networks: r.networks.length ? names(r.networks) : "every network but TikTok", ...(r.maxPerDay ? { maxPerDay: r.maxPerDay } : {}), _action: POST_RULE_ACTION, _networks: r.networks, _maxPerDay: r.maxPerDay }
+      payload: { networks: r.networks.length ? names(r.networks) : "every network but TikTok and YouTube", ...(r.maxPerDay ? { maxPerDay: r.maxPerDay } : {}), _action: POST_RULE_ACTION, _networks: r.networks, _maxPerDay: r.maxPerDay }
     },
     "mcp",
     { allowAction: true }

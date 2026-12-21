@@ -31,6 +31,7 @@ import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
+import { companyDo } from "../../platform/company-region";
 
 /** The calls, and whether each writes. */
 export const APP_COMPANY_OPS = {
@@ -88,7 +89,7 @@ export async function appCompanyCall(env: Env, p: AppCompanyProps, creds: AppCom
   if (!p.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) return { error: "env.COMPANY isn't available for this app.", status: 503 };
   usageBuffer.add(companySink(env), p.companyId, p.app, "fetches", 1, waitUntil);
   try {
-    const door = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(p.companyId)) as unknown as AppCompanyDoor;
+    const door = companyDo(env, p.companyId) as unknown as AppCompanyDoor;
     return await door.appCompanyCall(p.app, p.env, creds, op, args);
   } catch (e) {
     console.error("app company call failed", op, String((e as Error)?.message || e).slice(0, 200));

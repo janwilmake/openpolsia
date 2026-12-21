@@ -32,9 +32,15 @@ import { build, type Metafile } from "esbuild";
 // 1318: the companies' own skills (21 Dec 2026): the company object's check
 // whether a skills/ document changed, so a visit doesn't load the second
 // part; the index itself and every skill file are behind late()
+// 1325: companies in the EU (research/eu-region.md): every company's object,
+// app object and file is reached through its region, so the region list
+// (company-region.ts: its background refresh, timeout and the colo's copy
+// for D1 outages), the company object's own region check and the files
+// router (region-files.ts) are in this part, as is each entry point's
+// regionEnv, 6 to 7 KB
 // (21 Dec 2026: app files with an ETag and a 304, file-tag.ts, 1 KB; the
 // texts of a budget alert, budget-alert.ts, went behind late(): 5 KB less)
-const MAX_FIRST_KB = 1318;
+const MAX_FIRST_KB = 1325;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 const MAX_DOOR_KB = 380;

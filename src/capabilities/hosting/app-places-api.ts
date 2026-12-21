@@ -23,6 +23,7 @@ import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import { capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { APP_PLACES_KEY, PLACES_LIMITS, PLACES_OFF } from "./app-places";
+import { companyDo } from "../../platform/company-region";
 
 /** Our mark-up, in basis points (Jan, 7 Dec 2026: 10% on every resold service). */
 export const PLACES_MARKUP_BPS = 1000;
@@ -148,7 +149,7 @@ interface PlacesHolds {
 }
 
 export function placesDeps(env: Env, p: PlacesCaller): PlacesDeps {
-  const company = () => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(p.companyId)) as unknown as PlacesHolds;
+  const company = () => companyDo(env, p.companyId) as unknown as PlacesHolds;
   return {
     key: env.GOOGLE_MAPS_KEY || undefined,
     db: env.DB,

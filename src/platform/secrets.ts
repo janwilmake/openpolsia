@@ -39,6 +39,7 @@
 import { b64url, fromB64url } from "./encode";
 import { APP_SETTINGS_FILES } from "../capabilities/hosting/runtime-api";
 import { membersMissing } from "./members";
+import { companyDo } from "./company-region";
 
 export const SECRET_TABLE_SQL = `CREATE TABLE IF NOT EXISTS company_secret (
   name TEXT PRIMARY KEY,
@@ -788,7 +789,7 @@ export async function accountSecretsChanged(env: { DB?: D1Database; COMPANY_DO?:
     await Promise.all(
       owned
         .filter((c) => c.id !== except)
-        .map((c) => (env.COMPANY_DO!.get(env.COMPANY_DO!.idFromName(c.id)) as unknown as { accountSecretsChanged(): Promise<void> }).accountSecretsChanged().catch(() => {}))
+        .map((c) => (companyDo({ DB: env.DB!, COMPANY_DO: env.COMPANY_DO! }, c.id) as unknown as { accountSecretsChanged(): Promise<void> }).accountSecretsChanged().catch(() => {}))
     );
   } catch (e) {
     console.error("secrets: companies not told of an account secret", String((e as Error)?.message || e).slice(0, 200));

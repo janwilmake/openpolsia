@@ -75,6 +75,7 @@ import { postApprovalPageHTML, postRejectPageHTML, postApprovalView, postRuleApp
 import { othersTiktok } from "../social/social";
 import { companyWithRole } from "../../platform/members";
 import type { Env } from "../../platform/types";
+import { companyDo } from "../../platform/company-region";
 
 export const APPROVAL_LINK_PATH = "/mcp/approve/";
 export const APPROVAL_LINK_TTL_MS = 15 * 60_000;
@@ -268,7 +269,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   const company = await companyWithRole<{ id: string; slug: string; name: string }>(env.DB, link.company_id, userId, "admin", "c.id, c.slug, c.name").catch(() => null);
   if (!company) return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
   const ref = { id: company.id, slug: company.slug || "", name: company.name };
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as ApprovalLinkStub;
+  const stub = companyDo(env, company.id) as unknown as ApprovalLinkStub;
   const card = (await stub.mcpAppData(ref, "cards")).cards.find((c) => c.id === link.card_id && c.status === "pending");
   const action = String((card?.payload as any)?._action || "");
   // A post card (social/post-approval.ts): no action of its own

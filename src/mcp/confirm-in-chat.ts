@@ -59,6 +59,7 @@ import { SECRET_LINK_PATH, saveSecretFromChat, secretLinkHash, secretLinkView } 
 import { invitePage, transferPage } from "./mcp-members";
 import { socialsInChat } from "../platform/start-flow";
 import type { McpCallAnswer, McpCaller } from "./mcp-tools";
+import { companyDo } from "../platform/company-region";
 
 // ---------- The actions ----------
 
@@ -366,7 +367,7 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
       return r.bought === false ? { ok: false, text: String(r.why), url: String(r.url) } : { ok: true, text: String(r.note) };
     }
     case "phone": {
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(a.company)) as unknown as { mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> };
+      const stub = companyDo(env, a.company) as unknown as { mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> };
       const out = await stub.mcpCall({ userId: who.id, grantId: who.grant.id, client: who.grant.client_name, origin: who.origin, role: "owner", ownerId: who.id, yes: a.cents }, "phoneNumber", { ...a.args, action: "buy" });
       const r = fieldsOf(out);
       return r?.bought ? { ok: true, text: `${r.bought} is bought for ${r.charged}. ${r.note}` } : { ok: false, text: String(r?.error || "Nothing was bought.") };

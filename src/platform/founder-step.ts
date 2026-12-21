@@ -31,6 +31,7 @@ import { noStripeIn } from "../capabilities/payments/no-stripe";
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
+import { companyDo } from "./company-region";
 
 const DAY = 86400_000;
 /** The dashboard's Get paid (get-paid.ts) */
@@ -930,7 +931,7 @@ async function readPostFacts(env: Pick<Env, "DB" | "COMPANY_DO">): Promise<Map<s
   const out = new Map<string, PostFacts>();
   await Promise.all(
     (results ?? []).map(async (c) => {
-      const f = await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts().catch(() => null);
+      const f = await (companyDo(env, c.id) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts().catch(() => null);
       if (f) out.set(c.id, { proposedAt: f.postAt, postedAt: f.postedAt });
     })
   );

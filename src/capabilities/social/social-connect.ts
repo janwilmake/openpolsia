@@ -225,6 +225,7 @@ import { socialsPlace } from "./account-socials";
 import { recordFunnel } from "../../platform/paywall";
 import { refreshOwner } from "../../platform/founder-step";
 import { SOCIAL_LINK_ACTOR, SOCIAL_LINK_PATH, openSocialLink, socialLinkConnected, socialLinkPage } from "./social-link";
+import { companyDo } from "../../platform/company-region";
 
 export { SOCIAL_CONNECT_PATH };
 
@@ -796,7 +797,7 @@ async function storeAccount(
     );
   }
   const who = whoMine;
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(link.company_id)) as unknown as { mcpAccountNote(what: string): Promise<void> };
+  const stub = companyDo(env, link.company_id) as unknown as { mcpAccountNote(what: string): Promise<void> };
   ctx.waitUntil(
     stub
       .mcpAccountNote(
@@ -1193,7 +1194,7 @@ async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext,
     // down before we answer, so it goes within 24 hours (social-retention.ts)
     await queueSocialForget(env.DB, c.company_id, { accountKey: c.account_key, network: c.network });
     ctx.waitUntil(forgetInbox(env, c.company_id, [c as unknown as AccountRow]).catch(() => {}));
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.company_id)) as unknown as { mcpAccountNote(what: string): Promise<void> };
+    const stub = companyDo(env, c.company_id) as unknown as { mcpAccountNote(what: string): Promise<void> };
     ctx.waitUntil(
       stub
         .mcpAccountNote(`deleted the company's ${label} connection: ${label} said its account ${what === "deauthorize" ? "removed the app" : "asked for its data to be deleted"}`)

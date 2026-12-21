@@ -6,6 +6,13 @@
 // (https://developers.cloudflare.com/durable-objects/reference/data-location/).
 // So: whatever inserts a "company" row takes its first stub from
 // newCompanyObject. Every other get() stays without a hint.
+//
+// A founder in Europe (weur, eeur) gets a company in the EU (region 'eu',
+// company-region.ts) from EU_REGION_FROM on (empty: off): its row says so
+// before the object's first get(), and that get() is of the EU id (the EU
+// jurisdiction places it; no hint).
+
+import { canBeEu, inRegion, type CompanyRegion } from "./company-region";
 
 /** Cloudflare's hint per country, for Europe, the Middle East and Africa: near
  *  the founder and near D1 (Western Europe), which the object reads. Other
@@ -36,8 +43,24 @@ export async function placeForFounder(db: D1Database, userId: string): Promise<D
   }
 }
 
-/** The stub of a company made just now: the first get() of its object. */
-export function newCompanyObject(env: { COMPANY_DO: DurableObjectNamespace }, companyId: string, place?: DurableObjectLocationHint): DurableObjectStub {
+/** New companies made in the EU: from EU_REGION_FROM (ISO time, UTC;
+ *  unset, empty or not a time: off) */
+export function euRegionOn(env: { EU_REGION_FROM?: string }, now = Date.now()): boolean {
+  const from = Date.parse(String(env.EU_REGION_FROM || "").trim());
+  return Number.isFinite(from) && now >= from;
+}
+
+/** The region of a company made from this place: the EU for Europe, once
+ *  EU_REGION_FROM has come. Null: the default (also where the namespace
+ *  can't hold EU objects: a test's fake, workerd on this machine). */
+export function regionForPlace(env: { COMPANY_DO: DurableObjectNamespace; EU_REGION_FROM?: string }, place: DurableObjectLocationHint | undefined, now = Date.now()): CompanyRegion | null {
+  return (place === "weur" || place === "eeur") && euRegionOn(env, now) && canBeEu(env.COMPANY_DO) ? "eu" : null;
+}
+
+/** The stub of a company made just now: the first get() of its object.
+ *  region: what its row says (written before this). */
+export function newCompanyObject(env: { COMPANY_DO: DurableObjectNamespace }, companyId: string, place?: DurableObjectLocationHint, region: CompanyRegion | null = null): DurableObjectStub {
+  if (region) return env.COMPANY_DO.get(inRegion(env.COMPANY_DO, region).idFromName(companyId));
   const id = env.COMPANY_DO.idFromName(companyId);
   return place ? env.COMPANY_DO.get(id, { locationHint: place }) : env.COMPANY_DO.get(id);
 }

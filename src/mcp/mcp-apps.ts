@@ -1116,7 +1116,7 @@ async function byOf(x: AppToolContext): Promise<string | undefined> {
 const theirYes = async (x: AppToolContext, c: Card, postsTo: string[] = []) =>
   c.kind === "post" ? othersTiktok(x.env.DB, x.company.id, postsTo, c.proposed_by, x.company.role === "member" ? null : x.userId) : null;
 const heldFor = (v: CardView, theirs: Awaited<ReturnType<typeof theirYes>>): CardView =>
-  theirs && v.post ? { ...v, approve: { ...v.approve, does: theirs.line }, post: { ...v.post, hold: `Only ${theirs.name} can approve this: it goes out on their own TikTok.` } } : v;
+  theirs && v.post ? { ...v, approve: { ...v.approve, does: theirs.line }, post: { ...v.post, hold: `Only ${theirs.name} can approve this: it goes out on their own account.` } } : v;
 
 export async function runAppTool(x: AppToolContext, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
   if (!APP_TOOL_NAMES.includes(name)) return null;

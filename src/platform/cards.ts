@@ -1014,8 +1014,8 @@ async function approvePost(
       targets[n] = account;
     }
     next.payload._targets = targets;
-    // ... and on somebody's own TikTok only when that is who approved it
-    if (post.approver && networksOf(plan.targets).includes("tiktok")) next.payload._approver = post.approver;
+    // ... and on somebody's own TikTok or YouTube only when that is who approved it (social.ts OWN_YES_NETWORKS)
+    if (post.approver && networksOf(plan.targets).some((n) => n === "tiktok" || n === "youtube")) next.payload._approver = post.approver;
     const names = plan.targets.map((n) => post.publisher.label(n)).join(", ");
     const result = `Scheduled${colleague ? ` by ${colleague.who}` : ""}: posts ${when.label}${names ? ` on ${names}` : ""}.`;
     const moved = [...sql.exec(

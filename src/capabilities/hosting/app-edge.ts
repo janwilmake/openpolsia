@@ -155,6 +155,7 @@ import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
 import { handleStaticSignup, withSavedForms, type SaveOldForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
+import { companyDo } from "../../platform/company-region";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
  *  (company-do.ts), which hand over to CompanyApps (apps.ts). */
@@ -383,7 +384,7 @@ export async function forwardToApp(request: Request, env: Env, target: AppTarget
   // For analytics (the DO doesn't see request.cf)
   const country = String((request as any).cf?.country || "");
   if (/^[A-Z0-9]{2}$/.test(country)) headers.set("x-app-country", country);
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(target.companyId));
+  const stub = companyDo(env, target.companyId);
   return stub.fetch(
     new Request("https://do/app-serve", {
       method: request.method,
@@ -429,7 +430,7 @@ export class AppEdge {
    *  that made it). */
   private control(env: Env, companyId: string): EdgeControl {
     if (this.o.control) return this.o.control(env, companyId);
-    return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as EdgeControl;
+    return companyDo(env, companyId) as unknown as EdgeControl;
   }
 
   /** ... as this request uses it: from near the visitor when APP_NEAR is on
@@ -591,7 +592,7 @@ export class AppEdge {
     // with "entry": "default" the default export below (env.OBJECTS.App)
     if (v.database && v.entry !== "default") {
       if (!host) throw new NotTheApp("This app's object isn't set up.");
-      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), tier: rec.tier, ...cpuPart(v), classes: host.classes, ...(host.stores ? { stores: host.stores } : {}), mode: rec.full ? "full" : "", open: true };
+      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, ...(host.region ? { region: host.region } : {}), cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), tier: rec.tier, ...cpuPart(v), classes: host.classes, ...(host.stores ? { stores: host.stores } : {}), mode: rec.full ? "full" : "", open: true };
       try {
         return await hostStub(env, spec, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(request, spec));
       } catch (e) {
@@ -642,7 +643,7 @@ export class AppEdge {
     const reload = this.reloads.get(base);
     const id = reload ? `${base}:reload${reload.n}` : base;
     // Durable Object classes it exports: env.OBJECTS (their AppHosts)
-    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, ...(host.stores ? { stores: host.stores } : {}), mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
+    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, ...(host.region ? { region: host.region } : {}), versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, ...(host.stores ? { stores: host.stores } : {}), mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
     const worker = env.LOADER.get(id, () => {
       if (timing) timing.loaded = true;
       return withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true, cpu: v }), v);

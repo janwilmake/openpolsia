@@ -28,6 +28,7 @@ import type { AppFrontProps } from "./app-front";
 import { payLifts } from "../../platform/paid-limits";
 import { findAsset, inDir, notFoundAsset, isNavigation, workerFirst, type AssetsBinding, type AppAssetsProps, type AssetsSetting } from "./app-assets";
 import type { BlockRule } from "./app-traffic";
+import type { CompanyRegion } from "../../platform/company-region";
 
 export type AppEnv = "preview" | "production";
 export type Tier = "free" | "paid";
@@ -489,6 +490,10 @@ export interface HostRef {
   key: string;
   env: AppEnv;
   incarnation: string;
+  /** The company's region (company-region.ts): "eu", its objects in the EU
+   *  jurisdiction of APP_HOST; missing: the default. The company's object
+   *  says it (its own id's jurisdiction). */
+  region?: CompanyRegion;
 }
 
 export function hostName(h: Pick<HostRef, "companyId" | "key" | "env">, cls: string, name: string): string {
@@ -628,7 +633,7 @@ export interface RecordVersion extends SandboxCpu {
   entry?: "default";
   /** A worker: its AppHost key and incarnation (HostRef), and the Durable
    *  Object classes it exports (env.OBJECTS); stores: HostSpec */
-  host?: { key: string; incarnation: string; classes: string[]; stores?: HostSpec["stores"] };
+  host?: { key: string; incarnation: string; classes: string[]; stores?: HostSpec["stores"]; region?: CompanyRegion };
   /** Every file path of the version */
   files: string[];
   /** .js files with import/export: never served as files */

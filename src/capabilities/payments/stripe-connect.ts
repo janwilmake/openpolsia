@@ -1849,6 +1849,7 @@ async function emailFounderAboutPayment(env: Env, companyId: string, event: any,
 
 export { moneyText } from "./money";
 import { moneyText } from "./money";
+import { companyDo } from "../../platform/company-region";
 
 export interface AccountView {
   /** none: no account; setting_up: requirements left; ready: charges on */
@@ -2272,7 +2273,7 @@ export async function revokeAppRules(db: D1Database, companyId: string, by: { id
   ]);
   return Number(r.meta?.changes) || 0;
 }
-const companyStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
+const companyStub = (env: Env, companyId: string) => companyDo(env, companyId);
 
 interface EventRow {
   id: string;

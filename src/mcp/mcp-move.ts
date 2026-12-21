@@ -38,6 +38,7 @@ import { chargeBeforeMove, finishPhoneMove, planPhoneMove, switchPhone } from ".
 import type { PhoneAppSettings } from "../capabilities/phone/phone-settings";
 import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
 import { getAccount } from "../capabilities/payments/stripe-connect";
+import { companyDo } from "../platform/company-region";
 
 const KINDS = ["domain", "app", "repo", "phone"] as const;
 type Kind = (typeof KINDS)[number];
@@ -80,7 +81,7 @@ export const answered = (a: McpCallAnswer): Record<string, any> => ("content" in
 type Step = (step: string, a?: Record<string, unknown>) => Promise<any>;
 /** One company DO's half of a move. */
 function stepsOf(env: Env, companyId: string): Step {
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { moveStep(companyId: string, step: string, a: Record<string, unknown>): Promise<unknown> };
+  const stub = companyDo(env, companyId) as unknown as { moveStep(companyId: string, step: string, a: Record<string, unknown>): Promise<unknown> };
   return (step, a = {}) => stub.moveStep(companyId, step, a) as Promise<any>;
 }
 const isErr = (v: unknown): v is { error: string } => !!v && typeof v === "object" && typeof (v as { error?: unknown }).error === "string";
@@ -120,7 +121,7 @@ async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
     (c.from.id === c.to.id ? [c.from] : [c.from, c.to]).map(async (co) => {
       await recordAudit(db, { companyId: co.id, kind: "mcp", actorId: c.state.grant.user_id, label, via: c.state.grant.client_name, action: "move", detail, ok });
       if (!ok) return;
-      const stub = c.env.COMPANY_DO.get(c.env.COMPANY_DO.idFromName(co.id)) as unknown as { mcpAccountNote(what: string, actor?: string): Promise<void> };
+      const stub = companyDo(c.env, co.id) as unknown as { mcpAccountNote(what: string, actor?: string): Promise<void> };
       await stub.mcpAccountNote(co.id === c.from.id ? `moved ${what} to ${c.to.name}` : `moved ${what} here from ${c.from.name}`, label || undefined).catch(() => {});
     })
   );

@@ -84,6 +84,7 @@ import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageH
 import { SVG_IMAGE_MAX, SVG_IMAGE_PARAM, encodePath, hasMermaid, inlineFile, isRasterImage, isSvg } from "./pages/repo-markdown";
 import { FILES_REPO, REPO_PATH, type HostBlobPage, type HostCommit, type HostRedirect, type HostRepo, type HostRepoPage } from "./repos";
 import { renamedTo } from "../../platform/slug-hold";
+import { companyDo } from "../../platform/company-region";
 
 // ---------- Host names and paths ----------
 
@@ -547,7 +548,7 @@ async function renamedSlug(env: Env, slug: string): Promise<string | null> {
 /** The company DO's /repos-host/* routes (repos.ts handleRepoHostRoute).
  *  `member`: may see private repos and do what the worker allowed. */
 function companyDO(env: Env, company: Pick<HostCompany, "id" | "slug">) {
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id));
+  const stub = companyDo(env, company.id);
   return (path: string, member: boolean, body?: unknown) =>
     stub.fetch(
       new Request("https://do/repos-host/" + path, {

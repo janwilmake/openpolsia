@@ -53,6 +53,7 @@
 import { alertOwner } from "../../platform/owner-alert";
 import { escapeHtml, type Env } from "../../platform/types";
 import { USABLE_SCOPES } from "./personal";
+import { companyDo } from "../../platform/company-region";
 
 /** The most days data read from a network is kept */
 export const SOCIAL_KEEP_DAYS = 30;
@@ -203,7 +204,7 @@ async function companyLive(db: D1Database, companyId: string): Promise<boolean> 
 async function forgetIn(env: ForgetEnv, companyId: string, t: ForgetTarget): Promise<void> {
   if (!(await companyLive(env.DB, companyId))) return;
   const { key, network } = targetOf(t);
-  await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as ForgetStub).socialInboxForget(key, network || undefined);
+  await (companyDo(env, companyId) as unknown as ForgetStub).socialInboxForget(key, network || undefined);
 }
 
 async function doneForget(db: D1Database, companyId: string, t: ForgetTarget): Promise<void> {
@@ -379,7 +380,7 @@ export async function backfillSocialData(env: ForgetEnv, companies: { id: string
   for (const { id, slug } of companies) {
     try {
       const live = await liveSocial(env.DB, id);
-      const gone = await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as BackfillStub).socialDataBackfill(live, apply);
+      const gone = await (companyDo(env, id) as unknown as BackfillStub).socialDataBackfill(live, apply);
       if (!gone || !(gone.messages || gone.stats || gone.cards)) continue;
       out.messages += gone.messages;
       out.stats += gone.stats;

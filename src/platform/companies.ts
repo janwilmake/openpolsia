@@ -24,10 +24,11 @@ import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
 import { removeCompanyStripe } from "../capabilities/payments/stripe-connect";
 import { clearIdentity } from "./company-identity";
-import { newCompanyObject, placeForFounder } from "./company-place";
+import { newCompanyObject, placeForFounder, regionForPlace } from "./company-place";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import type { Company, Env } from "./types";
 import type { BrandId } from "./brand";
+import { companyDo } from "./company-region";
 
 export interface NewCompanyUser {
   id: string;
@@ -92,20 +93,23 @@ export async function createCompanyRecord(
   // Near the founder (company-place.ts). Read before the row is there: after
   // it, nothing waits between the row and the object's first get()
   const place = await placeForFounder(env.DB, user.id);
+  // ... and a founder in Europe: in the EU (company-region.ts), said by the
+  // row before the object is made
+  const region = regionForPlace(env, place);
 
   // Active (pricing v3: no slots, plan.ts). Its brand is the founder's
   // (the host they signed up on, brand.ts), or the one asked (createCompany
   // over firmkit.ai): a Firmkit company gets its addresses on firmkit.cloud.
   await env.DB.prepare(
-    `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at, brand)
-     VALUES (?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, 1, ?7, ?7, COALESCE(?8, (SELECT brand FROM "user" WHERE id = ?1)))`
+    `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at, brand${region ? ", region" : ""})
+     VALUES (?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, 1, ?7, ?7, COALESCE(?8, (SELECT brand FROM "user" WHERE id = ?1))${region ? ", ?9" : ""})`
   )
-    .bind(user.id, id, name, slug, sourceInput || null, method, now, brand ?? null)
+    .bind(user.id, id, name, slug, sourceInput || null, method, now, brand ?? null, ...(region ? [region] : []))
     .run();
 
   // Initialize the Durable Object. Without it the company has no name, slug
   // or owner's address inside: tried twice, else the row goes again
-  const stub = newCompanyObject(env, id, place);
+  const stub = newCompanyObject(env, id, place, region);
   const init = () =>
     stub
       .fetch(
@@ -166,7 +170,7 @@ export async function endMoney(env: Env, companyId: string, toTrash = false): Pr
 
   // What its apps used of the founder's wallet is booked (wallet.ts), then
   // whatever it still holds goes back, so no hold stays reserved forever
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
+  const stub = companyDo(env, companyId);
   try {
     await (stub as unknown as { appWalletFinal(toTrash: boolean): Promise<unknown> }).appWalletFinal(toTrash);
   } catch (e) {
@@ -217,7 +221,7 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await forgetBusinessFit(env.DB, companyId).catch((e) => console.log("business fit forget on company delete failed", String(e).slice(0, 120)));
   await endMoney(env, companyId);
   // Destroy the Durable Object's data
-  await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/destroy", { method: "DELETE" }));
+  await companyDo(env, companyId).fetch(new Request("https://do/destroy", { method: "DELETE" }));
   await releaseOutside(env, companyId);
 
   // ... and who in the team paid for it: told it ended (payer.ts)

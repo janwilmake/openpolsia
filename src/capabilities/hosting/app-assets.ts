@@ -26,6 +26,8 @@ import { wasTextBefore } from "../files/image-types";
 import { FILE_CACHE_FRONT, fileTag, notModified } from "./file-tag";
 import { nearFile, nearOn } from "./app-copies";
 import type { AppEnv } from "./app-serve";
+import { companyDo } from "../../platform/company-region";
+import { regionEnv } from "../../platform/region-files";
 
 export type NotFoundHandling = "none" | "404-page" | "single-page-application";
 
@@ -169,6 +171,10 @@ type FileSource = { appEdgeFile(filesId: string, path: string): Promise<string |
  * sandboxBindings (app-serve.ts) with props the app can't change.
  */
 export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   async fetch(request: Request): Promise<Response> {
     const p = this.ctx.props as AppAssetsProps;
     const paths = new Set(p?.paths || []);
@@ -186,7 +192,7 @@ export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
     const key = p.companyId + "\u0001" + p.filesId + "\u0001" + file;
     let content = cache.get(key) ?? null;
     if (content === null) {
-      const control = this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(p.companyId)) as unknown as FileSource;
+      const control = companyDo(this.env, p.companyId) as unknown as FileSource;
       const path = file;
       const far = () => control.appEdgeFile(p.filesId, path);
       content = await (nearOn(this.env, p.companyId) ? nearFile(this.env, p.env, p.companyId, p.filesId, path, far, (q) => this.ctx.waitUntil(q)) : far());

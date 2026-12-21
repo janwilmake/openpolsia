@@ -53,6 +53,7 @@
 
 import type { Env } from "./types";
 import { RECONCILED_METRICS, usageCost, dayOf, monthStart, nextDayStart, type CloudAnswer, type DayAmounts, type ReconciledMetric, type UsageAmounts } from "./usage";
+import { companyDo } from "./company-region";
 
 declare module "./types" {
   interface Env {
@@ -534,7 +535,7 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
 
     // Companies to tell: those Cloudflare measured, and those with usage
     const companies = [...new Set([...byCompany.keys(), ...withUsage, ...startOf.keys()])];
-    const sink = o.sink ?? ((cid: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(cid)) as unknown as CloudSink);
+    const sink = o.sink ?? ((cid: string) => companyDo(env, cid) as unknown as CloudSink);
     const at = new Date(now).toISOString();
     const errors = new Map<string, string>();
     const drift: D1PreparedStatement[] = [];
