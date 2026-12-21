@@ -53,6 +53,7 @@ import { doorPages, hiringPage, smbPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
 import { chatgptWebsitePage } from "./chatgpt-website";
 import { claudeWebsitePage } from "./claude-website";
+import { siDomainPage } from "./si-domain";
 import { makersPage } from "./for-makers";
 import { helpPage } from "./help";
 import { alternativesPages } from "./alternatives";
@@ -413,6 +414,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/can-claude-build-a-website": claudeWebsitePage(FOOTER),
   // The same question for ChatGPT, which has its own host (chatgpt-website.ts)
   "/can-chatgpt-build-a-website": chatgptWebsitePage(FOOTER),
+  // Who may have a .si and what it costs here (si-domain.ts)
+  "/si-domain": siDomainPage(FOOTER),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
   "/works-with": worksWithPage(FOOTER),
   // Each capability next to the product founders use otherwise (compare.ts)
