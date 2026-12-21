@@ -1,6 +1,6 @@
 // Companies in the EU in workerd itself (Miniflare): companyDo's stand-in
 // stub on real Durable Object stubs (fetch, RPC, awaited), the region list
-// and a company's row read from a real D1 with migration 0187, env.FILES
+// and a company's row read from a real D1 with migration 0188, env.FILES
 // routed between two real R2 buckets, and an app's object (hostStub) in its
 // company's region. workerd has no jurisdiction() ("not implemented"), so
 // the EU side is a second namespace behind a stand-in jurisdiction("eu"):
@@ -14,7 +14,7 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
-const MIGRATION = readFileSync(join(ROOT, "migrations/0187_company_region.sql"), "utf8");
+const MIGRATION = readFileSync(join(ROOT, "migrations/0188_company_region.sql"), "utf8");
 
 const SOURCE = `
 import { DurableObject } from "cloudflare:workers";

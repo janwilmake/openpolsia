@@ -90,7 +90,8 @@ const DESTROYED_KEY = "destroyed";
 export class CompanyDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     // env.FILES: each key in its company's bucket (region-files.ts)
-    super(ctx, regionEnv(env));
+    env = regionEnv(env);
+    super(ctx, env);
     firstHere();
   }
 

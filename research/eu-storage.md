@@ -1,5 +1,7 @@
 # EU storage (design)
 
+21 Dec 2026: built differently in part (the region in D1, not in the id; a router for `env.FILES`). What is built: research/eu-region.md. Below is the design as of 11 Dec.
+
 11 Dec 2026. Today nothing is pinned to the EU. From runtime r30 an app that asks for a jurisdiction is told so: `deployApp` refuses it on a D1 database or R2 bucket, and `env.X.jurisdiction("eu")` throws. Before, it was ignored.
 
 ## What Cloudflare gives

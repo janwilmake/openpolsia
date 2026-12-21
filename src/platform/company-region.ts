@@ -1,4 +1,4 @@
-// Where a company lives (migration 0187, research/eu-region.md): region NULL
+// Where a company lives (migration 0188, research/eu-region.md): region NULL
 // is Cloudflare's default, 'eu' its EU jurisdiction. An EU company's object
 // is another object than the default one of the same name
 // (ns.jurisdiction("eu").idFromName(id) != ns.idFromName(id)), so every way
@@ -56,7 +56,7 @@ export function resetCompanyRegions(): void {
   reading.clear();
 }
 
-/** Before migration 0187 there is no column: then no company is elsewhere. */
+/** Before migration 0188 there is no column: then no company is elsewhere. */
 const noColumn = (e: unknown) => /no such (column|table)|has no column/i.test(String((e as Error)?.message ?? e));
 
 async function loadList(env: RegionEnv): Promise<void> {

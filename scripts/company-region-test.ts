@@ -212,7 +212,7 @@ await test("never the default for an EU company: no list and none before, or its
   await assert.rejects(companyRegion(env, "e"), /unknown region "mars"/);
 });
 
-await test("before migration 0187 (no column): every company is in the default region", async () => {
+await test("before migration 0188 (no column): every company is in the default region", async () => {
   resetCompanyRegions();
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY); CREATE TABLE company_trash (company_id TEXT PRIMARY KEY, company TEXT); INSERT INTO company VALUES ('a')`);
