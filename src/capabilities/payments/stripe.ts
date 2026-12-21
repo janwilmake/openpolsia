@@ -45,9 +45,10 @@ export async function createOrGetCustomer(
 // ---------- VAT on our own sales (Stripe Tax) ----------
 // Jan, 6 Dec 2026: Stripe Tax on everything founders buy from us on our own
 // Stripe account (wallet top-ups and recharges, domains), behind
-// STRIPE_TAX = "1" until Stripe Tax is set up in the Dashboard (head
-// office, NL and EU OSS registrations, default tax code). Prices are
-// exclusive of VAT. Checkout asks for the billing address
+// STRIPE_TAX = "1" (on from 21 Dec 2026). In the Dashboard: head office NL,
+// the Dutch registration as a small seller (EU consumers pay Dutch VAT up to
+// €10,000 a year across the border; OSS before that), default tax code.
+// Prices are exclusive of VAT. Checkout asks for the billing address
 // (kept on the customer, so off-session recharges can be taxed) and a tax
 // id: a business in another EU country than the Netherlands with a valid VAT id gets the reverse charge.
 // Founders' own sales (Connect accounts) are not touched: their tax is
