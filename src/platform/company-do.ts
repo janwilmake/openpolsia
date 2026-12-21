@@ -106,6 +106,8 @@ export class CompanyDO extends DurableObject<Env> {
   /** The repo list last written to D1 (repo-index.ts); undefined: not read
    *  from storage yet. Writes run one after another (repoIndexRun). */
   private repoIndexWritten?: string | null;
+  /** The skills/ documents' ids and revisions last indexed (skill-index.ts) */
+  private skillGate?: string | null;
   private repoIndexRun: Promise<unknown> = Promise.resolve();
 
   /** The company's repo names, live apps and website to D1 when they
@@ -123,6 +125,19 @@ export class CompanyDO extends DurableObject<Env> {
       const docs = indexedDocuments(this.ctx.storage.sql);
       const key = repoIndexKey(names, apps, site, docs);
       const counts = { repos: names.length, apps: apps.length };
+      // Its own skills (skill-index.ts), on their own: a failure there
+      // leaves the repos and apps to be written
+      // Only when a document under skills/ changed since (the gate: their
+      // ids and revisions), so a visit doesn't load the second part
+      const gate = String(([...this.ctx.storage.sql.exec(`SELECT group_concat(d.id || ':' || COALESCE(r.rev, 0)) AS g FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.title LIKE 'skills/%'`)][0] as any)?.g ?? "");
+      if (this.skillGate === undefined) this.skillGate = ((await this.ctx.storage.get("skillGate")) as string | undefined) ?? null;
+      // (never written and none: nothing to do, as most companies; force
+      // too, so the backfill writes nothing for them)
+      if ((force && gate) || gate !== (this.skillGate ?? ""))
+        await (await late())
+          .syncSkillIndex(this.ctx.storage, this.env.DB, companyId, force)
+          .then(() => this.ctx.storage.put("skillGate", (this.skillGate = gate)))
+          .catch((e) => console.error("skill index not written", String(e).slice(0, 200)));
       if (!force && key === this.repoIndexWritten) return counts;
       await writeRepoIndex(this.env.DB, companyId, names, apps, site, docs);
       this.repoIndexWritten = key;
@@ -131,6 +146,13 @@ export class CompanyDO extends DurableObject<Env> {
     });
     this.repoIndexRun = run.catch((e) => console.error("repo index not written", String(e).slice(0, 200)));
     return run;
+  }
+
+  /** One file of the company's own skills (skill-index.ts), for skill://
+   *  over MCP, after the worker checked the person is in the company
+   *  (company-skills.ts); null when it isn't one. */
+  async companySkillFile(name: string, path: string): Promise<string | null> {
+    return (await late()).skillFileText(this.ctx.storage.sql, String(name), String(path));
   }
 
   /** Admin backfill (admin.ts, POST /admin/api/firm-md/backfill): the
@@ -1529,7 +1551,8 @@ export class CompanyDO extends DurableObject<Env> {
    *  and grant: unpacked into the folder's documents and files. */
   async mcpUpload(caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
     const { receiveUpload } = await late();
-    return receiveUpload(await this.mcpDeps(), caller, u, body);
+    // Then the indexes (a skills/ folder uploaded: company skills)
+    return receiveUpload(await this.mcpDeps(), caller, u, body).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
   }
 
   /** The drop zone's replace (uploadFiles, mcp-upload-files.ts), after the
@@ -1537,14 +1560,14 @@ export class CompanyDO extends DurableObject<Env> {
    *  trash, once, before its first file. */
   async mcpUploadBegin(caller: McpCaller, folder: string): Promise<UploadAnswer> {
     const { beginDropZone } = await late();
-    return beginDropZone(await this.mcpDeps(), caller, String(folder));
+    return beginDropZone(await this.mcpDeps(), caller, String(folder)).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
   }
 
   /** saveFile's second call (mcp-file-transfer.ts), after the worker checked
    *  it: the staged files checked, then saved. */
   async mcpSaveFiles(caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
     const { saveStagedFiles } = await late();
-    return saveStagedFiles(await this.mcpDeps(), caller, x);
+    return saveStagedFiles(await this.mcpDeps(), caller, x).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
   }
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker
@@ -1961,6 +1984,9 @@ export class CompanyDO extends DurableObject<Env> {
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
       await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS, this.env.DB, destroyedId);
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
+      // Its skills' rows, only if it ever had an index (most companies never do)
+      if (destroyedId && this.env.DB && (await this.ctx.storage.get("skillIndex")) !== undefined)
+        await (await late()).writeSkillIndex(this.env.DB, destroyedId, []).catch((e) => console.error("skill index not cleared", String(e).slice(0, 200)));
       // Its apps' objects are wiped on their own: with more than one
       // invocation reaches, the list of them stays until the alarm has
       // done it (wipeDestroyed)

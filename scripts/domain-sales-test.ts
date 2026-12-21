@@ -31,6 +31,7 @@ import { walletRenewal,
   DRA_URL,
   REGISTRANT_RIGHTS_URL,
   checkNameForAi,
+  agentBuyDomain,
   checkoutParams,
   cleanBuyName,
   cleanContact,
@@ -2573,6 +2574,43 @@ await test("one click is off while Stripe Tax is on (the total would differ from
   const res = await route(env, "POST", "/api/company/c1/registrations/checkout", { domain: "taxed.com", years: "1", use_saved: "1", agree: "1", pay: "saved", purchase });
   assert.match(res!.headers.get("location")!, /checkout\.stripe\.com/);
   assert.ok(!stripeCalls.some((c) => c.op === "charge"));
+});
+
+await test("the founder's AI buys while Stripe Tax is on: the saved card charged off-session by an invoice with the VAT on top, registered, the receipt says the VAT", async () => {
+  const { db, env } = await withSavedCard(["taxedai.com"], { STRIPE_TAX: "1" });
+  // Auto-charge needs auto-recharge on (agent-spend.ts); the card is the latest purchase's
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, purchase_limit_cents, created_at, updated_at) VALUES ('u1', 1, 'pm_wallet', 'visa 4242', 2000, ?, ?)`).run(at, at);
+  emails.length = 0;
+  const r = (await agentBuyDomain(env, { userId: "u1", userEmail: "ada@acme.example", companyId: "c1", domain: "taxedai.com", years: 1, origin: ORIGIN, brand: "openpolsia" as any })) as any;
+  assert.equal(r.charged, true, JSON.stringify(r));
+  const charges = stripeCalls.filter((c) => c.op === "charge").map((c) => c.args);
+  assert.equal(charges.length, 1);
+  assert.equal(charges[0].vat, true, "by an invoice");
+  assert.equal(charges[0].onSession, false, "off-session");
+  assert.ok(!stripeCalls.some((c) => c.op === "checkout"), "no Stripe page");
+  assert.ok(["paid", "registering", "registered"].includes(reg(db, "taxedai.com")!.state), reg(db, "taxedai.com")!.state);
+  const receipt = emails.find((e) => /^Receipt: /.test(e.subject));
+  assert.ok(receipt, "a receipt");
+  assert.match(receipt!.text, /\$11\.00 \+ \$2\.31 VAT = \$13\.31/);
+});
+
+await test("the founder's AI buys while Stripe Tax is on and the VAT invoice can't be made: nothing charged, Stripe's page instead", async () => {
+  const { db, env } = await withSavedCard(["noaddr.com"], { STRIPE_TAX: "1" });
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, purchase_limit_cents, created_at, updated_at) VALUES ('u1', 1, 'pm_wallet', 'visa 4242', 2000, ?, ?)`).run(at, at);
+  taxFails = { code: "customer_tax_location_invalid", statusCode: 400 };
+  try {
+    const r = (await agentBuyDomain(env, { userId: "u1", userEmail: "ada@acme.example", companyId: "c1", domain: "noaddr.com", years: 1, origin: ORIGIN, brand: "openpolsia" as any })) as any;
+    assert.equal(r.bought, false, JSON.stringify(r));
+    assert.match(r.url, /checkout\.stripe\.com/);
+    assert.ok(stripeCalls.some((c) => c.op === "charge" && c.args.vat), "the invoice was tried");
+    assert.match(r.why, /VAT couldn't be worked out/, "the real reason, not a declined card");
+    assert.equal(reg(db, "noaddr.com")!.state, "checkout");
+    assert.equal(reg(db, "noaddr.com")!.oneclick_at, null);
+  } finally {
+    taxFails = null;
+  }
 });
 
 await test("the saved card: the latest domain purchase's that wasn't refunded (its label read once, then kept), else the wallet's; never the plan's", async () => {
