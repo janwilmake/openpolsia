@@ -13,6 +13,7 @@
 // them. No prices. The CTA is the waiting-list form (for-doors.ts joinForm)
 // and /call.
 import { JOIN_CSS, joinForm } from "./for-doors";
+import { FACES } from "./teams-faces";
 import { MARK, appLd, faqBlock, faqLd, hero, icon, page, section, type FooterLinks } from "./site-kit";
 
 const GET: [ic: string, title: string, text: string][] = [
@@ -38,10 +39,10 @@ const TIDE = `<span class="tm-logo"><svg viewBox="0 0 24 24" fill="none" stroke=
 const appsPanel = () => `<figure class="tm-shotwin" role="img" aria-label="Example: the apps page of a made-up company, Tidewater, each app on its own address">
   <div class="tm-bar"><i></i><i></i><i></i><span>apps.tidewater.team</span></div>
   <div class="tm-page">
-    <div class="tm-top"><span class="tm-brand">${TIDE}Tidewater</span><span class="tm-me">sara@tidewater.team<span class="tm-btn">Sign out</span></span></div>
-    <div class="tm-head"><div><small>Admin · ${APPS.length} live</small><h3>Apps of Tidewater.</h3></div><div class="tm-who"><span class="on">Everyone</span>${[...new Set(APPS.map((a) => a.by))].map((n) => `<span>${n}</span>`).join("")}</div></div>
+    <div class="tm-top"><span class="tm-brand">${TIDE}Tidewater</span><span class="tm-me">sara@tidewater.team<img class="tm-me-av" src="${FACES.Sara}" alt=""><span class="tm-btn">Sign out</span></span></div>
+    <div class="tm-head"><div><small>Admin · ${APPS.length} live</small><h3>Apps of Tidewater.</h3></div><div class="tm-who"><span class="on">Everyone</span>${[...new Set(APPS.map((a) => a.by))].map((n) => `<span><img src="${FACES[n]}" alt="">${n}</span>`).join("")}</div></div>
     <div class="tm-apps">${APPS.map(
-      (a) => `<div class="tm-app"><div class="tm-prev"><div class="tm-t">${TIDE}<b><span>${a.title[0]}</span> ${a.title[1]}</b></div><div class="tm-upd">Updated · 18 Dec 2026</div><div class="tm-tags">${a.tags.map((t) => `<span>${t}</span>`).join("")}</div><div class="tm-stats">${a.stats.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("")}</div></div><div class="tm-foot"><div class="tm-name"><b>📌 ${a.name}</b><span class="tm-live">Live</span></div><div class="tm-host">${a.host}</div><div class="tm-by"><span class="tm-av">${a.by[0]}</span>${a.by}<span class="tm-files">Files</span></div></div></div>`
+      (a) => `<div class="tm-app"><div class="tm-prev"><div class="tm-t">${TIDE}<b><span>${a.title[0]}</span> ${a.title[1]}</b></div><div class="tm-upd">Updated · 18 Dec 2026</div><div class="tm-tags">${a.tags.map((t) => `<span>${t}</span>`).join("")}</div><div class="tm-stats">${a.stats.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("")}</div></div><div class="tm-foot"><div class="tm-name"><b>📌 ${a.name}</b><span class="tm-live">Live</span></div><div class="tm-host">${a.host}</div><div class="tm-by"><img class="tm-av" src="${FACES[a.by]}" alt="">${a.by}<span class="tm-files">Files</span></div></div></div>`
     ).join("")}</div>
   </div>
 </figure>`;
@@ -119,7 +120,9 @@ const CSS = `
 .tm-head small{display:block;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8a8880}
 .tm-head h3{font-family:var(--sans);font-size:34px;font-weight:800;margin:4px 0 0;letter-spacing:-.03em;color:#14130f}
 .tm-who{display:flex;gap:6px}
-.tm-who span{border:1px solid rgba(20,19,15,.12);border-radius:99px;padding:6px 14px;font-size:13px;font-weight:700;background:#fff}
+.tm-who span{display:flex;align-items:center;gap:6px;border:1px solid rgba(20,19,15,.12);border-radius:99px;padding:6px 14px;font-size:13px;font-weight:700;background:#fff}
+.tm-who img{width:20px;height:20px;border-radius:50%;margin-left:-6px}
+.tm-me-av{width:28px;height:28px;border-radius:50%}
 .tm-who .on{background:#14130f;color:#fff;border-color:#14130f}
 .tm-apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px;padding-bottom:26px}
 .tm-app{background:#fff;border:1px solid rgba(11,100,112,.22);border-radius:18px;overflow:hidden;box-shadow:0 4px 14px rgba(20,19,15,.06)}
@@ -142,6 +145,6 @@ const CSS = `
 .tm-live:before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#16a3a8;margin-right:6px;vertical-align:1px}
 .tm-host{color:#55544d;font-size:14px;margin:4px 0 10px}
 .tm-by{display:flex;align-items:center;gap:8px;font-size:13.5px;color:#55544d}
-.tm-av{width:22px;height:22px;border-radius:50%;background:#e2f3f1;color:#0b6470;display:grid;place-items:center;font-size:11px;font-weight:700}
+.tm-av{width:24px;height:24px;border-radius:50%;object-fit:cover}
 .tm-files{margin-left:auto;color:#0b6470;font-weight:700}
 `;
