@@ -874,9 +874,10 @@ await test("an answer below the quoted email counts too, a stop as well; our foo
     }
     // HTML only: what Gmail, Apple and Outlook make of it
     // (the layout's footer without and, later, with who runs the service)
-    for (const now of [T0, Date.parse(BV_ALL_FROM)]) {
+    // the day before and the day the BV runs it for everyone (T0 is today: after it, from 21 December 2026)
+    for (const now of [Date.parse(BV_ALL_FROM) - DAY, Date.parse(BV_ALL_FROM)]) {
       const html = ours(lang, now).html.replace(/^.*<body[^>]*>|<\/body>.*$/gs, "");
-      assert.equal(html.includes("Herengracht"), now !== T0);
+      assert.equal(html.includes("Herengracht"), now >= Date.parse(BV_ALL_FROM));
       const inHtml = (h: string) => ({ from: "ann@example.com", subject: "Re: x", headers: ["Content-Type: text/html; charset=utf-8"], body: h });
       for (const [word, stops] of [["", false], ["stop", true]] as const) {
         for (const h of [

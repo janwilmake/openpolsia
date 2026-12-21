@@ -468,7 +468,7 @@ const FORM = {
   email: "ada@acme.example",
   phone: "+31 6 1234 5678",
   street: "Main St 1",
-  city: "Amsterdam",
+  city: "Haarlem", // not Amsterdam: the BV's address is in every mail's footer from 21 December 2026
   postal_code: "1011AA",
   country: "nl",
   state: "Noord-Holland",
@@ -2821,7 +2821,7 @@ await test("another address: no row, no Stripe, a link; opening it (GET) confirm
   assert.equal(get.status, 200);
   assert.match(html, /<form method="post"/);
   assert.ok(html.includes("mybakery.com") && html.includes("info@bakery.example") && !html.includes("<b>Bakers"));
-  for (const secret of ["Lovelace", "31612345678", "6 1234 5678", "Main St", "Amsterdam", "1011AA", "ada@acme"]) for (const s of [mail.text, mail.subject, mail.html || "", html]) assert.ok(!s.includes(secret), secret);
+  for (const secret of ["Lovelace", "31612345678", "6 1234 5678", "Main St", "Haarlem", "1011AA", "ada@acme"]) for (const s of [mail.text, mail.subject, mail.html || "", html]) assert.ok(!s.includes(secret), secret);
   assert.ok(!q(db, `SELECT token_hash FROM registrant_email_link`)[0].token_hash.includes(link.split("/").pop()!), "stored hashed");
   // Opened, not confirmed: still no purchase, and no second email so soon
   assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 200);

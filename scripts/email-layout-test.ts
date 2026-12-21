@@ -122,7 +122,9 @@ await test("the footer names Wilmake B.V. on mail to an account made since 16 De
   assert.ok(!open.includes("Wilmake"));
   const sent = async (to: string) => (await finishEmail({ brand, to, text: "Hi", html: open }))!;
   assert.ok((await sent("New@example.com")).includes(`${brand.name} · ${BV_FOOT} · <a`), "the BV's account");
-  for (const to of ["old@example.com", "nobody@example.com"]) assert.ok((await sent(to)).includes(`${brand.name} · <a`), to);
+  // An older account: W's footer until 20 December 2026, the BV's from 21 December. No account: the footer as the mail was made
+  assert.ok((await sent("old@example.com")).includes(Date.now() < from ? `${brand.name} · <a` : `${brand.name} · ${BV_FOOT} · <a`), "old@example.com");
+  assert.ok((await sent("nobody@example.com")).includes(`${brand.name} · <a`), "nobody@example.com");
   reads = 0;
   assert.equal(await finishEmail({ brand, to: "new@example.com", text: "Hi", html: at(from) }), at(from));
   assert.equal(reads, 0, "no read when it is known");
