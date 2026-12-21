@@ -71,7 +71,7 @@ jobs:
           - group: apps-2
             sets: app-wrangler app-edge old-forms app-host app-entry app-scripts app-runtimes app-cpu sites app-platform d1-workerd do-import-workerd
           - group: apps-3
-            sets: delete-company company-region app-crons app-gateway move-company trash app-logs host-lookup repos repo-diagrams firmkit-move app-auth app-build app-stores
+            sets: delete-company company-region region-move app-crons app-gateway move-company trash app-logs host-lookup repos repo-diagrams firmkit-move app-auth app-build app-stores
           - group: two-files
             sets: two-files check-release bash plugin-skills
           - group: payments

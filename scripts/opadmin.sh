@@ -38,6 +38,9 @@
 #       attach a moved-in registration to a company (research/domain-move-runbook.md);
 #       --auto-renew: its setting in the source account before the move (needed
 #       when Cloudflare says on: a move turns it on)
+#   node scripts/move-region.mjs <company> eu [--go | --status | --abort | --delete-old]
+#       an existing company to the EU (research/eu-region.md "Moving"): the
+#       preflight alone without --go; uses this script's token
 #   scripts/opadmin.sh close-transfer-in <domain>
 #       a move in from another registrar that will never end
 #   scripts/opadmin.sh renewal-prices [offset]

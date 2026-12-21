@@ -349,7 +349,12 @@ await test("no row, then the company is made in the EU: never the default from t
 await test("a move and its flip, D1 down in a new isolate: a copy from before the move is not used once the move goes on; one read after says moving, then eu", async () => {
   assert.ok(REGION_COPY_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS < REGION_MOVE_WAIT_MS, "a copy (and the query it came from) well within a move's wait");
   assert.ok(REGION_LIST_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS < REGION_MOVE_WAIT_MS, "a list (and its query) within a move's wait");
-  assert.match(readFileSync(join(ROOT, "research/eu-region.md"), "utf8"), /Set `region_moving_at`; wait `REGION_MOVE_WAIT_MS`/, "the move's plan waits the one constant");
+  assert.match(readFileSync(join(ROOT, "research/eu-region.md"), "utf8"), /\*\*wait\*\* `REGION_MOVE_WAIT_MS` from `region_moving_at`/, "the move's plan waits the one constant");
+  // The move itself (region-move.ts) waits that constant, never a number of its own
+  const move = readFileSync(join(ROOT, "src/platform/region-move.ts"), "utf8");
+  assert.match(move, /import \{[^}]*\bREGION_MOVE_WAIT_MS\b[^}]*\} from "\.\/company-region"/);
+  assert.match(move, /at \+ REGION_MOVE_WAIT_MS/);
+  assert.doesNotMatch(move, /\b6[0-9]_?000\b/, "no wait of its own");
   resetCompanyRegions();
   colo();
   const w = world();
@@ -681,7 +686,13 @@ await test("the source: regionGate is the first statement of each public method 
     // alarm: a deleted company's wipe may come first (no region needed to delete)
     const gateAt = m[2] === "alarm" ? cls.indexOf("    await this.regionGate();\n", i) : i + 2;
     const before = cls.slice(i + 2, gateAt);
-    const ok = m[2] === "alarm" ? /^(?:\s*\/\/.*\n)*    if \(await this\.wipeDestroyed\(\)\) return;\n$/.test(before) : cls.startsWith("{\n    await this.regionGate();\n", i);
+    // regionMove: the move's own way through the gate (the hold, its own id; region-move-object.ts)
+    const ok =
+      m[2] === "alarm"
+        ? /^(?:\s*\/\/.*\n)*    if \(await this\.wipeDestroyed\(\)\) return;\n$/.test(before)
+        : m[2] === "regionMove"
+          ? cls.startsWith("{\n    await this.regionGate({ companyId: input?.companyId });\n", i)
+          : cls.startsWith("{\n    await this.regionGate();\n", i);
     if (!ok) bad.push(m[2]);
   }
   assert.deepEqual(bad, [], "public methods whose first statement isn't the region check");

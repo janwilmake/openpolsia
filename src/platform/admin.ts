@@ -500,6 +500,17 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return res;
   }
 
+  // The region move (region-move.ts, scripts/move-region.mjs): one step a
+  // call, POST {company, to: "eu"}; status is a read
+  if (path.startsWith("/admin/api/region-move/")) {
+    const target = await companyOfCall(env, request, url);
+    await audit(env, actor, request, target?.id ?? null);
+    const step = path.slice("/admin/api/region-move/".length);
+    const res = await (await late()).handleRegionMoveAdmin(request, env, url, target?.body ?? null);
+    if (target && ran(res)) await companyAdminAudit(env, actor, target, request, `region move: ${step.slice(0, 40)}`, step === "status" || step === "preflight");
+    return res;
+  }
+
   // Domains moved into the registrar account (domain-admin.ts): unclaimed,
   // the DNS copy before a move (the source token is in the body only: the
   // audit keeps the path), the import

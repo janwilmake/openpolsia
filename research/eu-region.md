@@ -1,6 +1,6 @@
 # EU region (step 1 of 3)
 
-21 Dec 2026. A company can live in Cloudflare's EU jurisdiction. New companies of founders in Europe (`placeForFounder` weur or eeur) are made there from `EU_REGION_FROM` (ISO time; empty: off): 2026-12-22T00:00:00Z in production. Existing companies stay until the move (step 2). The platform's D1 is step 3. Design background: research/eu-storage.md.
+21 Dec 2026. A company can live in Cloudflare's EU jurisdiction. New companies of founders in Europe (`placeForFounder` weur or eeur) are made there from `EU_REGION_FROM` (ISO time; empty: off): 2026-12-22T00:00:00Z in production. Existing companies stay until an operator moves them (step 2, "Moving" below). The platform's D1 is step 3. Design background: research/eu-storage.md.
 
 ## What is in the EU for an EU company
 
@@ -46,22 +46,51 @@ Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_RE
 - /for/teams: "From January" dropped; it says new companies of founders in Europe, never that existing ones are in the EU.
 - `whoami` shows `region` for an EU company, for the compliance-pack skill.
 
-## Moving (for step 2)
+## Moving (step 2)
 
-`region_moving_at` set: every call for the company (objects and files) throws `CompanyMovingError` ("being moved to another region right now. Try again in a minute."), and its object refuses at its next start. Isolates see it within 60 s while D1 answers. A move:
+An existing company moves to the EU by an operator, never by the founder or their AI (no MCP tool): `scripts/move-region.mjs` drives the admin API, `POST /admin/api/region-move/<step>` `{company, to: "eu"}` (src/platform/region-move.ts; each call in admin_audit and the company's activity). The steps in the company's object are src/platform/region-move-object.ts (`CompanyDO.regionMove`), its storage's copy region-move-storage.ts, an app object's side `AppHost.regionMove`.
 
-1. Set `region_moving_at`; wait `REGION_MOVE_WAIT_MS` (company-region.ts: the list's or a copy's maximum age, whichever is longer, a query's time and 5 s; 68 s now; never a number of its own), then for running cron and import runs to finish.
-2. Copy the company object's data, each app object (with facets), and the R2 keys under `<id>/` and `mcp-staging/<id>/` to the new region.
-3. Set `region`, clear `region_moving_at`. Delete the old objects and keys after a check.
+```
+node scripts/move-region.mjs <company id or slug> eu               # preflight only, nothing changes
+node scripts/move-region.mjs <company> eu --go                     # the move; again after a failure: it goes on
+node scripts/move-region.mjs <company> eu --status
+node scripts/move-region.mjs <company> eu --abort                  # before the switch
+node scripts/move-region.mjs <company> eu --delete-old             # a day after the switch at the earliest
+```
 
-An isolate whose D1 reads fail keeps its earlier list (or the colo's copy it took, at most 30 s old when taken) for longer, so the old objects must refuse writes once a move starts (a flag in the object itself), not rely on the list alone.
+Every step can run again: what it did is in the row (`region`, `region_moving_at`), the old object's hold and record (`regionMove:` keys) and its list of app objects (`region_move_object`), none of which is copied. `status` says the next step.
 
-**What the move tool must do besides the wait** (`REGION_MOVE_WAIT_MS` bounds only what isolates read while D1 answers):
-- **Isolates with D1 down** keep an earlier list without limit. So the first step sets a moving flag in the company's old object itself (and in each app object) before the wait, and those objects refuse every call while it is set and after the switch (they are the old copies). The wait never stands in for that flag.
-- **The copies near visitors keep the company's region**: `APP_REGION` (an `AppRegion` object per company and region, its records with each app's `HostSpec`, `region` included) and `APP_COPIES` (KV: version records and edge specs with `region`), and the `delete-retry` refs. An isolate serving an app from them reaches the app object by that `region` without D1. The move freezes them before it copies (apps turned off near visitors, or their records told to forget, as when the feature is turned off for a company), and writes them again with the new region after the switch, before the apps are on again. Then no visit reaches the old app objects by a stored region.
-- **Alarms**: the new object (and each app object) gets its alarm set again after the copy (the cron, held writes, mail counts); Cloudflare drops an alarm after 6 failed retries, so one that failed in the old object during the move is not carried over by itself.
+1. **preflight** (nothing changes): the EU company object answers `ctx.id.jurisdiction === "eu"` from inside, one app object's EU copy too; a probe key (`status/region-move-probe/<uuid>`, no company's) is put, read and deleted in the EU bucket; the EU object and bucket hold nothing of the company. Sizes: rows and bytes per table and keys of the company object, app objects per app and environment, R2 keys and bytes under `<id>/` and `mcp-staging/<id>/`. Blockers: retired database facets not yet deleted (not copied), an app moving to another company, a company in the trash, an object whose class no version has, a key over one put's 5 GiB.
+2. **drain**: the old object's hold says "draining": it works on, but starts no cron runs, import pages or import job steps; objects of deleted apps are swept. Until no cron run is open (`app_cron_run`, within the cron timeout), no import page is leased and `app_object_sweep` is empty. This comes before `region_moving_at`, because their reports reach the object only while the row lets them.
+3. **freeze**: the hold says "frozen": the object refuses every call but the move's (`regionGate`), its alarm is kept in the record and taken off. The copies near visitors are emptied: each region in `app_region` forgets the company (`AppRegion.forget`), `APP_COPIES` loses its keys (`dropCopies`). Then `region_moving_at`. The app objects are listed (`region_move_object`).
+4. **freeze-objects**: each app object gets its mark (`host_moved`): from then on it refuses every visit, call, alarm and operation but the move's reads (counts, export), its facet stopped (open WebSockets close), its alarm kept and taken off. One still busy after 15 s is asked again.
+5. **wait** `REGION_MOVE_WAIT_MS` from `region_moving_at` (the constant: 68 s now).
+6. **copy-company**: the object's SQLite tables (rows by rowid; WITHOUT ROWID by offset), then its keys, in pages by RPC into the EU object (first emptied; marked with the move's id); indexes, views, triggers and `sqlite_sequence` after the rows. Rows and bytes per table and the key count compared. An error: from the start next time.
+7. **copy-objects**: each app object through the app's own sandbox, the wrapper's move ops as a move to another company (export, import, counts: its database and its keys), 2 MB pages, the cursor kept after each; the new AppHost learns who it is from the import's spec (the company object is moving), never over another incarnation. Counts compared at the end. Not copied: the wrapper's own `_openpolsia_` tables (restore points, the import and served marks).
+8. **copy-files**: every key under `<id>/` and `mcp-staging/<id>/` into the EU bucket, body, content headers and custom metadata, R2 checking the MD5 where the old etag is one.
+9. **verify**: both sides again: the company object's counts, each app object's, every key's size and MD5 (a multipart etag: the size). A difference: copied again.
+10. **switch**: the new object's copies bookkeeping emptied (`app_region`, `app_near`, `app_near_owed`, `app_code_old`), then `region = 'eu'`, `region_moving_at` cleared in one update, then the old hold says "moved".
+11. **rearm**: the new object's alarm in a minute (its handler sets what is due: crons, held writes, mail counts, the trash; isolates may say "moving" that long), each new app object gets the old one's alarm. The copies near visitors come back as before a first visit: a region asks the new object (registering in its `app_region`), whose records and code name the EU.
+
+**abort** (only before the switch): the EU keys and the EU objects deleted (each app object's copy wiped, the company object emptied if it is this move's), each old app object's mark removed and its alarm back, the old object's hold and list gone and its alarm set, `region_moving_at` cleared. The company is as before.
+
+**delete-old** (a day after the switch at the earliest, `REGION_OLD_KEEP_MS`): refused if a key under the old prefixes was written after the switch (copy it by hand first). The old keys deleted, each old app object's data deleted (its mark stays), the old company object emptied but for its hold and record. The old objects keep refusing whatever still finds them.
+
+`delete-retry` refs need no change: a ref without `region` names an object of a deleted app in the default region, which is where it still is.
+
+Not tested off Cloudflare: a real jurisdiction (workerd has none: the EU side is a second namespace), the Worker's time and subrequest limits on a large company (each step stops after 20 s and is asked again; R2 copies 300 keys a call), RPC with large pages, `ctx.id.name` in the EU namespace.
+
+### Why each part
+
+`region_moving_at` set: every call for the company (objects and files) throws `CompanyMovingError` ("being moved to another region right now. Try again in a minute."), and its object refuses at its next start. Isolates see it within 60 s while D1 answers; `REGION_MOVE_WAIT_MS` (company-region.ts: the list's or a copy's maximum age, whichever is longer, a query's time and 5 s; never a number of its own) bounds that.
+
+- **Isolates with D1 down** keep an earlier list without limit, so the old company object and each app object refuse every call by a flag of their own (the hold, `host_moved`), set before the wait and kept after the switch (they are the old copies). The wait never stands in for that flag.
+- **The copies near visitors keep the company's region**: `APP_REGION` (an `AppRegion` object per company and region, its records with each app's `HostSpec`, `region` included) and `APP_COPIES` (KV: version records and edge specs with `region`). An isolate serving an app from them reaches the app object by that `region` without D1. So they are emptied before the copy (every region that may serve a record is in `app_region`: it registers each time it asks), and filled again from the new object after the switch, on demand.
+- **Alarms**: Cloudflare drops an alarm after 6 failed retries, so the new objects get theirs set again, not carried over by themselves.
 - After the switch, the old objects and keys are deleted only once nothing above can still reach them.
 
 ## Checks
 
 `node scripts/check.mjs company-region`: the list (one load at a time, the background refresh, the maximum age, the timeout and back-off of the list and of rows, the colo's copy: its 30 s, no "no row", a move and its flip), the moving error, never the default for an EU company, the EU ids, the object's own check, a new company of a founder in Europe (and not while EU_REGION_FROM is off), the trash, file routing; source checks: no `COMPANY_DO` get/idFromName (also with `!` or `?`) outside company-region.ts and company-place.ts, `APP_HOST`/`APP_CRON`/`APP_IMPORT` only through `inRegion`, `regionEnv` in every entry point, `FILES_EU` read only in region-files.ts, wrangler.json binds it in the EU, and /security agrees with `EU_REGION_FROM`. A workerd test runs the stand-in stub on real stubs, D1 and R2 (jurisdiction faked).
+
+`node scripts/check.mjs region-move`: the move's steps in Node (status's next step, the wait, refusals that change nothing, counts and R2 lists compared, an app object's copy started over, the members it reads by name) and in workerd: a company moved step by step with real D1, Durable Objects and two R2 buckets (rows, rowids, indexes, triggers, views, `sqlite_sequence`, keys of every kind, files with their metadata), an abort, delete-old after a day, and an app object through the wrapper's move ops (jurisdiction faked).

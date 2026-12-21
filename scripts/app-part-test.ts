@@ -42,10 +42,16 @@ import { build, type Metafile } from "esbuild";
 // texts of a budget alert, budget-alert.ts, went behind late(): 5 KB less)
 // 1326: EU hosting on (22 Dec 2026, #864): deployApp's jurisdiction note per
 // region (apps.ts, already in this part) and the apps' region getter, 1 KB
-const MAX_FIRST_KB = 1326;
+// 1330: a company's move to the EU (region-move.ts, behind late()): the
+// company object's hold (refuses all but the move, its crons and import
+// pages wait while it drains), the app object's mark (an old copy refuses)
+// and the import of its copy without the company object, 4 KB
+const MAX_FIRST_KB = 1330;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
-const MAX_DOOR_KB = 380;
+// 383: a region move's old copy of an app object refuses every visit,
+// call, alarm and operation but the move's reads (AppHost.regionMove), 3 KB
+const MAX_DOOR_KB = 383;
 
 const options = {
   bundle: true,
