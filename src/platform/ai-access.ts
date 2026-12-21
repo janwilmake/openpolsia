@@ -15,7 +15,10 @@
 //   link (social-link.ts) leaves such a company out. What a
 //   signed-in person decides in the browser (/approvals) stays as it was;
 // - listCompanies names such a company and that it is closed, nothing more;
-// - turning it on revokes the repos' clone and push links (team-shrank.ts);
+//   its own skills (company-skills.ts) aren't in skills/list, skills/get or
+//   resources (mcp.ts ownSkills);
+// - turning it on revokes the repos' clone and push links and rotates the
+//   preview addresses (team-shrank.ts);
 // - not while the company sells through its owner's own Stripe account
 //   (stripe-sharing.ts: the owner's other companies read that account), and
 //   while it is on, the company can't start to (stripe-owner.ts MAY_SHARE).

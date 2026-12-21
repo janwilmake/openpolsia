@@ -770,8 +770,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     );
   }
   // The skills of the person's companies (company-skills.ts): a connection
-  // bound to one company, that one's only
-  const ownSkills = () => companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null, SKILL_NAMES);
+  // bound to one company, that one's only; none of a company closed to this
+  // connection (closedHere), in skills/list, skills/get and resources
+  const ownSkills = async () => {
+    const all = await companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null, SKILL_NAMES);
+    const ids = [...new Set(all.map((s) => s.companyId))];
+    const shut = new Set((await Promise.all(ids.map(async (c) => ((await closedHere({ id: c })) ? c : null)))).filter(Boolean));
+    return all.filter((s) => !shut.has(s.companyId));
+  };
   switch (msg.method) {
     case "ping":
       return done({});

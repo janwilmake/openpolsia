@@ -175,6 +175,7 @@ const COMPANY_DO = {
     mcpAccountNote: async () => {},
     teamNote: async (text: string) => void notes.push({ company: id, text }),
     teamLinksOff: async (previews: boolean) => (linksOff.push({ company: id, previews }), {}),
+    companySkillFile: async (name: string, path: string) => `# ${id} ${name} ${path}`,
     forgetPerson: async () => 0,
     fetch: async () => Response.json({ ok: true })
   })
@@ -1478,6 +1479,15 @@ await test("review 7: every tool is decided: open to such a connection or closed
   for (const n of AUTO_CLOSED_TOOLS) assert.match((await tool(tok, n, {})).text, /Not with this connection/, n);
 });
 
+// What a connection sees of Acme Care's and Secret Beta's own skills (company-skills.ts)
+const skillsSeen = async (tok: string) => {
+  const listed = await (await rpc(tok, "skills/list")).text();
+  const res = await (await rpc(tok, "resources/list")).text();
+  const got: any = await (await rpc(tok, "skills/get", { uri: "skill://acme-care--care-rules/SKILL.md" })).json();
+  const read: any = await (await rpc(tok, "resources/read", { uri: "skill://acme-care--care-rules/steps.md" })).json();
+  return { acme: [/acme-care-care-rules/.test(listed), /acme-care--care-rules/.test(res), !!got.result?.skill, !!read.result?.contents], beta: /secret-beta-beta-plan/.test(listed) && /secret-beta--beta-plan/.test(res) };
+};
+
 await test("only our organisation's AI: on by the owner's passkey with a live trust only; a person's own connection gets nothing of the company (tools, lists, resources, links); a connection by auto-connect works; a removed trust keeps it; off by an admin", async () => {
   uncap();
   if (!live().some((t) => t.company_id === "c1")) await turnOn();
@@ -1526,6 +1536,10 @@ await test("only our organisation's AI: on by the owner's passkey with a live tr
   assert.match(acme.closed, /Ask an admin of Acme Care/);
   assert.ok(listed.find((c: any) => c.id === "c2").current !== undefined, "the other one as before");
   for (const m of ["resources/list", "skills/list"]) assert.doesNotMatch(await (await rpc(owner.token, m)).text(), /acme-care|Acme Care/, m);
+  // The company's own skills (company-skills.ts): none of a closed one, the other's as before
+  const files = (n: number) => JSON.stringify([{ path: "SKILL.md", size: n, digest: "d" }, { path: "steps.md", size: 1, digest: "e" }]);
+  run(`INSERT INTO company_skill (company_id, name, description, files, updated_at) VALUES ('c1', 'care-rules', 'How Acme answers', ?, ?), ('c2', 'beta-plan', 'How Beta sells', ?, ?)`, files(10), nowIso, files(11), nowIso);
+  assert.deepEqual(await skillsSeen(owner.token), { acme: [false, false, false, false], beta: true });
   const init: any = await (await rpc(owner.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } })).json();
   assert.ok(init.result?.instructions, "the instructions still come");
   // Links it made before: dead now, also an upload's and a secret's
@@ -1545,6 +1559,7 @@ await test("only our organisation's AI: on by the owner's passkey with a live tr
   const tok = await token("new.person@acme-care.com");
   assert.equal((await tool(tok, "whoami")).isError, false);
   assert.ok(!("closed" in (await tool(tok, "listCompanies")).data.companies[0]));
+  assert.deepEqual(await skillsSeen(tok), { acme: [true, true, true, true], beta: false }, "its company's skills, only those");
   const [g] = q(`SELECT g.id FROM mcp_grant g JOIN "user" u ON u.id = g.user_id WHERE u.email = 'new.person@acme-care.com' AND g.client_id = ? AND g.revoked_at IS NULL`, AUTO_CLIENT_ID);
   assert.equal((await usableGrant(env, g.id, "c1"))?.id, g.id);
   assert.notEqual(await fileFor(g.id), 404, "its file link isn't refused for this");
@@ -1631,6 +1646,7 @@ await test("only our organisation's AI, review: a social link leaves the company
   assert.equal((await call(path, post(await sessionCookie("u2"), "managed=off"))).status, 303);
   assert.deepEqual(q(`SELECT event, blocked_until FROM routine_trigger WHERE company_id = 'c1' ORDER BY event`).map((r) => [r.event, !!r.blocked_until]), [["email", false], ["signup", true]]);
   assert.deepEqual(JSON.parse(((await openSocialLink(DB, "sl_review")) as any).companies), ["c1", "c2"], "off: back on the link");
+  assert.deepEqual(await skillsSeen(owner.token), { acme: [true, true, true, true], beta: true }, "off: its skills again");
   run(`DELETE FROM routine_trigger WHERE company_id = 'c1'`);
   run(`DELETE FROM idea WHERE id IN ('id1', 'id2')`);
 });
