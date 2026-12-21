@@ -874,7 +874,8 @@ await test("fee parameters are stripped (any depth, not metadata), routing param
   const c = lastCall();
   assert.deepEqual(
     [...c.body.keys()].sort(),
-    ["line_items[0][price]", "metadata[application_fee_amount]", "mode", "payment_intent_data[metadata][on_behalf_of]"]
+    // (and the app that made it, on the session and its payment: verified revenue, payments/revenue.ts)
+    ["line_items[0][price]", "metadata[application_fee_amount]", "metadata[firmkit_app]", "mode", "payment_intent_data[metadata][firmkit_app]", "payment_intent_data[metadata][on_behalf_of]"]
   );
   assert.equal(c.query.get("application_fee_percent"), null);
   // Namespaced by the key at Stripe; the caller sees its own back

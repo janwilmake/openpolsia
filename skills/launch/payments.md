@@ -32,6 +32,8 @@ const session = await res.json();
 return Response.redirect(session.url, 303);
 ```
 
+What an app makes with env.STRIPE_KEY gets `metadata[firmkit_app]` (its name) by itself, for its revenue per app: never set it.
+
 To get Stripe's events: {"stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed", "checkout.session.async_payment_succeeded"]}} in openpolsia.json. Deliver when payment_status isn't "unpaid": some methods are paid later, then checkout.session.async_payment_succeeded comes. Check each event's signature with env.STRIPE_WEBHOOK_SECRET (the stripe library from esm.sh: stripe.webhooks.constructEventAsync(body, request.headers.get("stripe-signature"), env.STRIPE_WEBHOOK_SECRET, undefined, Stripe.createSubtleCryptoProvider())).
 
 Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST form; a 303 to checkout.stripe.com is a working checkout), `testAppWrite` with type sends a Stripe test event to the preview's webhook, `appLogs webhooks` shows how events were delivered.

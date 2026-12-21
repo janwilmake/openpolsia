@@ -60,3 +60,7 @@ When the offer is live and the founder wants to tell everyone at once: launch-da
 ## Did a payment come in?
 
 Check before you answer, never say you can't see it: `stripeStatus` reads the latest payments straight from Stripe (recent payments with OpenPolsia's fee, and the revenue).
+
+## Revenue in public
+
+"Show revenue publicly" on the company page shows anyone the company's revenue per month, MRR and paying customers at https://openpolsia.com/revenue/<slug>, read by OpenPolsia from its Stripe account (verified: nobody can type a number). Only the owner turns it on or off, there; you can't. `companyOverview` has the link when it is on. Sales an app makes with its own key count per app.

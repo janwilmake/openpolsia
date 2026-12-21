@@ -46,6 +46,7 @@
 // A ChatGPT connection (mcp-chatgpt.ts, isChatGptClient) doesn't get
 // stripeRead, stripeWrite, billing and the wallet's tools: not in tools/list, a call gets a short
 // error, and the instructions and plan answers point to the pricing page.
+import { revenueSwitch, revenueUrl } from "../platform/revenue-public";
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
@@ -1176,6 +1177,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // A new own domain or its email: the skill step that comes next (a
       // company's first app live says it itself: apps.ts promote)
       if (ok && newDomainCall(name, args)) answer = withLine(answer, "nextSkills", NEW_DOMAIN_SKILLS);
+      // "Show revenue publicly" on (revenue-public.ts): the page's link; only the owner turns it on or off, on the company page
+      if (ok && companyId && name === "overview") {
+        const shown = await revenueSwitch(env.DB, companyId).catch(() => null);
+        const slug = shown?.on ? await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<string>("slug").catch(() => null) : null;
+        if (slug) answer = withLine(answer, "publicRevenue", `On: ${revenueUrl(brand, slug)} (verified from its Stripe account; only the owner turns it off, on the company page)`);
+      }
       // No whoami yet: the first company call of a chat that isn't whoami
       // (none on this company from this connection in WHOAMI_GAP_MS; most
       // clients have no MCP session to tell a chat by)

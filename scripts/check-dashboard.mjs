@@ -226,6 +226,18 @@ const check = (name, ok, detail) => {
         sw(false).includes('data-what="signup-mail" onchange="ownerMail(this)"') &&
         sw(true).includes("(box.getAttribute('data-what') || 'owner-mail')")
     );
+    // "Show revenue publicly" (revenue-public.ts): the owner's switch with the text to agree to; others only the link while on
+    const rev = (on, owner) => m.companyPageHTML({ email, company, revenue: { on, owner, url: "https://openpolsia.com/revenue/acme", confirm: 'Anyone "sees" <it>', label: "Show revenue publicly" } });
+    check(
+      "company page: the owner's switch to show revenue publicly, the text to agree to escaped, its script; the link only while on; a member: only the link; none without it",
+      rev(false, true).includes('<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="c1" data-confirm="Anyone &quot;sees&quot; &lt;it&gt;" onchange="revenuePublic(this)"><span>Show revenue publicly</span></label></li>') &&
+        rev(false, true).includes("function revenuePublic(box)") &&
+        !rev(false, true).includes("openpolsia.com/revenue/acme</a>") &&
+        rev(true, true).includes("openpolsia.com/revenue/acme</a>") &&
+        !rev(true, false).includes("revenuePublic") &&
+        rev(true, false).includes("openpolsia.com/revenue/acme</a>") &&
+        !companyHtml.includes('id="revenue"')
+    );
   }
   check(
     "dashboard: the owner's row ends with the bin's menu (Open in Claude, Open in Grok Bot, Copy prompt) asking to delete it by name and slug, escaped; none for an admin or a member; no delete page",

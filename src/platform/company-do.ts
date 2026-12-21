@@ -188,6 +188,23 @@ export class CompanyDO extends DurableObject<Env> {
     return (await late()).skillFileText(this.ctx.storage.sql, String(name), String(path));
   }
 
+  /** "Show revenue publicly" (revenue-public.ts): the numbers read from the
+   *  company's Stripe account now and kept here (its region) while the
+   *  owner's switch is on; the page reads them (revenueSnapshot), off
+   *  deletes them (revenueClear). */
+  async revenueRefresh(companyId: string) {
+    await this.regionGate();
+    return (await late()).refreshRevenue(this.env, String(companyId), this.ctx.storage);
+  }
+  async revenueSnapshot(): Promise<unknown> {
+    await this.regionGate();
+    return (await this.ctx.storage.get("revenuePublic")) ?? null;
+  }
+  async revenueClear(): Promise<void> {
+    await this.regionGate();
+    await this.ctx.storage.delete("revenuePublic");
+  }
+
   /** Admin backfill (admin.ts, POST /admin/api/firm-md/backfill): the
    *  document "Business Profile" becomes FIRM.md (firm-md.ts), as ensureInit
    *  does once. Before ensureInit: an object that never ran gets no tables. */

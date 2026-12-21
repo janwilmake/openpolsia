@@ -82,7 +82,7 @@ import {
 } from "./stripe-connect";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { settledMonth, feeBrackets } from "./fee-tiers";
-import { aloneInObject, beginSharing, oldObjectRoute, ownerAccountFor, protectTag, shareBlocked, sharedOn, sharedRoute, tagCreate } from "./stripe-owner";
+import { APP_TAG, aloneInObject, beginSharing, metadataPlaces, oldObjectRoute, ownerAccountFor, protectAppTag, protectTag, shareBlocked, sharedOn, sharedRoute, tagCreate } from "./stripe-owner";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
  *  own company only. */
@@ -782,6 +782,9 @@ function refundTarget(lists: URLSearchParams[]): string | null {
   return null;
 }
 
+/** ... and subscriptions: what an app makes of these is tagged with its name */
+const APP_SALES = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|subscriptions|subscription_schedules|invoices)$/;
+
 export async function handleStripeApi(request: Request, env: Env, caller: StripeCaller): Promise<Response> {
   const started = Date.now();
   const url = new URL(request.url);
@@ -876,6 +879,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   }
   // On the founder's own account the company's tag is ours alone (set below)
   if (founders) for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectTag(list)) if (!stripped.includes(name)) stripped.push(name);
+  // ... and which app made it is ours alone, on every account (set below)
+  for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectAppTag(list)) if (!stripped.includes(name)) stripped.push(name);
   const lists = [query.params, ...(body ? [body] : [])];
   const refused = refusedParam(method, path, lists);
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
@@ -931,6 +936,14 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
       console.error("stripe tag not set", String((e as Error)?.message || e).slice(0, 160));
       return logged(env, caller, k, method, path, stripeError(503, "Payments aren't available right now. Try again in a minute.", { type: "api_error" }), started);
     }
+  }
+  // The app whose own key made it (not the AI's: it acts for no app), also
+  // where Stripe passes metadata on, so its payments count as that app's in
+  // the company's verified revenue (payments/revenue.ts). A payment link
+  // whose prices can't be read gets it on the link only. Only what sells
+  if (app && method === "POST" && body && APP_SALES.test(path)) {
+    const places = await metadataPlaces(env, path, body, { accountId: k.accountId!, mode: k.mode }).catch(() => ["metadata"]);
+    for (const at of places) body.set(`${at}[${APP_TAG}]`, app);
   }
   // The first live write on the founder's own account, once it is tagged:
   // the company shares from now on (nobody joins until it has its own). A
