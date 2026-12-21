@@ -35,6 +35,9 @@ export const FROZEN_KEY = "revenuePublicFrozen";
 /** The last run that worked: kept when the switch goes off, so turning it
  *  on again within the hour doesn't read Stripe again */
 export const LAST_OK_KEY = "revenuePublicLastOk";
+/** The month MRR was last taken in: kept when the switch goes off, so
+ *  turning it off and on mid-month doesn't take an exact MRR again */
+export const MRR_MONTH_KEY = "revenuePublicMrrMonth";
 /** Bumped by every clear (revenueClear): a run that began before it keeps nothing */
 export const GEN_KEY = "revenuePublicGen";
 /** Turned on within this long of a run that worked: no new run (the daily one comes) */
@@ -163,13 +166,16 @@ async function computeAndKeep(env: Env, companyId: string, storage: Storage, now
     const frozenBefore = ((await storage.get(FROZEN_KEY)) as RevenueFrozen | undefined) ?? null;
     // Shown before (a run worked) but nothing frozen now: the switch went on
     // again (or a new owner); months that closed before now only as ranges
-    const out = await computeRevenue({ slug: co.slug, sources, nowMs, frozen: frozenBefore, since: !frozenBefore && lastOk ? nowMs : 0, get: (path, params, account) => platformCall(env, "live", "GET", path, params, account ? { account } : {}) });
+    const mrrMonth = ((await storage.get(MRR_MONTH_KEY)) as string | undefined) ?? null;
+    const out = await computeRevenue({ slug: co.slug, sources, nowMs, frozen: frozenBefore, since: !frozenBefore && lastOk ? nowMs : 0, mrrMonth, get: (path, params, account) => platformCall(env, "live", "GET", path, params, account ? { account } : {}) });
     statement = out.statement;
     frozen = out.frozen;
     snap = await signedSnapshot(statement, { page: revenueUrl(brand, co.slug), operator: brand.siteDomain }, await revenueSigner(env, brand.siteDomain));
   } catch (e) {
     const error = failureText(e);
     console.error("revenue snapshot failed", companyId, error);
+    // Cleared meanwhile (off): no failure kept for numbers no longer shown
+    if ((((await storage.get(GEN_KEY)) as number | undefined) ?? 0) !== gen) return { off: true };
     await storage.put(STATE_KEY, { ...was, triedAt: now, failedAt: now, error });
     return { error };
   }
@@ -183,6 +189,7 @@ async function computeAndKeep(env: Env, companyId: string, storage: Storage, now
   if ((((await storage.get(GEN_KEY)) as number | undefined) ?? 0) !== gen) return { off: true };
   // Closed months and the month's MRR: frozen from now on
   if (frozen) await storage.put(FROZEN_KEY, frozen);
+  if (frozen?.mrr) await storage.put(MRR_MONTH_KEY, frozen.mrr.month);
   else await storage.delete(FROZEN_KEY);
   await storage.put(SNAPSHOT_KEY, snap);
   await storage.put(LAST_OK_KEY, now);
@@ -193,7 +200,8 @@ async function computeAndKeep(env: Env, companyId: string, storage: Storage, now
 
 /** In the company's object (company-do.ts revenueClear): its numbers, the
  *  frozen months and the last try's state go, so the owner's card never
- *  speaks of numbers the page doesn't show. LAST_OK_KEY stays (ON_AGAIN_MS). */
+ *  speaks of numbers the page doesn't show. LAST_OK_KEY (ON_AGAIN_MS) and
+ *  MRR_MONTH_KEY stay. */
 export async function clearRevenueStorage(storage: Storage): Promise<void> {
   // First the generation: a run still reading Stripe sees it and keeps nothing
   await storage.put(GEN_KEY, (((await storage.get(GEN_KEY)) as number | undefined) ?? 0) + 1);

@@ -143,7 +143,7 @@ function how(snap: RevenueSnapshot, brand: Brand, pageUrl: string): string {
       : `<a href="${e(pageUrl)}.json">Statement</a> (not signed).`;
   const left = [
     st.notCounted.otherCurrencyPayments !== "0" ? `${st.notCounted.otherCurrencyPayments} ${plural(st.notCounted.otherCurrencyPayments, "payment", "payments")} in another currency not counted.` : "",
-    st.notCounted.subscriptionsNotInMrr !== "0" ? `${st.notCounted.subscriptionsNotInMrr} ${plural(st.notCounted.subscriptionsNotInMrr, "subscription", "subscriptions")} not counted in MRR (less than 14 days old or not paid yet, tiered, metered or fractional prices, another currency, or a discount that couldn't be read).` : "",
+    st.notCounted.subscriptionsNotInMrr !== "0" ? `${st.notCounted.subscriptionsNotInMrr} ${plural(st.notCounted.subscriptionsNotInMrr, "subscription", "subscriptions")} not counted in MRR (less than 14 days old, not paid yet or refunded, tiered, metered or fractional prices, another currency, or a discount that couldn't be read).` : "",
     st.notCounted.pausedSubscriptions !== "0" ? `${st.notCounted.pausedSubscriptions} ${plural(st.notCounted.pausedSubscriptions, "subscription", "subscriptions")} paused, not counted.` : ""
   ]
     .filter(Boolean)

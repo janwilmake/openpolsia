@@ -64,7 +64,7 @@ import {
   type RevenueStatement,
   type StripeGet
 } from "../src/capabilities/payments/revenue";
-import { FROZEN_KEY, LAST_OK_KEY, RETRY_AFTER_FAILURE_MS, SNAPSHOT_KEY, STATE_KEY, clearRevenueStorage, refreshPublicRevenue, refreshRevenue, revenueConfirmText, revenueStateOf, revenueStatusLine, revenueSwitch, setRevenuePublic } from "../src/platform/revenue-public";
+import { FROZEN_KEY, LAST_OK_KEY, MRR_MONTH_KEY, RETRY_AFTER_FAILURE_MS, SNAPSHOT_KEY, STATE_KEY, clearRevenueStorage, refreshPublicRevenue, refreshRevenue, revenueConfirmText, revenueStateOf, revenueStatusLine, revenueSwitch, setRevenuePublic } from "../src/platform/revenue-public";
 import { jsonOf, stateText } from "../src/platform/pages/revenue-page";
 import { handleStripeApi } from "../src/capabilities/payments/stripe-proxy";
 import { STRIPE_API_HOST, newApiKey, registerKey, resolveKey } from "../src/capabilities/payments/stripe-connect";
@@ -149,7 +149,8 @@ function shownSub(s: any, ex: string[]) {
   return {
     ...s,
     discounts: s.discounts.map((d: any) => (ex.includes("data.discounts") ? d : d.id)),
-    latest_invoice: ex.includes("data.latest_invoice") ? s.latest_invoice : s.latest_invoice?.id,
+    // payments is includable: only with its expand
+    latest_invoice: ex.includes("data.latest_invoice.payments") ? s.latest_invoice : ex.includes("data.latest_invoice") ? (({ payments, ...inv }) => inv)(s.latest_invoice) : s.latest_invoice?.id,
     items: { ...s.items, data: s.items.data.map((it: any) => ({ ...it, discounts: it.discounts.map((d: any) => (ex.includes("data.items.data.discounts") ? d : d.id)) })) }
   };
 }
@@ -163,6 +164,13 @@ const fakeGet: StripeGet = async (path, params: Record<string, any>, account) =>
   // Disputes and refunds: their charge (and a refund's balance transaction) only when expanded
   const withCharge = (p: any, ex: string[]) => ({ ...p, data: p.data.map((x: any) => ({ ...x, charge: ex.includes("data.charge") ? a.charges.find((c) => c.id === x.charge) ?? x.charge : x.charge, ...(x.balance_transaction ? { balance_transaction: ex.includes("data.balance_transaction") ? x.balance_transaction : x.balance_transaction.id } : {}) })) });
   if (path === "/v1/disputes") return withCharge(page(a.disputes, params), expands(params));
+  const one = path.match(/^\/v1\/(disputes|charges|invoices|payment_intents)\/([\w-]+)$/);
+  if (one) {
+    const found =
+      one[1] === "disputes" ? a.disputes.find((d) => d.id === one[2]) : one[1] === "charges" ? a.charges.find((c) => c.id === one[2]) ?? subCharges.get(one[2]) : one[1] === "invoices" ? a.invoices.find((i) => i.id === one[2]) : null;
+    if (!found) throw new Error(`No such ${one[1].slice(0, -1)}: '${one[2]}'`);
+    return { ...found };
+  }
   if (path === "/v1/refunds") return withCharge(page(a.refunds ?? [], params), expands(params));
   if (path === "/v1/invoices" && params.subscription)
     return { object: "list", has_more: false, data: (a.invoices || []).filter((inv: any) => inv.parent?.subscription_details?.subscription === params.subscription && inv.status === params.status).slice(0, Number(params.limit) || 10) };
@@ -184,9 +192,11 @@ const fakeGet: StripeGet = async (path, params: Record<string, any>, account) =>
 /** A discount object (2026-02-25.clover): its coupon by id under source */
 const discount = (coupon: string, end: number | null = null) => ({ id: "di_" + ++seq, object: "discount", source: { type: "coupon", coupon }, start: at(2026, 1), end });
 type ItemSpec = { amount: number | null; interval?: string; count?: number; qty?: number; product?: string; scheme?: "per_unit" | "tiered"; usage?: "licensed" | "metered"; decimal?: string; coupons?: string[] };
-const sub = (o: { cus: string; amount?: number; interval?: string; count?: number; qty?: number; items?: ItemSpec[]; currency?: string; coupons?: { id: string; end?: number }[]; meta?: Record<string, string>; cancelAtEnd?: boolean; start?: number; trialEnd?: number; latest?: "paid" | "open" | "zero" }) => {
+const sub = (o: { cus: string; amount?: number; interval?: string; count?: number; qty?: number; items?: ItemSpec[]; currency?: string; coupons?: { id: string; end?: number }[]; meta?: Record<string, string>; cancelAtEnd?: boolean; start?: number; trialEnd?: number; latest?: "paid" | "open" | "zero"; refunded?: boolean }) => {
   const id = "sub_" + ++seq;
   const latest = o.latest ?? "paid";
+  // The latest invoice's payment, as a charge Stripe gives by id
+  const paid = latest === "paid" ? subCharge(1000, !!o.refunded) : null;
   const cur = o.currency ?? "eur";
   const items: ItemSpec[] = o.items ?? [{ amount: o.amount ?? 0, interval: o.interval, count: o.count, qty: o.qty }];
   return {
@@ -199,7 +209,14 @@ const sub = (o: { cus: string; amount?: number; interval?: string; count?: numbe
     start_date: o.start ?? at(2026, 1),
     trial_end: o.trialEnd ?? null,
     // An id unless expanded (shownSub)
-    latest_invoice: { id: "in_" + ++seq, object: "invoice", status: latest === "open" ? "open" : "paid", amount_paid: latest === "paid" ? 1000 : 0, parent: { type: "subscription_details", subscription_details: { subscription: id, metadata: {} } } },
+    latest_invoice: {
+      id: "in_" + ++seq,
+      object: "invoice",
+      status: latest === "open" ? "open" : "paid",
+      amount_paid: latest === "paid" ? 1000 : 0,
+      parent: { type: "subscription_details", subscription_details: { subscription: id, metadata: {} } },
+      payments: { object: "list", data: paid ? [{ id: "inpay_" + ++seq, object: "invoice_payment", payment: { type: "charge", charge: paid.id } }] : [] }
+    },
     cancel_at_period_end: !!o.cancelAtEnd,
     metadata: o.meta || {},
     discounts: (o.coupons || []).map((c) => discount(c.id, c.end ?? null)),
@@ -224,6 +241,13 @@ const sub = (o: { cus: string; amount?: number; interval?: string; count?: numbe
     }
   };
 };
+/** Charges outside the accounts' lists (subscriptions' invoices), by id */
+const subCharges = new Map<string, any>();
+function subCharge(amount: number, refunded = false) {
+  const ch = { id: "ch_" + ++seq, object: "charge", amount, amount_captured: amount, amount_refunded: refunded ? amount : 0, refunded, paid: true, status: "succeeded", disputed: false, currency: "eur", created: at(2026, 11) };
+  subCharges.set(ch.id, ch);
+  return ch;
+}
 const blank = (currency = "eur"): Account => ({ currency, charges: [], disputes: [], invoices: [], subscriptions: [], coupons: {} });
 
 /** The main account: a month with 8 customers (Nov), one with 2 (Oct), this one so far (Dec) */
@@ -487,19 +511,51 @@ await test("third review F2, refunds after a month is frozen: added up per month
   const d12 = await run(12, d11.frozen);
   assert.deepEqual(month(d12.statement, "2026-11"), month(d11.statement, "2026-11"));
   assert.equal(d12.frozen!.months["2026-11"].later, 5000);
-  // A dispute of €40 opened: €90, past 10%
-  a.disputes.push({ id: "dp_" + ++seq, object: "dispute", charge: a.charges[1].id, status: "needs_response", amount: 4000, currency: "eur", created: Date.UTC(2026, 11, 12, 10) / 1000 });
-  const d13 = await run(13, d12.frozen);
+  // A dispute of €40 opened: not counted while open (fourth check 2)
+  const dp = { id: "dp_" + ++seq, object: "dispute", charge: a.charges[1].id, status: "needs_response", amount: 4000, currency: "eur", created: Date.UTC(2026, 11, 12, 10) / 1000 };
+  a.disputes.push(dp);
+  const open = await run(13, d12.frozen);
+  assert.deepEqual(month(open.statement, "2026-11"), month(d11.statement, "2026-11"), "open: not a loss yet");
+  assert.equal(open.frozen!.disputes![dp.id].status, "needs_response", "followed");
+  // Lost a day later (read again by id): €90, past 10%
+  dp.status = "lost";
+  const d13 = await run(14, open.frozen);
   const m = month(d13.statement, "2026-11");
   assert.equal(m.revised, true);
   assert.deepEqual(m.revenue, { kind: "range", min: 50000, max: 100000, text: "€500–€1,000" }, "€710: a range");
   assert.ok(m.apps.every((p) => p.revenue.kind === "range") && m.other?.kind === "range", "its parts too");
   assert.equal(m.asOf, "2026-12-11", "still as of the day it closed");
   // Counted once: the next run reads only what is new
-  const d14 = await run(14, d13.frozen);
-  assert.equal(d14.frozen!.months["2026-11"].later, 9000);
+  const d14 = await run(15, d13.frozen);
+  assert.equal(d14.frozen!.months["2026-11"].later, 5000, "refunds");
+  assert.equal(d14.frozen!.disputes![dp.id].status, "lost");
   assert.deepEqual(month(d14.statement, "2026-11"), m);
   assert.equal(stateText(m), "revised: later refunds", "the page says so");
+});
+
+await test("fourth check 2, a won dispute never counts as a later refund: open ones are read again each run, a won one is taken back out", async () => {
+  const nov = at(2026, 11, 20);
+  accounts.acct_won = { ...blank(), charges: Array.from({ length: 8 }, (_, i) => charge({ cus: "cus_w" + i, amount: 10000, created: nov })) };
+  const a = accounts.acct_won;
+  const run = (day: number, frozen: any) => computeRevenue({ slug: "w", sources: [{ account: "acct_won", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 11, day, 7), frozen });
+  // One disputed before November froze, still open then; one opened after
+  a.charges[0].disputed = true;
+  const before = { id: "dp_" + ++seq, object: "dispute", charge: a.charges[0].id, status: "under_review", amount: 10000, currency: "eur", created: Date.UTC(2026, 11, 2) / 1000 };
+  a.disputes.push(before);
+  const d11 = await run(11, null);
+  assert.deepEqual(month(d11.statement, "2026-11").revenue, { kind: "rounded", amount: 80000, text: "€800" });
+  assert.ok(d11.frozen!.disputes![before.id], "open at freezing: followed");
+  const after = { id: "dp_" + ++seq, object: "dispute", charge: a.charges[1].id, status: "needs_response", amount: 10000, currency: "eur", created: Date.UTC(2026, 11, 11, 10) / 1000 };
+  a.disputes.push(after);
+  const d12 = await run(12, d11.frozen);
+  assert.equal(month(d12.statement, "2026-11").revised, undefined, "€200 disputed, nothing lost: not revised");
+  // Both won: taken out of what is followed; never revised
+  before.status = "won";
+  after.status = "won";
+  const d13 = await run(13, d12.frozen);
+  assert.equal(month(d13.statement, "2026-11").revised, undefined);
+  assert.deepEqual(d13.frozen!.disputes, {}, "won: no longer followed");
+  assert.deepEqual(month(d13.statement, "2026-11"), month(d11.statement, "2026-11"));
 });
 
 await test("third review F2, bought MRR: only subscriptions that paid an invoice and were active 14 days before the day it is taken", async () => {
@@ -513,13 +569,14 @@ await test("third review F2, bought MRR: only subscriptions that paid an invoice
       sub({ cus: "cus_new", amount: 2000, start: NOW / 1000 - 5 * 86400 }), // 5 days old
       sub({ cus: "cus_trial", amount: 2000, trialEnd: NOW / 1000 - 3 * 86400 }), // trialing until 3 days ago
       sub({ cus: "cus_unpaid", amount: 2000, latest: "open" }), // never paid
-      sub({ cus: "cus_free", amount: 2000, latest: "zero" }) // only a €0 invoice
+      sub({ cus: "cus_free", amount: 2000, latest: "zero" }), // only a €0 invoice
+      sub({ cus: "cus_refunded", amount: 2000, refunded: true }) // paid, then refunded in full (fourth check 3)
     ],
-    invoices: [{ id: "in_" + ++seq, object: "invoice", status: "paid", amount_paid: 2000, created: at(2026, 10), metadata: {}, parent: { type: "subscription_details", subscription_details: { subscription: paidBefore.id, metadata: {} } }, payments: { object: "list", data: [] } }]
+    invoices: [{ id: "in_" + ++seq, object: "invoice", status: "paid", amount_paid: 2000, created: at(2026, 10), metadata: {}, parent: { type: "subscription_details", subscription_details: { subscription: paidBefore.id, metadata: {} } }, payments: { object: "list", data: [{ id: "inpay_" + ++seq, object: "invoice_payment", payment: { type: "charge", charge: subCharge(2000).id } }] } }]
   };
   const s = await rev({ slug: "b", sources: [{ account: "acct_bought", its: null }], get: fakeGet, nowMs: NOW });
   assert.deepEqual(s.mrr, { asOf: "2026-12-15", revenue: { kind: "rounded", amount: 12000, text: "€120" }, subscriptions: "5–9" }, "6 × €20");
-  assert.equal(s.notCounted.subscriptionsNotInMrr, FEWER, "the new, the trial, the unpaid and the €0 one");
+  assert.equal(s.notCounted.subscriptionsNotInMrr, "5–9", "the new, the trial, the unpaid, the €0 one and the refunded one");
 });
 
 await test("third review F3, turned on again (or another currency): months that closed before are ranges, never exact; months that close later are exact", async () => {
@@ -549,6 +606,49 @@ await test("third review F6, open months: 0 to 4 customers all read \"fewer than
   assert.equal(month(s, "2026-09").customers, "0");
   accounts.acct_open.charges.push(charge({ cus: "cus_two", amount: 1000, created: at(2026, 12, 2) }));
   assert.equal(month(await rev({ slug: "o", sources: [{ account: "acct_open", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 11, 5, 7) }), "2026-12").customers, FEWER, "one: the same text");
+});
+
+await test("fourth check 1, MRR after off and on mid-month: the month it was last taken in is kept, so taken again it is a range until the 1st (the review's case: 6 × €100, a 7th at €130, off and on on the 20th); the same after another currency", async () => {
+  const six = Array.from({ length: 6 }, (_, i) => sub({ cus: "cus_six" + i, amount: 10000 }));
+  accounts.acct_offon = { ...blank(), subscriptions: [...six] };
+  const src = [{ account: "acct_offon", its: null }];
+  const dec1 = await computeRevenue({ slug: "f", sources: src, get: fakeGet, nowMs: Date.UTC(2026, 11, 1, 7) });
+  assert.deepEqual(dec1.statement.mrr?.revenue, { kind: "rounded", amount: 60000, text: "€600" });
+  // A 7th subscriber at €130 from 5 December
+  accounts.acct_offon.subscriptions.push(sub({ cus: "cus_seventh", amount: 13000, start: Date.UTC(2026, 11, 5) / 1000 }));
+  const dec20 = Date.UTC(2026, 11, 20, 7);
+  // Off and on on the 20th: nothing frozen, but MRR was taken this month
+  const unkept = await rev({ slug: "f", sources: src, get: fakeGet, nowMs: dec20, since: dec20 });
+  assert.deepEqual(unkept.mrr?.revenue, { kind: "rounded", amount: 73000, text: "€730" }, "the attack is real: €730 − €600 tells the 7th's price");
+  const again = await computeRevenue({ slug: "f", sources: src, get: fakeGet, nowMs: dec20, since: dec20, mrrMonth: "2026-12" });
+  assert.equal(again.statement.mrr?.revenue.kind, "range", "never €730 exact this month");
+  assert.notEqual(again.statement.mrr?.revenue.text, "€730");
+  const dec21 = await computeRevenue({ slug: "f", sources: src, get: fakeGet, nowMs: dec20 + 86400_000, frozen: again.frozen, mrrMonth: "2026-12" });
+  assert.equal(dec21.statement.mrr?.revenue.kind, "range", "frozen as a range for the month");
+  const jan1 = await computeRevenue({ slug: "f", sources: src, get: fakeGet, nowMs: Date.UTC(2027, 0, 1, 7), frozen: dec21.frozen, mrrMonth: "2026-12" });
+  assert.deepEqual(jan1.statement.mrr?.revenue, { kind: "rounded", amount: 73000, text: "€730" }, "the 1st: taken as usual");
+  // Another default currency mid-month: the same
+  const usd = await computeRevenue({ slug: "f", sources: src, get: fakeGet, nowMs: dec20, frozen: { ...dec1.frozen!, currency: "usd" } });
+  assert.equal(usd.statement.mrr?.revenue.kind, "range");
+});
+
+await test("fourth check 4, open months list no parts: the current and a settling month show no app split (a first sale would show); it appears once the month closes", async () => {
+  accounts.acct_parts = {
+    ...blank(),
+    charges: [
+      ...Array.from({ length: 7 }, (_, i) => charge({ cus: "cus_po" + i, amount: 10000, created: at(2026, 10) })),
+      charge({ cus: "cus_first", amount: 1000, created: at(2026, 10), app: "newapp" }),
+      charge({ cus: "cus_nov", amount: 1000, created: at(2026, 11, 28), app: "newapp" }),
+      charge({ cus: "cus_dec", amount: 1000, created: at(2026, 12, 2), app: "newapp" })
+    ]
+  };
+  const s = await rev({ slug: "p", sources: [{ account: "acct_parts", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 11, 5, 7) });
+  for (const m of ["2026-11", "2026-12"]) {
+    assert.notEqual(month(s, m).state, "closed");
+    assert.deepEqual(month(s, m).apps, [], m);
+    assert.equal(month(s, m).other, null, m);
+  }
+  assert.deepEqual(month(s, "2026-10").apps.map((p) => p.app), ["newapp"], "closed: the split");
 });
 
 await test("paying customers: one per Stripe customer, billing email or card; all anonymous payments one person together (item 2)", async () => {
@@ -623,7 +723,7 @@ await test("MRR: active subscriptions per month (year, week, quantity, cancel at
   // 2000 + 24000/12 + 500·52/12 + 2500·0.8 + (3000 − 1000) + 2000 + 2000 = 14167
   assert.deepEqual(st.mrr, { asOf: "2026-12-15", revenue: { kind: "rounded", amount: 14000, text: "€140" }, subscriptions: "5–9" }, "the paused one (pause_collection) not in it (item 11)");
   const listed = calls.find((c) => c.account === "acct_main" && c.path === "/v1/subscriptions")!;
-  assert.deepEqual(listed.params.expand, ["data.discounts", "data.items.data.discounts", "data.latest_invoice"]);
+  assert.deepEqual(listed.params.expand, ["data.discounts", "data.items.data.discounts", "data.latest_invoice.payments"]);
   const read = calls.filter((c) => c.account === "acct_main" && c.path.startsWith("/v1/coupons/"));
   assert.deepEqual(read.map((c) => c.path).sort(), ["/v1/coupons/SAVE20", "/v1/coupons/TENOFF"], "each coupon once, by the id Stripe gives; the ended one not read");
   assert.ok(read.every((c) => (c.params.expand as string[]).includes("applies_to")));
@@ -984,6 +1084,16 @@ await test("the proxy: a bare or empty metadata= can't clear the tag, from an ap
   f = sent.at(-1)!.form;
   assert.equal(f.has("payment_intent_data[metadata]"), false);
   assert.equal(f.get("metadata[note]"), "kept", "setting one key stays allowed");
+  // Nor on an action of what carries it (fourth check 7)
+  for (const [path, form] of [["/v1/payment_intents/pi_9/capture", "metadata=&amount_to_capture=100"], ["/v1/payment_intents/pi_9/increment_authorization", "amount=200&metadata="]]) {
+    sent.length = 0;
+    r = await proxy(shopKey, path, form);
+    assert.equal(r.status, 200, path + ": " + (await r.clone().text()));
+    assert.equal(sent.length, 1, path);
+    assert.equal(sent[0].path, path);
+    assert.equal(sent[0].form.has("metadata"), false, path);
+    assert.match(r.headers.get("openpolsia-stripped-params") || "", /(^|, )metadata(,|$)/, path);
+  }
   // Not on what doesn't carry the tag: a customer's metadata can still be cleared (third review)
   r = await proxy(aiKey, "/v1/customers/cus_9", "metadata=");
   assert.equal(r.status, 200);
@@ -1043,23 +1153,33 @@ await test("the proxy and Idempotency-Key (third review F4): a retry Stripe refu
   assert.equal(sent.length, 3, "the first send, the tagged retry, the untagged one");
   assert.equal(sent[1].form.get("payment_intent_data[metadata][firmkit_app]"), "shop", "tagged first");
   assert.equal(sent[2].form.toString(), new URLSearchParams(link).toString(), "then exactly as first sent");
-  // Scenario 2: a payment link first sent untagged because its price couldn't be read, retried once it can be
+  // Scenario 2 (fourth check 5): a link first sent tagged, its retry's price read failing: 503, never untagged
   sent.length = 0;
   const gone = "line_items[0][price]=price_gone&line_items[0][quantity]=1";
-  r = await proxy(shopKey, "/v1/payment_links", gone, { "idempotency-key": "read-1" });
-  assert.equal(r.status, 200);
-  const id1 = (await r.json()).id;
-  assert.ok(![...sent[0].form.keys()].some((k) => k.includes("firmkit_app")), "untagged: the price couldn't be read");
   failGone = false;
   try {
     r = await proxy(shopKey, "/v1/payment_links", gone, { "idempotency-key": "read-1" });
   } finally {
     failGone = true;
   }
-  assert.equal(r.status, 200, await r.clone().text());
-  assert.equal((await r.json()).id, id1, "the same link, not a second one");
-  assert.equal(sent.length, 3);
-  assert.ok(sent[1].form.has("payment_intent_data[metadata][firmkit_app]") && !sent[2].form.has("payment_intent_data[metadata][firmkit_app]"));
+  assert.equal(r.status, 200);
+  const id1 = (await r.json()).id;
+  assert.equal(sent[0].form.get("payment_intent_data[metadata][firmkit_app]"), "shop", "tagged: its price was read");
+  r = await proxy(shopKey, "/v1/payment_links", gone, { "idempotency-key": "read-1" });
+  assert.equal(r.status, 503, "the retry's price can't be read: try again, not an idempotency error for a link that exists");
+  assert.match((await r.json()).error.message, /Try again/);
+  assert.equal(sent.length, 1, "nothing sent");
+  failGone = false;
+  try {
+    r = await proxy(shopKey, "/v1/payment_links", gone, { "idempotency-key": "read-1" });
+  } finally {
+    failGone = true;
+  }
+  assert.equal((await r.json()).id, id1, "once it can be read: Stripe's first answer");
+  // Without an Idempotency-Key: sent untagged, as before
+  r = await proxy(shopKey, "/v1/payment_links", gone);
+  assert.equal(r.status, 200);
+  assert.ok(![...sent.at(-1)!.form.keys()].some((k) => k.includes("firmkit_app")));
   // A new key: tagged at once, no window after the release
   sent.length = 0;
   r = await proxy(shopKey, "/v1/payment_links", link, { "idempotency-key": "new-1" });
@@ -1091,7 +1211,7 @@ await test("attach_payment (third review): it could put an untagged payment on a
 
 await test("protectAppTag: the tag at any depth everywhere; a bare or empty metadata only on what carries the tag (third review), so it keeps working on customers and the rest", () => {
   const form = "metadata[firmkit_app]=a&subscription_data[metadata][firmkit_app]=b&metadata[other]=c&firmkit_app=d&metadata=&payment_intent_data[metadata]=x";
-  for (const path of ["/v1/checkout/sessions", "/v1/payment_intents/pi_1", "/v1/subscriptions/sub_1", "/v1/invoices", "/v1/charges/ch_1", "/v1/payment_links/plink_1", "/v1/subscription_schedules"]) {
+  for (const path of ["/v1/checkout/sessions", "/v1/payment_intents/pi_1", "/v1/subscriptions/sub_1", "/v1/invoices", "/v1/charges/ch_1", "/v1/payment_links/plink_1", "/v1/subscription_schedules", "/v1/payment_intents/pi_1/capture", "/v1/payment_intents/pi_1/increment_authorization", "/v1/payment_intents/pi_1/confirm", "/v1/charges/ch_1/capture", "/v1/invoices/in_1/finalize", "/v1/subscription_schedules/sub_sched_1/release", "/v1/checkout/sessions/cs_1/expire"]) {
     const l = new URLSearchParams(form);
     assert.deepEqual(protectAppTag(l, path).sort(), ["metadata", "metadata[firmkit_app]", "payment_intent_data[metadata]", "subscription_data[metadata][firmkit_app]"], path);
     assert.equal(l.toString(), "metadata%5Bother%5D=c&firmkit_app=d");
@@ -1343,6 +1463,9 @@ await test("on again within the hour of a good run: Stripe isn't read again (the
   // Shown before, nothing frozen now (turned off and on): the closed months only as ranges (third review F3)
   const again = (stores.get("co_rose")!.get(SNAPSHOT_KEY) as any).statement;
   assert.equal(again.months.find((m: any) => m.month === "2026-11").revenue.kind, "range", "November was exact the first time");
+  // ... and MRR, taken this month before the clear (the month kept across it): a range (fourth check 1)
+  assert.equal(stores.get("co_rose")!.get(MRR_MONTH_KEY), "2026-12");
+  assert.equal(again.mrr.revenue.kind, "range", "€140 was exact before off and on");
   await st.put(LAST_OK_KEY, new Date(NOW - 2 * 3600_000).toISOString());
   noTry("co_rose");
   assert.ok("ok" in (await refreshRevenue(env, "co_rose", st, NOW, "on")), "after the hour: read");
@@ -1378,6 +1501,25 @@ await test("third review F5, cleared while it was being computed (the switch sti
   assert.ok("ok" in (await refreshRevenue(env, "co_rose", st, NOW)));
   await setRevenuePublic(DB, "co_rose", false, { userId: "ann" }, "text");
   await clearRevenueStorage(st);
+});
+
+await test("fourth check 6, a run that fails after a clear: no failure state written for numbers no longer shown", async () => {
+  await setRevenuePublic(DB, "co_rose", true, { userId: "ann" }, "text");
+  const st = storeOf("co_rose");
+  await clearRevenueStorage(st);
+  noTry("co_rose");
+  const ok = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    await clearRevenueStorage(st); // off while Stripe was read
+    return Response.json({ error: { type: "api_error", message: "Stripe is down" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    assert.deepEqual(await refreshRevenue(env, "co_rose", st, NOW), { off: true });
+  } finally {
+    globalThis.fetch = ok;
+  }
+  assert.equal(stores.get("co_rose")!.get(STATE_KEY), undefined, "the card shows no failure");
+  await setRevenuePublic(DB, "co_rose", false, { userId: "ann" }, "text");
 });
 
 await test("off while it was being computed: nothing kept", async () => {

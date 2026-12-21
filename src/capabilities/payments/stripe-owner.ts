@@ -412,8 +412,9 @@ export function protectAppTag(list: URLSearchParams, path: string): string[] {
 }
 
 /** What carries an app's tag (stripe-proxy.ts APP_SALES, and the charges
- *  and invoices the revenue reads it from), made or changed */
-const TAG_CARRIERS = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|subscriptions|subscription_schedules|invoices|charges)(\/[^/]+)?$/;
+ *  and invoices the revenue reads it from), made, changed or acted on
+ *  (/capture, /confirm, /increment_authorization, /finalize, ...) */
+const TAG_CARRIERS = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|subscriptions|subscription_schedules|invoices|charges)(\/[^/]+(\/[^/]+)?)?$/;
 
 /** Stripe's creates that take metadata, and so the tag. */
 const TAGGED =

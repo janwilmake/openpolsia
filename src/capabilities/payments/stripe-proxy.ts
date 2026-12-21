@@ -948,7 +948,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   // Untagged (the sale counts as "other"): a schedule made from a
   // subscription (Stripe takes nothing else then), a place that already has
   // Stripe's 50 keys, and a payment link whose prices couldn't be read (not
-  // a reason to refuse it). A retry Stripe refuses as another request under
+  // a reason to refuse it, unless it has an Idempotency-Key). A retry Stripe refuses as another request under
   // the same Idempotency-Key (first sent untagged): sent again untagged, below
   const appTagged: string[] = [];
   if (app && method === "POST" && body && APP_SALES.test(path) && !(path === "/v1/subscription_schedules" && body.has("from_subscription"))) {
@@ -956,6 +956,9 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     try {
       places = sharedPlaces ?? (await metadataPlaces(env, path, body, { accountId: k.accountId!, mode: k.mode }));
     } catch {
+      // With an Idempotency-Key a retry must send what the first send did,
+      // which may have been tagged: try again later rather than guess
+      if (request.headers.get("idempotency-key")) return logged(env, caller, k, method, path, stripeError(503, "The payment link's prices couldn't be read just now. Try again in a minute.", { type: "api_error" }), started);
       console.error("app tag not set", path);
     }
     for (const at of places) {
