@@ -1181,7 +1181,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (ok && companyId && name === "overview") {
         const shown = await revenueSwitch(env.DB, companyId).catch(() => null);
         const slug = shown?.on ? await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<string>("slug").catch(() => null) : null;
-        if (slug) answer = withLine(answer, "publicRevenue", `On: ${revenueUrl(brand, slug)} (verified from its Stripe account; only the owner turns it off, on the company page)`);
+        if (slug) answer = withLine(answer, "publicRevenue", `On: ${revenueUrl(brand, slug)} (read from its Stripe account daily; only the owner turns it off, on the company page)`);
       }
       // No whoami yet: the first company call of a chat that isn't whoami
       // (none on this company from this connection in WHOAMI_GAP_MS; most

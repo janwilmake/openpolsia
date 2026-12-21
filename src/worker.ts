@@ -37,7 +37,7 @@ import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
 import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, retrySignupFirsts, sendSignupSummaries, setSignupMail, signupMailSwitch } from "./platform/signup-mail";
-import { REVENUE_SWITCH_LABEL, clearRevenue, refreshInObject, refreshPublicRevenue, revenueConfirmText, revenueSwitch, revenueUrl, setRevenuePublic } from "./platform/revenue-public";
+import { REVENUE_SWITCH_LABEL, clearRevenue, refreshInObject, refreshPublicRevenue, revenueConfirmText, revenueStateOf, revenueStatusLine, revenueSwitch, revenueUrl, setRevenuePublic } from "./platform/revenue-public";
 import { handleRevenuePage } from "./platform/pages/revenue-page";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
@@ -730,7 +730,7 @@ const worker = {
     // The origins that may use firmkit.ai's passkeys: openpolsia.com too, so
     // one passkey works on both sites (stepup.ts, Related Origin Requests)
     if (url.pathname === WEBAUTHN_WELL_KNOWN_PATH && hostname === PASSKEY_RP_ID && (request.method === "GET" || request.method === "HEAD")) return webauthnWellKnown();
-    // A company's public verified revenue (pages/revenue-page.ts): /revenue/<slug>,
+    // A company's public revenue (pages/revenue-page.ts): /revenue/<slug>,
     // .json and .svg, while its owner's switch is on (revenue-public.ts)
     const revenueRes = await handleRevenuePage(request, env, url, (p) => ctx.waitUntil(p));
     if (revenueRes) return revenueRes;
@@ -1340,7 +1340,12 @@ const worker = {
         // "Show revenue publicly": the owner's switch; the others see the page's link while it is on
         const revenueOn = await revenueSwitch(env.DB, company.id).catch(() => null);
         const revenueAt = revenueUrl(page.brand, company.slug);
-        const revenue = revenueOn && (company.role === "owner" || revenueOn.on) ? { on: revenueOn.on, owner: company.role === "owner", url: revenueAt, confirm: revenueConfirmText(revenueAt), label: REVENUE_SWITCH_LABEL } : null;
+        // ... and for the owner while on, why there are no numbers (yet)
+        const revenueState = revenueOn?.on && company.role === "owner" ? await revenueStateOf(env, company.id) : null;
+        const revenue =
+          revenueOn && (company.role === "owner" || revenueOn.on)
+            ? { on: revenueOn.on, owner: company.role === "owner", url: revenueAt, confirm: revenueConfirmText(revenueAt), label: REVENUE_SWITCH_LABEL, ...(revenueOn.on && company.role === "owner" ? { status: revenueStatusLine(revenueState) } : {}) }
+            : null;
         // Their Claude team, in by itself (claude-org.ts): admins and the owner;
         // also while it is off, when "Only our organisation's AI" (ai-access.ts) is on: its switch is there
         const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env.DB, company.id).catch(() => null) : null;

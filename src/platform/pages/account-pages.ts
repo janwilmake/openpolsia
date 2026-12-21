@@ -225,13 +225,16 @@ export interface RevenueCardView {
   url: string;
   confirm: string;
   label: string;
+  /** The owner's, while on: the numbers' time, or why there are none */
+  status?: string;
 }
 function revenueCard(companyId: string, r: RevenueCardView): string {
   const sw = r.owner
     ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(companyId)}" data-confirm="${escapeHtml(r.confirm)}"${r.on ? " checked" : ""} onchange="revenuePublic(this)"><span>${escapeHtml(r.label)}</span></label></li>`
     : "";
   const link = r.on ? `<li><span class="name">${extUrl(r.url)}</span><span class="end">public</span></li>` : "";
-  return `<div class="card" id="revenue"><h2>Revenue</h2><ul class="rows">${sw}${link}</ul></div>`;
+  const status = r.on && r.status ? `<li><span class="name muted">${escapeHtml(r.status)}</span></li>` : "";
+  return `<div class="card" id="revenue"><h2>Revenue</h2><ul class="rows">${sw}${link}${status}</ul></div>`;
 }
 
 // The company page's DPA card (POST /api/company/<id>/dpa, worker.ts;

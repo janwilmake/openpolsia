@@ -6,8 +6,13 @@
 // computed at once in the company's object (company-do.ts revenueRefresh,
 // payments/revenue.ts), then daily (the 07:00 cron). Off: the page and the
 // JSON go at once (every view checks the row first; pages/revenue-page.ts)
-// and the object's numbers are deleted. A new owner (a handover) starts
-// with it off.
+// and the object's numbers are deleted. A new owner (a handover,
+// handover.ts) turns it off (off_by 'handover'): handing it back doesn't
+// turn it on again.
+//
+// The object computes once at a time (company-do.ts), keeps its last try
+// and failure (STATE_KEY), and after a failure waits an hour; a page view
+// never computes: no numbers yet is "not computed yet".
 //
 // In the second part (late-part.ts): a visit never loads this.
 import type { Env } from "./types";
@@ -16,21 +21,33 @@ import { recordAudit } from "./audit";
 import { companyDo } from "./company-region";
 import { getAccount, platformCall } from "../capabilities/payments/stripe-connect";
 import { sharedChargesOf } from "../capabilities/payments/stripe-owner";
+import { REVENUE_HANDOVER_SQL } from "./handover";
 import { computeRevenue, revenueSigner, signedSnapshot, type RevenueSnapshot, type RevenueSource } from "../capabilities/payments/revenue";
 
 /** /revenue/<slug>, .json and .svg (pages/revenue-page.ts) */
 export const REVENUE_PATH = "/revenue";
 export const REVENUE_SWITCH_LABEL = "Show revenue publicly";
-/** Where the company's object keeps its snapshot */
+/** Where the company's object keeps its snapshot, and its last try */
 export const SNAPSHOT_KEY = "revenuePublic";
-/** Companies refreshed per daily run */
+export const STATE_KEY = "revenuePublicState";
+/** After a failure, no new try for this long (the switch, the daily run) */
+export const RETRY_AFTER_FAILURE_MS = 3600_000;
+/** Companies refreshed per daily run, the longest untried first */
 export const DAILY_REFRESH_MAX = 500;
+
+/** The object's last try: when, and when and why it failed last (null: the last try worked) */
+export interface RevenueState {
+  triedAt: string | null;
+  failedAt: string | null;
+  error: string | null;
+  computedAt: string | null;
+}
 
 export const revenueUrl = (brand: Brand, slug: string) => `https://${brand.siteDomain}${REVENUE_PATH}/${encodeURIComponent(slug)}`;
 
 /** What the owner reads (and agrees to) before it goes on; kept with the switch */
 export const revenueConfirmText = (url: string) =>
-  `Anyone can then see this company's revenue at ${url}: per month for the last 12 months, its MRR and its number of paying customers, read by us from its Stripe account and updated daily. Totals only, never single payments or customers; a month with fewer than 5 paying customers shows a range. Turn it off here at any time: the page goes at once.`;
+  `Anyone can then see this company's revenue at ${url}: per month for the last 12 finished months, split per app, by app name, its MRR and its number of paying customers, read by us from its Stripe account every day. Totals only, never single payments or customers: amounts rounded to 2 significant figures, counts in bands, the current month as a range, and a range for a month with fewer than 5 paying customers. Turn it off here at any time: the page goes at once.`;
 
 /** Before migration 0190 there is none: off everywhere */
 const missing = (e: unknown) => /no such table: revenue_public/i.test(String((e as Error)?.message ?? e));
@@ -91,26 +108,49 @@ async function sourcesOf(env: Env, companyId: string, nowMs: number): Promise<Re
   return [...(own ? [{ account: own.account_id, its: null }] : []), ...(await sharedChargesOf(env.DB, companyId, nowMs / 1000 + 1))];
 }
 
-/** In the company's object (company-do.ts revenueRefresh): the numbers read
- *  from Stripe now, kept in its storage (its region) while the switch is
- *  on. Off (also when it went off while reading): nothing kept. */
-export async function refreshRevenue(
-  env: Env,
-  companyId: string,
-  storage: { put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean> },
-  nowMs = Date.now()
-): Promise<{ ok: true; computedAt: string } | { off: true } | { error: string }> {
+type Storage = { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean> };
+
+/** What the owner reads when it failed: ours as is, Stripe's shortened */
+function failureText(e: unknown): string {
+  const m = String((e as Error)?.message || e).replace(/\s+/g, " ").trim();
+  const t = (/^(More than|The Stripe account)/.test(m) ? m : `Stripe couldn't be read: ${m || "no answer"}`).slice(0, 200);
+  return /[.!?]$/.test(t) ? t : t + ".";
+}
+
+/** In the company's object (company-do.ts revenueRefresh, one at a time):
+ *  the numbers read from Stripe now, kept in its storage (its region) while
+ *  the switch is on. Off (also when it went off while reading): nothing
+ *  kept. Within an hour of a failure: not tried (wait). */
+export function refreshRevenue(env: Env, companyId: string, storage: Storage, nowMs = Date.now()): Promise<Refreshed> {
+  // One at a time per company (its object is in one isolate): a second ask gets the running one's answer
+  let run = running.get(companyId);
+  if (!run) {
+    run = computeAndKeep(env, companyId, storage, nowMs).finally(() => running.delete(companyId));
+    running.set(companyId, run);
+  }
+  return run;
+}
+type Refreshed = { ok: true; computedAt: string } | { off: true } | { error: string; wait?: true };
+const running = new Map<string, Promise<Refreshed>>();
+
+async function computeAndKeep(env: Env, companyId: string, storage: Storage, nowMs: number): Promise<Refreshed> {
   if (!(await revenueSwitch(env.DB, companyId)).on) return { off: true };
   const co = await env.DB.prepare(`SELECT slug, brand FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string; brand: string | null }>();
   if (!co) return { off: true };
+  const was = ((await storage.get(STATE_KEY)) as RevenueState | undefined) ?? { triedAt: null, failedAt: null, error: null, computedAt: null };
+  if (was.failedAt && nowMs - Date.parse(was.failedAt) < RETRY_AFTER_FAILURE_MS) return { error: was.error || "failed", wait: true };
+  const now = new Date(nowMs).toISOString();
+  await storage.put(STATE_KEY, { ...was, triedAt: now });
   let snap: RevenueSnapshot;
   try {
+    const brand = brandOf(co.brand);
     const sources = await sourcesOf(env, companyId, nowMs);
     const statement = await computeRevenue({ slug: co.slug, sources, nowMs, get: (path, params, account) => platformCall(env, "live", "GET", path, params, account ? { account } : {}) });
-    snap = await signedSnapshot(statement, await revenueSigner(env, brandOf(co.brand).siteDomain));
+    snap = await signedSnapshot(statement, { page: revenueUrl(brand, co.slug), operator: brand.siteDomain }, await revenueSigner(env, brand.siteDomain));
   } catch (e) {
-    const error = String((e as Error)?.message || e).slice(0, 200);
+    const error = failureText(e);
     console.error("revenue snapshot failed", companyId, error);
+    await storage.put(STATE_KEY, { ...was, triedAt: now, failedAt: now, error });
     return { error };
   }
   // Turned off meanwhile: keep nothing
@@ -119,6 +159,7 @@ export async function refreshRevenue(
     return { off: true };
   }
   await storage.put(SNAPSHOT_KEY, snap);
+  await storage.put(STATE_KEY, { triedAt: now, failedAt: null, error: null, computedAt: snap.statement.computedAt });
   await env.DB.prepare(`UPDATE revenue_public SET snapshot_at = ? WHERE company_id = ?`).bind(snap.statement.computedAt, companyId).run();
   return { ok: true, computedAt: snap.statement.computedAt };
 }
@@ -133,35 +174,59 @@ export async function clearRevenue(env: Env, companyId: string): Promise<void> {
 export const refreshInObject = (env: Env, companyId: string) =>
   (companyDo(env, companyId) as unknown as { revenueRefresh(id: string): Promise<Awaited<ReturnType<typeof refreshRevenue>>> }).revenueRefresh(companyId);
 
+/** The owner's card line while it is on: the last numbers' time, or why there are none */
+export function revenueStatusLine(st: RevenueState | null): string {
+  const t = (iso: string) => iso.slice(0, 16).replace("T", " ") + " UTC";
+  if (st?.failedAt && st.error) return `Couldn't be computed at ${t(st.failedAt)}: ${st.error} It is tried again within a day.${st.computedAt ? ` The page shows the numbers of ${t(st.computedAt)}.` : ""}`;
+  if (st?.computedAt) return `Updated ${t(st.computedAt)}.`;
+  return "Not computed yet: the numbers are read from Stripe within a day.";
+}
+
+/** The object's last try, for the owner's card (null: none, or not read) */
+export const revenueStateOf = (env: Env, companyId: string): Promise<RevenueState | null> =>
+  (companyDo(env, companyId) as unknown as { revenueState(): Promise<RevenueState | null> }).revenueState().catch(() => null);
+
+
+
 /** The daily run (worker.ts, 07:00 UTC): every company that shows it gets
- *  fresh numbers; one that no longer does (off, a new owner) has its
- *  numbers deleted. One at a time: a few Stripe calls each. */
-export async function refreshPublicRevenue(env: Env): Promise<{ refreshed: number; cleared: number; failed: number }> {
+ *  fresh numbers, the longest untried first (so none waits behind 500
+ *  others for more than a few days); one that no longer does (off, a new
+ *  owner: then off for good) has its numbers deleted. One at a time: a few
+ *  Stripe calls each. */
+export async function refreshPublicRevenue(env: Env, nowMs = Date.now()): Promise<{ refreshed: number; cleared: number; failed: number }> {
   const out = { refreshed: 0, cleared: 0, failed: 0 };
-  let rows: { company_id: string; shown: number; gone: number }[];
+  let rows: { company_id: string; shown: number; gone: number; moved: number }[];
   try {
     rows =
       (
         await env.DB.prepare(
-          `SELECT r.company_id, (r.on_at IS NOT NULL AND r.on_by = c.user_id) AS shown, c.id IS NULL AS gone FROM revenue_public r LEFT JOIN "company" c ON c.id = r.company_id
-           WHERE r.on_at IS NOT NULL OR r.snapshot_at IS NOT NULL ORDER BY r.company_id LIMIT ?`
+          `SELECT r.company_id, (r.on_at IS NOT NULL AND r.on_by = c.user_id) AS shown, c.id IS NULL AS gone, (r.on_at IS NOT NULL AND r.on_by != c.user_id) AS moved
+             FROM revenue_public r LEFT JOIN "company" c ON c.id = r.company_id
+            WHERE r.on_at IS NOT NULL OR r.snapshot_at IS NOT NULL ORDER BY r.tried_at IS NOT NULL, r.tried_at, r.company_id LIMIT ?`
         )
           .bind(DAILY_REFRESH_MAX)
-          .all<{ company_id: string; shown: number; gone: number }>()
+          .all<{ company_id: string; shown: number; gone: number; moved: number }>()
       ).results || [];
   } catch (e) {
     if (missing(e)) return out;
     throw e;
   }
+  const now = new Date(nowMs).toISOString();
   for (const r of rows) {
     try {
       // A deleted company: its object went with it; the row goes too
-      if (r.gone) await env.DB.prepare(`DELETE FROM revenue_public WHERE company_id = ?`).bind(r.company_id).run();
-      else if (r.shown) {
+      if (r.gone) {
+        await env.DB.prepare(`DELETE FROM revenue_public WHERE company_id = ?`).bind(r.company_id).run();
+        continue;
+      }
+      await env.DB.prepare(`UPDATE revenue_public SET tried_at = ? WHERE company_id = ?`).bind(now, r.company_id).run();
+      if (r.shown) {
         const res = await refreshInObject(env, r.company_id);
         if ("error" in res) out.failed++;
         else if ("ok" in res) out.refreshed++;
       } else {
+        // Another owner than who turned it on (a handover the batch missed): off for good
+        if (r.moved) await env.DB.prepare(REVENUE_HANDOVER_SQL).bind(null, r.company_id, now).run();
         await clearRevenue(env, r.company_id);
         out.cleared++;
       }

@@ -1,16 +1,19 @@
-// A company's public verified revenue (research/verified-revenue.md), on the
-// brand's site: /revenue/<slug> (the page), /revenue/<slug>.json (for
-// agents and anyone checking) and /revenue/<slug>.svg (a badge). Only while
-// its owner's switch is on (revenue-public.ts): every view reads that row
-// first, so off is off at once; the numbers come from the company's object
-// (its daily snapshot, never Stripe on a view) and are kept at the edge for
-// an hour under a key that changes each time the switch goes on.
-// Server-rendered, no script; the company's name goes through escapeHtml.
+// A company's public revenue (research/verified-revenue.md), on the brand's
+// site: /revenue/<slug> (the page), /revenue/<slug>.json (for agents and
+// anyone checking: the in-toto statement, and its DSSE envelope once
+// signed) and /revenue/<slug>.svg (a badge); each answer carries
+// Link: <.../revenue/<slug>.json>; rel="revenue". Only while its owner's
+// switch is on (revenue-public.ts): every view reads that row first, so off
+// is off at once; the numbers come from the company's object (its daily
+// snapshot: a view never reads Stripe or asks for one; none yet is "not
+// computed yet") and are kept at the edge for an hour under a key that
+// changes each time the switch goes on. Server-rendered, no script; the
+// company's name goes through escapeHtml.
 import { escapeHtml, type Env } from "../types";
 import { brandOfHost, type Brand } from "../brand";
 import { companyDo } from "../company-region";
 import { siteFooter } from "./account-pages";
-import { REVENUE_PATH, refreshInObject, revenueUrl, shownCompany } from "../revenue-public";
+import { REVENUE_PATH, revenueUrl, shownCompany } from "../revenue-public";
 import { COUNTED, PRIVACY_RULE, type RevenueSnapshot, type Shown } from "../../capabilities/payments/revenue";
 
 const e = escapeHtml;
@@ -21,13 +24,10 @@ const BROWSER = "public, max-age=60";
 const HEADERS = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/** A missing snapshot is asked for at most this often per company and server */
-const RETRY_MS = 10 * 60_000;
-const asked = new Map<string, number>();
-
-/** What anyone reads about how it is verified, on the page and in the JSON */
-export const verifiedLine = (brand: Brand) =>
-  `${brand.name} reads these numbers from the company's own Stripe account every day. The company can't type them in or change them.`;
+/** What anyone reads about where the numbers come from, on the page and in the JSON */
+export const verifiedLine = (brand: Brand) => `${brand.name} reads these totals from the company's own Stripe account every day; nobody types them in.`;
+/** The heading line */
+export const readLine = (brand: Brand, computedAt: string) => `Revenue read by ${brand.name} from the company's Stripe account. Updated ${computedAt.slice(0, 16).replace("T", " ")} UTC.`;
 
 /** The routes; null for any other path */
 export async function handleRevenuePage(request: Request, env: Env, url: URL, waitUntil: (p: Promise<unknown>) => void = () => {}): Promise<Response | null> {
@@ -44,6 +44,7 @@ export async function handleRevenuePage(request: Request, env: Env, url: URL, wa
         ? svgResponse(badge("revenue", "not shown"), "no-store", status)
         : page(status, brand, "Not found", `<h1>Not found</h1><p>${e(text)}</p>`, "no-store");
   if (!m) return fail(404, "Give a company: /revenue/<slug>.");
+  const link = `<https://${url.hostname}${REVENUE_PATH}/${m[1]}.json>; rel="revenue"`;
   const co = await shownCompany(env.DB, m[1]).catch((err) => (console.error("revenue page: switch not read", String(err).slice(0, 160)), undefined));
   if (co === undefined) return fail(503, "Not available just now: try again in a minute.");
   if (!co) return fail(404, "This company doesn't show its revenue.");
@@ -51,7 +52,7 @@ export async function handleRevenuePage(request: Request, env: Env, url: URL, wa
   const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
   const key = new Request(`https://${url.hostname}${REVENUE_PATH}/${co.slug}${m[2] || ""}?on=${encodeURIComponent(co.onAt)}`);
   const hit = cache ? await cache.match(key).catch(() => undefined) : undefined;
-  if (hit) return browserCopy(hit);
+  if (hit) return browserCopy(hit, link);
   let snap: RevenueSnapshot | null;
   try {
     snap = await (companyDo(env, co.id) as unknown as { revenueSnapshot(): Promise<RevenueSnapshot | null> }).revenueSnapshot();
@@ -59,17 +60,8 @@ export async function handleRevenuePage(request: Request, env: Env, url: URL, wa
     console.error("revenue page: not read", co.id, String(err).slice(0, 200));
     return fail(503, "Not available just now: try again in a minute.");
   }
-  if (!snap) {
-    // None yet (the first one failed, or the company moved region): made
-    // now, at most once in 10 minutes per company on this server
-    if (Date.now() - (asked.get(co.id) || 0) > RETRY_MS) {
-      asked.set(co.id, Date.now());
-      waitUntil(refreshInObject(env, co.id).catch((err) => console.error("revenue page: snapshot not made", co.id, String(err).slice(0, 160))));
-    }
-    const r = fail(503, "Being computed: try again in a minute.");
-    r.headers.set("Retry-After", "60");
-    return r;
-  }
+  // None yet (the first one failed, or it is still being computed): a view never asks for one
+  if (!snap) return fail(503, "Not computed yet: the numbers are read from Stripe within a day.");
   const pageUrl = revenueUrl(brand, co.slug);
   const res =
     kind === "json"
@@ -78,42 +70,48 @@ export async function handleRevenuePage(request: Request, env: Env, url: URL, wa
         ? svgResponse(badgeOf(snap), `public, max-age=${EDGE_SECONDS}`)
         : page(200, brand, `${co.name}: revenue`, bodyOf(snap, brand, co.name, pageUrl), `public, max-age=${EDGE_SECONDS}`);
   if (cache) waitUntil(cache.put(key, res.clone()).catch(() => {}));
-  return browserCopy(res);
+  return browserCopy(res, link);
 }
 
-/** The same answer with the browser's shorter time */
-function browserCopy(r: Response): Response {
+/** The same answer with the browser's shorter time, and the statement's link */
+function browserCopy(r: Response, link: string): Response {
   const out = new Response(r.body, r);
   out.headers.set("Cache-Control", BROWSER);
+  out.headers.set("Link", link);
   return out;
 }
 
-/** The JSON: the statement as shown, and its envelope once signed */
+/** The JSON: the in-toto statement of the numbers as published, and its
+ *  DSSE envelope once signed (App Provenance, #867) */
 export function jsonOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUrl: string) {
   return {
     company: snap.statement.company,
     name,
     page: pageUrl,
-    verified: verifiedLine(brand),
+    source: verifiedLine(brand),
     signed: !!snap.envelope,
-    ...(snap.envelope ? { envelope: snap.envelope, verify: "Ed25519 over the base64-decoded payload, with the key whose kid is the envelope's keyId at its key URL; the payload is the statement (JSON)." } : {}),
-    statement: snap.statement
+    ...(snap.envelope && snap.keys
+      ? { envelope: snap.envelope, keys: snap.keys, verify: "A DSSE envelope: Ed25519 over DSSE's pre-authentication encoding of the payload, with the key in keys whose kid is the signature's keyid; the payload is the statement below (in-toto Statement v1)." }
+      : {}),
+    statement: snap.intoto
   };
 }
 
 const monthName = (ym: string) => new Date(ym + "-01T00:00:00Z").toLocaleString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 const shown = (s: Shown | null | undefined) => (s ? e(s.text) : "");
 
+const plural = (n: string, one: string, many: string) => (n === "1" ? one : many);
+
 function bodyOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUrl: string): string {
   const st = snap.statement;
-  const head = `<h1>${e(name)}</h1><p class="when">Revenue, verified by ${e(brand.name)}. Updated ${e(st.computedAt.slice(0, 16).replace("T", " "))} UTC.</p>`;
+  const head = `<h1>${e(name)}</h1><p class="when">${e(readLine(brand, st.computedAt))}</p>`;
   if (!st.currency) return `${head}<p>No live Stripe account yet: nothing sold through ${e(brand.name)} so far.</p>${how(snap, brand, pageUrl)}`;
-  const mrr = st.mrr ? `<p class="big">${shown(st.mrr.revenue)} <span class="muted">MRR, ${e(String(st.mrr.subscriptions))} ${st.mrr.subscriptions === 1 ? "subscription" : "subscriptions"}</span></p>` : "";
+  const mrr = st.mrr ? `<p class="big">${shown(st.mrr.revenue)} <span class="muted">MRR, ${e(st.mrr.subscriptions)} ${plural(st.mrr.subscriptions, "subscription", "subscriptions")} (rounded)</span></p>` : "";
   const rows = [...st.months]
     .reverse()
-    .map((mo) => `<tr><td>${e(monthName(mo.month))}${mo.partial ? ` <span class="muted">so far</span>` : ""}</td><td class="n">${shown(mo.revenue)}</td><td class="n">${e(String(mo.customers))}</td></tr>`)
+    .map((mo) => `<tr><td>${e(monthName(mo.month))}${mo.partial ? ` <span class="muted">so far</span>` : ""}</td><td class="n">${shown(mo.revenue)}</td><td class="n">${e(mo.customers)}</td></tr>`)
     .join("");
-  const table = `<table><tr><th>Month</th><th class="n">Revenue</th><th class="n">Paying customers</th></tr>${rows}</table>`;
+  const table = `<table><tr><th>Month</th><th class="n">Revenue (rounded)</th><th class="n">Paying customers (rounded)</th></tr>${rows}</table>`;
   // Per app, where we know it for sure; the rest is "other sales"
   const apps = [...new Set(st.months.flatMap((mo) => mo.apps.map((a) => a.app)))].sort();
   const split = apps.length
@@ -123,15 +121,22 @@ function bodyOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUrl: stri
         .map((mo) => `<tr><td>${e(monthName(mo.month))}</td>${apps.map((a) => `<td class="n">${shown(mo.apps.find((x) => x.app === a)?.revenue) || "–"}</td>`).join("")}<td class="n">${shown(mo.other) || "–"}</td></tr>`)
         .join("")}</table><p class="small">Through an app: what the app sold through ${e(brand.name)}'s Stripe API. Other sales: the rest (payment links, invoices, sales from before).</p>`
     : "";
-  return `${head}${mrr}${table}${split}${how(snap, brand, pageUrl)}`;
+  return `${head}<p class="small">All amounts and counts are rounded; this month so far is a range.</p>${mrr}${table}${split}${how(snap, brand, pageUrl)}`;
 }
 
 function how(snap: RevenueSnapshot, brand: Brand, pageUrl: string): string {
   const st = snap.statement;
-  const sig = snap.envelope
-    ? `Signed by ${e(brand.name)} with key <span class="mono">${e(snap.envelope.keyId)}</span>: <a href="${e(pageUrl)}.json">statement</a> · <a href="${e(snap.envelope.key)}">public key</a>.`
-    : `<a href="${e(pageUrl)}.json">Statement</a> (not signed yet).`;
-  return `<h3>How this is verified</h3><p>${e(verifiedLine(brand))} ${sig}</p><p class="small">${e(COUNTED)} ${e(PRIVACY_RULE)}${st.notCounted.otherCurrency ? ` ${st.notCounted.otherCurrency} payments in another currency are not counted.` : ""} Source: ${e(st.source)}.</p><p class="small">Badge: <code>&lt;img src="${e(pageUrl)}.svg" alt="Verified revenue"&gt;</code></p>`;
+  const sig =
+    snap.envelope && snap.keys
+      ? `Signed by ${e(brand.name)} with key <span class="mono">${e(snap.envelope.signatures[0]?.keyid || "")}</span>: <a href="${e(pageUrl)}.json">statement</a> · <a href="${e(snap.keys)}">public keys</a>.`
+      : `<a href="${e(pageUrl)}.json">Statement</a> (not signed yet).`;
+  const left = [
+    st.notCounted.otherCurrencyPayments !== "0" ? `${st.notCounted.otherCurrencyPayments} ${plural(st.notCounted.otherCurrencyPayments, "payment", "payments")} in another currency not counted.` : "",
+    st.notCounted.subscriptionsNotInMrr !== "0" ? `${st.notCounted.subscriptionsNotInMrr} ${plural(st.notCounted.subscriptionsNotInMrr, "subscription", "subscriptions")} not counted in MRR (tiered, metered or fractional prices, another currency, or a discount that couldn't be read).` : ""
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return `<h3>Where these numbers come from</h3><p>${e(verifiedLine(brand))} ${sig}</p><p class="small">${e(COUNTED)} ${e(PRIVACY_RULE)}${left ? " " + e(left) : ""}</p><p class="small">Badge: <code>&lt;img src="${e(pageUrl)}.svg" alt="Revenue (Stripe)"&gt;</code></p>`;
 }
 
 function page(status: number, brand: Brand, title: string, main: string, cacheControl: string): Response {
@@ -159,13 +164,13 @@ footer { display: flex; flex-wrap: wrap; gap: 20px; font-size: 14px; border-top:
 
 // ---------- The badge ----------
 
-/** MRR when there is any, else the last whole month */
+/** MRR when there is any, else the last finished month */
 export function badgeOf(snap: RevenueSnapshot): string {
   const st = snap.statement;
-  if (!st.currency) return badge("verified revenue", "none yet");
-  if (st.mrr) return badge("verified MRR", st.mrr.revenue.text);
+  if (!st.currency) return badge("revenue (Stripe)", "none yet");
+  if (st.mrr) return badge("revenue (Stripe)", `${st.mrr.revenue.text} MRR`);
   const last = st.months.filter((mo) => !mo.partial).at(-1);
-  return badge("verified revenue", last ? `${last.revenue.text} in ${monthName(last.month)}` : "none yet");
+  return badge("revenue (Stripe)", last ? `${last.revenue.text} in ${monthName(last.month)}` : "none yet");
 }
 
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

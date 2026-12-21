@@ -194,11 +194,17 @@ export class CompanyDO extends DurableObject<Env> {
    *  deletes them (revenueClear). */
   async revenueRefresh(companyId: string) {
     await this.regionGate();
+    // One at a time: a second ask gets the running one's answer
     return (await late()).refreshRevenue(this.env, String(companyId), this.ctx.storage);
   }
   async revenueSnapshot(): Promise<unknown> {
     await this.regionGate();
     return (await this.ctx.storage.get("revenuePublic")) ?? null;
+  }
+  /** Its last try (revenue-public.ts RevenueState), for the owner's card */
+  async revenueState(): Promise<unknown> {
+    await this.regionGate();
+    return (await this.ctx.storage.get("revenuePublicState")) ?? null;
   }
   async revenueClear(): Promise<void> {
     await this.regionGate();

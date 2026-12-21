@@ -387,19 +387,21 @@ export function protectTag(list: URLSearchParams): string[] {
 }
 
 /** Which of the company's apps made it (stripe-proxy.ts sets it on what an
- *  app's own key makes; verified revenue counts by it: payments/revenue.ts).
+ *  app's own key makes; public revenue counts by it: payments/revenue.ts).
  *  Ours alone, like the company's tag: never a caller's, on any account. */
 export const APP_TAG = "firmkit_app";
 
 /** The app tag taken out of what any caller sends, at any depth
- *  (metadata[firmkit_app], payment_intent_data[metadata][firmkit_app], ...).
- *  The names taken out. */
+ *  (metadata[firmkit_app], payment_intent_data[metadata][firmkit_app], ...),
+ *  and every "unset all metadata" (metadata=, payment_intent_data[metadata]=),
+ *  which would drop it, as protectTag does. The names taken out (the proxy
+ *  lists them in openpolsia-stripped-params). */
 export function protectAppTag(list: URLSearchParams): string[] {
   const out: string[] = [];
   for (const name of [...list.keys()]) {
     const p = nameParts(name);
     const m = p.indexOf("metadata");
-    if (m < 0 || p[m + 1] !== APP_TAG) continue;
+    if (m < 0 || (m < p.length - 1 && p[m + 1] !== APP_TAG)) continue;
     list.delete(name);
     if (!out.includes(name)) out.push(name);
   }

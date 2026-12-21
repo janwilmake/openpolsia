@@ -63,4 +63,4 @@ Check before you answer, never say you can't see it: `stripeStatus` reads the la
 
 ## Revenue in public
 
-"Show revenue publicly" on the company page shows anyone the company's revenue per month, MRR and paying customers at https://openpolsia.com/revenue/<slug>, read by OpenPolsia from its Stripe account (verified: nobody can type a number). Only the owner turns it on or off, there; you can't. `companyOverview` has the link when it is on. Sales an app makes with its own key count per app.
+"Show revenue publicly" on the company page shows anyone the company's revenue per month, MRR and paying customers at https://openpolsia.com/revenue/<slug>, read by OpenPolsia from its Stripe account every day (nobody types a number), rounded. Only the owner turns it on or off, there; you can't. `companyOverview` has the link when it is on. Sales an app makes with its own key count per app.

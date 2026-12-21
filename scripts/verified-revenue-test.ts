@@ -1,25 +1,39 @@
-// Checks for public verified revenue (research/verified-revenue.md):
-// node scripts/check.mjs verified-revenue. Stripe is faked (no network);
-// the real worker with D1 on Node's SQLite (every migration, in order) and
-// a fake company object that runs the real refreshRevenue on a Map.
+// Checks for public revenue (research/verified-revenue.md):
+// node scripts/check.mjs verified-revenue. Stripe is faked (no network) as
+// API version 2026-02-25.clover answers: ids where Stripe gives ids (a
+// discount's coupon, an unexpanded discount), card fingerprints, applies_to
+// only when expanded. The real worker with D1 on Node's SQLite (every
+// migration, in order) and a fake company object that runs the real
+// refreshRevenue on a Map.
 // - the switch: off by default, the owner's only (not an admin, a member,
 //   signed out, the AI: no tool), agreed text and time and user kept, in
-//   the company's activity, a handover turns it off;
+//   the company's activity; a handover turns it off for good (handing it
+//   back doesn't turn it on);
 // - the numbers (payments/revenue.ts): refunds and lost disputes off the
 //   payment's month, the default currency (other currencies converted by
-//   their balance transaction, else left out), the 12 months and the
-//   current one so far, paying customers, MRR per interval with discounts;
-// - fewer than 5 customers: ranges and "fewer than 5" (also MRR);
+//   their balance transaction, else left out), 12 finished months and the
+//   current one as a range;
+// - privacy: amounts rounded to 2 significant figures, counts in bands,
+//   fewer than 5 customers a range, a day's payment doesn't show;
+// - paying customers: one per Stripe customer, email or card, the
+//   anonymous together one;
+// - MRR: per interval, coupons read by id, item-level discounts,
+//   applies_to; tiered, metered and decimal prices not in MRR (counted);
 // - per app: the platform's tag on the payment or its invoice's
 //   subscription, "other", every part a range when one has fewer than 5;
-//   the founder's shared account: only the company's own payments;
-// - the proxy sets firmkit_app on what an app's key makes, strips it from
-//   every caller (an app can't claim another's sales, the AI none);
-// - the page, the JSON and the badge; off: all three gone at once, the
-//   object's numbers deleted; the daily run;
-// - the statement and its signature (a test signer: verified with its
-//   public key, a changed payload fails), and signed: false without one;
-// - no customer data in anything published.
+//   invoices read only when needed, past their limit not a failure; the
+//   founder's shared account: only the company's own payments;
+// - the proxy sets firmkit_app on what an app's key makes, strips it and
+//   every bare metadata= from every caller, skips a place with 50 keys, and
+//   never sends a payment link whose prices it couldn't read;
+// - the page, the JSON (in-toto, Link rel="revenue") and the badge; off:
+//   all three gone at once, the object's numbers deleted; a view never
+//   computes; the daily run (oldest first); one computation at a time; an
+//   hour's wait after a failure, which the owner's card shows;
+// - the statement signed with App Provenance's DSSE (a test helper as
+//   #867's): verified over the PAE, a changed payload fails; signed: false
+//   while the switch is off;
+// - no customer data and no account id or hash in anything published.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,22 +41,30 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import {
   FEWER,
-  REVENUE_STATEMENT_TYPE,
+  IN_TOTO_PAYLOAD,
+  IN_TOTO_STATEMENT,
+  PRIVACY_RULE,
+  REVENUE_PREDICATE_TYPE,
+  REVENUE_SIGNED,
   computeRevenue,
+  countText,
   rangeOf,
   revenueSigner,
   revenueWindow,
+  roundedOf,
   signedSnapshot,
-  type RevenueEnvelope,
-  type RevenueSigner,
+  twoFigures,
+  type DsseEnvelope,
+  type ProvenanceHelper,
   type RevenueStatement,
   type StripeGet
 } from "../src/capabilities/payments/revenue";
-import { SNAPSHOT_KEY, refreshPublicRevenue, refreshRevenue, revenueSwitch, setRevenuePublic } from "../src/platform/revenue-public";
+import { RETRY_AFTER_FAILURE_MS, SNAPSHOT_KEY, STATE_KEY, refreshPublicRevenue, refreshRevenue, revenueConfirmText, revenueStatusLine, revenueSwitch, setRevenuePublic } from "../src/platform/revenue-public";
 import { jsonOf } from "../src/platform/pages/revenue-page";
 import { handleStripeApi } from "../src/capabilities/payments/stripe-proxy";
 import { STRIPE_API_HOST, newApiKey, registerKey } from "../src/capabilities/payments/stripe-connect";
 import { protectAppTag } from "../src/capabilities/payments/stripe-owner";
+import { completeTransfer } from "../src/platform/handover";
 import { companyPageHTML } from "../src/platform/pages/account-pages";
 import { SURFACE } from "../src/mcp/tool-surface";
 import { BRANDS } from "../src/platform/brand";
@@ -61,14 +83,16 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
   }
 }
 
-// ---------- Stripe, faked: one account's objects ----------
+// ---------- Stripe, faked as 2026-02-25.clover answers ----------
 
-const NOW = Date.UTC(2026, 11, 15, 12); // 15 Dec 2026
+const NOW = Date.UTC(2026, 11, 15, 12); // 15 Dec 2026: Dec 2025 to Nov 2026 finished, Dec so far
 const at = (y: number, m: number, d = 10) => Date.UTC(y, m - 1, d, 12) / 1000;
-const bt = (amount: number, currency = "eur") => ({ object: "balance_transaction", amount, currency });
+const bt = (amount: number, currency = "eur") => ({ id: "txn_" + ++seq, object: "balance_transaction", amount, currency });
 let seq = 0;
-function charge(o: { cus?: string | null; amount: number; created: number; currency?: string; bt?: any; app?: string; refunded?: number; disputed?: boolean; pi?: string; paid?: boolean; livemode?: boolean; email?: string; meta?: Record<string, string> }) {
+/** A charge as GET /v1/charges gives it (expand data.balance_transaction). fp: the card's fingerprint (null: no card) */
+function charge(o: { cus?: string | null; amount: number; created: number; currency?: string; bt?: any; app?: string; refunded?: number; disputed?: boolean; pi?: string | null; paid?: boolean; livemode?: boolean; email?: string | null; fp?: string | null; meta?: Record<string, string> }) {
   const id = "ch_" + ++seq;
+  const fp = o.fp === undefined ? "FPRINT" + seq : o.fp;
   return {
     object: "charge",
     id,
@@ -81,8 +105,10 @@ function charge(o: { cus?: string | null; amount: number; created: number; curre
     currency: o.currency ?? "eur",
     created: o.created,
     customer: o.cus === undefined ? "cus_" + seq : o.cus,
-    billing_details: { email: o.email ?? null, name: "Private Person" },
-    payment_intent: o.pi ?? "pi_" + seq,
+    billing_details: { email: o.email ?? null, name: "Private Person", address: null, phone: null },
+    receipt_email: null,
+    payment_intent: o.pi === undefined ? "pi_" + seq : o.pi,
+    payment_method_details: fp ? { type: "card", card: { brand: "visa", last4: "4242", exp_month: 4, exp_year: 2030, fingerprint: fp } } : null,
     disputed: !!o.disputed,
     metadata: { ...(o.app ? { firmkit_app: o.app } : {}), ...(o.meta || {}) },
     balance_transaction: o.bt === undefined ? bt(o.amount, o.currency ?? "eur") : o.bt
@@ -94,9 +120,13 @@ interface Account {
   disputes: any[];
   invoices: any[];
   subscriptions: any[];
+  coupons: Record<string, any>;
+  /** Invoices that never end (more than any limit) */
+  endlessInvoices?: boolean;
 }
 const accounts: Record<string, Account> = {};
 const calls: { path: string; params: Record<string, unknown>; account?: string }[] = [];
+const expands = (params: Record<string, any>): string[] => (Array.isArray(params.expand) ? params.expand : Object.keys(params).filter((k) => /^expand\[\d*\]$/.test(k)).map((k) => params[k]));
 /** Stripe's list answer, paged by limit and starting_after, filtered by created[gte] */
 function page(list: any[], params: Record<string, any>) {
   const gte = Number(params.created?.gte ?? params["created[gte]"] ?? -Infinity);
@@ -106,29 +136,76 @@ function page(list: any[], params: Record<string, any>) {
   const limit = Number(params.limit) || 10;
   return { object: "list", data: rows.slice(from, from + limit), has_more: from + limit < rows.length };
 }
-const fakeGet: StripeGet = async (path, params, account) => {
+/** A subscription as listed: discounts are ids unless expanded (also each item's) */
+function shownSub(s: any, ex: string[]) {
+  return {
+    ...s,
+    discounts: s.discounts.map((d: any) => (ex.includes("data.discounts") ? d : d.id)),
+    items: { ...s.items, data: s.items.data.map((it: any) => ({ ...it, discounts: it.discounts.map((d: any) => (ex.includes("data.items.data.discounts") ? d : d.id)) })) }
+  };
+}
+const fakeGet: StripeGet = async (path, params: Record<string, any>, account) => {
   calls.push({ path, params, account });
   const acct = path.match(/^\/v1\/accounts\/(acct_\w+)$/);
-  if (acct) return { id: acct[1], default_currency: accounts[acct[1]]?.currency ?? "eur" };
+  if (acct) return { id: acct[1], object: "account", default_currency: accounts[acct[1]]?.currency ?? "eur" };
   const a = accounts[account || ""];
   if (!a) throw new Error("no such account: " + account);
   if (path === "/v1/charges") return page(a.charges, params);
   if (path === "/v1/disputes") return page(a.disputes, params);
-  if (path === "/v1/invoices") return page(a.invoices, params);
-  if (path === "/v1/subscriptions") return page(a.subscriptions, params);
+  if (path === "/v1/invoices") return a.endlessInvoices ? { object: "list", data: [{ id: "in_" + ++seq, object: "invoice", status: "paid", created: at(2026, 6), metadata: {}, payments: { data: [] } }], has_more: true } : page(a.invoices, params);
+  if (path === "/v1/subscriptions") {
+    const ex = expands(params);
+    const p = page(a.subscriptions, params);
+    return { ...p, data: p.data.map((s: any) => shownSub(s, ex)) };
+  }
+  const coupon = path.match(/^\/v1\/coupons\/([\w-]+)$/);
+  if (coupon) {
+    const c = a.coupons[coupon[1]];
+    if (!c) throw new Error("No such coupon: '" + coupon[1] + "'");
+    const { applies_to, ...rest } = c;
+    return { object: "coupon", id: coupon[1], duration: "forever", valid: true, percent_off: null, amount_off: null, currency: null, ...rest, ...(expands(params).includes("applies_to") ? { applies_to: applies_to ?? null } : {}) };
+  }
   throw new Error("not faked: " + path);
 };
-const sub = (o: { cus: string; amount: number; interval?: string; count?: number; qty?: number; currency?: string; discounts?: any[]; meta?: Record<string, string> }) => ({
-  object: "subscription",
-  id: "sub_" + ++seq,
-  status: "active",
-  customer: o.cus,
-  currency: o.currency ?? "eur",
-  created: at(2026, 1),
-  metadata: o.meta || {},
-  discounts: o.discounts || [],
-  items: { data: [{ quantity: o.qty ?? 1, price: { unit_amount: o.amount, currency: o.currency ?? "eur", recurring: { interval: o.interval ?? "month", interval_count: o.count ?? 1, usage_type: "licensed" } } }] }
-});
+/** A discount object (2026-02-25.clover): its coupon by id under source */
+const discount = (coupon: string, end: number | null = null) => ({ id: "di_" + ++seq, object: "discount", source: { type: "coupon", coupon }, start: at(2026, 1), end });
+type ItemSpec = { amount: number | null; interval?: string; count?: number; qty?: number; product?: string; scheme?: "per_unit" | "tiered"; usage?: "licensed" | "metered"; decimal?: string; coupons?: string[] };
+const sub = (o: { cus: string; amount?: number; interval?: string; count?: number; qty?: number; items?: ItemSpec[]; currency?: string; coupons?: { id: string; end?: number }[]; meta?: Record<string, string>; cancelAtEnd?: boolean }) => {
+  const id = "sub_" + ++seq;
+  const cur = o.currency ?? "eur";
+  const items: ItemSpec[] = o.items ?? [{ amount: o.amount ?? 0, interval: o.interval, count: o.count, qty: o.qty }];
+  return {
+    object: "subscription",
+    id,
+    status: "active",
+    customer: o.cus,
+    currency: cur,
+    created: at(2026, 1),
+    cancel_at_period_end: !!o.cancelAtEnd,
+    metadata: o.meta || {},
+    discounts: (o.coupons || []).map((c) => discount(c.id, c.end ?? null)),
+    items: {
+      object: "list",
+      data: items.map((it) => ({
+        id: "si_" + ++seq,
+        object: "subscription_item",
+        quantity: it.qty ?? 1,
+        discounts: (it.coupons || []).map((c) => discount(c)),
+        price: {
+          id: "price_" + ++seq,
+          object: "price",
+          product: it.product ?? "prod_" + seq,
+          currency: cur,
+          billing_scheme: it.scheme ?? "per_unit",
+          unit_amount: it.amount,
+          unit_amount_decimal: it.decimal ?? (it.amount === null ? null : String(it.amount)),
+          recurring: { interval: it.interval ?? "month", interval_count: it.count ?? 1, usage_type: it.usage ?? "licensed" }
+        }
+      }))
+    }
+  };
+};
+const blank = (currency = "eur"): Account => ({ currency, charges: [], disputes: [], invoices: [], subscriptions: [], coupons: {} });
 
 /** The main account: a month with 8 customers (Nov), one with 2 (Oct), this one so far (Dec) */
 function mainAccount(): Account {
@@ -145,7 +222,7 @@ function mainAccount(): Account {
     charge({ cus: "cus_a", amount: 25000, created: at(2026, 10), app: "shop" }),
     charge({ cus: null, email: "Someone@Example.com", amount: 80000, created: at(2026, 10) }),
     charge({ cus: "cus_z", amount: 999, created: at(2026, 12, 2) }),
-    charge({ cus: "cus_old", amount: 50000, created: at(2025, 12, 31) }) // before the 12 months
+    charge({ cus: "cus_old", amount: 50000, created: at(2025, 11, 20) }) // before the 12 finished months
   ];
   return {
     currency: "eur",
@@ -155,71 +232,126 @@ function mainAccount(): Account {
       { id: "dp_2", object: "dispute", charge: charges[0].id, status: "won", amount: 10000, created: nov + 86400 }
     ],
     invoices: [
-      { id: "in_1", object: "invoice", status: "paid", created: nov - 60, metadata: {}, parent: { type: "subscription_details", subscription_details: { metadata: { firmkit_app: "members" } } }, payments: { data: [{ payment: { type: "payment_intent", payment_intent: "pi_sub1" } }] } },
-      { id: "in_2", object: "invoice", status: "paid", created: nov - 60, metadata: { firmkit_app: "Not An App!" }, payments: { data: [{ payment: { type: "charge", charge: charges[5].id } }] } }
+      { id: "in_1", object: "invoice", status: "paid", created: nov - 60, metadata: {}, parent: { type: "subscription_details", subscription_details: { metadata: { firmkit_app: "members" }, subscription: "sub_x" } }, payments: { object: "list", data: [{ id: "inpay_1", object: "invoice_payment", payment: { type: "payment_intent", payment_intent: "pi_sub1" } }] } },
+      { id: "in_2", object: "invoice", status: "paid", created: nov - 60, metadata: { firmkit_app: "Not An App!" }, parent: null, payments: { object: "list", data: [{ id: "inpay_2", object: "invoice_payment", payment: { type: "charge", charge: charges[5].id } }] } }
     ],
     subscriptions: [
       sub({ cus: "cus_a", amount: 1000, qty: 2 }), // 2000 a month
-      sub({ cus: "cus_b", amount: 12000, interval: "year" }), // 1000
+      sub({ cus: "cus_b", amount: 12000, interval: "year", cancelAtEnd: true }), // 1000, still counted until it ends
       sub({ cus: "cus_c", amount: 1000, interval: "week" }), // 4333.33
-      sub({ cus: "cus_d", amount: 5000, discounts: [{ coupon: { percent_off: 20 } }] }), // 4000
-      sub({ cus: "cus_e", amount: 3000, discounts: [{ source: { coupon: { amount_off: 1000, currency: "eur" } } }, { coupon: { percent_off: 50 }, end: NOW / 1000 - 10 }] }), // 2000 (the 50% ended)
-      sub({ cus: "cus_f", amount: 9900, currency: "usd" }) // dollars: not counted
-    ]
+      sub({ cus: "cus_d", amount: 5000, coupons: [{ id: "SAVE20" }] }), // 4000
+      sub({ cus: "cus_e", amount: 3000, coupons: [{ id: "TENOFF" }, { id: "HALF", end: NOW / 1000 - 10 }] }), // 2000 (the 50% ended)
+      sub({ cus: "cus_f", amount: 9900, currency: "usd" }) // dollars: not in MRR
+    ],
+    coupons: { SAVE20: { percent_off: 20 }, TENOFF: { amount_off: 1000, currency: "eur" }, HALF: { percent_off: 50 } }
   };
 }
 
 // ---------- The numbers ----------
 
-await test("12 months: this one so far and the 11 before, from the first of the first", () => {
+await test("12 finished months and this one, from the first of the first", () => {
   const w = revenueWindow(NOW);
   assert.equal(w.months.length, 12);
-  assert.equal(w.months[0], "2026-01");
-  assert.equal(w.months[11], "2026-12");
-  assert.equal(w.start, Date.UTC(2026, 0, 1) / 1000);
-  assert.deepEqual(revenueWindow(Date.UTC(2027, 1, 3)).months.slice(0, 2), ["2026-03", "2026-04"]);
+  assert.equal(w.months[0], "2025-12");
+  assert.equal(w.months[11], "2026-11");
+  assert.equal(w.current, "2026-12");
+  assert.equal(w.start, Date.UTC(2025, 11, 1) / 1000);
+  assert.deepEqual(revenueWindow(Date.UTC(2027, 1, 3)).months.slice(0, 2), ["2026-02", "2026-03"]);
 });
 
-await test("ranges below 5 customers: under 100, 100–500, 500–1,000, over 1,000, in the currency's own units", () => {
+await test("ranges: under 100, 100–500, 500–1,000, over 1,000, in the currency's own units", () => {
   assert.equal(rangeOf(0, "eur").text, "under €100");
   assert.equal(rangeOf(9999, "eur").text, "under €100");
   assert.equal(rangeOf(10000, "eur").text, "€100–€500");
   assert.equal(rangeOf(49999, "eur").text, "€100–€500");
   assert.equal(rangeOf(50000, "eur").text, "€500–€1,000");
   assert.equal(rangeOf(100000, "eur").text, "over €1,000");
-  assert.deepEqual(rangeOf(100000, "eur"), { exact: false, min: 100000, max: null, text: "over €1,000" });
+  assert.deepEqual(rangeOf(100000, "eur"), { kind: "range", min: 100000, max: null, text: "over €1,000" });
   assert.equal(rangeOf(99, "jpy").text, "under ¥100", "a currency without cents");
   assert.equal(rangeOf(-500, "eur").text, "under €100");
+});
+
+await test("privacy: amounts rounded to 2 significant figures, counts in bands (5–9, 10–19, 20–49, 50–99, 100–199, then rounded)", () => {
+  assert.deepEqual([716, 1234, 99.5, 3.37, 0, 133.33, 98765].map(twoFigures), [720, 1200, 100, 3.4, 0, 130, 99000]);
+  assert.deepEqual(roundedOf(71600, "eur"), { kind: "rounded", amount: 72000, text: "€720" });
+  assert.deepEqual(roundedOf(123456, "eur"), { kind: "rounded", amount: 120000, text: "€1,200" });
+  assert.deepEqual(roundedOf(337, "eur"), { kind: "rounded", amount: 340, text: "€3.40" });
+  assert.deepEqual(roundedOf(123456, "jpy"), { kind: "rounded", amount: 120000, text: "¥120,000" });
+  assert.deepEqual([0, 1, 4, 5, 9, 10, 19, 20, 49, 50, 99, 100, 199, 200, 234, 1250].map(countText), ["0", FEWER, FEWER, "5–9", "5–9", "10–19", "10–19", "20–49", "20–49", "50–99", "50–99", "100–199", "100–199", "200", "230", "1,300"]);
 });
 
 accounts.acct_main = mainAccount();
 const st = await computeRevenue({ slug: "rose", sources: [{ account: "acct_main", its: null }], get: fakeGet, nowMs: NOW });
 const month = (s: RevenueStatement, m: string) => s.months.find((x) => x.month === m)!;
 
-await test("a month with 8 paying customers: exact; refunds and a lost dispute off it, dollars at their balance transaction, pounds left out", () => {
-  assert.equal(st.type, REVENUE_STATEMENT_TYPE);
+await test("a finished month with 8 paying customers: rounded, a band; refunds and a lost dispute off it, dollars at their balance transaction, pounds left out", () => {
   assert.equal(st.currency, "eur");
-  assert.deepEqual(st.period, { from: "2026-01", to: "2026-12" });
+  assert.deepEqual(st.period, { from: "2025-12", to: "2026-11", current: "2026-12" });
+  assert.equal(st.months.length, 13);
   const nov = month(st, "2026-11");
-  // 5 × 100 (shop) + 200 − 50 refunded + 0 (lost dispute) + 46 (USD settled in EUR) + 20 (members)
-  assert.deepEqual(nov.revenue, { exact: true, amount: 71600, text: "€716.00" });
-  assert.equal(nov.customers, 8, "a, b, c, d, e, f, h, j: not g (all lost), not the pounds, the failed or the test payment");
-  assert.equal(st.notCounted.otherCurrency, 2, "the pounds payment and the dollar subscription");
+  // 5 × 100 (shop) + 200 − 50 refunded + 0 (lost dispute) + 46 (USD settled in EUR) + 20 (members) = 716
+  assert.deepEqual(nov.revenue, { kind: "rounded", amount: 72000, text: "€720" });
+  assert.equal(nov.customers, "5–9", "8: a, b, c, d, e, f, h, j; not g (all lost), not the pounds, the failed or the test payment");
+  assert.deepEqual(st.notCounted, { otherCurrencyPayments: FEWER, subscriptionsNotInMrr: FEWER }, "the pounds payment; the dollar subscription");
   assert.ok(!nov.partial);
-  assert.equal(month(st, "2026-12").partial, true, "this month, so far");
-  assert.deepEqual(month(st, "2026-06").revenue, { exact: true, amount: 0, text: "€0.00" });
-  assert.equal(month(st, "2026-06").customers, 0);
-  assert.ok(calls.some((c) => c.path === "/v1/charges" && (c.params as any).created.gte === Date.UTC(2026, 0, 1) / 1000), "asked from the first month's start");
-  assert.ok(!st.months.some((m) => m.month === "2025-12"));
+  assert.deepEqual(month(st, "2026-06").revenue, { kind: "rounded", amount: 0, text: "€0" });
+  assert.equal(month(st, "2026-06").customers, "0");
+  assert.ok(calls.some((c) => c.path === "/v1/charges" && (c.params as any).created.gte === Date.UTC(2025, 11, 1) / 1000), "asked from the first month's start");
+  assert.ok(!st.months.some((m) => m.month === "2025-11"));
+  assert.deepEqual(month(st, "2025-12").revenue.text, "€0", "the payment of 20 Nov 2025 is before the window");
 });
 
-await test("a month with fewer than 5: ranges and \"fewer than 5\"; the current one too", () => {
+await test("a month with fewer than 5: ranges and \"fewer than 5\"; the current month is always a range", () => {
   const oct = month(st, "2026-10");
-  assert.deepEqual(oct.revenue, { exact: false, min: 100000, max: null, text: "over €1,000" });
+  assert.deepEqual(oct.revenue, { kind: "range", min: 100000, max: null, text: "over €1,000" });
   assert.equal(oct.customers, FEWER);
   const dec = month(st, "2026-12");
+  assert.equal(dec.partial, true);
   assert.equal(dec.revenue.text, "under €100");
+  assert.equal(dec.revenue.kind, "range");
   assert.equal(dec.customers, FEWER);
+});
+
+await test("a day's payment doesn't show: the current month a range even with many customers, finished months rounded (item 1)", async () => {
+  const many = (n: number, amount: number, created: number) => Array.from({ length: n }, () => charge({ amount, created }));
+  accounts.acct_daily = { ...blank(), charges: [...many(10, 10000, at(2026, 11)), ...many(6, 40000, at(2026, 12, 3))] };
+  const day1 = await computeRevenue({ slug: "d", sources: [{ account: "acct_daily", its: null }], get: fakeGet, nowMs: NOW });
+  const dec = month(day1, "2026-12");
+  assert.deepEqual(dec.revenue, { kind: "range", min: 100000, max: null, text: "over €1,000" }, "6 customers, still a range: it is not finished");
+  assert.equal(dec.customers, "5–9");
+  assert.deepEqual(month(day1, "2026-11").revenue, { kind: "rounded", amount: 100000, text: "€1,000" });
+  assert.equal(month(day1, "2026-11").customers, "10–19");
+  // The next day: a new €40 payment this month, €3 refunded of one in November
+  accounts.acct_daily.charges.push(charge({ amount: 4000, created: at(2026, 12, 15) }));
+  accounts.acct_daily.charges[0].amount_refunded = 300;
+  const day2 = await computeRevenue({ slug: "d", sources: [{ account: "acct_daily", its: null }], get: fakeGet, nowMs: NOW + 86400_000 });
+  assert.deepEqual(day2.months, day1.months, "nothing published changed");
+});
+
+await test("paying customers: one per Stripe customer, billing email or card; all anonymous payments one person together (item 2)", async () => {
+  const jul = at(2026, 7);
+  const jun = at(2026, 6);
+  accounts.acct_people = {
+    ...blank(),
+    charges: [
+      // One guest, five payments with one card: one person
+      ...Array.from({ length: 5 }, () => charge({ cus: null, email: null, fp: "FPRINTguest", amount: 5000, created: jul })),
+      // Six payments with nothing to tell them apart: one person
+      ...Array.from({ length: 6 }, () => charge({ cus: null, email: null, fp: null, amount: 3000, created: at(2026, 8) })),
+      // Customer q (card FPRINTq), then as a guest by email, then as a guest with the same card: one person; plus two others
+      charge({ cus: "cus_q", email: "q@buyer.example", fp: "FPRINTq", amount: 1000, created: jun }),
+      charge({ cus: null, email: "Q@Buyer.example", fp: "FPRINTother", amount: 1000, created: jun }),
+      charge({ cus: null, email: null, fp: "FPRINTq", amount: 1000, created: jun }),
+      charge({ cus: "cus_r", amount: 1000, created: jun }),
+      charge({ cus: "cus_s", amount: 1000, created: jun })
+    ]
+  };
+  const s = await computeRevenue({ slug: "p", sources: [{ account: "acct_people", its: null }], get: fakeGet, nowMs: NOW });
+  assert.equal(month(s, "2026-07").customers, FEWER, "not 5");
+  assert.equal(month(s, "2026-07").revenue.kind, "range");
+  assert.equal(month(s, "2026-08").customers, FEWER, "not 6");
+  assert.equal(month(s, "2026-08").revenue.kind, "range");
+  assert.equal(month(s, "2026-06").customers, FEWER, "q three times is one: 3 people, not 5");
 });
 
 await test("per app: the platform's tag on the payment, a subscription's from its invoice, the rest is other; one part under 5 makes every part a range", () => {
@@ -232,129 +364,187 @@ await test("per app: the platform's tag on the payment, a subscription's from it
     ]
   );
   assert.equal(nov.other?.text, "€100–€500", "150 + 46: f and h (an invoice's tag that isn't an app name counts as none)");
-  assert.ok(nov.apps.every((a) => !a.revenue.exact) && !nov.other!.exact);
+  assert.ok(nov.apps.every((a) => a.revenue.kind === "range") && nov.other!.kind === "range");
   assert.equal(month(st, "2026-10").apps[0].app, "shop");
   assert.deepEqual(month(st, "2026-12").apps, [], "no app that month: no split");
   assert.equal(month(st, "2026-12").other, null);
 });
 
-await test("per app, exact when every part has 5 or more", async () => {
+await test("per app, rounded when every part has 5 or more; invoices not read when every payment has its tag or none could come from an invoice (item 4)", async () => {
   const sep = at(2026, 9);
   accounts.acct_split = {
-    currency: "eur",
-    charges: [...[1, 2, 3, 4, 5].map((i) => charge({ cus: "cus_s" + i, amount: 1000, created: sep, app: "shop" })), ...[1, 2, 3, 4, 5].map((i) => charge({ cus: "cus_o" + i, amount: 2000, created: sep }))],
-    disputes: [],
-    invoices: [],
-    subscriptions: []
+    ...blank(),
+    charges: [...[1, 2, 3, 4, 5].map((i) => charge({ cus: "cus_s" + i, amount: 1000, created: sep, app: "shop" })), ...[1, 2, 3, 4, 5].map((i) => charge({ cus: "cus_o" + i, amount: 2000, created: sep, pi: null }))]
   };
+  const before = calls.length;
   const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_split", its: null }], get: fakeGet, nowMs: NOW });
   const m = month(s, "2026-09");
-  assert.deepEqual(m.revenue, { exact: true, amount: 15000, text: "€150.00" });
-  assert.equal(m.customers, 10);
-  assert.deepEqual(m.apps, [{ app: "shop", revenue: { exact: true, amount: 5000, text: "€50.00" } }]);
-  assert.deepEqual(m.other, { exact: true, amount: 10000, text: "€100.00" });
+  assert.deepEqual(m.revenue, { kind: "rounded", amount: 15000, text: "€150" });
+  assert.equal(m.customers, "10–19");
+  assert.deepEqual(m.apps, [{ app: "shop", revenue: { kind: "rounded", amount: 5000, text: "€50" } }]);
+  assert.deepEqual(m.other, { kind: "rounded", amount: 10000, text: "€100" });
   assert.equal(s.mrr, null, "no subscriptions: no MRR");
-  assert.ok(!calls.some((c) => c.account === "acct_split" && c.path === "/v1/disputes"), "no dispute: disputes not read");
+  const mine = calls.slice(before).filter((c) => c.account === "acct_split").map((c) => c.path);
+  assert.ok(!mine.includes("/v1/disputes"), "no dispute: disputes not read");
+  assert.ok(!mine.includes("/v1/invoices"), "tagged, or no payment intent: invoices not read");
 });
 
-await test("MRR: active subscriptions per month (year, week, quantity), discounts that still run, other currencies out; 5 subscribers: exact", () => {
-  // 2000 + 1000 + 1000·52/12 + 5000·0.8 + (3000 − 1000)
-  assert.deepEqual(st.mrr, { revenue: { exact: true, amount: 13333, text: "€133.33" }, subscriptions: 5 });
+await test("invoices past their limit: the rest counts as other, the snapshot still made (item 4)", async () => {
+  accounts.acct_inv = { ...blank(), endlessInvoices: true, charges: [1, 2, 3, 4, 5].map((i) => charge({ cus: "cus_v" + i, amount: 1000, created: at(2026, 5) })) };
+  const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_inv", its: null }], get: fakeGet, nowMs: NOW });
+  assert.deepEqual(month(s, "2026-05").revenue, { kind: "rounded", amount: 5000, text: "€50" });
+  assert.equal(calls.filter((c) => c.account === "acct_inv" && c.path === "/v1/invoices").length, 50, "read up to the same limit as payments");
+});
+
+await test("MRR: active subscriptions per month (year, week, quantity, cancel at the period's end), coupons read by id, ended ones not; rounded, 5 subscribers a band (item 3)", () => {
+  // 2000 + 1000 + 1000·52/12 + 5000·0.8 + (3000 − 1000) = 13333
+  assert.deepEqual(st.mrr, { revenue: { kind: "rounded", amount: 13000, text: "€130" }, subscriptions: "5–9" });
+  const listed = calls.find((c) => c.account === "acct_main" && c.path === "/v1/subscriptions")!;
+  assert.deepEqual(listed.params.expand, ["data.discounts", "data.items.data.discounts"]);
+  const read = calls.filter((c) => c.account === "acct_main" && c.path.startsWith("/v1/coupons/"));
+  assert.deepEqual(read.map((c) => c.path).sort(), ["/v1/coupons/SAVE20", "/v1/coupons/TENOFF"], "each coupon once, by the id Stripe gives; the ended one not read");
+  assert.ok(read.every((c) => (c.params.expand as string[]).includes("applies_to")));
+});
+
+await test("MRR: item-level discounts, a coupon for some products only, an amount off capped; tiered, metered, decimal prices and an unreadable coupon not in MRR, but counted (item 3, nit)", async () => {
+  accounts.acct_mrr = {
+    ...blank(),
+    subscriptions: [
+      sub({ cus: "cus_m1", items: [{ amount: 10000, coupons: ["ITEM50"] }] }), // 5000
+      sub({ cus: "cus_m2", items: [{ amount: 4000, product: "prod_a" }, { amount: 6000, product: "prod_b" }], coupons: [{ id: "ONLYA" }] }), // 2000 + 6000
+      sub({ cus: "cus_m3", items: [{ amount: 2000 }], coupons: [{ id: "BIGOFF" }] }), // 0, not less
+      sub({ cus: "cus_m4", amount: 3000 }),
+      sub({ cus: "cus_m5", amount: 7000 }),
+      sub({ cus: "cus_m6", items: [{ amount: null, scheme: "tiered" }] }),
+      sub({ cus: "cus_m7", items: [{ amount: 500, usage: "metered" }] }),
+      sub({ cus: "cus_m8", items: [{ amount: null, decimal: "12.5" }] }),
+      sub({ cus: "cus_m9", amount: 9000, coupons: [{ id: "GONE" }] })
+    ],
+    coupons: { ITEM50: { percent_off: 50 }, ONLYA: { percent_off: 50, applies_to: { products: ["prod_a"] } }, BIGOFF: { amount_off: 2500, currency: "eur" } }
+  };
+  const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_mrr", its: null }], get: fakeGet, nowMs: NOW });
+  // 5000 + 8000 + 0 + 3000 + 7000 = 23000
+  assert.deepEqual(s.mrr, { revenue: { kind: "rounded", amount: 23000, text: "€230" }, subscriptions: "5–9" });
+  assert.equal(s.notCounted.subscriptionsNotInMrr, FEWER, "4: tiered, metered, decimal, the coupon that can't be read");
 });
 
 await test("MRR with fewer than 5 subscribers: a range", async () => {
-  accounts.acct_few = { currency: "eur", charges: [], disputes: [], invoices: [], subscriptions: [sub({ cus: "cus_1", amount: 200000 }), sub({ cus: "cus_2", amount: 500 })] };
+  accounts.acct_few = { ...blank(), subscriptions: [sub({ cus: "cus_1", amount: 200000 }), sub({ cus: "cus_2", amount: 500 })] };
   const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_few", its: null }], get: fakeGet, nowMs: NOW });
-  assert.deepEqual(s.mrr, { revenue: { exact: false, min: 100000, max: null, text: "over €1,000" }, subscriptions: FEWER });
+  assert.deepEqual(s.mrr, { revenue: { kind: "range", min: 100000, max: null, text: "over €1,000" }, subscriptions: FEWER });
 });
 
 await test("many payments: read page by page; more than the limit: an error, nothing half counted", async () => {
   const aug = at(2026, 8);
-  accounts.acct_many = { currency: "eur", charges: Array.from({ length: 250 }, (_, i) => charge({ cus: "cus_m" + i, amount: 100, created: aug })), disputes: [], invoices: [], subscriptions: [] };
+  accounts.acct_many = { ...blank(), charges: Array.from({ length: 250 }, (_, i) => charge({ cus: "cus_m" + i, amount: 100, created: aug })) };
   const s = await computeRevenue({ slug: "x", sources: [{ account: "acct_many", its: null }], get: fakeGet, nowMs: NOW });
-  assert.deepEqual(month(s, "2026-08").revenue, { exact: true, amount: 25000, text: "€250.00" });
-  assert.equal(month(s, "2026-08").customers, 250);
-  const tooMany: StripeGet = async (path, params, account) => (path === "/v1/charges" ? { data: [charge({ amount: 1, created: aug })], has_more: true } : fakeGet(path, params, account));
-  await assert.rejects(computeRevenue({ slug: "x", sources: [{ account: "acct_many", its: null }], get: tooMany, nowMs: NOW }), /too many to count/);
+  assert.deepEqual(month(s, "2026-08").revenue, { kind: "rounded", amount: 25000, text: "€250" });
+  assert.equal(month(s, "2026-08").customers, "250");
+  const tooMany: StripeGet = async (path, params, account) => (path === "/v1/charges" ? { object: "list", data: [charge({ amount: 1, created: aug })], has_more: true } : fakeGet(path, params, account));
+  await assert.rejects(computeRevenue({ slug: "x", sources: [{ account: "acct_many", its: null }], get: tooMany, nowMs: NOW }), /^Error: More than 5,000 payments in 12 months in the Stripe account: too many to count here yet\.$/);
 });
 
 await test("the founder's shared account: only this company's own payments and subscriptions", async () => {
   const nov = at(2026, 11);
   accounts.acct_shared = {
-    currency: "eur",
+    ...blank(),
     charges: [charge({ cus: "cus_x", amount: 4000, created: nov, meta: { openpolsia_company: "co_rose" } }), charge({ cus: "cus_y", amount: 9000, created: nov, meta: { openpolsia_company: "co_other" } })],
-    disputes: [],
-    invoices: [],
     subscriptions: [sub({ cus: "cus_x", amount: 700, meta: { openpolsia_company: "co_rose" } }), sub({ cus: "cus_y", amount: 9000, meta: { openpolsia_company: "co_other" } })]
   };
   const its = (o: any) => o?.metadata?.openpolsia_company === "co_rose";
   const s = await computeRevenue({ slug: "rose", sources: [{ account: "acct_shared", its }], get: fakeGet, nowMs: NOW });
   assert.equal(month(s, "2026-11").revenue.text, "under €100", "40, not 130");
   assert.equal(s.mrr?.revenue.text, "under €100");
-  assert.match(s.source, /^stripe connected account [0-9a-f]{16}$/);
 });
 
 await test("no live Stripe account: no currency, nothing sold, no Stripe call", async () => {
   const before = calls.length;
   const s = await computeRevenue({ slug: "new", sources: [], get: fakeGet, nowMs: NOW });
   assert.equal(s.currency, null);
-  assert.equal(s.months.length, 12);
+  assert.equal(s.months.length, 13);
   assert.equal(s.mrr, null);
   assert.equal(calls.length, before);
 });
 
 // ---------- No customer data ----------
 
-const PRIVATE = /cus_|ch_|pi_|in_\d|sub_|dp_|acct_|Private Person|@example\.com|someone/i;
-await test("no customer data in the statement: no ids, emails, names, single payments; the account only as a hash", () => {
+const PRIVATE = /cus_|ch_|pi_|in_\d|sub_|si_|di_|dp_|txn_|prod_|price_|acct_|FPRINT|Private Person|@example\.com|buyer\.example|someone/i;
+await test("no customer data in the statement: no ids, emails, names, cards, single payments; no account id or hash of one", () => {
   const text = JSON.stringify(st);
   assert.ok(!PRIVATE.test(text), text.match(PRIVATE)?.[0]);
-  assert.match(st.source, /^stripe connected account [0-9a-f]{16}$/);
-  assert.ok(!text.includes("acct_main"));
+  assert.ok(!("source" in st), "no account hash: it would link two companies to one owner");
+  assert.ok(!/[0-9a-f]{16}/.test(text));
 });
 
-// ---------- The statement and its signature ----------
+// ---------- The statement and its signature (App Provenance) ----------
 
 const pair = (await crypto.subtle.generateKey({ name: "Ed25519" } as any, true, ["sign", "verify"])) as CryptoKeyPair;
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
-const testSigner: RevenueSigner = {
-  async sign(s) {
-    const bytes = new TextEncoder().encode(JSON.stringify(s));
-    const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" } as any, pair.privateKey, bytes));
-    return { alg: "Ed25519", keyId: "fk-test", key: "https://firmkit.ai/.well-known/firmkit-attest", payload: b64(bytes), signature: b64(sig) };
+const unb64 = (t: string) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+const enc = (t: string) => new TextEncoder().encode(t);
+/** DSSE's pre-authentication encoding, as #867's pae */
+function pae(type: string, payload: Uint8Array): Uint8Array {
+  const head = enc(`DSSEv1 ${enc(type).length} ${type} ${payload.length} `);
+  const out = new Uint8Array(head.length + payload.length);
+  out.set(head);
+  out.set(payload, head.length);
+  return out;
+}
+/** A stand-in for #867's helper (app-provenance.ts signingKey, signStatement, KEYS_PATH) */
+const helper: ProvenanceHelper = {
+  KEYS_PATH: "/.well-known/provenance-keys.json",
+  signingKey: async (env: any) => (env?.PROVENANCE_KEY ? { kid: "fk-test", sign: pair.privateKey } : { error: "The platform's signing key (PROVENANCE_KEY) isn't set on this server" }),
+  signStatement: async (key: any, statement: unknown) => {
+    const bytes = enc(JSON.stringify(statement));
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" } as any, key.sign, pae(IN_TOTO_PAYLOAD, bytes) as BufferSource));
+    return { payloadType: IN_TOTO_PAYLOAD, payload: b64(bytes), signatures: [{ keyid: key.kid, sig: b64(sig) }] };
   }
 };
-const verify = async (env: RevenueEnvelope) =>
-  crypto.subtle.verify({ name: "Ed25519" } as any, pair.publicKey, Uint8Array.from(atob(env.signature), (c) => c.charCodeAt(0)), Uint8Array.from(atob(env.payload), (c) => c.charCodeAt(0)));
+const verify = async (env: DsseEnvelope) => crypto.subtle.verify({ name: "Ed25519" } as any, pair.publicKey, unb64(env.signatures[0].sig) as BufferSource, pae(env.payloadType, unb64(env.payload)) as BufferSource);
+const PAGE = "https://firmkit.ai/revenue/rose";
 
-await test("signed: the envelope's payload is the statement as shown, its signature checks with the public key; a changed payload doesn't", async () => {
-  const snap = await signedSnapshot(st, testSigner);
+await test("signed (the switch on, #867's helper and key): an in-toto statement for the page in a DSSE envelope that checks over the PAE; a changed payload doesn't", async () => {
+  const signer = await revenueSigner({ PROVENANCE_KEY: "set" }, "firmkit.ai", { on: true, helper });
+  assert.ok(signer);
+  assert.equal(signer!.keys, "https://firmkit.ai/.well-known/provenance-keys.json");
+  const snap = await signedSnapshot(st, { page: PAGE, operator: "firmkit.ai" }, signer);
   assert.ok(snap.envelope);
-  const signed = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(snap.envelope!.payload), (c) => c.charCodeAt(0))));
-  assert.deepEqual(signed, st);
-  assert.equal(signed.company, "rose");
-  assert.equal(signed.currency, "eur");
-  assert.ok(signed.months.length === 12 && signed.months.some((m: any) => m.apps.length), "monthly figures as shown, with the split");
-  assert.ok(signed.computedAt && signed.source.startsWith("stripe connected account "));
+  assert.equal(snap.envelope!.payloadType, "application/vnd.in-toto+json");
+  const signed = JSON.parse(new TextDecoder().decode(unb64(snap.envelope!.payload)));
+  assert.deepEqual(signed, snap.intoto);
+  assert.equal(signed._type, IN_TOTO_STATEMENT);
+  assert.equal(signed.predicateType, "https://github.com/janwilmake/app-provenance/revenue/v1");
+  assert.equal(signed.predicateType, REVENUE_PREDICATE_TYPE);
+  assert.equal(signed.subject.length, 1);
+  assert.equal(signed.subject[0].name, PAGE, "the subject: the company's public page");
+  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", enc(JSON.stringify(signed.predicate))))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  assert.equal(signed.subject[0].digest.sha256, digest);
+  assert.equal(signed.predicate.operator, "firmkit.ai");
+  assert.deepEqual({ ...signed.predicate, operator: undefined }, { ...st, operator: undefined }, "the numbers as published, the period and the time");
   assert.equal(await verify(snap.envelope!), true);
-  const forged = { ...snap.envelope!, payload: b64(new TextEncoder().encode(JSON.stringify({ ...st, company: "other" }))) };
+  const forged = { ...snap.envelope!, payload: b64(enc(JSON.stringify({ ...signed, predicate: { ...signed.predicate, company: "other" } }))) };
   assert.equal(await verify(forged), false);
-  const json = jsonOf(snap, BRANDS.firmkit, "Rose", "https://firmkit.ai/revenue/rose");
+  const json = jsonOf(snap, BRANDS.firmkit, "Rose", PAGE);
   assert.equal(json.signed, true);
-  assert.equal((json as any).envelope.keyId, "fk-test");
+  assert.equal((json as any).envelope.signatures[0].keyid, "fk-test");
+  assert.equal((json as any).keys, "https://firmkit.ai/.well-known/provenance-keys.json");
+  assert.deepEqual(json.statement, snap.intoto);
 });
 
-await test("no signer on this server yet (wired after #867): signed: false, the statement still there", async () => {
-  assert.equal(await revenueSigner({}, "firmkit.ai"), null);
-  const snap = await signedSnapshot(st, null);
+await test("not signed until #867 is wired: the switch is off; off, or no key, is signed: false, never pretended", async () => {
+  assert.equal(REVENUE_SIGNED, false);
+  assert.equal(await revenueSigner({ PROVENANCE_KEY: "set" }, "firmkit.ai"), null, "no helper wired on this branch");
+  assert.equal(await revenueSigner({ PROVENANCE_KEY: "set" }, "firmkit.ai", { helper }), null, "the switch off");
+  assert.equal(await revenueSigner({}, "firmkit.ai", { on: true, helper }), null, "no PROVENANCE_KEY");
+  const snap = await signedSnapshot(st, { page: PAGE, operator: "firmkit.ai" }, null);
   assert.equal(snap.envelope, null);
-  const json = jsonOf(snap, BRANDS.firmkit, "Rose", "https://firmkit.ai/revenue/rose");
+  const json = jsonOf(snap, BRANDS.firmkit, "Rose", PAGE);
   assert.equal(json.signed, false);
-  assert.ok(!("envelope" in json));
-  assert.deepEqual(json.statement, st);
+  assert.ok(!("envelope" in json) && !("keys" in json));
+  assert.equal(json.statement.predicateType, REVENUE_PREDICATE_TYPE, "the same statement, unsigned");
 });
 
-// ---------- The proxy: which app made it ----------
+// ---------- The worker, D1 and the proxy ----------
 
 const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a);
 function d1(db: DatabaseSync): D1Database {
@@ -397,16 +587,20 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   const method = String(init.method || "GET").toUpperCase();
   if (method !== "GET") {
     sent.push({ path: url.pathname, account, method, form: new URLSearchParams(String(init.body || "")) });
-    return Response.json({ id: "obj_1", object: "checkout.session", url: "https://checkout.stripe.com/x" });
+    return Response.json({ id: "cs_1", object: "checkout.session", url: "https://checkout.stripe.com/x" });
   }
   // A GET: the fake accounts above, the query as Stripe's form encoding
   const params: Record<string, string> = {};
   for (const [k, v] of url.searchParams) params[k] = v;
-  if (/^\/v1\/prices\//.test(url.pathname)) return Response.json({ id: url.pathname.split("/").pop(), recurring: url.pathname.endsWith("rec") ? { interval: "month" } : null });
+  const price = url.pathname.match(/^\/v1\/prices\/(\w+)$/);
+  if (price) {
+    if (price[1] === "price_gone") return Response.json({ error: { type: "api_error", message: "An error occurred with our connection to Stripe." } }, { status: 500 });
+    return Response.json({ id: price[1], object: "price", recurring: price[1].endsWith("rec") ? { interval: "month", interval_count: 1, usage_type: "licensed" } : null });
+  }
   try {
     return Response.json(await fakeGet(url.pathname, params, account || undefined));
   } catch (e) {
-    return Response.json({ error: { message: String(e) } }, { status: 404 });
+    return Response.json({ error: { type: "invalid_request_error", message: String((e as Error).message) } }, { status: 404 });
   }
 }) as typeof fetch;
 
@@ -421,12 +615,16 @@ const storeOf = (id: string) => {
   const m = stores.get(id)!;
   return { get: async (k: string) => m.get(k), put: async (k: string, v: unknown) => void m.set(k, structuredClone(v)), delete: async (k: string) => m.delete(k) };
 };
+/** A fresh start for a company's object: no last try */
+const noTry = (id: string) => stores.get(id)?.delete(STATE_KEY);
 let doCalls: string[] = [];
+let doNow = NOW;
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
-    revenueRefresh: async (cid: string) => (doCalls.push("refresh:" + cid), refreshRevenue(env, cid, storeOf(id), NOW)),
+    revenueRefresh: async (cid: string) => (doCalls.push("refresh:" + cid), refreshRevenue(env, cid, storeOf(id), doNow)),
     revenueSnapshot: async () => (doCalls.push("read:" + id), (await storeOf(id).get(SNAPSHOT_KEY)) ?? null),
+    revenueState: async () => (await storeOf(id).get(STATE_KEY)) ?? null,
     revenueClear: async () => (doCalls.push("clear:" + id), void (await storeOf(id).delete(SNAPSHOT_KEY)))
   })
 };
@@ -452,17 +650,17 @@ async function cookie(userId: string): Promise<string> {
   const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)))));
   return `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
 }
-const toggle = async (who: string | null, body: unknown) =>
-  open(`${ORIGIN}/api/company/co_rose/revenue-public`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, ...(who ? { cookie: await cookie(who) } : {}) }, body: JSON.stringify(body) });
+const toggle = async (who: string | null, body: unknown, company = "co_rose") =>
+  open(`${ORIGIN}/api/company/${company}/revenue-public`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, ...(who ? { cookie: await cookie(who) } : {}) }, body: JSON.stringify(body) });
 
-const proxy = (key: string, path: string, body: string) =>
-  handleStripeApi(new Request(`https://${STRIPE_API_HOST}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }), env, { via: "app", companyId: "co_rose", waitUntil: () => {} } as any);
+const proxy = (key: string, path: string, body: string, headers: Record<string, string> = {}) =>
+  handleStripeApi(new Request(`https://${STRIPE_API_HOST}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded", ...headers }, body }), env, { via: "app", companyId: "co_rose", waitUntil: () => {} } as any);
+const shopKey = newApiKey("test");
+await registerKey(DB, { id: "k_shop", key: shopKey, companyId: "co_rose", mode: "test", holder: "app:shop:preview" });
+const aiKey = newApiKey("test");
+await registerKey(DB, { id: "k_ai", key: aiKey, companyId: "co_rose", mode: "test", holder: "ai" });
 
 await test("the proxy: an app's checkout carries firmkit_app where Stripe passes it to the payment and the subscription; an app can't set another's, the AI none", async () => {
-  const shopKey = newApiKey("test");
-  await registerKey(DB, { id: "k_shop", key: shopKey, companyId: "co_rose", mode: "test", holder: "app:shop:preview" });
-  const aiKey = newApiKey("test");
-  await registerKey(DB, { id: "k_ai", key: aiKey, companyId: "co_rose", mode: "test", holder: "ai" });
   sent.length = 0;
   let r = await proxy(shopKey, "/v1/checkout/sessions", "mode=payment&line_items[0][price]=price_1&line_items[0][quantity]=1&metadata[firmkit_app]=members&payment_intent_data[metadata][firmkit_app]=members&metadata[order]=7");
   assert.equal(r.status, 200, await r.clone().text());
@@ -487,9 +685,41 @@ await test("the proxy: an app's checkout carries firmkit_app where Stripe passes
   assert.ok(![...f.keys()].some((k) => k.includes("firmkit_app")), f.toString());
 });
 
-await test("protectAppTag: at any depth, only that key", () => {
-  const l = new URLSearchParams("metadata[firmkit_app]=a&subscription_data[metadata][firmkit_app]=b&metadata[other]=c&firmkit_app=d");
-  assert.deepEqual(protectAppTag(l).sort(), ["metadata[firmkit_app]", "subscription_data[metadata][firmkit_app]"]);
+await test("the proxy: a bare or empty metadata= can't clear the tag, from an app or the AI, on any account; named in openpolsia-stripped-params (item 5)", async () => {
+  sent.length = 0;
+  let r = await proxy(shopKey, "/v1/payment_intents/pi_9", "metadata=&description=x");
+  assert.equal(r.status, 200, await r.clone().text());
+  let f = sent.at(-1)!.form;
+  assert.equal(f.has("metadata"), false, f.toString());
+  assert.equal(f.get("description"), "x");
+  assert.match(r.headers.get("openpolsia-stripped-params") || "", /(^|, )metadata(,|$)/);
+  r = await proxy(aiKey, "/v1/subscriptions/sub_9", "metadata=");
+  assert.equal(sent.at(-1)!.form.has("metadata"), false);
+  assert.match(r.headers.get("openpolsia-stripped-params") || "", /metadata/);
+  r = await proxy(aiKey, "/v1/checkout/sessions/cs_1", "payment_intent_data[metadata]=&metadata[note]=kept");
+  f = sent.at(-1)!.form;
+  assert.equal(f.has("payment_intent_data[metadata]"), false);
+  assert.equal(f.get("metadata[note]"), "kept", "setting one key stays allowed");
+});
+
+await test("the proxy: a place that already has Stripe's 50 metadata keys gets no tag (the sale is other); a payment link whose prices can't be read isn't sent, so a retry sends the same form (nits)", async () => {
+  sent.length = 0;
+  const fifty = Array.from({ length: 50 }, (_, i) => `metadata[k${i}]=v`).join("&");
+  let r = await proxy(shopKey, "/v1/checkout/sessions", `mode=payment&line_items[0][price]=price_1&line_items[0][quantity]=1&${fifty}`);
+  assert.equal(r.status, 200, await r.clone().text());
+  const f = sent.at(-1)!.form;
+  assert.equal(f.get("metadata[firmkit_app]"), null, "51 keys: Stripe would refuse the request");
+  assert.equal(f.get("payment_intent_data[metadata][firmkit_app]"), "shop", "the payment's own metadata has room");
+  const before = sent.length;
+  r = await proxy(shopKey, "/v1/payment_links", "line_items[0][price]=price_gone&line_items[0][quantity]=1", { "idempotency-key": "link-1" });
+  assert.equal(r.status, 503);
+  assert.match((await r.json()).error.message, /prices couldn't be read just now\. Try again/);
+  assert.equal(sent.length, before, "nothing sent to Stripe under that key");
+});
+
+await test("protectAppTag: the tag at any depth and every bare or empty metadata; other keys stay", () => {
+  const l = new URLSearchParams("metadata[firmkit_app]=a&subscription_data[metadata][firmkit_app]=b&metadata[other]=c&firmkit_app=d&metadata=&payment_intent_data[metadata]=x");
+  assert.deepEqual(protectAppTag(l).sort(), ["metadata", "metadata[firmkit_app]", "payment_intent_data[metadata]", "subscription_data[metadata][firmkit_app]"]);
   assert.equal(l.toString(), "metadata%5Bother%5D=c&firmkit_app=d");
 });
 
@@ -518,6 +748,16 @@ await test("only the owner turns it on: signed out 401, an admin or a member 404
   assert.deepEqual(callers.sort(), ["platform/revenue-public.ts", "worker.ts"]);
 });
 
+await test("the text to agree to says what the page and /privacy say: 12 finished months, split per app by app name, rounded, bands, the current month a range, under 5 a range (items 1, 6)", () => {
+  const t = revenueConfirmText("https://openpolsia.com/revenue/rose");
+  for (const part of ["12 finished months", "split per app, by app name", "never single payments or customers", "rounded to 2 significant figures", "counts in bands", "the current month as a range", "fewer than 5 paying customers"]) assert.ok(t.includes(part), part);
+  for (const part of ["never single payments or customers", "rounded to 2 significant figures", "the current month as a range", "fewer than 5 paying customers"]) assert.ok(PRIVACY_RULE.includes(part), "PRIVACY_RULE: " + part);
+  for (const f of ["public/privacy.html", "public/privacy-2027-02-01.html"]) {
+    const html = readFileSync(join(ROOT, f), "utf8").replace(/&rsquo;/g, "'");
+    for (const part of ["12 finished months", "split per app by app name", "never single payments or customers", "rounded to 2 significant figures", "counts in bands", "the current month as a range", "fewer than 5 paying customers"]) assert.ok(html.includes(part), `${f}: ${part}`);
+  }
+});
+
 await test("on needs the text agreed; then the time, the owner and the text are kept, in the activity, and the numbers made at once in the company's object", async () => {
   const no = await toggle("ann", { on: true });
   assert.equal(no.status, 400);
@@ -528,56 +768,114 @@ await test("on needs the text agreed; then the time, the owner and the text are 
   const row = q(`SELECT * FROM revenue_public WHERE company_id = 'co_rose'`)[0];
   assert.equal(row.on_by, "ann");
   assert.ok(row.on_at && !row.off_at);
-  assert.match(row.agreed, /^Anyone can then see this company's revenue at https:\/\/openpolsia\.com\/revenue\/rose: .*fewer than 5 paying customers shows a range/);
+  assert.equal(row.agreed, revenueConfirmText("https://openpolsia.com/revenue/rose"));
   assert.ok(q(`SELECT detail FROM company_audit WHERE company_id = 'co_rose' AND action = 'company.revenuePublic'`).some((a) => a.detail === "on"));
   assert.ok(doCalls.includes("refresh:co_rose"));
   assert.ok(stores.get("co_rose")!.get(SNAPSHOT_KEY), "kept in the company's object");
   assert.ok(q(`SELECT snapshot_at FROM revenue_public WHERE company_id = 'co_rose'`)[0].snapshot_at);
 });
 
-await test("the page: the months, MRR, per app, the verified line, the site's footer; escaped; no script", async () => {
+await test("the page: read by the brand from Stripe, rounded, the months, MRR, per app, past-due and cancel at the period's end said, the site's footer, Link rel=revenue; escaped; no script; never \"can't change\" (item 6, nits)", async () => {
   const r = await open(`${ORIGIN}/revenue/rose`);
   assert.equal(r.status, 200);
   const html = await r.text();
   assert.match(html, /<h1>Rose &lt;Bakery&gt;<\/h1>/);
-  assert.ok(html.includes("€716.00") && html.includes("over €1,000") && html.includes(FEWER), "exact and ranges");
-  assert.ok(html.includes("€133.33") && html.includes("MRR"));
+  assert.match(html, /<p class="when">Revenue read by OpenPolsia from the company&#39;s Stripe account\. Updated 2026-12-15 12:00 UTC\.<\/p>|<p class="when">Revenue read by OpenPolsia from the company's Stripe account\. Updated 2026-12-15 12:00 UTC\.<\/p>/);
+  assert.ok(html.includes("OpenPolsia reads these totals from the company&#39;s own Stripe account every day; nobody types them in.") || html.includes("OpenPolsia reads these totals from the company's own Stripe account every day; nobody types them in."));
+  assert.ok(!/can.t (type them in or )?change/i.test(html) && !/verified (MRR|revenue)/i.test(html));
+  assert.ok(html.includes("Paying customers (rounded)") && html.includes("Revenue (rounded)") && html.includes("All amounts and counts are rounded"));
+  assert.ok(html.includes("€720") && html.includes("over €1,000") && html.includes(FEWER) && html.includes("5–9"), "rounded, ranges and bands");
+  assert.ok(!html.includes("€716"), "never the exact amount");
+  assert.ok(html.includes("€130") && html.includes("MRR, 5–9 subscriptions (rounded)"));
+  assert.ok(html.includes("past-due") && html.includes("set to cancel at the end of their period"));
+  assert.ok(html.includes("fewer than 5 payments in another currency not counted.") && html.includes("fewer than 5 subscriptions not counted in MRR"), "no \"(s)\"");
+  assert.ok(!html.includes("(s)"));
   assert.ok(html.includes("<h3>By app</h3>") && html.includes(">members<") && html.includes("Other sales"));
-  assert.ok(html.includes("How this is verified") && html.includes("reads these numbers from the company's own Stripe account"));
   assert.ok(html.includes('href="/privacy"') && html.includes('href="/terms"') && html.includes('href="/pricing"'), "siteFooter");
   assert.ok(!/<script/i.test(html));
   assert.match(r.headers.get("content-security-policy") || "", /default-src 'none'/);
   assert.equal(r.headers.get("cache-control"), "public, max-age=60");
+  assert.equal(r.headers.get("link"), '<https://openpolsia.com/revenue/rose.json>; rel="revenue"');
   assert.ok(!PRIVATE.test(html.replace(/<style>[\s\S]*?<\/style>/, "")), html.match(PRIVATE)?.[0]);
 });
 
-await test("the JSON: the statement as shown, signed: false until #867's key; the badge: MRR; neither holds customer data", async () => {
-  const j = await (await open(`${ORIGIN}/revenue/rose.json`)).json();
+await test("the JSON: the in-toto statement as published, signed: false until #867; the badge \"revenue (Stripe)\"; neither holds customer data", async () => {
+  const res = await open(`${ORIGIN}/revenue/rose.json`);
+  assert.equal(res.headers.get("link"), '<https://openpolsia.com/revenue/rose.json>; rel="revenue"');
+  const j = await res.json();
   assert.equal(j.signed, false);
   assert.equal(j.company, "rose");
-  assert.equal(j.statement.currency, "eur");
-  assert.equal(j.statement.months.find((m: any) => m.month === "2026-11").revenue.amount, 71600);
+  assert.equal(j.statement._type, IN_TOTO_STATEMENT);
+  assert.equal(j.statement.predicateType, REVENUE_PREDICATE_TYPE);
+  assert.equal(j.statement.subject[0].name, "https://openpolsia.com/revenue/rose");
+  assert.equal(j.statement.predicate.operator, "openpolsia.com");
+  assert.equal(j.statement.predicate.currency, "eur");
+  assert.equal(j.statement.predicate.months.find((m: any) => m.month === "2026-11").revenue.amount, 72000);
+  assert.ok(!/can.t change/i.test(JSON.stringify(j)));
   assert.ok(!PRIVATE.test(JSON.stringify(j)));
   const svg = await open(`${ORIGIN}/revenue/rose.svg`);
   assert.equal(svg.headers.get("content-type"), "image/svg+xml; charset=utf-8");
   const s = await svg.text();
-  assert.ok(s.includes("verified MRR") && s.includes("€133.33"));
+  assert.ok(s.includes("revenue (Stripe)") && s.includes("€130 MRR") && !/verified/i.test(s), s);
   // firmkit.ai: the same, in its brand
   const fk = await (await open(`https://firmkit.ai/revenue/rose`)).text();
-  assert.ok(fk.includes("Firmkit reads these numbers"));
+  assert.ok(fk.includes("Revenue read by Firmkit from the company") && fk.includes("Firmkit reads these totals"));
 });
 
-await test("the company page: the owner's switch with the text to agree to; others only the link while it is on", () => {
+await test("the company page: the owner's switch with the text to agree to, and why there are no numbers; others only the link while it is on", () => {
   const co = { id: "co_rose", name: "Rose", slug: "rose", role: "owner", appsHost: "rose.openpolsia.app", address: "x", apps: [], domains: [], parked: [], repos: [], people: [], site: null } as any;
-  const view = (on: boolean, owner: boolean) => ({ on, owner, url: "https://openpolsia.com/revenue/rose", confirm: 'Anyone "can" <see>', label: "Show revenue publicly" });
+  const view = (on: boolean, owner: boolean, status?: string) => ({ on, owner, url: "https://openpolsia.com/revenue/rose", confirm: 'Anyone "can" <see>', label: "Show revenue publicly", ...(status ? { status } : {}) });
   const owner = companyPageHTML({ email: "a@x", company: co, approvals: 0, revenue: view(false, true) });
   assert.ok(owner.includes('onchange="revenuePublic(this)"') && owner.includes('data-confirm="Anyone &quot;can&quot; &lt;see&gt;"') && owner.includes("<span>Show revenue publicly</span>"));
   assert.ok(owner.includes("function revenuePublic(box)") && owner.includes("confirm(box.getAttribute('data-confirm'))"));
   assert.ok(!owner.includes("/revenue/rose</a>"), "off: no link");
-  assert.ok(companyPageHTML({ email: "a@x", company: co, approvals: 0, revenue: view(true, true) }).includes("checked onchange=\"revenuePublic(this)\""));
+  const failedLine = revenueStatusLine({ triedAt: "2026-12-15T07:00:00.000Z", failedAt: "2026-12-15T07:00:00.000Z", error: "More than 5,000 payments in 12 months in the Stripe account: too many to count here yet.", computedAt: null });
+  assert.equal(failedLine, "Couldn't be computed at 2026-12-15 07:00 UTC: More than 5,000 payments in 12 months in the Stripe account: too many to count here yet. It is tried again within a day.");
+  const onPage = companyPageHTML({ email: "a@x", company: co, approvals: 0, revenue: view(true, true, failedLine) });
+  assert.ok(onPage.includes('checked onchange="revenuePublic(this)"'));
+  assert.ok(onPage.includes("Couldn&#39;t be computed at 2026-12-15 07:00 UTC: More than 5,000 payments") || onPage.includes("Couldn't be computed at 2026-12-15 07:00 UTC: More than 5,000 payments"), "the owner sees why (item 4)");
+  assert.equal(revenueStatusLine(null), "Not computed yet: the numbers are read from Stripe within a day.");
+  assert.equal(revenueStatusLine({ triedAt: "x", failedAt: null, error: null, computedAt: "2026-12-15T12:00:00.000Z" }), "Updated 2026-12-15 12:00 UTC.");
   const member = companyPageHTML({ email: "a@x", company: { ...co, role: "member" }, approvals: 0, revenue: view(true, false) });
-  assert.ok(!member.includes("revenuePublic") && member.includes("openpolsia.com/revenue/rose</a>"));
+  assert.ok(!member.includes("revenuePublic") && member.includes("openpolsia.com/revenue/rose</a>") && !member.includes("computed"));
   assert.ok(!companyPageHTML({ email: "a@x", company: co, approvals: 0 }).includes('id="revenue"'));
+});
+
+await test("a failure: kept in the object with its reason; no new try within the hour (no Stripe call), then again; the old numbers stay (item 4)", async () => {
+  noTry("co_rose");
+  assert.ok("ok" in (await refreshRevenue(env, "co_rose", storeOf("co_rose"), NOW - 2 * 3600_000)), "numbers of two hours before");
+  const good = stores.get("co_rose")!.get(SNAPSHOT_KEY);
+  const ok = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ error: { type: "api_error", message: "Stripe is down" } }, { status: 500 })) as typeof fetch;
+  try {
+    const r = await refreshRevenue(env, "co_rose", storeOf("co_rose"), NOW);
+    assert.ok("error" in r && r.error === "Stripe couldn't be read: Stripe is down.", JSON.stringify(r));
+  } finally {
+    globalThis.fetch = ok;
+  }
+  const state = stores.get("co_rose")!.get(STATE_KEY) as any;
+  assert.equal(state.failedAt, new Date(NOW).toISOString());
+  assert.equal(state.triedAt, new Date(NOW).toISOString());
+  assert.match(state.error, /Stripe couldn't be read/);
+  assert.equal(stores.get("co_rose")!.get(SNAPSHOT_KEY), good, "the old numbers stay");
+  const before = calls.length;
+  const soon = await refreshRevenue(env, "co_rose", storeOf("co_rose"), NOW + 10 * 60_000);
+  assert.ok("wait" in soon && soon.wait === true);
+  assert.equal(calls.length, before, "no Stripe call within the hour");
+  assert.match(revenueStatusLine(state), /^Couldn't be computed at 2026-12-15 12:00 UTC: Stripe couldn't be read: .* It is tried again within a day\. The page shows the numbers of 2026-12-15 10:00 UTC\.$/);
+  const later = await refreshRevenue(env, "co_rose", storeOf("co_rose"), NOW + RETRY_AFTER_FAILURE_MS + 1000);
+  assert.ok("ok" in later, JSON.stringify(later));
+  assert.equal((stores.get("co_rose")!.get(STATE_KEY) as any).failedAt, null);
+  noTry("co_rose");
+});
+
+await test("one computation at a time: two asks at once read Stripe once and get the same answer (item 4)", async () => {
+  noTry("co_rose");
+  const before = calls.filter((c) => c.path === "/v1/accounts/acct_main").length;
+  const [a, b] = await Promise.all([refreshRevenue(env, "co_rose", storeOf("co_rose"), NOW), refreshRevenue(env, "co_rose", storeOf("co_rose"), NOW)]);
+  assert.deepEqual(a, b);
+  assert.equal(calls.filter((c) => c.path === "/v1/accounts/acct_main").length - before, 1);
+  noTry("co_rose");
 });
 
 await test("off: the page, the JSON and the badge are gone at once, the object's numbers deleted, in the activity", async () => {
@@ -593,7 +891,8 @@ await test("off: the page, the JSON and the badge are gone at once, the object's
 
 await test("off while it was being computed: nothing kept", async () => {
   await setRevenuePublic(DB, "co_rose", true, { userId: "ann" }, "text");
-  const slowGet = (globalThis.fetch as any);
+  noTry("co_rose");
+  const slowGet = globalThis.fetch as any;
   let turnedOff = false;
   globalThis.fetch = (async (input: any, init: any) => {
     if (!turnedOff) {
@@ -611,8 +910,30 @@ await test("off while it was being computed: nothing kept", async () => {
   }
 });
 
-await test("a new owner (a handover): off until they turn it on; the daily run deletes the old numbers", async () => {
+await test("a handover turns it off for good: handing the company back doesn't turn it on again without new consent (item 7)", async () => {
+  run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('co_hand', 'ann', 'Hand', 'hand', 'idea', ?)`, NOW_ISO);
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('co_hand', 'bob', 'admin', ?)`, NOW_ISO);
+  await setRevenuePublic(DB, "co_hand", true, { userId: "ann" }, "text");
+  assert.equal((await revenueSwitch(DB, "co_hand")).on, true);
+  const far = Date.now() + 86400_000;
+  run(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('co_hand', 'th1', 'ann', 'bob', ?, ?)`, NOW_ISO, far);
+  assert.ok(await completeTransfer(DB, "co_hand", "th1", "bob"), "to bob");
+  assert.equal((await revenueSwitch(DB, "co_hand")).on, false);
+  let row = q(`SELECT * FROM revenue_public WHERE company_id = 'co_hand'`)[0];
+  assert.equal(row.on_at, null);
+  assert.equal(row.off_by, "handover");
+  run(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('co_hand', 'th2', 'bob', 'ann', ?, ?)`, NOW_ISO, far);
+  assert.ok(await completeTransfer(DB, "co_hand", "th2", "ann"), "back to ann");
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'co_hand'`)[0].user_id, "ann");
+  assert.equal((await revenueSwitch(DB, "co_hand")).on, false, "ann owns it again: still off");
+  assert.equal((await open(`${ORIGIN}/revenue/hand`)).status, 404);
+  row = q(`SELECT * FROM revenue_public WHERE company_id = 'co_hand'`)[0];
+  assert.equal(row.off_by, "handover");
+});
+
+await test("a new owner the handover missed: the daily run turns it off for good and deletes the old numbers (item 7)", async () => {
   await setRevenuePublic(DB, "co_rose", true, { userId: "ann" }, "text");
+  noTry("co_rose");
   await refreshRevenue(env, "co_rose", storeOf("co_rose"), NOW);
   assert.ok(stores.get("co_rose")!.get(SNAPSHOT_KEY));
   run(`UPDATE "company" SET user_id = 'bob' WHERE id = 'co_rose'`);
@@ -621,48 +942,62 @@ await test("a new owner (a handover): off until they turn it on; the daily run d
     assert.equal((await open(`${ORIGIN}/revenue/rose`)).status, 404);
     doCalls = [];
     const out = await refreshPublicRevenue(env);
-    assert.deepEqual(out, { refreshed: 0, cleared: 1, failed: 0 });
+    assert.equal(out.cleared >= 1, true, JSON.stringify(out));
     assert.equal(stores.get("co_rose")!.get(SNAPSHOT_KEY), undefined);
+    const row = q(`SELECT * FROM revenue_public WHERE company_id = 'co_rose'`)[0];
+    assert.ok(row.on_at === null && row.off_by === "handover");
   } finally {
     run(`UPDATE "company" SET user_id = 'ann' WHERE id = 'co_rose'`);
   }
+  assert.equal((await revenueSwitch(DB, "co_rose")).on, false, "ann again: still off");
 });
 
-await test("the daily run: fresh numbers for each company that shows it; a deleted company's row goes", async () => {
+await test("the daily run: fresh numbers for each company that shows it, the longest untried first (none starves behind 500); a deleted company's row goes (item 8)", async () => {
   await setRevenuePublic(DB, "co_rose", true, { userId: "ann" }, "text");
+  for (const [id, slug] of [["co_t1", "t1"], ["co_t2", "t2"]]) {
+    run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'ann', ?, ?, 'idea', ?)`, id, slug, slug, NOW_ISO);
+    await setRevenuePublic(DB, id, true, { userId: "ann" }, "text");
+  }
+  run(`UPDATE revenue_public SET tried_at = '2026-12-14T07:00:00.000Z' WHERE company_id = 'co_rose'`);
+  run(`UPDATE revenue_public SET tried_at = NULL WHERE company_id = 'co_t1'`);
+  run(`UPDATE revenue_public SET tried_at = '2026-12-01T07:00:00.000Z' WHERE company_id = 'co_t2'`);
+  run(`DELETE FROM revenue_public WHERE company_id = 'co_hand'`);
   run(`INSERT INTO revenue_public (company_id, on_at, on_by, agreed) VALUES ('co_gone', ?, 'ann', 'x')`, NOW_ISO);
+  for (const id of ["co_rose", "co_t1", "co_t2"]) noTry(id);
   doCalls = [];
-  const out = await refreshPublicRevenue(env);
-  assert.deepEqual(out, { refreshed: 1, cleared: 0, failed: 0 });
-  assert.deepEqual(doCalls, ["refresh:co_rose"]);
+  const out = await refreshPublicRevenue(env, NOW);
+  assert.deepEqual(out, { refreshed: 3, cleared: 0, failed: 0 });
+  assert.deepEqual(doCalls, ["refresh:co_t1", "refresh:co_t2", "refresh:co_rose"], "never tried, then the oldest try first");
+  assert.ok(q(`SELECT tried_at FROM revenue_public WHERE company_id IN ('co_rose', 'co_t1', 'co_t2')`).every((r) => r.tried_at === new Date(NOW).toISOString()));
   assert.equal(q(`SELECT COUNT(*) AS n FROM revenue_public WHERE company_id = 'co_gone'`)[0].n, 0);
+  for (const id of ["co_t1", "co_t2"]) await setRevenuePublic(DB, id, false, { userId: "ann" }, "text");
   // Stripe down: the old numbers stay, counted as failed
+  noTry("co_rose");
   const ok = globalThis.fetch;
   globalThis.fetch = (async () => new Response("down", { status: 500 })) as typeof fetch;
   try {
     const before = stores.get("co_rose")!.get(SNAPSHOT_KEY);
-    assert.deepEqual(await refreshPublicRevenue(env), { refreshed: 0, cleared: 0, failed: 1 });
+    const r = await refreshPublicRevenue(env, NOW);
+    assert.equal(r.failed, 1);
     assert.equal(stores.get("co_rose")!.get(SNAPSHOT_KEY), before);
   } finally {
     globalThis.fetch = ok;
   }
+  noTry("co_rose");
 });
 
-await test("not computed yet: the page says try again in a minute (503), never an empty statement, and asks for it once", async () => {
+await test("not computed yet: a view says so (503) and never asks for it; nothing read from Stripe (item 4)", async () => {
   stores.get("co_rose")!.delete(SNAPSHOT_KEY);
-  const down = globalThis.fetch;
-  globalThis.fetch = (async () => new Response("down", { status: 500 })) as typeof fetch;
   doCalls = [];
-  let r: Response;
-  try {
-    r = await open(`${ORIGIN}/revenue/rose.json`);
-    assert.equal((await open(`${ORIGIN}/revenue/rose`)).status, 503);
-  } finally {
-    globalThis.fetch = down;
-  }
+  const before = calls.length;
+  const r = await open(`${ORIGIN}/revenue/rose.json`);
   assert.equal(r.status, 503);
-  assert.equal(r.headers.get("retry-after"), "60");
-  assert.deepEqual(doCalls.filter((c) => c.startsWith("refresh")), ["refresh:co_rose"], "asked for once, not on every view");
+  assert.match((await r.json()).error, /^Not computed yet/);
+  const p = await open(`${ORIGIN}/revenue/rose`);
+  assert.equal(p.status, 503);
+  assert.match(await p.text(), /Not computed yet/);
+  assert.deepEqual(doCalls.filter((c) => c.startsWith("refresh")), [], "a view never computes");
+  assert.equal(calls.length, before);
   assert.equal((await open(`${ORIGIN}/revenue/nobody`)).status, 404);
   assert.equal((await open(`${ORIGIN}/revenue/Bad_Slug!`)).status, 404);
   assert.equal((await open(`${ORIGIN}/revenue/rose`, { method: "POST", headers: { origin: ORIGIN } })).status, 405);

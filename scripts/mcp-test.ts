@@ -7541,6 +7541,31 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
   }
 });
 
+await test("overview: while the owner shows revenue publicly (revenue-public.ts), its link as publicRevenue; never otherwise", async () => {
+  const texts = async () => {
+    freshMinute();
+    const r = (await callTool(T, "overview", {})) as any;
+    assert.equal(r.result.isError, false, JSON.stringify(r.result).slice(0, 300));
+    return r.result.content.map((c: any) => c.text).join("\n");
+  };
+  // Only some migrations run here: its table (CREATE ... IF NOT EXISTS)
+  main.exec(readFileSync(join(ROOT, "migrations", "0190_revenue_public.sql"), "utf8"));
+  env.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
+  try {
+    await withStripe(async () => {
+      assert.ok(!(await texts()).includes("publicRevenue"), "off: no line");
+      main.prepare(`INSERT INTO revenue_public (company_id, on_at, on_by, agreed) VALUES ('c1', ?, 'u1', 'x')`).run(now);
+      assert.match(await texts(), /publicRevenue: On: https:\/\/openpolsia\.com\/revenue\/acme \(read from its Stripe account daily; only the owner turns it off, on the company page\)/);
+      main.prepare(`UPDATE revenue_public SET on_by = 'u2' WHERE company_id = 'c1'`).run();
+      assert.ok(!(await texts()).includes("publicRevenue"), "turned on by someone who isn't the owner now: off");
+    });
+  } finally {
+    main.prepare(`DELETE FROM revenue_public WHERE company_id = 'c1'`).run();
+    delete env.STRIPE_TEST_SECRET_KEY;
+    clearCards();
+  }
+});
+
 await test("the app tools without a company answer that one is needed", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u9', 'u9', 'nine@example.com', 1, ?, ?)`).run(now, now);
   const g = await rawConnect(await sessionCookie("u9"), (await register("No company (apps)")).client_id);

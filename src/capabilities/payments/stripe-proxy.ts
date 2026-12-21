@@ -782,6 +782,10 @@ function refundTarget(lists: URLSearchParams[]): string | null {
   return null;
 }
 
+/** Stripe's most metadata keys on one object */
+const STRIPE_METADATA_KEYS = 50;
+/** The metadata keys a form sets at one place (metadata, payment_intent_data[metadata], ...) */
+const metadataKeys = (body: URLSearchParams, at: string) => new Set([...body.keys()].filter((k) => k.startsWith(at + "[") && !k.slice(at.length + 1).includes("["))).size;
 /** ... and subscriptions: what an app makes of these is tagged with its name */
 const APP_SALES = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|subscriptions|subscription_schedules|invoices)$/;
 
@@ -939,11 +943,18 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   }
   // The app whose own key made it (not the AI's: it acts for no app), also
   // where Stripe passes metadata on, so its payments count as that app's in
-  // the company's verified revenue (payments/revenue.ts). A payment link
-  // whose prices can't be read gets it on the link only. Only what sells
+  // the company's public revenue (payments/revenue.ts). Only what sells. A
+  // payment link whose prices can't be read: not sent (a retry with the
+  // same Idempotency-Key must send the same form). A place that already
+  // has Stripe's 50 keys gets none: that sale counts as "other"
   if (app && method === "POST" && body && APP_SALES.test(path)) {
-    const places = await metadataPlaces(env, path, body, { accountId: k.accountId!, mode: k.mode }).catch(() => ["metadata"]);
-    for (const at of places) body.set(`${at}[${APP_TAG}]`, app);
+    let places: string[];
+    try {
+      places = await metadataPlaces(env, path, body, { accountId: k.accountId!, mode: k.mode });
+    } catch {
+      return logged(env, caller, k, method, path, stripeError(503, "The payment link's prices couldn't be read just now. Try again in a minute.", { type: "api_error" }), started);
+    }
+    for (const at of places) if (metadataKeys(body, at) < STRIPE_METADATA_KEYS) body.set(`${at}[${APP_TAG}]`, app);
   }
   // The first live write on the founder's own account, once it is tagged:
   // the company shares from now on (nobody joins until it has its own). A
