@@ -537,7 +537,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
             client_id: env.X_CLIENT_ID!,
             redirect_uri: redirectUri,
             state: st,
-            scope: xScopes(env, !invited && !contributor && !mine),
+            scope: xScopes(env, !invited && !contributor && !mine, !invited),
             code_challenge: b64url(await sha256(verifier!)),
             code_challenge_method: "S256"
           });
