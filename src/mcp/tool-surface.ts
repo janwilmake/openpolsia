@@ -368,8 +368,8 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "socialMedia",
     title: "Social Media Accounts and Posts",
-    intro: "See which social media accounts are connected, how posts did, and make links to share a launch.",
-    acts: { accounts: { tool: "listSocialAccounts" }, posts: { tool: "listPosts" }, shareLinks: { tool: "shareLinks" } }
+    intro: "See which social media accounts are connected, how posts did, who liked and reposted a post on X, and make links to share a launch.",
+    acts: { accounts: { tool: "listSocialAccounts" }, posts: { tool: "listPosts" }, engagement: { tool: "postEngagement" }, shareLinks: { tool: "shareLinks" } }
   },
   {
     name: "connectSocial",

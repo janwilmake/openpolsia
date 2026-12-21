@@ -2,6 +2,10 @@
 
 Posts, replies and mentions on X are live. DMs are built and off. X moved DMs to X Chat (end-to-end encrypted); the old DM endpoints stop on 31 December 2026 and only `/2/chat/*` stays. Code: `src/capabilities/social/inbox-x-dm.ts`, `xchat-kit.ts`, `xchat-config.ts`, X's own encryption kit in `src/vendor/chat-xdk/`. Test: `node scripts/check.mjs xchat`. X's documentation: https://docs.x.com/xchat (Connected apps).
 
+## Who liked and reposted a post
+
+`socialMedia engagement` (`postEngagement`, `src/capabilities/social/x-engagement.ts`; test: `node scripts/check.mjs x-engagement`): one page (100) of `GET /2/tweets/:id/liking_users` and of `/retweeted_by` per call, never more (X bills each profile read). Likes need the `like.read` scope, asked on connect since this was added; an X connection made before it gets the reposters and a line to connect X again. X shows likes only to the account that posted the post. Nothing is stored. Limits: 30 calls and 1,000 profiles a day per company, 10,000 profiles for the platform (`x_people`). No review at X: `like.read` is a standard OAuth 2.0 scope of the app's Read permission.
+
 ## How it works
 
 - X has no review for this: an app with "Read and write and Direct message" permission, and an X Chat key of **the X account that owns the app**.

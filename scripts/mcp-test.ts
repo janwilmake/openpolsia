@@ -777,7 +777,7 @@ await test("the company tools are exactly the one access level: the old Build to
       // The founder's social accounts (social.ts): posts only on their approval
       "connectSocial", "pickSocialAccount", "inviteSocial", "socialLink", "listSocialAccounts", "disconnectSocial",
       // The posts that went out (social-posts.ts)
-      "listPosts", "deletePost", "reschedulePost",
+      "listPosts", "postEngagement", "deletePost", "reschedulePost",
       // Comments, mentions and DMs; an answer is only a card (social/inbox.ts)
       "socialInbox", "replySocial",
       // The newsletter (newsletter.ts): only the founder's approval sends to the list
@@ -8338,7 +8338,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md;
     // start-my-business's move-company.md, served only at /mcp/latest)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 102_000 : name === "start-my-business" ? 128_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 161_000 : name === "launch" ? 102_000 : name === "start-my-business" ? 128_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

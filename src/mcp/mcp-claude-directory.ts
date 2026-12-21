@@ -23,7 +23,7 @@ export const DIRECTORY_LISTED_OUT = ["connectSocial", "socialMedia", "socialInbo
  *  skill that still calls one gets the refusal */
 export const DIRECTORY_HIDDEN_TOOLS = [
   "connectSocial", "socialAccountsApp", "pickSocialAccount", "inviteSocial", "socialLink", "disconnectSocial", "connectUnipile",
-  "socialMedia", "listSocialAccounts", "listPosts", "shareLinks", "socialInbox", "replySocial", "changePost", "reschedulePost", "deletePost",
+  "socialMedia", "listSocialAccounts", "listPosts", "postEngagement", "shareLinks", "socialInbox", "replySocial", "changePost", "reschedulePost", "deletePost",
   // The founder's posting rule (decideApproval postingRule)
   "postRule",
   "ads", "adsStatus", "adCampaign", "adBalance",
