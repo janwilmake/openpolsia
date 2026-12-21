@@ -17,6 +17,7 @@ An app is a folder, apps/<app>/; the website is "site".
 - `"places": true`: Google Places, no key of the founder's: google-places.md.
 - `"source": "public"`: App Provenance: the live code, signed, in a public repo only live versions write to: <site>/provenance/<host>. No secrets; settings files stay out.
 - robots.txt, sitemap.xml (its HTML pages) and llms.txt are made unless the app has its own; `"sitemap": ["/blog/a"]` adds a worker's pages. `"redirects": [{"from": "/old", "to": "/new"}]`: 301 before the app, query kept; "/a/*" to "/b/*" keeps the rest.
+- `"open"`: free calls a day per kind of caller, then paid per call with prepaid credit, for agents and people without an account (the launch skill's payments.md).
 
 ## Testing: testApp, testAppWrite, screenshotPage
 

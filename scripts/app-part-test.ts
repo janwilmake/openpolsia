@@ -54,12 +54,19 @@ import { build, type Metafile } from "esbuild";
 // (app-serve.ts), /.well-known/app-provenance on every app host (app-edge.ts,
 // apps.ts serveFromWorker), the member refusal and the files a version adds
 // (apps.ts promote, deploy, listApps), 2 KB
+// 1343: Open Access (21 Dec 2026, research/open-access.md): every call of an
+// app with "open" is counted and charged before the app runs, so the gate
+// (app-open-gate.ts, 5 KB), its Durable Object class (app-open-object.ts,
+// 8 KB: a class is exported by the first part) and the config check
+// (app-open-config.ts, 2 KB) are here; its pages, Stripe, agents' top-ups
+// and the owner's overview are behind late() (app-open-pages.ts)
 const MAX_FIRST_KB = 1333;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
 // per part and parameter, and /.well-known/app-provenance, in app-serve.ts
 // and app-edge.ts, which every visit runs, 1 KB
+// 387: Open Access's gate in the edge (21 Dec 2026, app-open-gate.ts, 7 KB)
 const MAX_DOOR_KB = 381;
 
 const options = {

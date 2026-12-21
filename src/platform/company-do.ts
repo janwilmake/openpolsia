@@ -1373,6 +1373,16 @@ export class CompanyDO extends DurableObject<Env> {
     await this.signupMail(true);
   }
 
+  /** Open Access (app-open-pages.ts): a line in the company log for each
+   *  top-up its apps' agents made in another company's app */
+  async openLog(did: string): Promise<void> {
+    await this.regionGate();
+    const { addEntry } = await late();
+    await this.ensureInit();
+    const r = addEntry(this.ctx.storage.sql as never, { who: "Firmkit", mode: "engine", intention: "Buy credit in another company's app for an agent", did: String(did).slice(0, 1000), result: "done" });
+    if ("error" in r) throw new Error(r.error);
+  }
+
   /** The owner's own reply to a forwarded email, sent on to who wrote it
    *  (owner-reply.ts); the worker proved it is the owner's */
   async ownerReply(company: { id: string; slug: string; name: string }, reply: { code: string; proof: string; text: string; check?: boolean }) {

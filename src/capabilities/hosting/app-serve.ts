@@ -23,6 +23,7 @@ import { wasTextBefore } from "../files/image-types";
 import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, TIMING_HEADER, isPrivateFile } from "./runtime-api";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 import { seoFile, robotsResponse, sitemapResponse, llmsResponse, redirectResponse as redirectsResponse, type RedirectRule, type SeoContext } from "./app-seo";
+import type { OpenConfig } from "./app-open-config";
 import { FAVICON_SVG } from "../../platform/brand";
 import type { AppFrontProps } from "./app-front";
 import { payLifts } from "../../platform/paid-limits";
@@ -649,6 +650,8 @@ export interface RecordVersion extends SandboxCpu {
   block?: BlockRule[];
   /** openpolsia.json "redirects": 301s by path, before the app runs (app-seo.ts) */
   redirects?: RedirectRule[];
+  /** openpolsia.json "open": Open Access, counted and charged before the code runs (app-open-gate.ts) */
+  open?: OpenConfig;
   /** cache.enabled: the cache in front answers first (app-front.ts). gen:
    *  how often it was purged; crossVersion: a deploy keeps it */
   cache?: { gen: number; crossVersion?: true };

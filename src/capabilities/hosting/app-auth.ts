@@ -70,6 +70,7 @@ import { APP_MAIL_LIMITS } from "../email/app-mail";
 import { visitorNet } from "./static-signups";
 import { roleByEmail } from "../../platform/members";
 import { companyDo } from "../../platform/company-region";
+import { OPEN_KEY_PATH } from "./app-open-config";
 
 /** The broker's start, on each brand's site (an app's env.AUTH_URL) */
 export const APP_AUTH_START_PATH = "/app-auth/google";
@@ -385,7 +386,8 @@ export async function verifyAppAuthToken(secret: string, token: string | null | 
 export type ResolveAppHost = (to: URL) => Promise<AppTarget | Response | null>;
 
 /** Whether an app environment signs in; only: the providers an older version's {"google": ...} allows (none: all). */
-export type AppAuthInfo = { on: boolean; only?: AppAuthProvider[] };
+/** open: the app has Open Access, whose key page (OPEN_KEY_PATH) signs in through the broker too */
+export type AppAuthInfo = { on: boolean; only?: AppAuthProvider[]; open?: true };
 
 /** The company DO's part (CompanyDO.appAuthInfo, appAuthConsume). */
 export interface AppAuthDoor {
@@ -421,7 +423,8 @@ export function parseReturnAddress(raw: string | null, env: Pick<Env, "LOCAL_DEV
   if (u.protocol !== "https:" && !(local && u.protocol === "http:")) return null;
   if (u.username || u.password) return null;
   if (u.port && !local) return null;
-  if (u.pathname !== APP_AUTH_CALLBACK_PATH) return null;
+  // The app's callback, or Open Access's key page (app-open-pages.ts)
+  if (u.pathname !== APP_AUTH_CALLBACK_PATH && u.pathname !== OPEN_KEY_PATH) return null;
   const keys = [...u.searchParams.keys()];
   if (keys.some((k) => k !== "next") || keys.length > 1) return null;
   const next = u.searchParams.get("next");

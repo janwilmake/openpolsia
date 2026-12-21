@@ -36,6 +36,23 @@ To get Stripe's events: {"stripe": {"webhook": "/stripe/webhook", "events": ["ch
 
 Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST form; a 303 to checkout.stripe.com is a working checkout), `testAppWrite` with type sends a Stripe test event to the preview's webhook, `appLogs webhooks` shows how events were delivered.
 
+## Pay per call: "open" (agents and people without an account)
+
+For an API or tool that agents call: a few free calls a day per kind of caller, then prepaid credit. OpenPolsia counts and charges before the app runs; the app's code stays as it is. Worker apps only. In apps/<app>/openpolsia.json:
+
+```json
+{ "open": { "free": { "ip": 5, "email": 10, "google": 50, "microsoft": 50, "firmkit": 100 }, "price": 1 } }
+```
+
+- `free`: free calls per caller per UTC day, by what the caller proved: `ip` nothing, `email` an email link, `google`/`microsoft` that sign-in, `firmkit` another OpenPolsia company's app. A kind left out gets 0; `"free": 20` means `{"ip": 20}`.
+- `price`: cents per call in the currency of the company's Stripe account (whole number). 0 or none: free calls only (then a 429 until the next day).
+- A free call's answer has `Firmkit-Free-Left`; a paid one `Firmkit-Balance` (cents). When neither is left: a 402 with `price`, `currency`, `more` (what gives more free calls, and `key`: the page that gives a key) and `buy` (only with live payments). It has the shape of x402, with Stripe instead of crypto; it isn't x402.
+- `/.firmkit/key`: sign in, get a key (`Authorization: Bearer fk_...`, shown once). `/.firmkit/buy`: Stripe Checkout, at least about €5, paid to the company's own Stripe account; the same card brings the same credit back. `/.firmkit/balance` with the key: the balance, each paid call and the top-ups.
+- The app may answer `X-Price: <cents>` to price that call itself (removed before the caller sees it; at most 10000). A 5xx answer costs nothing. `getCaller(request, env)` from "./__openpolsia.js" gives `{ id, kind, paid, balance }`: the id is stable and anonymous (for `ip` new each day), e.g. for `env.OBJECTS.User.get(caller.id)`.
+- Agents of another OpenPolsia company whose founder turned it on (/billing, a company, "Agents buying in other apps") top up by themselves: one top-up of about €5 from that founder's saved card when their credit runs out, as a payment to this company, within their monthly most. Declined, a bank check or the most reached: the normal 402.
+- appUsage shows per app the calls by kind, free and paid, revenue, agents' top-ups and the callers with the most credit. A refund: stripeWrite POST /v1/refunds with the payment_intent; the refund lowers that caller's credit. Disputes come to the company's Stripe account, as for any of its payments.
+- The terms (legal.md) must say whether unused credit is refunded.
+
 ## Live mode
 
 - Real payments need the founder's one-time verification with Stripe: `setupPayments`. `stripeStatus` shows whether live is ready and what Stripe still needs.

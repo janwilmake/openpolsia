@@ -125,6 +125,7 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains, appMailRows, appMayHaveOwnSender, senderRow } from "../email/mail";
 import { BLOCKED_DAYS, BLOCKED_KIND, MAX_BLOCK_RULES, blockedKind } from "./app-traffic";
+import { FROM_HEADER, signFrom } from "./app-open-gate";
 import { DailyCounter, addDailyAmount, capDay, freeKey, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
@@ -989,6 +990,11 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
           log("too_large");
           return new Response(`Blocked by OpenPolsia: request body over ${OUTBOUND_LIMITS.maxBodyBytes / 1024 / 1024} MB.`, { status: 413 });
         }
+        // Open Access (app-open-gate.ts): a live app says which company's app
+        // calls, signed for this host only (the called app never sees it), so
+        // that company's agents get its free calls and its top-ups
+        if (props.env === "production" && props.companyId && props.app && this.env.BETTER_AUTH_SECRET)
+          inner.headers.set(FROM_HEADER, await signFrom(this.env.BETTER_AUTH_SECRET, { companyId: props.companyId, app: String(props.app), env: "production" }, host));
         const res = await self(inner);
         log(`own:${res.status}`);
         return res;
@@ -1482,9 +1488,9 @@ export function parseAppSettings(
     return { error: `${file} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
-  // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects" and "entry" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects" and "entry" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry" and "open" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry", "open"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry" and "open" are read, like ${example}.` };
   // Its live source public (app-provenance.ts): "public", or "private" (the same as leaving it out)
   const rawSource = (j as { source?: unknown }).source;
   if (rawSource !== undefined && rawSource !== "public" && rawSource !== "private") return { error: `"source" in ${file} is "public" (anyone can read the code that runs live, signed by the platform) or "private", like {"source": "public"}.` };
@@ -3218,9 +3224,11 @@ export class CompanyApps {
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: "not deployed" };
     const m = this.authMethods(v);
-    if (!m) return { on: false };
+    // Open Access: its key page (/.firmkit/key) signs in through the broker too
+    const open = v.kind === "worker" && this.configOf(v)?.open ? { open: true as const } : {};
+    if (!m) return { on: false, ...open };
     const only = (["google", "microsoft"] as const).filter((p) => m[p]);
-    return only.length === 2 ? { on: true } : { on: true, only };
+    return only.length === 2 ? { on: true, ...open } : { on: true, only, ...open };
   }
 
   /** What env.COMPANY's passes of an app environment are bound to (its
@@ -3506,6 +3514,7 @@ export class CompanyApps {
   /** appUsage: this month's cost and budget, for the AI. */
   async usageReport(): Promise<Record<string, unknown>> {
     const s = await this.usageStatus(true);
+    const openAccess = await this.openAccessReport().catch((e) => `Not available now (${String((e as Error)?.message || e).slice(0, 120)}).`);
     const perMbDay = (m: "storage_byte_ms" | "r2_byte_ms") => `$${(USAGE_PRICES[m] * MB_DAY_BYTE_MS).toFixed(7)}`;
     const tier = await this.tier();
     // Before STORAGE_BILLING_FROM the company's own database is shown, not billed
@@ -3560,6 +3569,7 @@ export class CompanyApps {
       ...(this.storageFull() ? { storage: "Full for this month: holding more to the month's end would cost more than the budget can still pay, so files and databases can't grow (deleting works; nothing is deleted). Topping up the wallet or raising its cap lifts it." } : {}),
       uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
       ...(s.cloudCost !== null ? { costByCloudflare: usd(s.cloudCost), costByOpenPolsia: usd(s.ourCost), cloudflareThrough: s.cloudThrough } : {}),
+      ...(openAccess ? { openAccess } : {}),
       note:
         "Cloudflare's list prices for what OpenPolsia counted. CPU of app code is Cloudflare's own measure; Durable Objects (class App too) are billed for the time they are busy instead. " +
         "Storage (apps' databases, the company's documents and data, files) is billed per MB and day it is held" +
@@ -3570,6 +3580,25 @@ export class CompanyApps {
           ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (team says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
           : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (walletSettings).`).trim(),
+    };
+  }
+
+  /** Apps with "open" (Open Access, app-open-pages.ts): their callers by
+   *  kind, free and paid calls, revenue, agents' top-ups and the callers
+   *  with the most credit. Null: no app has it. */
+  private async openAccessReport(): Promise<unknown> {
+    const companyId = await this.o.companyId();
+    const apps: { app: string; env: AppEnv; ref: { companyId: string; key: string; env: AppEnv; region?: "eu" } }[] = [];
+    for (const a of this.sql.exec("SELECT * FROM app ORDER BY name").toArray() as unknown as AppRow[]) {
+      for (const env of ["production", "preview"] as const) {
+        const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+        if (v?.kind === "worker" && this.configOf(v)?.open) apps.push({ app: a.name, env, ref: { companyId, key: a.facet_key || a.name, env, ...this.regionPart() } });
+      }
+    }
+    if (!apps.length || !this.o.env) return null;
+    return {
+      apps: await (await late()).openOverview(this.o.env, companyId, apps),
+      howTo: "A caller's statement: GET /.firmkit/balance with their key. A refund: stripeWrite POST /v1/refunds with the payment_intent; Stripe's refund event lowers that caller's credit."
     };
   }
 
@@ -5841,6 +5870,8 @@ export class CompanyApps {
           ...(this.configOf(v)?.block?.length ? { block: this.configOf(v)!.block } : {}),
           // Redirects by path (app-seo.ts): a 301 before the files and code
           ...(this.configOf(v)?.redirects?.length ? { redirects: this.configOf(v)!.redirects } : {}),
+          // Open Access (app-open-gate.ts): counted and charged at the edge before the app runs
+          ...(v.kind === "worker" && this.configOf(v)?.open ? { open: this.configOf(v)!.open } : {}),
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(runs && origins !== null ? { copy: copyTag(origins) } : {}),
           ...(runs ? this.cpuOf(v) : {}),

@@ -159,6 +159,8 @@ import { hitFrom, visitorHash } from "../analytics/analytics";
 import { handleStaticSignup, withSavedForms, type SaveOldForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 import { companyDo } from "../../platform/company-region";
+import { openCall, type OpenHooks } from "./app-open-gate";
+import { OPEN_PREFIX } from "./app-open-config";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
  *  (company-do.ts), which hand over to CompanyApps (apps.ts). */
@@ -679,7 +681,8 @@ export class AppEdge {
   private frontOf(rec: AppRecord, request: Request, ctx: ExecutionContext, target: AppTarget): Fetcher | null {
     const v = rec.version;
     const AppFront = ((ctx as any).exports as SandboxExports | undefined)?.AppFront;
-    if (!v?.cache || !v.loaderId || rec.budget || target.trial || !AppFront) return null;
+    // (Open Access: every call is counted and its answer may be the caller's own)
+    if (!v?.cache || !v.loaderId || rec.budget || target.trial || !AppFront || v.open) return null;
     if (request.method !== "GET" && request.method !== "HEAD") return null;
     const h = request.headers;
     if (h.has("upgrade") || h.has("range") || h.has("authorization") || (h.get("cookie") || "").includes(APP_SESSION_COOKIE + "=")) return null;
@@ -748,6 +751,10 @@ export class AppEdge {
 
   /** old-forms.ts, which entry.ts loads behind late() (this file can't) */
   saveOldForms: SaveOldForms = async (html) => html;
+  /** Open Access (app-open-gate.ts): the 402 and an agent's top-up, and the
+   *  pages under /.firmkit/ (app-open-pages.ts), which entry.ts loads behind late() */
+  openHooks: OpenHooks | null = null;
+  openPages: ((request: Request, env: Env, ctx: ExecutionContext, target: AppTarget, rec: AppRecord) => Promise<Response>) | null = null;
 
   /** A visit to a company app (worker.ts, after the host was resolved;
    *  began: when the request came; fresh: as the first of this server,
@@ -815,6 +822,9 @@ export class AppEdge {
     // App Provenance: the platform owns this path on every app host; the app never sees it
     if (url.pathname === PROVENANCE_WELL_KNOWN) return provenanceWellKnown(provenanceUrl(rec.version, target.env, url.hostname));
     if (gate.counted && rec.overLimit) return tooManyVisits();
+    // Open Access ("open", app-open-gate.ts): its pages, then every call to the code counted
+    const open = rec.version?.kind === "worker" && rec.version.open && !rec.budget ? rec.version : null;
+    if (open && url.pathname.startsWith(OPEN_PREFIX) && this.openPages) return this.openPages(request, env, ctx, target, rec);
     // Bursts: a per-company limit on requests that run app code
     // (with a cache in front: only what isn't answered by it, front below)
     const cached = this.frontOf(rec, request, ctx, target);
@@ -842,11 +852,14 @@ export class AppEdge {
           file: (v, path) => this.file(control, target.companyId, v, path).finally(() => timing.step("file")),
           image: (v, path) => this.image(control, target.companyId, v, path).finally(() => timing.step("file")),
           run: async (req) => {
-            if (!cached) return this.run(env, ctx, control, target, rec, req, timing).finally(() => timing.step("run"));
-            front = true;
-            const res = await this.viaFront(cached, rec, req).finally(() => timing.step("front"));
-            crashed = res.headers.has(FRONT_CRASHED);
-            return res;
+            const go = async (req: Request) => {
+              if (!cached) return this.run(env, ctx, control, target, rec, req, timing).finally(() => timing.step("run"));
+              front = true;
+              const res = await this.viaFront(cached, rec, req).finally(() => timing.step("front"));
+              crashed = res.headers.has(FRONT_CRASHED);
+              return res;
+            };
+            return open ? openCall(env, target, open, request, req, go, this.openHooks, (o) => (timing.open = o)) : go(req);
           },
           forms: (html, page) => withSavedForms(this.saveOldForms, html, page),
           signup: (req) =>

@@ -50,6 +50,8 @@ export class Timing {
   loaded = false;
   /** The version that answered (app-visits.ts) */
   version?: { id: string; loaderId: string | null };
+  /** Open Access: the caller's kind, free, paid or refused, and the cents (app-visits.ts) */
+  open?: { kind: string; how: string; cents: number };
   constructor(
     private now: () => number,
     private began = now()

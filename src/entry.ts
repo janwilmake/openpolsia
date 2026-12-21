@@ -47,6 +47,8 @@ export { AppTail } from "./capabilities/hosting/app-tail";
 // Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the
 // app's sandbox (via ctx.exports), see app-host.ts
 export { AppHost, AppObjects } from "./capabilities/hosting/app-host";
+// Open Access (app-open-object.ts): one object per caller of an app with "open", and 16 counters for callers without a key
+export { AppOpen } from "./capabilities/hosting/app-open-object";
 // Which version of an app is live, near its visitors (app-region.ts)
 export { AppRegion } from "./capabilities/hosting/app-region";
 // The runners of apps' cron runs: one per app, environment, cron and slot,
@@ -91,6 +93,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, seen: {
 }
 // A website's old sign-up forms (old-forms.ts): only for pages that may have one
 appEdge.saveOldForms = async (html, page) => (await late()).saveOldForms(html, page);
+// Open Access (app-open-gate.ts): the 402, an agent's top-up and the pages under /.firmkit/
+appEdge.openHooks = { refused: async (env, a) => (await late()).openHooks.refused(env, a), autoPay: async (env, a) => (await late()).openHooks.autoPay(env, a) };
+appEdge.openPages = async (request, env, ctx, target, rec) => (await late()).openPages(request, env, ctx, target, rec);
 // For our own pages read from inside the Worker (self-fetch.ts)
 setSelfHandler((request, env, ctx) => answer(request, env, ctx));
 

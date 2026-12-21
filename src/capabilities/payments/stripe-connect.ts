@@ -40,6 +40,7 @@
 
 import { routineEvent, type RoutineEvent, type RoutineEventInfo } from "../../mcp/routine-triggers";
 import type { Env } from "../../platform/types";
+import { late } from "../../late";
 import { sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { seal, open } from "../../platform/secrets";
 import { readCapped } from "../../platform/net-guard";
@@ -74,6 +75,8 @@ const PLATFORM = "platform";
 export const RETRY_DELAYS_MS = [15 * 60_000, 60 * 60_000, 4 * 60 * 60_000, 12 * 60 * 60_000];
 export const MAX_DELIVERY_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 const MAX_EVENT_BYTES = 1024 * 1024;
+/** Open Access's events (app-open-pages.ts openStripeEvent) */
+const OPEN_EVENTS = new Set(["checkout.session.completed", "checkout.session.async_payment_succeeded", "payment_intent.succeeded", "charge.refunded"]);
 const SIGNATURE_TOLERANCE_S = 300;
 
 export const LIVE_NOT_SET_UP = "Live payments aren't set up for this company yet: the founder connects Stripe on the dashboard first.";
@@ -166,9 +169,12 @@ export async function platformCall(
   method: "GET" | "POST" | "DELETE",
   path: string,
   params?: Record<string, unknown>,
-  opts: { account?: string; idempotencyKey?: string } = {}
+  /** key: another key of the same platform account, for a call the
+   *  Connect key may not make (Open Access clones a wallet card,
+   *  app-open-pages.ts: the card is a customer of STRIPE_SECRET_KEY's) */
+  opts: { account?: string; idempotencyKey?: string; key?: string } = {}
 ): Promise<any> {
-  const key = platformKey(env, mode);
+  const key = opts.key || platformKey(env, mode);
   if (!key) throw new StripeApiError(503, { error: { message: `Stripe (${mode} mode) isn't configured on this server.` } });
   const form = params ? formParams(params).toString() : "";
   const headers: Record<string, string> = {
@@ -1043,6 +1049,17 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // Another product's account on the same Stripe account, or a company that is gone
   if (!acct) return Response.json({ received: true });
   const company = acct;
+  // Open Access (app-open-pages.ts): an app's prepaid credit, bought or
+  // refunded. Credit is once per payment, a refund Stripe's total: an event
+  // again changes nothing; when it fails Stripe sends it again
+  if (former !== "gone" && OPEN_EVENTS.has(event.type) && (event.data?.object?.metadata?.fk_open === "1" || event.type === "charge.refunded")) {
+    try {
+      await (await late()).openStripeEvent(env, mode, company.company_id, event.account, event);
+    } catch (e) {
+      console.error(`stripe open access event not applied (${mode})`, company.company_id, event.id, String((e as Error)?.message || e).slice(0, 200));
+      return Response.json({ error: "Try again" }, { status: 500 });
+    }
+  }
   if (event.type === "account.updated" && event.data?.object?.id === event.account) {
     await saveAccountStatus(env.DB, event.account, event.data.object);
     // A test account: what came up later is filled with test values too
