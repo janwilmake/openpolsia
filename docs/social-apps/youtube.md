@@ -38,7 +38,7 @@ One field for all scopes, 1,000 characters (saved at Google 19 Dec 2026):
 
 > Firmkit helps small businesses run their company from their AI assistant, including its social accounts. Owners connect their own YouTube channel.
 >
-> youtube.upload: uploads the one video the owner chose from their company's files, with the title, description and visibility (public, unlisted or private) they set. Each upload is a card the owner approves, or their assistant approves it under a posting rule the owner turned on themselves on a confirm page; they can stop that rule at any time. We don't edit or delete videos.
+> youtube.upload: uploads the one video the owner chose from their company's files, with the title, description and visibility (public, unlisted or private) they set. Each upload is a card the owner approves themselves: they see the video, title, description and visibility, then approve that one upload on a Firmkit confirm page (or in their chat with the one-time code of that card, only if they turned that on themselves). Their AI assistant can draft the card but never approves a YouTube upload: posting rules don't cover YouTube. We don't edit or delete videos.
 >
 > youtube.readonly: reads the connected channel's id and name (channels.list, mine=true), to show which channel is connected. Nothing else is read.
 >
@@ -58,6 +58,12 @@ If Google Business Profile access is granted by then, add `https://www.googleapi
 | 6 | "Disconnect YouTube"; myaccount.google.com/permissions shows how to remove access | "Disconnecting deletes the tokens and revokes Google's grant (unless another company here keeps that channel)." |
 
 **Verification Center → Prepare for verification → Submit.** Google may write with questions; answers come from this page.
+
+### Google's answer of 21 December 2026, and what changed
+
+Google didn't approve the scopes as submitted (mail to jan@wilmake.com, 21 Dec 07:55 UTC), for two reasons: (1) an MCP server, API or AI connector that lets outside agents act on YouTube is not allowed by section III.I.15 of the YouTube API Services Developer Policies, and (2) uploads without the user's approval of each one (III.I.2, III.C.3, III.E.3.d). They asked to remove YouTube from the connector, **or** to require the user's approval of every upload, then update the home page and privacy policy and reply with the links.
+
+What we did: a posting rule never covers YouTube (`ruleGap` and `cleanRuleInput` in `post-rule.ts`; `RULE_NETWORKS` keeps `youtube` only because it is the enum in the MCP schema, frozen during the store reviews: take it out when that freeze ends). Every upload is approved by the channel's owner on Firmkit's confirm page. Privacy (section 5, both versions) says so. Firmkit is not an API for other apps: no other app or developer gets YouTube data or actions through it; the owner's own assistant only drafts a card for them.
 
 ## B. YouTube API audit (20 min, after or next to A)
 

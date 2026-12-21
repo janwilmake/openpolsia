@@ -7170,7 +7170,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.equal((await clickLink(all.data.approvalUrl, founder)).status, 200);
     assert.deepEqual(q("SELECT networks, max_per_day FROM post_rule WHERE company_id = 'c1'"), [{ networks: "[]", max_per_day: 1 }]);
     const shown = await tool("pendingApprovals");
-    assert.match(shown.text, /Posting rule: on, the owner's own AI may approve its own post cards on every network but TikTok, at most 1 a day, from the accounts the owner connected and the members' own, until the owner stops it .* \(0 used today\)\./);
+    assert.match(shown.text, /Posting rule: on, the owner's own AI may approve its own post cards on every network but TikTok and YouTube, at most 1 a day, from the accounts the owner connected and the members' own, until the owner stops it .* \(0 used today\)\./);
     assert.deepEqual({ ...shown.data.postingRule, since: "" }, { networks: [], maxPerDay: 1, usedToday: 0, since: "" });
     const notes = accountNotes.length;
     const posted = await tool("decideCard", { id: id2, decision: "approve" });
@@ -7407,6 +7407,10 @@ await test("the posting rule's limits: TikTok and a colleague's own account are 
   assert.equal(ruleGap(rule, ["x", "linkedin"], mine), null);
   assert.equal(ruleGap(rule, [], []), null, "nothing posts (marked as posted)");
   assert.match(String(ruleGap(rule, ["x", "tiktok"], [...mine, "tiktok"])), /TikTok always needs the founder's own approval/);
+  // Google's YouTube review (21 Dec 2026): the owner approves every upload, also with a rule for every network
+  assert.match(String(ruleGap(rule, ["youtube"], [...mine, "youtube"])), /YouTube always needs the founder's own approval/);
+  assert.match(String(ruleGap({ ...rule, networks: ["youtube", "x"] }, ["x", "youtube"], [...mine, "youtube"])), /YouTube always needs the founder's own approval/);
+  assert.match(String((cleanRuleInput({ networks: ["youtube"] }) as any).error), /YouTube can't be in a posting rule/);
   // Anyone else's: an admin's own, a colleague's, one through Unipile (ruleChannels never lists those)
   assert.match(String(ruleGap(rule, ["linkedin:unipile9"], mine)), /an account the owner didn't connect themselves/);
   assert.match(String(ruleGap(rule, ["x", "linkedin:colleague"], mine)), /an account the owner didn't connect themselves/);

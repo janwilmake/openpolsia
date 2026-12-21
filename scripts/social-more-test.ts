@@ -100,9 +100,11 @@ for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.
 }
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
 // The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
-// approval would (TikTok and a colleague's own account aside: the founder's confirm link only)
+// approval would (TikTok, YouTube and a colleague's own account aside: the founder's confirm link only)
 main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
+// YouTube: never under the rule (Google's review, 21 Dec 2026): the founder's own click on the confirm link
+main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 /** An account stored without its sign-in page: the founder's own were connected by u1 (post-rule.ts ruleChannels) */
 const saveAccount: typeof storeAccount = (e, c, n, a) => storeAccount(e, c, n, { ...(a.owner ? {} : { connectedBy: "u1" }), ...a });
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u1', 'Beta', 'beta', 'describe', ?)`).run(now);
@@ -240,6 +242,18 @@ async function app(name: string, a: Record<string, unknown> = {}) {
   const r: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, name, a);
   await Promise.all(pending.splice(0));
   return { isError: r.isError as boolean, text: r.content[0].text as string, data: r.structuredContent as any };
+}
+/** A YouTube upload: the agent's approve is only a confirm link, then the founder's own click */
+async function founderApproves(a: Record<string, unknown>) {
+  const asked = await app("decideCard", { ...a, decision: "approve" });
+  if (asked.isError) return asked;
+  assert.match(asked.text, /^Not posted: /, "the agent's approval is only a confirm link");
+  assert.match(String(asked.data.approvalUrl), /\/mcp\/approve\/opap_/);
+  const out = await founderCard(founderDeps(), String(a.id), "decide", { action: "approve" });
+  await Promise.all(pending.splice(0));
+  return out.status === 200 && out.body.card
+    ? { isError: false, text: `Result: ${out.body.card.result || ""}`, data: { card: out.body.card } as any }
+    : { isError: true, text: JSON.stringify({ error: out.body.error }), data: {} as any };
 }
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
 async function call(input: string, init: RequestInit = {}): Promise<Response> {
@@ -418,7 +432,7 @@ await test("YouTube post card: needs the video (at proposal) and the founder's p
   assert.deepEqual(v.post.media.map((m: any) => [m.type, m.name]), [["video", "launch.mp4"]]);
   const r = await app("decideCard", { id, decision: "approve" });
   assert.equal(r.isError, true);
-  assert.match(r.text, /no default/);
+  assert.match(r.text, /YouTube always needs the founder's own approval .*Who can see it on YouTube\?/, "never under the posting rule; the missing choice said");
   assert.equal(sent("https://www.googleapis.com/upload/").length, 0, "nothing uploaded");
   // The founder's choice, through decideCard
   const e = await app("decideCard", { id, decision: "edit", youtube: { privacyStatus: "unlisted", title: "Acme launch" } });
@@ -436,7 +450,7 @@ await test("YouTube upload: a resumable session, 8 MB parts with Content-Range f
     title: "Launch video",
     payload: { text: "Watch our launch: acme.openpolsia.app", video: "videos/launch.mp4", channels: ["youtube"], youtube: { privacyStatus: "public", title: "Acme launch" } }
   })).json.card.id;
-  const r = await app("decideCard", { id, decision: "approve" });
+  const r = await founderApproves({ id });
   assert.equal(r.isError, false, r.text);
   assert.equal(ytMeta.headers["x-upload-content-length"], String(BIG.byteLength));
   assert.equal(ytMeta.headers["x-upload-content-type"], "video/mp4");
@@ -456,7 +470,7 @@ await test("YouTube: a vertical video under a minute is a Short (#Shorts, its li
   freshDay();
   ytLock = true;
   const id = (await tool("proposeCard", { kind: "post", title: "Quick tip", payload: { text: "Tip of the day", video: "videos/short.mp4", channels: ["youtube"], youtube: { privacyStatus: "public" } } })).json.card.id;
-  const r = await app("decideCard", { id, decision: "approve" });
+  const r = await founderApproves({ id });
   assert.equal(r.isError, false, r.text);
   assert.equal(ytMeta.body.snippet.title, "Tip of the day", "no youtube.title or payload.title: the text's first line");
   assert.equal(ytMeta.body.snippet.description, "Tip of the day\n\n#Shorts");
@@ -479,20 +493,20 @@ await test("YouTube: a 401 renews the token once (refresh_token) and retries; qu
   const make = async () =>
     (await tool("proposeCard", { kind: "post", title: "Again", payload: { text: "Again", video: "videos/short.mp4", channels: ["youtube"], youtube: { privacyStatus: "private" } } })).json.card.id;
   const id = await make();
-  const r = await app("decideCard", { id, decision: "approve" });
+  const r = await founderApproves({ id });
   assert.equal(r.isError, false, r.text);
   assert.match(card(id).result, /shorts\/dQw4w9WgXcQ \(private: only the channel sees it\)/);
   assert.equal(await open(SECRET, "c1", "social:youtube:token", acct("youtube").token_enc), "yt-access-NEW", "the renewed token stored");
   ytInitStatus = 403;
   const q1 = await make();
-  const r2 = await app("decideCard", { id: q1, decision: "approve" });
+  const r2 = await founderApproves({ id: q1 });
   assert.equal(r2.isError, true);
   assert.match(r2.text, /daily upload quota/);
   assert.doesNotMatch(r2.text, /IGNORE/);
   ytInitStatus = 200;
   ytSession = "https://evil.example/upload/youtube/v3/videos?upload_id=x";
   const before = sent("https://evil.example").length;
-  const r3 = await app("decideCard", { id: q1, decision: "approve" });
+  const r3 = await founderApproves({ id: q1 });
   assert.equal(r3.isError, true);
   assert.equal(sent("https://evil.example").length, before, "never sent elsewhere");
   ytSession = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=SESSION1";
@@ -877,7 +891,7 @@ await test("YouTube: a file it can't take is refused before a platform upload sl
   freshDay();
   const uploads = sent("https://www.googleapis.com/upload/").length;
   const id = (await tool("proposeCard", { kind: "post", title: "Page", payload: { text: "Not a video", video: "notes/page.html", channels: ["youtube"], youtube: { privacyStatus: "public" } } })).json.card.id;
-  const r = await app("decideCard", { id, decision: "approve" });
+  const r = await founderApproves({ id });
   assert.equal(r.isError, true);
   assert.match(r.text, /MP4, MOV or WebM/);
   assert.equal(sent("https://www.googleapis.com/upload/").length, uploads);
