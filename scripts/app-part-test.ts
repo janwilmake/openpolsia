@@ -42,7 +42,13 @@ import { build, type Metafile } from "esbuild";
 // texts of a budget alert, budget-alert.ts, went behind late(): 5 KB less)
 // 1326: EU hosting on (22 Dec 2026, #864): deployApp's jurisdiction note per
 // region (apps.ts, already in this part) and the apps' region getter, 1 KB
-const MAX_FIRST_KB = 1326;
+// 1329: verified source (research/verified-source.md): "source" in the
+// settings, the live version's row and its background run in makeLive and
+// rollback (apps.ts), the record's flag and the Firmkit-Source header
+// (app-serve.ts, app-edge.ts), the source repo's column; the commit, the
+// signing, the secrets check and the page are behind late() (app-source.ts,
+// pages/source-page.ts), 3 KB
+const MAX_FIRST_KB = 1329;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 const MAX_DOOR_KB = 380;

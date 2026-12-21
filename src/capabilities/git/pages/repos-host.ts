@@ -449,6 +449,9 @@ const TEAM_SCRIPT = String.raw`
 })();
 `;
 
+/** The same look elsewhere on the site (pages/source-page.ts) */
+export const REPO_PAGE_CSS = CSS;
+
 // ---------- The frame ----------
 
 interface ShellOpts {

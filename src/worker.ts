@@ -52,6 +52,7 @@ import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes"
 import { sweepDomains } from "./capabilities/domains/domains";
 import { appUserDomainsDaily, checkAppUserDomains } from "./capabilities/domains/app-user-domains";
 import { resolveCompanyHost } from "./capabilities/hosting/company-host";
+import { handleSourceSite } from "./platform/pages/source-page";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "./capabilities/hosting/app-auth-broker";
@@ -713,6 +714,13 @@ const worker = {
         headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" }
       });
     }
+    // Verified source (app-source.ts): an app's live source page
+    // /source/<host> and the platform's public key /.well-known/firmkit-attest,
+    // for anyone (pages/source-page.ts). Addresses resolve as visitors' do
+    const sourceRes = await handleSourceSite(request, env, url, (host) =>
+      onPlatformDomain(host) || isSitesApex(host) ? Promise.resolve(null) : appEdge.target(host, () => resolveCompanyHost(new Request(`https://${host}/`), env, host), { request, waitUntil: (p) => ctx.waitUntil(p) })
+    );
+    if (sourceRes) return sourceRes;
     // The origins that may use firmkit.ai's passkeys: openpolsia.com too, so
     // one passkey works on both sites (stepup.ts, Related Origin Requests)
     if (url.pathname === WEBAUTHN_WELL_KNOWN_PATH && hostname === PASSKEY_RP_ID && (request.method === "GET" || request.method === "HEAD")) return webauthnWellKnown();

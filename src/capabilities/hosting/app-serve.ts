@@ -660,6 +660,9 @@ export interface RecordVersion extends SandboxCpu {
   /** Its code may come from a copy near the visitor (APP_NEAR): what its env
    *  depends on besides loaderId (app-copies.ts codeId) */
   copy?: string;
+  /** A live version with "source": "public" (app-source.ts): the brand's
+   *  site its source page is on (sourceHeaders) */
+  source?: string;
 }
 
 export interface AppRecord {
@@ -773,6 +776,15 @@ export function contentType(path: string): string {
  * served through here), our internal headers removed, and `set` added. A
  * WebSocket upgrade (101) is rebuilt with its webSocket.
  */
+/** The headers of a live app with "source": "public" (app-source.ts): where
+ *  its source and signed statement are. An app can't send them itself
+ *  (adjustHeaders drops its own) */
+export const SOURCE_HEADER = "Firmkit-Source";
+export const SOURCE_VERSION_HEADER = "Firmkit-Version";
+export function sourceHeaders(v: RecordVersion | null | undefined, env: AppEnv, host: string): Record<string, string> {
+  return v?.source && env === "production" ? { [SOURCE_HEADER]: `https://${v.source}/source/${host}@${v.id}`, [SOURCE_VERSION_HEADER]: v.id } : {};
+}
+
 export function adjustHeaders(res: Response, set: Record<string, string> = {}): Response {
   const getSetCookie = (res.headers as any).getSetCookie as undefined | (() => string[]);
   const cookies = getSetCookie ? getSetCookie.call(res.headers) : [];
@@ -785,6 +797,8 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}): 
   headers.delete(TIMING_HEADER);
   headers.delete("x-openpolsia-busy");
   headers.delete(FRONT_CRASHED);
+  headers.delete(SOURCE_HEADER);
+  headers.delete(SOURCE_VERSION_HEADER);
   headers.delete("set-cookie");
   for (const c of cookies) if (!/;\s*domain\s*=/i.test(c)) headers.append("set-cookie", c);
   for (const [k, v] of Object.entries(set)) headers.set(k, v);

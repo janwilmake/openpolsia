@@ -34,6 +34,10 @@ export interface Env {
   FILES_EU?: R2Bucket;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
+  /** Verified source (app-source.ts): the platform's Ed25519 private key as
+   *  a JWK, which signs each live version's statement (public key at
+   *  /.well-known/firmkit-attest). Without it no statement is signed */
+  ATTEST_KEY?: string;
   /** Per-company burst limit at the edge (rate limiting binding, see
    *  APP_RATE_LIMIT in app-serve.ts) */
   APP_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };

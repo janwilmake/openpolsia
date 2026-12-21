@@ -57,6 +57,7 @@ const TRAFFIC_SYNC_MS = 5 * 60_000;
 import { WINDOW_MS, WritePace } from "./write-pace";
 import { REPO_TABLE_SQL, REPO_COLUMN_MIGRATIONS, REPO_PROXY_TOKEN_TABLE_SQL } from "../capabilities/git/repo-tables";
 import type { RepoCtx } from "../capabilities/git/repos";
+import type { SourceView } from "../capabilities/hosting/app-source";
 import { indexedApps, indexedDocuments, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
@@ -342,6 +343,8 @@ export class CompanyDO extends DurableObject<Env> {
       onImportQueued: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
       },
+      // An app with "source": "public" commits each live version (app-source.ts)
+      repoCtx: async () => this.ownRepoCtx(((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString()),
       onAppDeleted: (name, deletedAt) => {
         this.releaseAppDomains(name, deletedAt);
         // Its payment keys stop working (stripe-apps.ts)
@@ -704,6 +707,15 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
     return this.apps.upgradeRuntime(String(app), { force: opts?.force === true, paths: Array.isArray(opts?.paths) ? opts.paths.map(String) : undefined });
+  }
+
+  /** An app's verified source for its public page (worker.ts /source/<host>,
+   *  app-source.ts sourceView): only while its live version has "source": "public" */
+  async sourceView(app: string): Promise<SourceView | null> {
+    await this.regionGate();
+    if (!this.hasApps()) return null;
+    await this.ensureInit();
+    return (await late()).sourceView(this.ctx.storage.sql, String(app));
   }
 
   /** The apps' monthly budget, set from the admin API only (founders have no
@@ -1551,16 +1563,7 @@ export class CompanyDO extends DurableObject<Env> {
         apps,
         env: this.env,
         companyId: own,
-        repoCtx: async (): Promise<RepoCtx> => ({
-          sql: this.ctx.storage.sql,
-          db: this.env.DB,
-          artifacts: this.env.ARTIFACTS,
-          companyId: own,
-          companySlug: (await this.storedSlug()) || "unknown",
-          paidSubscriber: (await apps.tier()) === "paid",
-          authSecret: this.env.BETTER_AUTH_SECRET,
-          env: this.env
-        })
+        repoCtx: () => this.ownRepoCtx(own)
       },
       String(step),
       a && typeof a === "object" ? a : {}
@@ -2408,6 +2411,21 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     return new Response("Not found", { status: 404 });
+  }
+
+  /** What repos.ts needs without a request (a move's steps, an app's live
+   *  source: app-source.ts) */
+  private async ownRepoCtx(companyId: string): Promise<RepoCtx> {
+    return {
+      sql: this.ctx.storage.sql,
+      db: this.env.DB,
+      artifacts: this.env.ARTIFACTS,
+      companyId,
+      companySlug: (await this.storedSlug()) || "unknown",
+      paidSubscriber: (await this.apps.tier()) === "paid",
+      authSecret: this.env.BETTER_AUTH_SECRET,
+      env: this.env
+    };
   }
 
   /** What repos.ts needs, for owner requests (not for creating repos). */

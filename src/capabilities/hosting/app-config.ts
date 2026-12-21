@@ -107,6 +107,9 @@ export interface AppConfig {
    *  gets them. A version from before doesn't, until it is deployed again:
    *  code that uses OpenAI when it finds a key would change by itself */
   aiKeys?: true;
+  /** openpolsia.json "source": "public": each live version's files go to a
+   *  public repo, with a statement signed by the platform (app-source.ts) */
+  source?: "public";
 }
 
 /** A queue producer binding: the queue, and its delivery_delay (seconds) */

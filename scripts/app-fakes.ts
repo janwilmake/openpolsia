@@ -24,7 +24,7 @@ registerHooks({
     return next(url, context);
   }
 });
-import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
+import { CompanyApps, ensureAppTables, type AppsHostOptions } from "../src/capabilities/hosting/apps";
 import { FileIndexObject } from "../src/capabilities/files/file-index";
 import * as fileIndexCold from "../src/capabilities/files/file-index-cold";
 import type { EdgeControl } from "../src/capabilities/hosting/app-edge";
@@ -771,6 +771,8 @@ export function fakeCompany(
     runtimes?: RuntimeRegistry;
     /** Its company is in the trash (company-trash.ts) */
     inTrash?: () => boolean;
+    /** The company's repos ("source": "public": app-source.ts) */
+    repoCtx?: AppsHostOptions["repoCtx"];
   } = {}
 ) {
   const db = new DatabaseSync(":memory:");
@@ -829,7 +831,8 @@ export function fakeCompany(
     indexNow: opts.indexNow,
     agentTrial: opts.agentTrial,
     runtimes: opts.runtimes,
-    inTrash: opts.inTrash
+    inTrash: opts.inTrash,
+    repoCtx: opts.repoCtx
   });
   let n = 0;
   const write = (title: string, content: string) => {

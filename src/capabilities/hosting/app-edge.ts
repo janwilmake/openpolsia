@@ -105,6 +105,7 @@ import {
   plainStop,
   runCpu,
   adjustHeaders,
+  sourceHeaders,
   visitorRequest,
   usersDomainRequest,
   withoutAuthCookies,
@@ -861,7 +862,8 @@ export class AppEdge {
       console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable(request);
     }
-    let response = adjustHeaders(out.response, noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    // (a live app with "source": "public": where its signed source is, app-source.ts)
+    let response = adjustHeaders(out.response, { ...(noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {}), ...sourceHeaders(rec.version, target.env, url.hostname) });
     if (timing.asked) timing.sandbox(out.response.headers.get(TIMING_HEADER));
     // A preview's answer says where its time went (app-timing.ts)
     if (target.env === "preview" && response.status !== 101) response.headers.append("Server-Timing", timing.header());
