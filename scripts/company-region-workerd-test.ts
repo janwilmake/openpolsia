@@ -25,6 +25,8 @@ import { hostStub } from "./src/capabilities/hosting/app-host";
 class Place extends DurableObject {
   where() { return this.constructor.name.endsWith("Eu") ? "eu" : "default"; }
   async who(x) { return { where: this.where(), x }; }
+  // What CompanyDO's region check reads when nothing is stored (a stray)
+  async idName() { return this.ctx.id.name ?? null; }
   async fetch(request) { return new Response(this.where() + " " + new URL(request.url).pathname); }
 }
 export class Company extends Place {}
@@ -59,6 +61,7 @@ export default {
       out.e = await e.who(1);
       out.eFetch = await (await e.fetch("https://do/init")).text();
       out.d = await d.who("y");
+      out.names = [await e.idName(), await d.idName(), await raw.COMPANY_DO.get(raw.COMPANY_DO.idFromName("plain")).idName()];
       out.t = await t.who(null);
       // Two calls on one stand-in, at once
       out.both = (await Promise.all([e.who(2), e.who(3)])).map((r) => r.where + r.x);
@@ -122,6 +125,10 @@ try {
     assert.deepEqual(out.d, { where: "default", x: "y" });
     assert.deepEqual(out.t, { where: "eu", x: null });
     assert.deepEqual(out.both, ["eu2", "eu3"]);
+  });
+
+  await test("inside the object, ctx.id.name is the company's id (an object made by idFromName): CompanyDO's region check of a stray reads it", async () => {
+    assert.deepEqual(out.names, ["e", "d", "plain"]);
   });
 
   await test("env.FILES: an EU company's files and staged uploads in the EU bucket, a default one's in the default", async () => {

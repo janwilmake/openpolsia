@@ -10,7 +10,8 @@
 //   own row once, no row for 5 s; a
 //   move's region_moving_at stops every call; never the default for an EU
 //   company (unreadable: an error); the object's own check (regionMismatch,
-//   ObjectRegionCheck: not known is never done); one move wait for all
+//   ObjectRegionCheck: not known is never done, a stray never ran /init
+//   refuses; every way into CompanyDO through regionGate); one move wait
 // - companyDo: the EU id for an EU company, a stand-in stub that is no
 //   thenable, fetch and RPC through it
 // - a new company of a founder in Europe: its row says 'eu' before the
@@ -47,6 +48,7 @@ import { companyOfR2Key, filesEverywhere, regionEnv } from "../src/platform/regi
 import { createCompanyRecord } from "../src/platform/companies";
 import { deleteFilesUnder } from "../src/capabilities/files/files";
 import { hostStub } from "../src/capabilities/hosting/app-host";
+import { CompanyDO } from "../src/platform/company-do";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 
@@ -506,13 +508,14 @@ await test("the company's object checks itself: its id's region against its row;
   await assert.rejects(regionMismatch(env, "d", null), CompanyMovingError);
   // CompanyDO asks it in ensureInit until it is done, of its stored id or its id's name
   const src = readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8");
-  assert.match(src, /private async ensureInit\(alsoTrashed = false\) \{\n.*\n    if \(!this\.regionChecked\) await this\.checkRegion\(\);/);
-  assert.match(src, /\(\(await this\.ctx\.storage\.get\("companyId"\)\) as string \| undefined\) \?\? this\.ctx\.id\.name;/);
+  assert.match(src, /private async ensureInit\(alsoTrashed = false\) \{\n.*\n    await this\.regionGate\(\);/);
+  assert.match(src, /const stored = \(await this\.ctx\.storage\.get\("companyId"\)\) as string \| undefined;/);
+  assert.match(src, /await this\.regionCheck\.check\(this\.env, stored, this\.ctx\.id\.name, hasTables\);/);
   assert.match(src, /new ObjectRegionCheck\(this\.region\(\) \?\? null\)/);
   assert.match(src, /this\.regionChecked = this\.regionCheck\.done;/);
 });
 
-await test("the object's check while row reads back off: not known, so not done; 5 s later it checks again and a stray default object of an EU company refuses", async () => {
+await test("the object's check while row reads back off (an object that ran /init): not known, so not done; 5 s later it checks again and a default object of an EU company refuses", async () => {
   resetCompanyRegions();
   noColo();
   const w = world();
@@ -533,14 +536,157 @@ await test("the object's check while row reads back off: not known, so not done;
   later(REGION_RETRY_MS + 1);
   await assert.rejects(stray.check(env, "e"), /object \(e\) is in the default region, but the company is in the eu one: refused/);
   await assert.rejects(stray.check(env, "e"), /refused/, "every call");
-  // No id at all: not known either
-  const nameless = new ObjectRegionCheck(null);
-  await nameless.check(env, undefined);
-  assert.equal(nameless.done, false);
   // Its own region: done, and not asked again
   const own = new ObjectRegionCheck("eu");
   await own.check(env, "e");
   assert.equal(own.done, true);
+});
+
+await test("a stray (never ran /init): refused while its region can't be known, also without a name; one in the right region is checked by its id's name and goes on", async () => {
+  resetCompanyRegions();
+  noColo();
+  const w = world();
+  w.company("e", "eu");
+  w.company("d");
+  const env = { DB: w.DB };
+  await companyRegion(env, "d"); // a list (with e on it)
+  const stray = new ObjectRegionCheck(null);
+  await assert.rejects(stray.check(env, undefined, "gone"), /object \(gone\) never ran \/init and its region can't be checked now: refused/, "no row");
+  await assert.rejects(stray.check(env, undefined, undefined), /\(no name\) never ran \/init/, "no name (a runtime without ctx.id.name)");
+  await assert.rejects(stray.check(env, undefined, "e"), /is in the default region, but the company is in the eu one/);
+  // D1 down, a company not known here: refused at once and on every call (no 5 s pass)
+  resetCompanyRegions();
+  w.seen.fail = /./;
+  for (let i = 0; i < 2; i++) await assert.rejects(stray.check(env, undefined, "d"), /never ran \/init/);
+  w.seen.fail = null;
+  later(REGION_RETRY_MS + 1);
+  const right = new ObjectRegionCheck(null);
+  await right.check(env, undefined, "d");
+  assert.equal(right.done, true, "the row agrees: a new company's object before /init");
+});
+
+await test("every way into CompanyDO checks its region first: a stray default object of an EU company refuses fileIndex (no table made), and the D1-down stray too", async () => {
+  resetCompanyRegions();
+  noColo();
+  const w = world();
+  w.company("e", "eu");
+  const touched: string[] = [];
+  // Its SQLite: which tables it holds (sqlite_master); anything else is a touch
+  const sqlOf = (tables: string[]) => ({
+    exec: (q: string) => {
+      if (/FROM sqlite_master/.test(q)) return { toArray: () => tables.filter((t) => !t.startsWith("_cf_")).map(() => ({ 1: 1 })) };
+      touched.push(q);
+      throw new Error("sql touched");
+    }
+  });
+  const stray = (name: string, tables: string[] = ["_cf_KV"]) =>
+    Object.assign(Object.create(CompanyDO.prototype), {
+      ctx: { id: { name, toString: () => "default:" + name }, storage: { sql: sqlOf(tables), get: async () => undefined }, waitUntil: () => {} },
+      env: { DB: w.DB, COMPANY_DO: namespace().ns }
+    }) as CompanyDO;
+  const op = { op: "list", prefix: "e/" } as any;
+  await assert.rejects(stray("e").fileIndex("e", op), /is in the default region, but the company is in the eu one: refused/);
+  await assert.rejects(stray("e").fileTotalSync("e"), /refused/);
+  await assert.rejects(stray("e").fileIndexCheck("e"), /refused/);
+  await assert.rejects(stray("e").companyMailEvent({ resendId: "r", what: "delivered", at: 1 }), /refused/);
+  w.seen.fail = /./;
+  resetCompanyRegions();
+  await assert.rejects(stray("e").fileIndex("e", op), /never ran \/init/);
+  assert.deepEqual(touched, [], "its storage untouched");
+  // With tables of its own (data, no stored companyId): not a stray, goes on while D1 is down
+  const holding = stray("d", ["_cf_KV", "document"]);
+  await (holding as any).regionGate();
+  assert.equal((holding as any).regionChecked, false, "not known: checked again later");
+  await assert.rejects((stray("d") as any).regionGate(), /never ran \/init/, "Cloudflare's own _cf_ tables are no data");
+  w.seen.fail = null;
+});
+
+await test("a destroyed object's alarm finishes its wipe without the region check (no row left, no companyId)", async () => {
+  resetCompanyRegions();
+  noColo();
+  const w = world();
+  w.seen.fail = /./;
+  let wiped = 0;
+  const o = Object.assign(Object.create(CompanyDO.prototype), {
+    ctx: { id: { name: "gone", toString: () => "default:gone" }, storage: { get: async (k: string) => (k === "destroyed" ? true : undefined), sql: { exec: () => ({ toArray: () => [] }) } }, waitUntil: () => {} },
+    env: { DB: w.DB, COMPANY_DO: namespace().ns },
+    deleteEverything: async () => void wiped++
+  }) as CompanyDO;
+  Object.defineProperty(o, "apps", { value: { sweepObjects: async () => {}, sweepPending: () => false } });
+  await o.alarm();
+  assert.equal(wiped, 1, "wiped, not refused");
+  await assert.rejects((o as any).regionGate(), /never ran \/init/, "every other way in is still refused");
+  w.seen.fail = null;
+});
+
+await test("a stray with tables (data, no companyId) goes on while its region is unknown and checks again 5 s later; without tables it is refused", async () => {
+  resetCompanyRegions();
+  noColo();
+  const w = world();
+  w.company("e", "eu");
+  const env = { DB: w.DB };
+  w.seen.fail = /./;
+  const holding = new ObjectRegionCheck(null);
+  await holding.check(env, undefined, "e", true);
+  assert.equal(holding.done, false);
+  await holding.check(env, undefined, "e", true);
+  w.seen.fail = null;
+  later(REGION_RETRY_MS + 1);
+  await assert.rejects(holding.check(env, undefined, "e", true), /is in the default region, but the company is in the eu one/, "checked again: the mismatch refuses");
+  resetCompanyRegions(); // a new isolate, D1 down
+  w.seen.fail = /./;
+  await assert.rejects(new ObjectRegionCheck(null).check(env, undefined, "e", false), /never ran \/init/);
+  w.seen.fail = null;
+});
+
+await test("a new company's object (never ran /init) reads its row from D1 itself, past the row back-off from another read's timeout; an object that ran /init still backs off", async () => {
+  resetCompanyRegions();
+  noColo();
+  const w = world();
+  w.company("a");
+  const env = { DB: w.DB };
+  await companyRegion(env, "a"); // a list
+  w.seen.hang = /json_extract/;
+  await assert.rejects(companyRegion(env, "x"), /no answer in 3 s/); // row reads back off now
+  w.seen.hang = null;
+  w.company("n", "eu"); // made just now: not on this isolate's list
+  const reads = w.seen.one;
+  const old = new ObjectRegionCheck("eu");
+  await old.check(env, "n");
+  assert.equal(old.done, false, "ran /init: backing off, not known yet");
+  assert.equal(w.seen.one, reads, "no row read while backing off");
+  const fresh = new ObjectRegionCheck("eu");
+  await fresh.check(env, undefined, "n");
+  assert.equal(fresh.done, true, "its /init isn't refused");
+  assert.equal(w.seen.one, reads + 1, "read from D1 itself");
+  // Still within the query's time
+  w.seen.hang = /json_extract/;
+  const t = realNow();
+  await assert.rejects(new ObjectRegionCheck("eu").check(env, undefined, "m"), /never ran \/init/);
+  assert.ok(realNow() - t < REGION_QUERY_TIMEOUT_MS + 1000);
+  w.seen.hang = null;
+});
+
+await test("the source: regionGate is the first statement of each public method of CompanyDO (fetch and alarm too)", () => {
+  const src = readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8");
+  const cls = src.slice(src.indexOf("export class CompanyDO"));
+  const heads = [...cls.matchAll(/\n  (?!private |protected |static |get |set )(async )?([A-Za-z_]\w*)\s*(<[^>]*>)?\(/g)].filter((m) => m[2] !== "constructor");
+  assert.ok(heads.length > 80, `${heads.length} methods found`);
+  const bad: string[] = [];
+  for (const m of heads) {
+    // The body: after the parameters (balanced parentheses) and the return type, the first "{" that ends a line
+    let i = m.index! + m[0].length;
+    for (let depth = 1; depth; i++) depth += cls[i] === "(" ? 1 : cls[i] === ")" ? -1 : 0;
+    for (let d = 0; !(cls[i] === "{" && cls[i + 1] === "\n" && d === 0); i++) d += cls[i] === "{" ? 1 : cls[i] === "}" ? -1 : 0;
+    // alarm: a deleted company's wipe may come first (no region needed to delete)
+    const gateAt = m[2] === "alarm" ? cls.indexOf("    await this.regionGate();\n", i) : i + 2;
+    const before = cls.slice(i + 2, gateAt);
+    const ok = m[2] === "alarm" ? /^(?:\s*\/\/.*\n)*    if \(await this\.wipeDestroyed\(\)\) return;\n$/.test(before) : cls.startsWith("{\n    await this.regionGate();\n", i);
+    if (!ok) bad.push(m[2]);
+  }
+  assert.deepEqual(bad, [], "public methods whose first statement isn't the region check");
+  for (const h of ["fetch", "alarm", "fileIndex", "fileTotalSync", "fileIndexCheck", "companyMailEvent", "trashOff"]) assert.ok(heads.some((m) => m[2] === h), h);
+  assert.match(cls, /async trashOff\(slug: string\): Promise<void> \{\n    await this\.regionGate\(\);\n(?:(?!storage\.put\("companySlug").*\n)*?    if \(!this\.inTrash\(\)\) return void \(await this\.ctx\.storage\.put\("companySlug", slug\)\);\n(?:.*\n)*?    await this\.ensureInit\(true\);\n    await this\.ctx\.storage\.put\("companySlug", slug\);/, "trashOff writes the slug after the gate and ensureInit");
 });
 
 await test("before migration 0188 (no column): every company is in the default region", async () => {

@@ -462,6 +462,7 @@ const real = (co: Co) => {
     ctx: { storage: { sql: cos[co].sql } },
     env,
     ensureInit: async () => {},
+    regionGate: async () => {},
     ensureAlarm: async () => {},
     onTaskData: () => {},
     personalApproved: async () => {},
