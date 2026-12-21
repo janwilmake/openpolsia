@@ -53,6 +53,8 @@ import { CREDIT_TERMS, topUpOnCard, walletStripe } from "../capabilities/payment
 import { WALLET_LINK_PATH, walletLinkHash, walletPage } from "../capabilities/payments/wallet-tools";
 import { isTrialGrant } from "./mcp-trial";
 import { isBoundGrant, liveGrant, type Grant } from "./mcp-oauth";
+import { attestationMissing } from "../platform/attest-check";
+import { managedRefusal } from "../platform/ai-access";
 import { SECRET_LINK_PATH, saveSecretFromChat, secretLinkHash, secretLinkView } from "./mcp-secret";
 import { invitePage, transferPage } from "./mcp-members";
 import { socialsInChat } from "../platform/start-flow";
@@ -539,6 +541,13 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     act = JSON.parse(row.action) as Act;
     if (row.used_at) return usedUp(act.k, row.used_at);
     if (row.expires_at <= Date.now()) return fail(BAD_CODE);
+    // Its company takes only its own organisation's AI now, and this
+    // connection isn't one (ai-access.ts): nothing is done
+    const shut = row.company_id ? await attestationMissing(env.DB, grant.id, row.company_id) : null;
+    if (shut && !("since" in shut)) {
+      const c = await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(row.company_id).first<{ name: string }>();
+      return fail("managed" in shut ? managedRefusal(c?.name || "this company") : "This company's settings couldn't be read just now. Nothing was done. Try again in a minute.");
+    }
     // (a code stays usable after these two)
     if (given && value === null) return fail("value is the secret itself, as text. Nothing was saved.");
     if ((act.k === "secret") !== given) return fail(act.k === "secret" ? "Give value too: the secret itself. Nothing was saved." : "value is only for a secret's code. Nothing was done.");

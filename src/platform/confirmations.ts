@@ -13,7 +13,8 @@
 // - kind "team": an owner invite (a handover), an admin invite, a transfer,
 //   a member made admin (mcp-members.ts). The invite is made and emailed
 //   only at the confirm. Also the owner's Claude organisation let in for a
-//   domain's people (claude-org.ts): a standing permission.
+//   domain's people (claude-org.ts): a standing permission; and "Only our
+//   organisation's AI" turned on (ai-access.ts).
 // - kind "delete": deleting a company when it does something a restore
 //   doesn't undo (delete-company.ts lasting).
 // - kind "act": closing the phone, releasing a number, turning a bought
@@ -80,6 +81,16 @@ export function autoConnectAsk(r: Pick<ConfirmationRow, "kind" | "payload">): { 
     return p.action === "autoConnect" ? { issuer: String(p.claudeOrganisation || ""), domain: String(p.domain || ""), code: p.code && typeof p.code.value === "string" ? p.code : null } : null;
   } catch {
     return null;
+  }
+}
+
+/** "Only our organisation's AI" turned on (ai-access.ts), asked on the company's page */
+export function aiAccessAsk(r: Pick<ConfirmationRow, "kind" | "payload">): boolean {
+  if (r.kind !== "team") return false;
+  try {
+    return JSON.parse(r.payload).action === "aiAccess";
+  } catch {
+    return false;
   }
 }
 

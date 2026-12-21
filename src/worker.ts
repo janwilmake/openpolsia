@@ -162,7 +162,8 @@ import dpaPageHTML from "../public/dpa.html";
 import domainDataPageHTML from "../public/domain-data.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
-import { docsWithAutoConnect, handleAutoConnectPage } from "./platform/auto-connect-page";
+import { handleAutoConnectPage, pageWithAutoConnect } from "./platform/auto-connect-page";
+import { aiManaged } from "./platform/ai-access";
 import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, pruneAutoConnect } from "./platform/claude-org";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
@@ -1295,8 +1296,9 @@ const worker = {
         const forward = company.role === "owner" ? await ownerMail(env.DB, company.id).catch(() => null) : null;
         // ... and the emails about its sign-ups (signup-mail.ts)
         const signups = company.role === "owner" ? await signupMailSwitch(env.DB, company.id).catch(() => null) : null;
-        // Their Claude team, in by itself (claude-org.ts): admins and the owner
-        const autoConnect = autoConnectFor(env, company.id) && company.role !== "member" ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
+        // Their Claude team, in by itself (claude-org.ts): admins and the owner;
+        // also while it is off, when "Only our organisation's AI" (ai-access.ts) is on: its switch is there
+        const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
         // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for everyone
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
           .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
@@ -1448,13 +1450,13 @@ const worker = {
       "/terms": legalPageAt("terms"),
       "/privacy": legalPageAt("privacy"),
       // Where data lives, backups, access, sub-processors; the DPA (GDPR art. 28)
-      "/security": securityPageHTML,
+      "/security": pageWithAutoConnect(securityPageHTML, autoConnectForAll(env)),
       "/dpa": dpaPageHTML,
       // Our policy on domain registration data (Cyberbeveiligingswet art. 49 and 50: must be public)
       "/domain-data": domainDataPageHTML,
       "/pricing": pricingPageHTML,
       // How to connect and what the tools do: the stores ask for a docs URL
-      "/docs": docsWithAutoConnect(docsPageHTML, autoConnectForAll(env)),
+      "/docs": pageWithAutoConnect(docsPageHTML, autoConnectForAll(env)),
       // Mail stays in Gmail or Outlook: a routing rule copies it to the company inbox
       "/docs/google-workspace-mail": googleMailDocHTML,
       "/docs/microsoft-365-mail": microsoftMailDocHTML,

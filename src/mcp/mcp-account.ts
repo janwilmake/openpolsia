@@ -107,6 +107,7 @@ import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
+import { closedFor, closedLine } from "../platform/ai-access";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 /** New sessions per grant and day (more: answered without a session) */
@@ -611,14 +612,17 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       const current = !state.sessionHash && !isBoundGrant(state.grant) && all.length > 1 ? null : state.company;
       // (a bound grant: only its company)
       const shown = all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id);
+      // A company that takes only its own organisation's AI (ai-access.ts),
+      // when this connection isn't one: its name and that, nothing more
+      const closed = (await closedFor(db, state.grant)).ids;
       // Where the founder put each one (company-tree.ts): the parent's slug,
       // and the same tree as their dashboard (nestedTree)
-      const [rows, contexts] = await Promise.all([placementRows(db, userId), readContexts(db, shown.map((c) => c.id))]);
+      const [rows, contexts] = await Promise.all([placementRows(db, userId), readContexts(db, shown.filter((c) => !closed.has(c.id)).map((c) => c.id))]);
       const parents = effectiveParents(rows, new Set(shown.map((c) => c.id)));
       const slugOf = new Map(all.map((c) => [c.id, c.slug]));
       return answer({
         companies: nestedTree(
-          shown.map((c) => ({
+          shown.map((c) => closed.has(c.id) ? { ...companyView(c), ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}), closed: closedLine(c.name) } : ({
             ...companyView(c),
             ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
             active: true,

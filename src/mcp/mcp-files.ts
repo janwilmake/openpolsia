@@ -418,7 +418,7 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   if (!d || typeof d.e !== "number" || d.e < Date.now()) return fail(410, "This link expired: ask for a new one (listFiles with its path).");
   // Its maker (the grant's user, or the person an app made it for) still in
   // the company (any role: members.ts)
-  const maker = typeof d.g === "string" && d.g ? (await usableGrant(env, d.g))?.user_id : typeof d.u === "string" && d.u ? d.u : null;
+  const maker = typeof d.g === "string" && d.g ? (await usableGrant(env, d.g, String(d.c)))?.user_id : typeof d.u === "string" && d.u ? d.u : null;
   const owner = maker && (await companyWithRole<{ user_id: string }>(env.DB, String(d.c), maker, "member", "c.user_id"));
   if (!maker || !owner) return fail(404, "This link doesn't work any more.");
   // Downloads are counted per link, on the day it was made (a link that

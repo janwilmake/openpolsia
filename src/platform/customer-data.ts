@@ -14,6 +14,7 @@
 //    in (env.COMPANY, app-company.ts): the team deploys them, and its members
 //    attested through the MCP (decided 15 Dec 2026). The hint says so.
 // Changes and ticks are in the company's activity (audit.ts).
+import { managedRefusal } from "./ai-access-text";
 import { recordAudit, type AuditActorKind } from "./audit";
 import { forgetSwitch } from "./subprocessors";
 import { switchedOff } from "./subprocessor-list";
@@ -90,8 +91,10 @@ export function attestRefusal(origin: string, company: { id: string; name: strin
 }
 
 /** What a call that attestationMissing stopped answers (mcp.ts and the
- *  other places that check it): the link, or "try again". */
-export function attestAnswer(origin: string, company: { id: string; name: string }, grantId: string, missing: { since: string } | { unreadable: true }): { error: string; attestUrl?: string } {
+ *  other places that check it): the company takes only its own
+ *  organisation's AI (ai-access.ts), the link, or "try again". */
+export function attestAnswer(origin: string, company: { id: string; name: string }, grantId: string, missing: { managed: true } | { since: string } | { unreadable: true }): { error: string; attestUrl?: string } {
+  if ("managed" in missing) return { error: managedRefusal(company.name) };
   return "unreadable" in missing ? { error: "This company's settings couldn't be read just now. Nothing was done. Try again in a minute." } : attestRefusal(origin, company, grantId);
 }
 

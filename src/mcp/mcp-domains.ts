@@ -18,6 +18,7 @@ import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
 import { recordGrantAudit } from "../platform/audit";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
+import { closedFor, managedRefusal } from "../platform/ai-access";
 import { APP_USER_DOMAINS, appUserDomainsOfOwner, type AppUsersGroup } from "../capabilities/domains/app-user-domains";
 
 /** The domains apps' users connected (app-user-domains.ts), in their own group */
@@ -76,12 +77,16 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   const a: Record<string, any> = { ...args, action: args.action ?? "list" };
   const userId = state.grant.user_id;
   if (!ACTIONS.includes(a.action)) return fail(`action: ${ACTIONS.map((x) => `"${x}"`).join(", ")}`);
+  // The companies that take only their own organisation's AI, when this
+  // connection isn't one (ai-access.ts): none of their domains here
+  const closed = await closedFor(env.DB, state.grant);
+  const open = <T extends { company?: string | null }>(l: T[]): T[] => l.filter((d) => !d.company || !closed.slugs.has(d.company));
   if (a.action === "list") {
-    const users = appUsersPart(await appUserDomainsOfOwner(env.DB, userId).catch((e) => (console.error("app user domains not listed", String(e).slice(0, 200)), [])));
+    const users = appUsersPart(open(await appUserDomainsOfOwner(env.DB, userId).catch((e) => (console.error("app user domains not listed", String(e).slice(0, 200)), []))));
     if (!registrarConfigured(env)) return answer({ domains: [], ...users, note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });
-    const list = await listOwnerDomains(env, userId, state.origin, !!state.chatgpt);
-    const dnsHere = await ownerDnsZones(env.DB, userId);
-    const asAdmin = await adminDnsZones(env.DB, userId);
+    const list = open(await listOwnerDomains(env, userId, state.origin, !!state.chatgpt));
+    const dnsHere = open(await ownerDnsZones(env.DB, userId));
+    const asAdmin = open(await adminDnsZones(env.DB, userId));
     return answer({
       domains: list,
       ...(asAdmin.length ? { dnsAsAdmin: asAdmin, dnsAsAdminNote: "In companies the founder is an admin of: dns, addRecord, updateRecord and deleteRecord work on them; renewals, moves and transfers are the owner's." } : {}),
@@ -94,6 +99,8 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   if (typeof a.domain !== "string" || !a.domain.trim()) return fail("domain: e.g. example.com (list shows them)");
   const found = await ownedReg(env.DB, userId, a.domain);
   const dnsOnly = found ? null : await ownedDnsZone(env.DB, userId, a.domain);
+  const shut = (found ?? dnsOnly)?.company;
+  if (shut && closed.ids.has(shut.id)) return fail(managedRefusal(shut.name));
   if (!found && !dnsOnly) {
     // Not the owner: an admin of its company changes its DNS records, nothing else
     const asAdmin = await adminDnsZone(env.DB, userId, a.domain);
