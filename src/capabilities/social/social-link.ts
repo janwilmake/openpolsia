@@ -156,8 +156,11 @@ export function whoOf(row: AccountRow): string {
 }
 const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 60) : "");
 
-/** Whether a contributor can connect this network now (its app's keys set, and open to everyone) */
-export const linkConnectable = (env: Partial<Env> | undefined, network: SocialNetwork) => socialAvailable(env, network) && connectableByAnyone(network);
+/** Whether a contributor can connect this network now (its app's keys set,
+ *  and open to everyone: not while only test companies may, social.ts
+ *  connectOpen; those connect it in the chat) */
+export const linkConnectable = (env: Partial<Env> | undefined, network: SocialNetwork) =>
+  socialAvailable(env, network) && connectableByAnyone(network) && !(network === "gbp" && env?.GBP_TEST_COMPANIES !== undefined);
 
 /** The businesses on the link the founder still runs, each with its brand
  *  info and a cell per network. origin: the page's site; self: its path

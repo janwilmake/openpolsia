@@ -249,13 +249,18 @@ export function socialAvailable(env: Partial<Env> | undefined, network: SocialNe
   if (isMoreNetwork(network)) return moreAvailable(env, network);
   return true;
 }
-/** Whether this company can connect it now. Meta's networks wait for its app
- *  review: with META_TEST_COMPANIES set, only those companies (ours, for the
- *  review's tests) get a connect link; Meta would refuse anyone else. */
+/** The companies that alone may connect a network while it is tested before
+ *  it opens to everyone: Meta's networks wait for its app review
+ *  (META_TEST_COMPANIES; Meta would refuse anyone else), Google Business
+ *  Profile for our own live test (GBP_TEST_COMPANIES). Unset: every company. */
+const testCompanies = (env: Partial<Env> | undefined, network: SocialNetwork) =>
+  isMetaNetwork(network) ? env?.META_TEST_COMPANIES : network === "gbp" ? env?.GBP_TEST_COMPANIES : undefined;
+/** Whether this company can connect it now (testCompanies above). */
 export function connectOpen(env: Partial<Env> | undefined, network: SocialNetwork, companyId: string): boolean {
   if (!socialAvailable(env, network)) return false;
-  if (!isMetaNetwork(network) || env?.META_TEST_COMPANIES === undefined) return true;
-  return !!companyId && env.META_TEST_COMPANIES.split(",").some((id) => id.trim() === companyId);
+  const only = testCompanies(env, network);
+  if (only === undefined) return true;
+  return !!companyId && only.split(",").some((id) => id.trim() === companyId);
 }
 export const notAvailable = (network: SocialNetwork) =>
   network === "gbp" ? GBP_NOT_AVAILABLE : `Not available yet: ${NETWORK_LABEL[network]} app pending approval.`;

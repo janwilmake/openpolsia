@@ -35,6 +35,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { whose } from "../src/capabilities/social/personal";
+import { linkConnectable } from "../src/capabilities/social/social-link";
+import { connectableByAnyone } from "../src/platform/business-fit";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
@@ -282,6 +284,27 @@ await test("Google Business Profile is off until GBP_CLIENT_ID and GBP_CLIENT_SE
   assert.equal(sent("https://mybusiness.googleapis.com/").length, 0, "nothing sent to Google");
   setKeys(true);
 });
+
+await test("GBP_TEST_COMPANIES: only those companies can connect it (our own live test first); unset, every company", async () => {
+  const NA = "Not available yet: Google Business Profile API access pending.";
+  env.GBP_TEST_COMPANIES = "other";
+  const r = await tool("connectSocial", { network: "gbp" });
+  assert.equal(r.isError, true);
+  assert.ok(r.json.error.startsWith(NA), r.json.error);
+  assert.equal((await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "gbp").status, NA);
+  assert.equal((await pickInChatEarly()).json.error, NA, "the chat's pick too");
+  assert.equal(linkConnectable(env, "gbp"), false, "links and the Connect page show it as coming");
+  env.GBP_TEST_COMPANIES = "other, c1";
+  assert.equal(linkConnectable(env, "gbp"), false, "a test company connects it in the chat");
+  assert.equal((await tool("connectSocial", { network: "gbp" })).isError, false);
+  assert.equal((await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "gbp").status, "not connected");
+  env.GBP_TEST_COMPANIES = undefined;
+  assert.equal((await tool("connectSocial", { network: "gbp" })).isError, false);
+  assert.equal(linkConnectable(env, "gbp"), connectableByAnyone("gbp"));
+});
+function pickInChatEarly() {
+  return tool("pickSocialAccount", { location: "9001" });
+}
 
 // ---------- Sign-in and the location ----------
 

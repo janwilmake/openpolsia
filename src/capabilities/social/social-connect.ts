@@ -1006,8 +1006,8 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     .bind(id, ...actors, network, Date.now())
     .first<ChoiceRow>();
   if (!row) return state("Not connected", `This choice expired, was used, or isn't yours. ${again}`, 400);
-  // Signed in before META_TEST_COMPANIES was set: nothing stored (the choice expires by itself)
-  if (isMetaNetwork(network) && !connectOpen(env, network, row.company_id)) return state("Not available yet", notAvailable(network), 503);
+  // Signed in before META_TEST_COMPANIES or GBP_TEST_COMPANIES left this company out: nothing stored (the choice expires by itself)
+  if (!connectOpen(env, network, row.company_id)) return state("Not available yet", notAvailable(network), 503);
   let kept: unknown = null;
   try {
     kept = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, PAGES_NAME(network), row.pages_enc)) || "null");
@@ -1101,7 +1101,7 @@ export function gbpPickTools(ctx: ToolContext) {
         const env = ctx.env;
         const userId = ctx.mcp?.userId;
         if (!env || !userId) return { error: "Picking a location is for connected agents (MCP) only." };
-        if (!socialAvailable(env, "gbp")) return { error: notAvailable("gbp") };
+        if (!connectOpen(env, "gbp", ctx.companyId)) return { error: notAvailable("gbp") };
         const row = await env.DB.prepare(
           `SELECT id, user_id, link_hash, company_id, owner_id, pages_enc, expires_at FROM social_page_choice WHERE network = 'gbp' AND user_id = ? AND company_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1`
         )
