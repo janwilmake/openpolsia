@@ -125,15 +125,15 @@ await test("/security on both brands: every section, the sub-processors, the con
   }
 });
 
-await test("/dpa on both brands: controller and processor, the party named as /terms names it, the one admin, sub-processors on /security (Annex 3), 30 days, 48 hours, deletion and the history's 30 days, audits, SCCs, the annexes", async () => {
+await test("/dpa on both brands: controller and processor, the party (W until 20 December 2026 for older accounts, then the BV, as /terms names it), the one admin, sub-processors on /security (Annex 3), 30 days, 48 hours, deletion and the history's 30 days, audits, SCCs, the annexes", async () => {
   const flat = (s: string) => s.replace(/\s+/g, " ");
   const party = "W, a sole proprietorship in Groningen, the Netherlands";
   // Before and after the new accounts are the BV's (entity.ts; the two dates: notices-test)
   for (const BV_FROM of ["", "2026-12-01T00:00:00Z"]) {
     env.BV_FROM = BV_FROM;
     const terms = flat(await (await call("https://openpolsia.com/terms")).text());
-    assert.ok(terms.includes(party) && terms.includes("KvK 64843769, VAT NL002291615B66"), "the terms name the party so");
-    assert.equal(terms.includes("made on or after 1 December 2026: Wilmake B.V."), !!BV_FROM);
+    // /terms from 21 December 2026: the version 2027-02-01, whose party is the BV for every account (entity.ts BV_ALL_FROM)
+    assert.ok(terms.includes("Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands. KvK 42216559, VAT NL870221140B01"), "the terms name the BV");
     for (const host of SITES) {
       const res = await call(`https://${host}/dpa`);
       assert.equal(res.status, 200, host);
