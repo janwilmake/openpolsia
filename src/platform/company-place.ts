@@ -50,11 +50,21 @@ export function euRegionOn(env: { EU_REGION_FROM?: string }, now = Date.now()): 
   return Number.isFinite(from) && now >= from;
 }
 
+/** Founders whose new companies are made in the EU before EU_REGION_FROM
+ *  (EU_REGION_USERS: user ids, comma-separated), to prove the EU on
+ *  Cloudflare with a real company before it is on for everyone */
+export function euTestFounder(env: { EU_REGION_USERS?: string }, userId: string | undefined): boolean {
+  if (!userId) return false;
+  return String(env.EU_REGION_USERS || "").split(",").map((s) => s.trim()).filter(Boolean).includes(userId);
+}
+
 /** The region of a company made from this place: the EU for Europe, once
- *  EU_REGION_FROM has come. Null: the default (also where the namespace
- *  can't hold EU objects: a test's fake, workerd on this machine). */
-export function regionForPlace(env: { COMPANY_DO: DurableObjectNamespace; EU_REGION_FROM?: string }, place: DurableObjectLocationHint | undefined, now = Date.now()): CompanyRegion | null {
-  return (place === "weur" || place === "eeur") && euRegionOn(env, now) && canBeEu(env.COMPANY_DO) ? "eu" : null;
+ *  EU_REGION_FROM has come (a test founder: already, from any place). Null:
+ *  the default (also where the namespace can't hold EU objects: a test's
+ *  fake, workerd on this machine). */
+export function regionForPlace(env: { COMPANY_DO: DurableObjectNamespace; EU_REGION_FROM?: string; EU_REGION_USERS?: string }, place: DurableObjectLocationHint | undefined, now = Date.now(), userId?: string): CompanyRegion | null {
+  const on = euTestFounder(env, userId) || ((place === "weur" || place === "eeur") && euRegionOn(env, now));
+  return on && canBeEu(env.COMPANY_DO) ? "eu" : null;
 }
 
 /** The stub of a company made just now: the first get() of its object.

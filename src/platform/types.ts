@@ -141,6 +141,10 @@ export interface Env {
    *  time: off, every new company in the default as before. Routing of EU
    *  companies (company-region.ts) works either way */
   EU_REGION_FROM?: string;
+  /** Test founders (user ids, comma-separated) whose new companies are made
+   *  in the EU already, before EU_REGION_FROM (company-place.ts). A Worker
+   *  secret, not a var: user ids stay out of the repo */
+  EU_REGION_USERS?: string;
   /** ... for which companies: ids, comma-separated; "*": all; unset or empty:
    *  none, so off */
   EMA_COMPANIES?: string;
