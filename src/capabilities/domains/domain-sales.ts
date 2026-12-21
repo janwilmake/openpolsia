@@ -74,7 +74,7 @@ import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "
 import { notCharged } from "../payments/stripe-tax";
 import { invoiceCharge } from "../payments/invoice-charge";
 import { chargeWallet } from "../payments/wallet";
-import { rechargeNow } from "../payments/wallet-stripe";
+import { cardUnusable as walletCardUnusable, rechargeNow } from "../payments/wallet-stripe";
 import { parse } from "tldts";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
@@ -1022,7 +1022,7 @@ export async function startPurchase(
     const card = r.ok ? await savedCard(env, o.userId) : null;
     if (r.ok && card) {
       // While Stripe Tax is on: by an invoice, the VAT on top (the limits count the price without it)
-      const { status: paid, vatCents } = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years, offSession: true, vat: taxOn(env) });
+      const { status: paid, vatCents, noVat } = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years, offSession: true, vat: taxOn(env) });
       if (paid === "paid") {
         await settleAgentPurchase(env.DB, r.id, "charged", { paidWith: "card" });
         await sendReceipt(env, r.id, { card: card.label, vatCents }).catch((e) => console.error("domain: receipt not sent", String(e).slice(0, 120)));
@@ -1030,8 +1030,15 @@ export async function startPurchase(
       }
       // Stripe didn't say: the reservation stays (it counts), the webhook settles the payment
       if (paid === "unknown") return { ok: true, url: doneUrl(id, "pending"), spendId: r.id };
-      await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "card declined or needs the founder's confirmation" });
-      declined = true;
+      if (noVat) {
+        // The VAT invoice couldn't be made: nothing charged, the founder pays on Stripe's page (it asks the address); we hear of it
+        await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "VAT invoice couldn't be made" });
+        limitNote = "The VAT couldn't be worked out for the saved card (Stripe needs the billing address): the founder pays on this page.";
+        await alertOwner(env, `domain_buy_tax:${o.userId}`, `Domain ${c.domain}: the AI's purchase went to Checkout`, `<p>Its VAT invoice couldn't be made (${escapeHtml(noVat)}); nothing was charged.</p>`, DAY).catch(() => null);
+      } else {
+        await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "card declined or needs the founder's confirmation" });
+        declined = true;
+      }
     } else if (r.ok) {
       await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "no saved card" });
       limitNote = "No saved card to charge: the founder pays on this page.";
@@ -1177,7 +1184,7 @@ export async function savedCard(env: Env, userId: string): Promise<SavedCard | n
 async function payWithSavedCard(
   env: Env,
   o: { regId: string; card: SavedCard; cents: number; metadata: Record<string, string>; domain: string; years: number; offSession?: boolean; vat?: boolean }
-): Promise<{ status: "paid" | "fallback" | "unknown"; vatCents?: number }> {
+): Promise<{ status: "paid" | "fallback" | "unknown"; vatCents?: number; noVat?: string }> {
   await env.DB.prepare(`UPDATE domain_registration SET stripe_customer_id = ?, oneclick_at = COALESCE(oneclick_at, ?) WHERE id = ?`).bind(o.card.customer, nowIso(), o.regId).run();
   let pi: StripePayment;
   try {
@@ -1199,12 +1206,14 @@ async function payWithSavedCard(
     const gone = err?.type === "StripeInvalidRequestError" && (err.param === "payment_method" || ["resource_missing", "payment_method_unactivated", "payment_method_not_available"].includes(String(err.code)));
     // The VAT invoice couldn't be made (no address to go by, say): nothing was charged and it is voided
     const noInvoice = !!(e as { notCharged?: boolean })?.notCharged && err?.type !== "StripeIdempotencyError";
-    if (err?.type === "StripeCardError" || gone || noInvoice) {
+    // By an invoice: it was voided on the same test (invoice-charge.ts), nothing charged
+    const refusedOnInvoice = !!o.vat && walletCardUnusable(err);
+    if (err?.type === "StripeCardError" || gone || noInvoice || refusedOnInvoice) {
       console.log("domain one-click refused, to Checkout", String(err.code || "").slice(0, 60));
       await env.DB.prepare(`UPDATE domain_registration SET oneclick_at = NULL WHERE id = ?`).bind(o.regId).run();
       // A card that's gone isn't offered again
       if (gone) await env.DB.prepare(`UPDATE domain_registration SET card_gone_at = ? WHERE payment_method_id = ? AND card_gone_at IS NULL`).bind(nowIso(), o.card.paymentMethod).run();
-      return { status: "fallback" };
+      return { status: "fallback", ...(noInvoice && !refusedOnInvoice && !gone && err?.type !== "StripeCardError" ? { noVat: String(err?.code || err?.message || "unknown").slice(0, 120) } : {}) };
     }
     console.error("domain one-click payment status unknown", String(err?.message || e).slice(0, 200));
     return { status: "unknown" };

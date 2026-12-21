@@ -2605,6 +2605,7 @@ await test("the founder's AI buys while Stripe Tax is on and the VAT invoice can
     assert.equal(r.bought, false, JSON.stringify(r));
     assert.match(r.url, /checkout\.stripe\.com/);
     assert.ok(stripeCalls.some((c) => c.op === "charge" && c.args.vat), "the invoice was tried");
+    assert.match(r.why, /VAT couldn't be worked out/, "the real reason, not a declined card");
     assert.equal(reg(db, "noaddr.com")!.state, "checkout");
     assert.equal(reg(db, "noaddr.com")!.oneclick_at, null);
   } finally {
