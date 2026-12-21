@@ -46,6 +46,7 @@ import { CONSENT_HEADERS, claimPageHTML, claimMessagePageHTML } from "./pages/mc
 import { TRIAL_CLIENT_ID, TRIAL_EMAIL_DOMAIN } from "./trial-rules";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
+import { companyDo } from "../platform/company-region";
 
 export { TRIAL_CLIENT_ID, TRIAL_EMAIL_DOMAIN, TRIAL_TOOLS, TRIAL_UPDATE_COMPANY_ARGS, trialArgsProblem } from "./trial-rules";
 
@@ -314,7 +315,7 @@ const claimPage = (title: string, message: string, status: number) => new Respon
  *  /trial-summary); null when it can't be read. */
 async function madeInCompany(env: Env, companyId: string): Promise<{ documents: number; apps: number } | null> {
   try {
-    const res = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/trial-summary"));
+    const res = await companyDo(env, companyId).fetch(new Request("https://do/trial-summary"));
     const v = (await res.json()) as { documents?: unknown; apps?: unknown };
     return { documents: Number(v.documents) || 0, apps: Number(v.apps) || 0 };
   } catch {
@@ -384,7 +385,7 @@ export async function claimTrial(env: Env, t: TrialRow, founder: { id: string; e
     db.prepare(`DELETE FROM "user" WHERE id = ?4 AND email LIKE ?2 AND ${ours}`).bind(founder.id, `%@${TRIAL_EMAIL_DOMAIN}`, now, t.user_id, t.id)
   ]);
   if (!took?.meta?.changes) return false;
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(t.company_id));
+  const stub = companyDo(env, t.company_id);
   await stub
     .fetch(new Request("https://do/owner", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userEmail: founder.email, userName: founder.name || "" }) }))
     .catch((e) => console.error("agent trial: owner not told", String(e).slice(0, 120)));

@@ -50,6 +50,7 @@ import { isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { fileIndex, type FileIndex, type Reservation } from "./file-index";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
 import { isBase64Path } from "./image-types";
+import { filesEverywhere } from "../../platform/region-files";
 
 export const MB = 1024 * 1024;
 
@@ -918,25 +919,34 @@ const cleanupIndex = (env: FilesBindings, prefix: string): FileIndex | null => {
 
 /** Delete everything under a prefix, in batches of 1000 (safe to repeat
  *  after an interruption), and their usage rows as they go. until (ms):
- *  files stored after it stay. */
+ *  files stored after it stay. In every region's bucket (region-files.ts):
+ *  a deleted company's row is gone by now, so nothing says which one. */
 export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts: { maxBatches?: number; until?: number } = {}): Promise<{ deleted: number; done: boolean }> {
   if (!CLEANUP_PREFIX.test(prefix)) throw new Error(`files cleanup: refusing prefix ${JSON.stringify(prefix)}`);
   if (!env.FILES) return { deleted: 0, done: false };
   const index = cleanupIndex(env, prefix);
   let deleted = 0;
-  let startAfter: string | undefined;
-  for (let i = 0; i < (opts.maxBatches ?? 50); i++) {
-    const r = await env.FILES.list({ prefix, limit: MAX_LIST, ...(startAfter ? { startAfter } : {}) });
-    const keys = r.objects.filter((o) => !(o.uploaded.getTime() > (opts.until ?? Infinity))).map((o) => o.key);
-    if (keys.length) {
-      await env.FILES.delete(keys);
-      deleted += keys.length;
-      if (index) await forgetObjects(index, keys);
+  let done = true;
+  for (const bucket of filesEverywhere(env.FILES)) {
+    let startAfter: string | undefined;
+    let all = false;
+    for (let i = 0; i < (opts.maxBatches ?? 50); i++) {
+      const r = await bucket.list({ prefix, limit: MAX_LIST, ...(startAfter ? { startAfter } : {}) });
+      const keys = r.objects.filter((o) => !(o.uploaded.getTime() > (opts.until ?? Infinity))).map((o) => o.key);
+      if (keys.length) {
+        await bucket.delete(keys);
+        deleted += keys.length;
+        if (index) await forgetObjects(index, keys);
+      }
+      if (!r.truncated) {
+        all = true;
+        break;
+      }
+      startAfter = r.objects.at(-1)?.key;
     }
-    if (!r.truncated) return { deleted, done: true };
-    startAfter = r.objects.at(-1)?.key;
+    if (!all) done = false;
   }
-  return { deleted, done: false };
+  return { deleted, done };
 }
 
 /** Remember a prefix to delete (before anything is deleted), so the cron

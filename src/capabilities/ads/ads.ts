@@ -61,6 +61,7 @@ import { checkLanding, landingOf, landingsDue } from "./ads-landing";
 import { kycOf, screenFounder } from "./ads-kyc";
 import { microsoftAds } from "./ads-microsoft";
 import { usdPerUnit } from "./ads-fx";
+import { companyDo } from "../../platform/company-region";
 
 export const NETWORKS: Record<AdNetworkId, AdNetwork> = { google: googleAds, meta: metaAds, snapchat: snapAds, microsoft: microsoftAds, tiktok: tiktokAds };
 
@@ -1419,7 +1420,7 @@ export async function loadImage(env: AdsEnv, companyId: string, path: string): P
       doc = env.adsDocs
         ? env.adsDocs(String(path))
         : env.COMPANY_DO
-          ? await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { socialMedia(p: string): Promise<{ contentType: string; base64: string } | null> }).socialMedia(String(path))
+          ? await (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO }, companyId) as unknown as { socialMedia(p: string): Promise<{ contentType: string; base64: string } | null> }).socialMedia(String(path))
           : null;
     } catch {}
     if (!doc) return { error: `No image ${path} in the company's files or documents (listFiles; uploadLink adds one).` };

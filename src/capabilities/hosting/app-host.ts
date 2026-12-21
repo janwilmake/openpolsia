@@ -97,6 +97,8 @@ import { parseLogHeader } from "./app-logs";
 import { storeSandbox } from "./app-stores";
 import { codeId, nearCode, nearOn, type BuiltCode } from "./app-copies";
 import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
+import { companyDo, inRegion } from "../../platform/company-region";
+import { regionEnv } from "../../platform/region-files";
 
 declare module "../../platform/types" {
   interface Env {
@@ -210,13 +212,17 @@ function checkSpec(s: any): HostSpec | null {
   if (s.tier !== "free" && s.tier !== "paid") return null;
   if (!validClassName(s.cls) || !validObjectName(s.name)) return null;
   if (!Array.isArray(s.classes) || !s.classes.includes(s.cls)) return null;
+  // The EU or nothing: never an object of another region by mistake
+  if (s.region !== undefined && s.region !== "eu") return null;
   return s as HostSpec;
 }
 
-/** The AppHost of one object. */
-export function hostStub(env: Pick<Env, "APP_HOST">, spec: Pick<HostSpec, "companyId" | "key" | "env">, cls: string, name: string): AppHostStub {
+/** The AppHost of one object, in its company's region (spec.region: the EU
+ *  jurisdiction, a different object than the default one of the name). */
+export function hostStub(env: Pick<Env, "APP_HOST">, spec: Pick<HostSpec, "companyId" | "key" | "env" | "region">, cls: string, name: string): AppHostStub {
   if (!env.APP_HOST) throw new Error("Apps' Durable Objects aren't available here (no APP_HOST binding).");
-  return env.APP_HOST.get(env.APP_HOST.idFromName(hostName(spec, cls, name))) as unknown as AppHostStub;
+  const ns = inRegion(env.APP_HOST, spec.region);
+  return ns.get(ns.idFromName(hostName(spec, cls, name))) as unknown as AppHostStub;
 }
 
 /** What callers use of an AppHost stub. `op` only through hostOp (a
@@ -387,6 +393,7 @@ export class AppHost extends DurableObject<Env> {
   private frozenUntil: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
+    env = regionEnv(env);
     super(ctx, env);
     firstHere();
     this.host = ctx as unknown as HostState;
@@ -423,7 +430,7 @@ export class AppHost extends DurableObject<Env> {
   }
 
   private control(companyId: string): HostControl {
-    return this.bindings.COMPANY_DO.get(this.bindings.COMPANY_DO.idFromName(companyId)) as unknown as HostControl;
+    return companyDo(this.bindings, companyId) as unknown as HostControl;
   }
 
   private waitUntil(p: Promise<unknown>) {
@@ -1125,6 +1132,10 @@ function objectsProps(spec: HostSpec): ObjectsProps {
  * none besides App "main" on the free plan).
  */
 export class AppObjects extends WorkerEntrypoint<Env, ObjectsProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   private target(cls: unknown, name: unknown): HostSpec {
     const p = (this.ctx as any).props as ObjectsProps;
     if (!p || !p.companyId) throw new Error("env.OBJECTS isn't set up for this app.");
@@ -1165,7 +1176,7 @@ export class AppObjects extends WorkerEntrypoint<Env, ObjectsProps> {
     const spec = this.target(cls, MAIN_OBJECT);
     const m = usageOfAnswer(used);
     if (!m) return { budget: null };
-    const control = this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(spec.companyId)) as unknown as HostControl;
+    const control = companyDo(this.env, spec.companyId) as unknown as HostControl;
     const answer = await control.appEdgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: spec.app, env: spec.env, m }], id: crypto.randomUUID() });
     return { budget: answer?.budget || null };
   }

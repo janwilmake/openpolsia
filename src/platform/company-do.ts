@@ -81,14 +81,23 @@ import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordSt
 import { alertAdmins, alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
+import type { CompanyRegion } from "./company-region";
+import { regionEnv } from "./region-files";
 
 /** Storage key of a deleted company whose apps' objects are still being wiped. */
 const DESTROYED_KEY = "destroyed";
 
 export class CompanyDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+    // env.FILES: each key in its company's bucket (region-files.ts)
+    super(ctx, regionEnv(env));
     firstHere();
+  }
+
+  /** This company's region: its own id's jurisdiction (company-region.ts).
+   *  Its apps' objects and runners are made there too. */
+  private region(): CompanyRegion | undefined {
+    return (this.ctx.id as { jurisdiction?: string } | undefined)?.jurisdiction === "eu" ? "eu" : undefined;
   }
 
   /** Does this object run that release, and does the second part load in it
@@ -215,6 +224,7 @@ export class CompanyDO extends DurableObject<Env> {
       env: this.env,
       inTrash: () => this.inTrash(),
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
+      ...(this.region() ? { region: this.region()! } : {}),
       isPaid: () => this.isPaid(),
       allowanceMode: () => this.allowanceMode(),
       agentTrial: () => this.isUnclaimedAgentTrial(),

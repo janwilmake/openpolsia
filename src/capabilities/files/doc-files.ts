@@ -35,6 +35,7 @@ import { imageBytes } from "./images";
 import { MAX_IMAGE_BYTES, toBase64 } from "../../platform/doc-store";
 import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../hosting/apps";
 import { MAX_TRASH_DOCUMENTS, addTrash, trashDocuments, trashData, type TrashHandler, type TrashRow } from "../../platform/trash";
+import { companyDo } from "../../platform/company-region";
 
 /** A path whose file is binary: kept in R2, not as a document */
 export const isDocFilePath = (title: string) => isBase64Path(title);
@@ -375,7 +376,7 @@ export async function moveDocFilesCron(
     let a: MoveDocFilesAnswer | null = null;
     let error: string | null = null;
     try {
-      const r = await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as DocFilesDoor).docFilesMove(companyId, { max: o.perCompany ?? DOC_FILES_PER_COMPANY });
+      const r = await (companyDo(env, companyId) as unknown as DocFilesDoor).docFilesMove(companyId, { max: o.perCompany ?? DOC_FILES_PER_COMPANY });
       if ("error" in r) error = r.error;
       else {
         a = r;

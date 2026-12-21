@@ -25,8 +25,13 @@ export interface Env {
    *  first for every request): only what a route of ours fetches from it,
    *  Mermaid for the repo pages (repos-host.ts) */
   ASSETS?: Fetcher;
-  /** R2: large and binary files of companies and apps (see files.ts) */
+  /** R2: large and binary files of companies and apps (see files.ts). In
+   *  every entry point it is the router of region-files.ts: each key in its
+   *  company's region's bucket, this one (the default) or FILES_EU */
   FILES?: R2Bucket;
+  /** R2 in Cloudflare's EU jurisdiction: the files of companies in the EU
+   *  (company-region.ts). Only region-files.ts reads it */
+  FILES_EU?: R2Bucket;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
   /** Per-company burst limit at the edge (rate limiting binding, see

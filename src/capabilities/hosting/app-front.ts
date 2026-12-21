@@ -23,6 +23,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { appEdge } from "./app-edge";
 import type { AppEnv } from "./app-serve";
+import { regionEnv } from "../../platform/region-files";
 
 /** The cache key, besides the path and query: whose answer it is. Only
  *  what tells answers apart; how to run the app goes in the request
@@ -43,6 +44,10 @@ export interface AppFrontProps {
 }
 
 export class AppFront extends WorkerEntrypoint<Env, AppFrontProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   async fetch(request: Request): Promise<Response> {
     return appEdge.front(request, this.env, this.ctx as unknown as ExecutionContext, this.ctx.props);
   }

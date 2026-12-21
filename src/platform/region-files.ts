@@ -1,0 +1,108 @@
+// Company files in their company's region (research/eu-region.md): env.FILES
+// is Cloudflare's default bucket, env.FILES_EU a bucket in the EU
+// jurisdiction. Every entry point (entry.ts, each Durable Object and
+// WorkerEntrypoint class) takes its env through regionEnv, which puts a
+// router in env.FILES: each call picks the bucket by the company its key
+// belongs to. So everything after it (ScopedFiles, doc-files, the crons, the
+// moves) uses env.FILES as before and lands in the right bucket.
+// check:company-region fails on an entry point without regionEnv and on any
+// other use of FILES_EU.
+//
+// Keys: "<companyId>/..." (files.ts: files/, apps/<app>/<env>/, trash/) and
+// "mcp-staging/<companyId>/<uuid>" (an MCP file upload, until it is saved)
+// are the company's. The rest is no company's and stays in the default
+// bucket: "account-exports/<hash>/" (an account's export, a few days),
+// "status/probe", "mcp-staging/<uuid>" (uploads from before).
+// A list without one company's prefix sees the default bucket only: a sweep
+// over every company uses filesEverywhere.
+
+import { COMPANY_REGIONS, companyRegion, type CompanyRegion, type RegionEnv } from "./company-region";
+
+export interface RegionFilesEnv extends RegionEnv {
+  FILES?: R2Bucket;
+  FILES_EU?: R2Bucket;
+}
+
+const COMPANY_ID = /^[A-Za-z0-9_-]{1,80}$/;
+/** Platform prefixes: never a company's id */
+const NO_COMPANY = new Set(["account-exports", "status"]);
+export const STAGING_FOLDER = "mcp-staging";
+
+/** The company a key (or a list's prefix) belongs to, or null. */
+export function companyOfR2Key(key: string): string | null {
+  const parts = String(key).split("/");
+  if (parts[0] === STAGING_FOLDER) return parts.length > 2 && COMPANY_ID.test(parts[1]) ? parts[1] : null;
+  if (parts.length < 2 || NO_COMPANY.has(parts[0]) || !COMPANY_ID.test(parts[0])) return null;
+  return parts[0];
+}
+
+const ROUTER = Symbol("region files");
+
+/** env.FILES after regionEnv: R2's calls, each in its company's bucket. */
+export class RegionFiles {
+  readonly [ROUTER] = true;
+  constructor(private env: RegionFilesEnv & { FILES: R2Bucket; FILES_EU: R2Bucket }) {}
+
+  /** The bucket of a region */
+  bucket(region: CompanyRegion | null): R2Bucket {
+    return region === "eu" ? this.env.FILES_EU : this.env.FILES;
+  }
+  private async of(key: string): Promise<R2Bucket> {
+    const companyId = companyOfR2Key(key);
+    return this.bucket(companyId ? await companyRegion(this.env, companyId) : null);
+  }
+  async head(key: string) {
+    return (await this.of(key)).head(key);
+  }
+  async get(key: string, options?: R2GetOptions) {
+    return (await this.of(key)).get(key, options);
+  }
+  async put(key: string, value: Parameters<R2Bucket["put"]>[1], options?: R2PutOptions) {
+    return (await this.of(key)).put(key, value, options);
+  }
+  async delete(keys: string | string[]) {
+    const all = Array.isArray(keys) ? keys : [keys];
+    const by = new Map<R2Bucket, string[]>();
+    for (const k of all) {
+      const b = await this.of(k);
+      by.set(b, [...(by.get(b) ?? []), k]);
+    }
+    for (const [b, ks] of by) await b.delete(Array.isArray(keys) ? ks : ks[0]);
+  }
+  async list(options?: R2ListOptions) {
+    return (await this.of(options?.prefix ?? "")).list(options);
+  }
+  async createMultipartUpload(key: string, options?: R2MultipartOptions) {
+    return (await this.of(key)).createMultipartUpload(key, options);
+  }
+  resumeMultipartUpload(): R2MultipartUpload {
+    throw new Error("resumeMultipartUpload: not routed by region (nothing here uses it)");
+  }
+}
+
+const wrapped = new WeakMap<object, object>();
+
+/** The env with env.FILES routed by region (the same env for the same env).
+ *  Without FILES_EU (tests, a Worker without the binding) it is the env as
+ *  it is: wrangler.json binds it in every environment
+ *  (check:company-region). */
+export function regionEnv<E extends object>(env: E): E {
+  const e = env as unknown as RegionFilesEnv;
+  if (!e || !e.FILES || !e.FILES_EU || isRegionFiles(e.FILES)) return env;
+  let w = wrapped.get(env);
+  if (!w) {
+    w = { ...env, FILES: new RegionFiles(e as RegionFilesEnv & { FILES: R2Bucket; FILES_EU: R2Bucket }) as unknown as R2Bucket };
+    wrapped.set(env, w);
+  }
+  return w as E;
+}
+
+export function isRegionFiles(b: unknown): b is RegionFiles {
+  return !!b && typeof b === "object" && ROUTER in b;
+}
+
+/** Every bucket behind env.FILES: for what must see all of them (a deleted
+ *  company's folder, whose row is gone; the staging sweep). */
+export function filesEverywhere(bucket: R2Bucket): R2Bucket[] {
+  return isRegionFiles(bucket) ? [bucket.bucket(null), ...COMPANY_REGIONS.map((r) => bucket.bucket(r))] : [bucket];
+}

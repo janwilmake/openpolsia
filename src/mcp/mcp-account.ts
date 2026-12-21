@@ -107,6 +107,7 @@ import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
+import { companyDo } from "../platform/company-region";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 /** New sessions per grant and day (more: answered without a session) */
@@ -526,7 +527,7 @@ const isAnswer = (v: McpCompany | McpCallAnswer): v is McpCallAnswer => "content
 
 /** A note in a company's chat about what the agent did to it. */
 async function note(env: Env, companyId: string, what: string): Promise<void> {
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { mcpAccountNote(what: string): Promise<void> };
+  const stub = companyDo(env, companyId) as unknown as { mcpAccountNote(what: string): Promise<void> };
   await stub.mcpAccountNote(what).catch((e) => console.log("mcp account note failed", String(e).slice(0, 120)));
 }
 

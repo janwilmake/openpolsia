@@ -38,6 +38,7 @@ import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { ScopedFiles, FilesError, MAX_FILE_BYTES } from "../files/files";
 import { MEET_LIMITS, minutesToday, liveInMeeting, queueSummary, rtkClient, sessionFolder, type MeetingRow, type RtkCall } from "./meet";
 import { NOVA, TranscribeError, fixNames, summarize, transcribeAudio, transcriptCsv, writeFollowUp, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
+import { companyDo } from "../../platform/company-region";
 
 export const MEET_WEBHOOK_PATH = "/webhooks/realtimekit";
 export const MEET_PUBLIC_KEY_URL = "https://api.realtime.cloudflare.com/.well-known/webhooks.json";
@@ -156,7 +157,7 @@ export function meetEventDeps(env: Env, waitUntil: (p: Promise<unknown>) => void
   return {
     env,
     rtk: rtkClient(env),
-    company: (id) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as MeetCompanyStub,
+    company: (id) => companyDo(env, id) as unknown as MeetCompanyStub,
     waitUntil
   };
 }

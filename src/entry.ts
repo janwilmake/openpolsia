@@ -12,6 +12,7 @@ import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
 import { firstHere } from "./platform/fresh-server";
 import { isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain } from "./platform/hosts";
 import { asksThis, withRelease } from "./platform/release-check";
+import { regionEnv } from "./platform/region-files";
 import { setSelfHandler } from "./platform/self-fetch";
 import type { Env } from "./platform/types";
 
@@ -92,6 +93,9 @@ export default {
   // (db-retry.ts). Any other error is a bug and stays one. (Logged without
   // what follows /mcp/<name>/: that is a one-time link's key)
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    // env.FILES: each key in its company's bucket (region-files.ts), here
+    // and in every Durable Object and WorkerEntrypoint's constructor
+    env = regionEnv(env);
     try {
       const seen: { companyId?: string } = {};
       const res = await answer(request, env, ctx, seen);
@@ -104,10 +108,10 @@ export default {
   },
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     firstHere();
-    return (await late()).worker.scheduled(controller, env, ctx);
+    return (await late()).worker.scheduled(controller, regionEnv(env), ctx);
   },
   async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext): Promise<void> {
     firstHere();
-    return (await late()).worker.email(message, env, ctx);
+    return (await late()).worker.email(message, regionEnv(env), ctx);
   }
 };

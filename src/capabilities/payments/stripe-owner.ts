@@ -47,6 +47,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { moneyText } from "./money";
 import { accountStatus, getAccount, platformCall, StripeApiError, type StripeAccountRow } from "./stripe-connect";
 import { isSharing, sharedRead } from "./stripe-sharing";
+import { companyDo } from "../../platform/company-region";
 export { sharedRead };
 
 /** Sharing for this company: SHARED_STRIPE is "on" (every company) or a
@@ -176,8 +177,8 @@ export async function sharedRoute(env: Pick<Env, "DB" | "SHARED_STRIPE">, compan
 
 /** onlyItsOwner from the company's own object, for a caller outside it (an
  *  app's request, AppGateway) */
-export const aloneInObject = (env: Pick<Env, "COMPANY_DO">, companyId: string) => () =>
-  (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { onlyItsOwner(): Promise<boolean> }).onlyItsOwner();
+export const aloneInObject = (env: Pick<Env, "COMPANY_DO" | "DB">, companyId: string) => () =>
+  (companyDo(env, companyId) as unknown as { onlyItsOwner(): Promise<boolean> }).onlyItsOwner();
 
 /** The live account a company's requests reach (its own, or the founder's
  *  through sharedRoute), for reading what a held request names. */

@@ -8,6 +8,7 @@
 // so. Before the migration nothing is raised (true: every pass is bound
 // to 0). A file of its own: only the second part's code calls it (app-part).
 import type { Env } from "./types";
+import { companyDo } from "./company-region";
 
 /** true: raised (or nothing to raise); false: D1 refused three times. */
 export async function teamShrank(env: Pick<Env, "DB">, companyId: string, wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<boolean> {
@@ -34,9 +35,9 @@ export const LINKS_LATER = "Their repo clone and push links couldn't be revoked 
  *  every repo clone and push link (tokens aren't per person, so the
  *  team's too), and for someone who left (previews) the preview addresses.
  *  true: done; false: it failed (LINKS_LATER). */
-export async function teamLinksOff(env: Pick<Env, "COMPANY_DO">, companyId: string, previews: boolean): Promise<boolean> {
+export async function teamLinksOff(env: Pick<Env, "COMPANY_DO" | "DB">, companyId: string, previews: boolean): Promise<boolean> {
   try {
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { teamLinksOff(previews: boolean): Promise<unknown> };
+    const stub = companyDo(env, companyId) as unknown as { teamLinksOff(previews: boolean): Promise<unknown> };
     await stub.teamLinksOff(previews);
     return true;
   } catch (e) {

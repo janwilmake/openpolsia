@@ -27,6 +27,7 @@ import { newCompanySlug, toSlug } from "./slugs";
 import { TRASH_DAYS } from "./trash";
 import { monthOf } from "./usage";
 import type { Env } from "./types";
+import { companyDo } from "./company-region";
 
 type WaitUntil = (p: Promise<unknown>) => void;
 
@@ -44,7 +45,7 @@ interface TrashStub {
   trashOn(): Promise<void>;
   trashOff(slug: string): Promise<void>;
 }
-const stubOf = (env: Env, id: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as TrashStub;
+const stubOf = (env: Env, id: string) => companyDo(env, id) as unknown as TrashStub;
 
 /** What restoreFromTrash takes for a company */
 export const COMPANY_TRASH_PREFIX = "company:";

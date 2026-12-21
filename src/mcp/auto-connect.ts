@@ -39,6 +39,7 @@ import { companyMembersMax, roleOf } from "../platform/members";
 import { readCapped } from "../platform/net-guard";
 import type { Env } from "../platform/types";
 import { MCP_SCOPE } from "./grants";
+import { companyDo } from "../platform/company-region";
 
 export { AUTO_CLIENT_ID, autoConnectHolds, autoConnectOn, isAutoGrant };
 
@@ -393,7 +394,7 @@ export async function autoConnect(request: Request, env: Env, p: URLSearchParams
       await recordAudit(db, { companyId: t.company_id, kind: "user", actorId: userId, label: a.email, via: "Claude", action: joined ? "autoConnect.join" : "autoConnect.connect", detail: JSON.stringify(detail) });
     }
     if (joined) {
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(t.company_id)) as unknown as { teamNote(text: string): Promise<void> };
+      const stub = companyDo(env, t.company_id) as unknown as { teamNote(text: string): Promise<void> };
       await stub.teamNote(`${a.email} joined as a member, through the Claude organisation ${issuerShort(a.issuer)}.`).catch((e) => console.log("team note failed", String(e).slice(0, 120)));
     }
     return { grantId: grant.id, clientId: CLAUDE_CLIENT_ID };

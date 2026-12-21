@@ -40,6 +40,7 @@ import { approvalLook, confettiHTML } from "./pages/approval-look";
 import { MARK } from "./pages/site-kit";
 import { postApprovalView, postPartHTML, postRejectHTML, postTargets, postTitle, type postSeenOf } from "../capabilities/social/post-approval";
 import { othersTiktok } from "../capabilities/social/social";
+import { companyDo } from "./company-region";
 
 const BACK = { href: INBOX_PATH, label: "Approvals" };
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message, BACK), { status, headers: CONSENT_HEADERS });
@@ -95,7 +96,7 @@ async function posts(env: Env, userId: string, origin: string): Promise<Item[]> 
       if (i >= POSTS_SHOWN) return item;
       try {
         const ref = { id: r.company_id, slug: r.company_slug || "", name: r.company_name };
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(r.company_id)) as unknown as CardsStub;
+        const stub = companyDo(env, r.company_id) as unknown as CardsStub;
         const now = await stub.mcpPostSeen(ref, String(r.card_id));
         if (!now) {
           await closeCardConfirmation(env.DB, r.company_id, String(r.card_id), "done");
@@ -124,7 +125,7 @@ async function items(env: Env, userId: string): Promise<Item[]> {
   const byCompany = new Map<string, Promise<Card[]>>();
   const cardsOf = (r: (typeof rows)[number]) => {
     if (!byCompany.has(r.company_id)) {
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(r.company_id)) as unknown as CardsStub;
+      const stub = companyDo(env, r.company_id) as unknown as CardsStub;
       byCompany.set(r.company_id, stub.mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name }, "cards").then((x) => x.cards, () => [] as Card[]));
     }
     return byCompany.get(r.company_id)!;

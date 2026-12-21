@@ -53,6 +53,7 @@ import {
 import { expiryRule } from "./credit-lots";
 import { chargeWhenBonusUsed, grantCardBonus, handleMonthlyEvent } from "./monthly-topup";
 import { escapeHtml, type Env } from "../../platform/types";
+import { companyDo } from "../../platform/company-region";
 
 /** metadata.op_kind of a top-up (Checkout Session and its PaymentIntent)
  *  and of a recharge (PaymentIntent): the Stripe account is shared with
@@ -222,7 +223,7 @@ export async function notifyCompanies(env: Pick<Env, "DB" | "COMPANY_DO">, userI
       .filter((c) => !only || c.id === only)
       .map(async (c) => {
         try {
-          const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { appWalletChanged(): Promise<unknown> };
+          const stub = companyDo(env, c.id) as unknown as { appWalletChanged(): Promise<unknown> };
           await stub.appWalletChanged();
         } catch (e) {
           console.error("wallet: company not told", String(e).slice(0, 200));

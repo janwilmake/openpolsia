@@ -100,6 +100,7 @@ import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { PLATFORM_DOMAIN, SITES_DOMAINS } from "../../platform/hosts";
 import { platformAppUrl } from "../hosting/app-address";
 import { late } from "../../late";
+import { companyDo } from "../../platform/company-region";
 
 /** env.RESEND_KEY of an app with "email": true. Only AppGateway takes it. */
 export const APP_MAIL_KEY = "re_openpolsia";
@@ -537,8 +538,8 @@ export interface AppMailDoor {
   companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number }): Promise<{ ok: true }>;
 }
 
-export function appMailDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): AppMailDoor {
-  return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as AppMailDoor;
+export function appMailDoor(env: Pick<Env, "COMPANY_DO" | "DB">, companyId: string): AppMailDoor {
+  return companyDo(env, companyId) as unknown as AppMailDoor;
 }
 
 /** An app's call to api.resend.com with env.RESEND_KEY: checked here,

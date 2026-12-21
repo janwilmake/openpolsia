@@ -25,6 +25,8 @@ import type { Env } from "../../platform/types";
 import { FilesError, ScopedFiles } from "../files/files";
 import { ImportError, kitR2Get, kitR2GetMany } from "./app-import";
 import { IMPORT_JOB_LIMITS, JobPause, copyR2Page, type PutVerdict, type R2PagePort, type R2Report, type R2Work } from "./import-jobs";
+import { companyDo } from "../../platform/company-region";
+import { regionEnv } from "../../platform/region-files";
 
 declare module "../../platform/types" {
   interface Env {
@@ -75,6 +77,8 @@ export class AppImportRunner extends DurableObject<Env> {
   private bindings: Env;
 
   constructor(ctx: DurableObjectState, env: Env) {
+    // env.FILES: each key in its company's bucket (region-files.ts)
+    env = regionEnv(env);
     super(ctx, env);
     firstHere();
     this.storage = (ctx as unknown as { storage: RunnerStorage }).storage;
@@ -83,7 +87,7 @@ export class AppImportRunner extends DurableObject<Env> {
   }
 
   private control(companyId: string): ImportControl {
-    return this.bindings.COMPANY_DO.get(this.bindings.COMPANY_DO.idFromName(companyId)) as unknown as ImportControl;
+    return companyDo(this.bindings, companyId) as unknown as ImportControl;
   }
 
   private meta(): { company: string; job: string; slot: number; report: string | null } | null {

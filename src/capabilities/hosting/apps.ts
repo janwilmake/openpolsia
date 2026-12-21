@@ -384,6 +384,8 @@ import { FIRST_LIVE_SKILLS } from "../../mcp/mcp-stage";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
 import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type PassKey, type PassTarget, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
+import { companyDo, inRegion, type CompanyRegion } from "../../platform/company-region";
+import { regionEnv } from "../../platform/region-files";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -774,6 +776,10 @@ const FREE_OUTBOUND_BLOCKED = "Blocked by OpenPolsia: outgoing requests (fetch) 
 export const LIST_API_DAILY: Record<Tier, number> = { free: 200, paid: 5_000 };
 
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
    *  null, or why not. Paid: nothing waits for D1, and the app's log says it
    *  once at 80% and once at the limit. The operator hears of a flood
@@ -837,7 +843,7 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
         waitUntil: (p) => this.ctx?.waitUntil?.(p),
         // A live money-moving request: the founder's card, in the company DO
         approve: (held, holder, kind) =>
-          this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(companyId)).fetch(
+          companyDo(this.env, companyId).fetch(
             new Request("https://do/stripe/approval", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ held, holder, kind }) })
           )
       });
@@ -1788,6 +1794,10 @@ export interface AppsHostOptions {
   /** The company is deleted, and for 7 days it can come back (company-trash.ts) */
   inTrash?: () => boolean;
   companyId: () => Promise<string>;
+  /** The company's region (company-region.ts): its object's own id's
+   *  jurisdiction. Its apps' objects, cron runners and import runners are
+   *  made there too. */
+  region?: CompanyRegion;
   /** The company has the paid limits (plan.ts COMPANY_PAID_SQL) */
   isPaid: () => Promise<boolean>;
   /** Pricing v3 (pricing.ts): the included amount is drawn from the
@@ -2774,7 +2784,7 @@ export class CompanyApps {
         }
         await Promise.all(
           objects.map((o) =>
-            hostStub(this.o.env, { companyId, key: o.facet_key || o.app, env: o.env }, o.cls, o.name)
+            hostStub(this.o.env, { companyId, key: o.facet_key || o.app, env: o.env, ...this.regionPart() }, o.cls, o.name)
               .abortApp("This app's monthly budget is reached.")
               .catch(() => {})
           )
@@ -5633,7 +5643,7 @@ export class CompanyApps {
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(runs && origins !== null ? { copy: copyTag(origins) } : {}),
           ...(runs ? this.cpuOf(v) : {}),
-          ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes, ...this.storesOf(v) } } : {})
+          ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes, ...this.storesOf(v), ...this.regionPart() } } : {})
         };
       }
       rec = { ...base, found: true, disabled: !!a.disabled_at, previewToken: a.preview_token, version };
@@ -5826,7 +5836,13 @@ export class CompanyApps {
 
   /** Where an app environment's objects live (the AppHost names). */
   private hostRef(a: AppRow, env: AppEnv, companyId: string) {
-    return { companyId, app: a.name, key: a.facet_key || a.name, env, incarnation: a.created_at };
+    return { companyId, app: a.name, key: a.facet_key || a.name, env, incarnation: a.created_at, ...this.regionPart() };
+  }
+
+  /** The company's region on its apps' objects (HostRef.region): the EU
+   *  when the company's object is there (o.region, its own id's) */
+  private regionPart(): { region?: CompanyRegion } {
+    return this.o.region ? { region: this.o.region } : {};
   }
 
   /** Bytes of all the company's objects (their last reports). */
@@ -6082,7 +6098,7 @@ export class CompanyApps {
           await Promise.all(
             rows.map(async (r) => {
               try {
-                const host = hostStub(this.o.env, { companyId, key: r.app_key, env: r.env as AppEnv }, r.cls, r.name);
+                const host = hostStub(this.o.env, { companyId, key: r.app_key, env: r.env as AppEnv, ...this.regionPart() }, r.cls, r.name);
                 if (r.op === "wipe") await host.destroy(r.incarnation);
                 else await host.abortApp("This app was deleted.");
               } catch (e) {
@@ -6095,7 +6111,7 @@ export class CompanyApps {
                   );
                 } else if (r.op === "wipe") {
                   // Kept in D1 and tried until it is gone (delete-retry.ts): this list goes with the company
-                  await (await late()).queueDeleteRetry(this.o.env?.DB, companyId, "app-object", { key: r.app_key, env: r.env, cls: r.cls, name: r.name, incarnation: r.incarnation }, e);
+                  await (await late()).queueDeleteRetry(this.o.env?.DB, companyId, "app-object", { key: r.app_key, env: r.env, cls: r.cls, name: r.name, incarnation: r.incarnation, ...this.regionPart() }, e);
                 } else console.error("apps: object not stopped", r.app, r.cls, r.name, String(e).slice(0, 200));
               }
               this.sql.exec("DELETE FROM app_object_sweep WHERE id = ?", r.id);
@@ -7631,7 +7647,7 @@ export class CompanyApps {
    *  turned off, the company deleted, the plan paused. Each runner reports
    *  its run as stopped (failed, without setting the app's error). */
   private stopCronRuns(reason: string, apps?: AppRow[]) {
-    const ns = this.o.env?.APP_CRON;
+    const ns = this.o.env?.APP_CRON && inRegion(this.o.env.APP_CRON, this.o.region);
     if (!ns) return;
     const list = apps || ([...this.sql.exec("SELECT * FROM app")] as AppRow[]);
     const runs: { run: string; key: string; env: AppEnv; name: string; slot: number }[] = [];
@@ -7942,7 +7958,7 @@ export class CompanyApps {
     let ns: DurableObjectNamespace;
     try {
       if (!this.o.env.APP_CRON) throw new Error("Crons can't run here (no APP_CRON binding).");
-      ns = this.o.env.APP_CRON;
+      ns = inRegion(this.o.env.APP_CRON, this.o.region);
       const companyId = await this.o.companyId();
       job = {
         run: id,
@@ -9205,7 +9221,7 @@ export class CompanyApps {
     const pages = [...this.sql.exec("SELECT COUNT(*) AS n, SUM(lease IS NULL AND not_before <= ?) AS free FROM app_import_page WHERE job = ?", now, r.id)][0] as { n: number; free: number | null };
     if (state.listed && !Number(pages.n)) return true;
     if (!state.listed || Number(pages.free) > 0) {
-      const ns = this.o.env.APP_IMPORT!;
+      const ns = inRegion(this.o.env.APP_IMPORT!, this.o.region);
       const k = this.importRunnerCount();
       for (let slot = 0; slot < k; slot++) {
         const key = `${r.id}:${slot}`;

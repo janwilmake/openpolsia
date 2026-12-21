@@ -6,6 +6,7 @@
 // never runs one that has 0% of the traffic.
 import type { CompanyDO } from "./company-do";
 import type { Env } from "./types";
+import { companyDo } from "./company-region";
 
 export const RELEASE_ASK = "x-release-check";
 
@@ -19,7 +20,7 @@ export async function withRelease(res: Response, env: Env, companyId?: string): 
   const out = new Response(res.body, res);
   out.headers.set("x-release", env.RELEASE!.id);
   if (companyId) {
-    const object = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as Pick<CompanyDO, "release">;
+    const object = companyDo(env, companyId) as unknown as Pick<CompanyDO, "release">;
     out.headers.set("x-release-object", await object.release(env.RELEASE!.id).catch(() => "another"));
   }
   return out;

@@ -45,6 +45,7 @@
 import type { AppEnv, HostSpec, SandboxCode, Tier } from "./app-serve";
 import type { AppHostStub } from "./app-host";
 import type { AccountSecrets } from "../../platform/secrets";
+import { companyDo } from "../../platform/company-region";
 
 /** What a move may take at once: the objects' data (their last reported
  *  sizes), objects, a page between the DOs, the freeze. */
@@ -314,10 +315,10 @@ export class MoveIn {
     const age = Date.now() - Number(m.at);
     if (age < MOVE_LIMITS.staleMs) return age < 5 * 60_000 ? 60_000 : MOVE_LIMITS.staleMs;
     try {
-      const { COMPANY_DO, DB } = this.p.env;
+      const { DB } = this.p.env;
       const there = async () => {
         if (!(await DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(m.from_company).first())) return false;
-        const r = await COMPANY_DO.get(COMPANY_DO.idFromName(m.from_company)).moveStep(m.from_company, "outHas", { name: m.from_app || name, incarnation: m.from_incarnation });
+        const r = await (companyDo(this.p.env, m.from_company) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<any> }).moveStep(m.from_company, "outHas", { name: m.from_app || name, incarnation: m.from_incarnation });
         if (typeof r?.here !== "boolean") throw new Error(String(r?.error || "no answer"));
         return r.here as boolean;
       };

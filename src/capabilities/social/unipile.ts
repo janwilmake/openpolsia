@@ -56,6 +56,7 @@ import { connectLinkHash, postTooLong, type Posted } from "./social";
 
 import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, UNIPILE_NETWORKS, UNIPILE_PRICE, type UnipileNetwork } from "./unipile-price";
 import { forgetSocialAccountData } from "./social-retention";
+import { companyDo } from "../../platform/company-region";
 export { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, UNIPILE_NETWORKS, type UnipileNetwork };
 export const isUnipileNetwork = (v: unknown): v is UnipileNetwork => UNIPILE_NETWORKS.includes(v as UnipileNetwork);
 /** Unipile's name for each (its account type and hosted sign-in provider) */
@@ -264,7 +265,7 @@ async function newKey(db: D1Database): Promise<string> {
 /** A note in the company's chat (as the other connects do); never fails the caller */
 async function companyNote(env: Env, companyId: string, what: string): Promise<void> {
   try {
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { mcpAccountNote(what: string): Promise<void> };
+    const stub = companyDo(env, companyId) as unknown as { mcpAccountNote(what: string): Promise<void> };
     await stub.mcpAccountNote(what);
   } catch (e) {
     console.error("unipile note failed", String((e as Error)?.name || "error").slice(0, 60));

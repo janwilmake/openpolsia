@@ -85,6 +85,7 @@ import { alertIfMovedLapse } from "./domain-dns-move";
 import { liveHereText, makeOwnRecord, ownDns, ownDnsStatus, ownDnsText, providerOf, type OwnDns } from "./domain-own-dns";
 import { zoneOwner } from "./domain-catchall";
 import { catchallTarget, getAliasByHostname, getRow } from "./host-routes";
+import { companyDo } from "../../platform/company-region";
 
 export const MAIN_APP = "site";
 export type DomainEnv = "production" | "preview";
@@ -1378,7 +1379,7 @@ async function markLiveEmailed(db: D1Database, hostname: string): Promise<void> 
 async function offerToSearchEngines(env: Env, row: DomainRow): Promise<void> {
   if (envOf(row) === "preview" || !env.COMPANY_DO) return;
   try {
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.company_id)) as unknown as { appDomainLive(app: string): Promise<number> };
+    const stub = companyDo(env, row.company_id) as unknown as { appDomainLive(app: string): Promise<number> };
     await stub.appDomainLive(row.app_name || MAIN_APP);
   } catch (e) {
     console.log("indexnow on live domain failed", String(e).slice(0, 120));

@@ -48,6 +48,7 @@ import { WorkerEntrypoint, type RpcTarget } from "cloudflare:workers";
 import { late } from "../../late";
 import type { Env } from "../../platform/types";
 import type { AppEnv, Tier } from "./app-serve";
+import { regionEnv } from "../../platform/region-files";
 
 export interface AppCompanyProps {
   companyId: string;
@@ -85,6 +86,10 @@ export interface AppCompanyDoor {
 }
 
 export class AppCompany extends WorkerEntrypoint<Env, AppCompanyProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   /** The company as the person this request signs in: as(request.headers,
    *  request.method) (not the request: its body would be used up). null
    *  when nobody is signed in with a pass, they aren't in the company's

@@ -41,6 +41,7 @@ import type { AppEnv, Tier } from "../hosting/app-serve";
 import { capDay, reserveDailyLimit } from "../../platform/caps";
 import { meetPriceText, MEET_MARKUP_BPS } from "../../platform/usage";
 import { ScopedFiles, FilesError } from "../files/files";
+import { regionEnv } from "../../platform/region-files";
 
 declare module "../../platform/types" {
   interface Env {
@@ -1086,6 +1087,10 @@ export interface AppMeetProps {
 /** env.MEET of a worker app. Errors reach the app as a plain Error with
  *  our words (the template matches on them: "is full", "daily limit"). */
 export class AppMeet extends WorkerEntrypoint<Env, AppMeetProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   #proxy(): MeetProxy {
     const p = (this.ctx.props || {}) as Partial<AppMeetProps>;
     if (!p.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) throw new MeetError(503, "Calls aren't available for this app.");

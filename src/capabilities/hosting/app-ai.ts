@@ -54,6 +54,8 @@ import { GatewayUnread, UNIFIED_BILLING_FEE, gatewayConfig, gatewayNeurons, runG
 import { runWireInputs } from "./app-ai-api";
 import { mostUsd, tokenPrices, tokensUsd } from "./app-ai-price";
 import { UsageMeter } from "./app-ai-wire";
+import { companyDo } from "../../platform/company-region";
+import { regionEnv } from "../../platform/region-files";
 
 /** USD per neuron (Workers AI: $0.011 per 1,000 neurons). */
 export const NEURON_USD = 0.011 / 1000;
@@ -576,7 +578,7 @@ interface AiHolds {
 
 /** What a call of one app environment needs (env.AI and app-ai-api.ts). */
 export function aiDeps(env: Env, p: AppAIProps, waitUntil: (p: Promise<unknown>) => void): AiDeps {
-  const company = () => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(p.companyId)) as unknown as AiHolds;
+  const company = () => companyDo(env, p.companyId) as unknown as AiHolds;
   const meter = (n: number) => usageBuffer.add(companySink(env), p.companyId, p.app, "ai_neurons", n, waitUntil);
   // Calls this company couldn't hold: while a deploy rolls out, its object
   // may still run the version before holds. Metered after, as then
@@ -617,6 +619,10 @@ export function aiDeps(env: Env, p: AppAIProps, waitUntil: (p: Promise<unknown>)
 }
 
 export class AppAI extends WorkerEntrypoint<Env, AppAIProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   async run(model: string, inputs: unknown): Promise<unknown> {
     const p = (this.ctx.props || {}) as AppAIProps;
     const wait = (x: Promise<unknown>) => this.ctx.waitUntil?.(x);

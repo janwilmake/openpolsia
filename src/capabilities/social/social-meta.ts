@@ -55,6 +55,7 @@ import { MAX_POST_MEDIA } from "../../platform/cards";
 import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
+import { companyDo } from "../../platform/company-region";
 
 export const META_NETWORKS = ["threads", "instagram", "facebook"] as const;
 export type MetaNetwork = (typeof META_NETWORKS)[number];
@@ -689,7 +690,7 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
   const media = (type: string) => LINK_TYPES.includes(type);
   try {
     if (d.k === "doc" || (d.k === "any" && isImagePath(d.p))) {
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(d.c)) as unknown as { socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> };
+      const stub = companyDo(env, d.c) as unknown as { socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> };
       const doc = await stub.socialMedia(d.p);
       // A link for one version: a document only when it is that one (else the file below, checked the same way)
       if (doc && media(doc.contentType) && (!d.t || `doc:${await sha256Hex(doc.base64)}` === d.t)) {

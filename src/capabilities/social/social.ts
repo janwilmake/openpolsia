@@ -172,6 +172,7 @@ import {
   unipileOffer,
   unipilePublish
 } from "./unipile";
+import { companyDo } from "../../platform/company-region";
 
 export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon", ...MORE_NETWORKS] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
@@ -2450,7 +2451,7 @@ interface CardsStub {
   socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: AccountsGone): Promise<number>;
   socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number>;
 }
-const cardsStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as CardsStub;
+const cardsStub = (env: Env, companyId: string) => companyDo(env, companyId) as unknown as CardsStub;
 /** Personal accounts no longer used in this company: the scheduled posts
  *  there that name them are cancelled, and the numbers read for their posts
  *  go (social-retention.ts). Also when the company still has another

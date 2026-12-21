@@ -87,6 +87,7 @@ import type { ToolContext } from "./tools/context";
 import type { Env } from "../platform/types";
 import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
 import { MOVE_COMPANY_HEADER, MOVE_KIT_INSTALL, MOVE_KIT_VERSION_HEADER, moveKitVersionError, moveTokenCommand } from "../capabilities/hosting/move-kit";
+import { companyDo } from "../platform/company-region";
 
 export const SECRET_LINK_PATH = "/mcp/secret/";
 export const SECRET_LINK_TTL_MS = 15 * 60_000;
@@ -482,7 +483,7 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
     return revoked();
   }
   const { grant } = still;
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(link.company_id)) as unknown as SecretStub & { mcpAccountNote(what: string): Promise<void> };
+  const stub = companyDo(env, link.company_id) as unknown as SecretStub & { mcpAccountNote(what: string): Promise<void> };
   let out: SecretSaveAnswer;
   let threw = false;
   try {

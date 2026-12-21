@@ -12,7 +12,8 @@ import { alertAdmins } from "./owner-alert";
 import { escapeHtml, type Env } from "./types";
 
 export type DeleteRetryKind = "app-object" | "repo";
-export interface AppObjectRef { key: string; env: string; cls: string; name: string; incarnation: string }
+/** region: the company's (HostRef.region): the row outlives the company's, so it says it */
+export interface AppObjectRef { key: string; env: string; cls: string; name: string; incarnation: string; region?: "eu" }
 
 export const ALERT_AFTER = 5;
 const PER_RUN = 50;
@@ -21,7 +22,7 @@ const missing = (e: unknown) => /no such table: (main\.)?delete_retry/i.test(Str
 
 /** Keep a failed delete for the cron. Never throws (logged, as before 0157). */
 export async function queueDeleteRetry(db: D1Database | undefined, companyId: string, kind: DeleteRetryKind, ref: string | AppObjectRef, error: unknown, now = Date.now()): Promise<void> {
-  const r = typeof ref === "string" ? ref : JSON.stringify({ key: ref.key, env: ref.env, cls: ref.cls, name: ref.name, incarnation: ref.incarnation });
+  const r = typeof ref === "string" ? ref : JSON.stringify({ key: ref.key, env: ref.env, cls: ref.cls, name: ref.name, incarnation: ref.incarnation, ...(ref.region === "eu" ? { region: "eu" } : {}) });
   const err = String((error as Error)?.message ?? error).slice(0, 300);
   console.error(JSON.stringify({ delete_retry_queued: kind, company: companyId, error: err }));
   if (!db) return;
@@ -42,7 +43,7 @@ async function deleteOne(env: RetryEnv, row: { company_id: string; kind: string;
   if (row.kind === "app-object") {
     const o = JSON.parse(row.ref) as AppObjectRef;
     // false: the object belongs to a newer app of that name, or is empty already: nothing of the old one left
-    await hostStub(env, { companyId: row.company_id, key: o.key, env: o.env as any }, o.cls, o.name).destroy(o.incarnation);
+    await hostStub(env, { companyId: row.company_id, key: o.key, env: o.env as any, ...(o.region === "eu" ? { region: "eu" as const } : {}) }, o.cls, o.name).destroy(o.incarnation);
     return;
   }
   if (row.kind === "repo") {

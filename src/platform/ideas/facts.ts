@@ -9,6 +9,7 @@ import { moneyText } from "../../capabilities/payments/money";
 import type { AppLine, DoOverview } from "../../mcp/mcp-apps";
 import type { LogEntry } from "../company-log";
 import type { Env } from "../types";
+import { companyDo } from "../company-region";
 
 const DAY = 86400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -220,14 +221,14 @@ const APPS_SHOWN = 10;
 
 /** What only the company's object knows. Null when it doesn't answer in time */
 export async function doFacts(
-  env: Pick<Env, "COMPANY_DO">,
+  env: Pick<Env, "COMPANY_DO" | "DB">,
   company: { id: string; name: string; slug: string },
   origin: string,
   ms = 8000
 ): Promise<{ site: string; quiet: string[]; apps: Record<string, string>; unfinished: string[]; waits: string[]; log: LogEntry[]; contextDocs: string[] } | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { mcpAppData(c: { id: string; name: string; slug: string }, what: "overview", origin: string): Promise<DoOverview> };
+    const stub = companyDo(env, company.id) as unknown as { mcpAppData(c: { id: string; name: string; slug: string }, what: "overview", origin: string): Promise<DoOverview> };
     const o = await Promise.race([stub.mcpAppData({ id: company.id, name: company.name, slug: company.slug }, "overview", origin), new Promise<null>((r) => (timer = setTimeout(() => r(null), ms)))]);
     if (!o) return null;
     const site = o.apps.find((a) => a.main);

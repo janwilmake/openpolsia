@@ -74,7 +74,7 @@
   "artifacts": [
     { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
   ],
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files-dev" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files-dev" }, { "binding": "FILES_EU", "bucket_name": "openpolsia-files-eu-dev", "jurisdiction": "eu" }],
   "kv_namespaces": [{ "binding": "APP_COPIES", "id": "c732b0b50e734bef99b61c358d504978" }],
   "cache": { "enabled": false, "cross_version_cache": true },
   "exports": { "AppFront": { "type": "worker", "cache": { "enabled": true } } },
@@ -132,7 +132,7 @@
       "artifacts": [
         { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" }
       ],
-      "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files" }],
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files" }, { "binding": "FILES_EU", "bucket_name": "openpolsia-files-eu", "jurisdiction": "eu" }],
       "kv_namespaces": [{ "binding": "APP_COPIES", "id": "7d095b6b7c264ffeb5869d1d2eb08960" }],
       "analytics_engine_datasets": [{ "binding": "APP_VISITS", "dataset": "openpolsia_app_visits" }],
       "version_metadata": { "binding": "RELEASE" },

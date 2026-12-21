@@ -69,6 +69,7 @@ import type { AppEnv, AppTarget, Tier } from "./app-serve";
 import { APP_MAIL_LIMITS } from "../email/app-mail";
 import { visitorNet } from "./static-signups";
 import { roleByEmail } from "../../platform/members";
+import { companyDo } from "../../platform/company-region";
 
 /** The broker's start, on each brand's site (an app's env.AUTH_URL) */
 export const APP_AUTH_START_PATH = "/app-auth/google";
@@ -393,8 +394,8 @@ export interface AppAuthDoor {
   /** env.COMPANY's pass for a person the platform verified (null: no "auth": true there) */
   appCompanyPass(app: string, env: AppEnv, email: string): Promise<string | null>;
 }
-export function appAuthDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): AppAuthDoor {
-  return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as AppAuthDoor;
+export function appAuthDoor(env: Pick<Env, "COMPANY_DO" | "DB">, companyId: string): AppAuthDoor {
+  return companyDo(env, companyId) as unknown as AppAuthDoor;
 }
 
 

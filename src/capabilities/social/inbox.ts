@@ -70,6 +70,7 @@ import {
 } from "./social";
 import { PRUNE_AFTER_DAYS, forgetSocialData, pruneSocialData } from "./social-retention";
 import { unipileAgain } from "./unipile";
+import { companyDo } from "../../platform/company-region";
 
 export const INBOX_KINDS = ["comment", "mention", "dm", "review"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
@@ -335,7 +336,7 @@ export async function pruneSocialInboxes(env: Env, page = 500): Promise<number> 
     }
     for (const id of ids) {
       try {
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { socialInboxPrune(): Promise<number> };
+        const stub = companyDo(env, id) as unknown as { socialInboxPrune(): Promise<number> };
         await stub.socialInboxPrune();
         n++;
       } catch (e) {
@@ -378,7 +379,7 @@ export async function ingestSocialMessages(env: Env, companyId: string, msgs: In
 export async function storeSocialMessages(env: Env, companyId: string, msgs: InboxMessage[]): Promise<number> {
   const list = (Array.isArray(msgs) ? msgs : []).map(cleanInboxMessage).filter((m): m is NonNullable<typeof m> => !!m);
   if (!list.length || !env?.COMPANY_DO || !companyId) return 0;
-  const store = () => (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as InboxStub).socialInboxIngest(list);
+  const store = () => (companyDo(env, companyId) as unknown as InboxStub).socialInboxIngest(list);
   let added: Awaited<ReturnType<typeof store>>;
   try {
     added = await store();

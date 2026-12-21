@@ -41,6 +41,7 @@ import { actingAs, companyAccess } from "./mcp-account";
 import { argsSummary } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
+import { companyDo } from "../platform/company-region";
 
 export const UPLOAD_FILES_PATH = "/mcp/upload-files";
 export const UPLOAD_FILES_TTL_MS = 60 * 60_000;
@@ -189,7 +190,7 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
     return answer({ error: "This connection lost access to the company." }, 403);
   }
   const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), ...(await actingAs(env.DB, grant.user_id, owned)) };
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(owned.id)) as unknown as UploadFilesStub;
+  const stub = companyDo(env, owned.id) as unknown as UploadFilesStub;
   const started = Date.now();
   const log = (args: Record<string, unknown>, ok: boolean) => {
     ctx.waitUntil(

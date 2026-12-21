@@ -46,6 +46,8 @@ import type { EdgeControl } from "./app-edge";
 import type { AppEnv, AppRecord, EdgeReport, RecordVersion, SandboxCode } from "./app-serve";
 import { companyHosts, listedFacts, type AskHost, type CompanyHosts, type HostFacts } from "./host-lookup";
 import type { StaticSignup } from "./static-signups";
+import { companyDo } from "../../platform/company-region";
+import { regionEnv } from "../../platform/region-files";
 
 declare module "../../platform/types" {
   interface Env {
@@ -219,6 +221,8 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
   private hostsAsked = -Infinity;
 
   constructor(ctx: DurableObjectState, env: Env) {
+    // env.FILES: each key in its company's bucket (region-files.ts)
+    env = regionEnv(env);
     super(ctx, env);
     firstHere();
   }
@@ -292,7 +296,7 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
   private async check(companyId: string, region: string, app: string, env: AppEnv, known?: NearRecord): Promise<void> {
     const key = recKey(app, env);
     const began = Date.now();
-    const company = this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(companyId)) as unknown as NearFar;
+    const company = companyDo(this.env, companyId) as unknown as NearFar;
     const got = await company.appNearRecord(app, env, known?.stamp, region);
     if (got.n === undefined) {
       // No such app or company, or APP_NEAR is off for it: not registered
