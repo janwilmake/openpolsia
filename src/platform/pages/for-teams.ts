@@ -39,7 +39,7 @@ const appsPanel = () => `<figure class="tm-shotwin" role="img" aria-label="Examp
   <div class="tm-bar"><i></i><i></i><i></i><span>apps.tidewater.team</span></div>
   <div class="tm-page">
     <div class="tm-top"><span class="tm-brand">${TIDE}Tidewater</span><span class="tm-me">sara@tidewater.team<span class="tm-btn">Sign out</span></span></div>
-    <div class="tm-head"><div><small>Admin · ${APPS.length} live</small><h3>Apps of Tidewater.</h3></div><div class="tm-who"><span class="on">Everyone</span><span>Sara</span></div></div>
+    <div class="tm-head"><div><small>Admin · ${APPS.length} live</small><h3>Apps of Tidewater.</h3></div><div class="tm-who"><span class="on">Everyone</span>${[...new Set(APPS.map((a) => a.by))].map((n) => `<span>${n}</span>`).join("")}</div></div>
     <div class="tm-apps">${APPS.map(
       (a) => `<div class="tm-app"><div class="tm-prev"><div class="tm-t">${TIDE}<b><span>${a.title[0]}</span> ${a.title[1]}</b></div><div class="tm-upd">Updated · 18 Dec 2026</div><div class="tm-tags">${a.tags.map((t) => `<span>${t}</span>`).join("")}</div><div class="tm-stats">${a.stats.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("")}</div></div><div class="tm-foot"><div class="tm-name"><b>📌 ${a.name}</b><span class="tm-live">Live</span></div><div class="tm-host">${a.host}</div><div class="tm-by"><span class="tm-av">${a.by[0]}</span>${a.by}<span class="tm-files">Files</span></div></div></div>`
     ).join("")}</div>
