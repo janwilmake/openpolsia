@@ -26,7 +26,10 @@ import { build, type Metafile } from "esbuild";
 // over a wallet's lots (credit-lots.ts) knows it, 1 KB. That walk is here
 // because wallet.ts and billing-cycle.ts are; the two that only a daily cron
 // and the wallet tool ask (expireCredits, expiringView) could go behind late()
-const MAX_FIRST_KB = 1316;
+// 1317: the founder's AI buys a domain while VAT is on (21 Dec 2026, #850):
+// the saved card charged by an invoice, its refusals and a failed VAT
+// invoice told apart (domain-sales.ts, already in this part), 1 KB
+const MAX_FIRST_KB = 1317;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 const MAX_DOOR_KB = 380;
