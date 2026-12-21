@@ -2,6 +2,7 @@
 // scripts/check.mjs start-build. The real worker with D1 on Node's SQLite and
 // every migration; the company's DO and Resend faked.
 import assert from "node:assert/strict";
+import { BV_ALL_FROM } from "../src/platform/entity";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -344,9 +345,11 @@ await test("Jan's company deleted the same day: not offered again", async () => 
 
 await test("on only while the pages the offer rests on name Jan (BV_FROM): else not offered, and chosen anyway nothing is made", async () => {
   const pages = async () => Promise.all(["/terms", "/privacy"].map(async (p) => /\bJan\b/.test((await (await new Browser().req(p)).text()).replace(/\d+ Jan\w*|Jan\w+/g, ""))));
+  // From 21 December 2026 /terms and /privacy are the version 2027-02-01, which names Jan whatever BV_FROM says
+  const named = Date.now() >= Date.parse(BV_ALL_FROM);
   for (const from of ["", "soon", new Date(Date.now() + 86400_000).toISOString()]) {
     env.BV_FROM = from;
-    assert.deepEqual([await offered(), await pages()], [false, [false, false]], from);
+    assert.deepEqual([await offered(), await pages()], [false, [named, named]], from);
   }
   await signUp("early2@example.com");
   assert.equal(companyOf("early2@example.com"), undefined);

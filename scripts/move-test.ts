@@ -853,7 +853,8 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
         // /capabilities quotes other products' prices (Vercel Pro is $20); our own are checked on the other pages
         if (path !== "/capabilities") assert.ok(!/US\$20|\$20 (<small>)?per company/.test(html), `${at}: no $20 plan`);
         assert.ok(!/\$10 (a month )?(of apps|included)|\$10 a month included/.test(html), `${at}: no $10 included`);
-        assert.ok(!/10% of each|flat 10%|at least €0\.30|Talk to us for a lower rate/.test(html), `${at}: no flat fee`);
+        // /terms and /privacy from 21 December 2026 are the version that names the flat fee (§4), whatever the switches
+        if (!/^\/(terms|privacy)$/.test(path)) assert.ok(!/10% of each|flat 10%|at least €0\.30|Talk to us for a lower rate/.test(html), `${at}: no flat fee`);
         // The door pages quote the agency's managed prices, invoiced by the B.V. with VAT: "excl. VAT" is right there
         // /terms from 21 December 2026 say how VAT works (§10), also before we collect it
         if (path !== "/terms" && !/^\/for\/(social-media|seo|website|hiring)$/.test(path)) assert.ok(!/excl\. VAT|reverse charge|plus VAT where applicable/.test(html), `${at}: no VAT`);
@@ -864,10 +865,10 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
     assert.ok(!/US\$50|per company \/ month|3-day free trial/.test(pricing), "no plan price, no trial");
     assert.match(pricing, /<p>By your company's revenue in a calendar month: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000, 5% above \(€150 in a month: €25\)\./);
     assert.match(pricing, /<summary>Which currency\?<\/summary><p>All prices are in US dollars\. The fee on sales is counted in euros\.<\/p>/);
+    // /terms from 21 December 2026: the version 2027-02-01 (terms-versions.ts), the same text whatever the switches
     const terms = await (await call("/terms")).text();
-    assert.match(terms, /<strong>Our fee<\/strong> goes by each company's revenue in a calendar month \(UTC\), counted like tax\s+brackets/);
-    assert.match(terms, /Each company on the Company plan includes an amount of app usage a month, at our provider's list/);
-    assert.ok(!/VAT/.test(terms.split("<h3>10. Subscription</h3>")[1].split("<h3>11")[0]), "no VAT paragraph");
+    assert.match(terms, /<strong>Our fee<\/strong> is 10% of each payment a company takes, at least €0\.30/);
+    assert.match(terms, /<strong>VAT\.<\/strong> Our prices exclude VAT\./);
     for (const [path, re] of [
       ["/payments", /By monthly revenue: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000, 5% above; Stripe's fees included/],
       ["/alternatives/polsia", /Companies free\. Usage above \$\d+ a month at cost \+ 10%/],
