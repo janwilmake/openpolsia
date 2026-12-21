@@ -43,6 +43,7 @@ import { publishTelegram, telegramLogin, telegramMediaProblem, telegramProfileOf
 import { discordLogin, discordMediaProblem, discordTooLong, publishDiscord } from "./social-discord";
 import { GBP_LABEL, deleteGbpPost, gbpAuthorizeUrl, gbpAvailable, gbpPostProblem, gbpProfileOf, gbpRefresh, gbpSignIn, gbpTooLong, publishGbp, type GbpLocation } from "./social-gbp";
 import { mediaOf, openMedia, type Posted } from "./social-http";
+import { usedIn } from "./personal";
 
 export const MORE_NETWORKS = ["youtube", "reddit", "pinterest", "telegram", "discord", "gbp"] as const;
 export type MoreNetwork = (typeof MORE_NETWORKS)[number];
@@ -174,7 +175,8 @@ export async function publishMore(
   if (n === "youtube") {
     // The video checked first, so a bad file never takes one of the
     // platform's uploads (YouTube's Video Uploads quota, shared by every company)
-    const bad = await morePostProblem(env, row.company_id, n, text, payload, docs);
+    // The company the post is for (usedIn): a person's own account has "user:<id>" as company_id, no company's files
+    const bad = await morePostProblem(env, usedIn(row), n, text, payload, docs);
     if (bad) return { error: bad };
     if (!(await reserveDailyCap(env.DB, "youtube_upload"))) return { error: "Uploading to YouTube is paused for today on our side (YouTube's daily quota for our app). Approve again tomorrow." };
     return publishYouTube(env, row, text, payload, token, docs);

@@ -760,6 +760,31 @@ await test("YouTube of Ann (Google's review, 21 Dec 2026): Bob, the owner, can't
     const hers = await ai("ann", "gamma", "decideCard", { id, decision: "approve" });
     assert.match(String(hers.data?.approvalUrl), /\/mcp\/approve\/opap_/, hers.text);
     assert.equal((await ai("bob", "gamma", "decideCard", { id, decision: "reject" })).isError, false);
+
+    // Her click uploads it: the video is read from Gamma's files, not from her personal scope
+    // ("user:ann" is no company: the check before the upload once opened the file there and threw)
+    const UP = "https://www.googleapis.com/upload/youtube/v3/videos";
+    const puts: string[] = [];
+    routes[UP] = (s) => {
+      // The session's start (no upload_id yet), then the video's one part
+      if (!s.url.includes("upload_id=")) return new Response(null, { status: 200, headers: { location: `${UP}?uploadType=resumable&upload_id=ann-1` } });
+      puts.push(s.headers["content-range"]);
+      return Response.json({ id: "annVideo001", status: { uploadStatus: "uploaded", privacyStatus: "private" } });
+    };
+    try {
+      main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'social_posts:%' OR kind = 'youtube_upload'").run();
+      const up = await propose("bob", "gamma", "Ann's upload", [yt], { video: "videos/launch.mp4", youtube: { privacyStatus: "private", title: "Ann's upload" } });
+      assert.equal(up.isError, false, up.text);
+      const upId = up.json.card.id as string;
+      const asked = await ai("ann", "gamma", "decideCard", { id: upId, decision: "approve" });
+      assert.match(String(asked.data?.approvalUrl), /\/mcp\/approve\/opap_/, asked.text);
+      const done = await click("ann", asked.data.approvalUrl);
+      assert.equal(status(upId), "done", `${done.status} ${done.text.slice(0, 300)} ${JSON.stringify(card("gamma", upId).payload)}`);
+      assert.deepEqual(puts, [`bytes 0-${VIDEO.length - 1}/${VIDEO.length}`], "the whole video sent once");
+      assert.match(String(card("gamma", upId).result), /youtube\.com\/watch\?v=annVideo001/);
+    } finally {
+      delete routes[UP];
+    }
   } finally {
     main.prepare("DELETE FROM social_account WHERE company_id = 'user:ann' AND network = 'youtube'").run();
     delete env.YOUTUBE_CLIENT_ID;
