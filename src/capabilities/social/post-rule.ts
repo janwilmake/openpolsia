@@ -90,7 +90,9 @@ export function cleanRuleInput(a: { networks?: unknown; maxPerDay?: unknown }): 
 
 /** What a rule lets the AI do, in one line. */
 export function ruleText(r: { networks: string[]; maxPerDay: number | null }): string {
-  return `the owner's own AI may approve its own post cards on ${r.networks.length ? names(r.networks) : "every network but TikTok and YouTube"}${r.maxPerDay ? `, at most ${r.maxPerDay} a day` : ""}, from the accounts the owner connected and the members' own, until the owner stops it (TikTok, YouTube and any other account still need their own approval)`;
+  // A rule saved before 21 Dec may still name YouTube: ruleGap refuses it, so it isn't shown
+  const shown = r.networks.filter((n) => n !== "youtube");
+  return `the owner's own AI may approve its own post cards on ${r.networks.length ? (shown.length ? names(shown) : "no network") : "every network but TikTok and YouTube"}${r.maxPerDay ? `, at most ${r.maxPerDay} a day` : ""}, from the accounts the owner connected and the members' own, until the owner stops it (TikTok, YouTube and any other account still need their own approval)`;
 }
 
 /** The owner's click on the rule's confirm link (company-do.ts founderCardDeps). */

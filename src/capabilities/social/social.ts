@@ -889,15 +889,18 @@ export const accountChannel = (row: Pick<AccountRow, "network" | "account_key">)
 export const accountPerson = (row: AccountRow): string | null =>
   row.owner_kind === "colleague" ? cleanLabel(row.label) || "colleague" : row.owner_kind === "user" ? cleanLabel(row.user_name) || cleanLabel(String(row.user_email || "").split("@")[0]) || "a member" : null;
 
-/** A post on somebody's own TikTok is theirs alone to approve: TikTok wants
- *  the person whose account it is to agree to each post. row: the account
+/** A post on somebody's own TikTok or YouTube is theirs alone to approve:
+ *  TikTok wants the person whose account it is to agree to each post, and
+ *  so does YouTube (Google's review, 21 Dec 2026: the channel owner approves
+ *  every upload). OWN_YES_NETWORKS. row: the account
  *  it goes out on; approver: the id of the user who approved it. Null: go
  *  ahead (they did, or it isn't a person's own TikTok). Checked before
  *  anything is posted or scheduled (socialPublisher cantPost) and again on
  *  the very account right before it posts (publishPost), so every way to
  *  approve passes it; an unknown approver is never the person. */
+export const OWN_YES_NETWORKS: readonly string[] = ["tiktok", "youtube"];
 export async function tiktokOwnYes(db: D1Database, companyId: string, row: AccountRow | null, approver: string | null | undefined): Promise<{ name: string; line: string } | null> {
-  const person = row?.network === "tiktok" ? userOfScope(row.company_id) : null;
+  const person = row && OWN_YES_NETWORKS.includes(row.network) ? userOfScope(row.company_id) : null;
   if (!row || !person || person === approver) return null;
   const name = accountPerson(row) || "a member";
   const role = (await db.prepare(`SELECT role FROM company_member WHERE company_id = ? AND user_id = ?`).bind(companyId, person).first<{ role: string }>().catch(() => null))?.role;
@@ -905,14 +908,16 @@ export async function tiktokOwnYes(db: D1Database, companyId: string, row: Accou
     role === "member"
       ? `${name} is a member here, and members can't approve posts: the owner makes them an admin first.`
       : `${name} does it with their own AI (listApprovals), which gives them the post's confirm link.`;
-  return { name, line: `Only ${name} can approve a post on ${name}'s own TikTok account. ${how}` };
+  const n = row.network === "youtube" ? "YouTube channel" : "TikTok account";
+  return { name, line: `Only ${name} can approve a post on ${name}'s own ${n}. ${how}` };
 }
 /** The same for the channels a card posts on. by: who proposed it; more: it goes to other networks too */
 export async function othersTiktok(db: D1Database, companyId: string, channels: string[], by: string | null | undefined, approver: string | null | undefined, more = channels.length > 1): Promise<{ name: string; line: string } | null> {
   for (const ch of channels) {
-    if (channelNetwork(ch) !== "tiktok") continue;
+    const net = channelNetwork(ch);
+    if (!net || !OWN_YES_NETWORKS.includes(net)) continue;
     const theirs = await tiktokOwnYes(db, companyId, await channelAccount(db, companyId, ch, by), approver);
-    if (theirs) return more ? { ...theirs, line: `${theirs.line} Its other networks wait with it: to post those now, propose a card without TikTok.` } : theirs;
+    if (theirs) return more ? { ...theirs, line: `${theirs.line} Its other networks wait with it: to post those now, propose a card without ${net === "youtube" ? "YouTube" : "TikTok"}.` } : theirs;
   }
   return null;
 }
