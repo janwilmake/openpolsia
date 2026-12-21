@@ -525,7 +525,7 @@ await test("TikTok of Ann: Bob, the owner, can't approve a post on it by any pat
     assert.ok(r.isError && THEIRS.test(r.text) && /their own AI \(listApprovals\)/.test(r.text), r.text);
     const list = await ai("bob", "gamma", "pendingApprovals");
     assert.match(list.text, THEIRS);
-    assert.equal(list.data.cards.find((c: any) => c.id === id).post.hold, "Only Ann can approve this: it goes out on their own TikTok.");
+    assert.equal(list.data.cards.find((c: any) => c.id === id).post.hold, "Only Ann can approve this: it goes out on their own account.");
     // A confirm link of his (from before she connected it, say): its page, and the click
     const link = await makeApprovalLink(DB, { grantId: "g-bob", userId: "bob", origin: ORIGIN, companyId: "gamma", cardId: id, post: true });
     assert.ok("url" in link);
@@ -719,6 +719,50 @@ await test("... a company's own TikTok is as before: Bob approves it on its conf
     }
     assert.equal(status(id), "done", card("gamma", id).result);
     assert.equal(ttPosts.at(-1), "Gamma's (Bearer tt-gamma)");
+  }
+});
+
+await test("YouTube of Ann (Google's review, 21 Dec 2026): Bob, the owner, can't approve an upload to her own channel; she can, on her own confirm link", async () => {
+  env.YOUTUBE_CLIENT_ID = "yt-client";
+  env.YOUTUBE_CLIENT_SECRET = "yt-secret";
+  try {
+    await saveAccount(env, "user:ann", "youtube", { owner: { kind: "user" }, profile: { id: "UC-ann", handle: "ann", name: "Ann" }, tokens: { access: "yt-ann", refresh: "ytr", expiresAt: Date.now() + 9 * 86400_000 }, grantId: "", connectedBy: "ann" });
+    join_("gamma", "ann", "admin");
+    main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'social_posts:%'").run();
+    const yt = `youtube:${key("ann", "youtube")}`;
+    const made = await propose("bob", "gamma", "Ann's video", [yt], { video: "videos/launch.mp4", youtube: { privacyStatus: "private", title: "Ann's video" } });
+    assert.equal(made.isError, false, made.text);
+    const id = made.json.card.id as string;
+    const ANN_YT = /Only Ann can approve a post on Ann's own YouTube channel\./;
+    const from = seen.length;
+    const r = await ai("bob", "gamma", "decideCard", { id, decision: "approve" });
+    assert.ok(r.isError && ANN_YT.test(r.text), r.text);
+    for (const via of ["mcp", "link", "chat"] as const) {
+      const out: any = await direct(id, "bob", via);
+      assert.equal(out.status, 400, via);
+      assert.match(out.body.error, ANN_YT);
+    }
+    nothingSent(from);
+    assert.equal(status(id), "pending");
+    // Scheduled, and with her X on the same card: refused before anything is sent or scheduled (cantPost)
+    const both = await propose("bob", "gamma", "Ann's video and post", [yt, `x:${key("ann", "x")}`], { video: "videos/launch.mp4", youtube: { privacyStatus: "private", title: "Ann's video" }, scheduledAt: new Date(Date.now() + 2 * 3600_000).toISOString() });
+    assert.equal(both.isError, false, both.text);
+    const bothId = both.json.card.id as string;
+    for (const via of ["mcp", "link", "chat"] as const) {
+      const out: any = await direct(bothId, "bob", via);
+      assert.equal(out.status, 400, `${via} both`);
+      assert.match(out.body.error, ANN_YT);
+    }
+    nothingSent(from);
+    assert.equal(status(bothId), "pending");
+    assert.equal((await ai("bob", "gamma", "decideCard", { id: bothId, decision: "reject" })).isError, false);
+    const hers = await ai("ann", "gamma", "decideCard", { id, decision: "approve" });
+    assert.match(String(hers.data?.approvalUrl), /\/mcp\/approve\/opap_/, hers.text);
+    assert.equal((await ai("bob", "gamma", "decideCard", { id, decision: "reject" })).isError, false);
+  } finally {
+    main.prepare("DELETE FROM social_account WHERE company_id = 'user:ann' AND network = 'youtube'").run();
+    delete env.YOUTUBE_CLIENT_ID;
+    delete env.YOUTUBE_CLIENT_SECRET;
   }
 });
 
