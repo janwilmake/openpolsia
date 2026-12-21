@@ -744,6 +744,18 @@ await test("YouTube of Ann (Google's review, 21 Dec 2026): Bob, the owner, can't
     }
     nothingSent(from);
     assert.equal(status(id), "pending");
+    // Scheduled, and with her X on the same card: refused before anything is sent or scheduled (cantPost)
+    const both = await propose("bob", "gamma", "Ann's video and post", [yt, `x:${key("ann", "x")}`], { video: "videos/launch.mp4", youtube: { privacyStatus: "private", title: "Ann's video" }, scheduledAt: new Date(Date.now() + 2 * 3600_000).toISOString() });
+    assert.equal(both.isError, false, both.text);
+    const bothId = both.json.card.id as string;
+    for (const via of ["mcp", "link", "chat"] as const) {
+      const out: any = await direct(bothId, "bob", via);
+      assert.equal(out.status, 400, `${via} both`);
+      assert.match(out.body.error, ANN_YT);
+    }
+    nothingSent(from);
+    assert.equal(status(bothId), "pending");
+    assert.equal((await ai("bob", "gamma", "decideCard", { id: bothId, decision: "reject" })).isError, false);
     const hers = await ai("ann", "gamma", "decideCard", { id, decision: "approve" });
     assert.match(String(hers.data?.approvalUrl), /\/mcp\/approve\/opap_/, hers.text);
     assert.equal((await ai("bob", "gamma", "decideCard", { id, decision: "reject" })).isError, false);

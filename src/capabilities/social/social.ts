@@ -2074,7 +2074,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     cantPost: async (channel, text, payload) => {
       const network = netOf(channel);
       if (!network) return null;
-      if (network === "tiktok") {
+      if (OWN_YES_NETWORKS.includes(network)) {
         const id = await companyId();
         const theirs = id && (await othersTiktok(env.DB, id, [channel], by, card?.approver, Array.isArray(payload.channels) && payload.channels.length > 1));
         if (theirs) return theirs.line;
