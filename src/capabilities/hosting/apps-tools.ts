@@ -66,7 +66,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.settleTrust();
         const out = await apps.deploy({ name, folder, goLive, filesOnly, by: by() }, slug());
         if (!out.error) changed();
-        // "source": "public": the live version's commit and signed statement (app-source.ts)
+        // "source": "public": the live version's commit and signed statement (app-provenance.ts)
         return goLive && out.live ? { ...out, ...(await apps.sourceSettled(name)) } : out;
       }
     }),
@@ -110,7 +110,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.accountSecrets();
         const out = apps.promote(name, slug(), seen, by());
         if (!out.error) changed();
-        // "source": "public": the live version's commit and signed statement (app-source.ts)
+        // "source": "public": the live version's commit and signed statement (app-provenance.ts)
         return out.live ? { ...out, ...(await apps.sourceSettled(name)) } : out;
       }
     }),
@@ -128,7 +128,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.settleTrust();
         const out = apps.rollback(name, slug());
         if (!out.error) changed();
-        return out;
+        // "source": "public": the repo follows the version now live (app-provenance.ts)
+        return out.error ? out : { ...out, ...(await apps.sourceSettled(name)) };
       }
     }),
     deleteApp: tool({

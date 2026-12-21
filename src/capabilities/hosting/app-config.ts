@@ -108,7 +108,7 @@ export interface AppConfig {
    *  code that uses OpenAI when it finds a key would change by itself */
   aiKeys?: true;
   /** openpolsia.json "source": "public": each live version's files go to a
-   *  public repo, with a statement signed by the platform (app-source.ts) */
+   *  public repo, with a statement signed by the platform (app-provenance.ts) */
   source?: "public";
 }
 

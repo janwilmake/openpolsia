@@ -34,7 +34,7 @@ export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
  *  exec: the last commit's executable files (JSON list), kept executable
  *  by commitFolder (a document has no mode).
  *  source_app: the repo is that app's live source ("source": "public",
- *  app-source.ts): one commit per live version, made by the platform only. */
+ *  app-provenance.ts): one commit per live version, made by the platform only. */
 export const REPO_COLUMN_MIGRATIONS: [string, string, string][] = [
   ["repo", "public", "INTEGER NOT NULL DEFAULT 0"],
   ["repo", "branch", "TEXT NOT NULL DEFAULT 'main'"],

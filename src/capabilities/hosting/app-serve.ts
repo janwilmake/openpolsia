@@ -660,9 +660,11 @@ export interface RecordVersion extends SandboxCpu {
   /** Its code may come from a copy near the visitor (APP_NEAR): what its env
    *  depends on besides loaderId (app-copies.ts codeId) */
   copy?: string;
-  /** A live version with "source": "public" (app-source.ts): the brand's
-   *  site its source page is on (sourceHeaders) */
-  source?: string;
+  /** A live version with "source": "public" and a signed statement
+   *  (app-provenance.ts): the site that signed it, and the hosts it names
+   *  (provenanceUrl) */
+  provenance?: string;
+  provenanceHosts?: string[];
 }
 
 export interface AppRecord {
@@ -776,16 +778,24 @@ export function contentType(path: string): string {
  * served through here), our internal headers removed, and `set` added. A
  * WebSocket upgrade (101) is rebuilt with its webSocket.
  */
-/** The headers of a live app with "source": "public" (app-source.ts): where
- *  its source and signed statement are. An app can't send them itself
- *  (adjustHeaders drops its own) */
-export const SOURCE_HEADER = "Firmkit-Source";
-export const SOURCE_VERSION_HEADER = "Firmkit-Version";
-export function sourceHeaders(v: RecordVersion | null | undefined, env: AppEnv, host: string): Record<string, string> {
-  return v?.source && env === "production" ? { [SOURCE_HEADER]: `https://${v.source}/source/${host}@${v.id}`, [SOURCE_VERSION_HEADER]: v.id } : {};
+/** App Provenance (app-provenance.ts, https://github.com/janwilmake/app-provenance):
+ *  where a live app's signed statement is, for a host its statement names
+ *  (null otherwise). Its answers carry it as Link rel="provenance", and the
+ *  host's /.well-known/app-provenance leads there; an app's own
+ *  rel="provenance" links are dropped (adjustHeaders) */
+export const PROVENANCE_WELL_KNOWN = "/.well-known/app-provenance";
+export function provenanceUrl(v: RecordVersion | null | undefined, env: AppEnv, host: string): string | null {
+  const h = host.toLowerCase();
+  return v?.provenance && env === "production" && v.provenanceHosts?.includes(h) ? `https://${v.provenance}/provenance/${h}.json` : null;
+}
+const PROVENANCE_REL = /;\s*rel\s*=\s*"?[^";,]*(?<![\w#-])(provenance|https:\/\/github\.com\/janwilmake\/app-provenance#provenance)(?![\w-])/i;
+/** A Link header without its rel="provenance" links (null: none left) */
+function withoutProvenanceLinks(link: string): string | null {
+  const parts = link.split(/,(?=\s*<)/).filter((p) => !PROVENANCE_REL.test(p));
+  return parts.length ? parts.map((p) => p.trim()).join(", ") : null;
 }
 
-export function adjustHeaders(res: Response, set: Record<string, string> = {}): Response {
+export function adjustHeaders(res: Response, set: Record<string, string> = {}, provenance?: string | null): Response {
   const getSetCookie = (res.headers as any).getSetCookie as undefined | (() => string[]);
   const cookies = getSetCookie ? getSetCookie.call(res.headers) : [];
   const headers = new Headers(res.headers);
@@ -797,11 +807,16 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}): 
   headers.delete(TIMING_HEADER);
   headers.delete("x-openpolsia-busy");
   headers.delete(FRONT_CRASHED);
-  headers.delete(SOURCE_HEADER);
-  headers.delete(SOURCE_VERSION_HEADER);
+  const link = headers.get("link");
+  if (link && PROVENANCE_REL.test(link)) {
+    const kept = withoutProvenanceLinks(link);
+    if (kept) headers.set("link", kept);
+    else headers.delete("link");
+  }
   headers.delete("set-cookie");
   for (const c of cookies) if (!/;\s*domain\s*=/i.test(c)) headers.append("set-cookie", c);
   for (const [k, v] of Object.entries(set)) headers.set(k, v);
+  if (provenance) headers.append("Link", `<${provenance}>; rel="provenance"`);
   const ws = (res as any).webSocket;
   if (ws || res.status === 101) return new Response(null, { status: 101, headers, webSocket: ws } as ResponseInit);
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });

@@ -900,6 +900,7 @@ function makeDO(st: ReturnType<typeof doStorage>) {
   d.env = env;
   d._apps = {
     near: { retry() {} },
+    sourceCheck() {},
     nextCronAt: () => null,
     startDueCrons: async () => ({ tick: "ok", done: Promise.resolve() }),
     flushLogs: () => {},

@@ -34,10 +34,16 @@ export interface Env {
   FILES_EU?: R2Bucket;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
-  /** Verified source (app-source.ts): the platform's Ed25519 private key as
-   *  a JWK, which signs each live version's statement (public key at
-   *  /.well-known/firmkit-attest). Without it no statement is signed */
-  ATTEST_KEY?: string;
+  /** App Provenance (app-provenance.ts): the platform's Ed25519 private key
+   *  as a JWK, which signs each live version's statement (public key at
+   *  /.well-known/provenance-keys.json). Without it no statement is signed */
+  PROVENANCE_KEY?: string;
+  /** App Provenance: retired public keys, a JSON list of {kty, crv, x, exp}
+   *  (a plain var), still listed at /.well-known/provenance-keys.json */
+  PROVENANCE_OLD_KEYS?: string;
+  /** Requests per client to the public /provenance pages that miss the cache
+   *  (pages/provenance-page.ts) */
+  PROVENANCE_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   /** Per-company burst limit at the edge (rate limiting binding, see
    *  APP_RATE_LIMIT in app-serve.ts) */
   APP_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };

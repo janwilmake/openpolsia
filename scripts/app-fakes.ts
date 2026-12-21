@@ -771,7 +771,7 @@ export function fakeCompany(
     runtimes?: RuntimeRegistry;
     /** Its company is in the trash (company-trash.ts) */
     inTrash?: () => boolean;
-    /** The company's repos ("source": "public": app-source.ts) */
+    /** The company's repos ("source": "public": app-provenance.ts) */
     repoCtx?: AppsHostOptions["repoCtx"];
   } = {}
 ) {

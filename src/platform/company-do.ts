@@ -57,7 +57,7 @@ const TRAFFIC_SYNC_MS = 5 * 60_000;
 import { WINDOW_MS, WritePace } from "./write-pace";
 import { REPO_TABLE_SQL, REPO_COLUMN_MIGRATIONS, REPO_PROXY_TOKEN_TABLE_SQL } from "../capabilities/git/repo-tables";
 import type { RepoCtx } from "../capabilities/git/repos";
-import type { SourceView } from "../capabilities/hosting/app-source";
+import type { SourceView } from "../capabilities/hosting/app-provenance";
 import { indexedApps, indexedDocuments, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
@@ -343,7 +343,7 @@ export class CompanyDO extends DurableObject<Env> {
       onImportQueued: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
       },
-      // An app with "source": "public" commits each live version (app-source.ts)
+      // An app with "source": "public" commits each live version (app-provenance.ts)
       repoCtx: async () => this.ownRepoCtx(((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString()),
       onAppDeleted: (name, deletedAt) => {
         this.releaseAppDomains(name, deletedAt);
@@ -710,12 +710,12 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** An app's verified source for its public page (worker.ts /source/<host>,
-   *  app-source.ts sourceView): only while its live version has "source": "public" */
-  async sourceView(app: string): Promise<SourceView | null> {
+   *  app-provenance.ts sourceView): only while its live version has "source": "public" */
+  async sourceView(app: string, version?: string): Promise<SourceView | null> {
     await this.regionGate();
     if (!this.hasApps()) return null;
     await this.ensureInit();
-    return (await late()).sourceView(this.ctx.storage.sql, String(app));
+    return (await late()).sourceView(this.ctx.storage.sql, String(app), typeof version === "string" ? version : undefined);
   }
 
   /** The apps' monthly budget, set from the admin API only (founders have no
@@ -1972,6 +1972,8 @@ export class CompanyDO extends DurableObject<Env> {
     if (this.inAlarm) return;
     // A change its regions didn't confirm before this restart (app-region.ts)
     this.apps.near.retry();
+    // Each source repo follows its app's live version (app-provenance.ts)
+    this.apps.sourceCheck();
     const cron = earlierAlarm(await this.ctx.storage.getAlarm(), this.apps.nextCronAt());
     if (cron !== null) await this.ctx.storage.setAlarm(cron);
     // ... or for the next purge of the trash
@@ -2414,7 +2416,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** What repos.ts needs without a request (a move's steps, an app's live
-   *  source: app-source.ts) */
+   *  source: app-provenance.ts) */
   private async ownRepoCtx(companyId: string): Promise<RepoCtx> {
     return {
       sql: this.ctx.storage.sql,
@@ -2813,6 +2815,8 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       console.error("app mail prune failed", String(e).slice(0, 200));
     }
+    // Source repos follow their apps; statements that wait are tried (app-provenance.ts)
+    this.apps.sourceCheck();
     // Old app database copies past their days after the move (apps.ts)
     try {
       this.apps.sweepRetiredFacets();

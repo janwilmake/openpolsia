@@ -4218,7 +4218,7 @@ await test("the company DO's /init: no setup tasks, no routines (also after a re
     d.ctx = { storage: st, waitUntil: () => {}, id: { toString: () => "x" } };
     d.env = { DB };
     d.notifySSE = () => {};
-    d._apps = { nextCronAt: () => null, near: { retry() {} } };
+    d._apps = { nextCronAt: () => null, near: { retry() {} }, sourceCheck() {} };
     return d;
   }
   const init = (d: any, extra: Record<string, unknown>) =>

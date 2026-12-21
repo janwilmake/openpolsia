@@ -105,7 +105,8 @@ import {
   plainStop,
   runCpu,
   adjustHeaders,
-  sourceHeaders,
+  provenanceUrl,
+  PROVENANCE_WELL_KNOWN,
   visitorRequest,
   usersDomainRequest,
   withoutAuthCookies,
@@ -810,6 +811,9 @@ export class AppEdge {
     // preview address, so it goes there (after the token was checked, so a
     // wrong token still looks like no app at all)
     if (target.ownHost && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, target.env, target.twin);
+    // App Provenance: the host's statement, without running the app
+    const provenance = url.pathname === PROVENANCE_WELL_KNOWN && (request.method === "GET" || request.method === "HEAD") ? provenanceUrl(rec.version, target.env, url.hostname) : null;
+    if (provenance) return new Response(null, { status: 302, headers: { Location: provenance, "Cache-Control": "public, max-age=60" } });
     if (gate.counted && rec.overLimit) return tooManyVisits();
     // Bursts: a per-company limit on requests that run app code
     // (with a cache in front: only what isn't answered by it, front below)
@@ -862,8 +866,8 @@ export class AppEdge {
       console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable(request);
     }
-    // (a live app with "source": "public": where its signed source is, app-source.ts)
-    let response = adjustHeaders(out.response, { ...(noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {}), ...sourceHeaders(rec.version, target.env, url.hostname) });
+    // (a live app with "source": "public": Link rel="provenance" to its signed statement, app-provenance.ts)
+    let response = adjustHeaders(out.response, noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {}, provenanceUrl(rec.version, target.env, url.hostname));
     if (timing.asked) timing.sandbox(out.response.headers.get(TIMING_HEADER));
     // A preview's answer says where its time went (app-timing.ts)
     if (target.env === "preview" && response.status !== 101) response.headers.append("Server-Timing", timing.header());
