@@ -378,21 +378,30 @@ export function companyDo(env: CompanyDoEnv, companyId: string): DurableObjectSt
   }) as DurableObjectStub;
 }
 
-/** The company object's check of itself (CompanyDO.ensureInit, regionMismatch
- *  below) until it is done: done once the row agrees. A mismatch throws, on
- *  every call (each checks again). Not known now (no id, the row unreadable
- *  or backing off, no row yet: a company being made): the call goes on, and
- *  the next one 5 s later checks again. Throws while the company moves. */
+/** The company object's check of itself (CompanyDO.regionGate, before every
+ *  way in: each RPC method, fetch, alarm; regionMismatch below) until it is
+ *  done: done once the row agrees. A mismatch throws, on every call (each
+ *  checks again). Throws while the company moves. Not known now (no id, the
+ *  row unreadable or backing off, no row yet):
+ *  - an object that ran /init (its companyId stored): the call goes on, and
+ *    the next one 5 s later checks again;
+ *  - one that never did (a stray, made by a wrong get): refused, every call,
+ *    until the row says it is in the right region. A new company's object
+ *    is fine: its row is written before its first get (company-place.ts). */
 export class ObjectRegionCheck {
   done = false;
   private unknownAt = -Infinity;
   constructor(private objectRegion: CompanyRegion | null) {}
-  /** companyId: the one the object stored, else its id's name */
-  async check(env: RegionEnv, companyId: string | null | undefined): Promise<void> {
-    if (this.done || Date.now() - this.unknownAt < REGION_RETRY_MS) return;
+  /** stored: the companyId the object stored at /init; name: its id's name
+   *  (empty in some runtimes: then a stray is refused) */
+  async check(env: RegionEnv, stored: string | null | undefined, name?: string | null): Promise<void> {
+    if (this.done || (stored && Date.now() - this.unknownAt < REGION_RETRY_MS)) return;
+    const companyId = stored || name;
     const wrong = companyId ? await regionMismatch(env, companyId, this.objectRegion) : undefined;
-    if (wrong === undefined) this.unknownAt = Date.now();
-    else if (wrong === null) this.done = true;
+    if (wrong === undefined) {
+      if (!stored) throw new Error(`This company object (${companyId || "no name"}) never ran /init and its region can't be checked now: refused, so no data is split between regions (company-region.ts). Try again in a minute.`);
+      this.unknownAt = Date.now();
+    } else if (wrong === null) this.done = true;
     else {
       console.error(wrong);
       throw new Error(wrong);

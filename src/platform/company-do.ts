@@ -100,25 +100,28 @@ export class CompanyDO extends DurableObject<Env> {
     return (this.ctx.id as { jurisdiction?: string } | undefined)?.jurisdiction === "eu" ? "eu" : undefined;
   }
 
-  /** Until done (ensureInit): does the company's row say the region this
-   *  object's id has? No: every call refuses, rather than its apps' objects
-   *  being made in the wrong one. Not known now (D1 unreadable or backing
-   *  off, no row yet: a company being made): on, and checked again 5 s
-   *  later (ObjectRegionCheck). Its company: the stored id, else its id's
-   *  name (only /init stores it: a stray object never ran /init). */
+  /** Every way in (each public method, fetch, alarm; ensureInit too) awaits
+   *  this first: does the company's row say the region this object's id
+   *  has? No: every call refuses, rather than its apps' objects or files
+   *  index being made in the wrong one. Not known now (D1 unreadable or
+   *  backing off, no row): an object that ran /init goes on and checks again
+   *  5 s later; one that never did (a stray) refuses (ObjectRegionCheck).
+   *  check:company-region fails on a public method without it. */
   private regionChecked = false;
   private regionCheck?: ObjectRegionCheck;
-  private async checkRegion(): Promise<void> {
+  private async regionGate(): Promise<void> {
+    if (this.regionChecked) return;
     if (!this.env.DB || !canBeEu(this.env.COMPANY_DO)) return void (this.regionChecked = true);
-    const companyId = ((await this.ctx.storage.get("companyId")) as string | undefined) ?? this.ctx.id.name;
+    const stored = (await this.ctx.storage.get("companyId")) as string | undefined;
     this.regionCheck ??= new ObjectRegionCheck(this.region() ?? null);
-    await this.regionCheck.check(this.env, companyId);
+    await this.regionCheck.check(this.env, stored, this.ctx.id.name);
     this.regionChecked = this.regionCheck.done;
   }
 
   /** Does this object run that release, and does the second part load in it
    *  (release-check.ts)? */
   async release(asked: string): Promise<"good" | "broken" | "another"> {
+    await this.regionGate();
     if (this.env.RELEASE?.id !== asked) return "another";
     return late().then(() => "good" as const, () => "broken" as const);
   }
@@ -177,6 +180,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  over MCP, after the worker checked the person is in the company
    *  (company-skills.ts); null when it isn't one. */
   async companySkillFile(name: string, path: string): Promise<string | null> {
+    await this.regionGate();
     return (await late()).skillFileText(this.ctx.storage.sql, String(name), String(path));
   }
 
@@ -184,6 +188,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  document "Business Profile" becomes FIRM.md (firm-md.ts), as ensureInit
    *  does once. Before ensureInit: an object that never ran gets no tables. */
   async firmMdBackfill(): Promise<{ result: string; olderCopies: number }> {
+    await this.regionGate();
     return (await late()).firmMdOnce(this.ctx.storage);
   }
 
@@ -191,6 +196,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  D1 now. Before ensureInit: a DO that never ran (or was wiped) gets no
    *  tables. */
   async repoIndexBackfill(): Promise<{ repos: number; apps: number }> {
+    await this.regionGate();
     return this.syncRepoIndex(true);
   }
 
@@ -212,16 +218,19 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async fileIndex(companyId: string, op: FileIndexOp): Promise<unknown> {
+    await this.regionGate();
     return this.fileIndexObject.fileIndex(companyId, op);
   }
 
   /** Its file count and bytes to D1's file_total now (admin.ts: the backfill). */
   async fileTotalSync(companyId: string): Promise<FileTotals | null> {
+    await this.regionGate();
     return this.fileIndexObject.fileTotalSync(companyId);
   }
 
   /** Its file totals against D1's (admin.ts: the check). */
   async fileIndexCheck(companyId: string): Promise<FileIndexCheck | null> {
+    await this.regionGate();
     return this.fileIndexObject.fileIndexCheck(companyId);
   }
 
@@ -237,6 +246,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  worker checked the session is in the company (worker.ts). null: no
    *  such app, no preview, or turned off. */
   async appPreviewUrl(name: string): Promise<string | null> {
+    await this.regionGate();
     return (await this.appPreview(name))?.url ?? null;
   }
   /** ... and the version it shows now (start-build.ts putLive) */
@@ -747,6 +757,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** One call of an app's env.COMPANY: who the app's request signs in, their
    *  role now, then the MCP's own tools as them (app-company-run.ts). */
   async appCompanyCall(app: string, env: AppEnv, creds: AppCompanyCreds, op: string, args: unknown[]): Promise<AppCompanyAnswer> {
+    await this.regionGate();
     if (!this.hasApps()) return { error: "This company has no apps.", status: 404 };
     const { runAppCompany } = await late();
     const deps = await this.mcpDeps();
@@ -774,6 +785,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** What came back for an email of the company itself (mail-record.ts). */
   async companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number }): Promise<{ ok: true }> {
+    await this.regionGate();
     // (No tables: nothing was counted, or the company is deleted: no ensureInit, which would make them again)
     if (!this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_sent'").toArray().length) return { ok: true };
     recordEvent(this.ctx.storage.sql, String(ev.resendId), ev.what === "bounced" || ev.what === "complained" ? ev.what : "delivered", Number(ev.at) || Date.now());
@@ -1081,12 +1093,14 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** tools/list for an MCP grant (mcp-tools.ts). */
   async mcpTools(caller: McpCaller): Promise<McpToolDef[]> {
+    await this.regionGate();
     const { mcpContext, mcpToolList } = await late();
     return mcpToolList(mcpContext(await this.mcpDeps(), caller));
   }
 
   /** tools/call for an MCP grant: one of the scope's tools, or unknownTool. */
   async mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> {
+    await this.regionGate();
     const { mcpContext, mcpRunTool } = await late();
     const ctx = mcpContext(await this.mcpDeps(), caller);
     // The cards this call makes name the caller as their proposer (cards.ts):
@@ -1268,6 +1282,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The hourly cron: a count that failed, or a first email that didn't go (signup-mail.ts) */
   async signupMailRetry() {
+    await this.regionGate();
     await this.signupMail(true);
   }
 
@@ -1322,6 +1337,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A light read for a list of many companies: no init, no alarm */
   async passProfile(): Promise<string | null> {
+    await this.regionGate();
     if (this.inTrash()) return null;
     return (await late()).profilePath(this.ctx.storage.sql);
   }
@@ -1350,6 +1366,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  live, has a live app taken a sign-up. Reads only; a DO without apps
    *  (never used, or wiped) isn't set up for this. */
   async funnelFacts(): Promise<CompanyFacts> {
+    await this.regionGate();
     if (!this.hasApps()) return { live: false, signup: false };
     const { companyFunnelFacts } = await late();
     if (this.analyticsBuffer.size) this.flushAnalytics();
@@ -1576,6 +1593,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** An upload over MCP (mcp-upload.ts), after the worker checked its link
    *  and grant: unpacked into the folder's documents and files. */
   async mcpUpload(caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
+    await this.regionGate();
     const { receiveUpload } = await late();
     // Then the indexes (a skills/ folder uploaded: company skills)
     return receiveUpload(await this.mcpDeps(), caller, u, body).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
@@ -1585,6 +1603,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  worker checked its token and grant: the folder's documents to the
    *  trash, once, before its first file. */
   async mcpUploadBegin(caller: McpCaller, folder: string): Promise<UploadAnswer> {
+    await this.regionGate();
     const { beginDropZone } = await late();
     return beginDropZone(await this.mcpDeps(), caller, String(folder)).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
   }
@@ -1592,6 +1611,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** saveFile's second call (mcp-file-transfer.ts), after the worker checked
    *  it: the staged files checked, then saved. */
   async mcpSaveFiles(caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
+    await this.regionGate();
     const { saveStagedFiles } = await late();
     return saveStagedFiles(await this.mcpDeps(), caller, x).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
   }
@@ -1599,6 +1619,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** A secret's value by one-time link (mcp-secret.ts), after the worker
    *  checked the link and its grant: stored as the dashboard stores it. */
   async mcpSecret(name: string, value: string, onlyNew?: boolean, level?: string, userId?: string): Promise<SecretSaveAnswer> {
+    await this.regionGate();
     const { receiveSecret } = await late();
     const out = await receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true, level ? String(level) : undefined, userId ? String(userId) : undefined);
     const visitors = out.ok ? await this.apps.near.told() : null;
@@ -1683,7 +1704,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  (inTrash) refuses, except who says it is meant. */
   private async ensureInit(alsoTrashed = false) {
     if (!alsoTrashed && this.inTrash()) throw new Error("This company was deleted.");
-    if (!this.regionChecked) await this.checkRegion();
+    await this.regionGate();
     if (this.initialized) {
       if (!this.alarmsChecked) await this.scheduleDueAlarm();
       return;
@@ -1948,6 +1969,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    await this.regionGate();
     try {
       return await this.handleFetch(request);
     } finally {
@@ -2654,6 +2676,7 @@ export class CompanyDO extends DurableObject<Env> {
   async alarm() {
     // Before ensureInit, which would make a deleted company's tables again
     if (await this.wipeDestroyed()) return;
+    await this.regionGate();
     // In the trash: only what still has to stop
     if (this.inTrash()) {
       await this.apps.sweepObjects();
