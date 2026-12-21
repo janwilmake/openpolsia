@@ -731,10 +731,20 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // theirs, with several (choose) the one used last; not a trial's, a
   // colleague's by their Claude organisation, an eval's or a build connection's.
   // Nor ChatGPT's: the setup page connects with pasted passwords too (mcp-chatgpt.ts); nor an edition without social accounts: it connects those
-  const setupFor = async (company: { id: string; role?: string } | null, choose: boolean, waitMs: number): Promise<Setup | null> =>
-    trial || auto || chatgpt || editions.lacks("posts") || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
-      ? null
-      : setupOf(env, grant.user_id, { company: choose ? null : company!.id, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt, waitMs });
+  const setupFor = async (company: { id: string; role?: string } | null, choose: boolean, waitMs: number): Promise<Setup | null> => {
+    const setup =
+      trial || auto || chatgpt || editions.lacks("posts") || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
+        ? null
+        : await setupOf(env, grant.user_id, { company: choose ? null : company!.id, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt, waitMs });
+    return setup && !(await closedHere(setup.company)) ? setup : null;
+  };
+  // A company that takes only its own organisation's AI (ai-access.ts), when
+  // this connection isn't one (or that can't be read now): nothing of it in
+  // the instructions (its stage, its setup); its calls are refused below
+  const closedHere = async (company: { id: string } | null): Promise<boolean> => {
+    const no = company ? await attestationMissing(env.DB, grant.id, company.id) : null;
+    return !!no && !("since" in no);
+  };
   const startLimited = () => reply(rpcError(id, -32000, `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`), 429);
 
   if (isInitialize) {
@@ -748,7 +758,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     const started = await startSession(env.DB, grant, showsApps(msg.params?.capabilities));
     touch();
     const choose = await mustChoose(!!started.id);
-    const next = started.company && !choose ? await stageOf(started.company.id, stubOf(started.company.id), callerOf(!!started.id)) : null;
+    const next = started.company && !choose && !(await closedHere(started.company)) ? await stageOf(started.company.id, stubOf(started.company.id), callerOf(!!started.id)) : null;
     return reply(
       rpcResult(id, {
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
@@ -761,8 +771,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     );
   }
   // The skills of the person's companies (company-skills.ts): a connection
-  // bound to one company, that one's only
-  const ownSkills = () => companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null, SKILL_NAMES);
+  // bound to one company, that one's only; none of a company closed to this
+  // connection (closedHere), in skills/list, skills/get and resources
+  const ownSkills = async () => {
+    const all = await companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null, SKILL_NAMES);
+    const ids = [...new Set(all.map((s) => s.companyId))];
+    const shut = new Set((await Promise.all(ids.map(async (c) => ((await closedHere({ id: c })) ? c : null)))).filter(Boolean));
+    return all.filter((s) => !shut.has(s.companyId));
+  };
   switch (msg.method) {
     case "ping":
       return done({});
@@ -832,7 +848,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const allowed = await startAllowed();
       if (!allowed && !files) return startLimited();
       const choose = await mustChoose(!!session);
-      const next = state.company && allowed && !choose ? await stageOf(state.company.id, stubOf(state.company.id), caller(), files ? 300 : undefined) : null;
+      const next = state.company && allowed && !choose && !(await closedHere(state.company)) ? await stageOf(state.company.id, stubOf(state.company.id), caller(), files ? 300 : undefined) : null;
       return done(
         { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { chatgpt, editions: editions.ids, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: allowed ? await setupFor(state.company, choose, files ? 300 : 800) : null }), brand) },
         PRIVATE_CACHE
@@ -982,9 +998,11 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
             if (blocked) refused = { content: [{ type: "text", text: JSON.stringify({ error: blocked }, null, 1) }], isError: true };
           }
         }
-        // A company that holds customer data (customer-data.ts): only after
-        // this connection's person confirmed, for this company, that their
-        // AI account is covered by a DPA with it. Every call on it, reads too
+        // A company that takes only its own organisation's AI (ai-access.ts):
+        // only a connection that came in by its route (auto-connect). One that
+        // holds customer data (customer-data.ts): only after this connection's
+        // person confirmed, for this company, that their AI account is covered
+        // by a DPA with it. Both in attestationMissing, every call on it, reads too
         const gated = companyTool ? target : name === "members" ? (named ?? state.company) : null;
         if (!refused && gated && !badRef) {
           const missing = await attestationMissing(env.DB, grant.id, gated.id);
@@ -994,7 +1012,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         // activateCompany's company and replace, switchCompany, billing,
         // domains) and a deleted company's restore: every such company that
         // holds customer data needs this connection's tick too, else an app,
-        // a repo or a whole company could leave it through another one
+        // a repo or a whole company could leave it through another one; and
+        // one that takes only its own organisation's AI refuses it the same way
         if (!refused && !companyTool && name !== "members") {
           const targets: { id: string; name: string }[] = [];
           for (const k of ["company", "from", "to", "replace"]) {

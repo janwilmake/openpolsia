@@ -331,7 +331,7 @@ interface LinkOwner {
  *  must be signed in for the page). */
 async function linkOwner(env: AutoConnectEnv, link: LinkRow): Promise<LinkOwner | null> {
   const db = env.DB;
-  const grant = await usableGrant(env, link.grant_id);
+  const grant = await usableGrant(env, link.grant_id, link.company_id);
   if (!grant) return null;
   const co = await companyWithRole<{ name: string; email: string | null }>(db, link.company_id, grant.user_id, "member", `c.name, (SELECT email FROM "user" WHERE id = ?2) AS email`);
   if (!co) return null;

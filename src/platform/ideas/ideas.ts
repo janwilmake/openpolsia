@@ -359,7 +359,10 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
     // What each is, its stage, KPIs and momentum (company-context.ts)
     readContexts(db, companies.slice(0, FULL + SHORT).map((c) => c.id), now)
   ]);
-  const past = earlier.results ?? [];
+  // Not the ideas about a company left out (customer data without this
+  // connection's tick; only its own organisation's AI: ai-access.ts)
+  const outIds = new Set(leftOut.map((c) => c.id));
+  const past = (earlier.results ?? []).filter((i) => !outIds.has(i.company_id));
   const after = await afterStart(db, past.filter((i) => i.started_at && !i.result), now);
   const nameOf = new Map(companies.map((c) => [c.id, c.name]));
   const heard = (replies.results ?? []).some((r) => r.at > since);

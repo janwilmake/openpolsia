@@ -127,7 +127,7 @@ const ownWay = (own: StripeAccountRow | null, sharing: boolean): boolean =>
  *  invited or handed it, it
  *  isn't set up for a client, it has no rate of its own (Stripe takes the
  *  fee per account), and no live account of its own is in use. */
-const MAY_SHARE = `c.fee_bps IS NULL
+const MAY_SHARE = `c.fee_bps IS NULL AND c.ai_access IS NULL
   AND NOT EXISTS (SELECT 1 FROM company_member WHERE company_id = ?1)
   AND NOT EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?1 AND (accepted_at IS NOT NULL OR (revoked_at IS NULL AND expires_at > ?2)))
   AND NOT EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?1 AND expires_at > ?2)

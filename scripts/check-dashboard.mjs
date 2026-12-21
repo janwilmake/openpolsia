@@ -1118,14 +1118,15 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     check(`${p}: the line that what we learn stays theirs, once, in How we work`, html.split(line).length === 2 && html.indexOf(line) > html.indexOf("<h2>How we work</h2>") && html.indexOf(line) < html.indexOf("<h2>Questions</h2>"));
   }
 
-  // /for/teams (for-teams.ts): one memory for every AI; the waiting-list form and /call; the honest line about bigger rollouts; no prices; in the sitemap
+  // /for/teams (for-teams.ts): the team's skills and apps in every AI, no lock-in; an example apps panel; the waiting-list form and /call; the honest line about bigger rollouts; no prices; in the sitemap
   {
     const tm = m.GUIDE_PAGES["/for/teams"];
     const tmMain = (tm || "").split("<main>")[1]?.split("</main>")[0] || "";
     check(
-      "/for/teams: one memory for every AI; Claude, Grok, Gemini, ChatGPT; the waiting-list form and Talk to us to /call; SSO, audit logs and per-folder rights only as \"talk to us\"; no prices, no Add to Claude; in the sitemap and on both brands",
+      "/for/teams: the team's skills and apps in every AI; the example apps panel (a made-up company); Claude, Grok, Gemini, ChatGPT; the waiting-list form and Talk to us to /call; SSO, audit logs and per-folder rights only as \"talk to us\"; no prices, no Add to Claude; in the sitemap and on both brands",
       !!tm &&
-        tmMain.includes("<h1>One memory for every AI.</h1>") &&
+        tmMain.includes("<h1>Your team's skills and apps. In every AI.</h1>") &&
+        tmMain.includes('class="tm-shotwin"') && tmMain.includes("Apps of Tidewater.") &&
         ["Claude", "Grok", "Gemini", "ChatGPT", "any AI with MCP", "Switch AI and keep everything."].every((t) => tmMain.includes(t)) &&
         tmMain.includes('<form class="join" method="post" action="/waitlist" novalidate>') &&
         tmMain.includes('name="op_hp"') &&
@@ -1135,7 +1136,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
         !/[€$]\d|class="pricing"|connectorUrl|href="\/pricing"/.test(tmMain) &&
         m.SITE_PATHS.includes("/for/teams") &&
         m.sitemapXml().includes("/for/teams</loc>") &&
-        m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("<h1>One memory for every AI.</h1>") &&
+        m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("<h1>Your team's skills and apps. In every AI.</h1>") &&
         !m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("OpenPolsia")
     );
   }

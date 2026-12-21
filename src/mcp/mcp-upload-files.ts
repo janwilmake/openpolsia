@@ -182,8 +182,8 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
     .first<Row>();
   if (!row) return unauthorized("Unknown upload token.");
   if (Number(row.expires_at) <= Date.now()) return unauthorized(`This drop zone expired (they work ${UPLOAD_FILES_TTL_MS / 60_000} minutes): ask Claude for a new one.`);
-  const grant = await usableGrant(env, row.grant_id);
-  if (!grant) return unauthorized("This connection was revoked.");
+  const grant = await usableGrant(env, row.grant_id, row.company_id);
+  if (!grant) return unauthorized("This connection was revoked, or it can't reach this company now.");
   const owned = await companyAccess(env.DB, grant.user_id, row.company_id);
   if (!owned) {
     drop();

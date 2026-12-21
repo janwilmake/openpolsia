@@ -8,7 +8,9 @@
 // path; a refusal for each check of an assertion; whose company and whose
 // account a token reaches; who was removed; off, a lost domain and a handover
 // in the middle of a token; a later sign-in of the same address; the page,
-// the docs, the account's export and deletion.
+// the docs, the account's export and deletion; "Only our organisation's AI"
+// (ai-access.ts): on by the owner's passkey with a live trust, what a
+// person's own connection gets then, off by an admin.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -36,6 +38,9 @@ import { createAuth, emailLinkAuth, googleSignInRedirect } from "../src/platform
 import { deleteAccount, buildExport } from "../src/platform/account";
 import { fileObjects, withFileIndex } from "./file-index-fakes";
 import { stepupFor } from "./stepup-fake";
+import { makeFileLink } from "../src/mcp/mcp-files";
+import { openSocialLink, socialLinkTools } from "../src/capabilities/social/social-link";
+import { shareBlocked } from "../src/capabilities/payments/stripe-owner";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -157,6 +162,7 @@ function connect(userId: string): { token: string; grant: string } {
 
 const doCalls: { company: string; name: string; caller: any }[] = [];
 const notes: { company: string; text: string }[] = [];
+const linksOff: { company: string; previews: boolean }[] = [];
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
@@ -168,7 +174,8 @@ const COMPANY_DO = {
     mcpAppData: async () => ({ cards: [] }),
     mcpAccountNote: async () => {},
     teamNote: async (text: string) => void notes.push({ company: id, text }),
-    teamLinksOff: async () => ({}),
+    teamLinksOff: async (previews: boolean) => (linksOff.push({ company: id, previews }), {}),
+    companySkillFile: async (name: string, path: string) => `# ${id} ${name} ${path}`,
     forgetPerson: async () => 0,
     fetch: async () => Response.json({ ok: true })
   })
@@ -1470,6 +1477,178 @@ await test("review 7: every tool is decided: open to such a connection or closed
   assert.equal(autoRefusesCall("aToolMadeTomorrow"), true);
   const tok = await token("ada@acme-care.com");
   for (const n of AUTO_CLOSED_TOOLS) assert.match((await tool(tok, n, {})).text, /Not with this connection/, n);
+});
+
+// What a connection sees of Acme Care's and Secret Beta's own skills (company-skills.ts)
+const skillsSeen = async (tok: string) => {
+  const listed = await (await rpc(tok, "skills/list")).text();
+  const res = await (await rpc(tok, "resources/list")).text();
+  const got: any = await (await rpc(tok, "skills/get", { uri: "skill://acme-care--care-rules/SKILL.md" })).json();
+  const read: any = await (await rpc(tok, "resources/read", { uri: "skill://acme-care--care-rules/steps.md" })).json();
+  return { acme: [/acme-care-care-rules/.test(listed), /acme-care--care-rules/.test(res), !!got.result?.skill, !!read.result?.contents], beta: /secret-beta-beta-plan/.test(listed) && /secret-beta--beta-plan/.test(res) };
+};
+
+await test("only our organisation's AI: on by the owner's passkey with a live trust only; a person's own connection gets nothing of the company (tools, lists, resources, links); a connection by auto-connect works; a removed trust keeps it; off by an admin", async () => {
+  uncap();
+  if (!live().some((t) => t.company_id === "c1")) await turnOn();
+  const path = `${ORIGIN}/api/company/c1/auto-connect`;
+  const managed = () => q(`SELECT ai_access FROM "company" WHERE id = 'c1'`)[0].ai_access;
+  const page = async (u: string) => (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie(u) } })).text();
+  const asks = () => Number(q(`SELECT COUNT(*) AS n FROM confirmation WHERE json_extract(payload, '$.action') = 'aiAccess'`)[0].n);
+  assert.match(await page("u1"), /role="switch"[^>]*>Only our organisation's AI<\/label>/);
+  assert.doesNotMatch(await page("u2"), /Only our organisation/, "an admin can't turn it on");
+
+  // Without a trust that lets people in: refused, nothing asked
+  run(`UPDATE claude_org_trust SET proof_failed_at = ? WHERE off_at IS NULL AND company_id = 'c1'`, nowIso);
+  const none = await call(path, post(await sessionCookie("u1"), "managed=on"));
+  assert.equal(none.status, 400);
+  assert.match(await none.text(), /Turn auto-connect on first/);
+  assert.equal(asks(), 0);
+  run(`UPDATE claude_org_trust SET proof_failed_at = NULL WHERE off_at IS NULL AND company_id = 'c1'`);
+
+  // Only the owner, only with the passkey check made for it
+  assert.equal((await call(path, post(await sessionCookie("u2"), "managed=on"))).status, 403, "an admin");
+  assert.equal((await call(path, post(await sessionCookie("u3"), "managed=on"))).status, 404, "a member");
+  const r = await call(path, post(await sessionCookie("u1"), "managed=on"));
+  assert.equal(r.status, 303);
+  const id = r.headers.get("location")!.split("/").pop()!;
+  assert.equal(managed(), null, "nothing yet: it waits for the passkey");
+  assert.match(await (await call(`${ORIGIN}/approvals/${id}`, { headers: { cookie: await sessionCookie("u1") } })).text(), /only through your Claude organisation/);
+  assert.match((await confirm(id, { step: "batch", dns: false })).headers.get("location") || "", /verify/, "a batch's check isn't enough");
+  assert.equal(managed(), null);
+  await confirm(id, { dns: false });
+  assert.equal(managed(), "managed", cfRow(id).result);
+  assert.deepEqual(q(`SELECT actor_id, detail FROM company_audit WHERE company_id = 'c1' AND action = 'company.aiAccess'`), [{ actor_id: "u1", detail: "on" }]);
+  assert.ok(notes.some((n) => n.company === "c1" && /turned on "Only our organisation's AI"/.test(n.text)));
+
+  // A person's own connection: refused with why and who to ask, nothing reaches the company
+  const before = doCalls.length;
+  for (const [tok, name, args] of [[owner.token, "whoami", { company: "acme-care" }], [ada.token, "readFile", { company: "acme-care", path: "FIRM.md" }], [owner.token, "team", { company: "acme-care", action: "people" }]] as const) {
+    const t = await tool(tok, name, args as any);
+    assert.equal(t.isError, true, name);
+    assert.match(t.text, /Acme Care works only with its own organisation's AI[\s\S]*ask an admin of Acme Care/, name);
+  }
+  assert.equal(doCalls.slice(before).filter((c) => c.company === "c1").length, 0, "the company's object was never asked");
+  assert.equal((await tool(owner.token, "whoami", { company: "secret-beta" })).isError, false, "the owner's other company works");
+  const listed = (await tool(owner.token, "listCompanies")).data.companies.flatMap((c: any) => [c, ...(c.companies ?? [])]);
+  const acme = listed.find((c: any) => c.id === "c1");
+  assert.deepEqual(Object.keys(acme).sort(), ["closed", "id", "name", "slug"], JSON.stringify(acme));
+  assert.match(acme.closed, /Ask an admin of Acme Care/);
+  assert.ok(listed.find((c: any) => c.id === "c2").current !== undefined, "the other one as before");
+  for (const m of ["resources/list", "skills/list"]) assert.doesNotMatch(await (await rpc(owner.token, m)).text(), /acme-care|Acme Care/, m);
+  // The company's own skills (company-skills.ts): none of a closed one, the other's as before
+  const files = (n: number) => JSON.stringify([{ path: "SKILL.md", size: n, digest: "d" }, { path: "steps.md", size: 1, digest: "e" }]);
+  run(`INSERT INTO company_skill (company_id, name, description, files, updated_at) VALUES ('c1', 'care-rules', 'How Acme answers', ?, ?), ('c2', 'beta-plan', 'How Beta sells', ?, ?)`, files(10), nowIso, files(11), nowIso);
+  assert.deepEqual(await skillsSeen(owner.token), { acme: [false, false, false, false], beta: true });
+  const init: any = await (await rpc(owner.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } })).json();
+  assert.ok(init.result?.instructions, "the instructions still come");
+  // Links it made before: dead now, also an upload's and a secret's
+  const sha = (v: string) => createHash("sha256").update(v).digest("hex");
+  const up = "opup_" + "p".repeat(43);
+  const secret = "opsl_" + "q".repeat(43);
+  run(`INSERT INTO mcp_upload (token_hash, grant_id, company_id, folder, created_at, expires_at) VALUES (?, ?, 'c1', 'x/', ?, ?)`, sha("mcp-upload:" + up), owner.grant, nowIso, Date.now() + 600_000);
+  run(`INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, created_at, expires_at) VALUES (?, ?, 'c1', 'KEY', ?, ?)`, sha("mcp-secret-link:" + secret), owner.grant, nowIso, Date.now() + 600_000);
+  const put = async (p: string) => (await call(ORIGIN + p, { method: "PUT", headers: { "content-type": "text/plain" }, body: "value" })).status;
+  const fileFor = async (g: string) => (await call(await makeFileLink(SECRET, ORIGIN, { c: "c1", g, p: "FIRM.md", e: Date.now() + 600_000 }))).status;
+  assert.deepEqual([await put("/mcp/upload/" + up), await put("/mcp/secret/" + secret), await fileFor(owner.grant)], [403, 403, 404]);
+  assert.equal(await usableGrant(env, owner.grant, "c1"), null);
+  assert.equal((await usableGrant(env, owner.grant, "c2"))?.id, owner.grant, "for another company it is as it was");
+  assert.equal((await usableGrant(env, owner.grant))?.id, owner.grant);
+
+  // A colleague's connection by the company's Claude organisation: served as before
+  const tok = await token("new.person@acme-care.com");
+  assert.equal((await tool(tok, "whoami")).isError, false);
+  assert.ok(!("closed" in (await tool(tok, "listCompanies")).data.companies[0]));
+  assert.deepEqual(await skillsSeen(tok), { acme: [true, true, true, true], beta: false }, "its company's skills, only those");
+  const [g] = q(`SELECT g.id FROM mcp_grant g JOIN "user" u ON u.id = g.user_id WHERE u.email = 'new.person@acme-care.com' AND g.client_id = ? AND g.revoked_at IS NULL`, AUTO_CLIENT_ID);
+  assert.equal((await usableGrant(env, g.id, "c1"))?.id, g.id);
+  assert.notEqual(await fileFor(g.id), 404, "its file link isn't refused for this");
+
+  // The trust goes: the rule stays, and the page says nobody's AI reaches it
+  const tid = q(`SELECT id FROM claude_org_trust WHERE off_at IS NULL AND company_id = 'c1'`)[0].id;
+  assert.equal((await call(path, post(await sessionCookie("u1"), `off=${tid}`))).status, 303);
+  assert.equal(managed(), "managed");
+  assert.equal((await tool(owner.token, "whoami", { company: "acme-care" })).isError, true);
+  assert.match(await page("u2"), /checked onchange="this\.form\.submit\(\)">Only our organisation's AI<\/label><span class="hint" id="ai-access-line">On, but no Claude organisation lets anyone in now/);
+  // ... and while auto-connect itself is off, an admin still turns it off
+  env.EMA_FROM = "";
+  assert.match(await page("u2"), /Only our organisation/);
+  assert.equal((await call(path, post(await sessionCookie("u2"), "managed=off"))).status, 303, "an admin");
+  env.EMA_FROM = ON;
+  assert.equal(managed(), null);
+  assert.deepEqual(q(`SELECT actor_id, detail FROM company_audit WHERE company_id = 'c1' AND action = 'company.aiAccess' ORDER BY id`), [{ actor_id: "u1", detail: "on" }, { actor_id: "u2", detail: "off" }]);
+  assert.equal((await tool(owner.token, "whoami", { company: "acme-care" })).isError, false, "a person's own works again");
+  assert.notEqual(await put("/mcp/secret/" + secret), 403);
+  assert.notEqual(await fileFor(owner.grant), 404);
+  assert.equal((await call(path, post(await sessionCookie("u1"), "managed=on"))).status, 400, "no trust now: not on again");
+  await turnOn();
+});
+
+await test("only our organisation's AI, review: a social link leaves the company out; not while it sells through the owner's Stripe account, nor starts to; previews rotate; routine events go at once when off; earlier ideas about it left out; every link with a company asks", async () => {
+  uncap();
+  if (!live().some((t) => t.company_id === "c1")) await turnOn();
+  const path = `${ORIGIN}/api/company/c1/auto-connect`;
+  const managed = () => q(`SELECT ai_access FROM "company" WHERE id = 'c1'`)[0].ai_access;
+  const turnOnManaged = async () => {
+    const r = await call(path, post(await sessionCookie("u1"), "managed=on"));
+    assert.equal(r.status, 303);
+    await confirm(r.headers.get("location")!.split("/").pop()!, { dns: false });
+    assert.equal(managed(), "managed");
+  };
+  // Not while it sells through its owner's own Stripe account: the card says why
+  run(`INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text) VALUES ('c1', 'acct_owner', 'u1', ?, 'x')`, nowIso);
+  const shared = await call(path, post(await sessionCookie("u1"), "managed=on"));
+  assert.equal(shared.status, 400);
+  assert.match(await shared.text(), /Move this company to its own Stripe account first/);
+  assert.match(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /role="switch"[^>]*disabled[^>]*>Only our organisation's AI<\/label><span class="hint" id="ai-access-line">Move this company to its own Stripe account first/);
+  run(`DELETE FROM stripe_shared_company WHERE company_id = 'c1'`);
+  // ... and while it is on, a company can't start to (MAY_SHARE)
+  assert.equal(await shareBlocked(DB, "c2"), false, "Secret Beta may share");
+  run(`UPDATE "company" SET ai_access = 'managed' WHERE id = 'c2'`);
+  assert.equal(await shareBlocked(DB, "c2"), true);
+  run(`UPDATE "company" SET ai_access = NULL WHERE id = 'c2'`);
+
+  // On: the repos' links and the preview addresses rotate
+  linksOff.length = 0;
+  run(`INSERT INTO social_link (id, user_id, grant_id, companies, networks, created_at, expires_at) VALUES ('sl_review', 'u1', ?, '["c1","c2"]', '["bluesky"]', ?, ?)`, owner.grant, nowIso, Date.now() + 86400_000);
+  run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at, last_result, blocked_until) VALUES ('c1', 'email', 't1', 'x', ?, ?, ?, NULL, NULL), ('c1', 'signup', 't2', 'x', ?, ?, ?, 'waiting: this company holds customer data, and so on', ?)`, owner.grant, nowIso, nowIso, owner.grant, nowIso, nowIso, new Date(Date.now() + 3600_000).toISOString());
+  run(`INSERT INTO idea (id, user_id, company_id, email_id, code, token_hash, lang, kind, title, pitch, prompt, sent_at) VALUES ('id1', 'u1', 'c1', 'e1', 'K001', 'h-id1', 'en', 'fix', 'Acme idea', 'p', 'p', ?), ('id2', 'u1', 'c2', 'e1', 'K002', 'h-id2', 'en', 'fix', 'Beta idea', 'p', 'p', ?)`, nowIso, nowIso);
+  await turnOnManaged();
+  assert.deepEqual(linksOff, [{ company: "c1", previews: true }]);
+
+  // A social link made by the owner's own AI: the company is off it, the rest stays
+  const open = (await openSocialLink(DB, "sl_review")) as any;
+  assert.deepEqual(JSON.parse(open.companies), ["c2"]);
+  assert.equal(((await openSocialLink(DB, "sl_review", "c1")) as any).status, 403);
+  assert.ok(!("error" in ((await openSocialLink(DB, "sl_review", "c2")) as any)));
+  // ... and a new one can't name it, nor take it by default
+  const ctxFor = (grantId: string) => ({ env, db: DB, mcp: { userId: "u1", grantId, origin: ORIGIN } }) as any;
+  const made: any = await (socialLinkTools(ctxFor(owner.grant)).socialLink as any).execute({ companies: ["acme-care"], networks: ["bluesky"] }, {});
+  assert.match(made.error, /Acme Care works only with its own organisation's AI/);
+  const byDefault: any = await (socialLinkTools(ctxFor(owner.grant)).socialLink as any).execute({ networks: ["bluesky"] }, {});
+  assert.equal(byDefault.error, undefined, JSON.stringify(byDefault));
+  assert.deepEqual(JSON.parse(q(`SELECT companies FROM social_link WHERE id != 'sl_review' ORDER BY created_at DESC LIMIT 1`)[0].companies), ["c2"]);
+
+  // A routine trigger waits while it is on; off: it goes at the next run, not in an hour
+  run(`UPDATE routine_trigger SET last_result = 'waiting: this company takes only its own organisation''s AI, and the connection that set this trigger isn''t one', blocked_until = ? WHERE event = 'email'`, new Date(Date.now() + 3600_000).toISOString());
+
+  // Earlier ideas about it aren't in the daily ideas of a connection it refuses
+  const ideas = await tool(owner.token, "dailyIdeas", {});
+  assert.equal(ideas.isError, false, ideas.text);
+  assert.deepEqual(ideas.data.earlierIdeas.map((i: any) => i.title), ["Beta idea"]);
+  assert.ok(ideas.data.leftOut.includes("Acme Care"));
+
+  // Every link a connection left that names its company asks with it; the
+  // ones without are what a signed-in person decides in the browser
+  const one = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && /\busableGrant\(env, [\w.]+\)/.test(readFileSync(join(ROOT, "src", f), "utf8")));
+  assert.deepEqual(one.sort(), ["capabilities/payments/stripe-approval-link.ts", "mcp/attest.ts", "mcp/mcp-members.ts", "platform/approvals.ts", "platform/connect-setup.ts"], "a link a connection made for a company: usableGrant(env, grant, company)");
+
+  assert.equal((await call(path, post(await sessionCookie("u2"), "managed=off"))).status, 303);
+  assert.deepEqual(q(`SELECT event, blocked_until FROM routine_trigger WHERE company_id = 'c1' ORDER BY event`).map((r) => [r.event, !!r.blocked_until]), [["email", false], ["signup", true]]);
+  assert.deepEqual(JSON.parse(((await openSocialLink(DB, "sl_review")) as any).companies), ["c1", "c2"], "off: back on the link");
+  assert.deepEqual(await skillsSeen(owner.token), { acme: [true, true, true, true], beta: true }, "off: its skills again");
+  run(`DELETE FROM routine_trigger WHERE company_id = 'c1'`);
+  run(`DELETE FROM idea WHERE id IN ('id1', 'id2')`);
 });
 
 await test("the database fails: nothing is given", async () => {

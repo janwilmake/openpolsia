@@ -32,6 +32,7 @@ import { isSharedMailDomain, sendPlatformEmail } from "../capabilities/email/mai
 import { recordAudit } from "./audit";
 import { companyBrand } from "./brand";
 import { reserveDailyLimit } from "./caps";
+import { attestationMissing } from "./attest-check";
 import { attestText, customerDataSince } from "./customer-data";
 import { CODE_MS, codeInDns, dropCode, newCode, putCode, type DomainCode } from "./domain-proof";
 import { b64url, sha256Hex } from "./encode";
@@ -384,6 +385,20 @@ export async function trustsOf(env: AutoConnectEnv, issuer: string): Promise<Tru
   return (results ?? []).filter((t) => autoConnectFor(env, t.company_id)).map(({ good, ...t }) => ({ ...t, suspended: !good || !!domainProblem(t.domain) }));
 }
 
+/** How many of the company's trusts let people in now (on, held by its
+ *  owner, the domain shown to be the company's): "Only our organisation's
+ *  AI" (ai-access.ts) is turned on only with one, else nobody's AI would reach it */
+export async function liveTrusts(env: AutoConnectEnv, companyId: string): Promise<number> {
+  if (!autoConnectFor(env, companyId)) return 0;
+  try {
+    const { results } = await env.DB.prepare(`SELECT t.domain FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.company_id = ? AND ${HELD} AND ${FRESH} LIMIT ${TRUSTS_MAX}`).bind(companyId).all<{ domain: string }>();
+    return (results ?? []).filter((t) => !domainProblem(t.domain)).length;
+  } catch (e) {
+    if (isMissing(e)) return 0;
+    throw e;
+  }
+}
+
 /** May this connection by auto-connect be used now: it is on for the company,
  *  the trust stands and its domain is shown to be the company's, and the
  *  person, with an address on it, is still in the company. One query, on every call, and where
@@ -402,10 +417,14 @@ export async function autoConnectHolds(env: AutoConnectEnv, grant: { id: string;
 
 /** grants.ts liveGrant for what a connection left behind (an upload, secret,
  *  file or social link, a confirm link): one by auto-connect only while it
- *  still holds, as on every MCP request. */
-export async function usableGrant(env: AutoConnectEnv, grantId: string): Promise<Grant | null> {
+ *  still holds, as on every MCP request. With the link's company: not when
+ *  that company takes only its own organisation's AI and this connection
+ *  isn't one (ai-access.ts), asked now, as on every call. */
+export async function usableGrant(env: AutoConnectEnv, grantId: string, companyId?: string | null): Promise<Grant | null> {
   const g = await liveGrant(env.DB, grantId);
-  return g && isAutoGrant(g) && !(await autoConnectHolds(env, g)) ? null : g;
+  if (!g || (isAutoGrant(g) && !(await autoConnectHolds(env, g)))) return null;
+  const no = companyId ? await attestationMissing(env.DB, g.id, companyId) : null;
+  return no && !("since" in no) ? null : g;
 }
 
 // ---------- Who left or was removed ----------
@@ -484,6 +503,10 @@ export interface AutoConnectView {
   blocked: string[];
   /** The company's domains here, to suggest */
   domains: string[];
+  /** "Only our organisation's AI" is on (ai-access.ts; false before migration 0187) */
+  managed: boolean;
+  /** It sells through its owner's own Stripe account: that switch can't go on */
+  sharing: boolean;
 }
 /** null: before migration 0162 */
 export async function autoConnectView(db: D1Database, companyId: string): Promise<AutoConnectView | null> {
@@ -506,7 +529,12 @@ export async function autoConnectView(db: D1Database, companyId: string): Promis
       .prepare(`SELECT person FROM team_block WHERE company_id = ?1 AND person NOT LIKE 'sha256:%' AND person NOT IN (SELECT lower(u.email) FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?1) ORDER BY at DESC LIMIT 100`)
       .bind(companyId)
       .all<{ person: string }>();
-    return { trusts: (trusts.results ?? []).map((t) => ({ ...t, proven: !!t.proven })), joined, blocked: (blocked.results ?? []).map((b) => b.person), domains: await knownDomains(db, companyId) };
+    const managed = await db
+      .prepare(`SELECT ai_access FROM "company" WHERE id = ?`)
+      .bind(companyId)
+      .first<{ ai_access: string | null }>()
+      .then((r) => r?.ai_access === "managed", (e) => (isMissing(e) ? false : Promise.reject(e)));
+    return { trusts: (trusts.results ?? []).map((t) => ({ ...t, proven: !!t.proven })), joined, blocked: (blocked.results ?? []).map((b) => b.person), domains: await knownDomains(db, companyId), managed, sharing: await isSharing(db, companyId) };
   } catch (e) {
     if (isMissing(e)) return null;
     throw e;
