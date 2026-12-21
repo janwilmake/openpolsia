@@ -40,7 +40,9 @@ import { build, type Metafile } from "esbuild";
 // regionEnv, 6 to 7 KB
 // (21 Dec 2026: app files with an ETag and a 304, file-tag.ts, 1 KB; the
 // texts of a budget alert, budget-alert.ts, went behind late(): 5 KB less)
-const MAX_FIRST_KB = 1325;
+// 1326: EU hosting on (22 Dec 2026, #864): deployApp's jurisdiction note per
+// region (apps.ts, already in this part) and the apps' region getter, 1 KB
+const MAX_FIRST_KB = 1326;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 const MAX_DOOR_KB = 380;
