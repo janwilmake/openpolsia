@@ -2964,7 +2964,7 @@ export async function remindRegistrantConfirm(env: Env, now = Date.now()): Promi
       [
         `When ${row.domain} was registered, Cloudflare (the registrar) emailed ${to ? to : "the registrant's address"} a link to confirm that address. The rules for these domains (ICANN) ask it within 15 days: if it isn't clicked by ${day(by)}, Cloudflare suspends the domain, and the website and email on it stop until it is.`,
         `Look for an email from Cloudflare about verifying the registrant's contact details${to && row.registrant_email ? " (your client gets it)" : ""}, also in spam, and click the link in it.`,
-        "Already clicked it? Then there is nothing to do: we can't see the click, so we remind you anyway. Can't find the email? Reply to this one and we have it sent again."
+        "Already clicked it? Then there is nothing to do: we can't see the click, so we remind you anyway. Can't find the email? Write to support@firmkit.ai and we have it sent again."
       ],
       `domain-registrant-confirm-${row.id}-${remind}`
     ).catch(() => false);
@@ -2978,35 +2978,44 @@ export async function remindRegistrantConfirm(env: Env, now = Date.now()): Promi
   return sent;
 }
 
-/** A domain Cloudflare (or Openprovider) has just suspended: we hear of it,
- *  and the company's owner is told what it means and what to do. Once per
- *  suspension (the status as stored before this read). */
+/** A domain the registrar reports suspended: the company's owner is told
+ *  what it means and what to do, and we hear of it, once per suspension
+ *  (billing_notice; claimed, and given back when the email wasn't sent, so
+ *  the next read tries again; cleared when it is active again). */
 async function toldSuspended(env: Env, row: RegRow, now: number): Promise<void> {
   if (row.sandbox === 1) return;
-  const fresh = !!row.registered_at && now - Date.parse(row.registered_at) < (REGISTRANT_CONFIRM_DAYS + 30) * DAY && !row.imported_at;
+  const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
+  if (!owner) return;
+  const kind = "domain_suspended";
+  const claimed = await env.DB.prepare(`INSERT OR IGNORE INTO billing_notice (user_id, kind, period, sent_at) VALUES (?, ?, ?, ?)`)
+    .bind(owner.user_id, kind, row.id, nowIso(now))
+    .run()
+    .catch(() => null);
+  if (!claimed?.meta?.changes) return;
+  const fresh = !!row.registered_at && now - Date.parse(row.registered_at) < (REGISTRANT_CONFIRM_DAYS + 30) * DAY && !row.imported_at && !atOpenprovider(row.domain);
   await alertOwner(
     env,
     `domain_suspended:${row.id}`,
     `Domain ${row.domain} is suspended at ${registrarOf(row.domain)}`,
-    `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}) has status suspended.${fresh && !atOpenprovider(row.domain) ? " Most likely the registrant didn't confirm their address in 15 days: resend the verification email from the registrar's dashboard for this domain." : ""}</p>`,
+    `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}) has status suspended.${fresh ? " Most likely the registrant didn't confirm their address in 15 days: resend the verification email from the registrar's dashboard for this domain." : ""}</p>`,
     DAY
-  );
-  const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
-  if (!owner) return;
+  ).catch(() => null);
   const to = registrantAddress(row);
-  await emailFounder(
+  const ok = await emailFounder(
     env,
     { ...row, user_id: owner.user_id },
     `${row.domain} is suspended by the registrar`,
     [
       `${registrarOf(row.domain)}, the registrar, has suspended ${row.domain}: the website and email on it don't work until this is solved.`,
-      fresh && !atOpenprovider(row.domain)
-        ? `Most likely the link in their email to ${to || "the registrant's address"} wasn't clicked within 15 days. If you still have that email, click the link: the domain usually works again within hours. Otherwise reply to this email and we have it sent again.`
-        : "Reply to this email and we look into it with the registrar.",
+      fresh
+        ? `Most likely the link in their email to ${to || "the registrant's address"} wasn't clicked within 15 days. If you still have that email, click the link: the domain usually works again within hours. Otherwise write to support@firmkit.ai and we have it sent again.`
+        : "Write to support@firmkit.ai and we look into it with the registrar.",
       "Nothing is lost: the domain stays registered to you."
     ],
     `domain-suspended-${row.id}-${nowIso(now).slice(0, 10)}`
   ).catch(() => false);
+  // Not sent (the day's email cap, Resend): the next read tries again
+  if (!ok) await env.DB.prepare(`DELETE FROM billing_notice WHERE user_id = ? AND kind = ? AND period = ?`).bind(owner.user_id, kind, row.id).run().catch(() => null);
 }
 
 /** An end date this much later is a renewal, less a date that shifted (domain-openprovider.ts) */
@@ -3046,8 +3055,9 @@ export async function refreshRegistrations(env: Env, now = Date.now(), limit = 5
       )
         .bind(isoOf(r.expires_at), row.auto_renew_off_at ? 0 : typeof r.auto_renew === "boolean" ? (r.auto_renew ? 1 : 0) : null, r.status || null, state, at, row.id, row.sandbox !== 1 && atOpenprovider(row.domain) ? 1 : 0)
         .run();
-      // Just suspended (it wasn't at the last read): we and the owner hear of it
-      if (r.status === "suspended" && row.cf_status !== "suspended") await toldSuspended(env, row, now).catch((e) => console.error("domain suspended: not told", String(e).slice(0, 120)));
+      // Suspended: we and the owner hear of it, once per suspension; active again: a later one is told again
+      if (r.status === "suspended") await toldSuspended(env, row, now).catch((e) => console.error("domain suspended: not told", String(e).slice(0, 120)));
+      else if (r.status && row.cf_status === "suspended") await env.DB.prepare(`DELETE FROM billing_notice WHERE kind = 'domain_suspended' AND period = ?`).bind(row.id).run().catch(() => null);
       // The founder turned auto-renew off, Cloudflare still says on (the
       // change didn't stick): again, until it does; never charged meanwhile
       if (row.auto_renew_off_at && r.auto_renew !== false && state === "registered") await setAutoRenew(env, row.sandbox === 1, row.domain, false);

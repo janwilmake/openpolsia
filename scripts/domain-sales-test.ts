@@ -3508,6 +3508,16 @@ await test("Cloudflare's own confirm link: the owner is reminded on day 7 and da
   assert.equal(emails.filter((m) => m.to === "owner@op.example" && /is suspended at Cloudflare/.test(m.subject)).length, 1, "we hear of it");
   await refreshRegistrations(env);
   assert.equal(emails.filter((m) => /is suspended by the registrar/.test(m.subject)).length, 1, "once per suspension");
+  // Active again, then suspended again later: told again
+  cf.registrations.set("confirm.com", { ...cf.registrations.get("confirm.com"), status: "active" });
+  db.prepare(`UPDATE domain_registration SET checked_at = NULL`).run();
+  await refreshRegistrations(env);
+  cf.registrations.set("confirm.com", { ...cf.registrations.get("confirm.com"), status: "suspended" });
+  db.prepare(`UPDATE domain_registration SET checked_at = NULL`).run();
+  db.prepare(`DELETE FROM daily_cap`).run();
+  await refreshRegistrations(env);
+  assert.equal(emails.filter((m) => /is suspended by the registrar/.test(m.subject)).length, 2, "a new suspension");
+  assert.ok(!emails.some((m) => /Reply to this/.test(m.text) && /suspended|Cloudflare's link/.test(m.subject)), "no promise to read replies");
 });
 
 await test("imported with --auto-renew off: the owner still gets the email before the end, once; turned off here later by the founder: none", async () => {
