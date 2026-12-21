@@ -47,7 +47,8 @@
 //   paid (apps.ts cpuOf). The same key in openpolsia.json.
 //
 // "jurisdiction" on a D1 database or R2 bucket is refused (NO_JURISDICTION):
-// nothing here is pinned to a region yet (research/eu-storage.md).
+// an app can't pin its own data to a region. An EU company's apps keep their
+// data in the EU anyway (research/eu-region.md); the others' nowhere yet.
 //
 // The result is stored with the version (app_version.config): a version
 // deployed before this existed has none and is served as before. Other
@@ -364,7 +365,7 @@ export function parseKv(raw: unknown, file: string, wrangler: boolean): { value:
 /** Why a "jurisdiction" is refused: ignoring it would store data where the
  *  app asked not to. Said of D1 and R2 here, of Durable Objects by the
  *  runtime (app-runtime.ts __noJurisdiction). */
-const NO_JURISDICTION = "OpenPolsia can't keep data in one region yet, so it would be stored without that guarantee. Remove it only if the founder accepts that; otherwise keep this app where it is.";
+const NO_JURISDICTION = `In an EU company (made by a founder in Europe from 22 December 2026), apps' data is stored only in the EU already: "eu" is fine to remove. Other companies can't keep data in one region yet, so it would be stored without that guarantee: remove it only if the founder accepts that; otherwise keep this app where it is.`;
 function jurisdictionError(b: unknown, what: string, file: string): string | null {
   const j = isPlainObject(b) ? b.jurisdiction : undefined;
   if (j === undefined || j === null || j === "") return null;

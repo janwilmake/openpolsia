@@ -992,7 +992,7 @@ await test("every entry point routes env.FILES (regionEnv), and FILES_EU is read
   assert.deepEqual(bad, []);
 });
 
-await test("EU_REGION_FROM off in this release (routing first), and the public texts say what it says: /security, the DPA, the sub-processor list", () => {
+await test("EU_REGION_FROM in prod's vars, and the public texts say what it says: /security, the DPA, the sub-processor list; once on, each text names its date", () => {
   const prod = JSON.parse(read("wrangler.json")).env.prod.vars;
   assert.ok("EU_REGION_FROM" in prod, "set in prod's vars (empty: off)");
   const on = Number.isFinite(Date.parse(String(prod.EU_REGION_FROM || "")));
@@ -1004,6 +1004,13 @@ await test("EU_REGION_FROM off in this release (routing first), and the public t
   assert.equal(/<td>EU-only storage<\/td><td>Not yet/.test(security), !on, "/security's \"Not yet\"");
   assert.equal(/We don't offer EU-only storage yet/.test(dpa), !on, "the DPA §9");
   assert.equal(/EU companies/.test(cloudflare), on, "Cloudflare's region in the sub-processor list");
+  if (!on) return;
+  // The day it is on from, as the texts say it ("22 December 2026"), in every copy
+  const from = new Date(Date.parse(prod.EU_REGION_FROM));
+  const day = `${from.getUTCDate()} ${from.toLocaleString("en-GB", { month: "long", timeZone: "UTC" })} ${from.getUTCFullYear()}`;
+  for (const f of ["public/security.html", "public/dpa.html", "skills/compliance-pack/SKILL.md", "src/capabilities/hosting/app-config.ts", "src/capabilities/hosting/apps.ts"]) {
+    assert.ok(read(f).includes(`from ${day}`), `${f} says "from ${day}"`);
+  }
 });
 
 await test("wrangler.json binds FILES_EU in the EU jurisdiction, in the top level (dev) and in production", () => {

@@ -691,6 +691,8 @@ export function whoamiTool(ctx: ToolContext) {
         ...(identityNow ? { companyIdentity: { ...identityNow, missing: missingFields(identityNow) } } : {}),
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
         ...(timeZone ? { timeZone } : {}),
+        // An EU company (research/eu-region.md), for the compliance-pack skill
+        ...(apps?.region === "eu" ? { region: "EU: this company's own data, app databases and files are stored only in the EU" } : {}),
         stage,
         // What it is, its stage, KPIs and this week's momentum (company-context.ts)
         context: contextShown(context.get(ctx.companyId)),
