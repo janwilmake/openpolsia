@@ -152,7 +152,7 @@ export async function settleAgentPurchase(db: D1Database, id: string, status: "c
 
 /** The receipt for a charged purchase, once (claimed on the row), from
  *  the owner's brand. True when it was sent now. */
-export async function sendReceipt(env: Pick<Env, "DB" | "RESEND_API_KEY">, id: string, o: { card?: string | null; companyName?: string; now?: number } = {}): Promise<boolean> {
+export async function sendReceipt(env: Pick<Env, "DB" | "RESEND_API_KEY">, id: string, o: { card?: string | null; companyName?: string; now?: number; vatCents?: number } = {}): Promise<boolean> {
   const claimed = await env.DB.prepare(`UPDATE agent_purchase SET receipt_at = ? WHERE id = ? AND status = 'charged' AND receipt_at IS NULL RETURNING user_id, what, cents, paid_with, created_at`)
     .bind(nowIso(o.now), id)
     .first<{ user_id: string; what: string; cents: number; paid_with: string | null; created_at: string }>();
@@ -167,11 +167,12 @@ export async function sendReceipt(env: Pick<Env, "DB" | "RESEND_API_KEY">, id: s
     env.RESEND_API_KEY,
     {
       to: u.email,
-      subject: `Receipt: ${claimed.what}, ${usdText(claimed.cents)}`,
+      subject: `Receipt: ${claimed.what}, ${usdText(claimed.cents + (o.vatCents || 0))}`,
       text: [
         "Hi,",
         "",
-        `Your AI bought ${claimed.what}${o.companyName ? ` for ${o.companyName}` : ""}: ${usdText(claimed.cents)}, paid ${how}.`,
+        `Your AI bought ${claimed.what}${o.companyName ? ` for ${o.companyName}` : ""}: ${o.vatCents ? `${usdText(claimed.cents)} + ${usdText(o.vatCents)} VAT = ${usdText(claimed.cents + o.vatCents)}` : usdText(claimed.cents)}, paid ${how}.`,
+        ...(o.vatCents ? ["Your limits count the price without VAT."] : []),
         "",
         `This month you spent ${usdText(limits.spentCents)} of your ${usdText(limits.monthCents)} monthly limit. One purchase by your AI may be at most ${usdText(limits.purchaseCents)}; above that, you confirm it yourself.`,
         "To change the limits, ask your AI (walletSettings limits) and confirm the link it gives you. Not you? Reply to this email.",
