@@ -230,6 +230,7 @@ export const CAPABILITIES: Capability[] = [
     ],
     faq: [
       ["Can it buy a domain for me?", "Yes: your AI checks a name with <code>domainStatus</code>, you confirm the owner's email address, pay the registrar's price plus 10% a year, and it is registered in your name and put on your website. Or bring a domain you own, at any provider."],
+      ["Can I get a .si domain?", 'Yes, also from outside Slovenia. <a href="/si-domain">The rules and the price</a>.'],
       ["My domain is at Cloudflare", "Then Connect with Cloudflare sets the records for you."],
       ["Why isn't my domain working yet?", "Ask your AI to check it: <code>domainStatus</code> says what DNS shows now and what to change."]
     ]
