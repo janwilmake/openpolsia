@@ -848,7 +848,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/for/makers", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/for/makers", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/si-domain"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -1174,6 +1174,15 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       (saleIn("US", 1000, 0).ad.fee - saleIn("US", 1000, 0).etsy.fee).toFixed(2) === "100.00" && saleIn("NL", 2, 0).own.fee.toFixed(2) === "0.30" &&
       feesOf(saleIn("GB", 0, 0)) === "0.00 0.00 0.00 0.00" && mk.includes(m.MAKER_SALE_JS),
     feesOf(us)
+  );
+  // /si-domain (si-domain.ts): the registry's rules with its own links, our price from one constant, when not to pick it
+  const si = m.GUIDE_PAGES["/si-domain"];
+  check(
+    "/si-domain: links Register.si's terms, names our registrar, says when .si is the wrong choice; in the sitemap; linked from /domains",
+    ["https://www.register.si/en/general-terms/", "Openprovider", "When is .si the wrong choice?", "1 year at a time"].every((t) => si.includes(t)) &&
+      /\$\d+\.\d\d a year/.test(si) &&
+      m.SITE_PATHS.includes("/si-domain") &&
+      m.GUIDE_PAGES["/domains"].includes('href="/si-domain"')
   );
   // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
   const cof =m.GUIDE_PAGES["/cofounder"];

@@ -325,7 +325,8 @@ await test("off (EMA_FROM empty, not a time, or later): not advertised, not take
   assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Claude team/);
   assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/);
   const vars = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars;
-  assert.deepEqual([vars.EMA_FROM, vars.EMA_COMPANIES], ["", ""], "a deploy changes nothing");
+  // Live for one company only (Hyre, 21 Dec 2026): never "*" without a decision
+  assert.deepEqual([vars.EMA_FROM, vars.EMA_COMPANIES], ["2026-12-21T00:00:00Z", "5ca2b6bc-3a8b-42d0-ad47-a7cbecdcc9f5"], "a deploy turns it on for no one else");
 });
 
 await test("on: the metadata has the grant type and the ID-JAG profile; the rest as it was", async () => {
