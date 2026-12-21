@@ -66,7 +66,7 @@ ${hero({
   chip: `<span class="tile">${icon("files")}</span><span>For teams</span><span class="plus">·</span><span class="us">${MARK}OpenPolsia</span>`,
   h1: "Your team's skills and apps. In every AI.",
   lead,
-  bullets: ["No lock-in to one AI or one subscription", "Everyone signs in with their own account", "Data stored in the EU for founders in Europe"],
+  bullets: ["No lock-in to one AI or one subscription", "Everyone signs in with their own account", "New companies' data in the EU, for founders in Europe"],
   ctas: `${joinForm("yourcompany.com")}<a class="btn btn-o" href="/call">Talk to us${icon("arrow")}</a>`,
   hint: "Paste your company's website to join the waiting list.",
   visual: ""
