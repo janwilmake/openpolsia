@@ -533,6 +533,44 @@ await test("third review F2, refunds after a month is frozen: added up per month
   assert.equal(stateText(m), "revised: later refunds", "the page says so");
 });
 
+await test("a payment the month never counted: a SEPA debit of 31 October, still pending when October closed, then paid and refunded (or disputed), leaves October as it was; a counted payment refunded later still counts", async () => {
+  const oct = at(2026, 10, 20);
+  accounts.acct_sepa = { ...blank(), charges: Array.from({ length: 8 }, (_, i) => charge({ cus: "cus_s" + i, amount: 10000, created: oct })) };
+  const a = accounts.acct_sepa;
+  // A bank debit as Stripe has it while it is with the bank: pending, not
+  // paid, its balance transaction already made (pending) on the 31st
+  const sepa = (cus: string) => {
+    const ch: any = charge({ cus, amount: 10000, created: Date.UTC(2026, 9, 31, 18) / 1000, fp: null });
+    Object.assign(ch, { status: "pending", paid: false, payment_method_details: { type: "sepa_debit", sepa_debit: { bank_code: "37040044", country: "DE", fingerprint: "SEPAFP" + cus, last4: "3000" } } });
+    ch.balance_transaction = { ...ch.balance_transaction, status: "pending" };
+    a.charges.push(ch);
+    return ch;
+  };
+  const refundMe = sepa("cus_sepa1");
+  const disputeMe = sepa("cus_sepa2");
+  const run = (day: number, frozen: any) => computeRevenue({ slug: "s", sources: [{ account: "acct_sepa", its: null }], get: fakeGet, nowMs: Date.UTC(2026, 10, day, 7), frozen });
+  const n11 = await run(11, null);
+  const october = month(n11.statement, "2026-10");
+  assert.equal(october.state, "closed");
+  assert.deepEqual(october.revenue, { kind: "rounded", amount: 80000, text: "€800" }, "the pending debits not counted");
+  assert.deepEqual(n11.frozen!.uncounted, { [refundMe.id]: "2026-10", [disputeMe.id]: "2026-10" }, "kept as not counted");
+  // Paid on the 12th, refunded in full on the 13th (€100: 12.5% of €800); the other disputed and lost
+  for (const ch of [refundMe, disputeMe]) Object.assign(ch, { status: "succeeded", paid: true, balance_transaction: { ...ch.balance_transaction, status: "available" } });
+  refund(a, refundMe, 10000, Date.UTC(2026, 10, 13, 9) / 1000);
+  disputeMe.disputed = true;
+  a.disputes.push({ id: "dp_" + ++seq, object: "dispute", charge: disputeMe.id, status: "lost", amount: 10000, currency: "eur", created: Date.UTC(2026, 10, 13, 10) / 1000 });
+  const n14 = await run(14, n11.frozen);
+  assert.deepEqual(month(n14.statement, "2026-10"), october, "exact, not revised");
+  assert.equal(n14.frozen!.months["2026-10"].later, 0);
+  assert.deepEqual(n14.frozen!.disputes, {}, "its dispute not followed");
+  assert.deepEqual(n14.frozen!.uncounted, n11.frozen!.uncounted, "still known on later runs");
+  // The control: a payment October counted, refunded €100 later: it counts, past 10%: revised
+  refund(a, a.charges[0], 10000, Date.UTC(2026, 10, 14, 9) / 1000);
+  const n15 = await run(15, n14.frozen);
+  assert.equal(n15.frozen!.months["2026-10"].later, 10000, "only the counted one");
+  assert.equal(month(n15.statement, "2026-10").revised, true);
+});
+
 await test("fourth check 2, a won dispute never counts as a later refund: open ones are read again each run, a won one is taken back out", async () => {
   const nov = at(2026, 11, 20);
   accounts.acct_won = { ...blank(), charges: Array.from({ length: 8 }, (_, i) => charge({ cus: "cus_w" + i, amount: 10000, created: nov })) };

@@ -181,6 +181,12 @@ export interface RevenueFrozen {
    *  froze or opened after: read again each run until they end; only lost
    *  ones count as later (won: taken back out) */
   disputes?: Record<string, { account: string; month: string; amount: number; status: string }>;
+  /** Payments of frozen months that weren't counted when the month froze
+   *  (pending, as a bank debit can be, or not captured yet), id to month:
+   *  their later refunds and disputes don't change a month that never had
+   *  them. A pending debit has a balance transaction already (Stripe makes
+   *  it when the payment goes to the bank), so its time can't tell */
+  uncounted?: Record<string, string>;
   mrr: { month: string; shown: RevenueStatement["mrr"]; notInMrr: number; paused: number } | null;
 }
 
@@ -448,6 +454,8 @@ export async function computeRevenue(o: {
   const frozen: RevenueFrozen = { currency, since, adjustedTo: kept?.adjustedTo ?? nowSec, months: {}, mrr: kept?.mrr ?? null, disputes: {} };
   for (const m of months) if (kept?.months[m]) frozen.months[m] = { ...kept.months[m], parts: { ...kept.months[m].parts }, later: kept.months[m].later ?? 0 };
   for (const [id, d] of Object.entries(kept?.disputes ?? {})) if (frozen.months[d.month]) frozen.disputes![id] = { ...d };
+  frozen.uncounted = {};
+  for (const [id, m] of Object.entries(kept?.uncounted ?? {})) if (frozen.months[m]) frozen.uncounted[id] = m;
   // MRR shown this month already (then turned off and on, or another
   // currency): taken again, it would tell this month's change; a range
   const mrrRanged = !frozen.mrr && (o.mrrMonth === current || o.frozen?.mrr?.month === current);
@@ -469,6 +477,8 @@ export async function computeRevenue(o: {
   let paused = 0;
   let paidChecks = 0;
   const openDisputes: { id: string; account: string; month: string; amount: number; status: string }[] = [];
+  /** Payments not counted now that could still be (pending, not captured) */
+  const notCounted: { id: string; month: string }[] = [];
   const perSubscriber = new Map<string, number>();
   const coupons = new Map<string, Promise<Coupon | null>>();
   // MRR counts what had been running and paying for 14 days by its day
@@ -509,7 +519,8 @@ export async function computeRevenue(o: {
 
   for (const src of o.sources) {
     const its = src.its || (() => true);
-    const charges = (await listAll(o.get, "/v1/charges", { created: { gte: start }, expand: ["data.balance_transaction"] }, src.account, REVENUE_LIMITS.chargePages, "payments in 12 months")).filter(
+    const listed = await listAll(o.get, "/v1/charges", { created: { gte: start }, expand: ["data.balance_transaction"] }, src.account, REVENUE_LIMITS.chargePages, "payments in 12 months");
+    const charges = listed.filter(
       (ch) =>
         ch?.object === "charge" &&
         typeof ch.id === "string" &&
@@ -519,6 +530,10 @@ export async function computeRevenue(o: {
         Number(ch.created) >= start &&
         its(ch)
     );
+    const counted = new Set(charges.map((ch) => ch.id));
+    for (const ch of listed)
+      if (ch?.object === "charge" && typeof ch.id === "string" && !counted.has(ch.id) && ch.status !== "failed" && ch.livemode !== false && Number(ch.created) >= start && its(ch))
+        notCounted.push({ id: ch.id, month: monthOf(Number(ch.created)) });
     // Disputes lost, per payment (only read when one was disputed); open
     // ones are followed once their month is frozen
     const lost = new Map<string, number>();
@@ -572,8 +587,10 @@ export async function computeRevenue(o: {
     }
     if (frozenBefore.size && frozen.adjustedTo < nowSec) {
       const window = { gte: frozen.adjustedTo, lt: nowSec };
+      // Never on a payment the month didn't count when it froze
+      const counts = (ch: any) => !!ch && typeof ch === "object" && its(ch) && !frozen.uncounted![ch.id];
       const later = (ch: any, amount: number) => {
-        const m = ch && typeof ch === "object" && its(ch) ? monthOfFrozen(ch.created) : null;
+        const m = counts(ch) ? monthOfFrozen(ch.created) : null;
         if (m && amount > 0) frozen.months[m].later += amount;
       };
       for (const r of await listAll(o.get, "/v1/refunds", { created: window, expand: ["data.charge", "data.balance_transaction"] }, src.account, REVENUE_LIMITS.refundPages, "refunds")) {
@@ -585,7 +602,7 @@ export async function computeRevenue(o: {
       // New disputes: followed; only a lost one counts (won: never)
       for (const d of await listAll(o.get, "/v1/disputes", { created: window, expand: ["data.charge"] }, src.account, REVENUE_LIMITS.disputePages, "disputes")) {
         const ch = objOr(d?.charge);
-        const m = d?.object === "dispute" && typeof d.id === "string" && ch && its(ch) ? monthOfFrozen(ch.created) : null;
+        const m = d?.object === "dispute" && typeof d.id === "string" && counts(ch) ? monthOfFrozen(ch.created) : null;
         if (m) frozen.disputes![d.id] = { account: src.account, month: m, amount: String(d.currency || "").toLowerCase() === currency ? int(d.amount) : 0, status: String(d.status) };
       }
     }
@@ -682,6 +699,9 @@ export async function computeRevenue(o: {
   frozen.adjustedTo = nowSec;
   // Open disputes of months frozen now: followed from here
   for (const d of openDisputes) if (frozen.months[d.month] && !frozenBefore.has(d.month)) frozen.disputes![d.id] = { account: d.account, month: d.month, amount: d.amount, status: d.status };
+  // Payments of months frozen now that they didn't count: kept, so a later
+  // refund or dispute of one leaves the month as it was
+  for (const c of notCounted) if (frozen.months[c.month] && !frozenBefore.has(c.month)) frozen.uncounted![c.id] = c.month;
   // Ended and not lost, or their month left the window: no longer kept
   for (const [id, d] of Object.entries(frozen.disputes!)) if (!frozen.months[d.month] || (DISPUTE_ENDED.has(d.status) && d.status !== "lost")) delete frozen.disputes![id];
   if (needMrr) {
