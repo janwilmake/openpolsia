@@ -601,6 +601,24 @@ await test("every way into CompanyDO checks its region first: a stray default ob
   w.seen.fail = null;
 });
 
+await test("a destroyed object's alarm finishes its wipe without the region check (no row left, no companyId)", async () => {
+  resetCompanyRegions();
+  noColo();
+  const w = world();
+  w.seen.fail = /./;
+  let wiped = 0;
+  const o = Object.assign(Object.create(CompanyDO.prototype), {
+    ctx: { id: { name: "gone", toString: () => "default:gone" }, storage: { get: async (k: string) => (k === "destroyed" ? true : undefined), sql: { exec: () => ({ toArray: () => [] }) } }, waitUntil: () => {} },
+    env: { DB: w.DB, COMPANY_DO: namespace().ns },
+    deleteEverything: async () => void wiped++
+  }) as CompanyDO;
+  Object.defineProperty(o, "apps", { value: { sweepObjects: async () => {}, sweepPending: () => false } });
+  await o.alarm();
+  assert.equal(wiped, 1, "wiped, not refused");
+  await assert.rejects((o as any).regionGate(), /never ran \/init/, "every other way in is still refused");
+  w.seen.fail = null;
+});
+
 await test("a stray with tables (data, no companyId) goes on while its region is unknown and checks again 5 s later; without tables it is refused", async () => {
   resetCompanyRegions();
   noColo();
@@ -660,7 +678,11 @@ await test("the source: regionGate is the first statement of each public method 
     let i = m.index! + m[0].length;
     for (let depth = 1; depth; i++) depth += cls[i] === "(" ? 1 : cls[i] === ")" ? -1 : 0;
     for (let d = 0; !(cls[i] === "{" && cls[i + 1] === "\n" && d === 0); i++) d += cls[i] === "{" ? 1 : cls[i] === "}" ? -1 : 0;
-    if (!cls.startsWith("{\n    await this.regionGate();\n", i)) bad.push(m[2]);
+    // alarm: a deleted company's wipe may come first (no region needed to delete)
+    const gateAt = m[2] === "alarm" ? cls.indexOf("    await this.regionGate();\n", i) : i + 2;
+    const before = cls.slice(i + 2, gateAt);
+    const ok = m[2] === "alarm" ? /^(?:\s*\/\/.*\n)*    if \(await this\.wipeDestroyed\(\)\) return;\n$/.test(before) : cls.startsWith("{\n    await this.regionGate();\n", i);
+    if (!ok) bad.push(m[2]);
   }
   assert.deepEqual(bad, [], "public methods whose first statement isn't the region check");
   for (const h of ["fetch", "alarm", "fileIndex", "fileTotalSync", "fileIndexCheck", "companyMailEvent", "trashOff"]) assert.ok(heads.some((m) => m[2] === h), h);

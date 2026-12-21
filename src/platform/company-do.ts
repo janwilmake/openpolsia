@@ -2766,9 +2766,11 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async alarm() {
-    await this.regionGate();
-    // Before ensureInit, which would make a deleted company's tables again
+    // A deleted company's wipe first: deleting is safe in any region, and a
+    // destroyed object (no row, maybe no companyId) would fail the region
+    // check forever. Before ensureInit, which would make its tables again.
     if (await this.wipeDestroyed()) return;
+    await this.regionGate();
     // In the trash: only what still has to stop
     if (this.inTrash()) {
       await this.apps.sweepObjects();
