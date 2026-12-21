@@ -525,7 +525,7 @@ export async function handleFileTransfer(request: Request, env: Env, ctx: Pick<E
     const began = Date.now();
     if (f.started_at || f.used_at || Number(f.url_until) <= began) return no(410, GONE);
     // As on every MCP request: the connection live, its user in the company
-    const grant = await usableGrant(env, f.grant_id);
+    const grant = await usableGrant(env, f.grant_id, f.company_id);
     if (!grant || !showsSaveFile(env, grant.user_id) || !(await companyAccess(env.DB, grant.user_id, f.company_id))) return no(403, "This connection can't send files to this company anymore.");
     // The URL's one use, taken before anything of the body is looked at: one
     // that was ever asked for, and so may be in a proxy's log, is worthless

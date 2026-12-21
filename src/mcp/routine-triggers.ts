@@ -355,13 +355,15 @@ async function claimAndFire(deps: RoutineDeps, companyId: string, event: Routine
       .bind(companyId, event, iso(now), result, blockedUntil === null ? null : iso(blockedUntil))
       .run();
 
+  // A company that takes only its own organisation's AI (ai-access.ts), and
+  // this connection isn't one: the events wait the same way.
   // A company that holds customer data (customer-data.ts): a run of this
   // connection's routine reads it, and the event (a sender's address) goes to
   // Anthropic: only after its person ticked it for this connection. Until then
   // the events wait, checked again in an hour
   const missing = await attestationMissing(db, grant.id, companyId, now);
   if (missing) {
-    await putBack("unreadable" in missing ? "waiting: the company's settings couldn't be read; trying again" : "waiting: this company holds customer data, and the connection that set this trigger isn't confirmed for it (a refused call gives the link)", now + 3600_000);
+    await putBack("unreadable" in missing ? "waiting: the company's settings couldn't be read; trying again" : "managed" in missing ? "waiting: this company takes only its own organisation's AI, and the connection that set this trigger isn't one" : "waiting: this company holds customer data, and the connection that set this trigger isn't confirmed for it (a refused call gives the link)", now + 3600_000);
     return;
   }
 

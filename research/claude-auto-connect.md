@@ -66,6 +66,7 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 - **Off keeps the people.** They stay in the team; taking someone out is a separate step.
 - **Disconnecting it yourself** ends the token; Claude makes a new one when you use it again. Leaving the team is what stops it.
 - **A DPA tick once.** For a company that holds customer data the owner ticks it at the confirm; it counts for everyone who comes in, until it runs out like any tick (180 days) or the switch is turned on again. Then each person is asked by a link, or the owner confirms again.
+- **Only our organisation's AI** (`ai-access.ts`, migration 0187). A switch on the same card: with it on, only a connection by auto-connect for this company reaches it over MCP; a person's own, an eval's, a build's and an API token get a refusal that names the company and says to ask an admin. One check, in `attestationMissing` (the query every call on a company already makes), so it counts at the next call; the links a connection left ask it through `usableGrant` with the company; `listCompanies` shows such a company's name and that it is closed. On only by the owner, with the passkey, and only while a trust lets people in; off by the owner or an admin, also while auto-connect is off. A trust that ends later leaves it on: the card says no AI reaches the company then. The dashboard and apps with sign-in are not affected.
 
 ## Left
 
@@ -77,6 +78,7 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 - Records we made in our own DNS for an ask that nobody confirmed or declined stay there. They do nothing.
 - In an app's own code, `user.team` still says who is the owner: what the app does with that is the company's.
 - Nobody can be kept out who left before this existed and left no trace in our rows.
+- With "Only our organisation's AI" on, approvals and confirm links a person's own AI asked for before stay valid: a signed-in person decides those in the browser.
 
 ## Runbook
 
@@ -85,7 +87,8 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 3. Publish the version 2027-02-01 again (`POST /admin/api/terms`, with the texts of `/terms/2027-02-01` and `/privacy/2027-02-01`): its privacy text has one sentence more. That works only while no notice about it was sent (`terms-versions.ts`).
 4. The first test: `EMA_FROM` a past time, `EMA_COMPANIES` that one company's id, deploy.
 5. For everyone: the skills and `llms.txt` first, then `EMA_COMPANIES` `*`. The how-to in the docs shows only then.
-6. Off in a hurry: empty either one and deploy. Every token by it stops at the next call. Off for more than 72 hours, every company has to turn it on again: nobody looked at their DNS meanwhile.
+6. "Only our organisation's AI": apply `migrations/0187_ai_access.sql` before the deploy that has it. Until then the switch reads as off.
+7. Off in a hurry: empty either one and deploy. Every token by it stops at the next call. Off for more than 72 hours, every company has to turn it on again: nobody looked at their DNS meanwhile. A company with "Only our organisation's AI" on reaches no AI meanwhile, until its owner or an admin turns that off on its page.
 
 [claude]: https://claude.com/docs/connectors/building/enterprise-managed-auth
 [mcp]: https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/stable/enterprise-managed-authorization/2026-07-28/enterprise-managed-authorization.mdx

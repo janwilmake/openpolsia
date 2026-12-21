@@ -1,0 +1,12 @@
+-- The company switch "Only our organisation's AI" (src/platform/ai-access.ts),
+-- next to Claude's auto-connect (claude-org.ts, migration 0162). With it on,
+-- an AI reaches the company over MCP only through a connection that came in
+-- by the company's own route: today a colleague's by its trusted Claude
+-- organisation (auto-connect). Every other connection (a person's own, an
+-- eval's, a build's, an API token) is refused for this company and gets
+-- nothing of it; the dashboard and apps with sign-in are not affected.
+-- Turned on by the owner only (a passkey, /approvals), and only with a live
+-- trust; turned off by the owner or an admin, at once.
+-- Additive only. Until it is applied the switch reads as off everywhere and
+-- can't be turned on; nothing else changes.
+ALTER TABLE "company" ADD COLUMN ai_access TEXT;   -- NULL: any AI the team connects; 'managed': only the company's own route

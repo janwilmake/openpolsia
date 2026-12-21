@@ -24,11 +24,12 @@ import type { Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
-import { CARD_ACTION_LABEL, CONFIRM_ID, INBOX_PATH, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, postRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
+import { CARD_ACTION_LABEL, CONFIRM_ID, INBOX_PATH, aiAccessAsk, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, postRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
 import { approvalsMenu, handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
 import { approvalPage, approvalView, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { usableGrant } from "./claude-org";
 import { confirmedAutoConnect, confirmedTeamAction } from "../mcp/mcp-members";
+import { confirmedAiAccess } from "./ai-access";
 import { ATTEST_NOTE, attestText, customerDataSince } from "./customer-data";
 import { codeProblem } from "./claude-org";
 import { CODE_MS, codeRecord, dropCode } from "./domain-proof";
@@ -213,6 +214,7 @@ const MEANS: Record<string, string> = {
   owner: "They would own the company, and choose whether you stay as an admin.",
   team: "Admins also change settings, domains, social accounts and the team.",
   less: "They lose an admin's rights here.",
+  aiAccess: "From then on an AI reaches this company only through your Claude organisation: everyone's own AI connection, yours too, is refused here. You or an admin turn it off on the company's page.",
   autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Admins, and you, keep an admin's rights through it: whoever runs that Claude organisation can act here as any of you. Compare the address with the Issuer URL in Claude's own settings."
 };
 
@@ -263,7 +265,7 @@ async function itemPage(r: ConfirmationRow & { company_name: string | null }, ba
   if (org) said = [`Claude organisation: ${org.issuer}`, `Addresses at: ${org.domain}`];
   const body = `${banner}<h1>${e(r.title)}</h1>
 <p class="muted">${e(r.company_name || "")}${r.asked_by ? ` · asked by ${e(r.asked_by)}` : ""} · ${e(at(r.created_at))} · until ${e(at(r.expires_at))}</p>
-${said.length ? `<ul class="gone">${said.map((l) => `<li>${e(l)}</li>`).join("")}</ul>` : ""}<div class="box">${MEANS[org ? "autoConnect" : isHandover(r) ? "owner" : lessRights(r) ? "less" : r.kind] ?? ""} Only approve what you asked for yourself.</div>
+${said.length ? `<ul class="gone">${said.map((l) => `<li>${e(l)}</li>`).join("")}</ul>` : ""}<div class="box">${MEANS[org ? "autoConnect" : aiAccessAsk(r) ? "aiAccess" : isHandover(r) ? "owner" : lessRights(r) ? "less" : r.kind] ?? ""} Only approve what you asked for yourself.</div>
 <form method="post" action="${e(path)}">${seenField(await seenOf(r))}${box}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">${what}</button><button type="submit" name="decision" value="reject" formnovalidate>Decline</button></div></form>`;
   return new Response(consentPage(r.title, body, top), { headers: CONSENT_HEADERS });
 }
@@ -338,7 +340,7 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
     const missing = org ? await codeProblem(env, row.company_id, org.domain, org.code) : null;
     if (missing) return new Response(deleteMessagePageHTML("Not yet", `${missing} Nothing was done.`, { href: path, label: "Back" }), { status: 409, headers: CONSENT_HEADERS });
     // (the founder's own ask on the domains page has no connection: domain-sales-routes.ts; on the company page: auto-connect-page.ts)
-    const own = (row.kind === "act" || !!org) && !row.grant_id;
+    const own = (row.kind === "act" || !!org || aiAccessAsk(row)) && !row.grant_id;
     const grant = row.grant_id ? await usableGrant(env, row.grant_id) : null;
     if (!own && (!grant || grant.user_id !== user.id)) return pageOf("Connection revoked", "The agent that asked was disconnected, so this no longer works. Nothing was done.", 410);
     // A handover's or an admin's check is for it alone, once
@@ -346,7 +348,7 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
   }
   if (!(await claimConfirmation(env.DB, row.id, user.id, decision === "approve" ? "approved" : "declined", decision === "approve" ? row : undefined))) return pageOf("Already handled", "This isn't waiting any more, or it changed just now. Nothing was done.", 410);
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
-  const out = decision === "reject" ? { ok: true, text: "Declined: nothing was done." } : org ? await confirmedAutoConnect(env, row, org, !!box) : row.kind === "team" ? await confirmedTeamAction(env, waitUntil, row) : row.kind === "act" ? await confirmedAct(env, row) : await confirmedDelete(env, waitUntil, row);
+  const out = decision === "reject" ? { ok: true, text: "Declined: nothing was done." } : org ? await confirmedAutoConnect(env, row, org, !!box) : aiAccessAsk(row) ? await confirmedAiAccess(env, row, user) : row.kind === "team" ? await confirmedTeamAction(env, waitUntil, row) : row.kind === "act" ? await confirmedAct(env, row) : await confirmedDelete(env, waitUntil, row);
   await settleConfirmation(env.DB, row.id, out.text, !out.ok);
   if (org && (decision === "reject" || !out.ok)) await dropCode(env, org.code?.ours);
   // The company's activity (audit.ts): the owner's click, done or not (a deleted company's goes with it)
