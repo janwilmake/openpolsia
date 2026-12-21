@@ -51,6 +51,7 @@ const FAQ: [string, string][] = [
   ["Which AIs?", 'Claude, Grok Bot, Gemini, ChatGPT and any other AI that adds an MCP server. <a href="/agents">All AIs</a>'],
   ["What if we switch AI?", "Connect the new one. It reads the same skills, files and apps, so nothing is lost."],
   ["Who owns it?", "Your company: the skills, the files, the apps and their data. Not us, and not your AI vendor."],
+  ["Where is our data?", 'In your company\'s own database, not shared with other companies. From January 2027 it is stored in the EU. Where everything runs today: <a href="/security#data">Security</a>'],
   ["Do we replace our tools?", 'No. Your AI uses your other tools through their own connectors, next to ours. <a href="/works-with">Works with</a>'],
   ["What happens after I sign up?", "You're on the waiting list. We take on teams one by one and email you when it's your turn."]
 ];
@@ -63,7 +64,7 @@ ${hero({
   chip: `<span class="tile">${icon("files")}</span><span>For teams</span><span class="plus">·</span><span class="us">${MARK}OpenPolsia</span>`,
   h1: "Your team's skills and apps. In every AI.",
   lead,
-  bullets: ["No lock-in to one AI or one subscription", "Everyone signs in with their own account", "The data stays in your company's own database"],
+  bullets: ["No lock-in to one AI or one subscription", "Everyone signs in with their own account", "Your data stored in the EU (from January)"],
   ctas: `${joinForm("yourcompany.com")}<a class="btn btn-o" href="/call">Talk to us${icon("arrow")}</a>`,
   hint: "Paste your company's website to join the waiting list.",
   visual: ""
