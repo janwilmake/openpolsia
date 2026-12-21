@@ -310,12 +310,12 @@ export const CAPABILITIES: Capability[] = [
     ],
     facts: [
       ["Limits", "10 posts a day per account (Bluesky, Mastodon, Telegram and Discord 20; TikTok and YouTube 5); a company at most 3 accounts' worth per network"],
-      ["Approval", "Every post waits for your approval, unless you let your AI post on the networks you pick (never TikTok or a colleague's account). On somebody's own TikTok only they approve"],
+      ["Approval", "Every post waits for your approval, unless you let your AI post on the networks you pick (never TikTok, YouTube or a colleague's account). On somebody's own TikTok only they approve"],
       ["Media", "X, LinkedIn and Bluesky post images; Threads, Mastodon, Instagram and Facebook images or videos; TikTok and YouTube a video. From your files or dropped in the chat"],
       ["TikTok", "You choose who sees each video; comments, duets and stitches are off unless you turn them on"]
     ],
     faq: [
-      ["Can my AI post without me?", "Only if you let it. A post waits as a card and your AI asks you first; you approve it by its link, or by your yes in the chat with Confirm in the chat on. You can also let it post on the networks you pick (only with your passkey), and stop that any time."],
+      ["Can my AI post without me?", "Only if you let it. A post waits as a card and your AI asks you first; you approve it by its link, or by your yes in the chat with Confirm in the chat on. You can also let it post on the networks you pick (only with your passkey), and stop that any time; never on TikTok or YouTube, where you approve each post yourself."],
       ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Mastodon, Telegram and Discord. YouTube videos stay private until Google has reviewed our app; TikTok, Threads, Instagram, Facebook Pages, Pinterest and LinkedIn company pages wait for the networks' approval."],
       ["Does it schedule posts?", "Yes. A post can wait for a time you pick; you still approve it first, and you can move or delete it."]
     ]
