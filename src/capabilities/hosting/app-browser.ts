@@ -41,6 +41,7 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { usageBuffer, companySink } from "../../platform/usage";
 import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { onSitesDomain } from "../../platform/hosts";
+import { regionEnv } from "../../platform/region-files";
 
 declare module "../../platform/types" {
   interface Env {
@@ -285,6 +286,10 @@ export interface AppBrowserProps {
 }
 
 export class AppBrowser extends WorkerEntrypoint<Env, AppBrowserProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   private async run(kind: "pdf" | "screenshot", options: unknown): Promise<Uint8Array> {
     const p = (this.ctx.props || {}) as AppBrowserProps;
     try {

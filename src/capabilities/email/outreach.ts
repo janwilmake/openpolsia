@@ -69,6 +69,7 @@ import { PLATFORM_DOMAIN } from "../../platform/hosts";
 import { releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { addressKey, releaseDailyCount, reserveDailyCount, singleAddress } from "./mail";
 import { breakerTripped, countMailStat, pruneMailStat } from "./app-mail";
+import { companyDo } from "../../platform/company-region";
 
 /** Why a first email or a follow-up to a stranger doesn't go out */
 export const COLD_MAIL_REFUSAL =
@@ -751,8 +752,8 @@ export interface OutreachDoor {
   outreachHeard(mail: { from_addr: string; subject: string; body: string; contact?: string }): Promise<{ ok: true }>;
 }
 
-export function outreachDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): OutreachDoor {
-  return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as OutreachDoor;
+export function outreachDoor(env: Pick<Env, "COMPANY_DO" | "DB">, companyId: string): OutreachDoor {
+  return companyDo(env, companyId) as unknown as OutreachDoor;
 }
 
 /** The buyer's address in a live Stripe event where money was really paid

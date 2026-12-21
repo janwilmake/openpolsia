@@ -77,6 +77,7 @@ import { findCompany, type McpCompany } from "../../mcp/mcp-account";
 import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
+import { companyDo } from "../../platform/company-region";
 
 /** The app's rows before this table (app-move-steps.ts ROW_TABLES:
  *  versions and their files, which its objects need there) are copied
@@ -636,7 +637,7 @@ class Run {
       ? d.dst(to)
       : to === d.companyId
         ? d.src
-        : (s, a = {}) => (d.env.COMPANY_DO.get(d.env.COMPANY_DO.idFromName(to)) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<unknown> }).moveStep(to, s, a);
+        : (s, a = {}) => (companyDo(d.env, to) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<unknown> }).moveStep(to, s, a);
     // Every step there names this move's copy (intoError)
     this.dstStep = (s, a = {}) => step(s, { ...a, into: this.params.targetIncarnation });
   }

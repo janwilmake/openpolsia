@@ -10,7 +10,7 @@
 //     here (saveFileCall), then answered with resultType "upload_required":
 //     one URL per file, and requestState
 //  2. Anthropic's servers PUT each file to its URL (handleFileTransfer), on
-//     this host, streamed to a staging place in R2 (mcp-staging/<random>)
+//     this host, streamed to a staging place in R2 (mcp-staging/<company>/<random>)
 //  3. the second call has the same arguments and requestState: checked
 //     against what was stored for it, then the company DO reads the staged
 //     files, checks size, digest and kind of each, and only when all are
@@ -45,10 +45,13 @@ import { MAX_UPLOAD_BYTES, appImageTooLarge, cleanFolder, isMacFile, planEntry, 
 import { logMcpCall } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpDeps, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
+import { STAGING_FOLDER, filesEverywhere } from "../platform/region-files";
 
 export const FILES_EXTENSION = "io.modelcontextprotocol/files";
 export const FILE_TRANSFER_PATH = "/mcp/files/";
-const STAGING_PREFIX = "mcp-staging/";
+// mcp-staging/<company>/<uuid>: in the company's region's bucket until it
+// is saved (region-files.ts); keys from before have no company part
+const STAGING_PREFIX = STAGING_FOLDER + "/";
 const MB = 1024 * 1024;
 const MIN = 60_000;
 /** Files in one call (Claude sends at most 10) */
@@ -330,7 +333,7 @@ async function firstCall(x: SaveFileContext, params: Record<string, unknown>, ar
           `INSERT INTO mcp_file_upload (state_hash, n, token_hash, path, size, digest, r2_key, url_until, expires_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM mcp_file_call WHERE state_hash = ?)`
         )
-        .bind(state, n, await tokenHash(token), f.path, f.size, f.digest, STAGING_PREFIX + crypto.randomUUID(), urlUntil, expires, state)
+        .bind(state, n, await tokenHash(token), f.path, f.size, f.digest, `${STAGING_PREFIX}${x.company.id}/${crypto.randomUUID()}`, urlUntil, expires, state)
     );
   }
   const [made] = await db.batch<{ state_hash: string }>([
@@ -595,9 +598,18 @@ export async function sweepFileTransfers(env: Pick<Env, "DB" | "FILES">, now = D
     gone += rows.length;
     if (rows.length < 500) break;
   }
-  const { objects } = await env.FILES.list({ prefix: STAGING_PREFIX, limit: 1000 });
-  const old = objects.filter((o) => o.uploaded.getTime() < now - STATE_TTL.several - PUT_MS).map((o) => o.key);
-  if (old.length) await env.FILES.delete(old);
+  // (every region's bucket: a list of all companies' staging)
+  // (up to 10 pages of 1000 a run; the rest at the next)
+  for (const bucket of filesEverywhere(env.FILES)) {
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const r = await bucket.list({ prefix: STAGING_PREFIX, limit: 1000, ...(cursor ? { cursor } : {}) });
+      const old = r.objects.filter((o) => o.uploaded.getTime() < now - STATE_TTL.several - PUT_MS).map((o) => o.key);
+      if (old.length) await bucket.delete(old);
+      if (!r.truncated) break;
+      cursor = r.cursor;
+    }
+  }
   await env.DB.prepare(`DELETE FROM mcp_file_call WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM mcp_file_upload f WHERE f.state_hash = mcp_file_call.state_hash)`).bind(now).run();
   return gone;
 }

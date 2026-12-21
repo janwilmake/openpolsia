@@ -75,6 +75,7 @@ import { mailPanelHTML } from "../email/pages/mail-panel";
 import { DEFAULT_BRAND, brandOfHost, companyBrand, siteBrandOf } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
 import { pendingCount } from "../../platform/confirmations";
+import { companyDo } from "../../platform/company-region";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -167,7 +168,7 @@ async function appDomainByHostname(db: D1Database, companyId: string, app: strin
 /** The apps of a company (the website always exists). */
 async function appExists(env: Env, companyId: string, app: string): Promise<boolean> {
   if (app === MAIN_APP) return true;
-  const list = (await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId))
+  const list = (await companyDo(env, companyId)
     .fetch(new Request("https://do/apps"))
     .then((r) => r.json())
     .catch(() => ({ apps: [] }))) as { apps?: { name: string }[] };
@@ -324,7 +325,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
   const app = cleanAppName(url.searchParams.get("app"));
   const dashboard = Response.redirect(`${url.origin}/dashboard/${encodeURIComponent(company.id)}`, 302);
   if (!app) return dashboard;
-  const list = (await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id))
+  const list = (await companyDo(env, company.id)
     .fetch(new Request("https://do/apps"))
     .then((r) => r.json())
     .catch(() => ({ apps: [] }))) as { apps?: { name: string; kind?: string | null; preview?: unknown }[] };

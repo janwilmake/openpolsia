@@ -28,6 +28,7 @@ import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { validTwilioRequest } from "./twilio";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
+import { companyDo } from "../../platform/company-region";
 
 export const PHONE_HOOK_PREFIX = "/api/phone/";
 const MAX_BODY = 64 * 1024;
@@ -159,7 +160,7 @@ export const PHONE_RETRY = { times: 5, waitMs: 1500 };
 type Delivered = { status: number; contentType: string; body: string; error?: string; moving?: boolean };
 async function deliverTo(env: Env, companyId: string, request: Record<string, unknown>): Promise<Delivered> {
   try {
-    const res = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(
+    const res = await companyDo(env, companyId).fetch(
       new Request("https://do/phone/deliver", {
         method: "POST",
         headers: { "content-type": "application/json" },

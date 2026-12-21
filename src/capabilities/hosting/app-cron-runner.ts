@@ -51,6 +51,8 @@ import type { Env } from "../../platform/types";
 import { hostStub, hostOp } from "./app-host";
 import { appLimits, runLimits, plainStop, runCpu, type SandboxCpu, sandboxBindings, withBindings, runCaptured, type AppEnv, type CapturedLog, type HostSpec, type ObjectsProps, type SandboxCode, type SandboxExports, type Tier } from "./app-serve";
 import { OP_HEADER, SCHEDULED_OP } from "./runtime-api";
+import { companyDo } from "../../platform/company-region";
+import { regionEnv } from "../../platform/region-files";
 
 declare module "../../platform/types" {
   interface Env {
@@ -184,6 +186,8 @@ export class AppCronRunner extends DurableObject<Env> {
   private cancelled: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
+    // env.FILES: each key in its company's bucket (region-files.ts)
+    env = regionEnv(env);
     super(ctx, env);
     firstHere();
     this.st = ctx as unknown as RunnerState;
@@ -192,7 +196,7 @@ export class AppCronRunner extends DurableObject<Env> {
   }
 
   private control(companyId: string): CronControl {
-    return this.bindings.COMPANY_DO.get(this.bindings.COMPANY_DO.idFromName(companyId)) as unknown as CronControl;
+    return companyDo(this.bindings, companyId) as unknown as CronControl;
   }
 
   private lease(): Lease | null {

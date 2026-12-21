@@ -81,14 +81,41 @@ import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordSt
 import { alertAdmins, alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
+import { canBeEu, regionMismatch, type CompanyRegion } from "./company-region";
+import { regionEnv } from "./region-files";
 
 /** Storage key of a deleted company whose apps' objects are still being wiped. */
 const DESTROYED_KEY = "destroyed";
 
 export class CompanyDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
+    // env.FILES: each key in its company's bucket (region-files.ts)
+    env = regionEnv(env);
     super(ctx, env);
     firstHere();
+  }
+
+  /** This company's region: its own id's jurisdiction (company-region.ts).
+   *  Its apps' objects and runners are made there too. */
+  private region(): CompanyRegion | undefined {
+    return (this.ctx.id as { jurisdiction?: string } | undefined)?.jurisdiction === "eu" ? "eu" : undefined;
+  }
+
+  /** Once per start (ensureInit): does the company's row say the region
+   *  this object's id has? No: every call refuses (regionMismatch), rather
+   *  than its apps' objects being made in the wrong one. Not known now (D1
+   *  unreadable, no row yet: a company being made): on. */
+  private regionChecked = false;
+  private async checkRegion(): Promise<void> {
+    if (!this.env.DB || !canBeEu(this.env.COMPANY_DO)) return void (this.regionChecked = true);
+    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+    if (!companyId) return void (this.regionChecked = true);
+    const wrong = await regionMismatch(this.env, companyId, this.region() ?? null);
+    if (wrong) {
+      console.error(wrong);
+      throw new Error(wrong);
+    }
+    this.regionChecked = true;
   }
 
   /** Does this object run that release, and does the second part load in it
@@ -237,6 +264,7 @@ export class CompanyDO extends DurableObject<Env> {
       env: this.env,
       inTrash: () => this.inTrash(),
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
+      ...(this.region() ? { region: this.region()! } : {}),
       isPaid: () => this.isPaid(),
       allowanceMode: () => this.allowanceMode(),
       agentTrial: () => this.isUnclaimedAgentTrial(),
@@ -1657,6 +1685,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  (inTrash) refuses, except who says it is meant. */
   private async ensureInit(alsoTrashed = false) {
     if (!alsoTrashed && this.inTrash()) throw new Error("This company was deleted.");
+    if (!this.regionChecked) await this.checkRegion();
     if (this.initialized) {
       if (!this.alarmsChecked) await this.scheduleDueAlarm();
       return;

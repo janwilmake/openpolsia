@@ -83,6 +83,7 @@ import {
   type CustomDomainRow
 } from "./domains";
 import { ADDED_BY_APP, ADDED_BY_APP_OFF, isPlatformHost, normalizeHostname } from "./hostname";
+import { companyDo } from "../../platform/company-region";
 
 export const APP_USER_DOMAINS = {
   /** New hostnames per app per UTC day (against a loop; no total cap) */
@@ -323,7 +324,7 @@ type Switch = "on" | "off" | "gone" | "old";
 
 /** The app's switch, in its company's object (CompanyDO.appDomainsSwitch) */
 async function switchOf(env: Env, c: AppDomainsCaller): Promise<Switch> {
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.companyId)) as unknown as { appDomainsSwitch(app: string): Promise<Switch> };
+  const stub = companyDo(env, c.companyId) as unknown as { appDomainsSwitch(app: string): Promise<Switch> };
   return stub.appDomainsSwitch(c.app);
 }
 

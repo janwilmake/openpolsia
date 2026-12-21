@@ -19,6 +19,8 @@ import type { Env } from "../../platform/types";
 import { sha256Hex } from "../../platform/encode";
 import type { AppEnv } from "./app-serve";
 import { usageBuffer, companySink } from "../../platform/usage";
+import { companyDo } from "../../platform/company-region";
+import { regionEnv } from "../../platform/region-files";
 
 export interface AppCacheProps {
   companyId: string;
@@ -43,6 +45,10 @@ export async function appCacheKey(p: AppCacheProps, name: string | null, url: st
 }
 
 export class AppCache extends WorkerEntrypoint<Env, AppCacheProps> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
   private async request(name: string | null, url: string, headers: [string, string][] = []): Promise<Request> {
     const p = this.ctx.props;
     if (!p?.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) throw new Error("The Cache API isn't available here.");
@@ -73,7 +79,7 @@ export class AppCache extends WorkerEntrypoint<Env, AppCacheProps> {
   /** ctx.cache.purge() (CompanyApps.purgeCache); metered as a request */
   async purge(): Promise<{ success: true; errors: [] }> {
     const p = this.ctx.props;
-    const company = this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(p.companyId)) as unknown as { appCachePurge(app: string, env: AppEnv): Promise<void> };
+    const company = companyDo(this.env, p.companyId) as unknown as { appCachePurge(app: string, env: AppEnv): Promise<void> };
     await company.appCachePurge(p.app, p.env);
     usageBuffer.add(companySink(this.env), p.companyId, p.app, "requests", 1, (x) => this.ctx.waitUntil?.(x));
     return { success: true, errors: [] };

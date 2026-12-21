@@ -28,6 +28,7 @@ import { brandOf } from "../platform/brand";
 import { clientLabel } from "../platform/connect-welcome";
 import { CHANGED, choiceProblem, choiceView, doChoice, keysOf, leftOver, readKeeps, renewalPaid, type Keeps } from "./delete-keeps";
 import { CONFIRM_TTL_MS, addConfirmation, confirmUrl, inboxLine, type ConfirmationRow } from "../platform/confirmations";
+import { companyDo } from "../platform/company-region";
 
 type WaitUntil = (p: Promise<unknown>) => void;
 
@@ -159,7 +160,7 @@ async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string
   const db = env.DB;
   const names = async (sql: string) => ((await db.prepare(sql).bind(c.id).all<{ x: string }>()).results ?? []).map((r) => r.x);
   const [facts, keeps, again, hosts, mail, team] = await Promise.all([
-    (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { deleteFacts(): Promise<Facts> }).deleteFacts(),
+    (companyDo(env, c.id) as unknown as { deleteFacts(): Promise<Facts> }).deleteFacts(),
     readKeeps(env, c.id, userId),
     notBack(db, c.id),
     names(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`),

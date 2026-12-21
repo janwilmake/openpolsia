@@ -33,6 +33,7 @@ import { clientLabel } from "./connect-welcome";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 // (last: ideas/links.ts loaded first starts mcp.ts before ideas.ts, as owner-mail.ts avoids too)
 import { gone, HEADERS, openInAi, page, signed } from "./ideas/links";
+import { companyDo } from "./company-region";
 
 export const NEXT_PATH = "/signups/next/";
 export const STOP_PATH = "/signups/stop/";
@@ -250,7 +251,7 @@ export async function retrySignupFirsts(env: Pick<Env, "DB" | "COMPANY_DO">): Pr
     throw e;
   }
   for (const r of rows) {
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(r.company_id)) as unknown as { signupMailRetry(): Promise<void> };
+    const stub = companyDo(env, r.company_id) as unknown as { signupMailRetry(): Promise<void> };
     await stub.signupMailRetry().catch((e) => console.error("signup mail retry failed", String(e).slice(0, 120)));
   }
   return rows.length;

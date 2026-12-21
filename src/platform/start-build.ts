@@ -39,6 +39,7 @@ import type { StartDraftHooks, StartOffer } from "./start-hooks";
 import { DEFAULT_LANG, agreeHTML, fill, isLang, langTag, rich, stringsOf, type Lang, type Strings } from "./strings";
 import { recordAccepted } from "./terms-versions";
 import { escapeHtml, type Env } from "./types";
+import { companyDo } from "./company-region";
 
 const PLACES = "start_build";
 /** With a user id, in daily_cap: they chose Jan (once per person); it didn't work out */
@@ -326,7 +327,7 @@ export async function markReady(env: Env, companyId: string): Promise<{ ok: true
   const row = (await startBuilds(env.DB)).find((r) => r.id === companyId);
   if (!row) return { error: "Jan isn't in this company." };
   if (row.readyAt) return { error: "Emailed already." };
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appPreviewUrl(name: string): Promise<string | null> };
+  const stub = companyDo(env, companyId) as unknown as { appPreviewUrl(name: string): Promise<string | null> };
   if (!(await stub.appPreviewUrl("site").catch(() => null))) return { error: "No website yet." };
   const to = await env.DB.prepare(`SELECT u.email, u.name, c.brand FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string; name: string | null; brand: string | null }>();
   const brand = brandOf(to?.brand);
@@ -341,7 +342,7 @@ export async function markReady(env: Env, companyId: string): Promise<{ ok: true
 export async function buildPreview(env: Env, companyId: string): Promise<{ url: string; version: string } | { error: string }> {
   const row = (await startBuilds(env.DB)).find((r) => r.id === companyId);
   if (!row?.readyAt) return { error: row ? "Ready first." : "Jan isn't in this company." };
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appPreview(name: string): Promise<{ url: string; version: string } | null> };
+  const stub = companyDo(env, companyId) as unknown as { appPreview(name: string): Promise<{ url: string; version: string } | null> };
   return (await stub.appPreview("site").catch(() => null)) ?? { error: "No preview." };
 }
 
@@ -357,7 +358,7 @@ export async function putLive(env: Env, companyId: string, version: string): Pro
   const args = { app: "site" };
   const blocked = await liveRuleBlock(env.DB, companyId, "promoteApp", args);
   if (blocked) return { error: blocked };
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> };
+  const stub = companyDo(env, companyId) as unknown as { mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> };
   const r = await stub.mcpCall({ userId: jan, grantId: `page:${jan}`, client: "Jan", seen: version, ...(await actingAs(env.DB, jan, company)) }, "promoteApp", args);
   const out = "content" in r ? ((r.content[0] as { text?: string })?.text ?? "") : "";
   if (!("content" in r) || r.isError) {

@@ -22,6 +22,7 @@ import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { OLD_FORM_ACTION, type AppEnv, type AppRecord } from "../capabilities/hosting/app-serve";
 import type { SaveOldForms } from "../capabilities/hosting/static-signups";
 import type { Env } from "./types";
+import { companyDo } from "./company-region";
 
 export const OLD_FORMS_TOLD = "oldforms.told";
 export const OLD_FORMS_NO = "oldforms.no";
@@ -32,7 +33,7 @@ const isMissing = (e: unknown) => /no such table/i.test(String((e as Error)?.mes
 /** The company's object reads it again now (else within a minute). */
 async function seen(env: GateEnv, companyId: string): Promise<void> {
   try {
-    await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { oldFormsChanged(): Promise<void> }).oldFormsChanged();
+    await (companyDo(env, companyId) as unknown as { oldFormsChanged(): Promise<void> }).oldFormsChanged();
   } catch (e) {
     console.error("old forms: the company's object wasn't told", companyId, String(e).slice(0, 200));
   }
@@ -150,7 +151,7 @@ export async function oldFormsDryRun(env: GateEnv, save: SaveOldForms, o: { afte
   const failed: string[] = [];
   for (const c of rows) {
     try {
-      const edge = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as Edge;
+      const edge = companyDo(env, c.id) as unknown as Edge;
       const pages: OldFormsCandidate["pages"] = [];
       let read = 0;
       let more = false;

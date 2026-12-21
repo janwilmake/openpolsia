@@ -188,6 +188,7 @@ import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email
 import { pruneMailRecord } from "./capabilities/email/mail-record";
 import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
+import { companyDo } from "./platform/company-region";
 
 export type { Env } from "./platform/types";
 
@@ -898,7 +899,7 @@ const worker = {
       const company = await companyWithRole(env.DB, secretsMatch[1], session.user.id, "admin");
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(secretsMatch[1])) as unknown as { secretsCardAction(userId: string, input: Record<string, unknown>): Promise<{ ok: true } | { error: string }> };
+      const stub = companyDo(env, secretsMatch[1]) as unknown as { secretsCardAction(userId: string, input: Record<string, unknown>): Promise<{ ok: true } | { error: string }> };
       const out = await stub.secretsCardAction(session.user.id, { ...(body && typeof body === "object" ? body : {}), op: secretsMatch[2] });
       return auditPage(request, env, url, auth, ctx, Response.json(out, { status: "error" in out ? 400 : 200 }));
     }
@@ -925,7 +926,7 @@ const worker = {
       let phone: { rotated: boolean; error?: string } = { rotated: false };
       if (!("error" in out)) {
         if (out.on) phone = await phoneOffForCustomerData(env, customerDataMatch[1]).catch((e) => ({ rotated: false, error: String(e).slice(0, 200) }));
-        if (!phone.rotated) ctx.waitUntil(env.COMPANY_DO.get(env.COMPANY_DO.idFromName(customerDataMatch[1])).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {}));
+        if (!phone.rotated) ctx.waitUntil(companyDo(env, customerDataMatch[1]).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {}));
       }
       if ("error" in out) return Response.json(out, { status: 400 });
       // As updateCompany says it (tools/company.ts)
@@ -1168,7 +1169,7 @@ const worker = {
       const companyId = dec(previewMatch[1]);
       const company = await companyWithRole(env.DB, companyId, session.user.id, "member", "c.id");
       if (!company) return new Response("Not found", { status: 404 });
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appPreviewUrl(name: string): Promise<string | null> };
+      const stub = companyDo(env, companyId) as unknown as { appPreviewUrl(name: string): Promise<string | null> };
       const to = await stub.appPreviewUrl(dec(previewMatch[2])).catch(() => null);
       if (!to) return Response.redirect(url.origin + "/dashboard/" + encodeURIComponent(companyId), 302);
       return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
@@ -1276,7 +1277,7 @@ const worker = {
         const secrets =
           company.role === "owner" || company.role === "admin"
             ? await Promise.resolve()
-                .then(() => (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { secretsCard(userId: string): Promise<SecretsCardView> }).secretsCard(session.user.id))
+                .then(() => (companyDo(env, company.id) as unknown as { secretsCard(userId: string): Promise<SecretsCardView> }).secretsCard(session.user.id))
                 .catch(() => null)
             : null;
         // Who pays (payer-of.ts): the owner's Team card; someone in the team who may: the link

@@ -86,6 +86,7 @@ import { outreachDoor } from "./outreach";
 import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
 import { FORWARD_HEADER, forwardToOwner } from "./owner-mail";
 import { addressKey } from "./mail";
+import { companyDo } from "../../platform/company-region";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -563,7 +564,7 @@ export async function handleInboundMail(
   mail: InboundMail,
   opts: { background?: boolean; waitUntil?: (p: Promise<unknown>) => void; /** A routing rule forwards this address elsewhere (it came to the inbox only because that forward wasn't sent): not to the owner either */ ruled?: boolean } = {}
 ): Promise<{ fromFounder: boolean; automated: boolean }> {
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id));
+  const stub = companyDo(env, company.id);
   const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
   const ownerEmail = (owner?.email || "").toLowerCase();
   const own = await ownAddresses(env.DB, company);

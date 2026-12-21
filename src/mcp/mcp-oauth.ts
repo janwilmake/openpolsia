@@ -74,6 +74,7 @@ import { AUTO_CLIENT_ID, ID_JAG_PROFILE, JWT_BEARER, autoConnect, autoConnectOn,
 import type { Env } from "../platform/types";
 import { withOAuthTouch } from "../platform/signup-source";
 import { recordCountry } from "../platform/founder-country";
+import { companyDo } from "../platform/company-region";
 
 export const ACCESS_TTL_MS = 3600_000;
 /** A refresh token lives 90 days without use (texting assistants like Pally
@@ -787,7 +788,7 @@ export async function revokeBuildGrants(db: D1Database, companyId: string): Prom
  *  an address Jan knows: they get new ones. What fails is tried once more,
  *  then an admin hears it */
 export async function endBuilderAccess(env: Pick<Env, "DB" | "COMPANY_DO" | "ADMIN_EMAILS" | "RESEND_API_KEY">, companyId: string): Promise<void> {
-  const stub = () => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { renewPreviewAddresses(): Promise<number> };
+  const stub = () => companyDo(env, companyId) as unknown as { renewPreviewAddresses(): Promise<number> };
   const twice = (p: () => Promise<unknown>) => p().catch(p).then(() => true, (e) => (console.error("builder access not ended", companyId, String(e).slice(0, 120)), false));
   const failed = [];
   if (!(await twice(() => revokeBuildGrants(env.DB, companyId)))) failed.push("ending the connection of Jan's Claude (it no longer reaches the company)");

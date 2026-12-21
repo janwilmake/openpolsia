@@ -45,6 +45,7 @@ import { accountsCreds, mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
 import { forgetSocialAccountData } from "../social/social-retention";
+import { companyDo } from "../../platform/company-region";
 
 /** Our mark-up on Twilio's prices, in basis points: 1000 = 10% (Jan, 7 Dec
  *  2026: every third-party service resold through the platform carries a
@@ -250,7 +251,7 @@ const walletShort = (have: number, need: number) =>
 /** Tell the company DO that its phone key changed (apps.ts phoneChanged). */
 export async function notifyPhoneChanged(env: PhoneEnv, companyId: string): Promise<void> {
   try {
-    await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/phone/changed", { method: "POST" }));
+    await companyDo(env, companyId).fetch(new Request("https://do/phone/changed", { method: "POST" }));
   } catch (e) {
     console.error("phone: company not told", String(e).slice(0, 200));
   }

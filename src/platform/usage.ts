@@ -76,6 +76,7 @@
 import { fileIndex } from "../capabilities/files/file-index";
 import type { AppEnv, CapturedLog, Tier } from "../capabilities/hosting/app-serve";
 import { pricingV3BillingStart } from "./pricing";
+import { companyDo } from "./company-region";
 
 /** Every metric, with what it means for the founder (dashboard, AI). */
 export const USAGE_METRICS = {
@@ -1363,8 +1364,8 @@ export async function sendReport<R extends object, A>(to: () => { appEdgeReport(
 export const reportId = () => crypto.randomUUID().replace(/-/g, "").slice(-16);
 
 /** UsageBuffer's way to a company's DO from a worker or a DO. */
-export function companySink(env: { COMPANY_DO?: DurableObjectNamespace }): (companyId: string) => UsageSink | null {
-  return (companyId) => (env.COMPANY_DO ? (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as UsageSink) : null);
+export function companySink(env: { COMPANY_DO?: DurableObjectNamespace; DB: D1Database }): (companyId: string) => UsageSink | null {
+  return (companyId) => (env.COMPANY_DO ? (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO }, companyId) as unknown as UsageSink) : null);
 }
 
 /** This isolate's buffer (apps.ts AppGateway, app-files.ts). */

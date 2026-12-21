@@ -27,6 +27,7 @@ import type { Env } from "../../platform/types";
 import { APP_EMAIL } from "../hosting/app-serve";
 import { addressIn } from "./mail";
 import { strictFromAddress, type InboundMail, type ResendReceivedEmail } from "./inbound-mail";
+import { companyDo } from "../../platform/company-region";
 
 /** Who our Authentication-Results says checked the mail: Resend's server */
 export const RESEND_AUTHSERV_ID = "resend.com";
@@ -335,13 +336,13 @@ export async function emailOpBody(source: ReadableStream<Uint8Array>, meta: { fr
 
 type AppRef = { company: string; app: string; rule: string };
 
-const companyDo = (env: Pick<Env, "COMPANY_DO">, a: AppRef & { why?: string }, init?: RequestInit) =>
-  env.COMPANY_DO.get(env.COMPANY_DO.idFromName(a.company)).fetch(new Request(`https://do/app-email?${new URLSearchParams({ app: a.app, rule: a.rule, ...(a.why ? { why: a.why } : {}) })}`, { method: "POST", ...init }));
+const toAppEmail = (env: Pick<Env, "COMPANY_DO" | "DB">, a: AppRef & { why?: string }, init?: RequestInit) =>
+  companyDo(env, a.company).fetch(new Request(`https://do/app-email?${new URLSearchParams({ app: a.app, rule: a.rule, ...(a.why ? { why: a.why } : {}) })}`, { method: "POST", ...init }));
 
 /** Say in the app's log that the company inbox has an email, and why. */
-export async function emailKept(env: Pick<Env, "COMPANY_DO">, a: AppRef, why: string): Promise<void> {
+export async function emailKept(env: Pick<Env, "COMPANY_DO" | "DB">, a: AppRef, why: string): Promise<void> {
   try {
-    await (await companyDo(env, { ...a, why })).body?.cancel();
+    await (await toAppEmail(env, { ...a, why })).body?.cancel();
   } catch (e) {
     console.log("mail to app: log line not kept", String(e).slice(0, 120));
   }
@@ -350,7 +351,7 @@ export async function emailKept(env: Pick<Env, "COMPANY_DO">, a: AppRef, why: st
 /** Hand the email to the app. taken: it is the app's now (rejected: its
  *  setReject; nothing is kept). false: the inbox gets it; the app's log
  *  says why. */
-export async function deliverToApp(env: Pick<Env, "COMPANY_DO">, a: AppRef, email: ResendReceivedEmail, mail: InboundMail): Promise<{ taken: boolean; rejected?: boolean }> {
+export async function deliverToApp(env: Pick<Env, "COMPANY_DO" | "DB">, a: AppRef, email: ResendReceivedEmail, mail: InboundMail): Promise<{ taken: boolean; rejected?: boolean }> {
   const kept = async (why: string) => {
     await emailKept(env, a, why);
     return { taken: false };
@@ -361,7 +362,7 @@ export async function deliverToApp(env: Pick<Env, "COMPANY_DO">, a: AppRef, emai
   // As the rest of inbound-mail.ts: without a known envelope sender the From address counts
   const body = await emailOpBody(source.body, { from: mail.envelopeFrom ?? addressIn(mail.from), to: mail.to, timeoutMs: APP_EMAIL.runMs }, (from) => verdictHeaders(mail, from));
   if (!body) return kept("its headers are too large.");
-  const res = await companyDo(env, a, {
+  const res = await toAppEmail(env, a, {
     headers: { "Content-Type": "application/octet-stream", "x-mail-size": String(source.size || APP_EMAIL.maxBytes), ...(source.built ? { "x-mail-note": `the original message couldn't be had (${source.built.replace(/[^\x20-\x7e]/g, "?").slice(0, 400)}): the app got its text and HTML, without attachments` } : {}) },
     body,
     // A streamed body (the fetch standard asks for it; Workers don't need it)

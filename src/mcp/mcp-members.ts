@@ -137,6 +137,7 @@ import { CODE_MS, codeRecord, type DomainCode } from "../platform/domain-proof";
 import { CONFIRM_TTL_MS, addConfirmation, autoConnectAsk, confirmUrl, inboxLine, type ConfirmationRow } from "../platform/confirmations";
 import { autoConnectFor, autoConnectForUser, autoConnectView, checkTrust, codeFor, endTrustsOnHandover, issuerShort, letBackIn, removeFromTeam, setTrust, turnOffTrust, usableGrant } from "../platform/claude-org";
 import { isAutoGrant } from "./auto-connect";
+import { companyDo } from "../platform/company-region";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
@@ -293,7 +294,7 @@ type Stub = {
   teamCloseCards(actions: string[], why: string): Promise<number>;
   appWalletFinal(): Promise<unknown>;
 };
-const stubOf = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as Stub;
+const stubOf = (env: Env, companyId: string) => companyDo(env, companyId) as unknown as Stub;
 /** A line in the company's log, with who did it (best effort). */
 async function teamNote(env: Env, companyId: string, text: string): Promise<void> {
   await stubOf(env, companyId)

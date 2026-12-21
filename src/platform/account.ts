@@ -68,6 +68,7 @@ import { MICROS, debitRefund, money, walletNumbers } from "../capabilities/payme
 import { endPayer, paysFor } from "../capabilities/payments/payer";
 import { PAYER_GRACE_DAYS } from "../capabilities/payments/payer-of";
 import { WALLET_REFUND_DELAY_MS, expiryRule, lotsOf, refundableOf } from "../capabilities/payments/credit-lots";
+import { companyDo } from "./company-region";
 
 export const EXPORT_PATH = "/account/export/";
 export const DELETE_PATH = "/account/delete/";
@@ -328,7 +329,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
     const by = (table: string, order = "", drop: string[] = []) => rows<Record<string, unknown>>(db, `SELECT * FROM ${table} WHERE company_id = ? ${order}`, id).then((l) => cleanAll(l, drop));
     let data: Record<string, unknown> = {};
     try {
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { accountExport(budget: number): Promise<Record<string, unknown>> };
+      const stub = companyDo(env, id) as unknown as { accountExport(budget: number): Promise<Record<string, unknown>> };
       data = await stub.accountExport(Math.min(DOC_CHARS_PER_COMPANY, docsLeft));
       for (const d of (data.documents as { content?: string | null }[] | undefined) ?? []) docsLeft -= d.content ? d.content.length : 0;
     } catch (e) {
@@ -641,7 +642,7 @@ export interface DeletionResult {
 }
 
 const teamNote = async (env: Env, companyId: string, text: string) => {
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { teamNote(t: string): Promise<void> };
+  const stub = companyDo(env, companyId) as unknown as { teamNote(t: string): Promise<void> };
   await stub.teamNote(text).catch((e: unknown) => console.log("account: team note failed", String(e).slice(0, 120)));
 };
 
@@ -705,7 +706,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     // Before they leave (a run cut off here sees the membership again):
     // the cards they proposed or decided there, and that company's activity
     // details, no longer name them (a failure throws: the cron tries again)
-    await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(t.id)) as unknown as { forgetPerson(e: string): Promise<number> }).forgetPerson(u.email);
+    await (companyDo(env, t.id) as unknown as { forgetPerson(e: string): Promise<number> }).forgetPerson(u.email);
     for (const r of await rows<{ id: number; detail: string }>(db, `SELECT id, detail FROM company_audit WHERE company_id = ? AND instr(lower(detail), ?) > 0`, t.id, email)) {
       const detail = String(r.detail).replace(exact, "deleted account");
       if (detail !== r.detail) await db.prepare(`UPDATE company_audit SET detail = ? WHERE id = ?`).bind(detail, r.id).run();

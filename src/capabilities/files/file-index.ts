@@ -17,6 +17,7 @@
 // index is empty and takes no new files.
 
 import { writeFileTotal } from "../../platform/file-total";
+import { companyDo } from "../../platform/company-region";
 
 export interface FileRow {
   key: string;
@@ -147,7 +148,7 @@ const noDoor: FileIndexRun = async () => {
 
 /** A company's index: through its company DO. */
 export function fileIndex(env: FileIndexEnv, companyId: string): FileIndex {
-  const stub = env.COMPANY_DO?.get(env.COMPANY_DO.idFromName(companyId)) as unknown as Partial<FileIndexDoor> | undefined;
+  const stub = (env.COMPANY_DO ? companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO }, companyId) : undefined) as unknown as Partial<FileIndexDoor> | undefined;
   if (typeof stub?.fileIndex === "function") return new FileIndex((op) => stub.fileIndex!(companyId, op));
   return new FileIndex(noDoor);
 }

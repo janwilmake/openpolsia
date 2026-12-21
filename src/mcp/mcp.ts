@@ -128,6 +128,7 @@ import mcpPageHTML from "../../public/mcp.html";
 import { ideasForAnswer, somethingBuilt } from "../platform/ideas/state";
 import { landingServer } from "../platform/pages/landing";
 import { landingLang } from "../platform/start-flow";
+import { companyDo } from "../platform/company-region";
 /** The landing page with its shared parts (pages/landing.ts) */
 const landingPage = landingServer(mcpPageHTML);
 
@@ -713,7 +714,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   };
   // Which clients load the skills (mcp-skill-use.ts), off the request's path
   const skillUse = (kind: SkillUse, declared?: boolean) => ctx.waitUntil(noteSkillUse(env.DB, grant, kind, { declared }));
-  const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
+  const stubOf = (companyId: string) => companyDo(env, companyId) as unknown as McpStub;
   const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, claude, editions: editions.ids, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
   // Without a session: whether a call must name its company (companyChoices)
   const choicesFor = async (inSession: boolean) => (inSession || trial ? null : companyChoices(env.DB, grant));

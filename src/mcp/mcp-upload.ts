@@ -67,6 +67,7 @@ import { noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
 import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
+import { companyDo } from "../platform/company-region";
 
 /** App folders keep the limits deployApp checks (apps.ts; the larger,
  *  paid size here: deployApp holds a free company to its own). */
@@ -390,7 +391,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
 
   const u: UploadRequest = { folder: link.folder, replace: link.replace === 1, path: url.searchParams.get("path"), linkHash: hash };
   const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), ...(await actingAs(env.DB, grant.user_id, owned)) };
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(owned.id)) as unknown as UploadStub;
+  const stub = companyDo(env, owned.id) as unknown as UploadStub;
   const started = Date.now();
   let out: UploadAnswer;
   let threw = false;

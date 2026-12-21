@@ -4,6 +4,7 @@
 import { appsBrandOf, DEFAULT_BRAND, type Brand } from "../../platform/brand";
 import type { Env } from "../../platform/types";
 import type { AppEnv } from "../hosting/app-serve";
+import { companyDo } from "../../platform/company-region";
 
 /** A consent text's length (NEWSLETTER_LIMITS.consentChars) */
 export const CONSENT_CHARS = 300;
@@ -79,6 +80,6 @@ export interface ListDoor {
   listConfirm(env: AppEnv, email: string, askedAt: number): Promise<{ ok: true; already?: boolean } | { error: string }>;
   listUnsubscribe(email: string): Promise<{ ok: true }>;
 }
-export function listDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): ListDoor {
-  return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as ListDoor;
+export function listDoor(env: Pick<Env, "COMPANY_DO" | "DB">, companyId: string): ListDoor {
+  return companyDo(env, companyId) as unknown as ListDoor;
 }
