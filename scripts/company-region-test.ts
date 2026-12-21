@@ -3,12 +3,14 @@
 // fake namespaces and buckets:
 // - the region list: one load at a time; older than 30 s used while a new
 //   one is read in the background, older than 60 s waited for; 3 s a query,
-//   5 s before the next after a failure (the list's and a row's); the
+//   5 s before the next after a failure (the list's; a row's after a
+//   timeout or two failures in a row); the
 //   colo's copy (Cache API) for a new isolate with D1 down, at most 30 s
 //   old, never "no row" (a company made after would be split); a company's
 //   own row once, no row for 5 s; a
 //   move's region_moving_at stops every call; never the default for an EU
-//   company (unreadable: an error); the object's own check (regionMismatch)
+//   company (unreadable: an error); the object's own check (regionMismatch,
+//   ObjectRegionCheck: not known is never done); one move wait for all
 // - companyDo: the EU id for an EU company, a stand-in stub that is no
 //   thenable, fetch and RPC through it
 // - a new company of a founder in Europe: its row says 'eu' before the
@@ -26,9 +28,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   CompanyMovingError,
+  ObjectRegionCheck,
   REGION_COPY_MAX_AGE_MS,
   REGION_LIST_MAX_AGE_MS,
   REGION_LIST_TTL_MS,
+  REGION_MOVE_WAIT_MS,
   REGION_NO_ROW_MS,
   REGION_QUERY_TIMEOUT_MS,
   REGION_RETRY_MS,
@@ -64,7 +68,8 @@ async function test(name: string, fn: () => Promise<void> | void) {
 function world() {
   const db = new DatabaseSync(":memory:");
   for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
-  const seen = { list: 0, one: 0, fail: null as null | RegExp, hang: null as null | RegExp };
+  // hold: the query reads now and answers once gate is opened
+  const seen = { list: 0, one: 0, fail: null as null | RegExp, hang: null as null | RegExp, hold: null as null | { re: RegExp; gate: Promise<void> } };
   const conv = (v: unknown) => (typeof v === "boolean" ? (v ? 1 : 0) : v === undefined ? null : v);
   const stmt = (q: string, args: any[] = []): any => {
     const check = () => {
@@ -73,18 +78,22 @@ function world() {
       if (seen.fail?.test(q)) throw new Error("D1 is down");
     };
     const hang = () => (seen.hang?.test(q) ? new Promise<never>(() => {}) : null);
+    const held = () => (seen.hold?.re.test(q) ? seen.hold.gate : null);
     return {
       bind: (...a: unknown[]) => stmt(q, a.map(conv)),
       first: async (col?: string) => {
         check();
         await hang();
         const r = (db.prepare(q).all(...args) as any[])[0];
+        await held();
         return r ? (col ? r[col] : { ...r }) : null;
       },
       all: async () => {
         check();
         await hang();
-        return { results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: {} };
+        const results = (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r }));
+        await held();
+        return { results, success: true, meta: {} };
       },
       run: async () => {
         check();
@@ -336,7 +345,9 @@ await test("no row, then the company is made in the EU: never the default from t
 });
 
 await test("a move and its flip, D1 down in a new isolate: a copy from before the move is not used once the move goes on; one read after says moving, then eu", async () => {
-  assert.ok(REGION_COPY_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS < REGION_LIST_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS, "a copy's life well within a move's wait");
+  assert.ok(REGION_COPY_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS < REGION_MOVE_WAIT_MS, "a copy (and the query it came from) well within a move's wait");
+  assert.ok(REGION_LIST_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS < REGION_MOVE_WAIT_MS, "a list (and its query) within a move's wait");
+  assert.match(readFileSync(join(ROOT, "research/eu-region.md"), "utf8"), /Set `region_moving_at`; wait `REGION_MOVE_WAIT_MS`/, "the move's plan waits the one constant");
   resetCompanyRegions();
   colo();
   const w = world();
@@ -346,7 +357,7 @@ await test("a move and its flip, D1 down in a new isolate: a copy from before th
   await tick();
   // The move starts and waits (60 s + 3 s); a new isolate with D1 down then
   w.run(`UPDATE "company" SET region_moving_at = 'now' WHERE id = 'd'`);
-  later(REGION_LIST_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS + 1);
+  later(REGION_MOVE_WAIT_MS);
   resetCompanyRegions();
   w.seen.fail = /./;
   await assert.rejects(companyRegion(env, "d"), (e: Error) => !(e instanceof CompanyMovingError) && /can't be read/.test(e.message), "the copies from before the move: too old");
@@ -361,7 +372,7 @@ await test("a move and its flip, D1 down in a new isolate: a copy from before th
   // The flip, after a wait of the same length
   w.seen.fail = null;
   w.run(`UPDATE "company" SET region = 'eu', region_moving_at = NULL WHERE id = 'd'`);
-  later(REGION_LIST_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS + 1);
+  later(REGION_MOVE_WAIT_MS);
   resetCompanyRegions();
   w.seen.fail = /./;
   await assert.rejects(companyRegion(env, "d"), (e: Error) => !(e instanceof CompanyMovingError) && /can't be read/.test(e.message), "the copy from the move: too old");
@@ -383,7 +394,7 @@ await test("a move and its flip, D1 down in a new isolate: a copy from before th
   noColo();
 });
 
-await test("a row that can't be read: 5 s before the next row read (any company), the colo's copy or an error meanwhile; then D1 again", async () => {
+await test("a row read that timed out: 5 s before the next row read (any company), the colo's copy or an error meanwhile; then D1 again", async () => {
   resetCompanyRegions();
   noColo();
   const w = world();
@@ -405,6 +416,60 @@ await test("a row that can't be read: 5 s before the next row read (any company)
   later(REGION_RETRY_MS + 1);
   assert.equal(await companyRegion(env, "b"), null, "read again after 5 s");
   assert.equal(w.seen.one, reads + 1);
+});
+
+await test("one passing row error doesn't back off (the next read goes to D1); two in a row do", async () => {
+  resetCompanyRegions();
+  noColo();
+  const w = world();
+  w.company("a");
+  w.company("b");
+  w.company("c");
+  const env = { DB: w.DB };
+  await companyRegion(env, "a"); // the list is there
+  w.seen.fail = /json_extract/;
+  await assert.rejects(companyRegion(env, "b"), /can't be read: D1 is down/);
+  w.seen.fail = null;
+  const reads = w.seen.one;
+  assert.equal(await companyRegion(env, "b"), null, "read at once");
+  assert.equal(w.seen.one, reads + 1);
+  w.seen.fail = /json_extract/;
+  await assert.rejects(companyRegion(env, "c"), /can't be read/);
+  await assert.rejects(companyRegion(env, "c"), /can't be read/);
+  w.seen.fail = null;
+  const now = w.seen.one;
+  await assert.rejects(companyRegion(env, "c"), /can't be read/, "backing off after two");
+  assert.equal(w.seen.one, now);
+  later(REGION_RETRY_MS + 1);
+  assert.equal(await companyRegion(env, "c"), null);
+});
+
+await test("a copy is stamped with when its query began: a row moved while the read was under way is not given out as default past the copy's age from then", async () => {
+  resetCompanyRegions();
+  colo();
+  const w = world();
+  w.company("d");
+  const env = { DB: w.DB };
+  let open!: () => void;
+  w.seen.hold = { re: /region/, gate: new Promise<void>((r) => (open = r)) };
+  const asked = companyRegion(env, "d"); // the list and d's row: read, not answered
+  await tick();
+  w.run(`UPDATE "company" SET region_moving_at = 'now' WHERE id = 'd'`);
+  later(20_000);
+  open();
+  assert.equal(await asked, null, "the answer read before the move");
+  w.seen.hold = null;
+  await tick();
+  // A new isolate with D1 down: the copies count from the query's start
+  later(REGION_COPY_MAX_AGE_MS - 20_000 - 1000);
+  resetCompanyRegions();
+  w.seen.fail = /./;
+  assert.equal(await companyRegion(env, "d"), null, "still within the copy's age from the start");
+  later(1001);
+  resetCompanyRegions();
+  await assert.rejects(companyRegion(env, "d"), (e: Error) => !(e instanceof CompanyMovingError) && /can't be read/.test(e.message), "past it: not used (stamped at the answer it would be for 20 s more)");
+  w.seen.fail = null;
+  noColo();
 });
 
 await test("an id without a row (uploads/..., a deleted company): no row for 5 s, then read again; the default for companyDo", async () => {
@@ -439,10 +504,43 @@ await test("the company's object checks itself: its id's region against its row;
   w.run(`UPDATE "company" SET region_moving_at = 'now' WHERE id = 'd'`);
   resetCompanyRegions();
   await assert.rejects(regionMismatch(env, "d", null), CompanyMovingError);
-  // CompanyDO asks it once per start, in ensureInit
+  // CompanyDO asks it in ensureInit until it is done, of its stored id or its id's name
   const src = readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8");
   assert.match(src, /private async ensureInit\(alsoTrashed = false\) \{\n.*\n    if \(!this\.regionChecked\) await this\.checkRegion\(\);/);
-  assert.match(src, /regionMismatch\(this\.env, companyId, this\.region\(\) \?\? null\)/);
+  assert.match(src, /\(\(await this\.ctx\.storage\.get\("companyId"\)\) as string \| undefined\) \?\? this\.ctx\.id\.name;/);
+  assert.match(src, /new ObjectRegionCheck\(this\.region\(\) \?\? null\)/);
+  assert.match(src, /this\.regionChecked = this\.regionCheck\.done;/);
+});
+
+await test("the object's check while row reads back off: not known, so not done; 5 s later it checks again and a stray default object of an EU company refuses", async () => {
+  resetCompanyRegions();
+  noColo();
+  const w = world();
+  w.company("e");
+  w.company("a");
+  const env = { DB: w.DB };
+  await companyRegion(env, "a"); // a list without e
+  // e's row says eu now (the list doesn't yet), and row reads back off (a timeout)
+  w.run(`UPDATE "company" SET region = 'eu' WHERE id = 'e'`);
+  w.seen.hang = /json_extract/;
+  await assert.rejects(companyRegion(env, "x"), /no answer in 3 s/);
+  w.seen.hang = null;
+  const stray = new ObjectRegionCheck(null);
+  await stray.check(env, "e");
+  assert.equal(stray.done, false, "backing off: not known, never done");
+  await stray.check(env, "e");
+  assert.equal(stray.done, false, "and not asked again within 5 s");
+  later(REGION_RETRY_MS + 1);
+  await assert.rejects(stray.check(env, "e"), /object \(e\) is in the default region, but the company is in the eu one: refused/);
+  await assert.rejects(stray.check(env, "e"), /refused/, "every call");
+  // No id at all: not known either
+  const nameless = new ObjectRegionCheck(null);
+  await nameless.check(env, undefined);
+  assert.equal(nameless.done, false);
+  // Its own region: done, and not asked again
+  const own = new ObjectRegionCheck("eu");
+  await own.check(env, "e");
+  assert.equal(own.done, true);
 });
 
 await test("before migration 0188 (no column): every company is in the default region", async () => {
