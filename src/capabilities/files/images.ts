@@ -8,6 +8,7 @@
 
 import { appAddress, type OwnDomains } from "../hosting/app-address";
 import { IMAGE_EXTS, IMAGE_EXT_RE, base64TypeOf, isBase64Path } from "./image-types";
+import { FILE_CACHE } from "../hosting/file-tag";
 
 /** SQL condition that is true for image documents (same rule as isImageTitle). */
 export const IMAGE_TITLE_SQL = "(" + IMAGE_EXTS.map((e) => `lower(title) LIKE '%.${e}'`).join(" OR ") + ")";
@@ -59,15 +60,13 @@ export function imageBytes(content: string): Uint8Array<ArrayBuffer> | null {
 }
 
 /** The response for an image document on the company website, from bytes
- *  decoded before (a copy is sent, so they can be kept and sent again). */
-export function imageBytesResponse(bytes: Uint8Array<ArrayBuffer> | null, path: string, range?: string | null): Response {
+ *  decoded before (a copy is sent, so they can be kept and sent again).
+ *  Asked again each time, so a replaced image (same name) shows at once:
+ *  with its ETag (file-tag.ts) that is a 304. */
+export function imageBytesResponse(bytes: Uint8Array<ArrayBuffer> | null, path: string, range?: string | null, tag?: string, cacheControl = FILE_CACHE): Response {
   if (!bytes) return new Response("Image not found", { status: 404 });
-  const headers = {
-    "Content-Type": imageContentType(path),
-    // Short, so a replaced image (same name) shows up quickly
-    "Cache-Control": "public, max-age=60",
-    "Accept-Ranges": "bytes"
-  };
+  const headers: Record<string, string> = { "Content-Type": imageContentType(path), "Cache-Control": cacheControl, "Accept-Ranges": "bytes" };
+  if (tag) headers.ETag = tag;
   // One byte range (Safari plays audio only with them)
   const m = range?.match(/^bytes=(\d*)-(\d*)$/);
   if (m && (m[1] || m[2])) {

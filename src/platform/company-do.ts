@@ -3,7 +3,6 @@ import { pricingV3BillingOn } from "./pricing";
 import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
 import { companyCap } from "../capabilities/payments/wallet";
-import { budgetAlertText, payerAlertText } from "./budget-alert";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
@@ -2370,6 +2369,7 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
+    const { budgetAlertText, payerAlertText } = await late();
     // Someone in the team pays (payer-of.ts): the email goes to them too, each their own text
     const who = await payerOf(this.env, companyId).catch(() => null);
     const pays =

@@ -178,7 +178,7 @@ try {
       const p = "/never" + q({ "cache-control": cc });
       assert.deepEqual([(await a.visit(p)).cache, (await a.visit(p)).cache], ["BYPASS", "BYPASS"], cc);
     }
-    for (const h of [{ "cache-control": "max-age=0, stale-while-revalidate=60" }, { "cache-control": "max-age=0, s-maxage=60" }, { "cache-control": "no-cache", "cdn-cache-control": "max-age=60" }, { "cache-control": "public" }, { expires: "Fri, 01 Jan 2100 00:00:00 GMT" }] as Record<string, string>[]) {
+    for (const h of [{ "cache-control": "max-age=0, stale-while-revalidate=60" }, { "cache-control": "max-age=0, s-maxage=60" }, { "cache-control": "public, max-age=0, must-revalidate, s-maxage=60" }, { "cache-control": "no-cache", "cdn-cache-control": "max-age=60" }, { "cache-control": "public" }, { expires: "Fri, 01 Jan 2100 00:00:00 GMT" }] as Record<string, string>[]) {
       assert.equal((await a.visit("/kept" + q(h))).cache, "MISS", JSON.stringify(h));
     }
     assert.equal(asksToBeKept(new Headers({ expires: "0" })), false);

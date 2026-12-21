@@ -35,6 +35,8 @@ export { companyTrash } from "./mcp/tools/context";
 export { coldLocal } from "./capabilities/files/file-index-cold";
 export { folderDocFilesBase64, moveDocFilesHere } from "./capabilities/files/doc-files";
 export { founderCard } from "./platform/founder-cards";
+// The texts of a budget alert (company-do.ts budgetAlert: once a month at most)
+export { budgetAlertText, payerAlertText } from "./platform/budget-alert";
 export { runMoveStep } from "./platform/move-steps";
 export { moveJobOf } from "./capabilities/hosting/app-move-job";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";

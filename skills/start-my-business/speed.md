@@ -6,6 +6,7 @@ In openpolsia.json (or the wrangler config). A GET or HEAD it holds is answered 
 
 - Kept only when the answer asks: `Cache-Control: public, s-maxage=300, stale-while-revalidate=86400` (max-age, Expires, CDN-Cache-Control and Vary work too).
 - Never kept: Set-Cookie answers, visitors signed in through "auth", Authorization, Range, WebSockets, writes.
+- Files from serveFiles and env.ASSETS: kept a minute. Browsers ask again each time (ETag, 304), so a deploy shows at once.
 - Per host, path and query. A deploy starts empty (`"cross_version_cache": true` keeps it).
 - `ctx.cache.purge({...})` in the default export empties the whole app environment within about 2 seconds, whatever it names.
 

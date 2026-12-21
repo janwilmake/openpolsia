@@ -18,6 +18,7 @@
 import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
+import { FILE_CACHE, fileTag, notModified } from "./file-tag";
 import { wasTextBefore } from "../files/image-types";
 import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, TIMING_HEADER, isPrivateFile } from "./runtime-api";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
@@ -961,11 +962,12 @@ function appException(text: string): Error {
 async function imageFile(v: RecordVersion, request: Request, deps: ServeDeps): Promise<Response | null> {
   const path = fileAt(v, new URL(request.url).pathname);
   if (!path || !isBase64Title(path)) return null;
-  return imageOf(v, path, deps, request.headers.get("Range"));
+  return imageOf(v, path, deps, request, true);
 }
 
-/** An image file as a response (404 when it isn't there or isn't valid). */
-async function imageOf(v: RecordVersion, path: string, deps: ServeDeps, range?: string | null): Promise<Response> {
+/** An image file as a response (404 when it isn't there or isn't valid).
+ *  `whole`: answered as a 200 (its ETag, a 304, a Range), not a 404 page. */
+async function imageOf(v: RecordVersion, path: string, deps: ServeDeps, request: Request, whole: boolean): Promise<Response> {
   let bytes: Uint8Array<ArrayBuffer> | null;
   if (deps.image) bytes = await deps.image(v, path);
   else {
@@ -975,9 +977,12 @@ async function imageOf(v: RecordVersion, path: string, deps: ServeDeps, range?: 
   if (!bytes && wasTextBefore(path)) {
     // Saved as text before this type was an image: served as before
     const text = await deps.file(v, path);
-    if (text !== null) return new Response(text, { headers: { "Content-Type": contentType(path), "Cache-Control": "public, max-age=60", "X-Content-Type-Options": "nosniff" } });
+    if (text !== null) return new Response(text, { headers: { "Content-Type": contentType(path), "Cache-Control": FILE_CACHE, "X-Content-Type-Options": "nosniff" } });
   }
-  const img = imageBytesResponse(bytes, path, range);
+  const tag = bytes && whole ? await fileTag(bytes, "img\u0000" + v.filesId + "\u0000" + path) : undefined;
+  const same = tag && notModified(request, tag);
+  if (same) return same;
+  const img = imageBytesResponse(bytes, path, whole ? request.headers.get("Range") : null, tag);
   img.headers.set("X-Content-Type-Options", "nosniff");
   return img;
 }
@@ -1066,23 +1071,23 @@ function redirectResponse(to: string, request: Request): Response {
 }
 
 /** One file of a version as the answer (an image decoded); `change`: its
- *  text as it is sent. */
+ *  text as it is sent. A 200 has the ETag of what is sent (file-tag.ts),
+ *  and is a 304 when the visitor has that already. */
 async function fileResponse(v: RecordVersion, file: string, status: number, request: Request, deps: ServeDeps, change?: (text: string) => Promise<string>): Promise<Response> {
-  const method = request.method;
   if (isBase64Title(file)) {
-    const img = await imageOf(v, file, deps, status === 200 ? request.headers.get("Range") : null);
+    const img = await imageOf(v, file, deps, request, status === 200);
     return status === 200 || !img.ok ? img : new Response(img.body, { status, headers: img.headers });
   }
   const content = await deps.file(v, file);
   if (content === null) return page(404, "Page not found", "This page doesn't exist.");
-  return new Response(method === "HEAD" ? null : change ? await change(content) : content, {
-    status,
-    headers: {
-      "Content-Type": contentType(file),
-      "Cache-Control": "public, max-age=60",
-      "X-Content-Type-Options": "nosniff"
-    }
-  });
+  const body = change ? await change(content) : content;
+  const headers: Record<string, string> = { "Content-Type": contentType(file), "Cache-Control": FILE_CACHE, "X-Content-Type-Options": "nosniff" };
+  if (status === 200) {
+    headers.ETag = await fileTag(body, change ? undefined : v.filesId + "\u0000" + file);
+    const same = notModified(request, headers.ETag);
+    if (same) return same;
+  }
+  return new Response(request.method === "HEAD" ? null : body, { status, headers });
 }
 
 /** A file of a version with an assets folder that is served as a file

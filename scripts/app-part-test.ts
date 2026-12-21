@@ -32,6 +32,8 @@ import { build, type Metafile } from "esbuild";
 // 1318: the companies' own skills (21 Dec 2026): the company object's check
 // whether a skills/ document changed, so a visit doesn't load the second
 // part; the index itself and every skill file are behind late()
+// (21 Dec 2026: app files with an ETag and a 304, file-tag.ts, 1 KB; the
+// texts of a budget alert, budget-alert.ts, went behind late(): 5 KB less)
 const MAX_FIRST_KB = 1318;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];

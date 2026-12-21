@@ -23,6 +23,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
+import { FILE_CACHE_FRONT, fileTag, notModified } from "./file-tag";
 import { nearFile, nearOn } from "./app-copies";
 import type { AppEnv } from "./app-serve";
 
@@ -192,11 +193,16 @@ export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
       if (content === null) return new Response(null, { status: 404 });
       remember(key, content);
     }
+    // As Cloudflare's binding: the file's ETag, a 304 when the request has
+    // it; the cache in front may keep it a minute, the browser not
     const bytes = isBase64Title(file) ? imageBytes(content) : null;
+    const tag = status === 200 ? await fileTag(bytes || content, (bytes ? "img\u0000" : "") + p.filesId + "\u0000" + file) : undefined;
+    const same = tag && notModified(request, tag, FILE_CACHE_FRONT);
+    if (same) return same;
     if (isBase64Title(file) && (bytes || !wasTextBefore(file))) {
-      const res = imageBytesResponse(bytes, file, status === 200 ? request.headers.get("Range") : null);
+      const res = imageBytesResponse(bytes, file, status === 200 ? request.headers.get("Range") : null, tag, FILE_CACHE_FRONT);
       return status === 200 ? res : new Response(res.body, { status, headers: res.headers });
     }
-    return new Response(request.method === "HEAD" ? null : content, { status, headers: { "Content-Type": assetContentType(file), "Cache-Control": "public, max-age=60" } });
+    return new Response(request.method === "HEAD" ? null : content, { status, headers: { "Content-Type": assetContentType(file), "Cache-Control": FILE_CACHE_FRONT, ...(tag ? { ETag: tag } : {}) } });
   }
 }

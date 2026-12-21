@@ -125,7 +125,7 @@ await test("a form that posts to its own page is saved: no action, an empty one,
     const s = await site({ "index.html": html, "thanks.html": "<h1>Thanks</h1>" });
     const res = await s.go("/");
     assert.equal(res.headers.get("content-type"), "text/html;charset=utf-8");
-    assert.equal(res.headers.get("cache-control"), "public, max-age=60");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=0, must-revalidate");
     const sent = await res.text();
     const rest = (h: string) => h.replace(/<form\b[^>]*>/, "<form>").replace(/<input type="text" name="website_url"[^>]*>/, "");
     assert.equal(rest(sent), rest(html), attrs);

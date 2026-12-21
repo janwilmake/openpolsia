@@ -16,7 +16,8 @@
 //   app's email handler (email/app-email.ts).
 // - runtimeModuleSource(): "./__openpolsia.js", a helper module an app may
 //   import: serveFiles(request) serves the app's own files (as a static app
-//   would). A sign-up form's /signup is the app's own code (the signup-form
+//   would; since r41 asked again each time, with an ETag and a 304 from the
+//   wrapper, file-tag.ts). A sign-up form's /signup is the app's own code (the signup-form
 //   recipe, skills/start-my-business/signup-form.md); what it can't do
 //   itself goes to AppGateway (LIST_API_HOST, newsletter.ts), since r39:
 //   verifyHuman(request, token, email) checks OpenPolsia's Turnstile widget where
@@ -81,7 +82,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r40";
+export const RUNTIME_VERSION = "r41";
 
 export * from "./runtime-api";
 import {
@@ -229,9 +230,24 @@ function __attachLogs(res) {
   } catch (e) {}
   return res;
 }
+/** serveFiles' own response for a visitor who has that file (runtime
+ *  module): a 304, unless the app changed its ETag */
+function __unchanged(res) {
+  try {
+    const tags = globalThis[Symbol.for("openpolsia.unchanged")];
+    const tag = tags && tags.get(res);
+    if (!tag || res.headers.get("etag") !== tag) return res;
+    tags.delete(res);
+    if (res.body) res.body.cancel().catch(() => {});
+    return new Response(null, { status: 304, headers: res.headers });
+  } catch (e) {
+    return res;
+  }
+}
 function __withLogs(res) {
   try {
     if (!(res instanceof Response) || res.webSocket || res.status === 101) return res;
+    res = __unchanged(res);
     return __attachLogs(new Response(res.body, res));
   } catch (e) {
     return res;
@@ -1783,6 +1799,7 @@ function __wrapObject(Base, cls) {
       let res;
       try { res = await super.fetch(request); } catch (e) { return __crash(e); }
       if (!res || !(res instanceof Response) || res.webSocket || res.status === 101) return res;
+      res = __unchanged(res);
       let out;
       try { out = new Response(res.body, res); } catch (e) { return res; }
       out.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
@@ -3740,7 +3757,26 @@ export function findFile(pathname) {
   return null;
 }
 
-/** Serve the app's own files, like a static app: GET and HEAD only, 404.html for missing pages. */
+const TAGS = new Map();
+/** A strong ETag of a file: its length and a 64-bit hash (cyrb53's), once per file. */
+function tagOf(path) {
+  let t = TAGS.get(path);
+  if (!t) {
+    const s = FILES[path];
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    t = '"' + s.length.toString(36) + "-" + (h2 >>> 0).toString(36) + "-" + (h1 >>> 0).toString(36) + '"';
+    TAGS.set(path, t);
+  }
+  return t;
+}
+
+/** Serve the app's own files, like a static app: GET and HEAD only, 404.html for missing pages.
+ *  The browser asks again each time (a deploy shows at once); the cache in front may keep a file a minute.
+ *  When the visitor has the file already (If-None-Match) and the app answers with this very
+ *  response, the wrapper sends a 304 instead: a page the app changes is sent whole. */
 export function serveFiles(request) {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
   let file = findFile(new URL(request.url).pathname), status = 200;
@@ -3749,7 +3785,14 @@ export function serveFiles(request) {
     file = Object.prototype.hasOwnProperty.call(FILES, "404.html") ? { path: "404.html", content: FILES["404.html"] } : null;
     if (!file) return page(404, "Page not found", "This page doesn't exist.");
   }
-  return new Response(request.method === "HEAD" ? null : file.content, { status: status, headers: { "content-type": typeOf(file.path), "cache-control": "public, max-age=60", "x-content-type-options": "nosniff" } });
+  const headers = { "content-type": typeOf(file.path), "cache-control": "public, max-age=0, must-revalidate, s-maxage=60", "x-content-type-options": "nosniff" };
+  if (status === 200) headers.etag = tagOf(file.path);
+  const res = new Response(request.method === "HEAD" ? null : file.content, { status: status, headers: headers });
+  const has = status === 200 && request.headers.get("if-none-match");
+  if (has && (has.trim() === "*" || has.split(",").some((t) => t.trim().replace(/^W\\//, "") === headers.etag))) {
+    try { (globalThis[Symbol.for("openpolsia.unchanged")] ||= new WeakMap()).set(res, headers.etag); } catch (e) {}
+  }
+  return res;
 }
 
 /** A sign-up form post: POST to /signup. */
