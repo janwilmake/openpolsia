@@ -215,11 +215,14 @@ export const SOCIAL_SCOPES = {
   // the member administers (organizationAcls)
   linkedin_page: "w_organization_social r_organization_admin",
   // Post (with images: media.write), read the account's own id and
-  // username, and a refresh token. Connections made before media.write was
-  // asked for post text only until connected again (X_MEDIA_RECONNECT).
+  // username, a refresh token, and who liked the account's own posts
+  // (like.read: x-engagement.ts; who reposted needs only tweet.read and
+  // users.read). Connections made before media.write was asked for post
+  // text only until connected again (X_MEDIA_RECONNECT); those made before
+  // like.read see who reposted, not who liked (X_LIKES_RECONNECT).
   // DMs (X_DM_SCOPES) only once they are on (xScopes): an app without DM
   // access may refuse the sign-in
-  x: "tweet.read tweet.write users.read offline.access media.write",
+  x: "tweet.read tweet.write users.read offline.access media.write like.read",
   // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
   tiktok: "user.info.basic,video.publish"
 } as const;
@@ -2422,7 +2425,7 @@ async function accountsThrough(db: D1Database, companyId: string, userId: string
   });
 }
 
-const emailOf = async (db: D1Database, userId?: string | null): Promise<string | null> =>
+export const emailOf = async (db: D1Database, userId?: string | null): Promise<string | null> =>
   userId ? ((await db.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<{ email: string }>().catch(() => null))?.email ?? null) : null;
 
 /** What stops in the company when this person leaves, by network (a

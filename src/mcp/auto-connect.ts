@@ -429,7 +429,7 @@ export const AUTO_ACCOUNT_TOOLS: readonly string[] = ["listCompanies", "switchCo
 export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
   // Reading
   "whoami", "readFile", "listApps", "appLogs", "appEmailLog", "appUsage", "appScriptRuns", "queryAppDb", "testApp", "screenshotPage", "getAnalytics", "shareLinks", "listTasks", "listCards", "repoHistory", "repoCloneLink", "stripeStatus", "stripeEvents", "stripeRead", "listSecrets", "listTrash", "listRepos",
-  "domainSteps", "domainProbe", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "companyLog", "pendingApprovals",
+  "domainSteps", "domainProbe", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "postEngagement", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "companyLog", "pendingApprovals",
   // The work
   "testAppWrite", "callApp", "uploadLink", "uploadFiles", "saveFile", "writeFile", "editFile", "bash", "bashWrite", "deployApp", "runAppScript", "runAppCron", "importAppData", "createRepo", "commitFolder", "restoreFromRepo", "importRepo", "deleteApp", "deleteDocuments", "restoreFromTrash", "copyFile", "deleteFile",
   "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "markNoReply", "sendWeeklyUpdate", "draftNewsletter", "sendToList", "uploadSecretLink",

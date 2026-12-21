@@ -29,6 +29,7 @@ import { trashTools } from "../../platform/trash-tools";
 import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
+import { xEngagementTools } from "../../capabilities/social/x-engagement";
 import { teamTools } from "../../capabilities/social/social-team";
 import { socialLinkTools } from "../../capabilities/social/social-link";
 import { gbpPickTools } from "../../capabilities/social/social-connect";
@@ -129,6 +130,7 @@ export const MCP_TOOL_NAMES = [
   "listSocialAccounts",
   "disconnectSocial",
   "listPosts",
+  "postEngagement",
   "deletePost",
   "reschedulePost",
   "socialInbox",
@@ -235,6 +237,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     ...gbpPickTools(ctx),
     // The posts that went out: list, numbers, delete, reschedule (social-posts.ts)
     ...socialPostTools(ctx),
+    ...xEngagementTools(ctx),
     // Comments, mentions and DMs to those accounts; answers only on approval (inbox.ts)
     ...socialInboxTools(ctx),
     // The newsletter: double-opt-in subscribers; only the founder's approval sends (newsletter.ts)
