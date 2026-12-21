@@ -38,6 +38,8 @@ import { build, type Metafile } from "esbuild";
 // for D1 outages), the company object's own region check and the files
 // router (region-files.ts) are in this part, as is each entry point's
 // regionEnv, 6 to 7 KB
+// (21 Dec 2026: app files with an ETag and a 304, file-tag.ts, 1 KB; the
+// texts of a budget alert, budget-alert.ts, went behind late(): 5 KB less)
 const MAX_FIRST_KB = 1325;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];

@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS cms_history (id INTEGER PRIMARY KEY, key TEXT NOT NUL
     const values = this.values();
     const html = (await res.text()).replace(/\{\{([a-z0-9_]+)\}\}/g, (all, key) => (key in BLOCKS ? show(key, values[key]) : all));
     const headers = new Headers(res.headers);
+    headers.delete("etag"); // the file's, not this page's
     headers.set("cache-control", "no-cache");
     return new Response(html, { status: res.status, headers });
   }

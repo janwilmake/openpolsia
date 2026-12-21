@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS review_meta (key TEXT PRIMARY KEY, value TEXT NOT NUL
     const html = await res.text();
     const at = html.lastIndexOf("</body>");
     const headers = new Headers(res.headers);
+    headers.delete("etag"); // the file's, not this page's
     headers.set("cache-control", "no-store");
     return new Response(at < 0 ? html + tag : html.slice(0, at) + tag + html.slice(at), { status: res.status, headers });
   }
