@@ -991,10 +991,11 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
           return new Response(`Blocked by OpenPolsia: request body over ${OUTBOUND_LIMITS.maxBodyBytes / 1024 / 1024} MB.`, { status: 413 });
         }
         // Open Access (app-open-gate.ts): only when the app's code asks on
-        // this request (Firmkit-Pay: yes) does a live app say which company's
-        // app calls, signed for this host only (the called app never sees
-        // it), so that company's free calls and agents' top-ups apply
-        const pay = /^yes$/i.test((inner.headers.get(PAY_HEADER) || "").trim());
+        // this request for this very host (Firmkit-Pay: <host>; a redirect
+        // elsewhere carries none) does a live app say which company's app
+        // calls, signed for this host only (the called app never sees it),
+        // so that company's free calls and agents' top-ups apply
+        const pay = (inner.headers.get(PAY_HEADER) || "").trim().toLowerCase().replace(/\.$/, "") === host.toLowerCase().replace(/\.$/, "");
         inner.headers.delete(PAY_HEADER);
         inner.headers.delete(FROM_HEADER);
         if (pay && props.env === "production" && props.companyId && props.app && this.env.BETTER_AUTH_SECRET)

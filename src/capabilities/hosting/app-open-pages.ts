@@ -33,6 +33,7 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { b64url, sha256, sha256Hex } from "../../platform/encode";
 import { reserveDailyLimit } from "../../platform/caps";
+import { alertAdmins } from "../../platform/owner-alert";
 import { appsBrandOf, companyBrand } from "../../platform/brand";
 import { companyDo } from "../../platform/company-region";
 import { sendPlatformEmail } from "../email/mail";
@@ -449,12 +450,18 @@ export async function creditCheckout(env: Env, mode: StripeMode, companyId: stri
   const cents = Number(pi.amount_received ?? session.amount_total) || 0;
   const currency = String(pi.currency || session.currency || "");
   // Paid after the app was deleted for good (a late bank payment): refunded, never credited to rows nobody sees
+  const gone = { mode, account, app: String(meta.fk_app || ""), obj, pi: { id: pi.id, cents, currency } };
   if (await openGone(env, ref)) {
-    await refundGone(env, mode, account, ref, String(meta.fk_app || ""), { id: pi.id, cents, currency });
+    await goneTopUp(env, ref, gone, false);
     return null;
   }
   if (meta.fk_new === "1") await cardLogin(env, ref, obj, charge?.payment_method_details?.card?.fingerprint || null, currency);
   const out = await creditTopUp(env, ref, obj, { kind: "key", pi: pi.id, session: session.id, cents, currency, refunded: Number(charge?.amount_refunded) || 0 });
+  // Its objects were wiped since the check above (the delete ran meanwhile)
+  if (out.gone) {
+    await goneTopUp(env, ref, gone, out.gone.seen);
+    return null;
+  }
   if (out.mixed) console.error("open: a top-up in another currency than the credit's, not credited", companyId, pi.id);
   if (out.credited) noteTopUp(env, companyId, meta.fk_app, ref.env, "buy", cents, out.to);
   return { target: out.to, balance: out.balance, ...(out.mixed ? { mixed: true as const } : {}) };
@@ -484,18 +491,23 @@ export async function openStripeEvent(env: Env, mode: StripeMode, companyId: str
     if (!row) return false;
     if (row.status !== "succeeded") await env.DB.prepare(`UPDATE open_autopay_charge SET status = 'succeeded', reason = NULL, payment_intent = ? WHERE id = ?`).bind(o.id, row.id).run();
     const ref = refOfMeta(companyId, meta);
+    const gone = { mode, account, app: String(meta.fk_app || ""), obj: String(meta.fk_obj), pi: { id: String(o.id), cents: Number(o.amount_received) || 0, currency: String(o.currency || "") } };
     if (await openGone(env, ref)) {
-      await refundGone(env, mode, account, ref, String(meta.fk_app || ""), { id: o.id, cents: Number(o.amount_received) || 0, currency: String(o.currency || "") });
+      await goneTopUp(env, ref, gone, false);
       return true;
     }
-    await creditTopUp(env, ref, String(meta.fk_obj), { kind: "firmkit", pi: o.id, cents: Number(o.amount_received) || 0, currency: String(o.currency || ""), auto: true });
+    const out = await creditTopUp(env, ref, String(meta.fk_obj), { kind: "firmkit", pi: o.id, cents: gone.pi.cents, currency: gone.pi.currency, auto: true });
+    if (out.gone) await goneTopUp(env, ref, gone, out.gone.seen);
     return true;
   }
   if (event.type === "charge.refunded" && (o.metadata?.fk_open === "1" || String(o.description || "").startsWith(OPEN_DESC))) {
     const meta = await openMetaOf(env, mode, companyId, account, o);
     if (!meta) return false;
     const ref = refOfMeta(companyId, meta);
-    if (await openGone(env, ref)) return true;
+    // Also for an app deleted for good: a wipe that stopped keeps objects
+    // with credit, and a wiped one (its tombstone) changes nothing. Only a
+    // payment never noted (refunded as gone before any credit) is skipped
+    if (!(await openPiKnown(env, ref, String(o.payment_intent)))) return true;
     // Less credit: the object first, then D1 (never too low there)
     await openStub(env, ref, String(meta.fk_obj)).refund({ ref, pi: o.payment_intent, refunded: Number(o.amount_refunded) || 0 });
     await notePi(env, ref, o.payment_intent, String(meta.fk_obj), 0, Number(o.amount_refunded) || 0);
@@ -505,7 +517,7 @@ export async function openStripeEvent(env: Env, mode: StripeMode, companyId: str
     const meta = await openMetaOf(env, mode, companyId, account, o);
     if (!meta) return false;
     const ref = refOfMeta(companyId, meta);
-    if (await openGone(env, ref)) return true;
+    if (!(await openPiKnown(env, ref, String(o.payment_intent)))) return true;
     const withdrawn = event.type === "charge.dispute.funds_withdrawn";
     const d = { id: String(o.id), pi: String(o.payment_intent), amount: Number(o.amount) || 0, withdrawn };
     // More credit (reinstated): D1 first; less (withdrawn): the object first
@@ -554,22 +566,25 @@ function noteDispute(env: Env, ref: OpenRef, d: { id: string; pi: string; amount
 
 /** A paid top-up credited: D1 first (the amount, the object listed as
  *  credited), then the object, then where it went (an alias), listed again
- *  also when an earlier try credited it already. A failure anywhere throws
- *  (the webhook answers 500) and Stripe's next try finishes it. */
+ *  also when an earlier try credited it already, and the payment marked as
+ *  credited (open_pi.credited). A failure anywhere throws (the webhook
+ *  answers 500) and Stripe's next try finishes it. */
 async function creditTopUp(env: Env, ref: OpenRef, obj: string, a: { kind: CallerKind; pi: string; session?: string; cents: number; currency: string; refunded?: number; auto?: boolean }) {
   await notePi(env, ref, a.pi, obj, a.cents, a.refunded || 0);
   await registerOpen(env, ref, obj, true);
   const out = await openStub(env, ref, obj).credit({ ref, id: obj, ...a });
+  // Wiped meanwhile: the listing just made is not true (nothing was credited)
+  if (out.gone && !out.gone.seen) await soft(env.DB.prepare(`DELETE FROM open_object WHERE company_id = ? AND app_key = ? AND env = ? AND inc = ? AND object = ?`).bind(ref.companyId, ref.key, ref.env, ref.inc || "", obj).run());
+  if (out.gone || out.mixed) return out;
   if (out.to !== obj) await registerOpen(env, ref, out.to, true);
+  await soft(env.DB.prepare(`UPDATE open_pi SET credited = 1 WHERE company_id = ? AND pi = ?`).bind(ref.companyId, a.pi).run());
   return out;
 }
 
-/** The app incarnation's (or the company's) Open Access objects were wiped (open_gone) */
+/** The app incarnation's Open Access objects were wiped (open_gone) */
 async function openGone(env: Env, ref: OpenRef): Promise<boolean> {
   try {
-    return !!(await env.DB.prepare(
-      `SELECT 1 AS x FROM open_gone WHERE company_id = ?1 AND (app_key = '*' OR (app_key = ?2 AND (env = '*' OR env = ?3) AND (inc = '*' OR inc = ?4))) LIMIT 1`
-    )
+    return !!(await env.DB.prepare(`SELECT 1 AS x FROM open_gone WHERE company_id = ?1 AND app_key = ?2 AND (env = '*' OR env = ?3) AND (inc = '*' OR inc = ?4) LIMIT 1`)
       .bind(ref.companyId, ref.key, ref.env, ref.inc || "")
       .first());
   } catch (e) {
@@ -578,24 +593,80 @@ async function openGone(env: Env, ref: OpenRef): Promise<boolean> {
   }
 }
 
-/** A top-up paid after its app was deleted for good: refunded in full
- *  (once: its idempotency key), noted in D1 and the company's log */
-async function refundGone(env: Env, mode: StripeMode, account: string, ref: OpenRef, app: string, pi: { id: string; cents: number; currency: string }): Promise<void> {
-  const r = await platformCall(env, mode, "POST", "/v1/refunds", { payment_intent: pi.id, metadata: { fk_open: "1", fk_gone: "1" } }, { account, idempotencyKey: `fk_gone:${pi.id}` });
+/** Not a payment of an app deleted for good, or one we noted (open_pi):
+ *  its refunds and disputes apply */
+async function openPiKnown(env: Env, ref: OpenRef, pi: string): Promise<boolean> {
+  if (!(await openGone(env, ref))) return true;
+  return !!(await env.DB.prepare(`SELECT 1 AS x FROM open_pi WHERE company_id = ? AND pi = ?`).bind(ref.companyId, pi).first());
+}
+
+interface GoneTopUp {
+  mode: StripeMode;
+  account: string;
+  app: string;
+  /** The identity it was paid for */
+  obj: string;
+  pi: { id: string; cents: number; currency: string };
+}
+/** Whether a payment may have been credited (its credit maybe spent): a
+ *  person decides then. Never noted in open_pi: never credited (notePi
+ *  comes first and throws). Noted: credited there, its identity listed as
+ *  credited, or the identity (or where it points, also wiped) says so. */
+async function maybeCredited(env: Env, ref: OpenRef, g: GoneTopUp): Promise<boolean> {
+  const row = await env.DB.prepare(`SELECT object, credited FROM open_pi WHERE company_id = ? AND pi = ?`).bind(ref.companyId, g.pi.id).first<{ object: string; credited: number }>();
+  if (!row) return false;
+  if (Number(row.credited)) return true;
+  const obj = row.object || g.obj;
+  const listed = await env.DB.prepare(`SELECT 1 AS x FROM open_object WHERE company_id = ? AND app_key = ? AND env = ? AND inc = ? AND object = ? AND credited = 1`)
+    .bind(ref.companyId, ref.key, ref.env, ref.inc || "", obj)
+    .first();
+  if (listed) return true;
+  return openStub(env, ref, obj).seen({ ref, pi: g.pi.id });
+}
+
+/** A top-up for an app deleted for good. Once per payment (open_gone_refund):
+ *  one that was never credited is refunded in full; one that was (by the
+ *  object, or open_pi.credited: its credit may have been spent) goes to a
+ *  person, in the company's log and to the admins. Stripe's "already
+ *  refunded" or a disputed charge counts as done. */
+async function goneTopUp(env: Env, ref: OpenRef, g: GoneTopUp, seenByObject: boolean): Promise<void> {
+  const done = await env.DB.prepare(`SELECT status FROM open_gone_refund WHERE company_id = ? AND pi = ?`).bind(ref.companyId, g.pi.id).first<{ status: string }>().catch((e) => {
+    if (noTable(e)) return null;
+    throw e;
+  });
+  if (done) return;
+  const credited = seenByObject || (await maybeCredited(env, ref, g));
+  const money = moneyText(g.pi.cents, g.pi.currency);
+  const app = g.app || ref.key;
+  let status: "refunded" | "done" | "person" = "person";
+  let refund: string | null = null;
+  let did: string;
+  if (credited) {
+    did = `Not refunded by itself: ${money} (Stripe ${g.pi.id}) for credit in the app ${app}, which was deleted for good, had been credited, and may have been spent. A person decides whether to refund it.`;
+    await alertAdmins(env, "Open Access: a top-up for a deleted app needs a person", `<p>${escapeHtml(did)} Company ${escapeHtml(ref.companyId)}.</p>`);
+  } else {
+    try {
+      const r = await platformCall(env, g.mode, "POST", "/v1/refunds", { payment_intent: g.pi.id, metadata: { fk_open: "1", fk_gone: "1" } }, { account: g.account, idempotencyKey: `fk_gone:${g.pi.id}` });
+      status = "refunded";
+      refund = String(r?.id || "");
+      did = `Refunded ${money} (Stripe ${g.pi.id}): it paid for credit in the app ${app} after that app was deleted for good.`;
+    } catch (e) {
+      const code = e instanceof StripeApiError ? String(e.body?.error?.code || "") : "";
+      if (code !== "charge_already_refunded" && code !== "charge_disputed") throw e;
+      status = "done";
+      did = `${money} (Stripe ${g.pi.id}) for credit in the app ${app}, deleted for good: Stripe says it is ${code === "charge_disputed" ? "disputed" : "refunded already"}; nothing more to do.`;
+    }
+  }
   await soft(
     env.DB.prepare(
-      `INSERT INTO open_gone_refund (company_id, pi, app_key, env, inc, cents, currency, refund, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-       ON CONFLICT(company_id, pi) DO UPDATE SET refund = excluded.refund`
+      `INSERT INTO open_gone_refund (company_id, pi, app_key, env, inc, cents, currency, refund, status, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+       ON CONFLICT(company_id, pi) DO NOTHING`
     )
-      .bind(ref.companyId, pi.id, ref.key, ref.env, ref.inc || "", pi.cents, pi.currency, String(r?.id || ""), new Date().toISOString())
+      .bind(ref.companyId, g.pi.id, ref.key, ref.env, ref.inc || "", g.pi.cents, g.pi.currency, refund, status, new Date().toISOString())
       .run()
   );
-  console.log("open: a top-up for a deleted app refunded", ref.companyId, pi.id);
-  const exists = await env.DB.prepare(`SELECT 1 AS x FROM company WHERE id = ?`).bind(ref.companyId).first().catch(() => null);
-  if (exists)
-    await (companyDo(env, ref.companyId) as unknown as { openLog(did: string): Promise<void> })
-      .openLog(`Refunded ${moneyText(pi.cents, pi.currency)} (Stripe ${pi.id}): it paid for credit in the app ${app || ref.key} after that app was deleted for good.`)
-      .catch((e) => console.error("open: refund not in the log", String(e).slice(0, 160)));
+  console.log("open: a top-up for a deleted app", status, ref.companyId, g.pi.id);
+  await (companyDo(env, ref.companyId) as unknown as { openLog(did: string): Promise<void> }).openLog(did).catch((e) => console.error("open: not in the log", String(e).slice(0, 160)));
 }
 
 /** A top-up in the visits dataset (the owner's overview): never throws */
@@ -760,6 +831,10 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
   }
   await end("succeeded", null, pi.id);
   const out = await creditTopUp(env, a.ref, a.id, { kind: "firmkit", pi: pi.id, cents, currency: m.currency, auto: true });
+  if (out.gone) {
+    await goneTopUp(env, a.ref, { mode: "live", account: m.account, app: a.target.app, obj: a.id, pi: { id: pi.id, cents, currency: m.currency } }, out.gone.seen);
+    return false;
+  }
   noteTopUp(env, a.target.companyId, a.target.app, "production", "auto", cents, a.id);
   // The caller's company log: which app, which seller, how much
   const before = await db
@@ -864,12 +939,11 @@ export async function openWipe(env: Env, companyId: string, appKey?: string, inc
   if (!env.APP_OPEN) return null;
   const left = await openCreditLeft(env, companyId, appKey, inc);
   if (left) return { kept: left.text.replace(/^Not deleted: /, "Its Open Access data was kept: ") };
-  // Gone from now on: a top-up paid later is refunded, not credited (open_gone)
-  await soft(
-    env.DB.prepare(`INSERT OR IGNORE INTO open_gone (company_id, app_key, env, inc, at) VALUES (?, ?, '*', ?, ?)`)
-      .bind(companyId, appKey ?? "*", appKey === undefined ? "*" : inc ?? "*", new Date().toISOString())
-      .run()
-  );
+  // An app gone from now on: a top-up paid later is refunded, not credited
+  // (open_gone). A company that goes has no such path: its events reach
+  // nobody, and stripe-connect.ts tells the admins about one
+  if (appKey !== undefined)
+    await soft(env.DB.prepare(`INSERT OR IGNORE INTO open_gone (company_id, app_key, env, inc, at) VALUES (?, ?, '*', ?, ?)`).bind(companyId, appKey, inc ?? "*", new Date().toISOString()).run());
   const places = new Map<string, OpenRef>();
   try {
     for (;;) {
@@ -877,13 +951,24 @@ export async function openWipe(env: Env, companyId: string, appKey?: string, inc
       const first = await it.next();
       if (first.done) break;
       const rows = first.value;
+      const wiped: ObjRow[] = [];
+      let kept = false;
       for (const r of rows) {
         const ref = refOfRow(companyId, r);
         places.set(`${r.app_key}|${r.env}|${r.inc}|${r.region}`, ref);
-        await openStub(env, ref, r.object).wipe();
+        // The object decides: never while it holds credit (it came after the check)
+        if (!(await openStub(env, ref, r.object).wipe())) {
+          kept = true;
+          break;
+        }
+        wiped.push(r);
       }
-      // Each page's rows go once wiped: a cut-off wipe goes on from there next time
-      await env.DB.batch(rows.map((r) => env.DB.prepare(`DELETE FROM open_object WHERE company_id = ? AND app_key = ? AND env = ? AND inc = ? AND object = ?`).bind(companyId, r.app_key, r.env, r.inc, r.object)));
+      // The rows of what was wiped go: a cut-off wipe goes on from there next time
+      if (wiped.length) await env.DB.batch(wiped.map((r) => env.DB.prepare(`DELETE FROM open_object WHERE company_id = ? AND app_key = ? AND env = ? AND inc = ? AND object = ?`).bind(companyId, r.app_key, r.env, r.inc, r.object)));
+      if (kept) {
+        const now = await openCreditLeft(env, companyId, appKey, inc);
+        return { kept: now ? now.text.replace(/^Not deleted: /, "Its Open Access data was kept: ") : "Its Open Access data was kept: a caller's credit came in while it was being deleted." };
+      }
     }
   } catch (e) {
     if (noTable(e)) return null;
@@ -891,12 +976,12 @@ export async function openWipe(env: Env, companyId: string, appKey?: string, inc
   }
   // The IP counters of each place
   for (const ref of places.values()) for (let i = 0; i < OPEN_IP_SHARDS; i++) await openStub(env, ref, `ip-${i}`).wipe();
-  await soft(
-    env.DB.batch([
-      env.DB.prepare(`DELETE FROM open_pi_dispute WHERE company_id = ?1 AND pi IN (SELECT pi FROM open_pi WHERE company_id = ?1 AND (?2 IS NULL OR app_key = ?2) AND (?3 IS NULL OR inc = ?3))`).bind(companyId, appKey ?? null, inc ?? null),
-      env.DB.prepare(`DELETE FROM open_pi WHERE company_id = ?1 AND (?2 IS NULL OR app_key = ?2) AND (?3 IS NULL OR inc = ?3)`).bind(companyId, appKey ?? null, inc ?? null)
-    ])
-  );
+  // An app's payments stay (a late one is refunded only when it was never
+  // credited); a company's go with it
+  if (appKey === undefined)
+    await soft(
+      env.DB.batch(["open_pi_dispute", "open_pi", "open_gone", "open_gone_refund"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE company_id = ?`).bind(companyId)))
+    );
   return null;
 }
 

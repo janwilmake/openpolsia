@@ -73,7 +73,13 @@ import { build, type Metafile } from "esbuild";
 // Access-Control-Request-Method, the app's Firmkit-* dropped (app-open-gate.ts),
 // the company proof only on Firmkit-Pay (apps.ts), a dispute capped
 // (app-open-object.ts), 1 KB.
-const MAX_FIRST_KB = 1359;
+// 1361: its focused check (21 Dec 2026): the object's tombstone wipe and
+// reinstatement first (app-open-object.ts), the edge's preflight answer and
+// the 101's Firmkit-* dropped (app-open-gate.ts), Firmkit-Pay naming the host
+// (apps.ts), the deleted company's top-up alert (stripe-connect.ts), 2 KB.
+// 1362: its final check (21 Dec 2026): the object's read-only seen() and a
+// tombstone that keeps and follows its alias (app-open-object.ts), 1 KB.
+const MAX_FIRST_KB = 1362;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed

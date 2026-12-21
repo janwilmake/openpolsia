@@ -39,6 +39,7 @@
 //   cron.
 
 import { routineEvent, type RoutineEvent, type RoutineEventInfo } from "../../mcp/routine-triggers";
+import { alertAdmins } from "../../platform/owner-alert";
 import type { Env } from "../../platform/types";
 import { late } from "../../late";
 import { sha256Hex, timingSafeEqual } from "../../platform/encode";
@@ -78,6 +79,13 @@ const MAX_EVENT_BYTES = 1024 * 1024;
 /** Open Access's events (app-open-pages.ts openStripeEvent) */
 const OPEN_EVENTS = new Set(["checkout.session.completed", "checkout.session.async_payment_succeeded", "payment_intent.succeeded", "charge.refunded", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]);
 /** Of those, the ones whose object carries no metadata of ours (asked from Stripe then) */
+/** An Open Access top-up: paid credit (a Checkout, or an agent's charge) */
+const openTopUp = (event: any) => {
+  const o = event?.data?.object;
+  if (o?.metadata?.fk_open !== "1") return false;
+  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") return o.payment_status === "paid";
+  return event.type === "payment_intent.succeeded" && o.metadata.fk_auto === "1";
+};
 const OPEN_ASK = new Set(["charge.refunded", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]);
 const SIGNATURE_TOLERANCE_S = 300;
 
@@ -1048,6 +1056,14 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // Cards on: iDEAL, Bancontact and the like too (stripe-local-methods.ts)
   if ((acct || owner) && event.type === "account.updated" && event.data?.object?.id === event.account && event.data.object.charges_enabled)
     waitUntil(requestLocalMethods(env, mode, event.account, event.data.object));
+  // An Open Access top-up for a company that is gone (deleted since): no
+  // app to credit and no refund of ours; a person refunds it
+  if ((!acct || former === "gone") && openTopUp(event)) {
+    const o = event.data.object;
+    const what = `${event.type} ${String(o.id || "")} (payment ${String(o.payment_intent || o.id || "")}, ${Number(o.amount_total ?? o.amount_received) || 0} ${String(o.currency || "")}) on ${event.account}, for the app ${String(o.metadata.fk_app || "")} of company ${String(o.metadata.fk_company || "")}`;
+    console.error("stripe open access top-up for a company that is gone", what);
+    waitUntil(alertAdmins(env, "Open Access: a top-up for a deleted company", `<p>${what.replace(/[<>&"]/g, "")}. The company is gone, so nothing was credited: refund it on that Stripe account.</p>`));
+  }
   // Another product's account on the same Stripe account, or a company that is gone
   if (!acct) return Response.json({ received: true });
   const company = acct;

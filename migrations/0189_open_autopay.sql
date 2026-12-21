@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS open_pi (
   object TEXT NOT NULL,
   cents INTEGER NOT NULL DEFAULT 0,
   refunded INTEGER NOT NULL DEFAULT 0,
+  credited INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (company_id, pi)
 );
 CREATE INDEX IF NOT EXISTS open_pi_app ON open_pi (company_id, app_key, env, inc);
@@ -81,9 +82,13 @@ CREATE TABLE IF NOT EXISTS open_pi_dispute (
   PRIMARY KEY (company_id, dispute)
 );
 CREATE INDEX IF NOT EXISTS open_pi_dispute_pi ON open_pi_dispute (company_id, pi);
--- open_gone: an app incarnation (or, app_key '*', a whole company) whose
--- Open Access objects were wiped. A top-up paid after that (a late SEPA
--- payment) is refunded at once, and noted in open_gone_refund.
+-- credited: an object credited it (its credit may have been spent).
+-- open_pi rows of an app deleted for good stay; a company's go with it.
+-- open_gone: an app incarnation whose Open Access objects were wiped. A
+-- top-up paid after that (a late SEPA payment) that was never credited is
+-- refunded at once; one that was goes to a person. Once each, in
+-- open_gone_refund (status: refunded, done (Stripe had it refunded or
+-- disputed already), person).
 CREATE TABLE IF NOT EXISTS open_gone (
   company_id TEXT NOT NULL,
   app_key TEXT NOT NULL,
@@ -101,6 +106,7 @@ CREATE TABLE IF NOT EXISTS open_gone_refund (
   cents INTEGER NOT NULL,
   currency TEXT NOT NULL,
   refund TEXT,
+  status TEXT NOT NULL,
   at TEXT NOT NULL,
   PRIMARY KEY (company_id, pi)
 );

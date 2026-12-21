@@ -39,8 +39,9 @@ export { CALLER_HEADER };
  *  from what the called app sees */
 export const FROM_HEADER = "x-openpolsia-from";
 /** What an app's own fetch sets to send its company's proof with that
- *  request (to pay as its company: its free calls, its agents' top-ups);
- *  never sent on, and without it no proof goes */
+ *  request (to pay as its company: its free calls, its agents' top-ups):
+ *  the host it calls, so a redirect to another host gets no proof; never
+ *  sent on, and without it no proof goes */
 export const PAY_HEADER = "firmkit-pay";
 /** A browser's key (set by the key and buy pages) */
 export const KEY_COOKIE = "__Host-fk_key";
@@ -92,14 +93,15 @@ export interface OpenStub {
   addKey(a: { ref: OpenRef; id: string; kind: CallerKind; keyHash: string }): Promise<{ ok: true } | { error: string }>;
   expectSession(a: { id: string; session: string }): Promise<void>;
   keyForSession(a: { session: string; keyHash: string }): Promise<boolean>;
-  credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; added: number; mixed?: true }>;
+  credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; added: number; mixed?: true; gone?: { seen: boolean } }>;
   refund(a: { ref: OpenRef; pi: string; refunded: number; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }>;
   dispute(a: { ref: OpenRef; id: string; pi: string; amount: number; withdrawn: boolean; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }>;
+  seen(a: { ref: OpenRef; pi: string; hops?: number }): Promise<boolean>;
   aliasTarget(from: string): Promise<boolean>;
   final(hops?: number): Promise<string>;
   claimCard(owner: string): Promise<string>;
   setAlias(a: { ref: OpenRef; id: string; to: string }): Promise<boolean>;
-  wipe(): Promise<void>;
+  wipe(): Promise<boolean>;
 }
 
 export function openStub(env: Pick<Env, "APP_OPEN">, ref: OpenRef, name: string): OpenStub {
@@ -225,8 +227,8 @@ const today = (now: number) => new Date(now).toISOString().slice(0, 10);
  *  first, then the app (run), then what it cost settled. `original`: the
  *  visitor's request as it came (FROM_HEADER is read there); `req`: what
  *  the app gets (visitorRequest). A CORS preflight (OPTIONS with Origin
- *  and Access-Control-Request-Method) passes uncounted, without a body or
- *  credentials; any other OPTIONS is a call like the others. */
+ *  and Access-Control-Request-Method) is answered here, uncounted, without
+ *  running the app; any other OPTIONS is a call like the others. */
 export async function openCall(
   env: Env,
   target: AppTarget,
@@ -238,7 +240,7 @@ export async function openCall(
   note: (o: OpenOutcome) => void,
   now = Date.now()
 ): Promise<Response> {
-  if (isPreflight(original)) return preflight(await run(preflightRequest(req)));
+  if (isPreflight(original)) return preflight(original);
   const cfg = v.open!;
   const secret = env.BETTER_AUTH_SECRET || "";
   if (!env.APP_OPEN || !secret || !v.host) return json(503, { error: "This app's access can't be counted right now. Try again in a minute." });
@@ -309,10 +311,10 @@ export async function openCall(
     const source: PriceSource = res.status >= 500 ? "failed" : own ? "header" : "config";
     if (cents !== charged || source !== "config") await settle(cents, source);
   }
-  if (res.status === 101) return res;
+  // Only the platform says what a call cost or left: the app's own Firmkit-* go
+  if (res.status === 101) return withoutFirmkit101(res);
   res = new Response(res.body, res);
   res.headers.delete("x-price");
-  // Only the platform says what a call cost or left: the app's own Firmkit-* go
   for (const k of [...res.headers.keys()]) if (/^firmkit-/i.test(k)) res.headers.delete(k);
   if (answer.how === "free") res.headers.set("Firmkit-Free-Left", String(answer.left));
   else res.headers.set("Firmkit-Balance", String(balance));
@@ -322,26 +324,29 @@ export async function openCall(
 
 /** A CORS preflight: OPTIONS with the two headers a browser sends */
 export const isPreflight = (r: Request) => r.method === "OPTIONS" && r.headers.has("origin") && r.headers.has("access-control-request-method");
-/** What the app gets for a preflight: no body, no credentials (no key,
- *  no Authorization, no company proof), so it can answer only for CORS */
-function preflightRequest(req: Request): Request {
-  const headers = new Headers(withoutKeyCookie(req).headers);
-  headers.delete("authorization");
-  headers.delete(FROM_HEADER);
-  return new Request(req.url, { method: "OPTIONS", headers });
+/** A CORS preflight, answered without the app: the origin, method and
+ *  headers it asks for, for 10 minutes, never with credentials. The real
+ *  call is counted and the app's own CORS headers come with its answer. */
+function preflight(req: Request): Response {
+  const headers = new Headers({ "Access-Control-Allow-Origin": req.headers.get("origin")!, "Access-Control-Allow-Methods": req.headers.get("access-control-request-method")!, "Access-Control-Max-Age": "600", Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers" });
+  const asked = req.headers.get("access-control-request-headers");
+  if (asked) headers.set("Access-Control-Allow-Headers", asked);
+  return new Response(null, { status: 204, headers });
 }
 
-/** A CORS preflight's answer from the app: only its status and its CORS
- *  headers (Access-Control-*, Vary), never a body. It is uncounted, so it
- *  can carry nothing the app would charge for. */
-function preflight(res: Response): Response {
-  res.body?.cancel().catch(() => {});
-  const headers = new Headers();
-  res.headers.forEach((v, k) => {
-    if (/^access-control-/i.test(k) || k.toLowerCase() === "vary") headers.append(k, v);
-  });
-  const status = res.status < 200 ? 204 : res.status;
-  return new Response(null, { status, headers });
+/** A WebSocket's 101 without the app's Firmkit-* headers */
+function withoutFirmkit101(res: Response): Response {
+  const own = [...res.headers.keys()].filter((k) => /^firmkit-/i.test(k));
+  if (!own.length) return res;
+  try {
+    for (const k of own) res.headers.delete(k);
+    return res;
+  } catch {
+    // Immutable headers: the same 101 and socket, without them
+    const headers = new Headers(res.headers);
+    for (const k of own) headers.delete(k);
+    return new Response(null, { status: 101, headers, webSocket: (res as unknown as { webSocket: WebSocket | null }).webSocket } as ResponseInit);
+  }
 }
 
 /** A free-tier kind given more free calls than this one: the 402's "more" */

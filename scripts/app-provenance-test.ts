@@ -610,7 +610,7 @@ await test("/.well-known/app-provenance is the platform's on every app host: a 3
   for (const n of ["liar", "plain", "seen", "plain2"]) await A.co.apps.deleteApp(n, SLUG);
 });
 
-await test('Open Access and "source": "public" together: paid and free answers carry the platform\'s Link; /.well-known/app-provenance stays the platform\'s, never counted or charged; a preflight keeps the Link, no body', async () => {
+await test('Open Access and "source": "public" together: paid and free answers carry the platform\'s Link; /.well-known/app-provenance stays the platform\'s, never counted or charged; a preflight answered at the edge keeps the Link, no body', async () => {
   // The Open Access objects (app-open-object.ts) and a D1 that takes the registry's writes
   const objects = new Map<string, AppOpen>();
   const ns = (): any => ({
@@ -655,10 +655,13 @@ await test('Open Access and "source": "public" together: paid and free answers c
   const wk = await visit("meter", "/.well-known/app-provenance", host("meter"), "GET", { ...ip, authorization: `Bearer ${fk}` });
   assert.equal(wk.status, 302);
   assert.equal(wk.headers.get("Firmkit-Balance"), null);
-  // A preflight: the app's CORS headers and our Link, no body
+  // A preflight: answered at the edge (the app not run), with our Link, no body
   const pre = await visit("meter", "/run", host("meter"), "OPTIONS", { ...ip, origin: "https://site.example", "access-control-request-method": "GET" });
+  assert.equal(pre.status, 204);
   assert.equal(await pre.text(), "");
-  assert.equal(pre.headers.get("Access-Control-Allow-Origin"), "*");
+  assert.equal(pre.headers.get("Access-Control-Allow-Origin"), "https://site.example");
+  assert.equal(pre.headers.get("Access-Control-Max-Age"), "600");
+  assert.equal(pre.headers.get("Access-Control-Allow-Credentials"), null);
   assert.equal(pre.headers.get("Link"), link);
   const again = await visit("meter", "/run", host("meter"), "GET", { ...ip, authorization: `Bearer ${fk}` });
   assert.equal(again.headers.get("Firmkit-Balance"), "90", "only the two paid calls cost anything");

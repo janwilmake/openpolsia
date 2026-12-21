@@ -912,15 +912,15 @@ await test("(8) aliases: to the final identity only, never a loop, never one wit
 
 // ---------- (9) CORS preflights ----------
 
-await test("(9) an OPTIONS preflight passes to the app uncounted and free", async () => {
+await test("(9) an OPTIONS preflight is answered at the edge, uncounted and free, the app not run", async () => {
   const w = world();
   const id = oid("S");
   const key = await funded(w, id, 100);
   for (let i = 0; i < 5; i++) {
     const r = await call(w, { method: "OPTIONS", headers: { ...PREFLIGHT, ...bearer(key), cookie: `${KEY_COOKIE}=${key}` } });
-    assert.equal(r.res.status, 200);
+    assert.equal(r.res.status, 204);
     assert.equal(r.outcome, null);
-    assert.equal(r.got!.headers.get("cookie"), null, "not even then the key cookie");
+    assert.equal(r.got, null, "the app never runs for it");
   }
   assert.equal(balanceOf(w, id), 100);
   assert.equal(sqlOf(w, id).prepare("SELECT COUNT(*) AS n FROM days").get()!.n, 0);
@@ -1028,10 +1028,13 @@ await test("delete: refused while callers have credit, with the refunds to make;
   assert.equal(await openCreditLeft(w.env, "co1", "api"), null);
   await call(w); // an IP counter too
   await openWipe(w.env, "co1", "api");
+  // Everything goes but the tombstone: gone, and which payments were credited
   for (const name of w.made) {
     const tables = (w.storages.get(name).db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as any[]).map((t) => t.name);
-    for (const t of tables) assert.equal((w.storages.get(name).db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get() as any).n, 0, `${name} ${t} wiped`);
+    for (const t of tables) if (t !== "gone" && t !== "gone_pis") assert.equal((w.storages.get(name).db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get() as any).n, 0, `${name} ${t} wiped`);
+    assert.equal((w.storages.get(name).db.prepare(`SELECT COUNT(*) AS n FROM gone`).get() as any).n, 1, `${name} a tombstone`);
   }
+  assert.deepEqual((sqlOf(w, a).prepare("SELECT pi FROM gone_pis ORDER BY pi").all() as any[]).map((r) => r.pi), ["pi_a2", "pi_fund_" + a]);
   assert.equal(w.q("SELECT COUNT(*) AS n FROM open_object")[0].n, 0);
   // The guards, at each way in
   const apps = readFileSync(join(ROOT, "src/capabilities/hosting/apps.ts"), "utf8");
@@ -1066,23 +1069,29 @@ await test("currencies: a balance keeps its currency, another is refused; zero-d
 
 // ---------- The second money review: one test each ----------
 
-await test("second review (1): an OPTIONS gets only the status and the CORS headers, never the app's paid answer", async () => {
+await test("second review (1): an OPTIONS gets only the edge's CORS answer, never the app's paid answer", async () => {
   const w = world();
   for (let i = 0; i < 3; i++) await call(w); // the free calls used, then refused
   assert.equal((await call(w)).res.status, 402);
   const r = await call(w, {
     method: "OPTIONS",
-    headers: PREFLIGHT,
-    answer: () => new Response("the paid answer", { status: 200, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST", Vary: "Origin", "X-Secret": "s", "Content-Type": "text/plain" } })
+    headers: { ...PREFLIGHT, "access-control-request-headers": "content-type, authorization" },
+    answer: () => new Response("the paid answer", { status: 200, headers: { "Access-Control-Allow-Origin": "*", "X-Secret": "s", "Content-Type": "text/plain" } })
   });
-  assert.equal(r.res.status, 200);
+  assert.equal(r.got, null, "the app never runs");
+  assert.equal(r.res.status, 204);
   assert.equal(await r.res.text(), "", "no body");
-  assert.equal(r.res.headers.get("access-control-allow-origin"), "*");
-  assert.equal(r.res.headers.get("access-control-allow-methods"), "GET, POST");
-  assert.equal(r.res.headers.get("vary"), "Origin");
+  assert.equal(r.res.headers.get("access-control-allow-origin"), "https://site.example");
+  assert.equal(r.res.headers.get("access-control-allow-methods"), "POST");
+  assert.equal(r.res.headers.get("access-control-allow-headers"), "content-type, authorization");
+  assert.equal(r.res.headers.get("access-control-max-age"), "600");
+  assert.equal(r.res.headers.get("access-control-allow-credentials"), null);
+  assert.equal(r.res.headers.get("vary"), "Origin, Access-Control-Request-Method, Access-Control-Request-Headers");
   assert.equal(r.res.headers.get("x-secret"), null);
-  assert.equal(r.res.headers.get("content-type"), null);
   assert.equal(r.outcome, null, "uncounted");
+  // Without headers asked for: none allowed
+  const plain = await call(w, { method: "OPTIONS", headers: PREFLIGHT });
+  assert.equal(plain.res.headers.get("access-control-allow-headers"), null);
 });
 
 await test("second review (2): the delete check reads every credited object, page by page, none when the total is 0; the wipe pages too", async () => {
@@ -1106,7 +1115,7 @@ await test("second review (2): the delete check reads every credited object, pag
   await openStub(w.env, ref, last).refund({ ref, pi: "pi_fund_" + last, refunded: 700 });
   assert.equal(await openWipe(w.env, "co1", "api"), null);
   assert.equal(w.q("SELECT COUNT(*) AS n FROM open_object")[0].n, 0, "all pages wiped");
-  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_pi")[0].n, 0);
+  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_pi")[0].n, 1, "an app's payments stay (a late one: refunded only when never credited)");
 });
 
 await test("second review (3): one agent top-up is about €5 at most; a seller whose call can cost more is never auto-paid", async () => {
@@ -1324,15 +1333,13 @@ await test("third review (2): a dispute takes at most what is left of its top-up
   }
 });
 
-await test("third review (3): only OPTIONS with Origin and Access-Control-Request-Method is a preflight (no body, no credentials to the app); any other OPTIONS is counted", async () => {
+await test("third review (3): only OPTIONS with Origin and Access-Control-Request-Method is a preflight (the app not run); any other OPTIONS is counted", async () => {
   const w = world();
   const id = oid("O");
   const key = await funded(w, id, 100);
   const pre = await call(w, { method: "OPTIONS", headers: { ...PREFLIGHT, ...bearer(key), [FROM_HEADER]: "x" }, body: "the request" });
   assert.equal(pre.outcome, null);
-  assert.equal(pre.got!.headers.get("authorization"), null);
-  assert.equal(pre.got!.headers.get(FROM_HEADER), null);
-  assert.equal(await pre.got!.text(), "", "no body");
+  assert.equal(pre.got, null, "nothing reaches the app");
   assert.equal(balanceOf(w, id), 100);
   // Without the browser's two headers: a call like any other, charged
   const other = await call(w, { method: "OPTIONS", headers: bearer(key), body: "the request" });
@@ -1394,11 +1401,14 @@ await test("third review (6): sign-in email links are capped per company too, ac
   }
 });
 
-await test("third review (7): the company proof goes only with a request whose code asks (Firmkit-Pay: yes); the skill says so", () => {
+await test("third review (7): the company proof goes only with a request whose code asks for that host (Firmkit-Pay: <host>); the skill says so", () => {
   const src = readFileSync(join(ROOT, "src/capabilities/hosting/apps.ts"), "utf8");
-  assert.match(src, /const pay = \/\^yes\$\/i\.test\(\(inner\.headers\.get\(PAY_HEADER\)/);
+  assert.match(src, /const pay = \(inner\.headers\.get\(PAY_HEADER\) \|\| ""\)\.trim\(\)\.toLowerCase\(\)\.replace\(\/\\\.\$\/, ""\) === host\.toLowerCase\(\)/);
   assert.match(src, /if \(pay && props\.env === "production"/);
-  assert.match(readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8"), /`Firmkit-Pay: yes`/);
+  const skill = readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8");
+  assert.match(skill, /`Firmkit-Pay` to the host it calls/);
+  assert.match(skill, /a redirect to another host gets no proof/);
+  assert.doesNotMatch(skill, /Firmkit-Pay: yes/);
 });
 
 await test("third review (8): a top-up paid after its app was deleted for good is refunded at once (once), noted, never credited", async () => {
@@ -1411,11 +1421,12 @@ await test("third review (8): a top-up paid after its app was deleted for good i
   try {
     for (let i = 0; i < 2; i++) await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_g", id));
     const refunds = s.seen.filter((x) => x.path === "/v1/refunds");
-    assert.equal(refunds.length, 2, "Stripe's idempotency makes the second the same refund");
+    assert.equal(refunds.length, 1, "once: the second event finds it in open_gone_refund");
     assert.equal(refunds[0].body.get("payment_intent"), "pi_g");
     assert.equal(refunds[0].account, "acct_co1");
+    assert.equal(refunds[0].key !== null, true);
     assert.ok(!w.made.some((n) => n.endsWith(id)), "no object made or credited");
-    assert.deepEqual(w.q("SELECT pi, cents, refund FROM open_gone_refund"), [{ pi: "pi_g", cents: 500, refund: "re_g" }]);
+    assert.deepEqual(w.q("SELECT pi, cents, refund, status FROM open_gone_refund"), [{ pi: "pi_g", cents: 500, refund: "re_g", status: "refunded" }]);
     assert.match(w.logs.join("\n"), /co1: Refunded €5\.00 \(Stripe pi_g\): it paid for credit in the app api after that app was deleted for good/);
     // Its refund's own event changes nothing
     assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", ev("charge.refunded", { id: "ch_g", object: "charge", payment_intent: "pi_g", amount_refunded: 500, metadata: paidSession("cs", "pi_g", 500, { fk_obj: id }).metadata })), true);
@@ -1431,6 +1442,361 @@ await test("third review (8): a top-up paid after its app was deleted for good i
     assert.equal((w.storages.get(`co1:api:production:__open:new/${other}`).db.prepare("SELECT balance FROM who").get() as any).balance, 500);
   } finally {
     s.restore();
+  }
+});
+
+// ---------- The focused check of b7ebc5fd: one test each ----------
+
+/** Admin alerts (alertAdmins): captured, next to a Stripe fake */
+function adminMail(w: World) {
+  w.env.ADMIN_EMAILS = "admin@example.test";
+  w.env.RESEND_API_KEY = "re_fake";
+  const sent: string[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => (String(input.url || input).includes("api.resend.com") ? (sent.push(String(init?.body)), new Response("{}")) : inner(input, init))) as typeof fetch;
+  return { sent, restore: () => (globalThis.fetch = inner) };
+}
+const company = (w: World) => {
+  w.main.exec("PRAGMA foreign_keys = OFF");
+  w.main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('co1', 'u1', 'Acme', 'acme', 'describe', 'x', 1)`).run();
+};
+
+await test("focused (2): a gone app's top-up that was credited (and maybe spent) is never refunded by itself: a person decides, in the log and to the admins", async () => {
+  const w = world();
+  company(w);
+  const id = oid("P");
+  const s = stripe({ ...piRoutes({ pi_p: { obj: id } }), "POST /v1/refunds": () => assert.fail("no refund of credit that was spent") });
+  const m = adminMail(w);
+  try {
+    await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_p", id));
+    assert.equal(balanceOf(w, id), 500);
+    assert.deepEqual(w.q("SELECT pi, credited FROM open_pi"), [{ pi: "pi_p", credited: 1 }]);
+    sqlOf(w, id).prepare("UPDATE who SET balance = 0").run(); // spent on calls
+    assert.equal(await openWipe(w.env, "co1", "api", INC), null);
+    assert.deepEqual(w.q("SELECT pi, credited FROM open_pi"), [{ pi: "pi_p", credited: 1 }], "kept");
+    // Stripe sends it again (or its async success after the completed)
+    for (let i = 0; i < 2; i++) assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_p", id)), true);
+    assert.equal(s.seen.filter((x) => x.path === "/v1/refunds").length, 0);
+    assert.deepEqual(w.q("SELECT pi, status, refund FROM open_gone_refund"), [{ pi: "pi_p", status: "person", refund: null }]);
+    assert.equal(w.logs.length, 1, "once");
+    assert.match(w.logs[0], /co1: Not refunded by itself: €5\.00 \(Stripe pi_p\) for credit in the app api, which was deleted for good, had been credited, and may have been spent\. A person decides/);
+    assert.equal(m.sent.length, 1);
+    assert.match(m.sent[0], /Open Access: a top-up for a deleted app needs a person/);
+  } finally {
+    m.restore();
+    s.restore();
+  }
+});
+
+await test("focused (3): the wipe race: the object decides; credit that lands first stops the wipe, credit that lands after meets the tombstone and is refunded", async () => {
+  // a. The delete's check passes, then a top-up lands before the wipe reaches the object
+  {
+    const w = world();
+    company(w);
+    const id = oid("R");
+    await mintKey(w.env, ref, id, "key");
+    const s = stripe(piRoutes({ pi_r: { obj: id } }));
+    const real = w.env.DB;
+    let raced = false;
+    w.env.DB = {
+      batch: (l: any[]) => real.batch(l),
+      prepare: (q: string) => {
+        const st = real.prepare(q);
+        if (raced || !/INSERT OR IGNORE INTO open_gone /.test(q)) return st;
+        raced = true;
+        return {
+          bind: (...a: unknown[]) => ({
+            run: async () => {
+              w.env.DB = real;
+              await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_r", id));
+              return st.bind(...a).run();
+            }
+          })
+        };
+      }
+    };
+    try {
+      const out = await openWipe(w.env, "co1", "api", INC);
+      assert.ok(raced);
+      assert.match(out!.kept, /^Its Open Access data was kept: 1 caller still has €5\.00/);
+      assert.equal(balanceOf(w, id), 500, "the credit is still there");
+      assert.equal(w.q("SELECT COUNT(*) AS n FROM open_object")[0].n, 1, "its row too");
+    } finally {
+      w.env.DB = real;
+      s.restore();
+    }
+  }
+  // b. The webhook saw no gone mark, then the wipe ran, then the object credit
+  {
+    const w = world();
+    company(w);
+    const id = oid("T");
+    await mintKey(w.env, ref, id, "key");
+    const s = stripe({ ...piRoutes({ pi_t: { obj: id } }), "POST /v1/refunds": () => ({ id: "re_t" }) });
+    const real = w.env.DB;
+    let raced = false;
+    w.env.DB = {
+      batch: (l: any[]) => real.batch(l),
+      prepare: (q: string) => {
+        const st = real.prepare(q);
+        if (raced || !/INSERT INTO open_pi \(/.test(q)) return st;
+        raced = true;
+        return {
+          bind: (...a: unknown[]) => ({
+            run: async () => {
+              const r = await st.bind(...a).run();
+              w.env.DB = real;
+              assert.equal(await openWipe(w.env, "co1", "api", INC), null, "nothing credited yet: wiped");
+              return r;
+            }
+          })
+        };
+      }
+    };
+    try {
+      assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_t", id)), true);
+      assert.ok(raced);
+      assert.equal(sqlOf(w, id).prepare("SELECT COUNT(*) AS n FROM who").get()!.n, 0, "never credited");
+      assert.equal(s.seen.filter((x) => x.path === "/v1/refunds").length, 1, "refunded: the tombstone never saw it");
+      assert.deepEqual(w.q("SELECT pi, status FROM open_gone_refund"), [{ pi: "pi_t", status: "refunded" }]);
+      assert.match(w.logs.join("\n"), /Refunded €5\.00 \(Stripe pi_t\)/);
+    } finally {
+      w.env.DB = real;
+      s.restore();
+    }
+  }
+  // c. The object itself: wipe refuses a balance, keeps a tombstone that knows what it credited
+  {
+    const w = world();
+    const id = oid("U");
+    await funded(w, id, 300);
+    const o = openStub(w.env, ref, id);
+    assert.equal(await o.wipe(), false);
+    assert.equal(balanceOf(w, id), 300);
+    await o.refund({ ref, pi: "pi_fund_" + id, refunded: 300 });
+    assert.equal(await o.wipe(), true);
+    assert.deepEqual(await o.credit({ ref, id, kind: "key", pi: "pi_fund_" + id, cents: 300, currency: "eur" }), { credited: false, balance: 0, to: id, added: 0, gone: { seen: true } });
+    assert.deepEqual((await o.credit({ ref, id, kind: "key", pi: "pi_new", cents: 300, currency: "eur" })).gone, { seen: false });
+    assert.equal(sqlOf(w, id).prepare("SELECT COUNT(*) AS n FROM who").get()!.n, 0, "nothing made again");
+  }
+});
+
+await test("focused (4): the company proof needs Firmkit-Pay to name the host; Google Places never gets the header", () => {
+  const places = readFileSync(join(ROOT, "src/capabilities/hosting/app-places-api.ts"), "utf8");
+  assert.match(places, /const DROP = \/\^\([^)]*\|firmkit-pay\)\$\/i;/);
+  assert.match(readFileSync(join(ROOT, "research/open-access.md"), "utf8"), /`Firmkit-Pay: <that host>`/);
+});
+
+await test("focused (5): a company's delete leaves no gone mark of its own and clears its payments; no '*' rule", async () => {
+  const w = world();
+  const id = oid("D");
+  await funded(w, id, 100);
+  await openStub(w.env, ref, id).refund({ ref, pi: "pi_fund_" + id, refunded: 100 });
+  w.main.prepare(`UPDATE open_pi SET refunded = 100`).run();
+  assert.equal(await openWipe(w.env, "co1"), null);
+  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_gone")[0].n, 0);
+  assert.equal(w.q("SELECT COUNT(*) AS n FROM open_pi")[0].n, 0);
+  const src = readFileSync(join(ROOT, "src/capabilities/hosting/app-open-pages.ts"), "utf8");
+  assert.doesNotMatch(src, /app_key = '\*'/);
+  assert.match(readFileSync(join(ROOT, "src/capabilities/payments/stripe-connect.ts"), "utf8"), /if \(\(!acct \|\| former === "gone"\) && openTopUp\(event\)\)/);
+});
+
+await test("focused (6): a gone refund that Stripe calls already refunded or disputed is done: answered, recorded, not tried again", async () => {
+  for (const code of ["charge_already_refunded", "charge_disputed"]) {
+    const w = world();
+    company(w);
+    assert.equal(await openWipe(w.env, "co1", "api", INC), null);
+    const id = oid("Q");
+    let tries = 0;
+    const s = stripe({ ...piRoutes({ pi_q: { obj: id } }), "POST /v1/refunds": () => (tries++, new Response(JSON.stringify({ error: { type: "invalid_request_error", code, message: "no" } }), { status: 400, headers: { "content-type": "application/json" } })) });
+    try {
+      for (let i = 0; i < 3; i++) assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_q", id)), true);
+      assert.equal(tries, 1, code);
+      assert.deepEqual(w.q("SELECT pi, status FROM open_gone_refund"), [{ pi: "pi_q", status: "done" }]);
+      assert.match(w.logs[0], code === "charge_disputed" ? /Stripe says it is disputed/ : /Stripe says it is refunded already/);
+    } finally {
+      s.restore();
+    }
+  }
+  // Any other refusal: thrown, so Stripe tries again
+  const w = world();
+  company(w);
+  await openWipe(w.env, "co1", "api", INC);
+  const s = stripe({ ...piRoutes({ pi_z: { obj: oid("Z") } }), "POST /v1/refunds": () => new Response(JSON.stringify({ error: { code: "rate_limit", message: "slow" } }), { status: 400, headers: { "content-type": "application/json" } }) });
+  try {
+    await assert.rejects(openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_z", oid("Z"))));
+    assert.equal(w.q("SELECT COUNT(*) AS n FROM open_gone_refund")[0].n, 0);
+  } finally {
+    s.restore();
+  }
+});
+
+await test("focused (7): a WebSocket's 101 loses the app's Firmkit-* headers too", async () => {
+  const w = world();
+  const r = await call(w, {
+    answer: () => {
+      const res = new Response(null, { headers: { "Firmkit-Balance": "999999", "Firmkit-Free-Left": "1000", Upgrade: "websocket" } });
+      Object.defineProperty(res, "status", { value: 101 });
+      return res;
+    }
+  });
+  assert.equal(r.res.status, 101);
+  assert.equal(r.res.headers.get("upgrade"), "websocket");
+  assert.equal(r.res.headers.get("Firmkit-Balance"), null);
+  assert.equal(r.res.headers.get("Firmkit-Free-Left"), null);
+});
+
+await test("focused: a dispute's reinstatement that arrives before its withdrawal is remembered; the withdrawal then takes nothing", async () => {
+  const w = world();
+  const id = oid("W");
+  await funded(w, id, 500);
+  const o = openStub(w.env, ref, id);
+  const pi = "pi_fund_" + id;
+  assert.deepEqual(await o.dispute({ ref, id: "dp_1", pi, amount: 500, withdrawn: false }), { changed: false, balance: 500, delta: 0 });
+  assert.deepEqual(await o.dispute({ ref, id: "dp_1", pi, amount: 500, withdrawn: true }), { changed: false, balance: 500, delta: 0 });
+  assert.equal(balanceOf(w, id), 500, "reinstated already: nothing taken");
+  // Each once, in any order and again
+  assert.equal((await o.dispute({ ref, id: "dp_1", pi, amount: 500, withdrawn: false })).changed, false);
+  assert.equal((await o.dispute({ ref, id: "dp_1", pi, amount: 500, withdrawn: true })).changed, false);
+  assert.equal(balanceOf(w, id), 500);
+  // The usual order still takes and gives back
+  assert.deepEqual(await o.dispute({ ref, id: "dp_2", pi, amount: 200, withdrawn: true }), { changed: true, balance: 300, delta: -200 });
+  assert.deepEqual(await o.dispute({ ref, id: "dp_2", pi, amount: 200, withdrawn: false }), { changed: true, balance: 500, delta: 200 });
+  assert.equal((await o.dispute({ ref, id: "dp_2", pi, amount: 200, withdrawn: true })).changed, false);
+});
+
+// ---------- The final check of ec13ba71 ----------
+
+/** A wipe that stops at an object a top-up reached after the delete's check */
+async function keptByRace(w: World, id: string, pi: string) {
+  const real = w.env.DB;
+  let raced = false;
+  w.env.DB = {
+    batch: (l: any[]) => real.batch(l),
+    prepare: (q: string) => {
+      const st = real.prepare(q);
+      if (raced || !/INSERT OR IGNORE INTO open_gone /.test(q)) return st;
+      raced = true;
+      return {
+        bind: (...a: unknown[]) => ({
+          run: async () => {
+            w.env.DB = real;
+            await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv(pi, id));
+            return st.bind(...a).run();
+          }
+        })
+      };
+    }
+  };
+  try {
+    return await openWipe(w.env, "co1", "api", INC);
+  } finally {
+    w.env.DB = real;
+  }
+}
+
+await test("final (1): a wipe that stopped keeps its gone mark, yet refunds and disputes still reach the kept credit; then the delete passes", async () => {
+  const w = world();
+  company(w);
+  const id = oid("K");
+  await mintKey(w.env, ref, id, "key");
+  const s = stripe(piRoutes({ pi_k: { obj: id } }));
+  try {
+    assert.match((await keptByRace(w, id, "pi_k"))!.kept, /1 caller still has €5\.00/);
+    assert.equal(w.q("SELECT COUNT(*) AS n FROM open_gone")[0].n, 1, "the gone mark stays (late top-ups)");
+    sqlOf(w, id).prepare("UPDATE who SET balance = 200").run(); // €3 spent on calls
+    const meta = paidSession("cs", "pi_k", 500, { fk_obj: id }).metadata;
+    // A dispute takes €1, the founder refunds the €1 that is left
+    assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", ev("charge.dispute.funds_withdrawn", { id: "dp_k0", object: "dispute", payment_intent: "pi_k", amount: 100, metadata: meta })), true);
+    assert.equal(balanceOf(w, id), 100, "the dispute reached the kept credit");
+    assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", ev("charge.refunded", { id: "ch_k", object: "charge", payment_intent: "pi_k", amount_refunded: 100, metadata: meta })), true);
+    assert.equal(balanceOf(w, id), 0);
+    assert.equal(await openCreditLeft(w.env, "co1", "api", INC), null, "nothing listed");
+    assert.equal(await openWipe(w.env, "co1", "api", INC), null, "the delete passes");
+    // A dispute on a wiped one: its tombstone changes nothing
+    assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", ev("charge.dispute.funds_withdrawn", { id: "dp_k", object: "dispute", payment_intent: "pi_k", amount: 300, metadata: meta })), true);
+    assert.equal(sqlOf(w, id).prepare("SELECT COUNT(*) AS n FROM who").get()!.n, 0);
+  } finally {
+    s.restore();
+  }
+});
+
+await test("final (2): a credited, spent payment is never refunded by itself when D1 missed its credited mark, also through an alias", async () => {
+  // a. The credited mark fails, the credit is spent, Delete now, Stripe's retry
+  {
+    const w = world();
+    company(w);
+    const id = oid("M");
+    const s = stripe({ ...piRoutes({ pi_m: { obj: id } }), "POST /v1/refunds": () => assert.fail("no refund of credit that was spent") });
+    try {
+      const undo = failD1(w, /UPDATE open_pi SET credited = 1/);
+      await assert.rejects(openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_m", id)));
+      undo();
+      assert.equal(balanceOf(w, id), 500, "the object credited it");
+      assert.deepEqual(w.q("SELECT credited FROM open_pi"), [{ credited: 0 }]);
+      sqlOf(w, id).prepare("UPDATE who SET balance = 0").run(); // spent
+      assert.equal(await openWipe(w.env, "co1", "api", INC), null);
+      assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_m", id)), true);
+      assert.equal(s.seen.filter((x) => x.path === "/v1/refunds").length, 0);
+      assert.deepEqual(w.q("SELECT status FROM open_gone_refund"), [{ status: "person" }]);
+    } finally {
+      s.restore();
+    }
+  }
+  // b. The same through an alias (login by payment): the credit went to the identity it points to
+  {
+    const w = world();
+    company(w);
+    const [u, x] = [oid("U"), oid("X")];
+    const s = stripe({ ...piRoutes({ pi_u: { obj: u, fp: "fp_same", extra: { fk_new: "1" } }, pi_x: { obj: x, fp: "fp_same", extra: { fk_new: "1" } } }), "POST /v1/refunds": () => assert.fail("no refund of credit that was spent") });
+    try {
+      await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_u", u, { fk_new: "1" }));
+      const undo = failD1(w, /UPDATE open_pi SET credited = 1/);
+      await assert.rejects(openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_x", x, { fk_new: "1" })));
+      undo();
+      assert.equal((sqlOf(w, x).prepare("SELECT alias FROM who").get() as any).alias, u);
+      assert.equal(balanceOf(w, u), 1000, "credited where it points");
+      sqlOf(w, u).prepare("UPDATE who SET balance = 0").run(); // spent
+      assert.equal(await openWipe(w.env, "co1", "api", INC), null);
+      assert.equal((sqlOf(w, x).prepare("SELECT alias FROM gone").get() as any).alias, u, "the tombstone keeps where it pointed");
+      assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_x", x, { fk_new: "1" })), true);
+      assert.equal(s.seen.filter((x) => x.path === "/v1/refunds").length, 0);
+      assert.deepEqual(w.q("SELECT pi, status FROM open_gone_refund"), [{ pi: "pi_x", status: "person" }]);
+    } finally {
+      s.restore();
+    }
+  }
+});
+
+await test("final (3): a refund or dispute of a payment made through a wiped alias reaches the kept identity it pointed to", async () => {
+  for (const how of ["refund", "dispute"] as const) {
+    const w = world();
+    company(w);
+    // A sorts before B: the wipe reaches A first, then stops at B
+    const [a, b] = [oid("A"), oid("B")];
+    const s = stripe(piRoutes({ pi_b: { obj: b, fp: "fp_same", extra: { fk_new: "1" } }, pi_a: { obj: a, fp: "fp_same", extra: { fk_new: "1" } }, pi_r: { obj: b } }));
+    try {
+      await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_b", b, { fk_new: "1" }));
+      await openStripeEvent(w.env, "live", "co1", "acct_co1", paidEv("pi_a", a, { fk_new: "1" }));
+      assert.equal((sqlOf(w, a).prepare("SELECT alias FROM who").get() as any).alias, b, "A points to B");
+      assert.equal(balanceOf(w, b), 1000);
+      sqlOf(w, b).prepare("UPDATE who SET balance = 0").run(); // all spent
+      // A top-up races in to B: the wipe tombstones A and keeps B
+      assert.match((await keptByRace(w, b, "pi_r"))!.kept, /1 caller still has €5\.00/);
+      assert.equal((sqlOf(w, a).prepare("SELECT alias FROM gone").get() as any).alias, b);
+      assert.equal(sqlOf(w, b).prepare("SELECT COUNT(*) AS n FROM gone").get()!.n, 0, "B kept");
+      assert.equal(balanceOf(w, b), 500);
+      const meta = paidSession("cs", "pi_a", 500, { fk_obj: a }).metadata;
+      const e =
+        how === "refund"
+          ? ev("charge.refunded", { id: "ch_a", object: "charge", payment_intent: "pi_a", amount_refunded: 500, metadata: meta })
+          : ev("charge.dispute.funds_withdrawn", { id: "dp_a", object: "dispute", payment_intent: "pi_a", amount: 500, metadata: meta });
+      assert.equal(await openStripeEvent(w.env, "live", "co1", "acct_co1", e), true);
+      assert.equal(balanceOf(w, b), 0, `${how}: B gives back what A's payment brought`);
+      assert.equal(await openCreditLeft(w.env, "co1", "api", INC), null, `${how}: no second refund suggested`);
+    } finally {
+      s.restore();
+    }
   }
 });
 

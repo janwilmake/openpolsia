@@ -453,7 +453,7 @@ await test("a company's own domain live here: served in-process, not sent out (C
   assert.equal(served.length, 1);
 });
 
-await test("Open Access: the company proof only on a request whose code asks (Firmkit-Pay: yes), signed for that host; the header never leaves", async () => {
+await test("Open Access: the company proof only on a request whose code asks for that very host (Firmkit-Pay: <host>), signed for it; the header never leaves", async () => {
   const served: Request[] = [];
   setSelfHandler(async (r) => {
     served.push(r);
@@ -463,15 +463,20 @@ await test("Open Access: the company proof only on a request whose code asks (Fi
   try {
     await call("https://app.own-test.com/plain");
     await call("https://app.own-test.com/own", { headers: { [FROM_HEADER]: "made-up" } });
-    await call("https://app.own-test.com/pay", { headers: { [PAY_HEADER]: "yes" } });
-    const [plain, own, pay] = served;
+    await call("https://app.own-test.com/pay", { headers: { [PAY_HEADER]: "App.Own-Test.com" } });
+    // "yes", or another host's name (a redirect from there to here): no proof
+    await call("https://app.own-test.com/yes", { headers: { [PAY_HEADER]: "yes" } });
+    await call("https://app.own-test.com/moved", { headers: { [PAY_HEADER]: "api.upstream-test.com" } });
+    const [plain, own, pay, yes, moved] = served;
     assert.equal(plain.headers.get(FROM_HEADER), null, "not by default");
     assert.equal(own.headers.get(FROM_HEADER), null, "never the app's own");
     assert.deepEqual(await readFrom(env.BETTER_AUTH_SECRET, pay.headers.get(FROM_HEADER), "app.own-test.com"), { companyId: "c1", app: "yumscan", env: "production" });
+    assert.equal(yes.headers.get(FROM_HEADER), null, "the old yes: none");
+    assert.equal(moved.headers.get(FROM_HEADER), null, "asked for another host: none");
     for (const r of served) assert.equal(r.headers.get(PAY_HEADER), null);
     // Out to the internet: no proof, and the header is dropped
     const before = seen.length;
-    await call("https://api.upstream-test.com/ok", { headers: { [PAY_HEADER]: "yes" } });
+    await call("https://api.upstream-test.com/ok", { headers: { [PAY_HEADER]: "api.upstream-test.com" } });
     assert.equal(seen.length, before + 1);
     assert.equal(seen[before].headers.get(PAY_HEADER), null);
     assert.equal(seen[before].headers.get(FROM_HEADER), null);

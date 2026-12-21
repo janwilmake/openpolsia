@@ -41,7 +41,9 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS who (one INTEGER PRIMARY KEY CHECK (o
 CREATE TABLE IF NOT EXISTS keys (hash TEXT PRIMARY KEY, at INTEGER NOT NULL, last TEXT);
 CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, free INTEGER NOT NULL DEFAULT 0, paid INTEGER NOT NULL DEFAULT 0, cents INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS topups (pi TEXT PRIMARY KEY, session TEXT, cents INTEGER NOT NULL DEFAULT 0, currency TEXT, credited INTEGER NOT NULL DEFAULT 0, refunded INTEGER NOT NULL DEFAULT 0, disputed INTEGER NOT NULL DEFAULT 0, auto INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS disputes (id TEXT PRIMARY KEY, pi TEXT NOT NULL, amount INTEGER NOT NULL, applied INTEGER NOT NULL DEFAULT 0, withdrawn INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS disputes (id TEXT PRIMARY KEY, pi TEXT NOT NULL, amount INTEGER NOT NULL, applied INTEGER NOT NULL DEFAULT 0, withdrawn INTEGER NOT NULL DEFAULT 0, reinstated INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS gone (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL, alias TEXT);
+CREATE TABLE IF NOT EXISTS gone_pis (pi TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sessions (session TEXT PRIMARY KEY, keyed INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ips (hash TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL);
@@ -104,6 +106,16 @@ export class AppOpen extends DurableObject<Env> {
   }
   private count(day: string, col: "free" | "paid", cents = 0) {
     this.sql.exec(`INSERT INTO days (day, ${col}, cents) VALUES (?, 1, ?) ON CONFLICT(day) DO UPDATE SET ${col} = ${col} + 1, cents = cents + excluded.cents`, day, cents);
+  }
+  /** Wiped (wipe): only this mark and the top-ups it had credited are left */
+  private gone(): boolean {
+    return !!this.one("SELECT 1 AS x FROM gone");
+  }
+  /** Wiped: where it pointed (refunds and disputes follow it there), or
+   *  null; not wiped: undefined */
+  private goneAlias(): string | null | undefined {
+    const g = this.one("SELECT alias FROM gone");
+    return g ? (g.alias ? String(g.alias) : null) : undefined;
   }
   private hasKey(hash: string): boolean {
     return !!this.one("SELECT 1 AS x FROM keys WHERE hash = ?", hash);
@@ -256,7 +268,9 @@ export class AppOpen extends DurableObject<Env> {
    *  whichever of the webhook and the return page comes first; refunds and
    *  disputes seen before it are taken off then. Another currency than the
    *  balance's: refused (mixed; the payment needs a refund). */
-  async credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; added: number; mixed?: true }> {
+  async credit(a: { ref: OpenRef; id: string; kind: CallerKind; pi: string; session?: string; cents: number; currency: string; auto?: boolean; refunded?: number; hops?: number }): Promise<{ credited: boolean; balance: number; to: string; added: number; mixed?: true; gone?: { seen: boolean } }> {
+    // Wiped with its app: never credited here; whether it had this payment already
+    if (this.gone()) return { credited: false, balance: 0, to: a.id, added: 0, gone: { seen: !!this.one("SELECT 1 AS x FROM gone_pis WHERE pi = ?", a.pi) } };
     const w = this.who() || this.create(a.id, a.kind);
     if (w.alias) return openStub(this.env, a.ref, w.alias).credit({ ...a, id: w.alias, hops: hop(a.hops) });
     const currency = String(a.currency || "").toLowerCase();
@@ -288,6 +302,8 @@ export class AppOpen extends DurableObject<Env> {
   /** A refund of a top-up: Stripe's refunded total, so a repeated or late
    *  event changes nothing twice. Before its credit: kept for then. */
   async refund(a: { ref: OpenRef; pi: string; refunded: number; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }> {
+    const g = this.goneAlias();
+    if (g !== undefined) return g ? openStub(this.env, a.ref, g).refund({ ...a, hops: hop(a.hops) }) : { changed: false, balance: 0, delta: 0 };
     const w = this.who();
     if (w?.alias) return openStub(this.env, a.ref, w.alias).refund({ ...a, hops: hop(a.hops) });
     const total = Math.max(0, Math.floor(a.refunded));
@@ -312,13 +328,25 @@ export class AppOpen extends DurableObject<Env> {
    *  disputed): a refund and a dispute of the same money take it once. A
    *  reinstatement gives back what its withdrawal took. */
   async dispute(a: { ref: OpenRef; id: string; pi: string; amount: number; withdrawn: boolean; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }> {
+    const g = this.goneAlias();
+    if (g !== undefined) return g ? openStub(this.env, a.ref, g).dispute({ ...a, hops: hop(a.hops) }) : { changed: false, balance: 0, delta: 0 };
     const w = this.who();
     if (w?.alias) return openStub(this.env, a.ref, w.alias).dispute({ ...a, hops: hop(a.hops) });
     const amount = Math.max(0, Math.floor(a.amount));
+    const same = { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
     return this.ctx.storage.transactionSync(() => {
-      const d = this.one("SELECT withdrawn, applied FROM disputes WHERE id = ?", a.id);
-      const now = a.withdrawn ? 1 : 0;
-      if (d ? Number(d.withdrawn) === now : !a.withdrawn) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
+      const d = this.one("SELECT withdrawn, reinstated, applied FROM disputes WHERE id = ?", a.id);
+      // Each once; a reinstatement that comes first is remembered, and its withdrawal then takes nothing
+      if (a.withdrawn ? Number(d?.withdrawn) : Number(d?.reinstated)) return same;
+      if (!d) this.sql.exec("INSERT INTO disputes (id, pi, amount, at) VALUES (?, ?, ?, ?)", a.id, a.pi, amount, Date.now());
+      if (!a.withdrawn && !Number(d?.withdrawn)) {
+        this.sql.exec("UPDATE disputes SET reinstated = 1 WHERE id = ?", a.id);
+        return same;
+      }
+      if (a.withdrawn && Number(d?.reinstated)) {
+        this.sql.exec("UPDATE disputes SET withdrawn = 1 WHERE id = ?", a.id);
+        return same;
+      }
       let t = this.one("SELECT credited, cents, refunded, disputed FROM topups WHERE pi = ?", a.pi);
       if (!t) {
         this.sql.exec("INSERT INTO topups (pi, at) VALUES (?, ?)", a.pi, Date.now());
@@ -327,12 +355,28 @@ export class AppOpen extends DurableObject<Env> {
       // Withdrawn: what is left of the top-up (before its credit: all of it,
       // and the credit takes off at most what it adds); reinstated: what that took
       const take = a.withdrawn ? (t.credited ? Math.min(amount, Math.max(0, Number(t.cents) - Number(t.refunded) - Number(t.disputed))) : amount) : -Math.min(Number(d?.applied) || 0, Number(t.disputed) || 0);
-      this.sql.exec("INSERT INTO disputes (id, pi, amount, applied, withdrawn, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET withdrawn = ?5, applied = ?4", a.id, a.pi, amount, a.withdrawn ? take : 0, now, Date.now());
+      if (a.withdrawn) this.sql.exec("UPDATE disputes SET withdrawn = 1, applied = ? WHERE id = ?", take, a.id);
+      else this.sql.exec("UPDATE disputes SET reinstated = 1, applied = 0 WHERE id = ?", a.id);
       this.sql.exec("UPDATE topups SET disputed = MAX(0, disputed + ?) WHERE pi = ?", take, a.pi);
-      if (!t.credited || !w || !take) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
+      if (!t.credited || !w || !take) return same;
       const r = this.one("UPDATE who SET balance = balance - ? WHERE one = 1 RETURNING balance", take)!;
       return { changed: true, balance: Number(r.balance), delta: -take };
     });
+  }
+
+  /** Whether this identity (or where it points, also once wiped) ever
+   *  credited that payment. Read only. */
+  async seen(a: { ref: OpenRef; pi: string; hops?: number }): Promise<boolean> {
+    const g = this.one("SELECT alias FROM gone");
+    let alias: string | null;
+    if (g) {
+      if (this.one("SELECT 1 AS x FROM gone_pis WHERE pi = ?", a.pi)) return true;
+      alias = g.alias ? String(g.alias) : null;
+    } else {
+      if (this.one("SELECT 1 AS x FROM topups WHERE pi = ? AND credited = 1", a.pi)) return true;
+      alias = this.who()?.alias ? String(this.who()!.alias) : null;
+    }
+    return alias ? openStub(this.env, a.ref, alias).seen({ ...a, hops: hop(a.hops) }) : false;
   }
 
   /** An identity another is about to point to: only a final one (no
@@ -399,9 +443,23 @@ export class AppOpen extends DurableObject<Env> {
   }
 
   /** Everything here goes: the app was deleted for good (its credit was refunded first) */
-  async wipe(): Promise<void> {
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
+  /** The app is deleted for good: everything goes in one step, except a
+   *  mark that it is gone and which payments it had credited (a payment
+   *  that comes later is refunded, not credited: credit()). Refused while
+   *  a balance is left (credit that came after the delete's check). */
+  async wipe(): Promise<boolean> {
+    const done = this.ctx.storage.transactionSync(() => {
+      const w = this.who();
+      if (w && !w.alias && Number(w.balance) > 0) return false;
+      const pis = this.sql.exec("SELECT pi FROM topups WHERE credited = 1").toArray();
+      for (const t of ["who", "keys", "days", "topups", "disputes", "sessions", "ips", "limits", "calls"]) this.sql.exec(`DELETE FROM ${t}`);
+      // Where it pointed stays: a late payment's check follows it (seen)
+      this.sql.exec("INSERT OR IGNORE INTO gone (one, at, alias) VALUES (1, ?, ?)", Date.now(), w?.alias ?? null);
+      for (const r of pis) this.sql.exec("INSERT OR IGNORE INTO gone_pis (pi) VALUES (?)", r.pi);
+      return true;
+    });
+    if (done) await this.ctx.storage.deleteAlarm();
+    return done;
   }
 
   /** IP rows and limits go 24 hours after they were made; paid calls'
