@@ -978,6 +978,27 @@ async function sendEvent(mode: "test" | "live", event: Record<string, unknown>, 
 }
 const acctOf = (company: string, mode: string) => (d1db.prepare("SELECT account_id FROM stripe_account WHERE company_id = ? AND mode = ?").get(company, mode) as any)?.account_id as string;
 
+await test("Open Access: a top-up for a company that is gone (its account unknown now) goes to the admins to refund; anything else there stays silent", async () => {
+  const was = env.ADMIN_EMAILS;
+  env.ADMIN_EMAILS = "admin@example.test";
+  try {
+    const before = emails.length;
+    const session = { id: "cs_gone", object: "checkout.session", payment_status: "paid", payment_intent: "pi_gone", amount_total: 500, currency: "eur", metadata: { fk_open: "1", fk_company: "c_gone", fk_app: "api", fk_obj: "o_" + "A".repeat(24) } };
+    const res = await sendEvent("test", { id: "evt_gone_open", type: "checkout.session.completed", account: "acct_gone_company", livemode: false, data: { object: session } });
+    assert.equal(res.status, 200);
+    const sent = emails.slice(before);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].subject, /Open Access: a top-up for a deleted company/);
+    assert.match(sent[0].html, /payment pi_gone, 500 eur\) on acct_gone_company, for the app api of company c_gone[\s\S]*refund it on that Stripe account/);
+    // Not a paid top-up (unpaid, or another product's checkout): nothing
+    await sendEvent("test", { id: "evt_gone_unpaid", type: "checkout.session.completed", account: "acct_gone_company", livemode: false, data: { object: { ...session, payment_status: "unpaid" } } });
+    await sendEvent("test", { id: "evt_gone_other", type: "checkout.session.completed", account: "acct_gone_company", livemode: false, data: { object: { ...session, metadata: {} } } });
+    assert.equal(emails.length, before + 1);
+  } finally {
+    env.ADMIN_EMAILS = was;
+  }
+});
+
 await test("a test event reaches the app's preview, signed so stripe.webhooks.constructEvent works with env.STRIPE_WEBHOOK_SECRET", async () => {
   const res = await sendEvent("test", { id: "evt_t1", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
   assert.equal(res.status, 200);

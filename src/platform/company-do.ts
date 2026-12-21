@@ -345,6 +345,19 @@ export class CompanyDO extends DurableObject<Env> {
       },
       // An app with "source": "public" commits each live version (app-provenance.ts)
       repoCtx: async () => this.ownRepoCtx(((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString()),
+      // A purged app incarnation's Open Access objects (credit was refunded
+      // before the delete); credit that came after: kept, in the log
+      onOpenGone: (name, key, inc) => {
+        this.ctx.waitUntil(
+          (async () => {
+            const companyId = (await this.ctx.storage.get("companyId")) as string;
+            if (!companyId) return;
+            const l = await late();
+            const out = await l.openWipe(this.env, companyId, key, inc);
+            if (out) l.addEntry(this.ctx.storage.sql as never, { who: "Open Access", mode: "engine", intention: `Delete the app ${name} for good`, did: out.kept.slice(0, 1000), result: "failed" });
+          })().catch((e) => console.error("app open access wipe failed", String(e).slice(0, 200)))
+        );
+      },
       onAppDeleted: (name, deletedAt) => {
         this.releaseAppDomains(name, deletedAt);
         // Its payment keys stop working (stripe-apps.ts)
@@ -1371,6 +1384,16 @@ export class CompanyDO extends DurableObject<Env> {
   async signupMailRetry() {
     await this.regionGate();
     await this.signupMail(true);
+  }
+
+  /** Open Access (app-open-pages.ts): a line in the company log for each
+   *  top-up its apps' agents made in another company's app */
+  async openLog(did: string): Promise<void> {
+    await this.regionGate();
+    const { addEntry } = await late();
+    await this.ensureInit();
+    const r = addEntry(this.ctx.storage.sql as never, { who: "Open Access", mode: "engine", intention: "Buy credit in another company's app for an agent", did: String(did).slice(0, 1000), result: "done" });
+    if ("error" in r) throw new Error(r.error);
   }
 
   /** The owner's own reply to a forwarded email, sent on to who wrote it

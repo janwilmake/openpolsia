@@ -19,7 +19,8 @@ declare module "../../platform/types" {
   }
 }
 
-/** double1, double2, ... in this order. Only ever add at the end. */
+/** double1, double2, ... in this order. Only ever add at the end (after
+ *  these: double17, an Open Access call's cents). */
 export const VISIT_NUMBERS = ["total", "host", "record", "code", "load", "app", "objects", "first", "first-isolate", "first-wake", "first-lease", "first-code", "first-run", "file", "front", "run"] as const;
 
 /** What kind of answer it was. */
@@ -67,9 +68,13 @@ export function noteVisit(env: Env, target: AppTarget, t: Timing, request: Reque
         env.RELEASE?.id || "",
         // This server's first event (fresh-server.ts). Its own start came
         // before the clock: it isn't in the numbers. "": not known
-        fresh === undefined ? "" : fresh ? "fresh" : "running"
+        fresh === undefined ? "" : fresh ? "fresh" : "running",
+        // Open Access (app-open-gate.ts): the caller's kind and free, paid or
+        // refused ("": not an app with "open"); its cents are the last number
+        t.open?.kind || "",
+        t.open?.how || ""
       ],
-      doubles: VISIT_NUMBERS.map((name) => t.ms(name))
+      doubles: [...VISIT_NUMBERS.map((name) => t.ms(name)), t.open?.cents || 0]
     });
   } catch (e) {
     console.error("app visits: not noted", String(e).slice(0, 200));

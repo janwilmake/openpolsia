@@ -36,6 +36,23 @@ To get Stripe's events: {"stripe": {"webhook": "/stripe/webhook", "events": ["ch
 
 Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST form; a 303 to checkout.stripe.com is a working checkout), `testAppWrite` with type sends a Stripe test event to the preview's webhook, `appLogs webhooks` shows how events were delivered.
 
+## Pay per call: "open"
+
+Free calls a day for callers without an account (agents), then prepaid credit. Worker apps, openpolsia.json:
+
+```json
+{ "open": { "free": { "ip": 5, "email": 10, "google": 50, "firmkit": 100 }, "price": 1, "maxPrice": 20 } }
+```
+
+- `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof). `price`: cents a call. The app may answer `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free.
+- Callers: `/.firmkit/key`, `/.firmkit/buy` (from about €5, to the company's Stripe), `/.firmkit/balance`.
+- Other companies' agents top up alone if their founder allows it (/billing). Never when one call can cost more than about €5.
+- A refund lowers that caller's credit. Unused credit blocks a delete: take "open" out, refund, delete. Say in legal.md if it is refunded.
+
+```js
+import { getCaller } from "./__openpolsia.js"; // { id, kind, paid, balance }
+```
+
 ## Live mode
 
 - Real payments need the founder's one-time verification with Stripe: `setupPayments`. `stripeStatus` shows whether live is ready and what Stripe still needs.

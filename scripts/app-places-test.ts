@@ -148,6 +148,15 @@ await test("a search: held at its SKU's price + 10%, our key sent instead of the
   assert.equal(USAGE_PRICES.places_micros * 38_500, 0.0385, "$35 per 1,000 + 10%");
 });
 
+await test("what Google never gets: the app's cookie, authorization, forwarding headers, Open Access's Firmkit-Pay", async () => {
+  const p = places(() => Response.json({ places: [] }));
+  const res = await p.call(TEXT, search(undefined, { cookie: "a=1", authorization: "Bearer x", "x-forwarded-for": "1.2.3.4", "Firmkit-Pay": "places.googleapis.com", "x-keep": "1" }));
+  assert.equal(res.status, 200);
+  const h = p.sent[0].headers;
+  for (const k of ["cookie", "authorization", "x-forwarded-for", "firmkit-pay"]) assert.equal(h.get(k), null, k);
+  assert.equal(h.get("x-keep"), "1", "the rest goes");
+});
+
 await test("refused before Google: off without our key, other hosts and paths, no field mask, two masks, the hold's no; nothing charged", async () => {
   const p = places(() => assert.fail("Google must not be called"));
   const off = places(() => assert.fail("off"), { key: undefined });

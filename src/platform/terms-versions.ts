@@ -48,6 +48,8 @@ import termsPageHTML from "../../public/terms.html";
 import privacyPageHTML from "../../public/privacy.html";
 import terms20270201HTML from "../../public/terms-2027-02-01.html";
 import privacy20270201HTML from "../../public/privacy-2027-02-01.html";
+import terms20270201bHTML from "../../public/terms-2027-02-01-b.html";
+import privacy20270201bHTML from "../../public/privacy-2027-02-01-b.html";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import { BV, partyOf } from "./entity";
@@ -64,7 +66,13 @@ export type LegalPage = "terms" | "privacy";
 export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; terms: string; privacy: string }[] = [
   // In force earlier than its id says (planned for 1 February 2027; Jan, 18 Dec 2026).
   // Pricing v3's billing part, the flat fee, ads, Wilmake B.V. instead of W (the notice terms-2027-02)
-  { id: "2027-02-01", effectiveAt: "2026-12-21T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML }
+  { id: "2027-02-01", effectiveAt: "2026-12-21T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML },
+  // 2027-02-01 (locked: in force and accepted) and Open Access: the card
+  // copy and receipt email of agents' top-ups, what pay-per-call apps keep,
+  // the key cookie. No notice: it describes an opt-in feature, /billing
+  // asks before anything is charged (Jan's rule, 21 Dec 2026). Set to just
+  // after the ship; published then (research/notice-mailer.md).
+  { id: "2027-02-01-b", effectiveAt: "2026-12-22T12:00:00Z", terms: terms20270201bHTML, privacy: privacy20270201bHTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled

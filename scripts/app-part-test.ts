@@ -54,13 +54,45 @@ import { build, type Metafile } from "esbuild";
 // (app-serve.ts), /.well-known/app-provenance on every app host (app-edge.ts,
 // apps.ts serveFromWorker), the member refusal and the files a version adds
 // (apps.ts promote, deploy, listApps), 2 KB
-const MAX_FIRST_KB = 1333;
+// 1343: Open Access (21 Dec 2026, research/open-access.md): every call of an
+// app with "open" is counted and charged before the app runs, so the gate
+// (app-open-gate.ts, 5 KB), its Durable Object class (app-open-object.ts,
+// 8 KB: a class is exported by the first part) and the config check
+// (app-open-config.ts, 2 KB) are here; its pages, Stripe, agents' top-ups
+// and the owner's overview are behind late() (app-open-pages.ts)
+// 1349: its money review (21 Dec 2026): the object holds what a call may
+// cost and settles it, follows aliases to the end, records disputes, and
+// keeps the pages' per-IP limits (so no IP-derived key goes to D1); the
+// gate names objects and callers opaquely.
+// 1351: its second money review (21 Dec 2026): CORS preflights answered with
+// headers only, the last call's hold, the key and its session in one step,
+// alias targets, a registry tolerant of a missing migration.
+// 1358: rebased on App Provenance (#867, 21 Dec 2026): both together, as
+// measured (Open Access +25 on 1333).
+// 1359: its third money review (21 Dec 2026): preflights only with Origin and
+// Access-Control-Request-Method, the app's Firmkit-* dropped (app-open-gate.ts),
+// the company proof only on Firmkit-Pay (apps.ts), a dispute capped
+// (app-open-object.ts), 1 KB.
+// 1361: its focused check (21 Dec 2026): the object's tombstone wipe and
+// reinstatement first (app-open-object.ts), the edge's preflight answer and
+// the 101's Firmkit-* dropped (app-open-gate.ts), Firmkit-Pay naming the host
+// (apps.ts), the deleted company's top-up alert (stripe-connect.ts), 2 KB.
+// 1362: its final check (21 Dec 2026): the object's read-only seen() and a
+// tombstone that keeps and follows its alias (app-open-object.ts), 1 KB.
+const MAX_FIRST_KB = 1362;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
 // per part and parameter, and /.well-known/app-provenance, in app-serve.ts
 // and app-edge.ts, which every visit runs, 1 KB
-const MAX_DOOR_KB = 381;
+// 387: Open Access's gate in the edge (21 Dec 2026, app-open-gate.ts, 7 KB)
+// 389: its money review (21 Dec 2026): opaque names, the hold and its
+// settle around a throwing app, CORS preflights, the key cookie stripped
+// 391: rebased on App Provenance (#867, 21 Dec 2026): both together, as
+// measured (Open Access +10 on 381).
+// 392: its third money review (21 Dec 2026): the gate's preflight check and
+// the app's Firmkit-* dropped (app-open-gate.ts), 1 KB.
+const MAX_DOOR_KB = 392;
 
 const options = {
   bundle: true,

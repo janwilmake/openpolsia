@@ -33,6 +33,10 @@
       {
         "name": "APP_REGION",
         "class_name": "AppRegion"
+      },
+      {
+        "name": "APP_OPEN",
+        "class_name": "AppOpen"
       }
     ]
   },
@@ -56,6 +60,10 @@
     {
       "tag": "v5",
       "new_sqlite_classes": ["AppRegion"]
+    },
+    {
+      "tag": "v6",
+      "new_sqlite_classes": ["AppOpen"]
     }
   ],
   "d1_databases": [
@@ -224,6 +232,10 @@
           {
             "name": "APP_REGION",
             "class_name": "AppRegion"
+          },
+          {
+            "name": "APP_OPEN",
+            "class_name": "AppOpen"
           }
         ]
       },
@@ -247,6 +259,10 @@
         {
           "tag": "v5",
           "new_sqlite_classes": ["AppRegion"]
+        },
+        {
+          "tag": "v6",
+          "new_sqlite_classes": ["AppOpen"]
         }
       ]
     }

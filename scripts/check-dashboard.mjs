@@ -734,7 +734,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
   // plan-mail.ts: the interview's plan by email; only the plan is kept, not the mail
-  for (const f of ["privacy.html", "privacy-2027-02-01.html"]) {
+  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
     check(`${f}: the interview plan by email, only the plan kept`, p.includes("by email (to plan@ our domain") && p.includes("Of an email we keep only the plan, not the email itself.") && !p.includes("If you paste it on the plan page"));
   }
@@ -789,7 +789,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
   // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
+  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
     const src = readFileSync(join(root, `public/${f}.html`), "utf8");
     const out = m.inSiteLook(src, `/${f.replace(/^docs-/, "docs/")}`, { toc: f === "docs" });
     const own = src.slice(src.indexOf("</div>", src.indexOf('<div class="header">')) + 6, src.lastIndexOf('<hr class="divider" />'));

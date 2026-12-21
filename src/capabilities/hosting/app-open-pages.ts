@@ -1,0 +1,1046 @@
+// Open Access's second part (research/open-access.md; the edge's part is
+// app-open-gate.ts, loaded behind late() by entry.ts):
+//
+// - the 402 of a refused call (x402's shape, Stripe instead of crypto);
+// - /.firmkit/key: sign in (Google and Microsoft through the app sign-in
+//   broker, app-auth-broker.ts, or an email link) and get a key once
+//   (fk_<object name>.<secret>, only its SHA-256 kept), with a cookie for a
+//   browser;
+// - /.firmkit/buy: Stripe Checkout on the company's live account (its own
+//   connected account, or its founder's, stripe-owner.ts, tagged as the
+//   proxy tags), a direct charge, at least about €5. Our fee is what the
+//   Platform pricing rule takes from every payment on those accounts (fee.ts),
+//   as for every other sale: no application fee is set here (the proxy
+//   strips one for the same reason), so a company's own rate holds too;
+//   /.firmkit/buy/done credits it (as the webhook does, whichever is first)
+//   and shows a key only to a buyer who had none, for the identity /buy
+//   made for that very session; login by payment: a card that paid before
+//   for such an identity brings the same balance back;
+// - /.firmkit/balance: the caller's own statement, with its key;
+// - an agent's top-up: a caller proven as a Firmkit company (AppGateway's
+//   proof) whose credit ran out gets one top-up from the saved card of the
+//   person who allowed it on /billing (open_autopay), as a direct charge on
+//   the seller's account (the card cloned there), never through us;
+// - the Connect webhook's part (stripe-connect.ts): credit, refunds, disputes;
+// - deleting: refused while callers have credit (openCreditLeft), then the
+//   objects go with the app (openWipe);
+// - the owner's overview (appUsage's answer, apps.ts usageReport).
+//
+// We never hold anyone's money: every payment is a direct charge on the
+// selling company's own account, the balance is credit at that company's
+// app, and Stripe is the source of truth for every amount.
+import type { Env } from "../../platform/types";
+import { escapeHtml } from "../../platform/types";
+import { b64url, sha256, sha256Hex } from "../../platform/encode";
+import { reserveDailyLimit } from "../../platform/caps";
+import { alertAdmins } from "../../platform/owner-alert";
+import { appsBrandOf, companyBrand } from "../../platform/brand";
+import { companyDo } from "../../platform/company-region";
+import { sendPlatformEmail } from "../email/mail";
+import { getAccount, platformCall, StripeApiError, type StripeMode } from "../payments/stripe-connect";
+import { FEE_MIN } from "../payments/fee";
+import { decimalsOf, moneyText } from "../payments/money";
+import { aloneInObject, beginSharing, sharedRoute, TAG } from "../payments/stripe-owner";
+import {
+  APP_AUTH_ERROR_PARAM,
+  APP_AUTH_MICROSOFT_START_PATH,
+  APP_AUTH_PARAM,
+  APP_AUTH_START_PATH,
+  appAuthDoor,
+  audienceOf,
+  brandSiteOrigin,
+  emailUserId,
+  sign,
+  unsign,
+  verifyAppAuthToken
+} from "./app-auth";
+import type { AppRecord, AppTarget, RecordVersion } from "./app-serve";
+import { maxPriceOf, OPEN_BUY_PATH, OPEN_KEY_PATH, type CallerKind, type OpenConfig } from "./app-open-config";
+import { callerId, ipHash, KEY_COOKIE, keyOf, moreThan, newOpenName, OPEN_IP_SHARDS, openMac, openName, openStub, registerOpen, type OpenHooks, type OpenRef } from "./app-open-gate";
+
+/** Limits of the pages and of agents' top-ups */
+export const OPEN_LIMITS = {
+  /** Keys made per hashed IP, app environment and day (the IP counters) */
+  keysPerIpPerDay: 20,
+  /** Email links per hashed IP, app environment and day, before the app's own limit */
+  linksPerIpPerDay: 3,
+  /** Checkout pages per hashed IP, app environment and day (card testing) */
+  buysPerIpPerDay: 20,
+  /** Email links per app and day, and per company and day across all its apps */
+  linksPerAppPerDay: 200,
+  linksPerCompanyPerDay: 300,
+  linkMs: 15 * 60_000,
+  stateMs: 10 * 60_000,
+  /** The most one Checkout may add (cents of the currency, times its €5 factor) */
+  buyMaxFactor: 100,
+  /** An agent's top-up that is in flight, and how long after a refusal no new one is tried */
+  autoPendingMs: 2 * 60_000,
+  autoRefusedMs: 24 * 3600_000,
+  /** The month's most when a founder turns agents' top-ups on (EUR cents):
+   *  four €5 top-ups, enough for an agent's work in a few apps, small
+   *  enough that a runaway loop costs little */
+  autoDefaultMonthCents: 2000,
+  autoMaxMonthCents: 100_000,
+  /** The account's currency is asked again after this */
+  currencyMs: 3600_000
+};
+
+/** The description of every Open Access payment (and so of its charge):
+ *  a refund of another payment costs no Stripe call */
+export const OPEN_DESC = "Prepaid credit for ";
+/** The consent text on /billing, exactly as shown there, stored with the
+ *  switch (the monthly most is stored apart: the text doesn't change with it) */
+export const AUTOPAY_CONSENT =
+  "My company's apps may buy prepaid credit in other companies' apps here when their credit runs out, with my saved card, about €5 at a time and up to the monthly most I set here. An app whose single call can cost more than one top-up is never paid this way. Each top-up is a payment to the company that sells it: my card is copied to that company's Stripe account (it sees the card's brand, last 4 digits, expiry and billing name) and charged there, and its Stripe receipt goes to my email address. Refunds and disputes are between me and that company. I can turn this off at any time.";
+
+const day = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
+const modeOf = (target: Pick<AppTarget, "env">): StripeMode => (target.env === "production" ? "live" : "test");
+const refOf = (target: AppTarget, v: RecordVersion): OpenRef => ({ companyId: target.companyId, key: v.host!.key, env: target.env, inc: v.host!.incarnation, ...(v.host!.region ? { region: v.host!.region } : {}) });
+
+// ---------- Money: the seller's currency, about €5 in it ----------
+
+/** About €5 in a currency (FEE_MIN's "about the same" amounts), rounded up
+ *  to 100 of its smallest unit; null: a currency we know no amount for */
+export function openMinimum(currency: string): number | null {
+  const min = FEE_MIN[String(currency || "").toLowerCase()];
+  return min ? Math.ceil((500 * min) / FEE_MIN.eur / 100) * 100 : null;
+}
+/** An amount in about-EUR cents (the agents' monthly most) */
+export function aboutEur(cents: number, currency: string): number {
+  const min = FEE_MIN[String(currency || "").toLowerCase()];
+  return min ? Math.ceil((cents * FEE_MIN.eur) / min) : cents;
+}
+
+const accounts = new Map<string, { at: number; currency: string | null; live: boolean; account: string | null; shared: boolean }>();
+/** The live (or test) account the company's sales go to, as for its other
+ *  payments: its own connected account, or its founder's own account
+ *  (stripe-owner.ts sharedRoute); whether it takes payments; and its
+ *  currency (Stripe's default_currency) */
+export async function sellerMoney(env: Env, companyId: string, mode: StripeMode, now = Date.now()): Promise<{ account: string | null; live: boolean; currency: string | null; shared: boolean }> {
+  const k = companyId + ":" + mode;
+  const hit = accounts.get(k);
+  if (hit && now - hit.at < OPEN_LIMITS.currencyMs) return hit;
+  const route = mode === "live" ? await sharedRoute(env, companyId, aloneInObject(env, companyId)).catch(() => null) : null;
+  const row = route ? null : await getAccount(env.DB, companyId, mode).catch(() => null);
+  const account = route ? (route.refused ? null : route.account.account_id) : row?.account_id || null;
+  const enabled = route ? !!route.account.charges_enabled : !!row?.charges_enabled;
+  let currency: string | null = null;
+  if (account) currency = String((await platformCall(env, mode, "GET", `/v1/accounts/${account}`).catch(() => null))?.default_currency || "") || null;
+  const out = { at: now, account, live: enabled && !!account && !!currency, currency, shared: !!route };
+  if (accounts.size > 500) accounts.clear();
+  accounts.set(k, out);
+  return out;
+}
+/** Before a payment on the founder's own account: the company shares from
+ *  then on (as the proxy's first live write); the reason when it can't */
+async function mayWrite(env: Env, companyId: string, m: { shared: boolean }): Promise<string | null> {
+  if (!m.shared) return null;
+  const route = await sharedRoute(env, companyId, aloneInObject(env, companyId));
+  return route ? beginSharing(env.DB, companyId, route) : "This company's payments moved: try again in a minute.";
+}
+export const forgetSellerMoney = () => accounts.clear();
+
+// ---------- The 402 ----------
+
+/** A refused call: what it costs, what gives more free calls, where to get
+ *  a key and to buy credit (buy only with live payments on). Free calls
+ *  only (no price): 429 until the next UTC day. */
+export async function openRefused(env: Env, a: { target: AppTarget; v: RecordVersion; url: URL; kind: CallerKind; balance: number }): Promise<Response> {
+  const cfg = a.v.open as OpenConfig;
+  const origin = a.url.origin;
+  const more: Record<string, number | string> = {};
+  for (const k of moreThan(cfg, a.kind)) more[k] = Number(cfg.free[k]);
+  more.key = origin + OPEN_KEY_PATH;
+  const tomorrow = new Date(Date.parse(day()) + 86_400_000).toISOString();
+  if (!cfg.price) return json(429, { error: "The free calls for today are used.", free_left: 0, resets: tomorrow, more }, { "Retry-After": String(Math.max(1, Math.ceil((Date.parse(tomorrow) - Date.now()) / 1000))) });
+  const m = await sellerMoney(env, a.target.companyId, modeOf(a.target)).catch(() => ({ live: false, currency: null, account: null }));
+  return json(402, {
+    error: "Payment required: the free calls for today are used" + (a.balance > 0 ? " and the credit is less than one call." : "."),
+    price: cfg.price,
+    ...(maxPriceOf(cfg) > cfg.price ? { max_price: maxPriceOf(cfg) } : {}),
+    currency: m.currency || null,
+    free_left: 0,
+    ...(a.kind !== "ip" ? { balance: a.balance } : {}),
+    more,
+    ...(m.live && m.currency && openMinimum(m.currency) ? { buy: origin + OPEN_BUY_PATH } : {})
+  });
+}
+
+// ---------- Pages ----------
+
+const PAGE_HEADERS = {
+  "Content-Type": "text/html;charset=utf-8",
+  "Cache-Control": "no-store",
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://checkout.stripe.com; frame-ancestors 'none'; base-uri 'none'",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "X-Robots-Tag": "noindex, nofollow"
+};
+function page(status: number, title: string, body: string, headers: Record<string, string> = {}): Response {
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title></head>` +
+      `<body style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:10vh auto;padding:0 20px;color:#1a1a1a;line-height:1.5"><h1 style="font-size:22px">${escapeHtml(title)}</h1>${body}` +
+      `<p style="margin-top:40px;font-size:12px;color:#888">Access and payments by ${BRAND_MARK} for this app.</p></body></html>`,
+    { status, headers: { ...PAGE_HEADERS, ...headers } }
+  );
+}
+/** The footer's brand: the host's (the apps domain), else the company's, set by openPages */
+const BRAND_MARK = "\u0000brand\u0000";
+async function branded(res: Response, name: string): Promise<Response> {
+  if (!String(res.headers.get("content-type") || "").startsWith("text/html")) return res;
+  return new Response((await res.text()).replace(BRAND_MARK, escapeHtml(name)), res);
+}
+const keyCookie = (key: string) => `${KEY_COOKIE}=${key}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000`;
+const STATE_COOKIE = "__Host-fk_state";
+
+/** A new key for an identity: shown once, only its SHA-256 kept */
+export async function mintKey(env: Env, ref: OpenRef, name: string, kind: CallerKind): Promise<string> {
+  const key = `fk_${name}.${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+  const out = await openStub(env, ref, name).addKey({ ref, id: name, kind, keyHash: await sha256Hex(key) });
+  if ("error" in out) throw new Error(out.error);
+  await registerOpen(env, ref, name);
+  return key;
+}
+function keyPage(key: string, origin: string, what: string): Response {
+  return page(
+    200,
+    "Your key",
+    `<p>${escapeHtml(what)} This key is shown once: keep it somewhere safe.</p><p><code style="word-break:break-all;background:#f3f3f3;padding:8px;display:block">${escapeHtml(key)}</code></p>` +
+      `<p>Send it with each call: <code>Authorization: Bearer &lt;key&gt;</code>. This browser keeps it already. Your balance and calls: <a href="${escapeHtml(origin)}/.firmkit/balance">${escapeHtml(origin)}/.firmkit/balance</a>.</p>`,
+    { "Set-Cookie": keyCookie(key) }
+  );
+}
+
+type Ip = { hash: string; shard: number };
+/** One more of a page's per-IP limit today, counted in the IP counters
+ *  (hashed IPs live only there, 24 hours) */
+const ipLimit = (env: Env, ref: OpenRef, ip: Ip, what: string, max: number) => openStub(env, ref, `ip-${ip.shard}`).limit({ key: `${what}:${ip.hash}`, day: day(), max });
+
+/** The pages under /.firmkit/ of an app with "open" (the edge's openPages) */
+export async function openPages(request: Request, env: Env, _ctx: ExecutionContext, target: AppTarget, rec: AppRecord): Promise<Response> {
+  const v = rec.version!;
+  const url = new URL(request.url);
+  const secret = env.BETTER_AUTH_SECRET || "";
+  if (!v.open || !v.host || !secret || !env.APP_OPEN) return json(404, { error: "Not found" });
+  const ref = refOf(target, v);
+  const ip = await ipHash(secret, request.headers.get("cf-connecting-ip") || "", day());
+  const brand = (appsBrandOf(url.hostname) || (await companyBrand(env.DB, target.companyId))).name;
+  try {
+    if (url.pathname === OPEN_KEY_PATH) return await branded(await keyRoute(request, env, target, ref, url, ip), brand);
+    if (url.pathname === OPEN_BUY_PATH) return await branded(await buyRoute(request, env, target, v, ref, url, ip), brand);
+    if (url.pathname === OPEN_BUY_PATH + "/done") return await branded(await doneRoute(request, env, target, ref, url), brand);
+    if (url.pathname === "/.firmkit/balance") return await balanceRoute(request, env, ref);
+  } catch (e) {
+    console.error("open: page failed", target.companyId, target.app, url.pathname, String((e as Error)?.message || e).slice(0, 200));
+    return branded(page(503, "Not available", "<p>This page isn't available right now. Try again in a minute.</p>"), brand);
+  }
+  return json(404, { error: "Not found. The pages here: /.firmkit/key, /.firmkit/buy and /.firmkit/balance." });
+}
+
+/** GET /.firmkit/balance with the key: the balance, the latest paid calls,
+ *  the days and the top-ups of that key's identity, nobody else's. Its id:
+ *  the one the app sees (getCaller). */
+async function balanceRoute(request: Request, env: Env, ref: OpenRef): Promise<Response> {
+  const k = keyOf(request);
+  if (!k || k === "bad") return json(401, { error: "Send your key: Authorization: Bearer fk_..." });
+  const s = await openStub(env, ref, k.id).statement({ ref, keyHash: await sha256Hex(k.key) });
+  if (!s) return json(401, { error: "This key isn't valid here." });
+  return json(200, { ...s, id: await callerId(env.BETTER_AUTH_SECRET, ref, s.id) });
+}
+
+async function keyRoute(request: Request, env: Env, target: AppTarget, ref: OpenRef, url: URL, ip: Ip): Promise<Response> {
+  const secret = env.BETTER_AUTH_SECRET;
+  const origin = url.origin;
+  // Back from the broker (Google or Microsoft)
+  if (url.searchParams.has(APP_AUTH_ERROR_PARAM)) return page(400, "Sign in", "<p>Sign-in didn't finish. <a href=\"" + escapeHtml(origin + OPEN_KEY_PATH) + "\">Try again</a>.</p>");
+  const token = url.searchParams.get(APP_AUTH_PARAM);
+  if (token) {
+    const c = await verifyAppAuthToken(secret, token);
+    const st = await unsign<{ s: string; exp: number }>(secret, "open-state", cookieOf(request, STATE_COOKIE));
+    if (!c || !st || c.aud !== audienceOf(target.companyId, target.app, target.env) || c.st !== b64url(await sha256(st.s))) return page(400, "Sign in", "<p>This sign-in isn't valid any more. <a href=\"" + escapeHtml(origin + OPEN_KEY_PATH) + "\">Try again</a>.</p>");
+    if (!(await appAuthDoor(env, target.companyId).appAuthConsume(c.jti, c.exp))) return page(400, "Sign in", "<p>This sign-in was used already.</p>");
+    if (!(await ipLimit(env, ref, ip, "key", OPEN_LIMITS.keysPerIpPerDay))) return page(429, "Too many keys", "<p>Too many keys from here today. Try again tomorrow.</p>");
+    const kind: CallerKind = c.pv === "microsoft" ? "microsoft" : "google";
+    return keyPage(await mintKey(env, ref, await openName(secret, target.companyId, `${kind}:${c.sub}`), kind), origin, `Signed in with ${kind === "google" ? "Google" : "Microsoft"}.`);
+  }
+  // An email link
+  const t = url.searchParams.get("t");
+  if (t) {
+    const l = await unsign<{ a: string; e: string; j: string; exp: number }>(secret, "open-email", t);
+    if (!l || l.a !== audienceOf(target.companyId, target.app, target.env)) return page(400, "Sign in", "<p>This link isn't valid any more. <a href=\"" + escapeHtml(origin + OPEN_KEY_PATH) + "\">Ask for a new one</a>.</p>");
+    if (!(await appAuthDoor(env, target.companyId).appAuthConsume(l.j, l.exp))) return page(400, "Sign in", "<p>This link was used already.</p>");
+    return keyPage(await mintKey(env, ref, await openName(secret, target.companyId, `email:${await emailUserId(secret, target.companyId, l.e)}`), "email"), origin, `Signed in as ${l.e}.`);
+  }
+  if (request.method === "POST") {
+    const f = await request.formData().catch(() => null);
+    const email = String(f?.get("email") || "").trim().toLowerCase();
+    if (!/^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/.test(email)) return page(400, "Sign in", "<p>That isn't an email address.</p>");
+    // A few links per IP first, so a few IPs can't use up the app's day
+    if (
+      !(await ipLimit(env, ref, ip, "link", OPEN_LIMITS.linksPerIpPerDay)) ||
+      !(await reserveDailyLimit(env.DB, `open_link:${target.companyId}:${target.app}`, OPEN_LIMITS.linksPerAppPerDay)) ||
+      !(await reserveDailyLimit(env.DB, `open_link_co:${target.companyId}`, OPEN_LIMITS.linksPerCompanyPerDay))
+    )
+      return page(429, "Too many links", "<p>Too many sign-in links today. Try again tomorrow.</p>");
+    const exp = Date.now() + OPEN_LIMITS.linkMs;
+    const link = `${origin}${OPEN_KEY_PATH}?t=${await sign(secret, "open-email", { a: audienceOf(target.companyId, target.app, target.env), e: email, j: crypto.randomUUID(), exp })}`;
+    const brand = await companyBrand(env.DB, target.companyId);
+    await sendPlatformEmail(env.RESEND_API_KEY, {
+      to: email,
+      subject: `Your key for ${url.hostname}`,
+      text: ["Hi,", "", `Someone (you, we hope) asked for a key to use ${url.hostname}. Get it here (the link works once, for 15 minutes):`, link, "", "Didn't ask for it? Ignore this email."].join("\n"),
+      look: { links: [{ url: link, button: "Get my key" }] },
+      brand
+    });
+    return page(200, "Check your email", `<p>We sent a link to ${escapeHtml(email)}. It works once, for 15 minutes.</p>`);
+  }
+  // The page: sign in with Google, Microsoft or an email link
+  const s = b64url(crypto.getRandomValues(new Uint8Array(24)));
+  const state = b64url(await sha256(s));
+  const broker = await brandSiteOrigin(env, target.companyId);
+  const to = encodeURIComponent(origin + OPEN_KEY_PATH);
+  const cookie = await sign(secret, "open-state", { s, exp: Date.now() + OPEN_LIMITS.stateMs });
+  return page(
+    200,
+    `A key for ${url.hostname}`,
+    `<p>Sign in to get a key: it gives the free calls of how you sign in, and holds credit you buy.</p>` +
+      `<p><a href="${escapeHtml(`${broker}${APP_AUTH_START_PATH}?to=${to}&state=${state}`)}">Sign in with Google</a> · <a href="${escapeHtml(`${broker}${APP_AUTH_MICROSOFT_START_PATH}?to=${to}&state=${state}`)}">Sign in with Microsoft</a></p>` +
+      `<form method="post"><p><label>Or an email link: <input type="email" name="email" required></label> <button type="submit">Send</button></p></form>` +
+      `<p>Or <a href="${escapeHtml(origin + OPEN_BUY_PATH)}">buy credit</a> without signing in: the key comes with it.</p>`,
+    { "Set-Cookie": `${STATE_COOKIE}=${cookie}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${OPEN_LIMITS.stateMs / 1000}` }
+  );
+}
+
+function cookieOf(request: Request, name: string): string | null {
+  const m = new RegExp(`(?:^|;\\s*)${name.replace(/[-]/g, "\\-")}=([^;]*)`).exec(request.headers.get("cookie") || "");
+  return m ? m[1] : null;
+}
+
+/** Open Access's metadata on a Checkout Session, its PaymentIntent and an
+ *  agent's PaymentIntent: object names only (opaque), never a person */
+function openMeta(target: AppTarget, ref: OpenRef, obj: string, more: Record<string, string> = {}): Record<string, string> {
+  // firmkit_app: the app's name, for revenue per app
+  return { [TAG]: target.companyId, firmkit_app: target.app, fk_open: "1", fk_company: target.companyId, fk_app: target.app, fk_env: target.env, fk_key: ref.key, fk_inc: ref.inc || "", fk_region: ref.region || "", fk_obj: obj, ...more };
+}
+/** The objects' place, from that metadata */
+const refOfMeta = (companyId: string, meta: Record<string, any>): OpenRef => ({
+  companyId,
+  key: String(meta.fk_key),
+  env: meta.fk_env === "production" ? "production" : "preview",
+  ...(meta.fk_inc ? { inc: String(meta.fk_inc) } : {}),
+  ...(meta.fk_region === "eu" ? { region: "eu" as const } : {})
+});
+
+async function buyRoute(request: Request, env: Env, target: AppTarget, v: RecordVersion, ref: OpenRef, url: URL, ip: Ip): Promise<Response> {
+  const cfg = v.open!;
+  const mode = modeOf(target);
+  const m = await sellerMoney(env, target.companyId, mode);
+  // At least about €5, and at least one call's most (no credit too small to use)
+  const min = m.currency && openMinimum(m.currency) ? Math.max(openMinimum(m.currency)!, maxPriceOf(cfg)) : null;
+  if (!cfg.price || !m.live || !m.account || !m.currency || !min) return page(409, "Not for sale", "<p>This app doesn't sell credit right now.</p>");
+  const cur = m.currency;
+  const unit = 10 ** decimalsOf(cur);
+  const fmt = (c: number) => moneyText(c, cur);
+  const most = maxPriceOf(cfg);
+  const raw = url.searchParams.get("amount") ?? (request.method === "POST" ? String((await request.formData().catch(() => null))?.get("amount") ?? "") : null);
+  if (raw === null) {
+    return page(
+      200,
+      `Credit for ${url.hostname}`,
+      `<p>One call costs ${escapeHtml(fmt(cfg.price))}${most > cfg.price ? ` (the app may set it up to ${escapeHtml(fmt(most))} for a call; that much is held while it runs)` : ""}. Credit is prepaid, at least ${escapeHtml(fmt(min))}; what it does when unused is in this app's terms.</p>` +
+        `<form method="post"><p><label>Amount (${escapeHtml(cur.toUpperCase())}): <input name="amount" type="number" min="${min / unit}" step="${1 / unit}" value="${min / unit}" required></label> <button type="submit">Pay with Stripe</button></p></form>`
+    );
+  }
+  const cents = Math.round(Number(raw) * unit);
+  if (!Number.isFinite(cents) || cents < min || cents > min * OPEN_LIMITS.buyMaxFactor) return page(400, "Amount", `<p>An amount from ${escapeHtml(fmt(min))} to ${escapeHtml(fmt(min * OPEN_LIMITS.buyMaxFactor))}.</p>`);
+  // Card testing: Stripe's Radar, the minimum, and a few pages a day from one place
+  if (!(await ipLimit(env, ref, ip, "buy", OPEN_LIMITS.buysPerIpPerDay))) return page(429, "Too many", "<p>Too many payment pages from here today. Try again tomorrow.</p>");
+  // Whose credit: the key this browser or agent has, once its object knows
+  // that key; else a new identity, whose key comes after paying
+  const k = keyOf(request);
+  let obj: string | null = null;
+  if (k && k !== "bad") {
+    const c = await openStub(env, ref, k.id).checkKey(await sha256Hex(k.key));
+    if (c.ok && c.currency && c.currency !== cur) return page(409, "Currency", `<p>Your credit here is in ${escapeHtml(c.currency.toUpperCase())}, and this app sells in ${escapeHtml(cur.toUpperCase())} now: ask the app's owner.</p>`);
+    if (c.ok) obj = k.id;
+  }
+  const fresh = !obj;
+  if (!obj) obj = newOpenName();
+  if (mode === "live" && (await mayWrite(env, target.companyId, m))) return page(409, "Not for sale", "<p>This app doesn't sell credit right now.</p>");
+  const meta = openMeta(target, ref, obj, fresh ? { fk_new: "1" } : {});
+  const session = await platformCall(
+    env,
+    mode,
+    "POST",
+    "/v1/checkout/sessions",
+    {
+      mode: "payment",
+      line_items: [{ quantity: 1, price_data: { currency: cur, unit_amount: cents, product_data: { name: `Prepaid credit for ${url.hostname}` } } }],
+      metadata: meta,
+      // A direct charge on the company's account (Stripe-Account); our fee is the Platform pricing rule's
+      payment_intent_data: { description: OPEN_DESC + url.hostname, metadata: meta },
+      success_url: `${url.origin}${OPEN_BUY_PATH}/done?s={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${url.origin}${OPEN_BUY_PATH}`
+    },
+    { account: m.account }
+  );
+  // The new identity's key is shown once, for this session only (doneRoute)
+  if (fresh) {
+    await openStub(env, ref, obj).expectSession({ id: obj, session: String(session.id) });
+    await registerOpen(env, ref, obj);
+  }
+  return new Response(null, { status: 303, headers: { Location: String(session.url), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+}
+
+async function doneRoute(request: Request, env: Env, target: AppTarget, ref: OpenRef, url: URL): Promise<Response> {
+  const s = url.searchParams.get("s") || "";
+  if (!/^cs_(test|live)_[A-Za-z0-9]{10,200}$/.test(s)) return page(400, "Payment", "<p>This page needs the payment's id.</p>");
+  const mode = modeOf(target);
+  const m = await sellerMoney(env, target.companyId, mode);
+  if (!m.account) return page(409, "Payment", "<p>This app doesn't sell credit right now.</p>");
+  const session = await platformCall(env, mode, "GET", `/v1/checkout/sessions/${s}`, undefined, { account: m.account });
+  const meta = session?.metadata || {};
+  if (meta.fk_open !== "1" || meta.fk_company !== target.companyId || meta.fk_app !== target.app || meta.fk_env !== target.env || String(meta.fk_inc || "") !== (ref.inc || "")) return page(404, "Payment", "<p>That payment isn't for this app.</p>");
+  if (session.payment_status !== "paid") return page(202, "Payment", "<p>Stripe hasn't confirmed the payment yet. Reload this page in a minute.</p>");
+  const out = await creditCheckout(env, mode, target.companyId, m.account, session);
+  const cur = String(session.currency || "");
+  if (out?.mixed) return page(409, "Payment", `<p>This payment is in ${escapeHtml(cur.toUpperCase())}, and your credit here in another currency: ask the app's owner for a refund.</p>`);
+  const now = out ? ` (now ${escapeHtml(moneyText(out.balance, cur))})` : "";
+  // A key only for an identity this page made for this very session (never
+  // for one that was signed in, or another's), once
+  const obj = String(meta.fk_obj || "");
+  if (meta.fk_new === "1" && /^o_[A-Za-z0-9_-]{24}$/.test(obj)) {
+    // The key first, then stored with the session's mark in one step
+    const key = `fk_${obj}.${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+    if (await openStub(env, ref, obj).keyForSession({ session: String(session.id), keyHash: await sha256Hex(key) })) return keyPage(key, url.origin, `Paid: your credit is added${now}.`);
+  }
+  return page(200, "Paid", `<p>Thank you: the credit is added${now}.</p>`);
+}
+
+// ---------- Credit, refunds and disputes (the return page and the webhook) ----------
+
+/** Login by payment (as stripeflare does): a new identity bought without
+ *  signing in, paid with a card that paid before for another such identity
+ *  here, becomes that one (its calls and credit go there). Its credit then
+ *  follows the alias. */
+async function cardLogin(env: Env, ref: OpenRef, obj: string, fingerprint: string | null, currency: string): Promise<void> {
+  if (!fingerprint) return;
+  const card = "c_" + b64url((await openMac(env.BETTER_AUTH_SECRET, "card", `${ref.companyId}|${fingerprint}`)).slice(0, 18));
+  const owner = await openStub(env, ref, card).claimCard(obj);
+  await registerOpen(env, ref, card);
+  if (owner === obj) return;
+  // Credit in another currency there: this payment stays with the new identity (credited there)
+  const there = await openStub(env, ref, owner).ledger({ ref });
+  if (there?.currency && there.currency !== currency.toLowerCase()) return;
+  await openStub(env, ref, obj).setAlias({ ref, id: obj, to: owner });
+}
+
+/** A paid Checkout Session of Open Access: credited once (its PaymentIntent),
+ *  with what Stripe says was refunded already, to the object it names (or
+ *  where that one points). Null: not ours. */
+export async function creditCheckout(env: Env, mode: StripeMode, companyId: string, account: string, session: any): Promise<{ target: string; balance: number; mixed?: true } | null> {
+  const meta = session?.metadata || {};
+  const obj = String(meta.fk_obj || "");
+  if (meta.fk_open !== "1" || meta.fk_company !== companyId || session.payment_status !== "paid" || typeof session.payment_intent !== "string" || !/^o_[A-Za-z0-9_-]{24}$/.test(obj)) return null;
+  const pi = await platformCall(env, mode, "GET", `/v1/payment_intents/${session.payment_intent}`, { expand: ["latest_charge"] }, { account });
+  const charge = typeof pi?.latest_charge === "object" ? pi.latest_charge : null;
+  const ref = refOfMeta(companyId, meta);
+  const cents = Number(pi.amount_received ?? session.amount_total) || 0;
+  const currency = String(pi.currency || session.currency || "");
+  // Paid after the app was deleted for good (a late bank payment): refunded, never credited to rows nobody sees
+  const gone = { mode, account, app: String(meta.fk_app || ""), obj, pi: { id: pi.id, cents, currency } };
+  if (await openGone(env, ref)) {
+    await goneTopUp(env, ref, gone, false);
+    return null;
+  }
+  if (meta.fk_new === "1") await cardLogin(env, ref, obj, charge?.payment_method_details?.card?.fingerprint || null, currency);
+  const out = await creditTopUp(env, ref, obj, { kind: "key", pi: pi.id, session: session.id, cents, currency, refunded: Number(charge?.amount_refunded) || 0 });
+  // Its objects were wiped since the check above (the delete ran meanwhile)
+  if (out.gone) {
+    await goneTopUp(env, ref, gone, out.gone.seen);
+    return null;
+  }
+  if (out.mixed) console.error("open: a top-up in another currency than the credit's, not credited", companyId, pi.id);
+  if (out.credited) noteTopUp(env, companyId, meta.fk_app, ref.env, "buy", cents, out.to);
+  return { target: out.to, balance: out.balance, ...(out.mixed ? { mixed: true as const } : {}) };
+}
+
+/** The PaymentIntent's metadata when it is Open Access's for this company */
+async function openMetaOf(env: Env, mode: StripeMode, companyId: string, account: string, o: any): Promise<Record<string, any> | null> {
+  if (typeof o?.payment_intent !== "string") return null;
+  const meta = o.metadata?.fk_open === "1" ? o.metadata : (await platformCall(env, mode, "GET", `/v1/payment_intents/${o.payment_intent}`, undefined, { account }))?.metadata || {};
+  return meta.fk_open === "1" && meta.fk_company === companyId && /^o_[A-Za-z0-9_-]{24}$/.test(String(meta.fk_obj || "")) ? meta : null;
+}
+
+/** The Connect webhook's part (stripe-connect.ts handleConnectWebhook):
+ *  true when the event was Open Access's. Stripe errors are thrown (the
+ *  webhook answers 500, Stripe sends it again). */
+export async function openStripeEvent(env: Env, mode: StripeMode, companyId: string, account: string, event: any): Promise<boolean> {
+  const o = event?.data?.object;
+  if (!o) return false;
+  if ((event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") && o.metadata?.fk_open === "1" && o.metadata?.fk_company === companyId) {
+    await creditCheckout(env, mode, companyId, account, o);
+    return true;
+  }
+  if (event.type === "payment_intent.succeeded" && o.metadata?.fk_open === "1" && o.metadata?.fk_auto === "1" && o.metadata?.fk_company === companyId) {
+    // Only a top-up openAutoPay claimed (its row), for this seller and caller
+    const meta = o.metadata;
+    const row = await env.DB.prepare(`SELECT id, status FROM open_autopay_charge WHERE id = ? AND seller_company_id = ? AND caller_id = ?`).bind(String(meta.fk_charge || ""), companyId, String(meta.fk_obj || "")).first<{ id: string; status: string }>();
+    if (!row) return false;
+    if (row.status !== "succeeded") await env.DB.prepare(`UPDATE open_autopay_charge SET status = 'succeeded', reason = NULL, payment_intent = ? WHERE id = ?`).bind(o.id, row.id).run();
+    const ref = refOfMeta(companyId, meta);
+    const gone = { mode, account, app: String(meta.fk_app || ""), obj: String(meta.fk_obj), pi: { id: String(o.id), cents: Number(o.amount_received) || 0, currency: String(o.currency || "") } };
+    if (await openGone(env, ref)) {
+      await goneTopUp(env, ref, gone, false);
+      return true;
+    }
+    const out = await creditTopUp(env, ref, String(meta.fk_obj), { kind: "firmkit", pi: o.id, cents: gone.pi.cents, currency: gone.pi.currency, auto: true });
+    if (out.gone) await goneTopUp(env, ref, gone, out.gone.seen);
+    return true;
+  }
+  if (event.type === "charge.refunded" && (o.metadata?.fk_open === "1" || String(o.description || "").startsWith(OPEN_DESC))) {
+    const meta = await openMetaOf(env, mode, companyId, account, o);
+    if (!meta) return false;
+    const ref = refOfMeta(companyId, meta);
+    // Also for an app deleted for good: a wipe that stopped keeps objects
+    // with credit, and a wiped one (its tombstone) changes nothing. Only a
+    // payment never noted (refunded as gone before any credit) is skipped
+    if (!(await openPiKnown(env, ref, String(o.payment_intent)))) return true;
+    // Less credit: the object first, then D1 (never too low there)
+    await openStub(env, ref, String(meta.fk_obj)).refund({ ref, pi: o.payment_intent, refunded: Number(o.amount_refunded) || 0 });
+    await notePi(env, ref, o.payment_intent, String(meta.fk_obj), 0, Number(o.amount_refunded) || 0);
+    return true;
+  }
+  if (event.type === "charge.dispute.funds_withdrawn" || event.type === "charge.dispute.funds_reinstated") {
+    const meta = await openMetaOf(env, mode, companyId, account, o);
+    if (!meta) return false;
+    const ref = refOfMeta(companyId, meta);
+    if (!(await openPiKnown(env, ref, String(o.payment_intent)))) return true;
+    const withdrawn = event.type === "charge.dispute.funds_withdrawn";
+    const d = { id: String(o.id), pi: String(o.payment_intent), amount: Number(o.amount) || 0, withdrawn };
+    // More credit (reinstated): D1 first; less (withdrawn): the object first
+    if (!withdrawn) await noteDispute(env, ref, d);
+    await openStub(env, ref, String(meta.fk_obj)).dispute({ ref, ...d });
+    if (withdrawn) await noteDispute(env, ref, d);
+    return true;
+  }
+  return false;
+}
+
+const noTable = (e: unknown) => /no such table/i.test(String((e as Error)?.message ?? e));
+/** A D1 write that is skipped before migration 0189 */
+const soft = (p: Promise<unknown>) =>
+  p.then(
+    () => {},
+    (e) => {
+      if (!noTable(e)) throw e;
+    }
+  );
+
+/** A top-up's amounts as Stripe says them (absolute, so a repeat changes
+ *  nothing and a failed write heals when Stripe sends the event again):
+ *  D1 open_pi, what the delete check adds up */
+function notePi(env: Env, ref: OpenRef, pi: string, object: string, cents: number, refunded: number): Promise<void> {
+  return soft(
+    env.DB.prepare(
+      `INSERT INTO open_pi (company_id, pi, app_key, env, inc, region, object, cents, refunded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+       ON CONFLICT(company_id, pi) DO UPDATE SET cents = MAX(cents, excluded.cents), refunded = MAX(refunded, excluded.refunded)`
+    )
+      .bind(ref.companyId, pi, ref.key, ref.env, ref.inc || "", ref.region || "", object, Math.max(0, Math.trunc(cents)), Math.max(0, Math.trunc(refunded)))
+      .run()
+  );
+}
+/** A dispute's state in D1 (open_pi_dispute): withdrawn, reinstated, once each */
+function noteDispute(env: Env, ref: OpenRef, d: { id: string; pi: string; amount: number; withdrawn: boolean }): Promise<void> {
+  return soft(
+    env.DB.prepare(
+      `INSERT INTO open_pi_dispute (company_id, dispute, pi, amount, withdrawn, reinstated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT(company_id, dispute) DO UPDATE SET amount = MAX(amount, excluded.amount), withdrawn = MAX(withdrawn, excluded.withdrawn), reinstated = MAX(reinstated, excluded.reinstated)`
+    )
+      .bind(ref.companyId, d.id, d.pi, Math.max(0, Math.trunc(d.amount)), d.withdrawn ? 1 : 0, d.withdrawn ? 0 : 1)
+      .run()
+  );
+}
+
+/** A paid top-up credited: D1 first (the amount, the object listed as
+ *  credited), then the object, then where it went (an alias), listed again
+ *  also when an earlier try credited it already, and the payment marked as
+ *  credited (open_pi.credited). A failure anywhere throws (the webhook
+ *  answers 500) and Stripe's next try finishes it. */
+async function creditTopUp(env: Env, ref: OpenRef, obj: string, a: { kind: CallerKind; pi: string; session?: string; cents: number; currency: string; refunded?: number; auto?: boolean }) {
+  await notePi(env, ref, a.pi, obj, a.cents, a.refunded || 0);
+  await registerOpen(env, ref, obj, true);
+  const out = await openStub(env, ref, obj).credit({ ref, id: obj, ...a });
+  // Wiped meanwhile: the listing just made is not true (nothing was credited)
+  if (out.gone && !out.gone.seen) await soft(env.DB.prepare(`DELETE FROM open_object WHERE company_id = ? AND app_key = ? AND env = ? AND inc = ? AND object = ?`).bind(ref.companyId, ref.key, ref.env, ref.inc || "", obj).run());
+  if (out.gone || out.mixed) return out;
+  if (out.to !== obj) await registerOpen(env, ref, out.to, true);
+  await soft(env.DB.prepare(`UPDATE open_pi SET credited = 1 WHERE company_id = ? AND pi = ?`).bind(ref.companyId, a.pi).run());
+  return out;
+}
+
+/** The app incarnation's Open Access objects were wiped (open_gone) */
+async function openGone(env: Env, ref: OpenRef): Promise<boolean> {
+  try {
+    return !!(await env.DB.prepare(`SELECT 1 AS x FROM open_gone WHERE company_id = ?1 AND app_key = ?2 AND (env = '*' OR env = ?3) AND (inc = '*' OR inc = ?4) LIMIT 1`)
+      .bind(ref.companyId, ref.key, ref.env, ref.inc || "")
+      .first());
+  } catch (e) {
+    if (noTable(e)) return false;
+    throw e;
+  }
+}
+
+/** Not a payment of an app deleted for good, or one we noted (open_pi):
+ *  its refunds and disputes apply */
+async function openPiKnown(env: Env, ref: OpenRef, pi: string): Promise<boolean> {
+  if (!(await openGone(env, ref))) return true;
+  return !!(await env.DB.prepare(`SELECT 1 AS x FROM open_pi WHERE company_id = ? AND pi = ?`).bind(ref.companyId, pi).first());
+}
+
+interface GoneTopUp {
+  mode: StripeMode;
+  account: string;
+  app: string;
+  /** The identity it was paid for */
+  obj: string;
+  pi: { id: string; cents: number; currency: string };
+}
+/** Whether a payment may have been credited (its credit maybe spent): a
+ *  person decides then. Never noted in open_pi: never credited (notePi
+ *  comes first and throws). Noted: credited there, its identity listed as
+ *  credited, or the identity (or where it points, also wiped) says so. */
+async function maybeCredited(env: Env, ref: OpenRef, g: GoneTopUp): Promise<boolean> {
+  const row = await env.DB.prepare(`SELECT object, credited FROM open_pi WHERE company_id = ? AND pi = ?`).bind(ref.companyId, g.pi.id).first<{ object: string; credited: number }>();
+  if (!row) return false;
+  if (Number(row.credited)) return true;
+  const obj = row.object || g.obj;
+  const listed = await env.DB.prepare(`SELECT 1 AS x FROM open_object WHERE company_id = ? AND app_key = ? AND env = ? AND inc = ? AND object = ? AND credited = 1`)
+    .bind(ref.companyId, ref.key, ref.env, ref.inc || "", obj)
+    .first();
+  if (listed) return true;
+  return openStub(env, ref, obj).seen({ ref, pi: g.pi.id });
+}
+
+/** A top-up for an app deleted for good. Once per payment (open_gone_refund):
+ *  one that was never credited is refunded in full; one that was (by the
+ *  object, or open_pi.credited: its credit may have been spent) goes to a
+ *  person, in the company's log and to the admins. Stripe's "already
+ *  refunded" or a disputed charge counts as done. */
+async function goneTopUp(env: Env, ref: OpenRef, g: GoneTopUp, seenByObject: boolean): Promise<void> {
+  const done = await env.DB.prepare(`SELECT status FROM open_gone_refund WHERE company_id = ? AND pi = ?`).bind(ref.companyId, g.pi.id).first<{ status: string }>().catch((e) => {
+    if (noTable(e)) return null;
+    throw e;
+  });
+  if (done) return;
+  const credited = seenByObject || (await maybeCredited(env, ref, g));
+  const money = moneyText(g.pi.cents, g.pi.currency);
+  const app = g.app || ref.key;
+  let status: "refunded" | "done" | "person" = "person";
+  let refund: string | null = null;
+  let did: string;
+  if (credited) {
+    did = `Not refunded by itself: ${money} (Stripe ${g.pi.id}) for credit in the app ${app}, which was deleted for good, had been credited, and may have been spent. A person decides whether to refund it.`;
+    await alertAdmins(env, "Open Access: a top-up for a deleted app needs a person", `<p>${escapeHtml(did)} Company ${escapeHtml(ref.companyId)}.</p>`);
+  } else {
+    try {
+      const r = await platformCall(env, g.mode, "POST", "/v1/refunds", { payment_intent: g.pi.id, metadata: { fk_open: "1", fk_gone: "1" } }, { account: g.account, idempotencyKey: `fk_gone:${g.pi.id}` });
+      status = "refunded";
+      refund = String(r?.id || "");
+      did = `Refunded ${money} (Stripe ${g.pi.id}): it paid for credit in the app ${app} after that app was deleted for good.`;
+    } catch (e) {
+      const code = e instanceof StripeApiError ? String(e.body?.error?.code || "") : "";
+      if (code !== "charge_already_refunded" && code !== "charge_disputed") throw e;
+      status = "done";
+      did = `${money} (Stripe ${g.pi.id}) for credit in the app ${app}, deleted for good: Stripe says it is ${code === "charge_disputed" ? "disputed" : "refunded already"}; nothing more to do.`;
+    }
+  }
+  await soft(
+    env.DB.prepare(
+      `INSERT INTO open_gone_refund (company_id, pi, app_key, env, inc, cents, currency, refund, status, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+       ON CONFLICT(company_id, pi) DO NOTHING`
+    )
+      .bind(ref.companyId, g.pi.id, ref.key, ref.env, ref.inc || "", g.pi.cents, g.pi.currency, refund, status, new Date().toISOString())
+      .run()
+  );
+  console.log("open: a top-up for a deleted app", status, ref.companyId, g.pi.id);
+  await (companyDo(env, ref.companyId) as unknown as { openLog(did: string): Promise<void> }).openLog(did).catch((e) => console.error("open: not in the log", String(e).slice(0, 160)));
+}
+
+/** A top-up in the visits dataset (the owner's overview): never throws */
+function noteTopUp(env: Env, companyId: string, app: string, appEnv: string, how: "buy" | "auto", cents: number, obj: string) {
+  try {
+    env.APP_VISITS?.writeDataPoint({ indexes: [companyId], blobs: [String(app), appEnv, "topup", "", "", "", "", "", "", "", "topup", how, obj], doubles: [...Array(16).fill(0), cents] });
+  } catch {}
+}
+
+// ---------- An agent's top-up (a Firmkit company as the caller) ----------
+
+/** The founder's switch (/billing): agents of the company may buy credit
+ *  in other companies' apps, up to month_max_cents (about-EUR) a month.
+ *  Only while the person who turned it on still owns the company (a
+ *  handover turns it off too, handover.ts). */
+export interface AutoPay {
+  userId: string;
+  monthMaxCents: number;
+}
+export async function autoPayOf(db: D1Database, companyId: string): Promise<AutoPay | null> {
+  const r = await db
+    .prepare(`SELECT a.user_id, a.month_max_cents FROM open_autopay a JOIN "company" c ON c.id = a.company_id AND c.user_id = a.user_id WHERE a.company_id = ?`)
+    .bind(companyId)
+    .first<{ user_id: string; month_max_cents: number }>();
+  return r && r.month_max_cents > 0 ? { userId: r.user_id, monthMaxCents: Number(r.month_max_cents) } : null;
+}
+/** Turn it on (with the consent text and time) or off */
+export async function setAutoPay(db: D1Database, companyId: string, userId: string, monthMaxCents: number, now = Date.now()): Promise<void> {
+  const at = new Date(now).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO open_autopay (company_id, user_id, month_max_cents, consent_text, consented_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+       ON CONFLICT(company_id) DO UPDATE SET user_id = ?2, month_max_cents = ?3, consent_text = CASE WHEN ?3 > 0 THEN ?4 ELSE consent_text END, consented_at = CASE WHEN ?3 > 0 THEN ?5 ELSE consented_at END, updated_at = ?5`
+    )
+    .bind(companyId, userId, Math.max(0, Math.floor(monthMaxCents)), AUTOPAY_CONSENT, at)
+    .run();
+}
+
+/** Stripe for agents' top-ups, replaced in the checks */
+export const autoPayStripe = {
+  /** The payer's saved card, cloned to the seller's account (Connect's
+   *  "clone payment methods": the card is the platform customer's) */
+  clone: (env: Env, account: string, customer: string, paymentMethod: string, key: string) =>
+    platformCall(env, "live", "POST", "/v1/payment_methods", { customer, payment_method: paymentMethod }, { account, idempotencyKey: key, key: env.STRIPE_SECRET_KEY }),
+  /** One off-session payment on the seller's account: a direct charge */
+  charge: (env: Env, account: string, params: Record<string, unknown>, key: string) => platformCall(env, "live", "POST", "/v1/payment_intents", params, { account, idempotencyKey: key }),
+  /** A payment that wants the cardholder (SCA) or another card: cancelled, so it can't be finished later past the cap */
+  cancel: (env: Env, account: string, pi: string) => platformCall(env, "live", "POST", `/v1/payment_intents/${pi}/cancel`, {}, { account })
+};
+const UNFINISHED = new Set(["requires_action", "requires_payment_method", "requires_confirmation"]);
+
+/** The edge's autoPay hook: one top-up of about €5 (at least one call's
+ *  most) when the caller's company allowed it, the month's most isn't
+ *  reached, the caller owes nothing, its credit is in the seller's currency,
+ *  no top-up of this caller at this app is in flight and none was refused
+ *  in the last day. SCA, a decline or the cap: false (an unfinished payment
+ *  is cancelled), and the caller gets the 402 with the buy link. Never retried. */
+export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVersion; ref: OpenRef; id: string; payer: { companyId: string; app: string } }, now = Date.now()): Promise<boolean> {
+  const db = env.DB;
+  if (a.target.env !== "production" || a.payer.companyId === a.target.companyId || !env.STRIPE_SECRET_KEY) return false;
+  const consent = await autoPayOf(db, a.payer.companyId);
+  if (!consent) return false;
+  const m = await sellerMoney(env, a.target.companyId, "live");
+  const min = m.currency ? openMinimum(m.currency) : null;
+  if (!m.live || !m.account || !m.currency || !min) return false;
+  const mine = await openStub(env, a.ref, a.id).ledger({ ref: a.ref });
+  if (mine && (mine.balance < 0 || (mine.currency && mine.currency !== m.currency))) return false;
+  if (await mayWrite(env, a.target.companyId, m)) return false;
+  // One top-up is about €5, never more: an app whose single call may cost
+  // more is never paid this way (the agent gets the 402, a person decides)
+  const cents = min;
+  if (a.v.open && maxPriceOf(a.v.open) > cents) return false;
+  const eur = aboutEur(cents, m.currency);
+  const monthFrom = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString();
+  const id = `fkap_${crypto.randomUUID()}`;
+  // Claimed in one statement: the month's most (a refused payment that
+  // reached Stripe counts: it may still be paid), nothing in flight for
+  // this caller here, no refusal of this seller in the last day
+  const claimed = await db
+    .prepare(
+      `INSERT INTO open_autopay_charge (id, payer_company_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9
+       WHERE (SELECT COALESCE(SUM(eur_cents), 0) FROM open_autopay_charge WHERE payer_company_id = ?2 AND created_at >= ?10 AND (status != 'failed' OR payment_intent IS NOT NULL)) + ?8 <= ?11
+         AND NOT EXISTS (SELECT 1 FROM open_autopay_charge WHERE payer_company_id = ?2 AND seller_company_id = ?3 AND app = ?4 AND caller_id = ?5 AND status = 'pending' AND created_at >= ?12)
+         AND NOT EXISTS (SELECT 1 FROM open_autopay_charge WHERE payer_company_id = ?2 AND seller_company_id = ?3 AND status IN ('failed', 'unknown') AND created_at >= ?13)`
+    )
+    .bind(
+      id,
+      a.payer.companyId,
+      a.target.companyId,
+      a.target.app,
+      a.id,
+      cents,
+      m.currency,
+      eur,
+      new Date(now).toISOString(),
+      monthFrom,
+      consent.monthMaxCents,
+      new Date(now - OPEN_LIMITS.autoPendingMs).toISOString(),
+      new Date(now - OPEN_LIMITS.autoRefusedMs).toISOString()
+    )
+    .run();
+  if (!claimed.meta?.changes) return false;
+  // (the webhook may have marked it succeeded already: never back to failed then)
+  const end = (status: "succeeded" | "failed" | "unknown", reason: string | null, pi: string | null) =>
+    db.prepare(`UPDATE open_autopay_charge SET status = ?, reason = ?, payment_intent = COALESCE(?, payment_intent) WHERE id = ? AND status != 'succeeded'`).bind(status, reason, pi, id).run();
+  const unfinished = async (pi: any) => {
+    if (pi?.id && UNFINISHED.has(String(pi.status))) await autoPayStripe.cancel(env, m.account!, pi.id).catch((e) => console.error("open: unfinished top-up not cancelled", pi.id, String(e).slice(0, 160)));
+  };
+  const card = await db
+    .prepare(`SELECT w.payment_method_id AS pm, b.stripe_customer_id AS customer, u.email AS email FROM wallet w JOIN user_billing b ON b.user_id = w.user_id JOIN "user" u ON u.id = w.user_id WHERE w.user_id = ?`)
+    .bind(consent.userId)
+    .first<{ pm: string | null; customer: string | null; email: string | null }>();
+  if (!card?.pm || !card.customer) {
+    await end("failed", "no saved card", null);
+    return false;
+  }
+  const seller = await db.prepare(`SELECT name FROM company WHERE id = ?`).bind(a.target.companyId).first<{ name: string }>();
+  const sellerName = seller?.name || "another company";
+  let pi: any;
+  let charging = false;
+  try {
+    const pm = await autoPayStripe.clone(env, m.account, card.customer, card.pm, id + ":pm");
+    charging = true;
+    // fk_charge: the row the webhook credits by; fk_obj: the caller's object (opaque)
+    const meta = openMeta(a.target, a.ref, a.id, { fk_auto: "1", fk_charge: id, fk_payer: a.payer.companyId });
+    // A direct charge on the seller's account: no transfer_data, no
+    // on_behalf_of, no transfer: the seller is the merchant of record. Our
+    // fee: the Platform pricing rule's, as on every payment there
+    pi = await autoPayStripe.charge(
+      env,
+      m.account,
+      {
+        amount: cents,
+        currency: m.currency,
+        payment_method: pm.id,
+        confirm: true,
+        off_session: true,
+        description: OPEN_DESC + a.target.app,
+        ...(card.email ? { receipt_email: card.email } : {}),
+        metadata: meta
+      },
+      id + ":pi"
+    );
+  } catch (e) {
+    const err = e instanceof StripeApiError ? e.body?.error : null;
+    // No answer (or Stripe's own error) while charging: it may still be
+    // paid. Kept as unknown with its idempotency key: it counts toward the
+    // month's most, and the webhook finds it by fk_charge
+    if (charging && !err?.payment_intent && (!(e instanceof StripeApiError) || e.status >= 500 || e.status === 429)) {
+      await end("unknown", `no answer from Stripe (idempotency key ${id}:pi)`, null);
+      return false;
+    }
+    await unfinished(err?.payment_intent);
+    await end("failed", String(err?.code || err?.decline_code || (e as Error)?.message || "error").slice(0, 100), err?.payment_intent?.id || null);
+    return false;
+  }
+  if (pi?.status !== "succeeded") {
+    await unfinished(pi);
+    await end("failed", String(pi?.status || "unknown"), pi?.id || null);
+    return false;
+  }
+  await end("succeeded", null, pi.id);
+  const out = await creditTopUp(env, a.ref, a.id, { kind: "firmkit", pi: pi.id, cents, currency: m.currency, auto: true });
+  if (out.gone) {
+    await goneTopUp(env, a.ref, { mode: "live", account: m.account, app: a.target.app, obj: a.id, pi: { id: pi.id, cents, currency: m.currency } }, out.gone.seen);
+    return false;
+  }
+  noteTopUp(env, a.target.companyId, a.target.app, "production", "auto", cents, a.id);
+  // The caller's company log: which app, which seller, how much
+  const before = await db
+    .prepare(`SELECT 1 AS x FROM open_autopay_charge WHERE payer_company_id = ? AND seller_company_id = ? AND status = 'succeeded' AND id != ? LIMIT 1`)
+    .bind(a.payer.companyId, a.target.companyId, id)
+    .first();
+  const amount = moneyText(cents, m.currency);
+  const did = `${before ? "" : `First top-up at ${sellerName}: `}${amount} of credit in the app ${a.target.app} of ${sellerName}, for your app ${a.payer.app}, paid with the saved card (Stripe's receipt comes from ${sellerName}).`;
+  await (companyDo(env, a.payer.companyId) as unknown as { openLog(did: string): Promise<void> }).openLog(did).catch((e) => console.error("open: top-up not in the log", String(e).slice(0, 160)));
+  return out.credited;
+}
+
+/** The edge's hooks */
+export const openHooks: OpenHooks = { refused: openRefused, autoPay: (env, a) => openAutoPay(env, a) };
+
+// ---------- Deleting an app or a company with callers' credit ----------
+
+type Place = { appKey?: string; inc?: string };
+type ObjRow = { app_key: string; env: string; inc: string; region: string; object: string };
+/** Rows of open_object for a company (an app; an incarnation), a page at a
+ *  time in the order of their names, all of them (no silent cut) */
+async function* objectRows(env: Env, companyId: string, at: Place, creditedOnly: boolean): AsyncGenerator<ObjRow[]> {
+  let after = "";
+  for (;;) {
+    const page = (
+      await env.DB.prepare(
+        `SELECT app_key, env, inc, region, object FROM open_object WHERE company_id = ?1 AND (?2 IS NULL OR app_key = ?2) AND (?3 IS NULL OR inc = ?3) AND (?4 = 0 OR credited = 1)
+           AND (app_key || '|' || env || '|' || inc || '|' || object) > ?5 ORDER BY (app_key || '|' || env || '|' || inc || '|' || object) LIMIT 200`
+      )
+        .bind(companyId, at.appKey ?? null, at.inc ?? null, creditedOnly ? 1 : 0, after)
+        .all<ObjRow>()
+    ).results;
+    if (!page.length) return;
+    yield page;
+    const l = page[page.length - 1];
+    after = `${l.app_key}|${l.env}|${l.inc}|${l.object}`;
+  }
+}
+
+/** Callers' unused credit in a company's apps (one app: its key; one
+ *  incarnation): what the founder refunds before the app or the company
+ *  can go, and how. Null: none (also before migration 0189). Free when no
+ *  credit is left by the top-ups' amounts (open_pi); else each
+ *  credited object's exact balance and top-ups. */
+export async function openCreditLeft(env: Env, companyId: string, appKey?: string, inc?: string): Promise<{ callers: number; owed: string; refunds: { payment_intent: string; amount: number; currency: string }[]; text: string } | null> {
+  if (!env.APP_OPEN) return null;
+  try {
+    const total = await env.DB.prepare(
+      `SELECT COALESCE(SUM(MAX(p.cents - p.refunded - COALESCE((SELECT SUM(d.amount) FROM open_pi_dispute d WHERE d.company_id = p.company_id AND d.pi = p.pi AND d.withdrawn = 1 AND d.reinstated = 0), 0), 0)), 0) AS n
+         FROM open_pi p WHERE p.company_id = ?1 AND (?2 IS NULL OR p.app_key = ?2) AND (?3 IS NULL OR p.inc = ?3)`
+    )
+      .bind(companyId, appKey ?? null, inc ?? null)
+      .first<{ n: number }>();
+    if (!Number(total?.n)) return null;
+  } catch (e) {
+    if (noTable(e)) return null;
+    throw e;
+  }
+  let callers = 0;
+  const owed = new Map<string, number>();
+  const refunds: { payment_intent: string; amount: number; currency: string }[] = [];
+  for await (const rows of objectRows(env, companyId, { appKey, inc }, true)) {
+    for (const r of rows) {
+      // (no ref: an alias isn't followed; its balance is 0, its owner is a row too)
+      const l = await openStub(env, refOfRow(companyId, r), r.object).ledger();
+      if (!l || l.balance <= 0) continue;
+      callers++;
+      const cur = l.currency || "eur";
+      owed.set(cur, (owed.get(cur) || 0) + l.balance);
+      // The newest top-ups first, until the balance is covered
+      let left = l.balance;
+      for (const t of l.topups) {
+        const can = t.cents - t.refunded - t.disputed;
+        if (left <= 0) break;
+        if (can <= 0) continue;
+        refunds.push({ payment_intent: t.pi, amount: Math.min(can, left), currency: t.currency || cur });
+        left -= Math.min(can, left);
+      }
+    }
+  }
+  if (!callers) return null;
+  const sum = [...owed].map(([c, n]) => moneyText(n, c)).join(" and ");
+  const list = refunds.slice(0, 20).map((r) => `stripeWrite POST /v1/refunds {payment_intent: "${r.payment_intent}", amount: ${r.amount}}`);
+  return {
+    callers,
+    owed: sum,
+    refunds,
+    text:
+      `Not deleted: ${callers} caller${callers === 1 ? "" : "s"} still ha${callers === 1 ? "s" : "ve"} ${sum} of unused prepaid credit here: it is their money. ` +
+      `First take "open" out of the app's openpolsia.json and deploy (then nobody can buy more), then refund it (each refund lowers that caller's credit), then delete again. ` +
+      `The refunds (live, each one confirmed by the founder): ${list.join("; ")}${refunds.length > list.length ? `; and ${refunds.length - list.length} more (ask again after these for the rest)` : ""}. ` +
+      `A refund Stripe accepted counts as made, also when it fails later (a closed card: Stripe then tells the founder and the money stays on their Stripe balance, to pay that caller back another way). If Stripe refuses one, pay that caller back another way and tell us (reply to any email from us): we clear that credit so the delete goes through.`
+  };
+}
+
+/** The app (one key, or every app of the company; one incarnation) was
+ *  deleted for good: its Open Access objects go too (balances, calls,
+ *  keys, counters), page by page. Credit that came after the delete's
+ *  check: nothing is wiped, and the answer says so (the caller tells the
+ *  founder). Before migration 0189: nothing. */
+export async function openWipe(env: Env, companyId: string, appKey?: string, inc?: string): Promise<{ kept: string } | null> {
+  if (!env.APP_OPEN) return null;
+  const left = await openCreditLeft(env, companyId, appKey, inc);
+  if (left) return { kept: left.text.replace(/^Not deleted: /, "Its Open Access data was kept: ") };
+  // An app gone from now on: a top-up paid later is refunded, not credited
+  // (open_gone). A company that goes has no such path: its events reach
+  // nobody, and stripe-connect.ts tells the admins about one
+  if (appKey !== undefined)
+    await soft(env.DB.prepare(`INSERT OR IGNORE INTO open_gone (company_id, app_key, env, inc, at) VALUES (?, ?, '*', ?, ?)`).bind(companyId, appKey, inc ?? "*", new Date().toISOString()).run());
+  const places = new Map<string, OpenRef>();
+  try {
+    for (;;) {
+      const it = objectRows(env, companyId, { appKey, inc }, false);
+      const first = await it.next();
+      if (first.done) break;
+      const rows = first.value;
+      const wiped: ObjRow[] = [];
+      let kept = false;
+      for (const r of rows) {
+        const ref = refOfRow(companyId, r);
+        places.set(`${r.app_key}|${r.env}|${r.inc}|${r.region}`, ref);
+        // The object decides: never while it holds credit (it came after the check)
+        if (!(await openStub(env, ref, r.object).wipe())) {
+          kept = true;
+          break;
+        }
+        wiped.push(r);
+      }
+      // The rows of what was wiped go: a cut-off wipe goes on from there next time
+      if (wiped.length) await env.DB.batch(wiped.map((r) => env.DB.prepare(`DELETE FROM open_object WHERE company_id = ? AND app_key = ? AND env = ? AND inc = ? AND object = ?`).bind(companyId, r.app_key, r.env, r.inc, r.object)));
+      if (kept) {
+        const now = await openCreditLeft(env, companyId, appKey, inc);
+        return { kept: now ? now.text.replace(/^Not deleted: /, "Its Open Access data was kept: ") : "Its Open Access data was kept: a caller's credit came in while it was being deleted." };
+      }
+    }
+  } catch (e) {
+    if (noTable(e)) return null;
+    throw e;
+  }
+  // The IP counters of each place
+  for (const ref of places.values()) for (let i = 0; i < OPEN_IP_SHARDS; i++) await openStub(env, ref, `ip-${i}`).wipe();
+  // An app's payments stay (a late one is refunded only when it was never
+  // credited); a company's go with it
+  if (appKey === undefined)
+    await soft(
+      env.DB.batch(["open_pi_dispute", "open_pi", "open_gone", "open_gone_refund"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE company_id = ?`).bind(companyId)))
+    );
+  return null;
+}
+
+const refOfRow = (companyId: string, r: { app_key: string; env: string; inc: string; region: string }): OpenRef => ({
+  companyId,
+  key: r.app_key,
+  env: r.env === "production" ? "production" : "preview",
+  ...(r.inc ? { inc: r.inc } : {}),
+  ...(r.region === "eu" ? { region: "eu" as const } : {})
+});
+
+// ---------- The owner's overview (appUsage) ----------
+
+/** Analytics Engine's SQL API (APP_VISITS), when the account and a read token are set */
+async function visitsSql(env: Env, q: string): Promise<any[] | null> {
+  const acct = env.APP_VISITS_ACCOUNT_ID;
+  const token = env.APP_VISITS_READ_TOKEN;
+  if (!acct || !token) return null;
+  const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${acct}/analytics_engine/sql`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: q, signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) return null;
+  return ((await res.json().catch(() => null)) as { data?: any[] } | null)?.data || null;
+}
+
+/** Per app with "open": calls by kind (free, paid, refused) and cents of
+ *  the last 30 days, top-ups (bought and agents' apart), and the callers
+ *  with the most credit (their exact balance and latest paid calls from
+ *  their objects, by the id the app sees) */
+export async function openOverview(env: Env, companyId: string, apps: { app: string; env: "preview" | "production"; ref: OpenRef }[]): Promise<Record<string, unknown>[]> {
+  const word = (s: string) => "'" + s.replace(/[^\w.-]/g, "") + "'";
+  const out: Record<string, unknown>[] = [];
+  for (const a of apps.slice(0, 10)) {
+    const where = `index1 = ${word(companyId)} AND blob1 = ${word(a.app)} AND blob2 = ${word(a.env)} AND blob11 != '' AND timestamp > NOW() - INTERVAL '30' DAY`;
+    const calls = await visitsSql(env, `SELECT blob11 AS kind, blob12 AS how, SUM(_sample_interval) AS n, SUM(double17 * _sample_interval) AS cents FROM openpolsia_app_visits WHERE ${where} GROUP BY kind, how`).catch(() => null);
+    const top = await visitsSql(env, `SELECT blob13 AS id, SUM(double17 * _sample_interval) AS cents FROM openpolsia_app_visits WHERE ${where} AND blob11 = 'topup' GROUP BY id ORDER BY cents DESC LIMIT 5`).catch(() => null);
+    const agents = await env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(cents), 0) AS cents, MAX(currency) AS currency FROM open_autopay_charge WHERE seller_company_id = ? AND app = ? AND status = 'succeeded' AND created_at >= ?`)
+      .bind(companyId, a.app, new Date(Date.now() - 30 * 86_400_000).toISOString())
+      .first<{ n: number; cents: number; currency: string | null }>()
+      .catch(() => null);
+    const balances = [];
+    for (const t of (top || []).filter((t) => typeof t.id === "string" && /^o_[A-Za-z0-9_-]{24}$/.test(t.id))) {
+      const l = await openStub(env, a.ref, t.id).ledger({ ref: a.ref }).catch(() => null);
+      if (l) balances.push({ caller: await callerId(env.BETTER_AUTH_SECRET, a.ref, l.id), kind: l.kind, balance: l.balance, currency: l.currency, lastCalls: l.calls.slice(0, 5), topUps: l.topups.slice(0, 5) });
+    }
+    out.push({
+      app: a.app,
+      env: a.env,
+      last30Days: calls ? calls.map((r) => ({ kind: r.kind, how: r.how, calls: Math.round(Number(r.n)), cents: Math.round(Number(r.cents)) })) : "Not available: the visits' statistics need APP_VISITS_ACCOUNT_ID and APP_VISITS_READ_TOKEN on the server.",
+      agentTopUps: { count: Number(agents?.n) || 0, cents: Number(agents?.cents) || 0, ...(agents?.currency ? { currency: agents.currency } : {}) },
+      topBalances: balances,
+      note: "Calls are sampled at volume (about); balances and each caller's paid calls are exact (caller: the id the app sees with getCaller). Refunds: in Stripe (stripeWrite POST /v1/refunds); the refund lowers that caller's credit."
+    });
+  }
+  return out;
+}
+
+declare module "../../platform/types" {
+  interface Env {
+    /** Open Access's overview reads APP_VISITS with Analytics Engine's SQL API */
+    APP_VISITS_ACCOUNT_ID?: string;
+    APP_VISITS_READ_TOKEN?: string;
+  }
+}

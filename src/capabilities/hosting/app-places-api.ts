@@ -175,8 +175,8 @@ const fail = (code: number, message: string) => Response.json({ error: { code, m
 const MAX_BODY = 64 * 1024;
 const MAX_TEXT = 8 * 1024 * 1024;
 /** Request headers never passed on: the keys, the mask (ours is sent), a
- *  method override, who the app is, the edge's */
-const DROP = /^(x-goog-api-key|x-goog-fieldmask|authorization|cookie|host|x-goog-user-project|x-http-method-override|x-http-method|x-method-override|x-forwarded-.*|cf-.*|x-real-ip|forwarded)$/i;
+ *  method override, who the app is, the edge's, Open Access's Firmkit-Pay */
+const DROP = /^(x-goog-api-key|x-goog-fieldmask|authorization|cookie|host|x-goog-user-project|x-http-method-override|x-http-method|x-method-override|x-forwarded-.*|cf-.*|x-real-ip|forwarded|firmkit-pay)$/i;
 /** Query parameters that set the field mask */
 const MASK_PARAM = /^\$?fields$/i;
 

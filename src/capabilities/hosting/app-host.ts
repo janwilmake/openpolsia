@@ -92,7 +92,7 @@ import {
   type SandboxCode,
   type SandboxExports
 } from "./app-serve";
-import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, USERS_DOMAIN_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS, KV_CLASS, D1_CLASS } from "./runtime-api";
+import { CALLER_HEADER, DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, USERS_DOMAIN_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS, KV_CLASS, D1_CLASS } from "./runtime-api";
 import { parseLogHeader } from "./app-logs";
 import { storeSandbox } from "./app-stores";
 import { codeId, nearCode, nearOn, type BuiltCode } from "./app-copies";
@@ -246,7 +246,8 @@ export function withSpec(request: Request, spec: HostSpec, keepOp = false): Requ
   // (USERS_DOMAIN_HEADER stays: the helper makes no sign-in on an app's users'
   // own domain. Only the edge sets it, after visitorRequest took a visitor's;
   // an app that sends it through env.OBJECTS only turns its own sign-in off)
-  for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || (k.startsWith("x-openpolsia-") && k !== USERS_DOMAIN_HEADER && !(keepOp && k === OP_HEADER))) headers.delete(k);
+  // (CALLER_HEADER too: Open Access's caller, set by the edge, app-open-gate.ts)
+  for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || (k.startsWith("x-openpolsia-") && k !== USERS_DOMAIN_HEADER && k !== CALLER_HEADER && !(keepOp && k === OP_HEADER))) headers.delete(k);
   headers.set(HOST_SPEC_HEADER, encodeSpec(spec));
   return new Request(request.url, {
     method: request.method,

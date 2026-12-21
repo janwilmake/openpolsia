@@ -82,7 +82,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r41";
+export const RUNTIME_VERSION = "r42";
 
 export * from "./runtime-api";
 import {
@@ -118,7 +118,8 @@ import {
   KV_LIMITS,
   D1_CLASS,
   QUEUE_CLASS,
-  QUEUE_LIMITS
+  QUEUE_LIMITS,
+  CALLER_HEADER
 } from "./runtime-api";
 
 /** The signups table that handleSignup writes (and the dashboard reads). */
@@ -3949,8 +3950,34 @@ export async function handleSignup(request, sql) {
   if (added) res.headers.set("${SIGNUP_HEADER}", "1");
   return res;
 }
-` + AUTH_HELPER_JS;
+` + AUTH_HELPER_JS + CALLER_HELPER_JS;
 }
+
+/**
+ * Open Access (since r42; openpolsia.json "open", app-open-gate.ts), part of
+ * "./__openpolsia.js": getCaller(request, env) is who calls an app with
+ * "open", as the platform's edge counted and charged the call before the
+ * app ran: { id, kind, paid, balance } (kind "ip", "email", "google",
+ * "microsoft", "firmkit" or "key"; balance in cents), or null (no "open",
+ * or not a visitor's call: a cron, callApp). The id is stable per identity
+ * and anonymous (for "ip" a new one each UTC day), so it fits a name for
+ * the app's own objects: env.OBJECTS.User.get(caller.id). Visitors can't
+ * set the header: the edge removes theirs.
+ */
+const CALLER_HELPER_JS = String.raw`
+// ---------- Open Access: getCaller ("open" in openpolsia.json or firmkit.json) ----------
+const CALLER_HEADER = "${CALLER_HEADER}";
+export function getCaller(request, env) {
+  const raw = request && request.headers && request.headers.get(CALLER_HEADER);
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw);
+    return c && typeof c.id === "string" ? { id: c.id, kind: String(c.kind), paid: c.paid === true, balance: Number(c.balance) || 0 } : null;
+  } catch (e) {
+    return null;
+  }
+}
+`;
 
 /**
  * Sign-in for an app's own users (app-auth.ts), part of "./__openpolsia.js":

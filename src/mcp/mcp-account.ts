@@ -72,6 +72,7 @@ import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl } from "../platform/billing-urls";
 import { BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
+import { AUTOPAY_CONSENT, OPEN_LIMITS, setAutoPay } from "../capabilities/hosting/app-open-pages";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
@@ -909,6 +910,18 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
   return billingV3(request, env, url, { id: session.user.id, email: session.user.email });
 }
 
+/** The agents' top-ups switch of one company on /billing (billing.ts agentPayHTML) */
+async function agentPayView(db: D1Database, companyId: string, userId: string) {
+  const [row, w] = await Promise.all([
+    // On only while the person who turned it on owns the company (their card)
+    db.prepare(`SELECT a.month_max_cents, a.consented_at FROM open_autopay a JOIN "company" c ON c.id = a.company_id AND c.user_id = a.user_id WHERE a.company_id = ?`).bind(companyId).first<{ month_max_cents: number; consented_at: string | null }>(),
+    walletSettings(db, userId)
+  ]);
+  const def = OPEN_LIMITS.autoDefaultMonthCents / 100;
+  const eur = Math.round((Number(row?.month_max_cents) || 0) / 100);
+  return { monthMaxEur: eur, defaultEur: def, maxEur: OPEN_LIMITS.autoMaxMonthCents / 100, consentedAt: row?.consented_at || null, hasCard: !!w.paymentMethod, consent: AUTOPAY_CONSENT };
+}
+
 /** /billing (billing.ts billingV3HTML). GET: the page.
  *  POST (same-origin only, worker.ts; the founder's own click, signed in):
  *  op topup (Stripe's page; the card saved; auto: auto-recharge on with
@@ -946,7 +959,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
         paymentsSummary(env, company.id).catch(() => null)
       ]);
       const moneyIn = all ? { month: month?.revenue.live ?? [], all: all.revenue.live } : null;
-      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, moneyIn }, brand), { headers: BILLING_PAGE_HEADERS });
+      const agentPay = await agentPayView(db, company.id, user.id).catch(() => undefined);
+      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, moneyIn, agentPay }, brand), { headers: BILLING_PAGE_HEADERS });
     }
   }
   // The monthly top-up's link (the agent's propose, /pricing's Start):
@@ -1016,6 +1030,17 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       await setSpendLimit(db, user.id, "month", Math.round(monthly * 100), Date.now(), true);
       await setSpendLimit(db, user.id, "purchase", Math.round(purchase * 100), Date.now(), true);
       done = "Limits saved.";
+    } else if (op === "agentpay") {
+      // Open Access (app-open-pages.ts): the owner's own click turns their
+      // company's agents' top-ups in other companies' apps on (with the
+      // consent text and time) or off, for one company of theirs
+      const company = ownedCompany(await ownedCompanies(db, user.id), String(f?.get("company") || ""));
+      if (!company) return billingPage("Billing", "You don't own a company by that name.", 404);
+      const eur = f?.get("act") === "off" ? 0 : num("eur");
+      if (!Number.isInteger(eur) || eur < 0 || eur * 100 > OPEN_LIMITS.autoMaxMonthCents) return billingPage("Billing", `A whole amount from €0 to €${OPEN_LIMITS.autoMaxMonthCents / 100}.`, 400);
+      if (eur > 0 && !(await walletSettings(db, user.id)).paymentMethod) return billingPage("Billing", "Save a card first (All companies, Pay or Add card): the top-ups are paid with it.", 400);
+      await setAutoPay(db, company.id, user.id, eur * 100);
+      done = eur > 0 ? `${company.name}'s agents may buy credit in other companies' apps, up to €${eur} a month, with your saved card.` : `${company.name}'s agents don't buy credit in other companies' apps.`;
     } else if (op === "portal") {
       if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
       const customer = await billingApi.customer(env, user.id, user.email);

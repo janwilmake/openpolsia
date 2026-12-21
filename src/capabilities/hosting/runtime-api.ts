@@ -55,6 +55,10 @@ export const OP_HEADER = "x-openpolsia-op";
  *  "1", set by the edge after visitorRequest removed any a visitor sent.
  *  The helper (since r35) makes no session or sign-in link then. */
 export const USERS_DOMAIN_HEADER = "x-openpolsia-users-domain";
+/** Open Access (app-open-gate.ts): who calls an app with "open", as JSON
+ *  {id, kind, paid, balance}, set by the edge only (a visitor's is removed);
+ *  the helper's getCaller (since r42) reads it */
+export const CALLER_HEADER = "x-openpolsia-caller";
 /** The first runtime whose helper honours USERS_DOMAIN_HEADER: "domains":
  *  true needs it (apps.ts) */
 export const DOMAINS_MIN_RUNTIME = "r35";

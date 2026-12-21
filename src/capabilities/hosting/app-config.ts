@@ -21,6 +21,8 @@
 //   visitor, as a Worker on Cloudflare is; class App is then a Durable
 //   Object it reaches through env.OBJECTS.App (the same object and data
 //   that answered before). See app-edge.ts run.
+// - "open" (openpolsia.json only, worker apps): Open Access, free calls per
+//   kind of caller and prepaid credit per call (app-open-config.ts).
 //
 // - kv_namespaces [{binding}]: env.<binding> is a KV namespace (the Workers
 //   KV API, app-runtime.ts KV_JS), kept in a Durable Object of the app per
@@ -63,6 +65,7 @@ import { QUEUE_LIMITS } from "./runtime-api";
 import { APP_CPU_MAX_MS, APP_LIMITS } from "./app-serve";
 import { parseBlock, type BlockRule } from "./app-traffic";
 import { parseRedirects, type RedirectRule } from "./app-seo";
+import { parseOpen, type OpenConfig } from "./app-open-config";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
@@ -117,6 +120,8 @@ export interface AppConfig {
   /** openpolsia.json "source": "public": each live version's files go to a
    *  public repo, with a statement signed by the platform (app-provenance.ts) */
   source?: "public";
+  /** "open": Open Access (app-open-config.ts), worker apps only */
+  open?: OpenConfig;
 }
 
 /** A queue producer binding: the queue, and its delivery_delay (seconds) */
@@ -671,6 +676,11 @@ export function appConfigOf(
       const r = parseRedirects(settings.redirects, sf);
       if ("error" in r) return r;
       if (r.value.length) config.redirects = r.value;
+    }
+    if (settings.open !== undefined) {
+      const o = parseOpen(settings.open, sf, opts.worker);
+      if ("error" in o) return o;
+      if (o.value) config.open = o.value;
     }
   }
   if (config.objects && !Object.keys(config.objects).length) delete config.objects;

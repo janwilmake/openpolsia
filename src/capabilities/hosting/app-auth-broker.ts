@@ -32,6 +32,7 @@ import {
   type ResolveAppHost
 } from "./app-auth";
 import type { AppEnv, AppTarget } from "./app-serve";
+import { OPEN_KEY_PATH } from "./app-open-config";
 
 const dec = new TextDecoder();
 const GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -72,7 +73,8 @@ async function resolveReturn(env: Env, raw: string | null, resolve: ResolveAppHo
     return { error: "Sign-in is unavailable right now. Please try again in a minute." };
   }
   if ("error" in info) return { error: "This address isn't an app that signs in here." };
-  if (info.on !== true) return { error: "This app hasn't turned on sign-in." };
+  // Open Access's key page (app-open-pages.ts) of an app with "open", else the app's own sign-in
+  if (to.pathname === OPEN_KEY_PATH ? info.open !== true : info.on !== true) return { error: "This app hasn't turned on sign-in." };
   if (info.only && !info.only.includes(provider)) return { error: `This app doesn't sign in with ${provider === "microsoft" ? "Microsoft" : "Google"}. Go back to the app and use another way.` };
   return { to, companyId: t.companyId, app: t.app, env: t.env };
 }

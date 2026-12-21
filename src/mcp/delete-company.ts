@@ -29,6 +29,7 @@ import { clientLabel } from "../platform/connect-welcome";
 import { CHANGED, choiceProblem, choiceView, doChoice, keysOf, leftOver, readKeeps, renewalPaid, type Keeps } from "./delete-keeps";
 import { CONFIRM_TTL_MS, addConfirmation, confirmUrl, inboxLine, type ConfirmationRow } from "../platform/confirmations";
 import { companyDo } from "../platform/company-region";
+import { late } from "../late";
 
 type WaitUntil = (p: Promise<unknown>) => void;
 
@@ -66,6 +67,9 @@ export async function deleteForOwner(
       if (!(await owned())) return { gone: true };
       const no = await o.agreed?.();
       if (no) return { error: no };
+      // Callers' unused credit in its apps (Open Access): refunded first
+      const credit = await openCreditBlock(env, companyId);
+      if (credit) return { error: credit };
       const keeps = await readKeeps(env, companyId, userId);
       const error = choiceProblem(keeps, f) ?? (await o.claim?.());
       if (error) return { error };
@@ -95,6 +99,19 @@ export async function deleteForOwner(
   const running = work();
   waitUntil(running.then(() => {}, () => {}));
   return running;
+}
+
+/** Callers' unused prepaid credit in the company's apps (Open Access,
+ *  app-open-pages.ts): what to refund before the company can go. A check
+ *  that fails refuses too: it is the callers' money. */
+async function openCreditBlock(env: Env, companyId: string): Promise<string | null> {
+  if (!env.APP_OPEN) return null;
+  try {
+    const left = await (await late()).openCreditLeft(env, companyId);
+    return left ? left.text.replace(/^Not deleted: /, "Not deleted: in its apps, ") : null;
+  } catch (e) {
+    return `The prepaid credit of its apps' callers couldn't be checked (${String((e as Error)?.message || e).slice(0, 120)}); try again in a minute.`;
+  }
 }
 
 /** The owner hears of every delete, with the way back: nothing here can
