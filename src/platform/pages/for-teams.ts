@@ -30,15 +30,18 @@ const APPS: { name: string; title: [string, string]; host: string; by: string; t
   { name: "onboarding", title: ["New hire", "Onboarding"], host: "onboarding.tidewater.team", by: "Lina", tags: ["Checklist", "Docs"], stats: [["Starting", "3"], ["Steps done", "82%"]] }
 ];
 
+// Tidewater's made-up logo: two waves on a teal tile
+const TIDE = `<span class="tm-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M3 10c2-2.5 4-2.5 6 0s4 2.5 6 0 4-2.5 6 0"/><path d="M3 15.5c2-2.5 4-2.5 6 0s4 2.5 6 0 4-2.5 6 0" opacity=".65"/></svg></span>`;
+
 // A browser window with the company's own apps page, as a screenshot:
 // light whatever the visitor's theme, each app's preview cut off
 const appsPanel = () => `<figure class="tm-shotwin" role="img" aria-label="Example: the apps page of a made-up company, Tidewater, each app on its own address">
   <div class="tm-bar"><i></i><i></i><i></i><span>apps.tidewater.team</span></div>
   <div class="tm-page">
-    <div class="tm-top"><span class="tm-brand"><span class="tm-logo">T</span>Tidewater</span><span class="tm-me">sara@tidewater.team<span class="tm-btn">Sign out</span></span></div>
+    <div class="tm-top"><span class="tm-brand">${TIDE}Tidewater</span><span class="tm-me">sara@tidewater.team<span class="tm-btn">Sign out</span></span></div>
     <div class="tm-head"><div><small>Admin · ${APPS.length} live</small><h3>Apps of Tidewater.</h3></div><div class="tm-who"><span class="on">Everyone</span><span>Sara</span></div></div>
     <div class="tm-apps">${APPS.map(
-      (a) => `<div class="tm-app"><div class="tm-prev"><div class="tm-t"><span class="tm-logo">T</span><b><span>${a.title[0]}</span> ${a.title[1]}</b></div><div class="tm-upd">Updated · 18 Dec 2026</div><div class="tm-tags">${a.tags.map((t) => `<span>${t}</span>`).join("")}</div><div class="tm-stats">${a.stats.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("")}</div></div><div class="tm-foot"><div class="tm-name"><b>📌 ${a.name}</b><span class="tm-live">Live</span></div><div class="tm-host">${a.host}</div><div class="tm-by"><span class="tm-av">${a.by[0]}</span>${a.by}<span class="tm-files">Files</span></div></div></div>`
+      (a) => `<div class="tm-app"><div class="tm-prev"><div class="tm-t">${TIDE}<b><span>${a.title[0]}</span> ${a.title[1]}</b></div><div class="tm-upd">Updated · 18 Dec 2026</div><div class="tm-tags">${a.tags.map((t) => `<span>${t}</span>`).join("")}</div><div class="tm-stats">${a.stats.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("")}</div></div><div class="tm-foot"><div class="tm-name"><b>📌 ${a.name}</b><span class="tm-live">Live</span></div><div class="tm-host">${a.host}</div><div class="tm-by"><span class="tm-av">${a.by[0]}</span>${a.by}<span class="tm-files">Files</span></div></div></div>`
     ).join("")}</div>
   </div>
 </figure>`;
@@ -123,7 +126,8 @@ const CSS = `
 .tm-prev{padding:16px 16px 0;height:172px;overflow:hidden;border-bottom:1px solid rgba(20,19,15,.08);background:#fbfaf8}
 .tm-t{display:flex;align-items:center;gap:10px;font-size:18px}
 .tm-t span{color:#9a9890;font-weight:700}
-.tm-logo{width:30px;height:30px;border-radius:8px;background:#1f5fd6;color:#fff !important;display:grid;place-items:center;font-size:14px;font-weight:800;flex:none}
+.tm-logo{width:30px;height:30px;border-radius:8px;background:linear-gradient(160deg,#16a3a8,#0b6470);display:grid;place-items:center;flex:none}
+.tm-logo svg{width:20px;height:20px}
 .tm-upd{display:inline-block;margin-top:10px;background:#efeafc;color:#7a5ad8;border-radius:99px;padding:3px 10px;font-size:11px;font-weight:700}
 .tm-tags{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 10px}
 .tm-tags span{border:1px solid rgba(20,19,15,.12);border-radius:99px;padding:2px 9px;font-size:11px;font-weight:600;color:#55544d;background:#fff}
