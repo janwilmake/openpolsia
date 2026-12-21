@@ -15,7 +15,8 @@
 // - a company not on it: its own row, read once (then known here: default,
 //   or no such company for 5 s). A company made a moment ago in the EU
 //   (company-place.ts) is not on another isolate's list yet: its row says so.
-//   After a failed row read, 5 s before the next (the colo's copy meanwhile).
+//   After a row read that timed out, or two failed in a row, 5 s before the
+//   next (the colo's copy meanwhile).
 // - with D1 down in a new isolate: the copy of the list and of the "default"
 //   rows that this colo's other isolates read (the Cache API), at most 30 s
 //   old, else an error.
@@ -27,12 +28,13 @@
 // Why "no row" is never copied and kept here only 5 s: a company made after
 // (in the EU) would be sent to the default meanwhile, a second, empty object
 // (a split). Its id is new, so a few seconds are safe; an hour wasn't.
-// Why a copy counts for 30 s only (its own time, not just the Cache API's
-// max-age): a move waits over 60 s + 3 s after region_moving_at is set
-// (research/eu-region.md). A copy at most 30 s old was read after that, so
-// it says "moving" too, and no copy from before a move or a flip is used
-// once the move goes on. Older copies, and ones without a time (the hour-long
-// ones of the release before), are not used.
+// Why a copy counts for 30 s only (its own time: when its query began, not
+// when it answered, and not just the Cache API's max-age): a move waits
+// REGION_MOVE_WAIT_MS after region_moving_at is set (research/eu-region.md).
+// A copy younger than the copy's age was read after that, so it says
+// "moving" too, and no copy from before a move or a flip is used once the
+// move goes on. Older copies, and ones without a time (the hour-long ones of
+// the release before), are not used.
 
 export type CompanyRegion = "eu";
 export const COMPANY_REGIONS: readonly CompanyRegion[] = ["eu"];
@@ -42,13 +44,19 @@ export const REGION_LIST_TTL_MS = 30_000;
 export const REGION_LIST_MAX_AGE_MS = 60_000;
 /** One query's time */
 export const REGION_QUERY_TIMEOUT_MS = 3_000;
-/** After a failed query, how long before the next (the list's, a row's) */
+/** After a failed list query, a row query that timed out or two rows that
+ *  failed in a row: how long before the next */
 export const REGION_RETRY_MS = 5_000;
 /** How long "no such company" counts in this isolate (never copied) */
 export const REGION_NO_ROW_MS = 5_000;
 /** How old a copy of the colo's may be to be used: well within a move's
  *  wait (REGION_LIST_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS) */
 export const REGION_COPY_MAX_AGE_MS = REGION_LIST_TTL_MS;
+/** How long a move (step 2) waits after setting region_moving_at before it
+ *  copies anything: by then every list an isolate goes by and every copy it
+ *  takes was read after it (the oldest either may be, a query's time, and a
+ *  margin). Step 2's move uses this, not its own number. */
+export const REGION_MOVE_WAIT_MS = Math.max(REGION_LIST_MAX_AGE_MS, REGION_COPY_MAX_AGE_MS) + REGION_QUERY_TIMEOUT_MS + 5_000;
 /** Companies known here to be in the default region (then cleared) */
 const MAX_KNOWN = 50_000;
 /** The colo's copy (Cache API): only read when D1 can't be */
@@ -76,9 +84,11 @@ let listAt = 0;
 let loading: Promise<void> | null = null;
 let failedAt = 0;
 let failure = "";
-/** The last failed row read (any company: D1 is down for all of them) */
+/** Since when row reads back off (any company: D1 is down for all of
+ *  them), and the failures in a row */
 let rowFailedAt = 0;
 let rowFailure = "";
+let rowFails = 0;
 /** Companies whose row said default */
 const known = new Set<string>();
 /** Ids with no row (neither company nor trash), and since when */
@@ -95,6 +105,7 @@ export function resetCompanyRegions(): void {
   failure = "";
   rowFailedAt = 0;
   rowFailure = "";
+  rowFails = 0;
   known.clear();
   absent.clear();
   reading.clear();
@@ -104,9 +115,11 @@ export function resetCompanyRegions(): void {
 const noColumn = (e: unknown) => /no such (column|table)|has no column/i.test(String((e as Error)?.message ?? e));
 const said = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 200);
 
+const TIMED_OUT = "RegionQueryTimeout";
 function inTime<T>(p: Promise<T>, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([p, new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`${what}: no answer in ${REGION_QUERY_TIMEOUT_MS / 1000} s`)), REGION_QUERY_TIMEOUT_MS)))]).finally(() => clearTimeout(timer));
+  const late = () => Object.assign(new Error(`${what}: no answer in ${REGION_QUERY_TIMEOUT_MS / 1000} s`), { name: TIMED_OUT });
+  return Promise.race([p, new Promise<never>((_, no) => (timer = setTimeout(() => no(late()), REGION_QUERY_TIMEOUT_MS)))]).finally(() => clearTimeout(timer));
 }
 
 /** cloudflare:workers' waitUntil, given by entry.ts (this module is also in
@@ -208,8 +221,8 @@ async function listReady(env: RegionEnv): Promise<void> {
 // ---------- One company's row ----------
 
 /** One company's row (a deleted one's in the trash); null: no such company.
- *  D1 down (now or within 5 s of a failed read): the colo's copy of a
- *  "default" row, else an error. */
+ *  D1 down (now, or backing off): the colo's copy of a "default" row, else
+ *  an error. */
 async function readOne(env: RegionEnv, companyId: string): Promise<Place | null> {
   const path = "/c/" + encodeURIComponent(companyId);
   const fromCopy = async (why: string) => {
@@ -228,14 +241,19 @@ async function readOne(env: RegionEnv, companyId: string): Promise<Place | null>
         .first<{ region: string | null; moving: string | null }>(),
       "company region"
     );
+    rowFails = 0;
     const row = r ? { region: r.region ?? null, moving: r.moving ?? null } : null;
     // Only "default": no row is never copied (see the top)
     if (row && row.region === null && !row.moving) putCopy(path, { at: asked, place: "default" });
     return row;
   } catch (e) {
     if (noColumn(e)) return { region: null, moving: null };
-    rowFailedAt = Date.now();
     rowFailure = said(e);
+    // One passing error isn't D1 down: back off after a timeout or a second
+    if ((e as Error)?.name === TIMED_OUT || ++rowFails >= 2) {
+      rowFailedAt = Date.now();
+      rowFails = 0;
+    }
     // D1 down: what this colo's other isolates read of it
     return fromCopy(rowFailure);
   }
@@ -358,6 +376,28 @@ export function companyDo(env: CompanyDoEnv, companyId: string): DurableObjectSt
       };
     }
   }) as DurableObjectStub;
+}
+
+/** The company object's check of itself (CompanyDO.ensureInit, regionMismatch
+ *  below) until it is done: done once the row agrees. A mismatch throws, on
+ *  every call (each checks again). Not known now (no id, the row unreadable
+ *  or backing off, no row yet: a company being made): the call goes on, and
+ *  the next one 5 s later checks again. Throws while the company moves. */
+export class ObjectRegionCheck {
+  done = false;
+  private unknownAt = -Infinity;
+  constructor(private objectRegion: CompanyRegion | null) {}
+  /** companyId: the one the object stored, else its id's name */
+  async check(env: RegionEnv, companyId: string | null | undefined): Promise<void> {
+    if (this.done || Date.now() - this.unknownAt < REGION_RETRY_MS) return;
+    const wrong = companyId ? await regionMismatch(env, companyId, this.objectRegion) : undefined;
+    if (wrong === undefined) this.unknownAt = Date.now();
+    else if (wrong === null) this.done = true;
+    else {
+      console.error(wrong);
+      throw new Error(wrong);
+    }
+  }
 }
 
 /** The company's own object, on its first start: is it where the company's

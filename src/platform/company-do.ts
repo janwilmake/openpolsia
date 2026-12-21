@@ -80,7 +80,7 @@ import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordSt
 import { alertAdmins, alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
-import { canBeEu, regionMismatch, type CompanyRegion } from "./company-region";
+import { canBeEu, ObjectRegionCheck, type CompanyRegion } from "./company-region";
 import { regionEnv } from "./region-files";
 
 /** Storage key of a deleted company whose apps' objects are still being wiped. */
@@ -100,21 +100,20 @@ export class CompanyDO extends DurableObject<Env> {
     return (this.ctx.id as { jurisdiction?: string } | undefined)?.jurisdiction === "eu" ? "eu" : undefined;
   }
 
-  /** Once per start (ensureInit): does the company's row say the region
-   *  this object's id has? No: every call refuses (regionMismatch), rather
-   *  than its apps' objects being made in the wrong one. Not known now (D1
-   *  unreadable, no row yet: a company being made): on. */
+  /** Until done (ensureInit): does the company's row say the region this
+   *  object's id has? No: every call refuses, rather than its apps' objects
+   *  being made in the wrong one. Not known now (D1 unreadable or backing
+   *  off, no row yet: a company being made): on, and checked again 5 s
+   *  later (ObjectRegionCheck). Its company: the stored id, else its id's
+   *  name (only /init stores it: a stray object never ran /init). */
   private regionChecked = false;
+  private regionCheck?: ObjectRegionCheck;
   private async checkRegion(): Promise<void> {
     if (!this.env.DB || !canBeEu(this.env.COMPANY_DO)) return void (this.regionChecked = true);
-    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
-    if (!companyId) return void (this.regionChecked = true);
-    const wrong = await regionMismatch(this.env, companyId, this.region() ?? null);
-    if (wrong) {
-      console.error(wrong);
-      throw new Error(wrong);
-    }
-    this.regionChecked = true;
+    const companyId = ((await this.ctx.storage.get("companyId")) as string | undefined) ?? this.ctx.id.name;
+    this.regionCheck ??= new ObjectRegionCheck(this.region() ?? null);
+    await this.regionCheck.check(this.env, companyId);
+    this.regionChecked = this.regionCheck.done;
   }
 
   /** Does this object run that release, and does the second part load in it
