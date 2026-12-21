@@ -761,7 +761,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   }
   // The skills of the person's companies (company-skills.ts): a connection
   // bound to one company, that one's only
-  const ownSkills = () => companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null);
+  const ownSkills = () => companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null, SKILL_NAMES);
   switch (msg.method) {
     case "ping":
       return done({});

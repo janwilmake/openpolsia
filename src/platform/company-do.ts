@@ -1550,7 +1550,8 @@ export class CompanyDO extends DurableObject<Env> {
    *  and grant: unpacked into the folder's documents and files. */
   async mcpUpload(caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
     const { receiveUpload } = await late();
-    return receiveUpload(await this.mcpDeps(), caller, u, body);
+    // Then the indexes (a skills/ folder uploaded: company skills)
+    return receiveUpload(await this.mcpDeps(), caller, u, body).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
   }
 
   /** The drop zone's replace (uploadFiles, mcp-upload-files.ts), after the
@@ -1558,14 +1559,14 @@ export class CompanyDO extends DurableObject<Env> {
    *  trash, once, before its first file. */
   async mcpUploadBegin(caller: McpCaller, folder: string): Promise<UploadAnswer> {
     const { beginDropZone } = await late();
-    return beginDropZone(await this.mcpDeps(), caller, String(folder));
+    return beginDropZone(await this.mcpDeps(), caller, String(folder)).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
   }
 
   /** saveFile's second call (mcp-file-transfer.ts), after the worker checked
    *  it: the staged files checked, then saved. */
   async mcpSaveFiles(caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
     const { saveStagedFiles } = await late();
-    return saveStagedFiles(await this.mcpDeps(), caller, x);
+    return saveStagedFiles(await this.mcpDeps(), caller, x).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
   }
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker

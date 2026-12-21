@@ -3,8 +3,10 @@
 // D1), beside our own skills (mcp-skills.ts).
 // - skills/list, skills/get, resources/list and resources/read (mcp.ts):
 //   each as skill://<company slug>--<name>/<path>, its frontmatter name
-//   the same "<slug>--<name>", so it never clashes with ours or another
-//   company's. A list with company skills is the person's own
+//   "<slug>-<name>" (the Agent Skills rule: lowercase, single hyphens, at
+//   most 64), so it never clashes with ours or another company's: one whose
+//   name would be too long, or the same as ours or an earlier one, is left
+//   out of the list (whoami still names it). A list with company skills is the person's own
 //   (cacheScope "private"); without any it stays the same for everyone.
 //   A connection bound to one company (isBoundGrant) gets only that one's.
 // - In every AI, also those that don't load skills over MCP: a company
@@ -25,6 +27,8 @@ const PRIVATE = { ttlMs: SKILL_TTL_MS, cacheScope: "private" as const };
 type File = { path: string; size: number; digest: string };
 export interface CompanySkill {
   companyId: string;
+  /** Its frontmatter name: "<slug>-<name>" */
+  shown: string;
   slug: string;
   name: string;
   description: string;
@@ -43,7 +47,7 @@ const filesOf = (json: unknown): File[] => {
 /** The skills (with a description) of each live company this person owns
  *  or is a member of, by company slug, then name; onlyCompany: just that
  *  one's (a bound connection). [] when the index can't be read. */
-export async function companySkillsFor(db: D1Database, userId: string, onlyCompany?: string | null): Promise<CompanySkill[]> {
+export async function companySkillsFor(db: D1Database, userId: string, onlyCompany?: string | null, ours: readonly string[] = []): Promise<CompanySkill[]> {
   const rows = await db
     .prepare(
       `SELECT s.company_id, c.slug, s.name, s.description, s.files FROM company_skill s JOIN "company" c ON c.id = s.company_id
@@ -54,7 +58,11 @@ export async function companySkillsFor(db: D1Database, userId: string, onlyCompa
     .all<{ company_id: string; slug: string; name: string; description: string; files: string }>()
     .then((r) => r.results ?? [])
     .catch((e) => (console.error("company skills not read", String(e).slice(0, 160)), []));
-  return rows.map((r) => ({ companyId: r.company_id, slug: r.slug, name: r.name, description: r.description, files: filesOf(r.files) })).filter((s) => s.files[0]?.path === "SKILL.md");
+  // Each name once, never one of ours (skills/list's), at most 64
+  const taken = new Set<string>(ours);
+  return rows
+    .map((r) => ({ companyId: r.company_id, slug: r.slug, shown: `${r.slug}-${r.name}`, name: r.name, description: r.description, files: filesOf(r.files) }))
+    .filter((s) => s.files[0]?.path === "SKILL.md" && s.shown.length <= 64 && !taken.has(s.shown) && !!taken.add(s.shown));
 }
 
 /** One company's skills for the line in a tool's answer (those without a
@@ -82,7 +90,7 @@ export function companySkillsLine(skills: { name: string; description: string | 
 
 const entryOf = (s: CompanySkill) => {
   const served = servedSkillName(s.slug, s.name);
-  return { uri: uriOf(served), frontmatter: { name: served, description: s.description }, resources: s.files.map((f) => ({ uri: uriOf(served, f.path), digest: f.digest, size: f.size })) };
+  return { uri: uriOf(served), frontmatter: { name: s.shown, description: s.description }, resources: s.files.map((f) => ({ uri: uriOf(served, f.path), digest: f.digest, size: f.size })) };
 };
 
 /** A skill:// URI of a company skill: the served name and the path, or null */
@@ -111,7 +119,7 @@ export const companySkillResources = (skills: CompanySkill[]): Record<string, un
   skills.flatMap((s) => {
     const served = servedSkillName(s.slug, s.name);
     return s.files.map((f) =>
-      f.path === "SKILL.md" ? { uri: uriOf(served), name: served, description: s.description, mimeType: "text/markdown", size: f.size } : { uri: uriOf(served, f.path), name: `${served}/${f.path}`, mimeType: f.path.endsWith(".md") ? "text/markdown" : "text/plain", size: f.size }
+      f.path === "SKILL.md" ? { uri: uriOf(served), name: s.shown, description: s.description, mimeType: "text/markdown", size: f.size } : { uri: uriOf(served, f.path), name: `${s.shown}/${f.path}`, mimeType: f.path.endsWith(".md") ? "text/markdown" : "text/plain", size: f.size }
     );
   });
 

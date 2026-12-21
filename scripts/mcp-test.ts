@@ -8260,7 +8260,7 @@ await test("company skills: a company's skills/<name>/ folders are listed over M
   assert.deepEqual(own.map((x: any) => x.uri), ["skill://alpha--pricing/SKILL.md", "skill://alpha--voice/SKILL.md"]);
   assert.deepEqual(listed.result.skills.slice(0, SKILL_NAMES.length).map((x: any) => x.uri), SKILL_NAMES.map((n) => `skill://${n}/SKILL.md`), "ours first, unchanged");
   const pricing = own[0];
-  assert.deepEqual(pricing.frontmatter, { name: "alpha--pricing", description: "When to give a discount: our rules for quotes and offers." });
+  assert.deepEqual(pricing.frontmatter, { name: "alpha-pricing", description: "When to give a discount: our rules for quotes and offers." });
   assert.deepEqual(pricing.resources.map((r: any) => r.uri), ["skill://alpha--pricing/SKILL.md", "skill://alpha--pricing/rules.md"], "text files only, none over 100 KB");
   assert.equal(own[1].frontmatter.description, "How we write: short and warm.");
   for (const [r, text] of [[pricing.resources[0], skill], [pricing.resources[1], rules]]) {
@@ -8274,7 +8274,9 @@ await test("company skills: a company's skills/<name>/ folders are listed over M
   assert.deepEqual(got.result.skill, pricing);
   const res = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 5, method: "resources/list", params: {} })).json()) as any;
   const entry = res.result.resources.find((r: any) => r.uri === "skill://alpha--pricing/SKILL.md");
-  assert.equal(entry.name, "alpha--pricing");
+  assert.equal(entry.name, "alpha-pricing");
+  // The names by the Agent Skills rule: lowercase, single hyphens, at most 64
+  for (const x of listed.result.skills) assert.match(x.frontmatter.name, /^[a-z0-9]+(-[a-z0-9]+)*$/), assert.ok(x.frontmatter.name.length <= 64);
   assert.ok(res.result.resources.some((r: any) => r.uri === "skill://alpha--pricing/rules.md"));
   const bad = async (token: string, method: string, params: Record<string, unknown>) => ((await (await rpc(token, { jsonrpc: "2.0", id: 6, method, params })).json()) as any).error?.code;
   assert.equal(await bad(sk.access_token, "resources/read", { uri: "skill://alpha--pricing/big.md" }), -32602, "over the limit: not served");
