@@ -656,7 +656,7 @@ await test('Open Access and "source": "public" together: paid and free answers c
   assert.equal(wk.status, 302);
   assert.equal(wk.headers.get("Firmkit-Balance"), null);
   // A preflight: the app's CORS headers and our Link, no body
-  const pre = await visit("meter", "/run", host("meter"), "OPTIONS", ip);
+  const pre = await visit("meter", "/run", host("meter"), "OPTIONS", { ...ip, origin: "https://site.example", "access-control-request-method": "GET" });
   assert.equal(await pre.text(), "");
   assert.equal(pre.headers.get("Access-Control-Allow-Origin"), "*");
   assert.equal(pre.headers.get("Link"), link);

@@ -41,7 +41,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS who (one INTEGER PRIMARY KEY CHECK (o
 CREATE TABLE IF NOT EXISTS keys (hash TEXT PRIMARY KEY, at INTEGER NOT NULL, last TEXT);
 CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, free INTEGER NOT NULL DEFAULT 0, paid INTEGER NOT NULL DEFAULT 0, cents INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS topups (pi TEXT PRIMARY KEY, session TEXT, cents INTEGER NOT NULL DEFAULT 0, currency TEXT, credited INTEGER NOT NULL DEFAULT 0, refunded INTEGER NOT NULL DEFAULT 0, disputed INTEGER NOT NULL DEFAULT 0, auto INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS disputes (id TEXT PRIMARY KEY, pi TEXT NOT NULL, amount INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS disputes (id TEXT PRIMARY KEY, pi TEXT NOT NULL, amount INTEGER NOT NULL, applied INTEGER NOT NULL DEFAULT 0, withdrawn INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (session TEXT PRIMARY KEY, keyed INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ips (hash TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL);
@@ -307,23 +307,31 @@ export class AppOpen extends DurableObject<Env> {
   }
 
   /** A dispute of a top-up: its funds withdrawn (the credit goes, as a
-   *  refund) or reinstated (it comes back), once each per dispute */
+   *  refund) or reinstated (it comes back), once each per dispute. What it
+   *  takes is at most what is left of that top-up (cents - refunded -
+   *  disputed): a refund and a dispute of the same money take it once. A
+   *  reinstatement gives back what its withdrawal took. */
   async dispute(a: { ref: OpenRef; id: string; pi: string; amount: number; withdrawn: boolean; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }> {
     const w = this.who();
     if (w?.alias) return openStub(this.env, a.ref, w.alias).dispute({ ...a, hops: hop(a.hops) });
     const amount = Math.max(0, Math.floor(a.amount));
     return this.ctx.storage.transactionSync(() => {
-      const d = this.one("SELECT withdrawn FROM disputes WHERE id = ?", a.id);
+      const d = this.one("SELECT withdrawn, applied FROM disputes WHERE id = ?", a.id);
       const now = a.withdrawn ? 1 : 0;
       if (d ? Number(d.withdrawn) === now : !a.withdrawn) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
-      this.sql.exec("INSERT INTO disputes (id, pi, amount, withdrawn, at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET withdrawn = ?4", a.id, a.pi, amount, now, Date.now());
-      const t = this.one("SELECT credited FROM topups WHERE pi = ?", a.pi);
-      if (!t) this.sql.exec("INSERT INTO topups (pi, at) VALUES (?, ?)", a.pi, Date.now());
-      const delta = a.withdrawn ? amount : -amount;
-      this.sql.exec("UPDATE topups SET disputed = MAX(0, disputed + ?) WHERE pi = ?", delta, a.pi);
-      if (!t?.credited || !w) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
-      const r = this.one("UPDATE who SET balance = balance - ? WHERE one = 1 RETURNING balance", delta)!;
-      return { changed: true, balance: Number(r.balance), delta: -delta };
+      let t = this.one("SELECT credited, cents, refunded, disputed FROM topups WHERE pi = ?", a.pi);
+      if (!t) {
+        this.sql.exec("INSERT INTO topups (pi, at) VALUES (?, ?)", a.pi, Date.now());
+        t = { credited: 0, cents: 0, refunded: 0, disputed: 0 };
+      }
+      // Withdrawn: what is left of the top-up (before its credit: all of it,
+      // and the credit takes off at most what it adds); reinstated: what that took
+      const take = a.withdrawn ? (t.credited ? Math.min(amount, Math.max(0, Number(t.cents) - Number(t.refunded) - Number(t.disputed))) : amount) : -Math.min(Number(d?.applied) || 0, Number(t.disputed) || 0);
+      this.sql.exec("INSERT INTO disputes (id, pi, amount, applied, withdrawn, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET withdrawn = ?5, applied = ?4", a.id, a.pi, amount, a.withdrawn ? take : 0, now, Date.now());
+      this.sql.exec("UPDATE topups SET disputed = MAX(0, disputed + ?) WHERE pi = ?", take, a.pi);
+      if (!t.credited || !w || !take) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
+      const r = this.one("UPDATE who SET balance = balance - ? WHERE one = 1 RETURNING balance", take)!;
+      return { changed: true, balance: Number(r.balance), delta: -take };
     });
   }
 

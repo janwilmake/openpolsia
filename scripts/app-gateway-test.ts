@@ -14,6 +14,7 @@ import { AppGateway, LIST_API_DAILY, OUTBOUND_LIMITS, APP_DAILY_FETCHES, APP_FET
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
 import { setSelfHandler } from "../src/platform/self-fetch";
+import { FROM_HEADER, PAY_HEADER, readFrom } from "../src/capabilities/hosting/app-open-gate";
 import { usageBuffer, companySink } from "../src/platform/usage";
 import { DailyCounter, capDay } from "../src/platform/caps";
 import { LIST_API_HOST } from "../src/capabilities/email/newsletter";
@@ -66,6 +67,7 @@ interface Upstream {
   method: string;
   init: RequestInit | undefined;
   bytes: number;
+  headers: Headers;
 }
 const seen: Upstream[] = [];
 /** Per host: how long it takes to answer */
@@ -75,7 +77,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const u = new URL(req.url);
   // The body is read as the upstream would: it fails if the stream errors
   const bytes = req.body ? (await req.arrayBuffer()).byteLength : 0;
-  seen.push({ url: req.url, method: req.method, init, bytes });
+  seen.push({ url: req.url, method: req.method, init, bytes, headers: req.headers });
   if (delays[u.hostname]) await new Promise((r) => setTimeout(r, delays[u.hostname]));
   if (u.pathname === "/redirect") return new Response(null, { status: 302, headers: { location: "https://other.upstream-test.com/" } });
   if (u.pathname === "/stream") {
@@ -449,6 +451,33 @@ await test("a company's own domain live here: served in-process, not sent out (C
   const loop = await call("https://app.own-test.com/", { headers: { [OWN_HOST_HOPS]: String(OWN_HOST_MAX_HOPS) } });
   assert.equal(loop.status, 508);
   assert.equal(served.length, 1);
+});
+
+await test("Open Access: the company proof only on a request whose code asks (Firmkit-Pay: yes), signed for that host; the header never leaves", async () => {
+  const served: Request[] = [];
+  setSelfHandler(async (r) => {
+    served.push(r);
+    return new Response("ok");
+  });
+  env.BETTER_AUTH_SECRET = "gateway-test-secret-0123456789abcdef";
+  try {
+    await call("https://app.own-test.com/plain");
+    await call("https://app.own-test.com/own", { headers: { [FROM_HEADER]: "made-up" } });
+    await call("https://app.own-test.com/pay", { headers: { [PAY_HEADER]: "yes" } });
+    const [plain, own, pay] = served;
+    assert.equal(plain.headers.get(FROM_HEADER), null, "not by default");
+    assert.equal(own.headers.get(FROM_HEADER), null, "never the app's own");
+    assert.deepEqual(await readFrom(env.BETTER_AUTH_SECRET, pay.headers.get(FROM_HEADER), "app.own-test.com"), { companyId: "c1", app: "yumscan", env: "production" });
+    for (const r of served) assert.equal(r.headers.get(PAY_HEADER), null);
+    // Out to the internet: no proof, and the header is dropped
+    const before = seen.length;
+    await call("https://api.upstream-test.com/ok", { headers: { [PAY_HEADER]: "yes" } });
+    assert.equal(seen.length, before + 1);
+    assert.equal(seen[before].headers.get(PAY_HEADER), null);
+    assert.equal(seen[before].headers.get(FROM_HEADER), null);
+  } finally {
+    delete env.BETTER_AUTH_SECRET;
+  }
 });
 
 await test("own domain: a request as from the internet: nothing the edge sets, no cf, no internal header of the app's", async () => {

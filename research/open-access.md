@@ -19,7 +19,7 @@ visitor ─► edge (app-edge.ts answer) ─► openCall (app-open-gate.ts)
               │  key (Bearer fk_… or cookie) ──► AppOpen o_<name>    take: free, else maxPrice held from the balance
               │  AppGateway proof (firmkit)  ──► AppOpen o_<hmac>    (402 + allowed: one agent top-up, once more)
               │  nothing                     ──► AppOpen ip-<0..15>  takeIp: today's count per hashed IP
-              │  OPTIONS (CORS preflight)    ──► the app, uncounted; only its status and Access-Control-*/Vary headers back, no body
+              │  OPTIONS + Origin + ACRM      ──► the app (no body, no credentials), uncounted; only its status and Access-Control-*/Vary back
               ▼
             the app (CALLER_HEADER → getCaller) ─► settle (X-Price, 5xx, a throw) ─► Firmkit-Free-Left / Firmkit-Balance
 ```
@@ -27,7 +27,7 @@ visitor ─► edge (app-edge.ts answer) ─► openCall (app-open-gate.ts)
 - One object call per call, only for apps with `open`. A second one (settle) when the price differs from what was held, X-Price was sent, the answer was a 5xx (which costs nothing) or the app threw (the hold goes back, source `failed`, the error goes on). Static assets are never counted. The front cache is off for these apps.
 - **Names:** an object is `o_` + 24 characters: an HMAC of the company and what was proven (a sign-in's per-company id, a calling company), or random for a key bought without signing in. Keys are `fk_<name>.<secret>`. The kind is stored in the object, never read from the name. The id the app sees (getCaller) is another HMAC (`u_…`, per app incarnation); the overview shows that one too. Stripe's metadata carries object names only.
 - **Tier:** the highest proof: Google, Microsoft, email, a Firmkit company, or `key` (bought without signing in: 0 free calls). Paying never gives a sign-in's tier.
-- **Firmkit proof:** AppGateway signs `x-openpolsia-from` (HMAC, bound to the host, 60 s) for a live app's outbound request to our own hosts. callApp can't prove a company to another company's app: it only calls the company's own apps, in-process.
+- **Firmkit proof:** AppGateway signs `x-openpolsia-from` (HMAC, bound to the host, 60 s) for a live app's outbound request to our own hosts, only when that request carries `Firmkit-Pay: yes` (the app's code asks; the header never leaves, and an app's own `x-openpolsia-from` is dropped). Never by default: an app calling another doesn't spend its company's free calls or top-ups unless it says so. callApp can't prove a company to another company's app: it only calls the company's own apps, in-process.
 - **X-Price:** the app's own price for a paid call (at most 10000), removed before the caller sees it. A free call ignores it.
 - **Held, then settled:** a paid call holds `maxPrice` when it starts, or what is left when that is less (at least the price: the last of the credit buys a last call), and settle keeps what it cost, never more than it held. Buying starts at about €5, or one call's `maxPrice` when that is more. A call never takes the balance below zero; only a refund or a dispute of credit already spent does. While below zero, no agent top-up is tried.
 - **Headers:** no `X-Balance`/`X-PaymentLink`. The 402 body carries the buy link; `Firmkit-*` headers can't be confused with an app's own. X-Price is honoured, so a stripeflare app's pricing still works.
@@ -49,7 +49,7 @@ visitor ─► edge (app-edge.ts answer) ─► openCall (app-open-gate.ts)
 
 IP hashes are pseudonyms, not anonymous: with our secret every IPv4 address can be tried. So they live only in the IP counters, at most 24 hours; D1 holds no IP-derived key (the email links' per-app count has none). D1's `open_object` lists each object's name per company, app, environment and incarnation, for a delete.
 
-A card object `c_<hmac(company, fingerprint)>` names the first identity bought without signing in that paid with that card. A later such identity, with no balance, paid with the same card gets an alias to it: login by payment. An alias points only at a final identity (never itself, never a loop, never one with a balance), and is followed at most 4 deep. Calls, credit, refunds and disputes follow it.
+A card object `c_<hmac(company, fingerprint)>` names the first identity bought without signing in that paid with that card. A later such identity, with no balance, paid with the same card gets an alias to it: login by payment (not when the credit there is in another currency than this payment: then the new identity keeps it). An alias points only at a final identity (never itself, never a loop, never one with a balance), and is followed at most 4 deep. Calls, credit, refunds and disputes follow it.
 
 `/.firmkit/buy` uses a key's identity only when its object confirms the key; otherwise it makes a new random one and records the Checkout Session in it. `/.firmkit/buy/done` shows a key only for that identity and that session, once: the key is made first and stored with the session's mark in one step, so a failed page can be loaded again. An identity pointed to never gets an alias of its own.
 
@@ -58,7 +58,7 @@ A card object `c_<hmac(company, fingerprint)>` names the first identity bought w
 - **Checkout** (`/.firmkit/buy`): a direct charge on the company's live account. That is its own connected account, or the founder's own account (stripe-owner.ts `sharedRoute`, `beginSharing`, `openpolsia_company` tag). The minimum is €5, or about €5 in the currency (FEE_MIN's ratios). The webhook and the return page both credit, once per PaymentIntent.
 - **Our fee:** the Platform pricing rule's, as on every other payment on those accounts. No `application_fee_amount` is set; the proxy strips one for the same reason: one rule, company rates included, the fee checks and refund fee returns as they are.
 - **Refunds:** the founder refunds with stripeWrite. `charge.refunded` sets the refunded total (idempotent, also before the credit), on the identity the payment's metadata names or where its alias points.
-- **Disputes:** land on the selling company's account (it is the merchant of record), also for agents' top-ups. `charge.dispute.funds_withdrawn` takes the credit like a refund, `funds_reinstated` gives it back, once each per dispute.
+- **Disputes:** land on the selling company's account (it is the merchant of record), also for agents' top-ups. `charge.dispute.funds_withdrawn` takes the credit like a refund, at most what is left of that top-up after refunds and other disputes; `funds_reinstated` gives back what it took, once each per dispute.
 - **Agents' top-ups:**
   - On when the owner turned it on on /billing (company view): `open_autopay` stores the cap, the consent text, the time and whose card pays (migration 0189). It is off by default, works only while that person still owns the company, and a handover turns it off.
   - What happens: the owner's wallet card (platform customer) is cloned to the seller's account, then an off-session PaymentIntent is confirmed there. There is never a transfer, transfer_data or on_behalf_of. The payer gets the seller's Stripe receipt. Disputes land on the seller's account.
@@ -71,9 +71,9 @@ A card object `c_<hmac(company, fingerprint)>` names the first identity bought w
 
 An app with callers' unused credit (or a company with such apps) can't be deleted: deleteApp and deleteCompany (also from the dashboard, which hands the AI the same call) answer how much, for how many callers, and the refunds to make with stripeWrite (`POST /v1/refunds {payment_intent, amount}`), after taking `open` out (no new credit meanwhile). A refund Stripe accepted counts, also when it fails later; one Stripe refuses: we clear that credit by hand once the founder paid the caller back.
 
-The check is cheap: D1's `open_app_credit` keeps per app incarnation the credit added minus refunded and disputed; at 0 no object is read. Otherwise only objects that were credited (`open_object.credited`) are read, page by page.
+The check is cheap: D1's `open_pi` keeps each top-up's amounts as Stripe says them (received, refunded) and `open_pi_dispute` each dispute's state, so the app's credit is the sum of what is left of each top-up (never below 0 per top-up); at 0 no object is read. Otherwise only objects that were credited (`open_object.credited`) are read, page by page. More credit is written to D1 before the object, less after it, and the amounts are Stripe's absolute ones: a failed write throws, the webhook answers 500, and Stripe's next try heals it. D1 may say too much for a while, never too little.
 
-When an incarnation is purged (deleted for good, or the old one when another app has the name now), its objects are wiped page by page, unless credit came after the check: then they stay and the company's log says so. Before migration 0189 all of it is skipped (no credit, handovers leave the switch alone).
+When an incarnation is purged (deleted for good, or the old one when another app has the name now), its objects are wiped page by page, unless credit came after the check: then they stay and the company's log says so. The wipe first marks the incarnation gone (`open_gone`): a top-up paid after that (a late bank payment) is refunded at once, with its own idempotency key, noted in `open_gone_refund` and the company's log, never credited. Before migration 0189 all of it is skipped (no credit, handovers leave the switch alone).
 
 ## Owner side
 

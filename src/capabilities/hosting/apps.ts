@@ -125,7 +125,7 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains, appMailRows, appMayHaveOwnSender, senderRow } from "../email/mail";
 import { BLOCKED_DAYS, BLOCKED_KIND, MAX_BLOCK_RULES, blockedKind } from "./app-traffic";
-import { FROM_HEADER, signFrom } from "./app-open-gate";
+import { FROM_HEADER, PAY_HEADER, signFrom } from "./app-open-gate";
 import { DailyCounter, addDailyAmount, capDay, freeKey, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
@@ -990,18 +990,28 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
           log("too_large");
           return new Response(`Blocked by OpenPolsia: request body over ${OUTBOUND_LIMITS.maxBodyBytes / 1024 / 1024} MB.`, { status: 413 });
         }
-        // Open Access (app-open-gate.ts): a live app says which company's app
-        // calls, signed for this host only (the called app never sees it), so
-        // that company's agents get its free calls and its top-ups
-        if (props.env === "production" && props.companyId && props.app && this.env.BETTER_AUTH_SECRET)
+        // Open Access (app-open-gate.ts): only when the app's code asks on
+        // this request (Firmkit-Pay: yes) does a live app say which company's
+        // app calls, signed for this host only (the called app never sees
+        // it), so that company's free calls and agents' top-ups apply
+        const pay = /^yes$/i.test((inner.headers.get(PAY_HEADER) || "").trim());
+        inner.headers.delete(PAY_HEADER);
+        inner.headers.delete(FROM_HEADER);
+        if (pay && props.env === "production" && props.companyId && props.app && this.env.BETTER_AUTH_SECRET)
           inner.headers.set(FROM_HEADER, await signFrom(this.env.BETTER_AUTH_SECRET, { companyId: props.companyId, app: String(props.app), env: "production" }, host));
         const res = await self(inner);
         log(`own:${res.status}`);
         return res;
       }
     }
-    // The body streams through (OUTBOUND_LIMITS), never held here
+    // The body streams through (OUTBOUND_LIMITS), never held here; the
+    // platform's own request header (Firmkit-Pay) never leaves
     const max = OUTBOUND_LIMITS.maxBodyBytes;
+    if (request.headers.has(PAY_HEADER)) {
+      const h = new Headers(request.headers);
+      h.delete(PAY_HEADER);
+      request = new Request(request, { headers: h });
+    }
     const out = await sendOutbound(request, max);
     if ("tooLarge" in out) {
       log("too_large");

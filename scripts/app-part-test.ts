@@ -69,7 +69,11 @@ import { build, type Metafile } from "esbuild";
 // alias targets, a registry tolerant of a missing migration.
 // 1358: rebased on App Provenance (#867, 21 Dec 2026): both together, as
 // measured (Open Access +25 on 1333).
-const MAX_FIRST_KB = 1358;
+// 1359: its third money review (21 Dec 2026): preflights only with Origin and
+// Access-Control-Request-Method, the app's Firmkit-* dropped (app-open-gate.ts),
+// the company proof only on Firmkit-Pay (apps.ts), a dispute capped
+// (app-open-object.ts), 1 KB.
+const MAX_FIRST_KB = 1359;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
@@ -80,7 +84,9 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // settle around a throwing app, CORS preflights, the key cookie stripped
 // 391: rebased on App Provenance (#867, 21 Dec 2026): both together, as
 // measured (Open Access +10 on 381).
-const MAX_DOOR_KB = 391;
+// 392: its third money review (21 Dec 2026): the gate's preflight check and
+// the app's Firmkit-* dropped (app-open-gate.ts), 1 KB.
+const MAX_DOOR_KB = 392;
 
 const options = {
   bundle: true,

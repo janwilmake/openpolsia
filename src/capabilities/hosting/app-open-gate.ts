@@ -38,6 +38,10 @@ export { CALLER_HEADER };
 /** From AppGateway: the calling app's company, signed (signFrom); removed
  *  from what the called app sees */
 export const FROM_HEADER = "x-openpolsia-from";
+/** What an app's own fetch sets to send its company's proof with that
+ *  request (to pay as its company: its free calls, its agents' top-ups);
+ *  never sent on, and without it no proof goes */
+export const PAY_HEADER = "firmkit-pay";
 /** A browser's key (set by the key and buy pages) */
 export const KEY_COOKIE = "__Host-fk_key";
 /** fk_<object name>.<secret>: the name (opaque, o_...) names the object,
@@ -220,7 +224,9 @@ const today = (now: number) => new Date(now).toISOString().slice(0, 10);
 /** One call to an app with "open": counted (and a paid one's most held)
  *  first, then the app (run), then what it cost settled. `original`: the
  *  visitor's request as it came (FROM_HEADER is read there); `req`: what
- *  the app gets (visitorRequest). A CORS preflight passes uncounted. */
+ *  the app gets (visitorRequest). A CORS preflight (OPTIONS with Origin
+ *  and Access-Control-Request-Method) passes uncounted, without a body or
+ *  credentials; any other OPTIONS is a call like the others. */
 export async function openCall(
   env: Env,
   target: AppTarget,
@@ -232,7 +238,7 @@ export async function openCall(
   note: (o: OpenOutcome) => void,
   now = Date.now()
 ): Promise<Response> {
-  if (original.method === "OPTIONS") return preflight(await run(withoutKeyCookie(req)));
+  if (isPreflight(original)) return preflight(await run(preflightRequest(req)));
   const cfg = v.open!;
   const secret = env.BETTER_AUTH_SECRET || "";
   if (!env.APP_OPEN || !secret || !v.host) return json(503, { error: "This app's access can't be counted right now. Try again in a minute." });
@@ -306,10 +312,23 @@ export async function openCall(
   if (res.status === 101) return res;
   res = new Response(res.body, res);
   res.headers.delete("x-price");
+  // Only the platform says what a call cost or left: the app's own Firmkit-* go
+  for (const k of [...res.headers.keys()]) if (/^firmkit-/i.test(k)) res.headers.delete(k);
   if (answer.how === "free") res.headers.set("Firmkit-Free-Left", String(answer.left));
   else res.headers.set("Firmkit-Balance", String(balance));
   note({ kind: answer.kind, how: answer.how, cents: charged });
   return res;
+}
+
+/** A CORS preflight: OPTIONS with the two headers a browser sends */
+export const isPreflight = (r: Request) => r.method === "OPTIONS" && r.headers.has("origin") && r.headers.has("access-control-request-method");
+/** What the app gets for a preflight: no body, no credentials (no key,
+ *  no Authorization, no company proof), so it can answer only for CORS */
+function preflightRequest(req: Request): Request {
+  const headers = new Headers(withoutKeyCookie(req).headers);
+  headers.delete("authorization");
+  headers.delete(FROM_HEADER);
+  return new Request(req.url, { method: "OPTIONS", headers });
 }
 
 /** A CORS preflight's answer from the app: only its status and its CORS

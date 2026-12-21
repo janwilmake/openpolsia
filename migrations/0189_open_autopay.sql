@@ -50,15 +50,57 @@ CREATE TABLE IF NOT EXISTS open_object (
   created_at TEXT NOT NULL,
   PRIMARY KEY (company_id, app_key, env, inc, object)
 );
--- open_app_credit: per app environment and incarnation, the credit added
--- minus what was refunded or disputed (spending isn't counted): 0 means
--- no caller can have credit, and a delete needs no object call.
-CREATE TABLE IF NOT EXISTS open_app_credit (
+-- open_pi: per Open Access top-up (PaymentIntent), Stripe's own absolute
+-- amounts (received, refunded), written idempotently: before the object is
+-- credited, after it is refunded, so a failed write heals when Stripe sends
+-- the event again and the total is never too low. open_pi_dispute: each
+-- dispute's state (withdrawn, reinstated). An app's credit is the sum over
+-- its top-ups of what is left of each (never below 0 per top-up); spending
+-- isn't counted. 0 means no caller can have credit: a delete needs no
+-- object call.
+CREATE TABLE IF NOT EXISTS open_pi (
   company_id TEXT NOT NULL,
+  pi TEXT NOT NULL,
   app_key TEXT NOT NULL,
   env TEXT NOT NULL,
   inc TEXT NOT NULL,
   region TEXT NOT NULL,
+  object TEXT NOT NULL,
   cents INTEGER NOT NULL DEFAULT 0,
+  refunded INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (company_id, pi)
+);
+CREATE INDEX IF NOT EXISTS open_pi_app ON open_pi (company_id, app_key, env, inc);
+CREATE TABLE IF NOT EXISTS open_pi_dispute (
+  company_id TEXT NOT NULL,
+  dispute TEXT NOT NULL,
+  pi TEXT NOT NULL,
+  amount INTEGER NOT NULL DEFAULT 0,
+  withdrawn INTEGER NOT NULL DEFAULT 0,
+  reinstated INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (company_id, dispute)
+);
+CREATE INDEX IF NOT EXISTS open_pi_dispute_pi ON open_pi_dispute (company_id, pi);
+-- open_gone: an app incarnation (or, app_key '*', a whole company) whose
+-- Open Access objects were wiped. A top-up paid after that (a late SEPA
+-- payment) is refunded at once, and noted in open_gone_refund.
+CREATE TABLE IF NOT EXISTS open_gone (
+  company_id TEXT NOT NULL,
+  app_key TEXT NOT NULL,
+  env TEXT NOT NULL,
+  inc TEXT NOT NULL,
+  at TEXT NOT NULL,
   PRIMARY KEY (company_id, app_key, env, inc)
+);
+CREATE TABLE IF NOT EXISTS open_gone_refund (
+  company_id TEXT NOT NULL,
+  pi TEXT NOT NULL,
+  app_key TEXT NOT NULL,
+  env TEXT NOT NULL,
+  inc TEXT NOT NULL,
+  cents INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  refund TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (company_id, pi)
 );
