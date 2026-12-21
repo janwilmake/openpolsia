@@ -203,6 +203,40 @@ const OWNER_MAIL_SCRIPT = `function ownerMail(box) {
     .catch(back);
 }`;
 
+// The company page's "Show revenue publicly" (POST /api/company/<id>/revenue-public,
+// worker.ts; revenue-public.ts): the owner reads what it does first; on and
+// off, then the page again (its link)
+const REVENUE_SCRIPT = `function revenuePublic(box) {
+  var on = box.checked;
+  if (on && !confirm(box.getAttribute('data-confirm'))) { box.checked = false; return; }
+  box.disabled = true;
+  var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
+  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/revenue-public', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on, agreed: on }) })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { if (d && d.ok) location.reload(); else back(); })
+    .catch(back);
+}`;
+
+/** "Show revenue publicly" (revenue-public.ts): the owner's switch and, while
+ *  on, the public page's link; others see only the link */
+export interface RevenueCardView {
+  on: boolean;
+  owner: boolean;
+  url: string;
+  confirm: string;
+  label: string;
+  /** The owner's, while on: the numbers' time, or why there are none */
+  status?: string;
+}
+function revenueCard(companyId: string, r: RevenueCardView): string {
+  const sw = r.owner
+    ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(companyId)}" data-confirm="${escapeHtml(r.confirm)}"${r.on ? " checked" : ""} onchange="revenuePublic(this)"><span>${escapeHtml(r.label)}</span></label></li>`
+    : "";
+  const link = r.on ? `<li><span class="name">${extUrl(r.url)}</span><span class="end">public</span></li>` : "";
+  const status = r.on && r.status ? `<li><span class="name muted">${escapeHtml(r.status)}</span></li>` : "";
+  return `<div class="card" id="revenue"><h2>Revenue</h2><ul class="rows">${sw}${link}${status}</ul></div>`;
+}
+
 // The company page's DPA card (POST /api/company/<id>/dpa, worker.ts;
 // company-dpa.ts): the name in the tick follows the legal name
 const DPA_SCRIPT = `function dpaName(i) {
@@ -876,7 +910,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  signups: the emails about its sign-ups (signup-mail.ts), the same.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -916,10 +950,10 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card (the owner's, only where someone else may pay:

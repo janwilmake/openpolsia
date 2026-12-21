@@ -226,6 +226,20 @@ const check = (name, ok, detail) => {
         sw(false).includes('data-what="signup-mail" onchange="ownerMail(this)"') &&
         sw(true).includes("(box.getAttribute('data-what') || 'owner-mail')")
     );
+    // "Show revenue publicly" (revenue-public.ts): the owner's switch with the text to agree to; others only the link while on
+    const rev = (on, owner, status) => m.companyPageHTML({ email, company, revenue: { on, owner, url: "https://openpolsia.com/revenue/acme", confirm: 'Anyone "sees" <it>', label: "Show revenue publicly", ...(status ? { status } : {}) } });
+    check(
+      "company page: the owner's switch to show revenue publicly, the text to agree to escaped, its script; the link only while on; a member: only the link; none without it",
+      rev(false, true).includes('<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="c1" data-confirm="Anyone &quot;sees&quot; &lt;it&gt;" onchange="revenuePublic(this)"><span>Show revenue publicly</span></label></li>') &&
+        rev(false, true).includes("function revenuePublic(box)") &&
+        !rev(false, true).includes("openpolsia.com/revenue/acme</a>") &&
+        rev(true, true).includes("openpolsia.com/revenue/acme</a>") &&
+        !rev(true, false).includes("revenuePublic") &&
+        rev(true, false).includes("openpolsia.com/revenue/acme</a>") &&
+        rev(true, true, "Couldn't be <computed>.").includes(`<li><span class="name muted">Couldn't be &lt;computed&gt;.</span></li>`) &&
+        !rev(false, true, "Couldn't be computed.").includes("computed") &&
+        !companyHtml.includes('id="revenue"')
+    );
   }
   check(
     "dashboard: the owner's row ends with the bin's menu (Open in Claude, Open in Grok Bot, Copy prompt) asking to delete it by name and slug, escaped; none for an admin or a member; no delete page",
@@ -734,7 +748,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
   // plan-mail.ts: the interview's plan by email; only the plan is kept, not the mail
-  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html"]) {
+  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
     check(`${f}: the interview plan by email, only the plan kept`, p.includes("by email (to plan@ our domain") && p.includes("Of an email we keep only the plan, not the email itself.") && !p.includes("If you paste it on the plan page"));
   }
@@ -789,7 +803,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
   // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
+  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
     const src = readFileSync(join(root, `public/${f}.html`), "utf8");
     const out = m.inSiteLook(src, `/${f.replace(/^docs-/, "docs/")}`, { toc: f === "docs" });
     const own = src.slice(src.indexOf("</div>", src.indexOf('<div class="header">')) + 6, src.lastIndexOf('<hr class="divider" />'));

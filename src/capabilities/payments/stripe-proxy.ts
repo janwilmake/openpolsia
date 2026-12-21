@@ -82,7 +82,7 @@ import {
 } from "./stripe-connect";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { settledMonth, feeBrackets } from "./fee-tiers";
-import { aloneInObject, beginSharing, oldObjectRoute, ownerAccountFor, protectTag, shareBlocked, sharedOn, sharedRoute, tagCreate } from "./stripe-owner";
+import { APP_TAG, aloneInObject, beginSharing, metadataPlaces, oldObjectRoute, ownerAccountFor, protectAppTag, protectTag, shareBlocked, sharedOn, sharedRoute, tagCreate } from "./stripe-owner";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
  *  own company only. */
@@ -782,6 +782,13 @@ function refundTarget(lists: URLSearchParams[]): string | null {
   return null;
 }
 
+/** Stripe's most metadata keys on one object */
+const STRIPE_METADATA_KEYS = 50;
+/** The metadata keys a form sets at one place (metadata, payment_intent_data[metadata], ...) */
+const metadataKeys = (body: URLSearchParams, at: string) => new Set([...body.keys()].filter((k) => k.startsWith(at + "[") && !k.slice(at.length + 1).includes("["))).size;
+/** ... and subscriptions: what an app makes of these is tagged with its name */
+const APP_SALES = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|subscriptions|subscription_schedules|invoices)$/;
+
 export async function handleStripeApi(request: Request, env: Env, caller: StripeCaller): Promise<Response> {
   const started = Date.now();
   const url = new URL(request.url);
@@ -876,6 +883,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   }
   // On the founder's own account the company's tag is ours alone (set below)
   if (founders) for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectTag(list)) if (!stripped.includes(name)) stripped.push(name);
+  // ... and which app made it is ours alone, on every account (set below)
+  for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectAppTag(list, path)) if (!stripped.includes(name)) stripped.push(name);
   const lists = [query.params, ...(body ? [body] : [])];
   const refused = refusedParam(method, path, lists);
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
@@ -924,12 +933,38 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     body.set("metadata[openpolsia_fee]", FEE_BY_STRIPE);
   }
   // Whose it is, on everything made on the founder's own account
+  let sharedPlaces: string[] | null = null;
   if (shared && method === "POST" && body) {
     try {
-      await tagCreate(env, path, body, { companyId: k.companyId, accountId: k.accountId! });
+      sharedPlaces = await tagCreate(env, path, body, { companyId: k.companyId, accountId: k.accountId! });
     } catch (e) {
       console.error("stripe tag not set", String((e as Error)?.message || e).slice(0, 160));
       return logged(env, caller, k, method, path, stripeError(503, "Payments aren't available right now. Try again in a minute.", { type: "api_error" }), started);
+    }
+  }
+  // The app whose own key made it (not the AI's: it acts for no app), also
+  // where Stripe passes metadata on, so its payments count as that app's in
+  // the company's public revenue (payments/revenue.ts). Only what sells.
+  // Untagged (the sale counts as "other"): a schedule made from a
+  // subscription (Stripe takes nothing else then), a place that already has
+  // Stripe's 50 keys, and a payment link whose prices couldn't be read (not
+  // a reason to refuse it, unless it has an Idempotency-Key). A retry Stripe refuses as another request under
+  // the same Idempotency-Key (first sent untagged): sent again untagged, below
+  const appTagged: string[] = [];
+  if (app && method === "POST" && body && APP_SALES.test(path) && !(path === "/v1/subscription_schedules" && body.has("from_subscription"))) {
+    let places: string[] = [];
+    try {
+      places = sharedPlaces ?? (await metadataPlaces(env, path, body, { accountId: k.accountId!, mode: k.mode }));
+    } catch {
+      // With an Idempotency-Key a retry must send what the first send did,
+      // which may have been tagged: try again later rather than guess
+      if (request.headers.get("idempotency-key")) return logged(env, caller, k, method, path, stripeError(503, "The payment link's prices couldn't be read just now. Try again in a minute.", { type: "api_error" }), started);
+      console.error("app tag not set", path);
+    }
+    for (const at of places) {
+      if (metadataKeys(body, at) >= STRIPE_METADATA_KEYS) continue;
+      body.set(`${at}[${APP_TAG}]`, app);
+      appTagged.push(`${at}[${APP_TAG}]`);
     }
   }
   // The first live write on the founder's own account, once it is tagged:
@@ -955,15 +990,23 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   }
   if (body) headers["content-type"] = "application/x-www-form-urlencoded";
   const qs = query.params.toString();
-  let res: Response;
-  try {
-    res = await fetch(`https://api.stripe.com${path}${qs ? "?" + qs : ""}`, {
+  const send = () =>
+    fetch(`https://api.stripe.com${path}${qs ? "?" + qs : ""}`, {
       method,
       headers,
       body: body ? body.toString() : undefined,
       redirect: "manual",
       signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs)
     });
+  let res: Response;
+  try {
+    res = await send();
+    // The app tag made a retry differ from its first send (one sent before
+    // the tag, or untagged then): once more without it, as first sent
+    if (appTagged.length && idem && res.status === 400 && ((await res.clone().json().catch(() => null)) as { error?: { type?: string } } | null)?.error?.type === "idempotency_error") {
+      for (const name of appTagged) body!.delete(name);
+      res = await send();
+    }
   } catch {
     return logged(env, caller, k, method, path, stripeError(502, "Stripe couldn't be reached. Try again.", { type: "api_error" }), started);
   }

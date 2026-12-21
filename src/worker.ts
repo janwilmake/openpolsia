@@ -23,7 +23,7 @@ import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedN
 import { ACCOUNT_PATH, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview, looseDomains } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
-import { appsBrandOf, brandOfHost, faviconResponse, formerSiteBrandOf, siteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
+import { appsBrandOf, brandOf, brandOfHost, faviconResponse, formerSiteBrandOf, siteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, unacceptedTerms, versionPage } from "./platform/terms-versions";
@@ -37,6 +37,8 @@ import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
 import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, retrySignupFirsts, sendSignupSummaries, setSignupMail, signupMailSwitch } from "./platform/signup-mail";
+import { REVENUE_SWITCH_LABEL, clearRevenue, refreshInObject, refreshPublicRevenue, revenueConfirmText, revenueStateOf, revenueStatusLine, revenueSwitch, revenueUrl, setRevenuePublic } from "./platform/revenue-public";
+import { handleRevenuePage } from "./platform/pages/revenue-page";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
@@ -478,6 +480,8 @@ const worker = {
       );
       // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)
       ctx.waitUntil(sendOnboardingReminders(env).then((r) => r.sent && console.log("stripe onboarding reminders sent", r.sent)).catch((e) => console.log("stripe onboarding reminders failed", String(e).slice(0, 120))));
+      // "Show revenue publicly" (revenue-public.ts): fresh numbers for the companies that show it, deleted for those that no longer do
+      ctx.waitUntil(refreshPublicRevenue(env).then((r) => (r.refreshed || r.cleared || r.failed) && console.log("public revenue", JSON.stringify(r))).catch((e) => console.log("public revenue failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Deleted companies past their 7 days, and deletes and restores that were cut off (company-trash.ts)
       ctx.waitUntil(sweepCompanyTrash(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("company trash", n)).catch((e) => console.log("company trash failed", String(e).slice(0, 120))));
@@ -726,6 +730,10 @@ const worker = {
     // The origins that may use firmkit.ai's passkeys: openpolsia.com too, so
     // one passkey works on both sites (stepup.ts, Related Origin Requests)
     if (url.pathname === WEBAUTHN_WELL_KNOWN_PATH && hostname === PASSKEY_RP_ID && (request.method === "GET" || request.method === "HEAD")) return webauthnWellKnown();
+    // A company's public revenue (pages/revenue-page.ts): /revenue/<slug>,
+    // .json and .svg, while its owner's switch is on (revenue-public.ts)
+    const revenueRes = await handleRevenuePage(request, env, url, (p) => ctx.waitUntil(p));
+    if (revenueRes) return revenueRes;
     // The live status and the incident history (status.ts), on both brands
     if ((url.pathname === STATUS_PATH || url.pathname === STATUS_JSON_PATH) && (request.method === "GET" || request.method === "HEAD")) {
       return handleStatus(env, url.pathname, brandOfHost(hostname));
@@ -966,6 +974,25 @@ const worker = {
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
       const out = await setSignupMail(env.DB, signupMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
       return "error" in out ? Response.json(out, { status: 400 }) : Response.json({ ok: true, ...out });
+    }
+    // --- ... and "Show revenue publicly" (revenue-public.ts): its owner only,
+    // after the text they saw (agreed: true); on: the numbers at once in the
+    // company's object; off: gone at once (every view checks the switch) ---
+    const revenueMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/revenue-public$/);
+    if (revenueMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole<{ id: string; slug: string; brand: string | null }>(env.DB, revenueMatch[1], session.user.id, "owner", "c.id, c.slug, c.brand");
+      if (!company) return Response.json({ error: "Only the company's owner changes this." }, { status: 404 });
+      const body = (await request.json().catch(() => null)) as { on?: unknown; agreed?: unknown } | null;
+      if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
+      const page = revenueUrl(brandOf(company.brand), company.slug);
+      if (body.on && body.agreed !== true) return Response.json({ error: `Read and agree first: ${revenueConfirmText(page)}` }, { status: 400 });
+      const out = await setRevenuePublic(env.DB, company.id, body.on, { userId: session.user.id, label: session.user.email }, revenueConfirmText(page));
+      if ("error" in out) return Response.json(out, { status: 400 });
+      if (out.on) ctx.waitUntil(refreshInObject(env, company.id, "on").catch((e) => console.error("revenue snapshot not made", company.id, String(e).slice(0, 160))));
+      else ctx.waitUntil(clearRevenue(env, company.id).catch((e) => console.error("revenue snapshot not deleted", company.id, String(e).slice(0, 160))));
+      return Response.json({ ok: true, on: out.on, ...(out.on ? { page } : {}) });
     }
     // --- The company page's DPA card (company-dpa.ts): the owner and admins
     // accept it for the business; in the company's activity. Same origin
@@ -1310,6 +1337,15 @@ const worker = {
         const forward = company.role === "owner" ? await ownerMail(env.DB, company.id).catch(() => null) : null;
         // ... and the emails about its sign-ups (signup-mail.ts)
         const signups = company.role === "owner" ? await signupMailSwitch(env.DB, company.id).catch(() => null) : null;
+        // "Show revenue publicly": the owner's switch; the others see the page's link while it is on
+        const revenueOn = await revenueSwitch(env.DB, company.id).catch(() => null);
+        const revenueAt = revenueUrl(page.brand, company.slug);
+        // ... and for the owner while on, why there are no numbers (yet)
+        const revenueState = revenueOn?.on && company.role === "owner" ? await revenueStateOf(env, company.id) : null;
+        const revenue =
+          revenueOn && (company.role === "owner" || revenueOn.on)
+            ? { on: revenueOn.on, owner: company.role === "owner", url: revenueAt, confirm: revenueConfirmText(revenueAt), label: REVENUE_SWITCH_LABEL, ...(revenueOn.on && company.role === "owner" ? { status: revenueStatusLine(revenueState) } : {}) }
+            : null;
         // Their Claude team, in by itself (claude-org.ts): admins and the owner;
         // also while it is off, when "Only our organisation's AI" (ai-access.ts) is on: its switch is there
         const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
@@ -1319,7 +1355,7 @@ const worker = {
           .catch(() => null);
         // Its one next step (founder-step.ts), for the owner: the Next line, in the AI they used last
         const [step, clients] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => [])]) : [null, []];
-        return html(companyPageHTML({ ...page, company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, forward, signups, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, forward, signups, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, founder, country, socials] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),

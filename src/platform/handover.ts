@@ -34,6 +34,11 @@ const LEGACY_LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE compa
 const LEGACY_BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered'))`;
 /** Migration 0189's open_autopay before it is applied: skipped */
 const autopayMissing = (e: unknown) => /no such table: open_autopay/i.test(String((e as Error)?.message ?? e));
+/** "Show revenue publicly" (revenue-public.ts) goes off with a new owner, for
+ *  good: handing the company back doesn't turn it on again (?2 the company,
+ *  ?3 the time) */
+export const REVENUE_HANDOVER_SQL = `UPDATE revenue_public SET on_at = NULL, off_at = ?3, off_by = 'handover' WHERE company_id = ?2 AND on_at IS NOT NULL`;
+
 /** A query on migration 0073's columns before it is applied. */
 const clientMissing = (e: unknown) => /no such (column|table): .*(onboarded_by|onboarding_for|registrant_email|handed_over|stripe_setup_link)/i.test(String((e as Error)?.message ?? e));
 
@@ -215,6 +220,11 @@ async function handOver(
     if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
     throw e;
   }));
+  // Before migration 0190 there is no public revenue to turn off
+  const revenue = await db.prepare(`SELECT 1 AS x FROM revenue_public LIMIT 1`).first().then(() => true, (e) => {
+    if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
+    throw e;
+  });
   const [took] = await db.batch([
     bind(
       `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
@@ -241,6 +251,7 @@ async function handOver(
     bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${here}`),
     // Agents' top-ups were the old owner's card: off (Open Access, app-open-pages.ts)
     ...(legacy || !autopay ? [] : [bind(`UPDATE open_autopay SET month_max_cents = 0, updated_at = ?3 WHERE company_id = ?2 AND ${here}`)]),
+    ...(revenue ? [bind(`${REVENUE_HANDOVER_SQL} AND ${here}`)] : []),
     // Any other handover of the company (the old owner's) goes
     bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash != ?5 AND ${here}`),
     bind(`UPDATE company_invite SET revoked_at = ?6 WHERE company_id = ?2 AND role = 'owner' AND token_hash != ?5 AND accepted_at IS NULL AND revoked_at IS NULL AND ${here}`),

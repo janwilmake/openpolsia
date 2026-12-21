@@ -386,13 +386,45 @@ export function protectTag(list: URLSearchParams): string[] {
   return out;
 }
 
+/** Which of the company's apps made it (stripe-proxy.ts sets it on what an
+ *  app's own key makes; public revenue counts by it: payments/revenue.ts).
+ *  Ours alone, like the company's tag: never a caller's, on any account. */
+export const APP_TAG = "firmkit_app";
+
+/** The app tag taken out of what any caller sends, at any depth
+ *  (metadata[firmkit_app], payment_intent_data[metadata][firmkit_app], ...),
+ *  and, on what carries it (TAG_CARRIERS), every "unset all metadata"
+ *  (metadata=, payment_intent_data[metadata]=), which would drop it. The names taken out (the proxy
+ *  lists them in openpolsia-stripped-params). */
+export function protectAppTag(list: URLSearchParams, path: string): string[] {
+  const out: string[] = [];
+  const carrier = TAG_CARRIERS.test(path);
+  for (const name of [...list.keys()]) {
+    const p = nameParts(name);
+    const m = p.indexOf("metadata");
+    // The tag itself everywhere; a bare or empty metadata (which clears it)
+    // only on what carries it: elsewhere it does what Stripe says
+    if (m < 0 || (m < p.length - 1 ? p[m + 1] !== APP_TAG : !carrier)) continue;
+    list.delete(name);
+    if (!out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+/** What carries an app's tag (stripe-proxy.ts APP_SALES, and the charges
+ *  and invoices the revenue reads it from), made, changed or acted on
+ *  (/capture, /confirm, /increment_authorization, /finalize, ...) */
+const TAG_CARRIERS = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|subscriptions|subscription_schedules|invoices|charges)(\/[^/]+(\/[^/]+)?)?$/;
+
 /** Stripe's creates that take metadata, and so the tag. */
 const TAGGED =
   /^\/v1\/(products|prices|customers|checkout\/sessions|payment_links|payment_intents|setup_intents|payment_methods|subscriptions|subscription_items|subscription_schedules|invoices|invoiceitems|coupons|promotion_codes|refunds|tax_rates|billing_portal\/configurations|customers\/[^/]+\/(balance_transactions|sources))$/;
 
 /** A payment link sells a subscription (a recurring price in it): true or
- *  false, null when a price couldn't be read. */
-async function linkRecurring(env: Env, accountId: string, form: URLSearchParams): Promise<boolean | null> {
+ *  false; null when a price couldn't be read; "bad" when a price id isn't
+ *  one Stripe makes (nothing read: the same answer every time). Prices are
+ *  read only until one is recurring. */
+async function linkRecurring(env: Env, accountId: string, form: URLSearchParams, mode: "test" | "live" = "live"): Promise<boolean | null | "bad"> {
   const items = new Map<string, { price?: string; recurring?: boolean }>();
   for (const [k, v] of form) {
     const p = nameParts(k);
@@ -402,34 +434,64 @@ async function linkRecurring(env: Env, accountId: string, form: URLSearchParams)
     if (p[2] === "price_data" && p[3] === "recurring") it.recurring = true;
     items.set(p[1], it);
   }
-  let any = false;
-  if (items.size > 20) return null;
+  if (items.size > 20) return "bad";
+  if ([...items.values()].some((it) => it.recurring)) return true;
+  if ([...items.values()].some((it) => it.price !== undefined && !/^[A-Za-z0-9_]{3,100}$/.test(it.price))) return "bad";
   for (const it of items.values()) {
-    if (it.recurring) any = true;
-    else if (it.price !== undefined) {
-      if (!/^[A-Za-z0-9_]{3,100}$/.test(it.price)) return null;
-      const price = await platformCall(env, "live", "GET", `/v1/prices/${it.price}`, undefined, { account: accountId }).catch(() => null);
-      if (!price) return null;
-      if (price.recurring) any = true;
-    }
+    if (it.price === undefined) continue;
+    const price = await platformCall(env, mode, "GET", `/v1/prices/${it.price}`, undefined, { account: accountId }).catch(() => null);
+    if (!price) return null;
+    if (price.recurring) return true;
   }
-  return any;
+  return false;
 }
 
-/** The tag on a create through a founder's account, also where Stripe passes
- *  metadata on: a checkout's payment, subscription or setup, a payment
- *  link's, a price's new product, a schedule's phases (its subscription).
- *  And the company's name after the founder's on card statements, unless
- *  the caller gave a statement text. */
-export async function tagCreate(env: Env, path: string, body: URLSearchParams, o: { companyId: string; accountId: string }): Promise<void> {
-  if (!TAGGED.test(path)) return;
-  const set = (at: string) => body.set(`${at}[${TAG}]`, o.companyId);
+/** Where a create's metadata goes, also where Stripe passes it on: the
+ *  object itself, a checkout's payment, subscription or setup, a payment
+ *  link's, a price's new product, a product made inline, a schedule's
+ *  phases (its subscription). [] for a path that takes none; throws when a
+ *  payment link's prices can't be read. */
+export async function metadataPlaces(env: Env, path: string, body: URLSearchParams, o: { accountId: string; mode?: "test" | "live" }): Promise<string[]> {
+  if (!TAGGED.test(path)) return [];
+  const out: string[] = [];
   // A product made inline (line_items[0][price_data][product_data]): its own
   for (const k of [...body.keys()]) {
     const parts = k.split(/[[\]]+/).map((t) => t.trim()).filter(Boolean);
     const at = parts.findIndex((t) => t.toLowerCase() === "product_data");
-    if (at > 0 && !parts.slice(0, at).some((t) => t.toLowerCase() === "metadata")) set(parts[0] + parts.slice(1, at + 1).map((t) => `[${t}]`).join("") + "[metadata]");
+    if (at > 0 && !parts.slice(0, at).some((t) => t.toLowerCase() === "metadata")) out.push(parts[0] + parts.slice(1, at + 1).map((t) => `[${t}]`).join("") + "[metadata]");
   }
+  out.push("metadata");
+  if (path === "/v1/checkout/sessions") {
+    const mode = body.get("mode");
+    if (mode === "payment") out.push("payment_intent_data[metadata]");
+    else if (mode === "subscription") out.push("subscription_data[metadata]");
+    else if (mode === "setup") out.push("setup_intent_data[metadata]");
+  } else if (path === "/v1/payment_links") {
+    const recurring = await linkRecurring(env, o.accountId, body, o.mode ?? "live");
+    // A price that couldn't be read: an error (the caller says try again,
+    // or sends it untagged); a price id Stripe never makes: the link only
+    // (Stripe refuses it anyway; the same form every time)
+    if (recurring === null) throw new Error("a payment link's price couldn't be read");
+    if (recurring !== "bad") out.push(recurring ? "subscription_data[metadata]" : "payment_intent_data[metadata]");
+  } else if (path === "/v1/prices" && [...body.keys()].some((k) => nameParts(k)[0] === "product_data")) out.push("product_data[metadata]");
+  else if (path === "/v1/subscription_schedules") {
+    const phases = new Set<string>();
+    for (const k of body.keys()) {
+      const p = nameParts(k);
+      if (p[0] === "phases" && /^\d{1,3}$/.test(p[1] || "")) phases.add(p[1]);
+    }
+    for (const i of phases) out.push(`phases[${i}][metadata]`);
+  }
+  return out;
+}
+
+/** The tag on a create through a founder's account, at every place
+ *  metadataPlaces finds (returned: the app's tag goes to the same places
+ *  without reading again). And the company's name after the founder's on
+ *  card statements, unless the caller gave a statement text. */
+export async function tagCreate(env: Env, path: string, body: URLSearchParams, o: { companyId: string; accountId: string }): Promise<string[]> {
+  const places = await metadataPlaces(env, path, body, { accountId: o.accountId });
+  if (!places.length) return places;
   const has = (test: (p: string[]) => boolean) => [...body.keys()].some((k) => test(nameParts(k)));
   const suffix = async (at: string | null) => {
     const own = (p: string[]) => (at ? p[0] === at && p.length === 2 : p.length === 1) && /^statement_descriptor(_suffix)?$/.test(p[p.length - 1]);
@@ -438,32 +500,10 @@ export async function tagCreate(env: Env, path: string, body: URLSearchParams, o
     const text = statementText(co?.name || co?.slug || "", 22 - 2 - PREFIX);
     if (/[A-Za-z]/.test(text)) body.set(at ? `${at}[statement_descriptor_suffix]` : "statement_descriptor_suffix", text);
   };
-  set("metadata");
-  if (path === "/v1/checkout/sessions") {
-    const mode = body.get("mode");
-    if (mode === "payment") {
-      set("payment_intent_data[metadata]");
-      await suffix("payment_intent_data");
-    } else if (mode === "subscription") set("subscription_data[metadata]");
-    else if (mode === "setup") set("setup_intent_data[metadata]");
-  } else if (path === "/v1/payment_links") {
-    const recurring = await linkRecurring(env, o.accountId, body);
-    // Not knowing whether it sells a subscription: no link without its tag
-    if (recurring === null) throw new Error("a payment link's price couldn't be read");
-    if (recurring === false) {
-      set("payment_intent_data[metadata]");
-      await suffix("payment_intent_data");
-    } else if (recurring) set("subscription_data[metadata]");
-  } else if (path === "/v1/payment_intents") await suffix(null);
-  else if (path === "/v1/prices" && has((p) => p[0] === "product_data")) set("product_data[metadata]");
-  else if (path === "/v1/subscription_schedules") {
-    const phases = new Set<string>();
-    for (const k of body.keys()) {
-      const p = nameParts(k);
-      if (p[0] === "phases" && /^\d{1,3}$/.test(p[1] || "")) phases.add(p[1]);
-    }
-    for (const i of phases) set(`phases[${i}][metadata]`);
-  }
+  for (const at of places) body.set(`${at}[${TAG}]`, o.companyId);
+  if (places.includes("payment_intent_data[metadata]")) await suffix("payment_intent_data");
+  else if (path === "/v1/payment_intents") await suffix(null);
+  return places;
 }
 
 // ---------- Payment links made the old way ----------

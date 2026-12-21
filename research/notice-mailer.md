@@ -28,6 +28,15 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-b.html public/privacy-2027-02-01-b.html
 ```
 
+- **`2027-02-01-c`** (22 Dec 2026): 2027-02-01-b plus Verified revenue (the privacy page's "Public revenue" item: what "Show revenue publicly" keeps and publishes). No notice: opt-in, the owner agrees to the text first. Its effectiveAt (2026-12-23T12:00:00Z) is a placeholder: set it to just after the ship in `terms-versions.ts`, the two files' "in force from" line, `scripts/notices-test.ts` and here, then publish it the same way:
+
+```
+jq -n --rawfile terms public/terms-2027-02-01-c.html --rawfile privacy public/privacy-2027-02-01-c.html \
+  '{id:"2027-02-01-c",effectiveAt:"2026-12-23T12:00:00Z",url:"/terms/2027-02-01-c",note:"2027-02-01-b plus Verified revenue (no notice: an opt-in feature)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
+shasum -a 256 public/terms-2027-02-01-c.html public/privacy-2027-02-01-c.html
+```
+
 - `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
   - **accepted, consent**: Allow on the MCP consent page, right under "By allowing, you agree to the Terms, the Privacy policy and the DPA". The version in force at that moment. Signing in to the dashboard alone records nothing (no agreement is shown there).
