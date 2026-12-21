@@ -786,7 +786,7 @@ function refundTarget(lists: URLSearchParams[]): string | null {
  *  release commit (or the var APP_TAG_RELEASE, which wins). For 24 hours
  *  after it a request with an Idempotency-Key gets no tag, so a retry of a
  *  request first sent before the release sends Stripe the same form. */
-export const APP_TAG_RELEASE = "2026-12-22T00:00:00Z";
+export const APP_TAG_RELEASE = "2026-12-22T12:00:00Z";
 export const appTagsIdempotent = (nowMs: number, release = APP_TAG_RELEASE) => nowMs >= (Date.parse(release) || Date.parse(APP_TAG_RELEASE)) + 864e5;
 /** Stripe's most metadata keys on one object */
 const STRIPE_METADATA_KEYS = 50;

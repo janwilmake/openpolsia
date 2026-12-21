@@ -16,8 +16,9 @@
 //        │  GET /v1/coupons/<id>    each discount's coupon (Stripe gives its id)
 //        ▼
 //   computeRevenue: totals as published (rounded, ranges, buckets), per
-//   app, MRR; the in-toto statement, signed when a signer is wired
-//   (revenueSigner, App Provenance #867)
+//   app, MRR; the in-toto statement (predicate revenue/v1), signed in a
+//   DSSE envelope with App Provenance's key (PROVENANCE_KEY, keys at
+//   /.well-known/provenance-keys.json; revenueSigner)
 //
 // What is counted, per month of the payment: payments that went through,
 // minus what was refunded and disputes lost on them, valued at their
@@ -38,6 +39,7 @@
 //   month, an app's part (then every part of that month), MRR.
 //
 // In the second part (late-part.ts): a visit never loads this.
+import { KEYS_PATH, signStatement, signingKey } from "../hosting/app-provenance";
 import { decimalsOf, moneyText } from "./money";
 import { APP_TAG } from "./stripe-owner";
 
@@ -127,7 +129,7 @@ export interface DsseEnvelope {
   signatures: { keyid: string; sig: string }[];
 }
 
-/** Signs a statement: #867's key and helper, once wired (revenueSigner) */
+/** Signs a statement: App Provenance's key and helper (revenueSigner) */
 export interface RevenueSigner {
   /** The operator's keys: https://<site>/.well-known/provenance-keys.json */
   keys: string;
@@ -561,27 +563,21 @@ export async function revenueInToto(statement: RevenueStatement, o: { page: stri
   return { _type: IN_TOTO_STATEMENT, subject: [{ name: o.page, digest: { sha256 } }], predicateType: REVENUE_PREDICATE_TYPE, predicate };
 }
 
-/** App Provenance's signing helper as revenueSigner uses it (#867:
- *  capabilities/hosting/app-provenance.ts KEYS_PATH, signingKey, signStatement) */
+/** App Provenance's signing helper as revenueSigner uses it
+ *  (capabilities/hosting/app-provenance.ts) */
 export interface ProvenanceHelper {
   KEYS_PATH: string;
   signingKey(env: any): Promise<object | { error: string }>;
   signStatement(key: any, statement: any): Promise<DsseEnvelope>;
 }
+const PROVENANCE: ProvenanceHelper = { KEYS_PATH, signingKey, signStatement: signStatement as ProvenanceHelper["signStatement"] };
 
-/** The switch: signed statements. Off until #867 (App Provenance) is on
- *  main; then wire PROVENANCE below and set this true (see the PR's "After
- *  #867"). Off, the page and the JSON say signed: false. */
-export const REVENUE_SIGNED = false;
-/** #867's helper; null until it is on main */
-const PROVENANCE: ProvenanceHelper | null = null;
-
-/** The signer for this server: #867's key (PROVENANCE_KEY) when the switch
- *  is on and the key is set and good; else null (not signed, never
- *  pretended). `o` is for checks only. */
-export async function revenueSigner(env: unknown, site: string, o: { on?: boolean; helper?: ProvenanceHelper | null } = {}): Promise<RevenueSigner | null> {
-  const helper = o.helper === undefined ? PROVENANCE : o.helper;
-  if (!(o.on ?? REVENUE_SIGNED) || !helper) return null;
+/** The signer for this server: App Provenance's key (PROVENANCE_KEY, the
+ *  same key and JWK Set as its deployment statements) when it is set and
+ *  good; else null (not signed, never pretended: the JSON says signed:
+ *  false). `o.helper` is for checks only. */
+export async function revenueSigner(env: unknown, site: string, o: { helper?: ProvenanceHelper } = {}): Promise<RevenueSigner | null> {
+  const helper = o.helper ?? PROVENANCE;
   const key = await helper.signingKey(env).catch(() => null);
   if (!key || "error" in key) return null;
   return { keys: `https://${site}${helper.KEYS_PATH}`, sign: (s) => helper.signStatement(key, s) };

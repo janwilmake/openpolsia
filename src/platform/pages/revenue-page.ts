@@ -84,7 +84,8 @@ function browserCopy(r: Response, link: string): Response {
 }
 
 /** The JSON: the in-toto statement of the numbers as published, and its
- *  DSSE envelope once signed (App Provenance, #867) */
+ *  DSSE envelope signed with App Provenance's key (signed: false only
+ *  when the server has no usable PROVENANCE_KEY) */
 export function jsonOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUrl: string) {
   return {
     company: snap.statement.company,
@@ -93,7 +94,7 @@ export function jsonOf(snap: RevenueSnapshot, brand: Brand, name: string, pageUr
     source: verifiedLine(brand),
     signed: !!snap.envelope,
     ...(snap.envelope && snap.keys
-      ? { envelope: snap.envelope, keys: snap.keys, verify: "A DSSE envelope: Ed25519 over DSSE's pre-authentication encoding of the payload, with the key in keys whose kid is the signature's keyid; the payload is the statement below (in-toto Statement v1)." }
+      ? { envelope: snap.envelope, keys: snap.keys, verify: "A DSSE envelope: Ed25519 over DSSE's pre-authentication encoding of the payload, with the key in keys whose kid is the signature's keyid (take the keys from the operator's own site, never from here); the payload is the statement below (in-toto Statement v1, predicate revenue/v1 of App Provenance)." }
       : {}),
     statement: snap.intoto
   };
@@ -137,7 +138,7 @@ function how(snap: RevenueSnapshot, brand: Brand, pageUrl: string): string {
   const sig =
     snap.envelope && snap.keys
       ? `Signed by ${e(brand.name)} with key <span class="mono">${e(snap.envelope.signatures[0]?.keyid || "")}</span>: <a href="${e(pageUrl)}.json">statement</a> · <a href="${e(snap.keys)}">public keys</a>.`
-      : `<a href="${e(pageUrl)}.json">Statement</a> (not signed yet).`;
+      : `<a href="${e(pageUrl)}.json">Statement</a> (not signed).`;
   const left = [
     st.notCounted.otherCurrencyPayments !== "0" ? `${st.notCounted.otherCurrencyPayments} ${plural(st.notCounted.otherCurrencyPayments, "payment", "payments")} in another currency not counted.` : "",
     st.notCounted.subscriptionsNotInMrr !== "0" ? `${st.notCounted.subscriptionsNotInMrr} ${plural(st.notCounted.subscriptionsNotInMrr, "subscription", "subscriptions")} not counted in MRR (tiered, metered or fractional prices, another currency, or a discount that couldn't be read).` : "",

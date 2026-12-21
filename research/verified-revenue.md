@@ -76,7 +76,9 @@ App Provenance (https://github.com/janwilmake/app-provenance, #867): an in-toto 
 }
 ```
 
-Amounts are in the currency's smallest unit, like Stripe's. Signed through `revenueSigner` (payments/revenue.ts) with #867's `signingKey` and `signStatement` (key `PROVENANCE_KEY`). Until #867 is on main the switch `REVENUE_SIGNED` is false and no helper is wired: nothing is signed and the JSON says `signed: false`. Never an unsigned statement presented as signed.
+Amounts are in the currency's smallest unit, like Stripe's. Signed through `revenueSigner` (payments/revenue.ts) with App Provenance's `signingKey` and `signStatement` (key `PROVENANCE_KEY`, the same key and JWK Set at `/.well-known/provenance-keys.json` on both brand sites as its deployment statements). Without a usable key nothing is signed and the JSON says `signed: false`; never an unsigned statement presented as signed. The page says "Signed by <brand> with key <kid>", never that the numbers can't change.
+
+To check one: `node scripts/revenue-provenance-verify.js https://openpolsia.com/revenue/<slug>`. It follows `Link: rel="revenue"` to the JSON and checks the envelope like the spec's verify.js does (DSSE PAE, Ed25519, keys only from the operator's own site, a retired key only for statements before its exp), plus the revenue/v1 predicate: the subject is the page and its digest the predicate's sha256. The spec's verify.js itself checks only deployment/v1 statements and refuses this one ("not a deployment statement").
 
 ## How to check
 

@@ -30,14 +30,20 @@
 //   all three gone at once, the object's numbers deleted; a view never
 //   computes; the daily run (oldest first); one computation at a time; an
 //   hour's wait after a failure, which the owner's card shows;
-// - the statement signed with App Provenance's DSSE (a test helper as
-//   #867's): verified over the PAE, a changed payload fails; signed: false
-//   while the switch is off;
+// - the statement signed with App Provenance's own key and helper (DSSE,
+//   in-toto revenue/v1): checked by its verifyEnvelope and by the revenue
+//   verifier next to the spec's verify.js (revenue-provenance-verify.js)
+//   against the JWKS the brand sites serve; a changed payload fails;
+//   signed: false only without a usable key;
 // - no customer data and no account id or hash in anything published.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { KEYS_PATH, keysResponse, verifyEnvelope as verifyProvenance } from "../src/capabilities/hosting/app-provenance";
+// The spec's verify.js (deployment/v1 only) and the revenue verifier next to it
+import * as spec from "./app-provenance-verify.js";
+import { verifyRevenue, verifyRevenuePage } from "./revenue-provenance-verify.js";
 import worker from "../src/worker";
 import {
   FEWER,
@@ -45,7 +51,6 @@ import {
   IN_TOTO_STATEMENT,
   PRIVACY_RULE,
   REVENUE_PREDICATE_TYPE,
-  REVENUE_SIGNED,
   computeRevenue,
   countText,
   dominated,
@@ -55,8 +60,6 @@ import {
   roundedOf,
   signedSnapshot,
   twoFigures,
-  type DsseEnvelope,
-  type ProvenanceHelper,
   type RevenueStatement,
   type StripeGet
 } from "../src/capabilities/payments/revenue";
@@ -577,37 +580,37 @@ await test("no customer data in the statement: no ids, emails, names, cards, sin
 
 // ---------- The statement and its signature (App Provenance) ----------
 
+// A real Ed25519 private JWK as PROVENANCE_KEY: App Provenance's own signingKey, signStatement and keysResponse
 const pair = (await crypto.subtle.generateKey({ name: "Ed25519" } as any, true, ["sign", "verify"])) as CryptoKeyPair;
-const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+const PROVENANCE_KEY = JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey));
+const otherPair = (await crypto.subtle.generateKey({ name: "Ed25519" } as any, true, ["sign", "verify"])) as CryptoKeyPair;
+const OTHER_KEY = JSON.stringify(await crypto.subtle.exportKey("jwk", otherPair.privateKey));
 const unb64 = (t: string) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
 const enc = (t: string) => new TextEncoder().encode(t);
-/** DSSE's pre-authentication encoding, as #867's pae */
-function pae(type: string, payload: Uint8Array): Uint8Array {
-  const head = enc(`DSSEv1 ${enc(type).length} ${type} ${payload.length} `);
-  const out = new Uint8Array(head.length + payload.length);
-  out.set(head);
-  out.set(payload, head.length);
-  return out;
-}
-/** A stand-in for #867's helper (app-provenance.ts signingKey, signStatement, KEYS_PATH) */
-const helper: ProvenanceHelper = {
-  KEYS_PATH: "/.well-known/provenance-keys.json",
-  signingKey: async (env: any) => (env?.PROVENANCE_KEY ? { kid: "fk-test", sign: pair.privateKey } : { error: "The platform's signing key (PROVENANCE_KEY) isn't set on this server" }),
-  signStatement: async (key: any, statement: unknown) => {
-    const bytes = enc(JSON.stringify(statement));
-    const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" } as any, key.sign, pae(IN_TOTO_PAYLOAD, bytes) as BufferSource));
-    return { payloadType: IN_TOTO_PAYLOAD, payload: b64(bytes), signatures: [{ keyid: key.kid, sig: b64(sig) }] };
+const PAGE = "https://firmkit.ai/revenue/rose";
+/** fetch as a verifier sees the web: the operator's JWK Set from App Provenance's keysResponse */
+const keysWeb = (key: string) =>
+  (async (input: any) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname === KEYS_PATH) return keysResponse({ PROVENANCE_KEY: key });
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+const withFetch = async <T>(f: typeof fetch, run: () => Promise<T>): Promise<T> => {
+  const was = globalThis.fetch;
+  globalThis.fetch = f;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = was;
   }
 };
-const verify = async (env: DsseEnvelope) => crypto.subtle.verify({ name: "Ed25519" } as any, pair.publicKey, unb64(env.signatures[0].sig) as BufferSource, pae(env.payloadType, unb64(env.payload)) as BufferSource);
-const PAGE = "https://firmkit.ai/revenue/rose";
 
-await test("signed (the switch on, #867's helper and key): an in-toto statement for the page in a DSSE envelope that checks over the PAE; a changed payload doesn't", async () => {
-  const signer = await revenueSigner({ PROVENANCE_KEY: "set" }, "firmkit.ai", { on: true, helper });
-  assert.ok(signer);
+await test("signed with App Provenance's real key and helper: an in-toto revenue/v1 statement for the page in a DSSE envelope; its verifyEnvelope and the revenue verifier accept it against the JWKS; the spec's verify.js refuses the predicate (deployment only)", async () => {
+  const signer = await revenueSigner({ PROVENANCE_KEY }, "firmkit.ai");
+  assert.ok(signer, "no switch: a usable key signs");
   assert.equal(signer!.keys, "https://firmkit.ai/.well-known/provenance-keys.json");
   const snap = await signedSnapshot(st, { page: PAGE, operator: "firmkit.ai" }, signer);
-  assert.ok(snap.envelope);
   assert.equal(snap.envelope!.payloadType, "application/vnd.in-toto+json");
   const signed = JSON.parse(new TextDecoder().decode(unb64(snap.envelope!.payload)));
   assert.deepEqual(signed, snap.intoto);
@@ -620,27 +623,55 @@ await test("signed (the switch on, #867's helper and key): an in-toto statement 
   assert.equal(signed.subject[0].digest.sha256, digest);
   assert.equal(signed.predicate.operator, "firmkit.ai");
   assert.deepEqual({ ...signed.predicate, operator: undefined }, { ...st, operator: undefined }, "the numbers as published, the period and the time");
-  assert.equal(await verify(snap.envelope!), true);
+  // The JWK Set the brand sites serve (App Provenance's keysResponse): the signature's kid is in it
+  const set = await (await keysResponse({ PROVENANCE_KEY })).json();
+  const jwk = set.keys.find((k: any) => k.kid === snap.envelope!.signatures[0].keyid);
+  assert.ok(jwk && /^fk-[0-9a-f]{16}$/.test(jwk.kid), "signed with the key the sites list");
+  // 1. App Provenance's own verifyEnvelope (the parts: DSSE PAE, Ed25519, the kid)
+  assert.deepEqual(await verifyProvenance(jwk, snap.envelope as any), signed);
   const forged = { ...snap.envelope!, payload: b64(enc(JSON.stringify({ ...signed, predicate: { ...signed.predicate, company: "other" } }))) };
-  assert.equal(await verify(forged), false);
+  assert.equal(await verifyProvenance(jwk, forged as any), null, "a changed statement fails");
+  // 2. The revenue verifier next to verify.js, keys fetched from the operator's site
+  await withFetch(keysWeb(PROVENANCE_KEY), async () => {
+    const ok = await verifyRevenue(snap.envelope, PAGE, ["firmkit.ai", "openpolsia.com"], PAGE + ".json");
+    assert.equal(ok.keyid, jwk.kid);
+    assert.equal(ok.statement.predicate.company, "rose");
+    await assert.rejects(verifyRevenue(forged, PAGE, ["firmkit.ai"]), /no valid signature|digest/);
+    await assert.rejects(verifyRevenue(snap.envelope, "https://firmkit.ai/revenue/other", ["firmkit.ai"]), /not for/);
+    await assert.rejects(verifyRevenue(snap.envelope, PAGE, ["openpolsia.com"]), /not one you trust/);
+    await assert.rejects(verifyRevenue(snap.envelope, PAGE, ["firmkit.ai"], "https://evil.example/x.json"), /not served by its operator/);
+    // The predicate changed and re-digested, signature kept: still fails
+    const repacked = { ...signed, predicate: { ...signed.predicate, company: "other" } };
+    repacked.subject = [{ name: PAGE, digest: { sha256: [...new Uint8Array(await crypto.subtle.digest("SHA-256", enc(JSON.stringify(repacked.predicate))))].map((b) => b.toString(16).padStart(2, "0")).join("") } }];
+    await assert.rejects(verifyRevenue({ ...snap.envelope!, payload: b64(enc(JSON.stringify(repacked))) }, PAGE, ["firmkit.ai"]), /no valid signature/);
+  });
+  // Another operator key (not in the site's set): fails
+  await withFetch(keysWeb(OTHER_KEY), async () => {
+    await assert.rejects(verifyRevenue(snap.envelope, PAGE, ["firmkit.ai"]), /no valid signature from a listed key/);
+  });
+  // 3. The spec's verify.js: the same envelope format, but its predicate check is deployment/v1 only
+  await withFetch(keysWeb(PROVENANCE_KEY), async () => {
+    await assert.rejects(spec.verifyEnvelope(snap.envelope, "firmkit.ai", ["firmkit.ai"]), /not a deployment statement/);
+  });
   const json = jsonOf(snap, BRANDS.firmkit, "Rose", PAGE);
   assert.equal(json.signed, true);
-  assert.equal((json as any).envelope.signatures[0].keyid, "fk-test");
+  assert.equal((json as any).envelope.signatures[0].keyid, jwk.kid);
   assert.equal((json as any).keys, "https://firmkit.ai/.well-known/provenance-keys.json");
   assert.deepEqual(json.statement, snap.intoto);
 });
 
-await test("not signed until #867 is wired: the switch is off; off, or no key, is signed: false, never pretended", async () => {
-  assert.equal(REVENUE_SIGNED, false);
-  assert.equal(await revenueSigner({ PROVENANCE_KEY: "set" }, "firmkit.ai"), null, "no helper wired on this branch");
-  assert.equal(await revenueSigner({ PROVENANCE_KEY: "set" }, "firmkit.ai", { helper }), null, "the switch off");
-  assert.equal(await revenueSigner({}, "firmkit.ai", { on: true, helper }), null, "no PROVENANCE_KEY");
+const bodyHasNoClaim = (j: unknown) => !/can.t (be )?change|cannot (be )?change/i.test(JSON.stringify(j));
+
+await test("no usable key: signed: false, never pretended; the same statement, unsigned", async () => {
+  assert.equal(await revenueSigner({}, "firmkit.ai"), null, "no PROVENANCE_KEY");
+  assert.equal(await revenueSigner({ PROVENANCE_KEY: '{"kty":"OKP","crv":"Ed25519","d":"x","x":"y"}' }, "firmkit.ai"), null, "a broken key");
   const snap = await signedSnapshot(st, { page: PAGE, operator: "firmkit.ai" }, null);
   assert.equal(snap.envelope, null);
   const json = jsonOf(snap, BRANDS.firmkit, "Rose", PAGE);
   assert.equal(json.signed, false);
   assert.ok(!("envelope" in json) && !("keys" in json));
   assert.equal(json.statement.predicateType, REVENUE_PREDICATE_TYPE, "the same statement, unsigned");
+  assert.ok(bodyHasNoClaim(json));
 });
 
 // ---------- The worker, D1 and the proxy ----------
@@ -729,7 +760,7 @@ const COMPANY_DO = {
     revenueClear: async () => (doCalls.push("clear:" + id), await clearRevenueStorage(storeOf(id)))
   })
 };
-const env: any = { DB, COMPANY_DO, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x", STRIPE_CONNECT_LIVE_KEY: "rk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform" };
+const env: any = { DB, COMPANY_DO, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x", STRIPE_CONNECT_LIVE_KEY: "rk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform", PROVENANCE_KEY };
 let waits: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
 const settle = async () => {
@@ -952,11 +983,31 @@ await test("the page: read by the brand from Stripe, rounded, the months, MRR, p
   assert.ok(!PRIVATE.test(html.replace(/<style>[\s\S]*?<\/style>/, "")), html.match(PRIVATE)?.[0]);
 });
 
-await test("the JSON: the in-toto statement as published, signed: false until #867; the badge \"revenue (Stripe)\"; neither holds customer data", async () => {
+await test("the JSON: the in-toto statement as published, signed with App Provenance's key; the revenue verifier follows Link rel=\"revenue\" from the page and checks it against the site's JWKS; the badge \"revenue (Stripe)\"; neither holds customer data", async () => {
   const res = await open(`${ORIGIN}/revenue/rose.json`);
   assert.equal(res.headers.get("link"), '<https://openpolsia.com/revenue/rose.json>; rel="revenue"');
   const j = await res.json();
-  assert.equal(j.signed, false);
+  assert.equal(j.signed, true);
+  assert.equal(j.keys, "https://openpolsia.com/.well-known/provenance-keys.json");
+  // End to end, as anyone checks it: the page's Link, the JSON, the keys from the brand site (this worker)
+  const stripeFetch = globalThis.fetch;
+  const r = await withFetch(
+    (async (input: any, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.url;
+      if (!url.startsWith("https://openpolsia.com/")) return stripeFetch(input, init);
+      const req = new Request(url, { ...init, redirect: "manual" });
+      req.headers.set("user-agent", BROWSER);
+      return worker.fetch(req, env, ctx);
+    }) as typeof fetch,
+    () => verifyRevenuePage("https://openpolsia.com/revenue/rose", ["openpolsia.com", "firmkit.ai"])
+  );
+  await settle();
+  assert.equal(r.ok, true);
+  assert.equal(r.statement.subject[0].name, "https://openpolsia.com/revenue/rose");
+  assert.deepEqual(r.statement, j.statement);
+  const html = await (await open(`${ORIGIN}/revenue/rose`)).text();
+  assert.ok(html.includes(`Signed by OpenPolsia with key <span class="mono">${r.keyid}</span>`), "signed by <brand>");
+  assert.ok(!/can.t (be )?change|cannot (be )?change/i.test(html + JSON.stringify(j)), "never \"can't be changed\"");
   assert.equal(j.company, "rose");
   assert.equal(j.statement._type, IN_TOTO_STATEMENT);
   assert.equal(j.statement.predicateType, REVENUE_PREDICATE_TYPE);
