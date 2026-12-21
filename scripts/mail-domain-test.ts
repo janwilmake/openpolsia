@@ -2511,6 +2511,29 @@ await test("inbound (worker email()): <slug>@openpolsia.app and <slug>@firmkit.c
   }
 });
 
+await test("inbound (worker email()): a company moving to another region is a temporary failure: the error goes up (Email Routing answers 4xx, the sender retries), never setReject (a bounce)", async () => {
+  reset();
+  const db = firmkitDb();
+  for (const text of ["This company (c1) is being moved to another region right now. Try again in a minute.", "This is the old copy of a company (c1) that moved to the eu region: refused. Try again: the next call reaches the new one."]) {
+    const { env } = envFor(db, {
+      COMPANY_DO: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          fetch: async () => {
+            throw new Error(text);
+          }
+        })
+      }
+    });
+    const m: any = cfMessage(["From: buyer@shop.example", "To: acme@openpolsia.app", "Subject: Hello"], "buyer@shop.example");
+    m.to = "acme@openpolsia.app";
+    let rejected: string | null = null;
+    m.setReject = (r: string) => (rejected = r);
+    await assert.rejects(worker.email(m, env, undefined as any), (e: Error) => e.message === text);
+    assert.equal(rejected, null, text);
+  }
+});
+
 // --- Copies of someone's own mailbox (copied-mail.ts) ---
 
 await test("copies: a copy only when no To/Cc is the company's (all of them checked) and From or To/Cc is a known mailbox; Bcc from outside, forwards and aliases stay ordinary mail", async () => {

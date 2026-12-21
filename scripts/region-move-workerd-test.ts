@@ -86,9 +86,30 @@ export class Co extends DurableObject {
     return { id, log: this.ctx.storage.sql.exec("SELECT what FROM log ORDER BY id DESC LIMIT 1").one().what };
   }
   async put(k, v) { await this.ctx.storage.put(k, v); }
+  /** The near-visitor bookkeeping a company with apps has (app-region.ts) */
+  async seedNear() {
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE app_near (app TEXT NOT NULL, env TEXT NOT NULL, n INTEGER NOT NULL, stamp TEXT NOT NULL, code TEXT, files TEXT, PRIMARY KEY (app, env))");
+    sql.exec("CREATE TABLE app_region (region TEXT NOT NULL, app TEXT NOT NULL, env TEXT NOT NULL, stamp TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (region, app, env))");
+    sql.exec("INSERT INTO app_near VALUES ('web', 'production', 7, 'st-7', 'code-7', 'files-7')");
+    sql.exec("INSERT INTO app_region VALUES ('weur', 'web', 'production', 'st-7', 1)");
+    return { ok: true };
+  }
+  /** A call that was inside the object when it froze, writing after its page was copied: a value of the same length */
+  async poke() { this.ctx.storage.sql.exec("UPDATE document SET title = 'doc X' WHERE id = 1"); return { ok: true }; }
   async alarm() {}
 }
 export class CoEu extends Co {}
+
+/** A region near visitors (AppRegion): forget fails the first time (down) */
+export class R extends DurableObject {
+  async forget() {
+    const n = ((await this.ctx.storage.get("tries")) ?? 0) + 1;
+    await this.ctx.storage.put("tries", n);
+    if (n === 1) throw new Error("down");
+    return { ok: true };
+  }
+}
 
 function json(data, status) { return new Response(JSON.stringify(data), { status: status || 200, headers: { "content-type": "application/json" } }); }
 ${MOVE_OPS_SOURCE}
@@ -122,7 +143,10 @@ export default {
       if (u.pathname === "/setup") {
         await env.DB.prepare('CREATE TABLE "company" (id TEXT PRIMARY KEY, slug TEXT, name TEXT)').run();
         await env.DB.batch(MIGRATION.replace(/--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean).map((s) => env.DB.prepare(s)));
-        await env.DB.prepare("INSERT INTO company (id, slug, name) VALUES ('c1', 'one', 'One'), ('c2', 'two', 'Two'), ('c3', 'three', 'Three')").run();
+        await env.DB.prepare("INSERT INTO company (id, slug, name) VALUES ('c1', 'one', 'One'), ('c2', 'two', 'Two'), ('c3', 'three', 'Three'), ('c4', 'four', 'Four')").run();
+        await env.CO.get(env.CO.idFromName("c4")).seed(200);
+        await env.CO.get(env.CO.idFromName("c4")).seedNear();
+        for (let i = 0; i < 3; i++) await env.FILES.put("c4/files/f" + i + ".txt", "file " + i + " of c4");
         for (const id of ["c1", "c2"]) {
           await env.CO.get(env.CO.idFromName(id)).seed(1200);
           for (let i = 0; i < 7; i++) await env.FILES.put(id + "/files/f" + i + ".txt", "file " + i + " of " + id + " " + "y".repeat(i * 1000), { httpMetadata: { contentType: "text/plain" }, customMetadata: { n: String(i) } });
@@ -139,6 +163,8 @@ export default {
       if (u.pathname === "/row") return json(await env.DB.prepare("SELECT region, region_moving_at AS moving FROM company WHERE id = ?").bind(body.id).first());
       if (u.pathname === "/dump") { const ns = body.eu ? env.CO_EU : env.CO; return json(await ns.get(ns.idFromName(body.id)).dump()); }
       if (u.pathname === "/insert") return json(await env.CO_EU.get(env.CO_EU.idFromName(body.id)).insert(body.title));
+      if (u.pathname === "/poke") return json(await env.CO.get(env.CO.idFromName(body.id)).poke());
+      if (u.pathname === "/put-key") { await (body.eu ? env.FILES_EU : env.FILES).put(body.key, body.text); return json({ ok: true }); }
       if (u.pathname === "/put-eu") { await env.CO_EU.get(env.CO_EU.idFromName(body.id)).put("stray", 1); return json({ ok: true }); }
       if (u.pathname === "/keys") {
         const b = body.eu ? env.FILES_EU : env.FILES;
@@ -196,8 +222,8 @@ const mf = new Miniflare({
         compatibilityDate: "2026-11-01",
         compatibilityFlags: ["nodejs_compat"],
         manifest: { mainModule: "w.js", modules: { "w.js": { type: "esm", contents: worker } } },
-        env: { CO: ns("Co"), CO_EU: ns("CoEu"), D: ns("D"), DEU: ns("DEu"), DB: { type: "d1", id: "db" }, FILES: { type: "r2", name: "files" }, FILES_EU: { type: "r2", name: "files-eu" } },
-        exports: { Co: sqlite, CoEu: sqlite, D: sqlite, DEu: sqlite }
+        env: { APP_REGION: ns("R"), CO: ns("Co"), CO_EU: ns("CoEu"), D: ns("D"), DEU: ns("DEu"), DB: { type: "d1", id: "db" }, FILES: { type: "r2", name: "files" }, FILES_EU: { type: "r2", name: "files-eu" } },
+        exports: { R: sqlite, Co: sqlite, CoEu: sqlite, D: sqlite, DEu: sqlite }
       }
     }
   ]
@@ -365,6 +391,58 @@ try {
     assert.equal((await step("status", "two")).next, "preflight");
     // And it can be moved after all
     assert.equal((await step("preflight", "two")).ok, true);
+  });
+
+  await test("review fixes in workerd: a same-length write after the copy fails verify (checksum) and is copied again; an EU key that differs is copied again (copy-files runs again); the near numbers go on; a key written after the freeze stops delete-old until the EU copy has it", async () => {
+    assert.equal((await step("preflight", "four")).ok, true);
+    assert.equal((await step("drain", "four")).ready, true);
+    const fz = await step("freeze", "four");
+    assert.equal(fz.status, 200, JSON.stringify(fz));
+    // must-fix 2: a region that didn't confirm the forget: freeze again (status says so) before anything else
+    assert.match(fz.near.errors.join(" "), /weur: down/);
+    assert.equal((await step("status", "four")).next, "freeze");
+    const fz2 = await step("freeze", "four");
+    assert.deepEqual(fz2.near, { regions: 1, errors: [] });
+    await post("/clock", { add: WAIT + 1000 });
+    await until("copy-company", "four");
+    await until("copy-objects", "four");
+    await until("copy-files", "four");
+    // must-fix (review 6): the old object written after its page was copied
+    await post("/poke", { id: "c4" });
+    const v1 = await step("verify", "four");
+    assert.equal(v1.status, 409, JSON.stringify(v1));
+    assert.match(v1.error, /copied again next time\): checksums of document/);
+    assert.equal((await step("status", "four")).next, "copy-company");
+    await until("copy-company", "four");
+    // An EU key with other bytes of the same length
+    await post("/put-key", { eu: true, key: "c4/files/f1.txt", text: "FILE 1 OF C4" });
+    const v2 = await step("verify", "four");
+    assert.equal(v2.status, 409, JSON.stringify(v2));
+    assert.match(v2.error, /R2 keys differ/);
+    assert.equal((await step("status", "four")).next, "copy-files");
+    const again = await until("copy-files", "four");
+    assert.equal(again.skipped, 2, JSON.stringify(again));
+    assert.equal((await until("verify", "four")).done, true);
+    // A key written after verify, before the switch: not in the EU copy
+    await post("/put-key", { key: "c4/files/late.txt", text: "late" });
+    const sw = await step("switch", "four");
+    assert.equal(sw.ok, true, JSON.stringify(sw));
+    await until("rearm", "four");
+    assert.equal((await step("status", "four")).done, true);
+    // must-fix 2: the record numbers go on past the old copy's (7): a region still holding 7 takes the new one
+    const eu = await post("/dump", { id: "c4", eu: true });
+    assert.deepEqual(eu.rows.app_near.map((r: any) => [r.n, r.stamp, r.code, r.files]), [[8, "", null, null]]);
+    assert.deepEqual(eu.rows.app_region, []);
+    assert.equal(eu.rows.document.find((r: any) => r.id === 1).title, "doc X");
+    // must-fix 3
+    await post("/clock", { add: 25 * 3600_000 });
+    const d = await step("delete-old", "four");
+    assert.equal(d.status, 409, JSON.stringify(d));
+    assert.match(d.error, /written after the freeze.*c4\/files\/late\.txt/);
+    assert.ok((await post("/keys")).some((k: any) => k.key === "c4/files/f0.txt"), "nothing deleted");
+    await post("/put-key", { eu: true, key: "c4/files/late.txt", text: "late" });
+    await until("delete-old", "four");
+    assert.ok(!(await post("/keys")).some((k: any) => k.key.startsWith("c4/")));
   });
 
   await test("an app's object: the wrapper's export into its copy, page by page, stopped and resumed from the saved cursor; the counts the same", async () => {

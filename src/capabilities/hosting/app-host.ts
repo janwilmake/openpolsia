@@ -512,10 +512,14 @@ export class AppHost extends DurableObject<Env> {
     if (op === "probe") return { jurisdiction: (this.host.id as { jurisdiction?: string } | undefined)?.jurisdiction ?? null };
     if (op === "wipe") return void (await this.wipe()), { ok: true };
     if (op === "arm") {
-      if (this.movedAway()) st.sql.exec("DELETE FROM host_moved");
+      // (no alarm given: the one "out" kept, if the move never saved it)
+      let at = Number(arg.alarm);
+      if (this.movedAway()) {
+        if (arg.alarm == null) at = Number((st.sql.exec("SELECT alarm_at FROM host_moved").one() as { alarm_at: number | null }).alarm_at);
+        st.sql.exec("DELETE FROM host_moved");
+      }
       this.movedTo = "";
-      const at = Number(arg.alarm);
-      if (arg.alarm != null && at && [...st.sql.exec("SELECT 1 FROM host_identity")].length) await st.setAlarm(Math.max(at, Date.now() + 1000));
+      if (at && [...st.sql.exec("SELECT 1 FROM host_identity")].length) await st.setAlarm(Math.max(at, Date.now() + 1000));
       return { ok: true };
     }
     // out

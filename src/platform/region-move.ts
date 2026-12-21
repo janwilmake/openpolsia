@@ -23,19 +23,25 @@
 //   copy-company  the object's storage, page by page, into the EU object;
 //                 its counts checked
 //   copy-objects  each app object (with its facet: the app's database)
-//   copy-files    the R2 keys under <id>/ and mcp-staging/<id>/ into the EU bucket
-//   verify        both sides again: rows and bytes per table, keys, every
-//                 app object, every R2 key's size and etag
+//   copy-files    the R2 keys under <id>/ and mcp-staging/<id>/ into the EU
+//                 bucket (a key there with the same size and etag is skipped)
+//   verify        both sides again: rows and bytes per table, keys and a
+//                 checksum of the company object, every app object, every
+//                 R2 key's size and etag
 //   switch        region = 'eu', region_moving_at cleared (the copies near
-//                 visitors start empty: written again by the new object)
+//                 visitors start empty, their numbers higher than the old
+//                 copy's: written again by the new object)
 //   rearm         the alarms in the new object and each app object
 //
 //   abort         before the switch: the EU copies deleted, everything as it was
 //   delete-old    a day after the switch at the earliest: the old objects'
-//                 data and the old R2 keys (the old objects keep refusing)
+//                 data and the old R2 keys (the old objects keep refusing);
+//                 a key written after the freeze must be in the EU copy as it
+//                 is. Also of a company in the trash or deleted since
 import { REGION_MOVE_WAIT_MS, companyDoIn, canBeEu, type CompanyRegion } from "./company-region";
 import { isRegionFiles } from "./region-files";
-import { countsDiffer, type StorageCounts } from "./region-move-storage";
+import { restorePointsText } from "./region-move-object";
+import { STORAGE_PAGE, checksumsDiffer, countsDiffer, type ChecksumCursor, type StorageCounts } from "./region-move-storage";
 import { exactly } from "../capabilities/files/files";
 import type { Env } from "./types";
 
@@ -50,6 +56,10 @@ export const MOVE_STEP = {
   r2Concurrency: 6,
   /** R2 objects one request copies at most (two subrequests each) */
   r2PerStep: 300,
+  /** Bytes one request copies at most (the script waits 120 s for an answer) */
+  r2BytesPerStep: 512 * 1024 ** 2,
+  /** R2 list pages the preflight reads at most per prefix (1000 keys each) */
+  r2SizePages: 50,
   /** A single put's limit (R2: 5 GiB); larger ones are copied by hand */
   r2MaxBytes: 5 * 1024 ** 3 - 5 * 1024 ** 2
 };
@@ -86,6 +96,8 @@ interface Company {
   slug: string | null;
   region: string | null;
   moving: string | null;
+  /** No live row (in the trash, or deleted): only status and delete-old */
+  gone?: boolean;
 }
 
 export type Answer = Record<string, any>;
@@ -102,11 +114,29 @@ async function companyOf(w: MoveWorld, ref: string): Promise<Company | null> {
   );
 }
 
+/** A company without a live row whose old copy a move left: in the trash
+ *  (its row there), or deleted (by id: the old object's own hold says where
+ *  it went). Its old copies can still be deleted; nothing else runs. */
+async function goneCompany(w: MoveWorld, ref: string): Promise<Company | null> {
+  const id = String(ref || "").trim();
+  if (!id) return null;
+  const t = await w.db
+    .prepare(`SELECT company_id AS id, company FROM company_trash WHERE company_id = ?1 OR json_extract(company, '$.slug') = lower(?1)`)
+    .bind(id)
+    .first<{ id: string; company: string }>()
+    .catch(() => null);
+  const cid = t?.id ?? id;
+  const st = await ask(w, { id: cid, slug: null, region: null, moving: null }, null, "status").catch(() => null);
+  const hold = st?.hold as { state: string; to: string } | null | undefined;
+  if (hold?.state !== "moved" || !st?.record?.switchedAt) return null;
+  return { id: cid, slug: null, region: hold.to, moving: null, gone: true };
+}
+
 /** One step, by name: the admin API's answer. */
 export async function runRegionMoveStep(w: MoveWorld, step: string, body: Record<string, any>): Promise<{ status: number; body: Answer }> {
   if (!(REGION_MOVE_STEPS as readonly string[]).includes(step)) return { status: 404, body: { error: `No step ${step}.` } };
-  const c = await companyOf(w, String(body.company || ""));
-  if (!c) return { status: 404, body: { error: "No such company (a company in the trash isn't moved)." } };
+  const c = (await companyOf(w, String(body.company || ""))) ?? (step === "status" || step === "delete-old" ? await goneCompany(w, String(body.company || "")) : null);
+  if (!c) return { status: 404, body: { error: "No such company (a company in the trash isn't moved; once moved, its old copies can still be deleted: status, delete-old)." } };
   const to = String(body.to || "eu");
   if (to !== "eu") return { status: 400, body: { error: `Only "eu" is a region to move to.` } };
   try {
@@ -158,9 +188,12 @@ async function status(w: MoveWorld, c: Company, to: CompanyRegion): Promise<Answ
   let next: string | null = null;
   let waitMs = 0;
   if (c.region === to) {
-    if (rec?.switchedAt && !rec.rearmedAt) next = "rearm";
+    // Switched in D1, the old object not told yet (that call failed): switch
+    // again tells it; then rearm. Done only once rearm ran
+    if (hold?.state === "frozen" && rec) next = "switch";
+    else if (rec && !rec.rearmedAt && !c.gone) next = "rearm";
     const deleteAfter = rec?.switchedAt && !rec.deletedAt ? new Date(Number(rec.switchedAt) + REGION_OLD_KEEP_MS).toISOString() : null;
-    return { ...base, next, done: !next, deleteOldFrom: deleteAfter, deleted: !!rec?.deletedAt };
+    return { ...base, ...(c.gone ? { gone: true } : {}), next, done: !next, deleteOldFrom: deleteAfter, deleted: !!rec?.deletedAt };
   }
   if (c.region !== null) return { ...base, error: `The company is in the ${c.region} region.` };
   if (!hold) next = c.moving ? "abort" : "preflight";
@@ -168,6 +201,8 @@ async function status(w: MoveWorld, c: Company, to: CompanyRegion): Promise<Answ
   else if (hold.state === "moved") next = "rearm";
   else if (!c.moving) next = "freeze";
   else if (objects.listed) next = "freeze-objects";
+  // A region near visitors didn't confirm it forgot the old copy: asked again
+  else if ((rec?.near?.errors as unknown[] | undefined)?.length) next = "freeze";
   else {
     const end = waitEnds(c)!;
     if (end > w.now()) {
@@ -195,7 +230,7 @@ function summary(r: Answer): Answer {
 
 // ---------- preflight ----------
 
-async function preflight(w: MoveWorld, c: Company, to: CompanyRegion): Promise<Answer> {
+async function preflight(w: MoveWorld, c: Company, to: CompanyRegion, body: Answer): Promise<Answer> {
   const blockers: string[] = [];
   if (!w.canBeEu) blockers.push("This namespace can't hold EU objects (workerd on a dev machine has no jurisdictions).");
   if (!w.buckets) blockers.push("No EU bucket here (env.FILES is no region router).");
@@ -214,6 +249,7 @@ async function preflight(w: MoveWorld, c: Company, to: CompanyRegion): Promise<A
   if (probe) blockers.push(probe);
   const sizes = await ask(w, c, null, "sizes", { to });
   for (const b of [...(sizes.blockers ?? []), ...(sizes.cannot ?? [])]) blockers.push(String(b));
+  if (sizes.restorePoints?.length && body.dropRestorePoints !== true) blockers.push(restorePointsText(sizes.restorePoints));
   if (sizes.hostProbe && sizes.hostProbe.jurisdiction !== to) blockers.push(`An app object's EU copy says its jurisdiction is ${JSON.stringify(sizes.hostProbe.jurisdiction)}.`);
   const files = w.buckets ? await filesSizes(w, c) : null;
   if (files?.euKeys) blockers.push(`The EU bucket holds ${files.euKeys} keys of this company already (an earlier move? abort it).`);
@@ -225,7 +261,7 @@ async function preflight(w: MoveWorld, c: Company, to: CompanyRegion): Promise<A
     sizes: {
       object: sizes.counts,
       appObjects: sizes.objects,
-      files: files ? { keys: files.keys, bytes: files.bytes, byPrefix: files.byPrefix } : null
+      files: files ? { keys: files.keys, bytes: files.bytes, byPrefix: files.byPrefix, ...(files.more ? { more: true } : {}) } : null
     },
     running: { cronRuns: sizes.cronRuns, importPages: sizes.importPages, sweeps: sizes.sweeps }
   };
@@ -249,11 +285,17 @@ async function filesProbe(w: MoveWorld): Promise<string | null> {
 }
 
 async function filesSizes(w: MoveWorld, c: Company) {
-  const out = { keys: 0, bytes: 0, euKeys: 0, tooLarge: [] as string[], byPrefix: {} as Record<string, { keys: number; bytes: number }> };
+  // (more: past r2SizePages pages a prefix: "at least"; copy-files has no such limit)
+  const out = { keys: 0, bytes: 0, euKeys: 0, more: false, tooLarge: [] as string[], byPrefix: {} as Record<string, { keys: number; bytes: number }> };
   for (const prefix of prefixes(c.id)) {
     const p = { keys: 0, bytes: 0 };
     let cursor: string | undefined;
+    let pages = 0;
     do {
+      if (++pages > MOVE_STEP.r2SizePages) {
+        out.more = true;
+        break;
+      }
       const page = await w.buckets!.from.list({ prefix, cursor, limit: 1000 });
       for (const o of page.objects) {
         p.keys++;
@@ -284,7 +326,7 @@ async function drain(w: MoveWorld, c: Company, to: CompanyRegion, body: Answer):
     if (!w.buckets) return { error: "No EU bucket here (env.FILES is no region router)." };
   }
   const moveId = rec?.moveId ?? body.moveId ?? crypto.randomUUID();
-  const r = await ask(w, c, null, "drain", { moveId, to });
+  const r = await ask(w, c, null, "drain", { moveId, to, ...(body.dropRestorePoints === true ? { dropRestorePoints: true } : {}) });
   // (freeze checks again: nothing new starts while it drains)
   if (r.ready) await saveRecord(w, c, moveId, { drainedAt: w.now() });
   return { moveId, ...r };
@@ -321,6 +363,7 @@ async function copyCompany(w: MoveWorld, c: Company, to: CompanyRegion, body: An
   if (cc?.done) return { done: true };
   const end = w.now() + MOVE_STEP.stepMs;
   const imp = (step: Answer) => must(w, c, to, "import", { moveId, to, step });
+  let finishing = false;
   try {
     if (!cc?.started) {
       await imp({ phase: "begin" });
@@ -330,13 +373,14 @@ async function copyCompany(w: MoveWorld, c: Company, to: CompanyRegion, body: An
       await saveRecord(w, c, moveId, { company: cc });
     }
     while (cc!.cursor && w.now() < end) {
-      const page = await must(w, c, null, "export", { moveId, cursor: cc!.cursor, ...(Number(body.pageBytes) > 0 ? { maxBytes: Number(body.pageBytes) } : {}) });
+      const page = await must(w, c, null, "export", { moveId, cursor: cc!.cursor, ...(Number(body.pageBytes) > 0 ? { maxBytes: Math.min(Number(body.pageBytes), STORAGE_PAGE.maxBytes) } : {}) });
       if (page.rows?.length) await imp({ phase: "rows", rows: page.rows });
       if (page.kv?.length) await imp({ phase: "kv", kv: page.kv });
       cc = { ...cc!, cursor: page.cursor ?? null, pages: (cc!.pages ?? 0) + 1 };
       await saveRecord(w, c, moveId, { company: cc });
     }
     if (cc!.cursor) return { done: false, pages: cc!.pages };
+    finishing = true;
     const fin = await imp({ phase: "finish", others: cc!.others, seq: cc!.seq });
     const old = (await must(w, c, null, "counts")).counts as StorageCounts;
     const d = countsDiffer(old, fin.counts);
@@ -344,9 +388,14 @@ async function copyCompany(w: MoveWorld, c: Company, to: CompanyRegion, body: An
     await saveRecord(w, c, moveId, { company: { done: true, pages: cc!.pages, counts: fin.counts } });
     return { done: true, pages: cc!.pages, tables: Object.keys(fin.counts.tables).length, kv: fin.counts.kv };
   } catch (e) {
-    // From the start again next time (begin empties the new object)
-    await saveRecord(w, c, moveId, { company: null }).catch(() => {});
-    return { error: `copy-company: ${said(e)} (it starts over next time)` };
+    // A page: from the last page saved next time (a page imported again is
+    // the same rows: storageImport replaces them). The start or the end:
+    // from the start again (begin empties the new object)
+    if (finishing || !cc?.started) {
+      await saveRecord(w, c, moveId, { company: null }).catch(() => {});
+      return { error: `copy-company: ${said(e)} (it starts over next time)` };
+    }
+    return { error: `copy-company: ${said(e)} (it resumes next time)` };
   }
 }
 
@@ -360,7 +409,7 @@ async function copyObjects(w: MoveWorld, c: Company): Promise<Answer> {
   return r;
 }
 
-type FilesState = { begun?: boolean; p: number; after: string | null; keys: number; bytes: number; done?: boolean };
+type FilesState = { p: number; after: string | null; keys: number; bytes: number; done?: boolean };
 
 async function copyFiles(w: MoveWorld, c: Company, _to: CompanyRegion): Promise<Answer> {
   const late = waited(w, c);
@@ -372,25 +421,38 @@ async function copyFiles(w: MoveWorld, c: Company, _to: CompanyRegion): Promise<
   const ps = prefixes(c.id);
   let f: FilesState = rec.files ?? { p: 0, after: null, keys: 0, bytes: 0 };
   if (f.done) return { done: true, keys: f.keys, bytes: f.bytes };
-  if (!f.begun) {
-    // Nothing of this company is there before the move's first key
-    for (const prefix of ps) if ((await to.list({ prefix, limit: 1 })).objects.length) return { error: `The EU bucket holds keys under ${prefix} already: abort, or look at them by hand.` };
-    f = { ...f, begun: true };
-  }
+  // Each key copied unless the EU bucket has it already with the same size
+  // and etag (a copy asked again after verify found a difference, or after
+  // a step that stopped half way): so copy-files can always run again
   const end = w.now() + MOVE_STEP.stepMs;
   let copied = 0;
-  while (f.p < ps.length && w.now() < end && copied < MOVE_STEP.r2PerStep) {
-    const page = await from.list({ prefix: ps[f.p], limit: MOVE_STEP.r2Page, ...(f.after ? { startAfter: f.after } : {}), include: ["httpMetadata", "customMetadata"] } as R2ListOptions);
+  let bytes = 0;
+  let skipped = 0;
+  while (f.p < ps.length && w.now() < end && copied < MOVE_STEP.r2PerStep && bytes < MOVE_STEP.r2BytesPerStep) {
+    const opts = { prefix: ps[f.p], ...(f.after ? { startAfter: f.after } : {}) };
+    const [page, there] = await Promise.all([from.list({ ...opts, limit: MOVE_STEP.r2Page }), to.list({ ...opts, limit: 1000 })]);
+    const have = new Map(there.objects.map((o) => [o.key, o]));
     const objs = page.objects;
-    for (let i = 0; i < objs.length; i += MOVE_STEP.r2Concurrency) {
-      await Promise.all(objs.slice(i, i + MOVE_STEP.r2Concurrency).map((o) => copyKey(from, to, o.key)));
+    let i = 0;
+    for (; i < objs.length; i += MOVE_STEP.r2Concurrency) {
+      if (i && (w.now() >= end || bytes >= MOVE_STEP.r2BytesPerStep)) break;
+      const group = objs.slice(i, i + MOVE_STEP.r2Concurrency);
+      await Promise.all(
+        group.map(async (o) => {
+          const y = have.get(o.key);
+          if (y && y.size === o.size && y.etag === o.etag) return void skipped++;
+          await copyKey(from, to, o.key);
+          bytes += o.size;
+        })
+      );
+      for (const o of group) {
+        f.keys++;
+        f.bytes += o.size;
+      }
+      copied += group.length;
     }
-    for (const o of objs) {
-      f.keys++;
-      f.bytes += o.size;
-    }
-    copied += objs.length;
-    if (page.truncated && objs.length) f.after = objs[objs.length - 1].key;
+    if (i < objs.length) f.after = objs[i - 1].key;
+    else if (page.truncated && objs.length) f.after = objs[objs.length - 1].key;
     else f = { ...f, p: f.p + 1, after: null };
     await saveRecord(w, c, rec.moveId, { files: f });
   }
@@ -398,7 +460,7 @@ async function copyFiles(w: MoveWorld, c: Company, _to: CompanyRegion): Promise<
     f = { ...f, done: true };
     await saveRecord(w, c, rec.moveId, { files: f });
   }
-  return { done: !!f.done, keys: f.keys, bytes: f.bytes };
+  return { done: !!f.done, keys: f.keys, bytes: f.bytes, ...(skipped ? { skipped } : {}) };
 }
 
 /** One key into the other bucket: its body, content headers and own
@@ -424,16 +486,38 @@ async function verify(w: MoveWorld, c: Company, to: CompanyRegion): Promise<Answ
   if (!rec) return { error: "No move." };
   const moveId = rec.moveId as string;
   if (!rec.company?.done || !rec.files?.done) return { error: "Copy first (copy-company, copy-objects, copy-files)." };
-  let v = (rec.verify ?? {}) as { company?: boolean; objects?: boolean; files?: FilesState };
-  // The company object
+  let v = (rec.verify ?? {}) as { company?: boolean; counted?: boolean; sums?: { old: ChecksumCursor | null; new: ChecksumCursor | null }; objects?: boolean; files?: FilesState };
+  // The company object: its counts, then a checksum of every table and the
+  // keys (a value changed to one of the same length after its page was
+  // copied: a call that was inside the object when it froze)
   if (!v.company) {
-    const [a, b] = await Promise.all([must(w, c, null, "counts"), must(w, c, to, "counts")]);
-    const d = countsDiffer(a.counts, b.counts);
-    if (d.length) {
+    const again = async (why: string) => {
       await saveRecord(w, c, moveId, { company: null, verify: null });
-      return { error: `The company object's copy differs (copied again next time): ${d.slice(0, 10).join("; ")}` };
+      return { error: `The company object's copy differs (copied again next time): ${why}` };
+    };
+    if (!v.counted) {
+      const [a, b] = await Promise.all([must(w, c, null, "counts"), must(w, c, to, "counts")]);
+      const d = countsDiffer(a.counts, b.counts);
+      if (d.length) return again(d.slice(0, 10).join("; "));
+      v = { ...v, counted: true };
     }
-    v = { ...v, company: true };
+    const end = w.now() + MOVE_STEP.stepMs;
+    let sums = v.sums ?? { old: null, new: null };
+    for (;;) {
+      const [a, b] = await Promise.all([must(w, c, null, "checksum", { cursor: sums.old }), must(w, c, to, "checksum", { cursor: sums.new })]);
+      if (!a.cursor !== !b.cursor) return again("the checksums' lengths differ");
+      if (!a.cursor) {
+        const d = checksumsDiffer(a.sums, b.sums);
+        if (d.length) return again(`checksums of ${d.slice(0, 10).join(", ")}`);
+        break;
+      }
+      sums = { old: a.cursor, new: b.cursor };
+      if (w.now() >= end) {
+        await saveRecord(w, c, moveId, { verify: { ...v, sums } });
+        return { done: false, step: "the company object's checksum" };
+      }
+    }
+    v = { ...v, company: true, sums: undefined };
     await saveRecord(w, c, moveId, { verify: v });
   }
   // Every app object, on both sides
@@ -485,37 +569,52 @@ async function verify(w: MoveWorld, c: Company, to: CompanyRegion): Promise<Answ
 /** Two listed pages of the same prefix: what differs (empty: the same). */
 export function filesDiffer(a: R2Object[], b: R2Object[]): string[] {
   const out: string[] = [];
-  const n = Math.max(a.length, b.length);
-  for (let i = 0; i < n; i++) {
-    const x = a[i];
-    const y = b[i];
-    if (!x || !y || x.key !== y.key) {
-      out.push(`${x?.key ?? "(none)"} / ${y?.key ?? "(none)"}`);
-      break;
-    }
-    if (x.size !== y.size) out.push(`${x.key}: ${x.size} bytes, the copy ${y.size}`);
+  const there = new Map(b.map((o) => [o.key, o]));
+  const here = new Set(a.map((o) => o.key));
+  for (const x of a) {
+    const y = there.get(x.key);
+    if (!y) out.push(`${x.key}: not in the copy`);
+    else if (x.size !== y.size) out.push(`${x.key}: ${x.size} bytes, the copy ${y.size}`);
     else if (/^[0-9a-f]{32}$/i.test(x.etag) && x.etag !== y.etag) out.push(`${x.key}: MD5 ${x.etag}, the copy ${y.etag}`);
   }
+  for (const y of b) if (!here.has(y.key)) out.push(`${y.key}: only in the copy`);
   return out;
 }
 
 // ---------- switch, rearm ----------
 
 async function switchRegion(w: MoveWorld, c: Company, to: CompanyRegion): Promise<Answer> {
-  if (c.region === to) return { ok: true, already: true };
+  if (c.region === to) {
+    // Switched in D1 already; the old object still frozen when the call
+    // telling it failed: told now (then rearm runs)
+    const st = await ask(w, c, null, "status");
+    const rec = st.record as Answer | null;
+    if (st.hold?.state === "frozen" && rec) {
+      const at = Number(rec.switchingAt) || w.now();
+      await must(w, c, null, "switched", { moveId: rec.moveId, at });
+      return { ok: true, switchedAt: new Date(at).toISOString(), told: true };
+    }
+    return { ok: true, already: true };
+  }
   const late = waited(w, c);
   if (late) return late;
   const st = await ask(w, c, null, "status");
   const rec = st.record as Answer | null;
   if (!rec?.verifiedAt) return { error: "Not verified: run verify." };
+  // Every region near visitors forgot the old copy's records (a region that
+  // didn't: freeze asks them again). The new copy's numbers are higher
+  // anyway (near), so this is the second guard
+  const near = rec.near as { errors?: string[] } | undefined;
+  if (near?.errors?.length) return { error: `Regions near visitors didn't confirm they forgot the old copy: ${near.errors.slice(0, 5).join("; ")}. Run freeze again (it asks them again), then switch.` };
   const left = Object.entries((st.objects ?? {}) as Record<string, number>).filter(([s, n]) => n && !["verified", "skip"].includes(s));
   if (left.length) return { error: `App objects not verified: ${left.map(([s, n]) => `${n} ${s}`).join(", ")}.` };
   const moveId = rec.moveId as string;
   // The new object's own copies' bookkeeping starts empty
   await must(w, c, to, "near", { moveId, to });
+  const at = w.now();
+  await saveRecord(w, c, moveId, { switchingAt: at });
   const r = await w.db.prepare(`UPDATE "company" SET region = ?, region_moving_at = NULL WHERE id = ? AND region IS NULL AND region_moving_at IS NOT NULL`).bind(to, c.id).run();
   if (!r.meta?.changes) throw new Error("The row didn't change (moved or aborted meanwhile?).");
-  const at = w.now();
   await must(w, c, null, "switched", { moveId, at });
   return { ok: true, switchedAt: new Date(at).toISOString() };
 }
@@ -565,24 +664,32 @@ async function abort(w: MoveWorld, c: Company, to: CompanyRegion): Promise<Answe
 
 async function deleteOld(w: MoveWorld, c: Company, to: CompanyRegion): Promise<Answer> {
   if (c.region !== to || c.moving) return { error: "Not moved: delete-old only runs after the switch." };
+  // (a company in the trash or deleted: its old copies go all the same)
   const rec = await recordOf(w, c);
   if (!rec?.switchedAt) return { error: "No move's switch recorded in the old object." };
   if (rec.deletedAt) return { done: true };
-  if (!rec.rearmedAt) return { error: "Re-arm first (rearm)." };
+  if (!rec.rearmedAt && !c.gone) return { error: "Re-arm first (rearm)." };
   const from = Number(rec.switchedAt) + REGION_OLD_KEEP_MS;
   if (w.now() < from) return { error: `The old copies stay until ${new Date(from).toISOString()} (a day after the switch).` };
   if (!w.buckets) return { error: "No EU bucket here (env.FILES is no region router)." };
   const moveId = rec.moveId as string;
-  // The old keys: none written after the switch (that would be a write
-  // nothing copied: an isolate that still had the old place); then deleted
+  // The old keys: one written after the freeze began (a write the copy
+  // may have missed: between its list and the switch, or an isolate that
+  // still had the old place) must be in the EU copy as it is; then deleted
+  const since = Number(rec.frozenAt) || Number(rec.startedAt) || 0;
   const end = w.now() + MOVE_STEP.stepMs;
   for (const prefix of prefixes(c.id)) {
     for (;;) {
       if (w.now() > end) return { done: false, step: "deleting the old files" };
       const page = await w.buckets.from.list({ prefix, limit: 1000 });
       if (!page.objects.length) break;
-      const lateKeys = page.objects.filter((o) => o.uploaded.getTime() > Number(rec.switchedAt));
-      if (lateKeys.length) return { error: `Old keys written after the switch (not in the EU copy): ${lateKeys.slice(0, 10).map((o) => o.key).join(", ")}. Copy them by hand, then run delete-old again.` };
+      const lateKeys: string[] = [];
+      for (const o of page.objects) {
+        if (o.uploaded.getTime() <= since) continue;
+        const y = await w.buckets.to.head(o.key);
+        if (!y || y.size !== o.size || y.etag !== o.etag) lateKeys.push(o.key);
+      }
+      if (lateKeys.length) return { error: `Old keys written after the freeze that the EU copy doesn't have as they are: ${lateKeys.slice(0, 10).join(", ")}. Copy them by hand (or delete them if the EU copy is newer), then run delete-old again.` };
       await w.buckets.from.delete(page.objects.map((o) => o.key));
     }
   }
@@ -593,7 +700,7 @@ async function deleteOld(w: MoveWorld, c: Company, to: CompanyRegion): Promise<A
 
 const STEPS: Record<RegionMoveStepName, Step> = {
   status: (w, c, to) => status(w, c, to),
-  preflight: (w, c, to) => preflight(w, c, to),
+  preflight,
   drain,
   freeze,
   "freeze-objects": (w, c) => freezeObjects(w, c),

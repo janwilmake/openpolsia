@@ -188,7 +188,7 @@ import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email
 import { pruneMailRecord } from "./capabilities/email/mail-record";
 import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
-import { companyDo } from "./platform/company-region";
+import { CompanyMovingError, companyDo } from "./platform/company-region";
 
 export type { Env } from "./platform/types";
 
@@ -1526,13 +1526,21 @@ const worker = {
       return;
     }
     const mail = await fromCloudflare(message);
+    // The company is moving to another region (CompanyMovingError): never
+    // setReject (a permanent 5xx: a bounce). The error goes up, and Email
+    // Routing answers a temporary 4xx: the sender tries again later
+    const moving = (e: unknown) => {
+      // (from the company object itself the class is lost: its message counts)
+      if (e instanceof CompanyMovingError || /being moved to another region|old copy of a company/.test(String((e as Error)?.message))) console.log("inbound mail: company moving, temporary failure", company.id);
+      throw e;
+    };
     if (replyTag) {
-      console.log("owner reply:", await handleOwnerReply(env, company, mail, replyTag));
+      console.log("owner reply:", await handleOwnerReply(env, company, mail, replyTag).catch(moving));
       return;
     }
     let founder: boolean | "error" = "error";
     try {
-      founder = (await handleInboundMail(env, company, mail, { waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined })).fromFounder;
+      founder = (await handleInboundMail(env, company, mail, { waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined }).catch(moving)).fromFounder;
     } finally {
       // Which authentication headers Email Routing writes (no addresses,
       // only whether each is by mx.cloudflare.net): the founder check needs

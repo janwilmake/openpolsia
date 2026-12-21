@@ -506,8 +506,13 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const target = await companyOfCall(env, request, url);
     await audit(env, actor, request, target?.id ?? null);
     const step = path.slice("/admin/api/region-move/".length);
-    const res = await (await late()).handleRegionMoveAdmin(request, env, url, target?.body ?? null);
-    if (target && ran(res)) await companyAdminAudit(env, actor, target, request, `region move: ${step.slice(0, 40)}`, step === "status" || step === "preflight");
+    // (no live row: a company in the trash or deleted, its old copies; the body all the same)
+    const body = target?.body ?? (Number(request.headers.get("content-length") || 0) <= 100_000 ? jsonObject(await request.clone().text().catch(() => "")) : null);
+    const res = await (await late()).handleRegionMoveAdmin(request, env, url, body);
+    // One line per step in the company's activity: when it finished (not
+    // each "not done yet" answer of a step the script asks again), never status
+    const out = step === "status" || !target || !ran(res) ? null : ((await res.clone().json().catch(() => ({}))) as Record<string, unknown>);
+    if (target && out && out.done !== false && !out.left) await companyAdminAudit(env, actor, target, request, `region move: ${step.slice(0, 40)}`, step === "preflight");
     return res;
   }
 

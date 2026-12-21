@@ -29,7 +29,8 @@
 // objects' list) before the answer.
 import type { Env } from "./types";
 import { REGION_MOVE_PREFIX, REGION_MOVE_STATE, REGION_MOVE_WAIT_MS, type CompanyRegion, type RegionMoveHold } from "./company-region";
-import { REGION_MOVE_MARK, REGION_MOVE_TABLE, countsDiffer, emptyStorage, storageCounts, storageExport, storageHasData, storageImport, storageSchema, type ImportStep, type MoveStorage, type StorageCounts, type StorageCursor } from "./region-move-storage";
+import { REGION_MOVE_MARK, REGION_MOVE_TABLE, countsDiffer, emptyStorage, storageChecksum, storageCounts, storageExport, storageHasData, storageImport, storageSchema, type ChecksumCursor, type ImportStep, type MoveStorage, type StorageCounts, type StorageCursor } from "./region-move-storage";
+import { BACKUP_LIMITS } from "../capabilities/hosting/app-scripts";
 import { hostOp, hostStub, type AppHostStub } from "../capabilities/hosting/app-host";
 import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER } from "../capabilities/hosting/runtime-api";
 import type { AppEnv, HostSpec, SandboxCode } from "../capabilities/hosting/app-serve";
@@ -50,7 +51,9 @@ export const OBJECT_MOVE = {
   /** A page between two app objects (the wrapper caps it at 8 MB) */
   pageBytes: 2_000_000,
   /** A region told to forget the company has this long */
-  regionMs: 2_000
+  regionMs: 2_000,
+  /** A drain that hasn't ended by then is undone (its crons on again) */
+  drainMaxMs: 30 * 60_000
 };
 
 export interface RegionMoveObjectHost {
@@ -141,6 +144,12 @@ export async function regionMoveStep(h: RegionMoveObjectHost, op: string, input:
     for (const r of rows()) out[r.status] = (out[r.status] || 0) + 1;
     return out;
   };
+  /** The drain undone: no hold, no record, its alarm at once (what came due) */
+  const undoDrain = async () => {
+    await h.ctx.storage.delete(REGION_MOVE_RECORD);
+    await h.setHold(null);
+    await h.ctx.storage.setAlarm(Date.now() + 1000);
+  };
 
   switch (op) {
     // ---------- Either copy ----------
@@ -158,6 +167,8 @@ export async function regionMoveStep(h: RegionMoveObjectHost, op: string, input:
     }
     case "counts":
       return { counts: await storageCounts(st) };
+    case "checksum":
+      return (await storageChecksum(st, (input.cursor as ChecksumCursor | null) ?? null)) as unknown as Answer;
 
     // ---------- The old copy ----------
     case "status":
@@ -201,16 +212,25 @@ export async function regionMoveStep(h: RegionMoveObjectHost, op: string, input:
         const to = input.to as CompanyRegion;
         if (to !== "eu" || h.region === to) return { error: `Can't move this object to ${JSON.stringify(to)}.` };
         // What stops a move stops it before anything changes (its crons go on)
-        const first = h.hasApps() ? h.apps().check().blockers : [];
-        if (first.length) return { error: first.join(" ") };
+        const first = h.hasApps() ? h.apps().check() : null;
+        if (first?.blockers.length) return { error: first.blockers.join(" ") };
+        if (first?.restorePoints.length && input.dropRestorePoints !== true) return { error: restorePointsText(first.restorePoints) };
         await saveRecord({ moveId, to, startedAt: Date.now() });
         await h.setHold({ state: "draining", to, moveId });
       }
       const apps = h.hasApps() ? h.apps() : null;
       // Objects of deleted apps: swept now (here they are in the old region)
       if (apps) h.ctx.waitUntil(apps.sweep().catch((e: unknown) => console.error("region move: sweep", said(e))));
-      const check = apps ? apps.check() : { blockers: [], cronRuns: 0, importPages: 0, sweeps: 0 };
-      return { ...check, ready: !check.blockers.length && !check.cronRuns && !check.importPages && !check.sweeps };
+      const check = apps ? apps.check() : { blockers: [], cronRuns: 0, importPages: 0, sweeps: 0, restorePoints: [] };
+      const ready = !check.blockers.length && !check.cronRuns && !check.importPages && !check.sweeps;
+      // Not drained in time (or something now stops the move): undone, so
+      // the company's crons don't stay off with nobody watching
+      const since = (await record())?.startedAt ?? Date.now();
+      if (!ready && (check.blockers.length || Date.now() - since > OBJECT_MOVE.drainMaxMs)) {
+        await undoDrain();
+        return { ...check, ready: false, error: `${check.blockers.length ? check.blockers.join(" ") : `Not drained within ${OBJECT_MOVE.drainMaxMs / 60_000} minutes`}: the drain is undone (crons and imports on again). Run the move again later.` };
+      }
+      return { ...check, ready };
     }
     case "freeze": {
       const r = await record();
@@ -246,11 +266,13 @@ export async function regionMoveStep(h: RegionMoveObjectHost, op: string, input:
       })();
       const errors: string[] = [];
       await Promise.all(
-        regions.map((region) =>
-          within(regionStub(h.env, companyId, region).forget(), OBJECT_MOVE.regionMs).catch((e) => {
+        regions.map(async (region) => {
+          try {
+            await within(regionStub(h.env, companyId, region).forget(), OBJECT_MOVE.regionMs);
+          } catch (e) {
             errors.push(`${region}: ${said(e)}`);
-          })
-        )
+          }
+        })
       );
       await dropCopies(h.env, companyId).catch((e) => errors.push(`copies: ${said(e)}`));
       const now = (await record())!;
@@ -357,20 +379,22 @@ export async function regionMoveStep(h: RegionMoveObjectHost, op: string, input:
       const end = Date.now() + OBJECT_MOVE.stepMs;
       for (const o of rows("status NOT IN ('back', 'skip') LIMIT ?", OBJECT_MOVE.batch)) {
         if (Date.now() > end) break;
-        // The new copy goes (nothing reaches it: the row says moving), the
-        // old one is as before. (Not frozen yet: no copy was begun.)
-        if (o.status !== "listed") await newHost(h.env, companyId, o, hold.to).regionMove("wipe");
+        // The new copy goes (nothing reaches it: the row says moving), its
+        // row in app_host_object too; the old one is as before (its alarm:
+        // the one kept here, else the one it kept itself)
+        const copy = newHost(h.env, companyId, o, hold.to);
+        await copy.regionMove("wipe");
+        const id = (copy as unknown as { id?: { toString(): string } }).id?.toString();
+        if (id) await h.env.DB?.prepare("DELETE FROM app_host_object WHERE object_id = ?").bind(id).run().catch(() => null);
         await oldHost(h.env, companyId, o).regionMove("arm", { alarm: o.alarm_at });
         sql.exec(`UPDATE ${REGION_MOVE_TABLE} SET status = 'back' WHERE id = ?`, o.id);
       }
       const left = rows("status NOT IN ('back', 'skip')").length;
       if (left) return { left, objects: byStatus() };
       if (hasTable()) sql.exec(`DROP TABLE ${REGION_MOVE_TABLE}`);
-      await h.ctx.storage.delete(REGION_MOVE_RECORD);
-      await h.setHold(null);
       // Its alarm at once: the handler runs what came due meanwhile (crons
       // the drain held back) and sets the next
-      await h.ctx.storage.setAlarm(Date.now() + 1000);
+      await undoDrain();
       return { ok: true, left: 0 };
     }
     case "delete-old": {
@@ -410,9 +434,14 @@ export async function regionMoveStep(h: RegionMoveObjectHost, op: string, input:
       // Before the switch: its copies' bookkeeping starts empty (the
       // regions and KV were emptied at the freeze)
       if (h.region !== input.to || (await h.ctx.storage.get(REGION_MOVE_MARK)) !== moveId) return { error: "Not this move's new copy." };
-      for (const t of ["app_region", "app_near", "app_near_owed", "app_code_old"]) {
+      // app_near keeps each record's number, one up with no stamp: the new
+      // object's next record is newer than any a region still holds from
+      // the old one (a region that didn't hear the forget, a push that came
+      // after it), so a region takes the new one at its next ask. The
+      // restore points stayed in the old app objects: none here
+      for (const q of ["DELETE FROM app_region", "DELETE FROM app_near_owed", "DELETE FROM app_code_old", "UPDATE app_near SET n = n + 1, stamp = '', code = NULL, files = NULL", "UPDATE app_script_run SET backup_id = NULL WHERE backup_id IS NOT NULL"]) {
         try {
-          sql.exec(`DELETE FROM ${t}`);
+          sql.exec(q);
         } catch {
           // (no such table: no apps near visitors)
         }
@@ -445,9 +474,26 @@ export interface MoveApps {
   /** The key in its AppHosts' names (HostRef.key); null: the app is gone */
   key(app: string, incarnation: string): string | null;
   /** What stops a move (sentences), and what still runs */
-  check(now?: number): { blockers: string[]; cronRuns: number; importPages: number; sweeps: number };
+  check(now?: number): { blockers: string[]; cronRuns: number; importPages: number; sweeps: number; restorePoints: RestorePoint[] };
   /** Objects of deleted apps wiped now (in the old region) */
   sweep(): Promise<unknown>;
+}
+
+/** A production script run whose restore point can still be put back */
+export interface RestorePoint {
+  app: string;
+  run: string;
+  startedAt: string;
+}
+
+/** Restore points live in the app's database next to its tables
+ *  (_openpolsia_backup*), which the wrapper's move ops don't copy: after the
+ *  move they can't be put back. */
+export function restorePointsText(points: RestorePoint[]): string {
+  return `${points.length} restore point(s) of production scripts can still be put back (${points
+    .slice(0, 5)
+    .map((p) => `${p.app}: run ${p.run} of ${p.startedAt}`)
+    .join("; ")}); the move doesn't copy them, so after it they can't. Wait until they are ${BACKUP_LIMITS.maxAgeDays} days old, or move anyway with dropRestorePoints (the script's --drop-restore-points).`;
 }
 
 /** CompanyApps' own members the move reads (TypeScript-private there; this
@@ -505,8 +551,17 @@ export function moveApps(apps: CompanyApps): MoveApps {
       if (retired) blockers.push(`${retired} old database copies (retired facets of the company object) aren't deleted yet: the move doesn't copy them. Wait until they are (sweepRetiredFacets).`);
       const moving = [...x.moveOut.moving.keys()].filter((name) => x.moveOut.isMoving(name));
       if (moving.length || x.moveOut.jobNextAt() != null) blockers.push(`An app is moving to another company (${moving.join(", ") || "a background move"}): wait until it is done.`);
+      let restorePoints: RestorePoint[] = [];
+      try {
+        restorePoints = (x.sql
+          .exec("SELECT app, id, started_at FROM app_script_run WHERE env = 'production' AND ok = 1 AND backup_id IS NOT NULL AND restored_at IS NULL AND started_at > ? ORDER BY started_at DESC", new Date(now - BACKUP_LIMITS.maxAgeDays * 86400_000).toISOString())
+          .toArray() as any[]).map((r) => ({ app: String(r.app), run: String(r.id), startedAt: String(r.started_at) }));
+      } catch {
+        // (no scripts ever ran)
+      }
       return {
         blockers,
+        restorePoints,
         cronRuns: one("SELECT COUNT(*) AS n FROM app_cron_run WHERE ok IS NULL AND started_at > ?", now - CRON_LIMITS.timeoutMs - CRON_LIMITS.graceMs),
         importPages: one("SELECT COUNT(*) AS n FROM app_import_page WHERE lease IS NOT NULL AND lease_until > ?", now),
         sweeps: one("SELECT COUNT(*) AS n FROM app_object_sweep")

@@ -232,14 +232,21 @@ export async function storageExport(s: MoveStorage, cursor: StorageCursor, maxBy
       continue;
     }
     if (cur.phase === "kv") {
+      // (up to maxBytes here too: a value may be 2 MB, a page of them past
+      // what one RPC carries; the next page starts after the last key sent)
       const page = await s.list(cur.kv === null ? { limit: STORAGE_PAGE.keys } : { startAfter: cur.kv, limit: STORAGE_PAGE.keys });
+      let all = true;
       for (const [k, v] of page) {
+        if (bytes >= maxBytes) {
+          all = false;
+          break;
+        }
         cur.kv = k;
         if (k.startsWith(REGION_MOVE_PREFIX)) continue;
         out.kv.push([k, v]);
         bytes += k.length * 2 + approxSize(v);
       }
-      if (page.size < STORAGE_PAGE.keys) cur.phase = "done";
+      if (all && page.size < STORAGE_PAGE.keys) cur.phase = "done";
       continue;
     }
   }
@@ -295,7 +302,9 @@ export async function storageImport(s: MoveStorage, step: ImportStep): Promise<{
       } catch {}
       for (const page of step.rows) {
         const cols = (page.rowid ? ["rowid"] : []).concat(page.cols);
-        const stmt = `INSERT INTO ${q(page.table)} (${cols.map((c) => (c === "rowid" && page.rowid ? "rowid" : q(c))).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`;
+        // OR REPLACE: a page imported again (a step that failed after it, asked
+        // again) is the same rows, not an error
+        const stmt = `INSERT OR REPLACE INTO ${q(page.table)} (${cols.map((c) => (c === "rowid" && page.rowid ? "rowid" : q(c))).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`;
         for (const row of page.rows) {
           s.sql.exec(stmt, ...row);
           n++;
@@ -345,4 +354,100 @@ export async function emptyStorage(s: MoveStorage): Promise<void> {
     } catch {}
   });
   await s.deleteAll();
+}
+
+// ---------- A checksum of the data ----------
+//
+// Counts (rows, bytes) don't see a value changed to one of the same length;
+// a checksum per table and of the keys does. Paged (the cursor carries the
+// running sums), so a large object takes several calls. Two 32-bit FNV-1a
+// lanes over each value's type and content, in rowid (or primary key)
+// order: the same on both sides, as the rowids are.
+
+export interface ChecksumCursor {
+  t: number;
+  /** rowid of the last row summed, or the rows done (WITHOUT ROWID) */
+  after: number | null;
+  kv: string | null;
+  sums: Record<string, string>;
+  lanes: [number, number];
+}
+
+const FNV = 0x01000193;
+function feed(lanes: [number, number], text: string): void {
+  let [a, b] = lanes;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, FNV) >>> 0;
+    b = Math.imul(b ^ ((c * 31 + i) & 0xffff), FNV) >>> 0;
+  }
+  lanes[0] = a;
+  lanes[1] = b;
+}
+function cell(v: unknown): string {
+  if (v === null || v === undefined) return "\u0000N";
+  if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) {
+    const u = v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    let t = "\u0000B" + u.length + ":";
+    for (let i = 0; i < u.length; i++) t += String.fromCharCode(u[i]);
+    return t;
+  }
+  if (typeof v === "string") return "\u0000S" + v.length + ":" + v;
+  if (v instanceof Date) return "\u0000D" + v.getTime();
+  if (v instanceof Map) return "\u0000M" + [...v].map(([k, x]) => cell(k) + cell(x)).join("");
+  if (v instanceof Set) return "\u0000E" + [...v].map(cell).join("");
+  if (Array.isArray(v)) return "\u0000A" + v.length + ":" + v.map(cell).join("");
+  if (typeof v === "object") return "\u0000O" + Object.keys(v as object).sort().map((k) => cell(k) + cell((v as any)[k])).join("");
+  return "\u0000" + typeof v + String(v);
+}
+const START: [number, number] = [0x811c9dc5, 0x2c9277b5];
+
+/** The next part of the checksum (null cursor: from the start); done:
+ *  sums has a sum per table and "kv" for the keys. */
+export async function storageChecksum(s: MoveStorage, cursor: ChecksumCursor | null, maxRows = 5000): Promise<{ cursor: ChecksumCursor | null; sums: Record<string, string> }> {
+  const tables = objects(s.sql)
+    .filter((o) => o.type === "table")
+    .map((o) => ({ name: o.name, cols: columns(s.sql, o.name), rowid: !withoutRowid(o.sql) }))
+    .sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+  const c: ChecksumCursor = cursor ? JSON.parse(JSON.stringify(cursor)) : { t: 0, after: null, kv: null, sums: {}, lanes: [...START] };
+  let left = maxRows;
+  while (left > 0 && c.t < tables.length) {
+    const t = tables[c.t];
+    const cols = t.cols.map(q).join(", ") || "*";
+    const n = Math.min(left, 500);
+    const list = t.rowid
+      ? s.sql.exec(`SELECT rowid AS __move_rid, ${cols} FROM ${q(t.name)}${c.after === null ? "" : " WHERE rowid > ?"} ORDER BY rowid LIMIT ${n}`, ...(c.after === null ? [] : [c.after])).toArray()
+      : s.sql.exec(`SELECT ${cols} FROM ${q(t.name)} ORDER BY ${t.cols.map((_, i) => i + 1).join(", ") || "1"} LIMIT ${n} OFFSET ${Number(c.after || 0)}`).toArray();
+    for (const r of list) {
+      let row = t.rowid ? cell(r.__move_rid) : "";
+      for (const k of t.cols) row += cell(r[k]);
+      feed(c.lanes, row);
+      c.after = t.rowid ? Number(r.__move_rid) : Number(c.after || 0) + 1;
+    }
+    left -= list.length;
+    if (list.length < n) {
+      c.sums[t.name] = c.lanes.map((x) => x.toString(16).padStart(8, "0")).join("");
+      c.lanes = [...START];
+      c.t++;
+      c.after = null;
+    }
+  }
+  while (left > 0 && c.t >= tables.length) {
+    const page = await s.list(c.kv === null ? { limit: 128 } : { startAfter: c.kv, limit: 128 });
+    for (const [k, v] of page) {
+      c.kv = k;
+      if (!k.startsWith(REGION_MOVE_PREFIX)) feed(c.lanes, cell(k) + cell(v));
+    }
+    left -= page.size || 1;
+    if (page.size < 128) {
+      c.sums.kv = c.lanes.map((x) => x.toString(16).padStart(8, "0")).join("");
+      return { cursor: null, sums: c.sums };
+    }
+  }
+  return { cursor: c, sums: c.sums };
+}
+
+/** Two finished checksums: the tables (or "kv") that differ. */
+export function checksumsDiffer(a: Record<string, string>, b: Record<string, string>): string[] {
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => a[k] !== b[k]).sort();
 }
