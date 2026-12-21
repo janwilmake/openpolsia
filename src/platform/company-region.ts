@@ -22,7 +22,7 @@
 //   old, else an error.
 // The list wins over what one row said: a move (region_moving_at) shows on
 // it within 60 s, unless D1 can't be read (an earlier list is used, then:
-// the old object itself must refuse a moved company, step 2). Can't know:
+// the old object itself refuses a moved company: its hold, region-move.ts). Can't know:
 // the call fails. Never a guess.
 //
 // Why "no row" is never copied and kept here only 5 s: a company made after
@@ -52,10 +52,10 @@ export const REGION_NO_ROW_MS = 5_000;
 /** How old a copy of the colo's may be to be used: well within a move's
  *  wait (REGION_LIST_MAX_AGE_MS + REGION_QUERY_TIMEOUT_MS) */
 export const REGION_COPY_MAX_AGE_MS = REGION_LIST_TTL_MS;
-/** How long a move (step 2) waits after setting region_moving_at before it
+/** How long a move (region-move.ts) waits after setting region_moving_at before it
  *  copies anything: by then every list an isolate goes by and every copy it
  *  takes was read after it (the oldest either may be, a query's time, and a
- *  margin). Step 2's move uses this, not its own number. */
+ *  margin). The move uses this, not its own number. */
 export const REGION_MOVE_WAIT_MS = Math.max(REGION_LIST_MAX_AGE_MS, REGION_COPY_MAX_AGE_MS) + REGION_QUERY_TIMEOUT_MS + 5_000;
 /** Companies known here to be in the default region (then cleared) */
 const MAX_KNOWN = 50_000;
@@ -379,6 +379,36 @@ export function companyDo(env: CompanyDoEnv, companyId: string): DurableObjectSt
       };
     }
   }) as DurableObjectStub;
+}
+
+/** A company's object in one region, as it is: only for the region move
+ *  (region-move.ts, operator only), which reaches the old copy and the new
+ *  one while the row says the company moves (companyDo refuses then). Every
+ *  other caller goes through companyDo. */
+export function companyDoIn(env: { COMPANY_DO: DurableObjectNamespace }, companyId: string, region: CompanyRegion | null): DurableObjectStub {
+  const ns = region ? inRegion(env.COMPANY_DO, region) : env.COMPANY_DO;
+  return ns.get(ns.idFromName(companyId));
+}
+
+/** The region move's keys in a company object's own storage (KV): never
+ *  copied to the new object, and kept in the old one after it moved. */
+export const REGION_MOVE_PREFIX = "regionMove:";
+/** The move's state in the old object (region-move-object.ts). While it
+ *  says "frozen" or "moved", the object refuses every call but the move's
+ *  own (CompanyDO.regionGate): it is the old copy. "draining": it works,
+ *  but starts no cron runs or import pages. */
+export const REGION_MOVE_STATE = REGION_MOVE_PREFIX + "state";
+export interface RegionMoveHold {
+  state: "draining" | "frozen" | "moved";
+  to: CompanyRegion;
+  moveId: string;
+}
+
+/** Why the old copy of a moving or moved company refuses a call. */
+export function movedAwayError(companyId: string, hold: RegionMoveHold): Error {
+  return hold.state === "moved"
+    ? new Error(`This is the old copy of a company (${companyId}) that moved to the ${hold.to} region: refused. Try again: the next call reaches the new one.`)
+    : new CompanyMovingError(companyId);
 }
 
 /** The company object's check of itself (CompanyDO.regionGate, before every

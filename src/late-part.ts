@@ -38,6 +38,10 @@ export { founderCard } from "./platform/founder-cards";
 // The texts of a budget alert (company-do.ts budgetAlert: once a month at most)
 export { budgetAlertText, payerAlertText } from "./platform/budget-alert";
 export { runMoveStep } from "./platform/move-steps";
+// The region move's steps in a company's object (CompanyDO.regionMove)
+export { companyRegionMove } from "./platform/region-move-object";
+// The region move's admin steps (admin.ts)
+export { handleRegionMoveAdmin } from "./platform/region-move";
 export { moveJobOf } from "./capabilities/hosting/app-move-job";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
 export { noticeEvent, noticeTag } from "./platform/notices";

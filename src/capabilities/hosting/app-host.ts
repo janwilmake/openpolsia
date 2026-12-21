@@ -92,7 +92,7 @@ import {
   type SandboxCode,
   type SandboxExports
 } from "./app-serve";
-import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, USERS_DOMAIN_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS, KV_CLASS, D1_CLASS } from "./runtime-api";
+import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, USERS_DOMAIN_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, QUEUE_CLASS, KV_CLASS, D1_CLASS } from "./runtime-api";
 import { parseLogHeader } from "./app-logs";
 import { storeSandbox } from "./app-stores";
 import { codeId, nearCode, nearOn, type BuiltCode } from "./app-copies";
@@ -225,17 +225,31 @@ export function hostStub(env: Pick<Env, "APP_HOST">, spec: Pick<HostSpec, "compa
   return ns.get(ns.idFromName(hostName(spec, cls, name))) as unknown as AppHostStub;
 }
 
+/** How an operation runs (AppHost.op). copy: a region move's import of
+ *  the object's own data (region-move-object.ts), also into an object a
+ *  free company may only read. */
+export interface HostOpOptions {
+  code?: SandboxCode;
+  bare?: boolean;
+  script?: boolean;
+  copy?: boolean;
+}
+
+/** The region move's steps on one AppHost (AppHost.regionMove). */
+export type HostMoveOp = "probe" | "out" | "arm" | "wipe";
+
 /** What callers use of an AppHost stub. `op` only through hostOp (a
  *  request by RPC can't carry an AbortSignal). */
 export interface AppHostStub {
   fetch(request: Request): Promise<Response>;
-  op(spec: HostSpec, request: Request, opts?: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response>;
+  op(spec: HostSpec, request: Request, opts?: HostOpOptions): Promise<Response>;
   call(spec: HostSpec, method: string, args: unknown[], timed?: boolean): Promise<unknown>;
   alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null>;
   abortApp(reason: string): Promise<void>;
   destroy(incarnation: string): Promise<boolean>;
   freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }>;
   unfreeze(): Promise<void>;
+  regionMove(op: HostMoveOp, arg?: { to?: string; alarm?: number | null }): Promise<Record<string, unknown>>;
 }
 
 /** A request with the spec header added (and any internal header a
@@ -276,7 +290,7 @@ export function rpcRequest(request: Request): Request {
 
 /** An operation on an AppHost (AppHost.op, by RPC): every caller goes
  *  through here, so no request reaches RPC with a signal (rpcRequest). */
-export function hostOp(stub: AppHostStub, spec: HostSpec, request: Request, opts?: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response> {
+export function hostOp(stub: AppHostStub, spec: HostSpec, request: Request, opts?: HostOpOptions): Promise<Response> {
   return stub.op(spec, rpcRequest(request), opts);
 }
 
@@ -286,6 +300,14 @@ function tooManyBusy(text: string): Response {
   res.headers.set("Retry-After", "5");
   return res;
 }
+
+/** A visit that reached a region move's old copy (an old record): the next
+ *  one finds the new copy. */
+const movedPage = () => {
+  const res = page(503, "One moment", "This app is moving. Please try again in a minute.");
+  res.headers.set("Retry-After", "60");
+  return res;
+};
 
 const busy = () => {
   const res = page(503, "This app is busy", "This app is busy right now. Please try again in a moment.");
@@ -326,6 +348,15 @@ const IDENTITY_SQL = `CREATE TABLE IF NOT EXISTS host_identity (
 
 /** A move's write freeze (see AppHost.freeze). */
 const FREEZE_SQL = "CREATE TABLE IF NOT EXISTS host_freeze (id INTEGER PRIMARY KEY CHECK (id = 1), until INTEGER NOT NULL)";
+/** A region move's old copy (region-move-object.ts): made when the move
+ *  starts on this object, never before (no schema row in every AppHost).
+ *  While it is here the object refuses every request, call and alarm but
+ *  the move's reads (counts, export) and a delete: it stays after the
+ *  switch (the new object is in the other region), also after its data is
+ *  deleted. alarm_at: its alarm when the move began (the new one gets it). */
+const MOVED_SQL = "CREATE TABLE IF NOT EXISTS host_moved (id INTEGER PRIMARY KEY CHECK (id = 1), to_region TEXT NOT NULL, alarm_at INTEGER)";
+const MOVED_TEXT = "This app's data moved to another region: this is its old copy. Try again in a minute.";
+
 /** The longest freeze a move may ask for, and how long it waits for the
  *  requests in progress to end. */
 export const FREEZE_LIMITS = { maxMs: 15 * 60_000, drainMs: 15_000 };
@@ -391,6 +422,8 @@ export class AppHost extends DurableObject<Env> {
    *  until then (ms) every request, call and cron gets mode "ro" and alarms
    *  wait. Kept in host_freeze too, so an eviction doesn't lift it. */
   private frozenUntil: number | null = null;
+  /** A region move's old copy (host_moved): the region it went to, "" not; read once */
+  private movedTo: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     env = regionEnv(env);
@@ -449,6 +482,55 @@ export class AppHost extends DurableObject<Env> {
     return this.frozenUntil > Date.now();
   }
 
+  /** A region move's old copy (host_moved): refuses all but the move. */
+  private movedAway(): boolean {
+    if (this.movedTo === null) {
+      try {
+        this.movedTo = String(([...this.host.storage.sql.exec("SELECT to_region FROM host_moved WHERE id = 1")][0] as { to_region: string } | undefined)?.to_region ?? "");
+      } catch {
+        // (no table: never moved)
+        this.movedTo = "";
+      }
+    }
+    return this.movedTo !== "";
+  }
+
+  /** The region move's steps on this object (region-move-object.ts, from
+   *  the old company object):
+   *  - probe: its id's jurisdiction; nothing written;
+   *  - out (the old copy): from now on it refuses everything but the
+   *    move's reads (its facet stopped: open WebSockets close), its alarm
+   *    taken off and kept; waits up to drainMs for what runs; busy: still
+   *    running then (asked again, it waits again);
+   *  - arm: an abort's old copy as before, or after the switch the new
+   *    copy; its alarm set to `alarm` (the old one's);
+   *  - wipe: its data, alarm and identity deleted (an abort's new copy, or
+   *    the old copy by the move's delete-old); the old copy's mark stays.
+   *  The new copy learns who it is from the import's spec (op, copy). */
+  async regionMove(op: HostMoveOp, arg: { to?: string; alarm?: number | null } = {}): Promise<Record<string, unknown>> {
+    const st = this.host.storage;
+    if (op === "probe") return { jurisdiction: (this.host.id as { jurisdiction?: string } | undefined)?.jurisdiction ?? null };
+    if (op === "wipe") return void (await this.wipe()), { ok: true };
+    if (op === "arm") {
+      if (this.movedAway()) st.sql.exec("DELETE FROM host_moved");
+      this.movedTo = "";
+      const at = Number(arg.alarm);
+      if (arg.alarm != null && at && [...st.sql.exec("SELECT 1 FROM host_identity")].length) await st.setAlarm(Math.max(at, Date.now() + 1000));
+      return { ok: true };
+    }
+    // out
+    if (!this.movedAway()) {
+      st.sql.exec(MOVED_SQL);
+      st.sql.exec("INSERT INTO host_moved (id, to_region, alarm_at) VALUES (1, ?, ?)", String(arg.to), await st.getAlarm());
+      this.movedTo = String(arg.to);
+    }
+    await st.deleteAlarm();
+    for (const end = Date.now() + FREEZE_LIMITS.drainMs; this.active > 0 && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+    // What ran has ended: the facet stops (nothing writes there anymore)
+    if (!this.active) await this.abortApp(MOVED_TEXT);
+    return { ok: true, alarm: (st.sql.exec("SELECT alarm_at FROM host_moved").one() as { alarm_at: number | null }).alarm_at, busy: this.active };
+  }
+
   /** How the object may write now: read-only while frozen for a move
    *  ("moving": its own message), else modeOf. */
   private modeFor(spec: HostSpec): "" | "full" | "ro" | "moving" {
@@ -482,6 +564,7 @@ export class AppHost extends DurableObject<Env> {
   /** A visit (from the edge) or a request through env.OBJECTS: the spec is
    *  in its header. */
   async fetch(request: Request): Promise<Response> {
+    if (this.movedAway()) return movedPage();
     const spec = decodeSpec(request.headers.get(HOST_SPEC_HEADER));
     if (!spec) return new Response("Bad request to an app object.", { status: 400 });
     const headers = new Headers(request.headers);
@@ -500,9 +583,12 @@ export class AppHost extends DurableObject<Env> {
    *  webhooks): never shed. `code`: the sandbox's code
    *  when the caller has it (an app script's sandbox); `bare`: no bindings
    *  (a script's env is only its secrets). */
-  async op(spec: HostSpec, request: Request, opts: { code?: SandboxCode; bare?: boolean; script?: boolean } = {}): Promise<Response> {
+  async op(spec: HostSpec, request: Request, opts: HostOpOptions = {}): Promise<Response> {
     const s = checkSpec(spec);
     if (!s) return new Response("Bad request to an app object.", { status: 400 });
+    // The old copy of a region move: only the move's reads
+    const moveRead = [MOVE_COUNTS_OP, MOVE_EXPORT_OP].includes(request.headers.get(OP_HEADER) || "");
+    if (this.movedAway() && !moveRead) return Response.json({ ok: false, error: MOVED_TEXT }, { status: 503, headers: { "Retry-After": "60" } });
     return this.serve({ ...s, internal: true }, request, opts);
   }
 
@@ -513,6 +599,7 @@ export class AppHost extends DurableObject<Env> {
     const began = Date.now();
     const s = checkSpec(spec);
     if (!s) throw new Error("Bad call to an app object.");
+    if (this.movedAway()) throw new Error(MOVED_TEXT);
     if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
     if (this.budgetReached()) throw new Error("This app's monthly budget is reached: try again next month.");
     const refused = await this.lease(s);
@@ -555,6 +642,7 @@ export class AppHost extends DurableObject<Env> {
   async alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null> {
     const s = checkSpec(spec);
     if (!s) throw new Error("Bad alarm request.");
+    if (this.movedAway()) throw new Error(MOVED_TEXT);
     this.begin(s);
     try {
       return await this.alarmOpOf(s, op, time);
@@ -583,6 +671,8 @@ export class AppHost extends DurableObject<Env> {
    *  sandbox (asked from the company DO; a deleted, turned-off or paused
    *  app's alarm is dropped). An error is thrown again: Cloudflare retries. */
   async alarm(info?: { retryCount?: number; isRetry?: boolean }): Promise<void> {
+    // The old copy of a region move: the new one has its alarm
+    if (this.movedAway()) return;
     const row = [...this.host.storage.sql.exec("SELECT * FROM host_identity WHERE id = 1")][0] as any;
     if (!row) return;
     const got = await this.control(row.company_id).appHostSpec(row.app, row.env, row.cls, row.name, row.incarnation);
@@ -718,7 +808,7 @@ export class AppHost extends DurableObject<Env> {
 
   /** Who this AppHost is, checked against the spec; registered with the
    *  company DO the first time. A Response when it may not serve. */
-  private async identity(spec: HostSpec): Promise<Response | null> {
+  private async identity(spec: HostSpec, copy?: boolean): Promise<Response | null> {
     const sql = this.host.storage.sql;
     const row = [...sql.exec("SELECT * FROM host_identity WHERE id = 1")][0] as any;
     if (row && (row.company_id !== spec.companyId || row.app !== spec.app || row.app_key !== spec.key || row.env !== spec.env || row.cls !== spec.cls || row.name !== spec.name)) {
@@ -731,7 +821,8 @@ export class AppHost extends DurableObject<Env> {
     }
     // First the company DO: is this incarnation the app as it is now (and
     // within the limits)? A stale request of an old incarnation stops here
-    const r = await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
+    // (a region move's import into the new copy: the company object is moving)
+    const r = copy ? (row ? { error: "another incarnation's object" } : {}) : await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
     if ("error" in r) return new Response(JSON.stringify({ error: r.error }), { status: 403, headers: { "content-type": "application/json" } });
     // A new app under an old name (the old one was deleted): start empty;
     // if the old data can't be deleted, the new app doesn't get this object
@@ -782,8 +873,8 @@ export class AppHost extends DurableObject<Env> {
 
   /** The facet, started from the spec's sandbox, or its stores' (or a
    *  Response why not). */
-  private async start(spec: HostSpec, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<any> {
-    const refused = await this.identity(spec);
+  private async start(spec: HostSpec, opts: HostOpOptions): Promise<any> {
+    const refused = await this.identity(spec, opts.copy);
     if (refused) return refused;
     if (!this.bindings.LOADER) return new Response("Worker apps aren't available here (no LOADER binding).", { status: 503 });
     const facets = this.host.facets;
@@ -820,7 +911,7 @@ export class AppHost extends DurableObject<Env> {
     return facets.get("obj", () => ({ class: useWorker.getDurableObjectClass(cls) }));
   }
 
-  private async serve(spec: HostSpec, request: Request, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response> {
+  private async serve(spec: HostSpec, request: Request, opts: HostOpOptions): Promise<Response> {
     this.begin(spec);
     try {
       return await this.serveOne(spec, request, opts);
@@ -829,7 +920,7 @@ export class AppHost extends DurableObject<Env> {
     }
   }
 
-  private async serveOne(spec: HostSpec, request: Request, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response> {
+  private async serveOne(spec: HostSpec, request: Request, opts: HostOpOptions): Promise<Response> {
     if (!spec.internal && this.inFlight >= HOST_LIMITS.maxInFlight) return busy();
     // The company's monthly budget is reached (its last answer): visitors
     // and env.OBJECTS requests get the budget page; OpenPolsia's own
@@ -852,7 +943,8 @@ export class AppHost extends DurableObject<Env> {
       // An object besides App "main" without the card gate (after it was lost):
       // kept, read-only
       const op = request.headers.get(OP_HEADER);
-      const reads = request.method === "GET" || request.method === "HEAD" || op === "query" || op === MOVE_COUNTS_OP || op === MOVE_EXPORT_OP;
+      // (a region move's copy of the object's own data: as it was there)
+      const reads = request.method === "GET" || request.method === "HEAD" || op === "query" || op === MOVE_COUNTS_OP || op === MOVE_EXPORT_OP || (opts.copy === true && op === MOVE_IMPORT_OP);
       if (spec.tier !== "paid" && !(spec.cls === MAIN_CLASS && spec.name === MAIN_OBJECT) && !reads) {
         return new Response(JSON.stringify({ error: "This object is read-only without a saved card (Durable Objects besides the app's main one need a saved card with a monthly top-up or auto-recharge)." }), {
           status: 403,

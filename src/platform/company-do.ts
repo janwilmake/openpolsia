@@ -80,7 +80,7 @@ import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordSt
 import { alertAdmins, alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
-import { canBeEu, ObjectRegionCheck, type CompanyRegion } from "./company-region";
+import { canBeEu, movedAwayError, ObjectRegionCheck, REGION_MOVE_STATE, type CompanyRegion, type RegionMoveHold } from "./company-region";
 import { regionEnv } from "./region-files";
 
 /** Storage key of a deleted company whose apps' objects are still being wiped. */
@@ -110,7 +110,28 @@ export class CompanyDO extends DurableObject<Env> {
    *  whose first statement isn't this. */
   private regionChecked = false;
   private regionCheck?: ObjectRegionCheck;
-  private async regionGate(): Promise<void> {
+  /** The region move's hold on this object (REGION_MOVE_STATE), read once
+   *  per instance; only the move's own steps change it (regionMove). */
+  private moveHold: RegionMoveHold | null | undefined;
+  private moveHoldAlarmGone = false;
+  /** move: the region move's own way in (regionMove): past the row (it says
+   *  the company moves) and the hold, but only for this object's own
+   *  company. Every other way: refused while the hold says "frozen" or
+   *  "moved" (this is the old copy: its alarm goes too), then the row. */
+  private async regionGate(move?: { companyId: unknown }): Promise<void> {
+    if (this.moveHold === undefined) this.moveHold = ((await this.ctx.storage.get(REGION_MOVE_STATE)) as RegionMoveHold | undefined) ?? null;
+    if (move) {
+      const own = ((await this.ctx.storage.get("companyId")) as string | undefined) || this.ctx.id.name;
+      if (!own || own !== move.companyId) throw new Error(`This company object isn't ${JSON.stringify(String(move.companyId ?? "")).slice(0, 90)}'s: the region move refused.`);
+      return;
+    }
+    if (this.moveHold && this.moveHold.state !== "draining") {
+      if (!this.moveHoldAlarmGone) {
+        this.moveHoldAlarmGone = true;
+        await this.ctx.storage.deleteAlarm().catch(() => {});
+      }
+      throw movedAwayError(((await this.ctx.storage.get("companyId")) as string | undefined) || this.ctx.id.name || "?", this.moveHold);
+    }
     if (this.regionChecked) return;
     if (!this.env.DB || !canBeEu(this.env.COMPANY_DO)) return void (this.regionChecked = true);
     const stored = (await this.ctx.storage.get("companyId")) as string | undefined;
@@ -119,6 +140,19 @@ export class CompanyDO extends DurableObject<Env> {
     this.regionCheck ??= new ObjectRegionCheck(this.region() ?? null);
     await this.regionCheck.check(this.env, stored, this.ctx.id.name, hasTables);
     this.regionChecked = this.regionCheck.done;
+  }
+
+  /** The region move's steps in this object (region-move.ts, the admin
+   *  API only): the old copy's (drain, freeze, export, its apps' objects,
+   *  abort, delete-old) and the new one's (import, re-arm). */
+  async regionMove(op: string, input: { companyId: string; [k: string]: unknown }): Promise<unknown> {
+    await this.regionGate({ companyId: input?.companyId });
+    return (await late()).companyRegionMove(this, String(op), input);
+  }
+
+  /** The region move drains this object (no cron runs or import pages start). */
+  private regionDraining(): boolean {
+    return this.moveHold?.state === "draining";
   }
 
   /** Does this object run that release, and does the second part load in it
@@ -660,6 +694,8 @@ export class CompanyDO extends DurableObject<Env> {
   async appImportClaim(job: string, slot: number): Promise<ImportClaim> {
     await this.regionGate();
     if (!this.hasApps()) return { stop: "This company has no apps." };
+    // A region move drains this object: the page waits for the new one
+    if (this.regionDraining()) return { wait: 30_000 };
     await this.ensureInit();
     return this.apps.importClaim(String(job), Number(slot));
   }
@@ -2806,11 +2842,12 @@ export class CompanyDO extends DurableObject<Env> {
     // Beside the rest of the alarm: slow runs don't hold up posts or a
     // newsletter batch
     const crons = alarmWithCrons({
-      runDueCrons: () => this.apps.startDueCrons(() => this.cronsAllowed()),
-      nextCronAt: () => this.apps.nextCronAt(),
+      // (a region move drains the object: due crons wait for the new one)
+      runDueCrons: () => (this.regionDraining() ? Promise.resolve("ok" as const) : this.apps.startDueCrons(() => this.cronsAllowed())),
+      nextCronAt: () => (this.regionDraining() ? null : this.apps.nextCronAt()),
       // A bulk import's step (up to IMPORT_JOB_LIMITS.stepMs) as the task
       // part: crons that come due meanwhile still run on time
-      runTasks: () => this.importJobStep(),
+      runTasks: () => (this.regionDraining() ? Promise.resolve() : this.importJobStep()),
       getAlarm: () => this.ctx.storage.getAlarm(),
       setAlarm: (at) => this.ctx.storage.setAlarm(at)
     });
