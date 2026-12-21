@@ -2059,6 +2059,12 @@ export class CompanyApps {
   /** The newsletter: sign-ups with double opt-in, sending (newsletter.ts) */
   readonly newsletter: CompanyList;
 
+  /** The company's region (o.region): "eu" for an EU company (whoami, the
+   *  deploy's jurisdiction note) */
+  get region(): CompanyRegion | undefined {
+    return this.o.region;
+  }
+
   constructor(private o: AppsHostOptions) {
     this.near = new RegionPush({
       sql: o.sql,
@@ -4222,9 +4228,14 @@ export class CompanyApps {
       if (config.queues?.consumers && !hasQueueHandler(serverCode)) {
         configNotes.push(`${cfg.file} has queue consumers (${Object.keys(config.queues.consumers).join(", ")}), but no queue handler was found in the code: export default { fetch, async queue(batch, env, ctx) { ... } }. Until there is one, messages wait.`);
       }
-      // Data can't be pinned to a region (the runtime throws on the call)
+      // An app can't pin its own data to a region (the runtime throws on the
+      // call): an EU company's is in the EU already, the others' nowhere
       if (callsJurisdiction(serverCode)) {
-        configNotes.push(`The code calls jurisdiction() on Durable Objects: OpenPolsia can't keep data in one region yet, so a call that asks for one (like jurisdiction("eu")) throws. Tell the founder; remove the call only if they accept storage without that guarantee.`);
+        configNotes.push(
+          this.o.region === "eu"
+            ? `The code calls jurisdiction() on Durable Objects, which throws here. This company is in the EU: its apps' data is stored only in the EU already, so jurisdiction("eu") is fine to remove; another region can't be kept.`
+            : `The code calls jurisdiction() on Durable Objects: OpenPolsia can't keep this company's data in one region yet (only companies made by founders in Europe from 22 December 2026 are in the EU), so a call that asks for one (like jurisdiction("eu")) throws. Tell the founder; remove the call only if they accept storage without that guarantee.`
+        );
       }
       // The other way to call purge on Cloudflare; a sandbox's can't be set
       if (config.cache && files.some((f) => /import\s*\{[^}]*\bcache\b[^}]*\}\s*from\s*["']cloudflare:workers["']/.test(f.content))) {

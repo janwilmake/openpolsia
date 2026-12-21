@@ -1,6 +1,6 @@
 # EU region (step 1 of 3)
 
-21 Dec 2026. A company can live in Cloudflare's EU jurisdiction. Routing ships first; new companies of founders in Europe (`placeForFounder` weur or eeur) are made there only once `EU_REGION_FROM` is set (ISO time; empty: off). Existing companies stay until the move (step 2). The platform's D1 is step 3. Design background: research/eu-storage.md.
+21 Dec 2026. A company can live in Cloudflare's EU jurisdiction. New companies of founders in Europe (`placeForFounder` weur or eeur) are made there from `EU_REGION_FROM` (ISO time; empty: off): 2026-12-22T00:00:00Z in production. Existing companies stay until the move (step 2). The platform's D1 is step 3. Design background: research/eu-storage.md.
 
 ## What is in the EU for an EU company
 
@@ -32,17 +32,19 @@ Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_RE
 
 1. Create the buckets `openpolsia-files-eu` and `openpolsia-files-eu-dev` with jurisdiction `eu`, and apply migration 0188, before this release (the deploy fails without the buckets).
 2. Deploy with `EU_REGION_FROM` empty: routing only, every company in the default.
-3. Prove it on Cloudflare with one EU company first (`ctx.id.jurisdiction` is "eu" in its object, its app objects and files in the EU; the workerd test can only fake this): set the region of a fresh test company by hand before its first use, or set `EU_REGION_FROM` with a list of test founders.
-4. Turn on: set `EU_REGION_FROM` in the same PR that updates the public texts below (a check fails when the switch and /security disagree).
+3. Prove it on Cloudflare with one EU company first (`ctx.id.jurisdiction` is "eu" in its object, its app objects and files in the EU; the workerd test can only fake this): set the region of a fresh test company by hand before its first use, or set `EU_REGION_FROM` with a list of test founders. **Proven 21 Dec 2026** with a test founder (`EU_REGION_USERS`): a new company's object and its app's database object reported `ctx.id.jurisdiction === "eu"`, and its R2 files landed in `openpolsia-files-eu`, not the default bucket.
+4. Turn on: set `EU_REGION_FROM` in the same PR that updates the public texts below (a check fails when the switch and /security disagree). **Turned on from 22 Dec 2026** (`EU_REGION_FROM` 2026-12-22T00:00:00Z), with the texts below.
 5. **Rollback below this release is unsafe once any EU company exists**: older code routes every company to the default, so an EU company would get a second, empty object and bucket folder. Turn `EU_REGION_FROM` off instead, and roll back only to releases that have this routing.
 
-### The texts for the turn-on PR (date: EU_REGION_FROM's)
+### The texts for the turn-on PR (date: EU_REGION_FROM's; changed with it)
 
 - /security, "Where data lives": Accounts row adds "A location, not yet EU-only". Each company's data: "... In the EU for EU companies (below). Others: placed by Cloudflare where first used; for founders in the Middle East and Africa we ask for a place near them (a request, not a guarantee)". Files: "Cloudflare R2: in the EU for EU companies, Western Europe for the others". Copies: "... worldwide, also of EU companies". The "EU-only storage: Not yet" row becomes "EU companies: New companies of founders in Europe (from <date>): the company's object, its app databases and its files are stored only in the EU (Cloudflare's EU jurisdiction). Not EU-only: the accounts database (above), account exports, the copies near visitors, Git repos, and providers outside the EU. Requests are processed by Cloudflare worldwide. Companies made before stay where they are for now".
 - /dpa §9: "The platform database is stored in Cloudflare's Western Europe region (D1: a location, not an EU-only guarantee). A company made by a founder in Europe (from <date>) is an EU company: its own database, its apps' databases and its files are stored only in the EU (Cloudflare's EU jurisdiction). Other companies' files are stored in Western Europe (R2: a location), and their own database is placed by Cloudflare where it is first used; for founders in the Middle East and Africa we ask Cloudflare to place it near the founder (a request, not a guarantee). Copies of apps' code and static files are kept near visitors worldwide, also of EU companies, and Cloudflare processes requests and may process data elsewhere to deliver and protect the service. Nothing is EU-only: the platform database, account exports, those copies and some sub-processors (Annex 3) are outside the EU." Annex 2 "Where" the same, short. The DPA's date (a new version).
 - Sub-processor list, Cloudflare's region: "Global network; D1 in Western Europe; EU companies' objects and files in the EU, the others' files (R2) in Western Europe".
 - compliance-pack skill: "Accounts are at Cloudflare in Western Europe. An EU company (made by a founder in Europe from <date>) keeps its own data, app databases and files in Cloudflare's EU jurisdiction; other companies' files are in Western Europe and their own data where it was first used. Copies of apps' code and files are near visitors worldwide" (and a way for the AI to see the region, or [CONFIRM]).
-- Apps' own `jurisdiction` (app-config.ts NO_JURISDICTION, deployApp's note): "can't keep data in one region yet" is too strong for EU companies.
+- Apps' own `jurisdiction` (app-config.ts NO_JURISDICTION, deployApp's note): "can't keep data in one region yet" is too strong for EU companies. Now: in an EU company "eu" is fine to remove (its apps' data is in the EU already); others still can't pin a region. The runtime's own error (app-runtime.ts `__noJurisdiction`, in the frozen runtimes) still says "can't keep Durable Objects in one region yet": a new runtime version for a text change wasn't worth it; the deploy's note says what is true for the company.
+- /for/teams: "From January" dropped; it says new companies of founders in Europe, never that existing ones are in the EU.
+- `whoami` shows `region` for an EU company, for the compliance-pack skill.
 
 ## Moving (for step 2)
 

@@ -424,8 +424,9 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
     const old = words(entityBlocks(raw(f), bvSignsUp(E, from - 1))).replace(/the director of Wilmake B\.V\./g, "the director");
     assert.doesNotMatch(old, /Wilmake B\.V\.|\{\{BV|\{\{W_|16 December|16 January/, `${f}: nothing of the BV before BV_FROM`);
     const now = words(fillMarkers(entityBlocks(raw(f), bvSignsUp(E, from)), entityTexts(E)));
-    // (all but the terms have a later change of their own: our own Claude, 20 Dec 2026)
-    assert.ok(now.includes(`Last updated: ${f === "terms" ? "16" : "20"} December 2026`), f);
+    // (all but the terms have a later change of their own: our own Claude, 20 Dec 2026; /dpa and
+    // /security another: EU companies from 22 Dec 2026, research/eu-region.md)
+    assert.ok(now.includes(`Last updated: ${{ terms: "16", privacy: "20", dpa: "22", security: "22" }[f]} December 2026`), f);
     assert.doesNotMatch(now, /\{\{BV|\{\{W_|if:(bv|w)-->/, f);
     if (f === "security") {
       // (the W and BV rows are in the one sub-processor table: price-pages.ts)
