@@ -6,8 +6,8 @@
 // objects, alarms, turned on, or taken away again). Here apart from
 // app-move.ts so they load behind late(), not in every server's start.
 import { APP_CPU_MAX_MS, MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode } from "./app-serve";
-import { hostOp, OP_USAGE_HEADER } from "./app-host";
-import { DB_BYTES_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE, oldRuntimeFtsHint } from "./runtime-api";
+import { hostOp, usageOfAnswer } from "./app-host";
+import { DB_BYTES_HEADER, USAGE_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE, oldRuntimeFtsHint } from "./runtime-api";
 import { decodeHeaderText } from "./app-logs";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
 import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
@@ -438,12 +438,18 @@ export async function objectRequest(
     body: JSON.stringify(body)
   });
   if (opts.import) {
-    const reg = await p.registerObject(a.name, o.env, o.cls, o.name, spec.incarnation);
+    const reg = await p.apps.registerObject(a.name, o.env, o.cls, o.name, spec.incarnation);
     if (isErr(reg)) return err(`${o.cls} "${o.name}" (${o.env}): ${reg.error}`);
   }
-  const res = await hostOp(p.host(a, o.env, companyId, o.cls, o.name), spec, req, { code, quiet: true, registered: !!opts.import });
+  const began = Date.now();
+  let res: Response | null = null;
+  try {
+    res = await hostOp(p.host(a, o.env, companyId, o.cls, o.name), spec, req, { code, quiet: true, registered: !!opts.import });
+  } finally {
+    // (also one that threw: its request)
+    quietAfter(p, a, o, res, Date.now() - began);
+  }
   const text = await res.text();
-  await quietAfter(p, a, o, res);
   let parsed: any = null;
   try {
     parsed = JSON.parse(text);
@@ -462,17 +468,43 @@ export async function objectRequest(
   return text;
 }
 
-/** What a quiet operation's answer says: its usage counted, the object's
- *  size noted (never in the way of the move: an error is only logged) */
-async function quietAfter(p: MovePort, a: MoveAppRow, o: { env: AppEnv; cls: string; name: string }, res: Response): Promise<void> {
+/** The usage of the move's operations here, per app environment, until
+ *  the step ends (moveUsageReport) */
+const opUsage = new WeakMap<MovePort, Map<string, Record<string, number>>>();
+
+/** A quiet operation (AppHost.op quiet) metered here as its AppHost would
+ *  (the request, its time, what its answer says the facet read and wrote),
+ *  added up until the step ends; the object's size noted when it changed
+ *  (the move reads thousands of objects as they are). Never in the way of
+ *  the move: an error is only logged. */
+function quietAfter(p: MovePort, a: MoveAppRow, o: { env: AppEnv; cls: string; name: string }, res: Response | null, ms: number): void {
   try {
-    const used = res.headers.get(OP_USAGE_HEADER);
-    if (used) await p.opUsage(a.name, o.env, JSON.parse(used));
-    const bytes = Number(res.headers.get(DB_BYTES_HEADER));
-    if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes) && bytes >= 0) p.objectSize(a.name, o.env, o.cls, o.name, bytes);
+    const all = opUsage.get(p) ?? new Map<string, Record<string, number>>();
+    opUsage.set(p, all);
+    const key = JSON.stringify([a.name, o.env]);
+    const m = all.get(key) ?? {};
+    for (const [k, v] of Object.entries({ do_requests: 1, ...(res ? { do_ms: ms } : {}), ...usageOfAnswer(res?.headers.get(USAGE_HEADER)) })) if (v > 0) m[k] = (m[k] || 0) + v;
+    all.set(key, m);
+    const bytes = Number(res?.headers.get(DB_BYTES_HEADER));
+    if (!res?.headers.has(DB_BYTES_HEADER) || !(bytes >= 0)) return;
+    const had = [...p.sql.exec("SELECT bytes FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", a.name, o.env, o.cls, o.name)][0] as { bytes: number } | undefined;
+    if (!had || Number(had.bytes) !== Math.round(bytes)) p.apps.noteObjectSize(a.name, o.env, o.cls, o.name, bytes);
   } catch (e) {
     console.error("move: usage or size not noted", String(e).slice(0, 200));
   }
+}
+
+/** The step's operations' usage, one report (as an AppHost's: held, then
+ *  written); move-steps.ts runMoveStep after each step */
+export async function moveUsageReport(p: MovePort): Promise<void> {
+  const all = opUsage.get(p);
+  if (!all?.size) return;
+  opUsage.delete(p);
+  const usage = [...all].map(([k, m]) => {
+    const [app, env] = JSON.parse(k) as [string, AppEnv];
+    return { app, env, m };
+  });
+  await p.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage }).catch((e) => console.error("move: usage not reported", String(e).slice(0, 200)));
 }
 
 /** An identifier in SQL */

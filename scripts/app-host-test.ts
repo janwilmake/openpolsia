@@ -12,7 +12,7 @@
 // Run: npm run check:app-host (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, deleteForGood } from "./app-fakes";
-import { HOST_LIMITS, AppObjects, OP_USAGE_HEADER, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
+import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
 import { DB_BYTES_HEADER, MOVE_COUNTS_OP } from "../src/capabilities/hosting/runtime-api";
 import { APP_FREE_CPU_MS, APP_LIMITS, APP_OBJECT_LIMITS, FREE_REFUSED, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
 import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, KV_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
@@ -1391,7 +1391,7 @@ await test("busy time counts what the object computes: Cloudflare's clock stands
   }
 });
 
-await test("a move's own operation (op quiet, registered; alarmOp quiet) calls the company DO back for nothing: no registration, size or usage report, now or once idle; its usage and size come with the answer for the caller", async () => {
+await test("a move's own operation (op quiet, registered; alarmOp quiet; an alarm the object's constructor sets meanwhile) calls the company DO back for nothing: no registration, size or usage report, now or once idle; the caller meters it, its size comes with the answer", async () => {
   const t = await setup();
   try {
     await t.text("/room/r1?who=ann", "preview", { method: "POST" });
@@ -1407,12 +1407,12 @@ await test("a move's own operation (op quiet, registered; alarmOp quiet) calls t
     const q = { ...base, name: "q1" };
     assert.deepEqual(await t.c.apps.registerObject("objs", "preview", "App", "q1", q.incarnation), { ok: true });
     calls.length = 0;
-    const res = await t.c.hosts.ns.get("c1:objs:preview:App:q1").op(q, counts(), { code, quiet: true, registered: true });
+    const qh = t.c.hosts.ns.get("c1:objs:preview:App:q1");
+    const res = await qh.op(q, counts(), { code, quiet: true, registered: true });
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal((await res.json() as any).ok, true);
-    const used = JSON.parse(res.headers.get(OP_USAGE_HEADER) || "null");
-    assert.equal(used?.do_requests, 1, JSON.stringify(used));
-    assert.ok(Number(res.headers.get(DB_BYTES_HEADER)) >= 0);
+    assert.ok(Number(res.headers.get(DB_BYTES_HEADER)) >= 0, "its size, for the caller");
+    assert.deepEqual((qh as any).usage, {}, "not metered here: the caller does");
     // An object that served before, as a new instance (no size reported yet, no report for a while)
     const r1 = t.c.hosts.ns.get("c1:objs:preview:App:main");
     Object.assign(r1, { reportedBytes: -1, lastFlushAt: 0 });
@@ -1420,6 +1420,13 @@ await test("a move's own operation (op quiet, registered; alarmOp quiet) calls t
     assert.equal(res2.status, 200);
     assert.ok(Number(res2.headers.get(DB_BYTES_HEADER)) > 0);
     await r1.alarmOp(base, "get", null, true);
+    // A Room: its constructor sets an alarm (the app's own call, through
+    // env.OBJECTS) while the move's operation starts it
+    const room = { ...base, cls: "Room", name: "q2" };
+    assert.deepEqual(await t.c.apps.registerObject("objs", "preview", "Room", "q2", room.incarnation), { ok: true });
+    const q2 = t.c.hosts.ns.get("c1:objs:preview:Room:q2");
+    assert.equal((await q2.op(room, counts(), { code, quiet: true, registered: true })).status, 200);
+    assert.equal(typeof (await q2.alarmOp(room, "get", null, true)), "number", "the constructor's alarm is set");
     await tick(HOST_LIMITS.idleFlushGapMs > 50 ? 50 : HOST_LIMITS.idleFlushGapMs + 5);
     assert.deepEqual(calls, [], "nothing to the company DO");
     assert.ok(t.c.sql.exec("SELECT 1 FROM app_object WHERE cls = 'App' AND name = 'q1'").toArray().length === 1);

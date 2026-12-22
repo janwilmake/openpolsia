@@ -6149,17 +6149,7 @@ export class CompanyApps {
       specFor: (a, env, v, cls, name) => this.specFor(a as unknown as AppRow, env, v as unknown as VersionRow, cls, name),
       codeFor: async (a, env, v) => this.sandboxCode(a.name, env, v as unknown as VersionRow, await this.o.companyId()),
       host: (a, env, companyId, cls, name) => this.host(a as unknown as AppRow, env, companyId, cls, name),
-      registerObject: (name, env, cls, objName, incarnation) => this.registerObject(name, env, cls, objName, incarnation),
-      // (as an AppHost's report: held, written with the next)
-      opUsage: async (name, env, m) => {
-        await this.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: name, env, m }] });
-      },
-      objectSize: (name, env, cls, objName, bytes) => {
-        // Only a change (the move reads thousands of objects as they are)
-        const had = [...this.sql.exec("SELECT bytes FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { bytes: number } | undefined;
-        if (had && Number(had.bytes) === Math.round(bytes)) return;
-        this.noteObjectSize(name, env, cls, objName, bytes);
-      },
+      apps: this,
       maxApps: (tier) => (tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE),
       freeFacetKey: (name) => this.freeFacetKey(name),
       objectsFull: (tier) => this.objectsFull(tier),

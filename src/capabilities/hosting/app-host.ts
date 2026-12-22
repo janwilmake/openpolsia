@@ -63,10 +63,10 @@
 // to the company DO in batches; for every other request the caller captures
 // them (the edge, the company DO).
 //
-// A move's own operations (quiet: app-move-steps.ts objectRequest, and its
-// alarm reads and sets) call the company DO back for nothing: the move
-// registered the object already (registered), and it counts the
-// operation's usage (OP_USAGE_HEADER) and notes the size (DB_BYTES_HEADER)
+// A move's own operations (quiet: app-move-steps.ts objectRequest, its
+// alarm reads and sets, and an alarm the object sets meanwhile) call the
+// company DO back for nothing: the move registered the object already
+// (registered), and it counts the operation's usage and notes the size
 // from the answer itself. A call back is one hop deeper than the move's
 // call, and the move makes thousands of them in a row: Cloudflare refused
 // them at its subrequest depth limit (app-move-job.ts DEPTH).
@@ -114,10 +114,6 @@ declare module "../../platform/types" {
     APP_HOST?: DurableObjectNamespace;
   }
 }
-
-/** A move's own operation (AppHost.op quiet): its usage as JSON amounts
- *  (do_requests, do_ms, ...), for the caller to count; the AppHost doesn't */
-export const OP_USAGE_HEADER = "x-openpolsia-op-usage";
 
 export const HOST_LIMITS = {
   /** Requests in one object at once before new ones get a 503 */
@@ -250,10 +246,11 @@ export interface AppHostStub {
   unfreeze(): Promise<void>;
 }
 
-/** An operation's options (AppHost.op). code: the sandbox's code when the
+/** An operation from the company DO (AppHost.op: crons, scripts, queries,
+ *  testApp, webhooks, a move's), its options. code: the sandbox's code when the
  *  caller has it; bare: no bindings (a script's env is only its secrets);
- *  quiet: a move's own operation, nothing calls the company DO back (its
- *  usage in OP_USAGE_HEADER, the size in DB_BYTES_HEADER, for the caller);
+ *  quiet: a move's own operation, not metered here and nothing calls the
+ *  company DO back (the caller counts it and notes the size, DB_BYTES_HEADER);
  *  registered: the caller registered the object for this incarnation
  *  (registerObject) already, the AppHost doesn't ask. */
 export interface HostOpOptions {
@@ -381,9 +378,7 @@ export class AppHost extends DurableObject<Env> {
   /** While an app script runs: its sandbox (other requests use it too) */
   private scriptRun: { id: string; worker: AppWorker } | null = null;
   private inFlight = 0;
-  /** A move's own operations in progress (quiet: not in `active`, never
-   *  metered here) */
-  private quietOps = 0;
+  private moves = 0;
   private reportedBytes = -1;
   private pendingLines: { spec: HostSpec; lines: CapturedLog[]; errors: string[] } | null = null;
   private logTimer: ReturnType<typeof setTimeout> | null = null;
@@ -498,9 +493,8 @@ export class AppHost extends DurableObject<Env> {
     this.host.storage.sql.exec("INSERT OR REPLACE INTO host_freeze (id, until) VALUES (1, ?)", until);
     this.frozenUntil = until;
     const start = Date.now();
-    const busy = () => this.active + this.quietOps;
-    while (busy() > 0 && Date.now() - start < FREEZE_LIMITS.drainMs) await new Promise((r) => setTimeout(r, 25));
-    if (busy() > 0) return { error: `The object is still busy with ${busy()} request${busy() === 1 ? "" : "s"} after ${FREEZE_LIMITS.drainMs / 1000} seconds.` };
+    while (this.active > 0 && Date.now() - start < FREEZE_LIMITS.drainMs) await new Promise((r) => setTimeout(r, 25));
+    if (this.active > 0) return { error: `The object is still busy with ${this.active} request${this.active === 1 ? "" : "s"} after ${FREEZE_LIMITS.drainMs / 1000} seconds.` };
     return { ok: true, waitedMs: Date.now() - start };
   }
 
@@ -527,36 +521,11 @@ export class AppHost extends DurableObject<Env> {
     return this.serve({ ...spec, internal: false }, req, {});
   }
 
-  /** An operation from the company DO (crons, scripts, queries, testApp,
-   *  webhooks, a move's): never shed. `code`: the sandbox's code
-   *  when the caller has it (an app script's sandbox); `bare`: no bindings
-   *  (a script's env is only its secrets); quiet, registered: HostOpOptions. */
+  /** The company DO's operation: never shed (HostOpOptions). */
   async op(spec: HostSpec, request: Request, opts: HostOpOptions = {}): Promise<Response> {
     const s = checkSpec(spec);
     if (!s) return new Response("Bad request to an app object.", { status: 400 });
-    if (opts.quiet) return this.serveQuiet({ ...s, internal: true, capture: false }, request, opts);
     return this.serve({ ...s, internal: true }, request, opts);
-  }
-
-  /** A move's own operation: metered by the caller, from the answer (its
-   *  usage in OP_USAGE_HEADER: the request, its time, what the facet said
-   *  it read and wrote), and its size noted by the caller too; nothing
-   *  here calls the company DO (no report, no timer for one). */
-  private async serveQuiet(spec: HostSpec, request: Request, opts: HostOpOptions): Promise<Response> {
-    const began = Date.now();
-    this.quietOps++;
-    let res: Response;
-    try {
-      res = await this.serveOne(spec, request, opts, true);
-    } finally {
-      this.quietOps--;
-    }
-    const m: Record<string, number> = { do_requests: 1, do_ms: Math.max(0, Date.now() - began) };
-    for (const [k, v] of Object.entries(usageOfAnswer(res.headers.get(USAGE_HEADER)) || {})) if (v > 0) m[k] = (m[k] || 0) + v;
-    // (An answer from the facet has headers that can't be changed)
-    const out = new Response(res.body, res);
-    out.headers.set(OP_USAGE_HEADER, JSON.stringify(m));
-    return out;
   }
 
   /** A method of the object called through env.OBJECTS (RPC): its value, or
@@ -605,28 +574,20 @@ export class AppHost extends DurableObject<Env> {
   /** The object's alarm (the wrapper's setAlarm/getAlarm/deleteAlarm; a
    *  facet can't have its own). Only for this object: the spec must match
    *  who this AppHost is. */
-  async alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null, quiet = false): Promise<number | null> {
+  async alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null, quiet?: boolean): Promise<number | null> {
     const s = checkSpec(spec);
     if (!s) throw new Error("Bad alarm request.");
-    if (quiet) {
-      // A move's (it reads and sets alarms of thousands of objects): its
-      // request waits in memory for this object's next report, no report
-      // now (one hop deeper than the move's call). Lost when the object is
-      // evicted first: a request each, at most (as HOST_LIMITS.keepUsd).
-      const began = Date.now();
-      this.quietOps++;
-      try {
-        return await this.alarmOpOf(s, op, time);
-      } finally {
-        this.quietOps--;
-        this.keep(s, { do_requests: 1, do_ms: Math.max(0, Date.now() - began) });
-      }
-    }
-    this.begin(s);
+    // A move's (it reads and sets alarms of thousands of objects), or the
+    // object's own during a move's operation (its constructor's): its
+    // request waits in memory for this object's next report, which this
+    // doesn't start (one hop deeper than the move's call). Lost when the
+    // object is evicted first: a request each (as HOST_LIMITS.keepUsd).
+    if ((quiet ||= this.moves > 0)) this.count(s, { do_requests: 1 }, true);
+    this.begin(s, quiet);
     try {
       return await this.alarmOpOf(s, op, time);
     } finally {
-      this.end();
+      this.end(quiet);
     }
   }
 
@@ -680,7 +641,7 @@ export class AppHost extends DurableObject<Env> {
       return;
     }
     // A facet out of subrequests that couldn't restart yet: now, when idle
-    if (this.facetSpent && this.active === 0 && this.quietOps === 0) this.restartSpent();
+    if (this.facetSpent && this.active === 0 && !this.moves) this.restartSpent();
     this.begin(spec);
     try {
       const facet = await this.start({ ...spec, internal: true }, {});
@@ -784,9 +745,8 @@ export class AppHost extends DurableObject<Env> {
   }
 
   /** Who this AppHost is, checked against the spec; registered with the
-   *  company DO the first time (registered: the caller, the company DO
-   *  itself, did that already). A Response when it may not serve. */
-  private async identity(spec: HostSpec, registered = false): Promise<Response | null> {
+   *  company DO the first time. A Response when it may not serve. */
+  private async identity(spec: HostSpec, registered?: boolean): Promise<Response | null> {
     const sql = this.host.storage.sql;
     const row = [...sql.exec("SELECT * FROM host_identity WHERE id = 1")][0] as any;
     if (row && (row.company_id !== spec.companyId || row.app !== spec.app || row.app_key !== spec.key || row.env !== spec.env || row.cls !== spec.cls || row.name !== spec.name)) {
@@ -799,7 +759,8 @@ export class AppHost extends DurableObject<Env> {
     }
     // First the company DO: is this incarnation the app as it is now (and
     // within the limits)? A stale request of an old incarnation stops here
-    const r = registered ? ({ ok: true } as const) : await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
+    // (registered: the caller, the company DO itself, did that)
+    const r = registered ? {} : await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
     if ("error" in r) return new Response(JSON.stringify({ error: r.error }), { status: 403, headers: { "content-type": "application/json" } });
     // A new app under an old name (the old one was deleted): start empty;
     // if the old data can't be deleted, the new app doesn't get this object
@@ -851,7 +812,7 @@ export class AppHost extends DurableObject<Env> {
   /** The facet, started from the spec's sandbox, or its stores' (or a
    *  Response why not). */
   private async start(spec: HostSpec, opts: HostOpOptions): Promise<any> {
-    const refused = await this.identity(spec, !!opts.registered);
+    const refused = await this.identity(spec, opts.registered);
     if (refused) return refused;
     if (!this.bindings.LOADER) return new Response("Worker apps aren't available here (no LOADER binding).", { status: 503 });
     const facets = this.host.facets;
@@ -889,17 +850,17 @@ export class AppHost extends DurableObject<Env> {
   }
 
   private async serve(spec: HostSpec, request: Request, opts: HostOpOptions): Promise<Response> {
-    this.begin(spec);
+    // quiet: a move's own operation (HostOpOptions): not metered here (the
+    // caller counts it), its size not reported (the caller notes it)
+    this.begin(spec, opts.quiet);
     try {
       return await this.serveOne(spec, request, opts);
     } finally {
-      this.end();
+      this.end(opts.quiet);
     }
   }
 
-  /** quiet: a move's own operation (serveQuiet): its size and usage go to
-   *  the caller, not to the company DO from here */
-  private async serveOne(spec: HostSpec, request: Request, opts: HostOpOptions, quiet = false): Promise<Response> {
+  private async serveOne(spec: HostSpec, request: Request, opts: HostOpOptions): Promise<Response> {
     if (!spec.internal && this.inFlight >= HOST_LIMITS.maxInFlight) return busy();
     // The company's monthly budget is reached (its last answer): visitors
     // and env.OBJECTS requests get the budget page; OpenPolsia's own
@@ -959,14 +920,10 @@ export class AppHost extends DurableObject<Env> {
         }
         this.queueLines(spec, lines.map((l) => ({ ...l, text: `${spec.cls} ${spec.name}: ${l.text}` })), error);
       } else res = await call();
+      if (opts.quiet) return res;
       const bytes = Number(res.headers.get(DB_BYTES_HEADER));
-      if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes)) {
-        // (quiet: the caller notes it; as reported, so this doesn't again)
-        if (quiet) {
-          if (bytes >= 0) this.reportedBytes = bytes;
-        } else this.noteSize(spec, bytes);
-      }
-      if (!quiet) this.count(spec, usageOfAnswer(res.headers.get(USAGE_HEADER)));
+      if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes)) this.noteSize(spec, bytes);
+      this.count(spec, usageOfAnswer(res.headers.get(USAGE_HEADER)));
       return res;
     } finally {
       this.inFlight--;
@@ -1033,27 +990,34 @@ export class AppHost extends DurableObject<Env> {
 
   /** A call into this object starts: one request, and the object is busy
    *  from the first one at a time to the end of the last. */
-  private begin(spec: HostSpec) {
+  private begin(spec: HostSpec, quiet?: boolean) {
+    // A move's own operation (quiet): counted in `moves` (those in
+    // progress), not in `active` (freeze doesn't wait for it: a move
+    // freezes an object between its own steps), not metered here
+    if (quiet) return void this.moves++;
     // Busy first, so the count waits for the end of the call
     if (this.active++ === 0) this.activeSince = Date.now();
     this.count(spec, { do_requests: 1 });
   }
-  private end() {
+  private end(quiet?: boolean) {
+    // (a facet out of subrequests restarts once nothing runs)
+    if (quiet) return void (!--this.moves && !this.active && this.facetSpent && this.restartSpent());
     if (--this.active > 0) return;
     this.active = 0;
-    // (not under a move's operation: at the next end)
-    if (this.facetSpent && this.quietOps === 0) this.restartSpent();
+    // (not under a move's operation: at its end, above)
+    if (this.facetSpent && !this.moves) this.restartSpent();
     if (this.usageSpec) this.count(this.usageSpec, { do_ms: Math.max(0, Date.now() - this.activeSince) });
     // Idle: what waits goes now (no timer keeps the object billed)
     if (this.pendingLines || Object.keys(this.usage).length) this.flushLater(HOST_LIMITS.usageFlushMs);
   }
 
   /** Add to what goes to the company DO with the next report. */
-  private count(spec: HostSpec, m: Record<string, number> | null) {
+  private count(spec: HostSpec, m: Record<string, number> | null, quiet?: boolean) {
+    // (quiet: with a report this doesn't start)
     if (!m) return;
     // Usage from another UTC day waits: sent first, on its own day
     const now = Date.now();
-    if (this.usageSince && dayOf(this.usageSince) !== dayOf(now) && Object.keys(this.usage).length) this.flushLines();
+    if (!quiet && this.usageSince && dayOf(this.usageSince) !== dayOf(now) && Object.keys(this.usage).length) this.flushLines();
     this.usageSpec = spec;
     let any = false;
     for (const [k, v] of Object.entries(m)) {
@@ -1062,15 +1026,7 @@ export class AppHost extends DurableObject<Env> {
       any = true;
     }
     if (any && !this.usageSince) this.usageSince = now;
-    if (any) this.flushLater(HOST_LIMITS.usageFlushMs);
-  }
-
-  /** Usage that waits for this object's next report, which this doesn't
-   *  start (a move's alarm reads: alarmOp quiet) */
-  private keep(spec: HostSpec, m: Record<string, number>) {
-    this.usageSpec ??= spec;
-    for (const [k, v] of Object.entries(m)) if (v > 0) this.usage[k] = (this.usage[k] || 0) + v;
-    if (!this.usageSince) this.usageSince = Date.now();
+    if (any && !quiet) this.flushLater(HOST_LIMITS.usageFlushMs);
   }
 
   /** A place among the company's busy objects (the company DO counts them,

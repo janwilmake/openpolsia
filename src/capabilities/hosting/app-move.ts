@@ -46,6 +46,7 @@
 // unfreeze of a restore; the crons that wait after a move in). The steps
 // themselves are in app-move-steps.ts, loaded behind late().
 import type { AppEnv, HostSpec, SandboxCode, Tier } from "./app-serve";
+import type { CompanyApps } from "./apps";
 import type { AppHostStub } from "./app-host";
 import type { AccountSecrets } from "../../platform/secrets";
 import { companyDo } from "../../platform/company-region";
@@ -151,11 +152,9 @@ export interface MovePort {
   host(a: MoveAppRow, env: AppEnv, companyId: string, cls: string, name: string): AppHostStub;
   /** The move's own operations on objects (objectRequest: AppHost.op
    *  quiet) call nothing back: the object registered here first (as its
-   *  AppHost would ask), the usage the answer says counted here (as its
-   *  AppHost would report it), its size noted here */
-  registerObject(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
-  opUsage(name: string, env: AppEnv, m: Record<string, number>): Promise<void>;
-  objectSize(name: string, env: AppEnv, cls: string, objName: string, bytes: number): void;
+   *  AppHost would ask), the usage the answers say reported here once a
+   *  step (as its AppHost would), its size noted here (quietAfter) */
+  apps: Pick<CompanyApps, "registerObject" | "edgeReport" | "noteObjectSize">;
   maxApps(tier: Tier): number;
   freeFacetKey(name: string): string | null;
   objectsFull(tier: Tier): boolean;
