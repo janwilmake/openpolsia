@@ -76,6 +76,9 @@ export const MOVE_LIMITS = {
   /** A target copy whose move fell silent this long (no step there) and no
    *  background move holds is left over: the next move replaces it */
   copyBeatMs: 5 * 60_000,
+  /** How long the target waits for the old company's word on a background
+   *  move's copy (no answer: the copy is kept, as alive) */
+  copyAskMs: 3_000,
   /** Every app moves in the background (app-move-job.ts), whatever its
    *  size: a move in one tool call is cut off by the client after about 4
    *  minutes, with its copy left half-way (16 and 22 Dec). true: one under
@@ -433,7 +436,16 @@ export class MoveIn {
         j = row ? { status: row.status, to: row.to_company } : null;
       } else {
         if (!(await this.p.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(r.from_company).first())) return { ...base, alive: false };
-        j = await (companyDo(this.p.env, r.from_company) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<any> }).moveStep(r.from_company, "jobStatus", { job: r.job });
+        // (A short wait: listApps and the move ask this; one that hangs is no answer)
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          j = await Promise.race([
+            (companyDo(this.p.env, r.from_company) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<any> }).moveStep(r.from_company, "jobStatus", { job: r.job }),
+            new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`no answer within ${MOVE_LIMITS.copyAskMs} ms`)), MOVE_LIMITS.copyAskMs)))
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
       }
       if (j && typeof j.error === "string") throw new Error(j.error);
       return { ...base, alive: !!j && (j.status === "running" || j.status === "paused") && j.to === here };

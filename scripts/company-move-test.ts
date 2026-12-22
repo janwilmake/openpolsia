@@ -2991,5 +2991,86 @@ await test("a copy from before its record (an hour, as before), and a background
   }
 });
 
+await test("two moves into the same name replacing one left copy at once: only one begins there, the other is refused (never deletes the copy the first just made)", async () => {
+  const w = world();
+  try {
+    const { c1, c2 } = w.companies;
+    await notesApp(w, "again");
+    w.stubs.set("inAbort", () => ({ ok: true }));
+    w.stubs.set("inSecrets", () => { throw new Error("cut off"); });
+    assert.ok((await w.move({ name: "again", as: "half" })).error);
+    w.stubs.clear();
+    c2.sql.exec("UPDATE app_move_copy SET beat = beat - ?", MOVE_LIMITS.copyBeatMs + 1000);
+    const row = { ...([...c1.sql.exec("SELECT * FROM app WHERE name = 'again'")][0] as any), name: "half", folder: "apps/half" };
+    const [a, b] = await Promise.all(["2030-01-01T00:00:00.001Z", "2030-01-01T00:00:00.002Z"].map((incarnation) => realStep(w, "c2", "inBegin", { app: row, incarnation, moveFrom: "c1", moveFromApp: "again" })));
+    const oks = [a, b].filter((r: any) => r.ok);
+    assert.equal(oks.length, 1, JSON.stringify([a, b]));
+    assert.match(String(([a, b].find((r: any) => !r.ok) as any).error), /has an app named "half" now/);
+    const won = a.ok ? "2030-01-01T00:00:00.001Z" : "2030-01-01T00:00:00.002Z";
+    assert.deepEqual([...c2.sql.exec("SELECT created_at FROM app WHERE name = 'half'")].map((r: any) => r.created_at), [won], "the copy that began is the one there");
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app_move_copy WHERE app = 'half' AND incarnation = ?", won), 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a background move cut off right after its copy began (the answer lost), whose clean-up of it then fails: it replaces its own earlier copy and moves, never blocked by it", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    const { c2 } = w.companies;
+    await smallApp(w);
+    const out = await w.move({ name: "big" });
+    assert.equal(out.body.started, true, out.text);
+    // The copy is made there, but the job never hears it; its abort of it fails
+    w.stubs.set("inBegin", async (id, a) => {
+      w.stubs.delete("inBegin");
+      await w.real(id, "inBegin", a);
+      throw new Error("cut off (test)");
+    });
+    w.failing.set("inAbort", 1);
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", String(job.last_error));
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app WHERE name = 'big' AND disabled_at IS NULL"), 1);
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    restore();
+    w.cleanup();
+  }
+});
+
+await test("the old company not answering about a background move's copy (a DO that hangs): listApps and a move into the name answer within copyAskMs, the copy kept as alive", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  const ask = MOVE_LIMITS.copyAskMs;
+  try {
+    const { c1, c2 } = w.companies;
+    await smallApp(w);
+    const out = await w.move({ name: "big" });
+    assert.equal(out.body.started, true, out.text);
+    MOVE_JOB_LIMITS.stepCalls = 3;
+    for (let i = 0; i < 3; i++) await runJob(w, { max: 1 }).catch(() => {});
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app WHERE name = 'big' AND disabled_by = 'move'"), 1);
+    c2.sql.exec("UPDATE app_move_copy SET beat = 0");
+    MOVE_LIMITS.copyAskMs = 50;
+    w.stubs.set("jobStatus", () => new Promise(() => {}));
+    const t = Date.now();
+    const listed = (await listedApps(w, "c2")).find((a) => a.name === "big");
+    assert.equal(listed?.move?.incoming, "copying", JSON.stringify(listed));
+    const row = { ...([...c1.sql.exec("SELECT * FROM app WHERE name = 'big'")][0] as any) };
+    const r = (await realStep(w, "c2", "inBegin", { app: row, incarnation: "2030-01-01T00:00:00.000Z", moveFrom: "c1", moveFromApp: "other" })) as any;
+    assert.match(String(r.error), /has an app named "big" now/);
+    assert.ok(Date.now() - t < 2_000, `answered in ${Date.now() - t} ms`);
+  } finally {
+    w.stubs.clear();
+    MOVE_LIMITS.copyAskMs = ask;
+    MOVE_LIMITS.objects = objects;
+    restore();
+    w.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

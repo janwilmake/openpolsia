@@ -546,13 +546,25 @@ export class MoveInSteps {
   async begin(app: MoveAppRow, incarnation: string, from: { company?: string; app?: string; job?: string } = {}): Promise<{ ok: true; replaced?: string } | Err> {
     const left = this.p.app(app.name);
     let replaced: string | undefined;
-    if (left && left.disabled_by === "move" && !(await this.o.copyState(app.name))?.alive) {
-      this.p.removeAppData(left);
-      const prefix = left.folder + "/";
-      this.p.sql.exec("DELETE FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix);
-      this.p.sql.exec("DELETE FROM app_move_copy WHERE app = ?", app.name);
-      replaced = LEFT_OVER(app.name);
+    if (left && left.disabled_by === "move") {
+      const state = await this.o.copyState(app.name);
+      // Replaceable: left over, or an earlier copy of this same background
+      // move (a try cut off before it recorded that copy: its own, never alive)
+      const mine = !!from.job && state?.job === from.job;
+      if (state && (!state.alive || mine)) {
+        // Asked across an await: only the copy it asked about goes (another
+        // move's begin may have put its own there meanwhile: then refused below)
+        const now = this.p.app(app.name);
+        if (now?.created_at === left.created_at && now.disabled_by === "move") {
+          this.p.removeAppData(now);
+          const prefix = now.folder + "/";
+          this.p.sql.exec("DELETE FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix);
+          this.p.sql.exec("DELETE FROM app_move_copy WHERE app = ?", app.name);
+          replaced = LEFT_OVER(app.name);
+        }
+      }
     }
+    // (From here to the insert nothing waits: no other begin comes between)
     if (this.p.app(app.name)) return err(`The target company has an app named "${app.name}" now.`);
     const have = new Set<string>(this.p.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
     const row: Record<string, unknown> = {
