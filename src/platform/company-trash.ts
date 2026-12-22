@@ -124,7 +124,9 @@ export async function trashCompany(env: Env, o: { companyId: string; userId: str
     db
       .prepare(`UPDATE wallet_month SET closed = 1, updated_at = ?2 WHERE company_id = ?1 AND closed = 0 AND EXISTS (SELECT 1 FROM "company" WHERE id = ?1 AND user_id = ?3)`)
       .bind(companyId, at, userId),
-    db.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId)
+    db.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId),
+    // No deleteCompany code made before (also one made while a confirm link waited) counts after a restore (delete-company.ts spendCodes)
+    db.prepare(`UPDATE company_delete_code SET used_at = ?2 WHERE company_id = ?1 AND used_at IS NULL`).bind(companyId, now)
   ]);
   if (!left?.meta?.changes) return { gone: true };
   // From here on nobody finds it
@@ -162,6 +164,8 @@ export async function restoreCompany(env: Env, companyId: string, userId: string
 async function putBack(env: Env, t: TrashRow, via: string, now: number): Promise<Restored> {
   const db = env.DB;
   const id = t.company_id;
+  // First: no deleteCompany code from before the delete counts for it again
+  await db.prepare(`UPDATE company_delete_code SET used_at = ? WHERE company_id = ? AND used_at IS NULL`).bind(now, id).run();
   const was = JSON.parse(t.company) as Record<string, unknown> & { slug: string; name: string };
   const here = () => db.prepare(`SELECT id, name, slug FROM "company" WHERE id = ?`).bind(id).first<{ id: string; name: string; slug: string }>();
   const cols = Object.keys(was);
@@ -194,9 +198,7 @@ async function putBack(env: Env, t: TrashRow, via: string, now: number): Promise
     db.prepare(`DELETE FROM company_trash WHERE company_id = ?`).bind(id),
     // The chats that worked on it do again (mcp-oauth.ts forgetMcpCompany)
     db.prepare(`UPDATE mcp_grant SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY),
-    db.prepare(`UPDATE mcp_session SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY),
-    // No deleteCompany code from before the delete counts for it now (delete-company.ts spendCodes)
-    db.prepare(`UPDATE company_delete_code SET used_at = ? WHERE company_id = ? AND used_at IS NULL`).bind(now, id)
+    db.prepare(`UPDATE mcp_session SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY)
   ]);
   await recordAudit(db, { companyId: id, kind: "user", actorId: t.user_id, via, action: "company.restore" });
   return { company, ...(company.slug !== was.slug ? { slugWas: was.slug } : {}), again: JSON.parse(t.again) as string[] };

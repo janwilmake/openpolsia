@@ -1540,6 +1540,59 @@ await test("a code is given again only within 30 minutes of when it was shown, a
   assert.deepEqual([secret.code === warned.code, secret.sameList], [false, undefined]);
 }));
 
+// Re-review of #878: the second call and the passkey confirm checked the
+// list's mark only, so a warning that came after the founder's yes (a new
+// secret, a live cron, another company's address on the domain bought
+// here) didn't stop the delete; the confirm link lasts 7 days and its page
+// shows no warnings
+await test("a warning that came after the list was shown stops the delete: a new secret, a live cron, another company's address on a domain bought here; in the chat and at the passkey confirm", using(undefined, async (w) => {
+  const now = new Date().toISOString();
+  w.domain("acme.example.com");
+  await w.account("c1");
+  await w.phoneApp();
+  const changed = /changed since the founder saw the list\. Nothing was deleted/;
+  const first = (await w.del()).body;
+  // A new secret after the list was shown
+  assert.ok(!("error" in (await saveSecret(w.cos.c1.sql, SECRET, "c1", { name: "NEW_KEY", value: "s3cret-value-0123456789" }))));
+  const a = await w.del({ code: first.code, boughtHere: "delete" });
+  assert.match(a.body.why, changed, JSON.stringify(a.body));
+  assert.ok(a.body.goes.some((l: string) => /secrets: .*NEW_KEY/.test(l)), a.body.goes.join("\n"));
+  // A live cron (its live version's schedule)
+  w.cos.c1.sql.exec(`INSERT INTO app_cron (app, name, schedule, next_at) VALUES ('phone', 'tick', '* * * * *', ?)`, Date.now() + 60_000);
+  const b = await w.del({ code: a.body.code, boughtHere: "delete" });
+  assert.match(b.body.why, changed, JSON.stringify(b.body));
+  assert.match(b.body.goes[0], /^Warning: phone is live.* with 1 cron/);
+  // Another company's address on the domain bought here
+  w.run(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('shop.acme.example.com', 'c2', 'site', 'production', 'active', 't', 'cf', ?, ?)`, now, now);
+  const c = await w.del({ code: b.body.code, boughtHere: "delete" });
+  assert.match(c.body.why, changed, JSON.stringify(c.body));
+  assert.ok(c.body.goes.some((l: string) => /^Warning: acme\.example\.com is registered here and Beta serves shop\.acme\.example\.com/.test(l)), c.body.goes.join("\n"));
+  assert.ok(w.there());
+  // Nothing changed since: the passkey link
+  const waiting = (await w.del({ code: c.body.code, boughtHere: "delete" })).body;
+  assert.equal(waiting.waiting, true, JSON.stringify(waiting));
+  // After the link was made, another company's address on that domain: the confirm refuses
+  w.run(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('www.acme.example.com', 'c3', 'site', 'production', 'active', 't', 'cf', ?, ?)`, now, now);
+  const confirmed = await w.confirm(waiting);
+  assert.equal(confirmed.ok, false);
+  assert.match(confirmed.text, /changed meanwhile\. Ask your AI for the list again\./);
+  assert.ok(w.there());
+}));
+
+await test("a code is given again for at most 2 hours from when it was made, however often it is shown", using(undefined, async (w) => {
+  const first = (await w.del({ company: "c2" })).body;
+  assert.equal((await w.del({ company: "c2" })).body.code, first.code);
+  // Made 2 hours and a minute ago, shown again a minute ago
+  const row = w.q(`SELECT code_hash, shown FROM company_delete_code WHERE company_id = 'c2'`)[0];
+  const parts = String(row.shown).split(":");
+  assert.equal(parts.length, 5, row.shown);
+  parts[4] = (Date.now() - 2 * 3600_000 - 60_000).toString(36);
+  w.run(`UPDATE company_delete_code SET shown = ? WHERE code_hash = ?`, parts.join(":"), row.code_hash);
+  const later = (await w.del({ company: "c2" })).body;
+  assert.notEqual(later.code, first.code);
+  assert.equal(later.sameList, undefined);
+}));
+
 await test("a delete confirmed with the passkey spends every code made while its link waited, and a restore spends the rest: none deletes the restored company", using(undefined, async (w) => {
   w.run(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('c1', 'live', 'acct_1', 1, '', '')`);
   const first = (await w.del()).body;

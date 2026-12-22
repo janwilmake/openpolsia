@@ -563,32 +563,15 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       subscribers = count("SELECT COUNT(*) AS n FROM list_subscriber");
     } catch {}
-    const tried = <T>(f: () => T, or: T): T => {
-      try {
-        return f();
-      } catch {
-        return or;
-      }
-    };
-    const sql = this.ctx.storage.sql;
-    const objects = tried(() => [...sql.exec("SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS bytes FROM app_object")][0] as { n: number; bytes: number }, { n: 0, bytes: 0 });
-    const secrets = tried(
-      () => ([...sql.exec("SELECT name FROM company_secret UNION SELECT name FROM app_secret ORDER BY name")] as unknown as { name: string }[]).map((r) => String(r.name)),
-      [] as string[]
-    );
-    // Its live crons (app_cron: the live version's schedule), which stop with it
-    const cronRows = tried(() => [...sql.exec("SELECT app, COUNT(*) AS n FROM app_cron GROUP BY app")] as unknown as { app: string; n: number }[], []);
-    const crons = (a: { name: string; production: unknown }) => (a.production ? Number(cronRows.find((r) => r.app === a.name)?.n) || 0 : 0);
+    // The rest (data, secrets, emails, crons) from the second part: only a delete asks
+    const { crons, ...more } = (await late()).deleteFactsMore(this.ctx.storage.sql);
     return {
-      apps: apps.map((a) => ({ name: a.name, live: !!a.production, crons: crons(a) })),
-      repos: ([...sql.exec("SELECT name FROM repo ORDER BY name")] as unknown as { name: string }[]).map((r) => r.name),
+      apps: apps.map((a) => ({ name: a.name, live: !!a.production, crons: a.production ? crons[a.name] || 0 : 0 })),
+      repos: ([...this.ctx.storage.sql.exec("SELECT name FROM repo ORDER BY name")] as unknown as { name: string }[]).map((r) => r.name),
       documents: count("SELECT COUNT(*) AS n FROM document"),
       signups,
       subscribers,
-      objects: Number(objects.n) || 0,
-      objectBytes: Number(objects.bytes) || 0,
-      secrets,
-      emails: tried(() => count("SELECT COUNT(*) AS n FROM email"), 0)
+      ...more
     };
   }
 
