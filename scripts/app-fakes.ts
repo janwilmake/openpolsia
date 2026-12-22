@@ -773,6 +773,8 @@ export function fakeCompany(
     inTrash?: () => boolean;
     /** The company's repos ("source": "public": app-provenance.ts) */
     repoCtx?: AppsHostOptions["repoCtx"];
+    /** A publishSource run ended (the public index of App Provenance follows) */
+    onSourceChanged?: () => void;
   } = {}
 ) {
   const db = new DatabaseSync(":memory:");
@@ -832,7 +834,8 @@ export function fakeCompany(
     agentTrial: opts.agentTrial,
     runtimes: opts.runtimes,
     inTrash: opts.inTrash,
-    repoCtx: opts.repoCtx
+    repoCtx: opts.repoCtx,
+    onSourceChanged: opts.onSourceChanged
   });
   let n = 0;
   const write = (title: string, content: string) => {

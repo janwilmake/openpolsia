@@ -84,7 +84,11 @@ import { build, type Metafile } from "esbuild";
 // metadataPlaces, its 503 for a retried link), and the company object's
 // revenue methods; the numbers, the switch, the signing and the page are
 // behind late(); measured, 2 KB
-const MAX_FIRST_KB = 1364;
+// 1365: apps read the platform's site and app addresses (22 Dec 2026):
+// AppGateway's platformRead and its in-process path (apps.ts), the company
+// object's check for its rows in the App Provenance index; the index itself
+// and its page are behind late(); measured, 1 KB
+const MAX_FIRST_KB = 1365;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed

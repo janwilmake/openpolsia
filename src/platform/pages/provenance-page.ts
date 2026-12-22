@@ -13,7 +13,14 @@
 // Cheap for the company's object: answers are kept a minute in the edge's
 // cache (caches.default, by URL) and in the isolate (by host and version,
 // unknown hosts too); what misses both counts against a limit per client
-// (PROVENANCE_RATE) before the object is asked.
+// (PROVENANCE_RATE) before the object is asked. A founder's app reading
+// these in-process (AppGateway) is a client by its company, not by the
+// address every Worker's subrequest shares (self-fetch.ts appCallerOf).
+//
+// /provenance/index.json (provenance-index.ts): every live app that
+// publishes its provenance, A to Z by address, PROVENANCE_INDEX_PAGE a
+// page (?after=<host>, "next" names the following page), from D1, kept a
+// minute like the rest.
 import { escapeHtml, type Env } from "../types";
 import { brandOfHost, type Brand } from "../brand";
 import { companyDo } from "../company-region";
@@ -22,6 +29,8 @@ import { REPO_PAGE_CSS } from "../../capabilities/git/pages/repos-host";
 import { repoPageUrl } from "../../capabilities/git/repos";
 import type { AppTarget } from "../../capabilities/hosting/app-serve";
 import { KEYS_PATH, NOT_COVERED_TEXT, PROVENANCE_PATH, SPEC_URL, keysResponse, statementOf, type ProvenanceStatement, type SourceView } from "../../capabilities/hosting/app-provenance";
+import { HOST_NAME } from "../../capabilities/hosting/provenance-index";
+import { appCallerOf } from "../self-fetch";
 
 const e = escapeHtml;
 /** /provenance/<host>[@<version>][.json] */
@@ -53,7 +62,8 @@ export function forgetProvenanceViews() {
 }
 
 async function allowed(env: Env, request: Request): Promise<boolean> {
-  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const app = appCallerOf(request);
+  const ip = app ? `app:${app}` : request.headers.get("cf-connecting-ip") || "unknown";
   if (env.PROVENANCE_RATE) return (await env.PROVENANCE_RATE.limit({ key: `provenance:${ip}` }).catch(() => ({ success: true }))).success;
   const minute = Math.floor(Date.now() / 60_000);
   const c = clients.get(ip);
@@ -74,10 +84,11 @@ export async function handleProvenanceSite(request: Request, env: Env, url: URL,
   if (p !== PROVENANCE_PATH && !p.startsWith(PROVENANCE_PATH + "/")) return null;
   if (!isRead) return new Response("Not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
   const cache = request.method === "GET" ? ((globalThis as { caches?: { default?: Cache } }).caches?.default ?? null) : null;
-  const key = new Request(`https://${url.hostname}${p.toLowerCase()}`);
+  // (the index's page is part of its address)
+  const key = new Request(`https://${url.hostname}${p.toLowerCase()}${p === PROVENANCE_INDEX_PATH ? url.search : ""}`);
   const hit = cache ? await cache.match(key).catch(() => undefined) : undefined;
   if (hit) return hit;
-  const res = await answer(request, env, p, brand);
+  const res = p === PROVENANCE_INDEX_PATH ? await index(request, env, url, brand) : await answer(request, env, p, brand);
   // (not a version's "not signed yet": the Link may point there any moment)
   if (cache && (res.status === 200 || (res.status === 404 && !p.includes("@")))) waitUntil(cache.put(key, res.clone()).catch(() => {}));
   return res;
@@ -119,6 +130,31 @@ export async function handleProvenanceSite(request: Request, env: Env, url: URL,
         : Response.json({ error: "This version's statement isn't signed (yet)." }, { status: 404, headers: { ...cors, "Cache-Control": "no-store" } });
     return page(200, brand, `App Provenance of ${host}`, version ? one({ host, base, keys, repo, slug: target.slug, view }) : summary({ host, base, keys, repo, slug: target.slug, view }));
   }
+}
+
+/** /provenance/index.json: a page of the apps that publish their
+ *  provenance (provenance-index.ts) */
+async function index(request: Request, env: Env, url: URL, brand: Brand): Promise<Response> {
+  const cors = { ...HEADERS, "Access-Control-Allow-Origin": "*", "Content-Type": "application/json; charset=utf-8" };
+  const extra = [...url.searchParams.keys()].some((k) => k !== "after");
+  const after = indexAfter(url.searchParams.get("after"));
+  if (after === null || extra) return Response.json({ error: "The only parameter is after=<host>: the address to continue after (an earlier page's next)." }, { status: 400, headers: cors });
+  if (!(await allowed(env, request))) return new Response("Too many requests: try again in a minute.", { status: 429, headers: { "Retry-After": "60", "Content-Type": "text/plain; charset=utf-8" } });
+  let got: Awaited<ReturnType<typeof provenanceIndexPage>>;
+  try {
+    got = await provenanceIndexPage(env.DB, after);
+  } catch (err) {
+    console.error("provenance index: not read", String(err).slice(0, 200));
+    return Response.json({ error: "Not available just now: try again in a minute." }, { status: 503, headers: { ...cors, "Cache-Control": "no-store" } });
+  }
+  const self = `https://${brand.siteDomain}${PROVENANCE_INDEX_PATH}`;
+  const body = {
+    spec: SPEC_URL,
+    keys: `https://${brand.siteDomain}${KEYS_PATH}`,
+    apps: got.apps,
+    next: got.next ? `${self}?after=${encodeURIComponent(got.next)}` : null
+  };
+  return new Response(JSON.stringify(body, null, 2), { headers: cors });
 }
 
 /** What the company's object says about a live address's app */
@@ -216,4 +252,66 @@ function history(o: PageIn): string {
     )
     .join("");
   return `<h2>Versions</h2><div class="box"><table class="files">${rows}</table></div>`;
+}
+
+// ---------- The index (provenance-index.ts writes its rows) ----------
+
+/** The path on every brand site */
+export const PROVENANCE_INDEX_PATH = "/provenance/index.json";
+/** Apps per page */
+export const PROVENANCE_INDEX_PAGE = 100;
+
+/** One app as the index shows it */
+export interface ProvenanceIndexEntry {
+  hosts: string[];
+  operator: string;
+  version: string;
+  /** The version's signed statement (DSSE envelope): what its Link points at */
+  statement: string;
+  /** The page for people */
+  page: string;
+  repository: string;
+  liveSince: string;
+}
+
+/** A page of the index, after the address `after` (exclusive), A to Z by
+ *  the first address; next: the address to continue after, or null. Only
+ *  companies that exist (a deleted or trashed one's rows are left out).
+ *  Before migration 0191: an empty list. */
+export async function provenanceIndexPage(db: D1Database, after: string): Promise<{ apps: ProvenanceIndexEntry[]; next: string | null }> {
+  let rows: { host: string; hosts: string; operator: string; version: string; repository: string; live_since: string }[];
+  try {
+    rows =
+      (
+        await db
+          .prepare(
+            `SELECT p.host, p.hosts, p.operator, p.version, p.repository, p.live_since FROM provenance_app p JOIN "company" c ON c.id = p.company_id
+              WHERE p.host > ? ORDER BY p.host LIMIT ?`
+          )
+          .bind(after, PROVENANCE_INDEX_PAGE + 1)
+          .all<{ host: string; hosts: string; operator: string; version: string; repository: string; live_since: string }>()
+      ).results || [];
+  } catch (e) {
+    if (/no such table/i.test(String((e as Error)?.message || e))) return { apps: [], next: null };
+    throw e;
+  }
+  const more = rows.length > PROVENANCE_INDEX_PAGE;
+  const page = rows.slice(0, PROVENANCE_INDEX_PAGE);
+  const apps = page.map((r): ProvenanceIndexEntry => {
+    let hosts: string[] = [];
+    try {
+      hosts = (JSON.parse(r.hosts) as unknown[]).map(String);
+    } catch {}
+    if (!hosts.length) hosts = [r.host];
+    const at = `https://${r.operator}/provenance/${r.host}`;
+    return { hosts, operator: r.operator, version: r.version, statement: `${at}@${r.version}.json`, page: at, repository: r.repository, liveSince: r.live_since };
+  });
+  return { apps, next: more ? page[page.length - 1].host : null };
+}
+
+/** ?after=: an address (lowercase), or "" from the start; null: not one */
+export function indexAfter(raw: string | null): string | null {
+  const a = String(raw ?? "").trim().toLowerCase();
+  if (!a) return "";
+  return a.length <= 253 && HOST_NAME.test(a) ? a : null;
 }

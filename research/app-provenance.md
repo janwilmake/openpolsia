@@ -6,7 +6,8 @@ An app with `"source": "public"` in its openpolsia.json (or firmkit.json) publis
 
 - Code:
   - `src/capabilities/hosting/app-provenance.ts`: commit, statement, signing, secrets check.
-  - `src/platform/pages/provenance-page.ts`: the pages and the keys.
+  - `src/platform/pages/provenance-page.ts`: the pages, the keys and the index.
+  - `src/capabilities/hosting/provenance-index.ts`: the index's rows (each company's object writes its own) and pages; `migrations/0191_provenance_app.sql`.
   - `sourceRepo`, `commitSourceFiles` and `setSourcePublic` in `src/capabilities/git/repos.ts`.
   - `provenanceUrl` and `adjustHeaders` in `app-serve.ts`; the well-known redirect in `app-edge.ts`.
 - Check: `node scripts/check.mjs app-provenance`. It runs the spec's own `verify.js` against the platform's envelopes. The copy in `scripts/app-provenance-verify.js` is byte for byte the spec's (commit 7dfe79e).
@@ -118,6 +119,56 @@ node -e 'crypto.subtle.generateKey({name:"Ed25519"},true,["sign","verify"]).then
 - The key set lists retired keys also when `PROVENANCE_KEY` is missing or broken. It answers 503 only when it has no key at all.
 
 Without a usable `PROVENANCE_KEY`, nothing is signed or committed. The tool's answer says so; the public page only says "Not signed yet". The value is never logged.
+
+## The index
+
+`GET https://<site>/provenance/index.json` (also `HEAD`) lists every app that publishes its provenance, on every brand site (firmkit.ai and openpolsia.com list the same apps).
+
+- **Listed**: a live app whose live version has `"source": "public"` and a signed statement, that isn't turned off, of a company that exists (not deleted, not in the trash).
+- **Never listed**: an app without the setting, a version not signed yet (it has no statement to point at), a preview, an app turned off.
+- **Fields**, each from the signed statement, nothing else: no company id, owner or member.
+
+```json
+{
+  "spec": "https://github.com/janwilmake/app-provenance",
+  "keys": "https://firmkit.ai/.well-known/provenance-keys.json",
+  "apps": [
+    {
+      "hosts": ["shop.example.com", "shop--acme.firmkit.cloud"],
+      "operator": "firmkit.ai",
+      "version": "0b7d4c1e-3f7a-4a51-9a3e-2f0c6d8e9b10",
+      "statement": "https://firmkit.ai/provenance/shop.example.com@0b7d4c1e-3f7a-4a51-9a3e-2f0c6d8e9b10.json",
+      "page": "https://firmkit.ai/provenance/shop.example.com",
+      "repository": "https://firmkit.ai/repo/acme/shop",
+      "liveSince": "2026-12-21T21:40:00.000Z"
+    }
+  ],
+  "next": "https://firmkit.ai/provenance/index.json?after=shop.example.com"
+}
+```
+
+- `hosts`: the statement's `hosts`, own domains first.
+- `operator`: the site that signed it. `statement` and `page` are on it; the keys to check `statement` are at `https://<operator>/.well-known/provenance-keys.json`.
+- `statement`: the version's DSSE envelope, the same URL the app's `Link` names on `hosts[0]`.
+- `version`, `repository`, `liveSince`: the statement's `version`, `source.repository` and `liveSince`.
+- A client MUST check `statement` itself (signature, host, operator) before it trusts an entry: the index is a list of where to look, not a proof.
+
+**Order and pages**: A to Z by `hosts[0]`, 100 apps a page. `next` is the URL of the following page, `null` on the last. `after=<host>` is the only parameter; anything else is a 400.
+
+**Caching**: `Cache-Control: public, max-age=60`, `Access-Control-Allow-Origin: *`. Answers are kept a minute in the edge cache (by URL, the page included). Requests that miss it count toward the same per-client limit as the pages.
+
+**How it stays current**: each company's object writes its own rows to D1 (`provenance_app`) when its list changes, after any request that may change it and after each publish run (`syncRepoIndex` in company-do.ts). A deleted company's rows are removed; the index joins `company`, so a company in the trash drops out at once and comes back with a restore.
+
+## Read by apps
+
+A founder's worker app reads these with `fetch`, like any outside caller: its cron can check another app's statement.
+
+- **GET and HEAD** to a brand site itself (`firmkit.ai`, `openpolsia.com`, `firmkit.cc`) and to a company's address on an apps domain (`<app>--<slug>.firmkit.cloud`, `<slug>.openpolsia.app`, previews too) are answered in-process by AppGateway (`platformRead` in apps.ts). A subrequest to our own zones never comes back to this worker, so the gateway hands the request to the worker's own handler (`self-fetch.ts`).
+- **As from the internet**: the request is built fresh (`ownHostRequest`): no edge headers, the Worker subrequest address, a hop count. The brand site gets it signed out: no cookie, no `Authorization`, so no session or token reaches the dashboard, the API or `/mcp`. The answer is the same as an outside caller's, the provenance `Link` included.
+- **Still refused**: any other method to our own addresses, the trials' `firmkit.dev`, `www.`, `stripe.`, `fallback.`, the repos hosts and deeper names.
+- **Limits**: each read is one of the company's outgoing requests (a saved card, the daily limit, metered). The pages' per-client limit counts one company's apps as one client, not by the address every Worker's subrequest shares. The hop count stops a loop (508).
+
+Before this, the gateway refused every URL on our own domains with a 403 ("OpenPolsia's own addresses aren't allowed"): there was no in-process route for them, and a subrequest sent out would never have reached this worker.
 
 ## Verify it
 

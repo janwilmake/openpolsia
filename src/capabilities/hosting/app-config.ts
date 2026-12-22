@@ -23,6 +23,9 @@
 //   that answered before). See app-edge.ts run.
 // - "open" (openpolsia.json only, worker apps): Open Access, free calls per
 //   kind of caller and prepaid credit per call (app-open-config.ts).
+// - "source" (openpolsia.json only): "public" publishes each live version's
+//   files in the app's public repo with a statement the platform signs (App
+//   Provenance, app-provenance.ts); "private" or none: not.
 //
 // - kv_namespaces [{binding}]: env.<binding> is a KV namespace (the Workers
 //   KV API, app-runtime.ts KV_JS), kept in a Durable Object of the app per

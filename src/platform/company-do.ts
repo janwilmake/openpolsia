@@ -140,6 +140,8 @@ export class CompanyDO extends DurableObject<Env> {
   private repoIndexWritten?: string | null;
   /** The skills/ documents' ids and revisions last indexed (skill-index.ts) */
   private skillGate?: string | null;
+  /** The apps with App Provenance last written to D1 (provenance-index.ts) */
+  private provenanceWritten?: string | null;
   private repoIndexRun: Promise<unknown> = Promise.resolve();
 
   /** The company's repo names, live apps and website to D1 when they
@@ -170,6 +172,25 @@ export class CompanyDO extends DurableObject<Env> {
           .syncSkillIndex(this.ctx.storage, this.env.DB, companyId, force)
           .then(() => this.ctx.storage.put("skillGate", (this.skillGate = gate)))
           .catch((e) => console.error("skill index not written", String(e).slice(0, 200)));
+      // Its apps in the public index of App Provenance (provenance-index.ts,
+      // in the second part), on their own: only for a company that has a
+      // signed statement or rows there (most never do, and a visit doesn't
+      // load the second part for it)
+      if (this.provenanceWritten === undefined) this.provenanceWritten = ((await this.ctx.storage.get("provenanceIndex")) as string | undefined) ?? null;
+      let signed = false;
+      try {
+        signed = [...this.ctx.storage.sql.exec("SELECT 1 FROM app_source WHERE status = 'signed' LIMIT 1")].length > 0;
+      } catch {}
+      if (signed || (this.provenanceWritten ?? "[]") !== "[]") {
+        const l = await late();
+        const prov = l.indexedProvenance(this.ctx.storage.sql);
+        const provKey = l.provenanceIndexKey(prov);
+        if (provKey !== (this.provenanceWritten ?? "[]"))
+          await l
+            .writeProvenanceIndex(this.env.DB, companyId, prov)
+            .then(() => this.ctx.storage.put("provenanceIndex", (this.provenanceWritten = provKey)))
+            .catch((e) => console.error("provenance index not written", String(e).slice(0, 200)));
+      }
       if (!force && key === this.repoIndexWritten) return counts;
       await writeRepoIndex(this.env.DB, companyId, names, apps, site, docs);
       this.repoIndexWritten = key;
@@ -328,6 +349,11 @@ export class CompanyDO extends DurableObject<Env> {
       },
       // A promote's changed pages to IndexNow (app-seo.ts)
       indexNow: (s) => submitIndexNow(s),
+      // A live version's statement signed, or its source turned off: the
+      // public index of App Provenance (provenance-index.ts)
+      onSourceChanged: () => {
+        this.ctx.waitUntil(this.syncRepoIndex().catch(() => {}));
+      },
       // Live crons changed: the alarm may have to come earlier (app-crons.ts)
       onCronsChanged: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
@@ -2176,6 +2202,9 @@ export class CompanyDO extends DurableObject<Env> {
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
       await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS, this.env.DB, destroyedId);
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
+      // Its apps in the index of App Provenance, only if it ever had one there
+      if (destroyedId && this.env.DB && (await this.ctx.storage.get("provenanceIndex")) !== undefined)
+        await (await late()).writeProvenanceIndex(this.env.DB, destroyedId, []).catch((e) => console.error("provenance index not cleared", String(e).slice(0, 200)));
       // Its skills' rows, only if it ever had an index (most companies never do)
       if (destroyedId && this.env.DB && (await this.ctx.storage.get("skillIndex")) !== undefined)
         await (await late()).writeSkillIndex(this.env.DB, destroyedId, []).catch((e) => console.error("skill index not cleared", String(e).slice(0, 200)));
@@ -2187,6 +2216,7 @@ export class CompanyDO extends DurableObject<Env> {
         await this.wipeDestroyed().catch((e) => console.error("objects not swept", String(e).slice(0, 200)));
       } else await this.deleteEverything();
       this.repoIndexWritten = undefined;
+      this.provenanceWritten = undefined;
       return Response.json({ ok: true });
     }
 

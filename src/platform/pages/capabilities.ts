@@ -80,6 +80,7 @@ export const CAPABILITIES: Capability[] = [
       ["AI inside your apps", "Apps can use AI models (text and search) and make PDFs and screenshots, without an API key.", ["appUsage"]],
       ["Found by search engines", "Live apps get a robots.txt and sitemap.xml, one canonical address, and Bing hears about changed pages. Previews are never indexed.", ["promoteApp"]],
       ["Traffic rules", 'A "block" list in openpolsia.json: requests by header, user agent, country, path or IP get a 403 before your app runs. Blocked requests show in the logs.', ["deployApp", "appLogs"]],
+      ["Show the code that runs", '"source": "public" in openpolsia.json: anyone can read the code your app runs live, in its public repo, signed by OpenPolsia (App Provenance). Secrets and data stay private.', ["deployApp", "promoteApp"]],
       ["Move it", "To another company with its data; its domains and Stripe account can come along. A big app (up to 5 GB) copies in the background while it keeps serving.", ["moveToCompany"]]
     ],
     asks: [
