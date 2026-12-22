@@ -57,9 +57,16 @@ export const MOVE_LIMITS = {
   objectBytes: 200 * 1024 * 1024,
   objects: 200,
   files: 2_000,
-  /** ... and over these it doesn't move at all */
+  /** ... and over these it doesn't move at all: the objects and their
+   *  data (each object exported page by page between the DOs) ... */
   jobObjects: 5_000,
   jobBytes: 5 * 1024 * 1024 * 1024,
+  /** ... and its files apart (R2 to R2, a page of puts at a time, each
+   *  one idempotent: no export, no freeze), so a crawler's many small
+   *  files don't count against the objects' data (gcombinator's crawler4,
+   *  22 Dec 2026: 246 MB of objects, 665,673 files of 5.2 GB) */
+  jobFiles: 1_000_000,
+  jobFileBytes: 20 * 1024 * 1024 * 1024,
   pageBytes: 2_000_000,
   /** A page that stopped the object is asked again smaller, down to this */
   minPageBytes: 30_000,

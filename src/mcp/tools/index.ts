@@ -26,6 +26,7 @@ import { routineTriggerTools } from "../routine-trigger-tools";
 import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser-tool";
 import { trashTools } from "../../platform/trash-tools";
+import { trashAppFilesFolder } from "../../capabilities/files/app-files-trash";
 import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
@@ -181,7 +182,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       sql,
       ctx.onDataChange,
       () => {},
-      { env: ctx.env, companyId: ctx.companyId }
+      { env: ctx.env, companyId: ctx.companyId },
+      (folder) => trashAppFilesFolder(ctx, folder, ctx.mcp ? "mcp" : "ai")
     ),
     ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: true })
   };

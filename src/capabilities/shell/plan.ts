@@ -29,7 +29,7 @@ const MB = 1024 * 1024;
 export const MAX_CHANGES = 500;
 /** Stored files one command may move, copy, write or delete: each is streamed */
 export const MAX_FILE_STEPS = 50;
-const MAX_FILE_STEP_BYTES = 200 * MB;
+export const MAX_FILE_STEP_BYTES = 200 * MB;
 
 export interface Report {
   created: string[];
