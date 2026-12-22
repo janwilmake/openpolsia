@@ -538,8 +538,21 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.waitUntil(this.apps.payerChanged().catch((e) => console.error("wallet not read after the restore", String(e).slice(0, 200))));
   }
 
-  /** What a delete takes along that only this object knows. */
-  async deleteFacts(): Promise<{ apps: { name: string; live: boolean }[]; repos: string[]; documents: number; signups: number; subscribers: number }> {
+  /** What a delete takes along that only this object knows: also its apps'
+   *  Durable Objects (how many, their last reported bytes), the names of
+   *  the company's and apps' secrets (never a value) and its emails, for
+   *  deleteCompany's list (delete-company.ts). */
+  async deleteFacts(): Promise<{
+    apps: { name: string; live: boolean; crons: number }[];
+    repos: string[];
+    documents: number;
+    signups: number;
+    subscribers: number;
+    objects: number;
+    objectBytes: number;
+    secrets: string[];
+    emails: number;
+  }> {
     await this.regionGate();
     await this.ensureInit();
     const count = (q: string) => Number(([...this.ctx.storage.sql.exec(q)][0] as { n: number } | undefined)?.n) || 0;
@@ -550,12 +563,32 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       subscribers = count("SELECT COUNT(*) AS n FROM list_subscriber");
     } catch {}
+    const tried = <T>(f: () => T, or: T): T => {
+      try {
+        return f();
+      } catch {
+        return or;
+      }
+    };
+    const sql = this.ctx.storage.sql;
+    const objects = tried(() => [...sql.exec("SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS bytes FROM app_object")][0] as { n: number; bytes: number }, { n: 0, bytes: 0 });
+    const secrets = tried(
+      () => ([...sql.exec("SELECT name FROM company_secret UNION SELECT name FROM app_secret ORDER BY name")] as unknown as { name: string }[]).map((r) => String(r.name)),
+      [] as string[]
+    );
+    // Its live crons (app_cron: the live version's schedule), which stop with it
+    const cronRows = tried(() => [...sql.exec("SELECT app, COUNT(*) AS n FROM app_cron GROUP BY app")] as unknown as { app: string; n: number }[], []);
+    const crons = (a: { name: string; production: unknown }) => (a.production ? Number(cronRows.find((r) => r.app === a.name)?.n) || 0 : 0);
     return {
-      apps: apps.map((a) => ({ name: a.name, live: !!a.production })),
-      repos: ([...this.ctx.storage.sql.exec("SELECT name FROM repo ORDER BY name")] as unknown as { name: string }[]).map((r) => r.name),
+      apps: apps.map((a) => ({ name: a.name, live: !!a.production, crons: crons(a) })),
+      repos: ([...sql.exec("SELECT name FROM repo ORDER BY name")] as unknown as { name: string }[]).map((r) => r.name),
       documents: count("SELECT COUNT(*) AS n FROM document"),
       signups,
-      subscribers
+      subscribers,
+      objects: Number(objects.n) || 0,
+      objectBytes: Number(objects.bytes) || 0,
+      secrets,
+      emails: tried(() => count("SELECT COUNT(*) AS n FROM email"), 0)
     };
   }
 

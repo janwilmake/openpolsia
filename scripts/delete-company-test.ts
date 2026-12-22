@@ -1329,9 +1329,12 @@ await test("the first call only lists: what goes, what can't come back, a code; 
     deleted: false,
     company: { id: "c1", slug: "acme", name: "Acme" },
     goes: [
+      "Warning: phone is live at own.example.org: it goes offline.",
       "1 app: phone (live)",
+      "its apps' data: 1 Durable Object (0 MB)",
       "online at: own.example.org",
       "email on: own.example.org",
+      "1 secret: API_KEY",
       "2 documents",
       "1 sign-up",
       "live payments: its apps take none any more; live subscriptions keep charging until they are cancelled in Stripe",
@@ -1371,7 +1374,7 @@ await test("a code: one use, 15 minutes, for this company and this connection; a
   assert.match((await w.del({ code: mine }, { grant: "g2" })).error!, bad, "another connection of the same founder");
   assert.match((await w.del({ code: mine, company: "c2" })).error!, bad);
   w.run(`UPDATE company_delete_code SET expires_at = ?`, Date.now() - 1);
-  assert.match((await w.del({ code: mine })).error!, bad, "ran out");
+  assert.match((await w.del({ code: mine })).error!, /^This code ran out \(15 minutes\)\. Nothing was deleted\. The list is the same: call deleteCompany without a code/, "ran out");
   assert.deepEqual([w.trashed, w.q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'u1'`)[0].n], [[], 3]);
   // Used: not for the company once it is back
   const code = await ask();
@@ -1385,6 +1388,105 @@ await test("a code: one use, 15 minutes, for this company and this connection; a
   toOthers(w, "c1")();
   assert.ok((await w.del({ code: last })).error);
   assert.deepEqual(w.trashed, ["c1"], "once, above");
+}));
+
+// gcombinator's first answer (22 Dec 2026) said "1 app, 4 documents", not
+// 5.2 GB and 665k files that exist nowhere else, nor that the domain it
+// bought serves Prototypes' sites
+await test("the first call shows what matters: a live app going offline and another company's addresses on a domain bought here first, then data, files, secrets, phone, domains, live subscriptions and the ad balance", using(undefined, async (w) => {
+  const now = new Date().toISOString();
+  await w.account("c1");
+  await w.phoneApp(true);
+  w.domain("acme.example.com");
+  for (const [host, co] of [["acme.example.com", "c2"], ["news.acme.example.com", "c2"], ["phone.acme.example.com", "c1"], ["notacme.example.com", "c3"]])
+    w.run(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES (?, ?, 'phone', 'production', 'active', 't', 'cf', ?, ?)`, host, co, now, now);
+  w.run(`INSERT INTO file_total (company_id, files, bytes, counted_at) VALUES ('c1', 665673, 5461171324, ?) ON CONFLICT(company_id) DO UPDATE SET files = excluded.files, bytes = excluded.bytes`, now);
+  w.run(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 12500000, 'r1', ?)`, now);
+  w.run(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('c1', 'live', 'acct_live1', 1, '', '')`);
+  w.env.STRIPE_CONNECT_LIVE_KEY = "sk_live_test";
+  let subs = [{ status: "active" }, { status: "canceled" }, { status: "trialing" }];
+  const stripe = async (req: Request, url: URL) => {
+    if (url.hostname !== "api.stripe.com") return null;
+    assert.equal(url.pathname, "/v1/subscriptions");
+    assert.equal(req.headers.get("stripe-account"), "acct_live1");
+    return Response.json({ data: subs, has_more: false });
+  };
+  const first = await hooked(stripe, () => w.del());
+  assert.equal(first.error, null);
+  const goes: string[] = first.body.goes;
+  assert.deepEqual(goes.slice(0, 2), [
+    "Warning: phone is live at phone.acme.example.com with 1 cron: it goes offline and its crons stop.",
+    "Warning: acme.example.com is registered here and Beta serves acme.example.com, news.acme.example.com on it: deleted too, it isn't renewed and those addresses stop when it ends; boughtHere \"move\" keeps them."
+  ]);
+  for (const line of [
+    "1 app: phone (live)",
+    "665,673 files (5.1 GB), the company's and its apps': kept nowhere else",
+    "online at: phone.acme.example.com",
+    "registered here: acme.example.com",
+    "phone number: +1 415 555 0100",
+    "1 secret: API_KEY",
+    "live payments: its apps take none any more; 2 live subscriptions keep charging until cancelled in Stripe",
+    "ad balance: $12.50 of the owner's credit set aside for its ads"
+  ])
+    assert.ok(goes.includes(line), `${line}\n${goes.join("\n")}`);
+  assert.ok(goes.some((l) => /^its apps' data: 1 Durable Object \(/.test(l)), goes.join("\n"));
+  assert.match(first.body.note, /what goes \(the warnings first\)/);
+  assert.doesNotMatch(goes.join(), /notacme/, "another domain that only ends the same");
+  // Sizes and what Stripe says change by themselves: the same list, the same code
+  w.run(`UPDATE file_total SET files = files + 60, bytes = bytes + 5000000 WHERE company_id = 'c1'`);
+  subs = [];
+  const again = await hooked(stripe, () => w.del());
+  assert.deepEqual([again.body.code, again.body.sameList], [first.body.code, true]);
+  assert.ok(again.body.goes.includes("live payments: its apps take none any more; no live subscription charges now"));
+  // Stripe can't be read: said as before
+  const down = await hooked(async (_r, u) => (u.hostname === "api.stripe.com" ? Response.json({ error: { message: "x" } }, { status: 500 }) : null), () => w.del());
+  assert.ok(down.body.goes.includes("live payments: its apps take none any more; live subscriptions keep charging until they are cancelled in Stripe"));
+  assert.deepEqual([w.trashed, w.there()], [[], true]);
+}));
+
+// Jan confirmed the same list twice (22 Dec 2026): his yes came before a
+// new code, the old one had run out
+await test("the same list asked again on the same connection: the same code, 15 minutes from then; one that ran out says so; a used code or a changed list gets a new one; another connection its own", using(undefined, async (w) => {
+  const ask = async (o: { grant?: string } = {}) => (await w.del({ company: "c2" }, o)).body;
+  const first = await ask();
+  assert.equal(first.sameList, undefined);
+  assert.match(first.note, /^Nothing is deleted yet\. Show the founder/);
+  const second = await ask();
+  assert.deepEqual([second.code, second.sameList], [first.code, true]);
+  assert.match(second.note, /^Nothing is deleted yet\. This is the same list as your last deleteCompany answer for Beta on this connection, with the same code \(good 15 minutes from now\)[^]*If the founder already said yes to that list themselves in this chat, that yes counts/);
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_delete_code WHERE company_id = 'c2'`)[0].n, 1, "one row, its time renewed");
+  // The table alone gives no code
+  assert.doesNotMatch(JSON.stringify(w.q(`SELECT * FROM company_delete_code`)), new RegExp(first.code.replace(/[-_]/g, "\\$&")));
+  // Ran out: said, and the list the same
+  w.run(`UPDATE company_delete_code SET expires_at = ?`, Date.now() - 1);
+  const late = await w.del({ company: "c2", code: first.code });
+  assert.match(late.error!, /^This code ran out \(15 minutes\)\. Nothing was deleted\. The list is the same: call deleteCompany without a code, it answers this same code again for 15 minutes, and the founder's yes to this list still counts/);
+  assert.ok(w.there("c2"));
+  const third = await ask();
+  assert.deepEqual([third.code, third.sameList], [first.code, true]);
+  assert.ok(w.q(`SELECT expires_at FROM company_delete_code WHERE company_id = 'c2'`)[0].expires_at > Date.now() + 14 * 60_000);
+  // Another connection: its own code
+  const other = await ask({ grant: "g2" });
+  assert.notEqual(other.code, first.code);
+  assert.equal(other.sameList, undefined);
+  // A changed list: another code (and the old one doesn't count for it)
+  w.run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c2', 'u3', 'member', 'u1', '')`);
+  const changed = await ask();
+  assert.notEqual(changed.code, first.code);
+  assert.equal(changed.sameList, undefined);
+  // The old list's code: refused with the new list, and a code of its own (not the one of a list shown before)
+  const refused = await w.del({ company: "c2", code: first.code });
+  assert.match(refused.body.why, /changed since the founder saw the list\. Nothing was deleted/);
+  assert.deepEqual([refused.body.deleted, refused.body.sameList], [false, undefined]);
+  assert.notEqual(refused.body.code, changed.code);
+  assert.ok(w.there("c2"));
+  // Used: never given again
+  const done = await w.del({ company: "c2", code: changed.code });
+  assert.equal(done.body.deleted, true, JSON.stringify(done.body));
+  assert.equal((await w.restore("c2")).error, null);
+  const after = await ask();
+  assert.notEqual(after.code, changed.code);
+  assert.equal(after.sameList, undefined);
 }));
 
 await test("the company changed between the calls: refused with the new list and a new code; new sign-ups and documents don't count", using(undefined, async (w) => {

@@ -4809,13 +4809,18 @@ await test("deleteCompany over MCP: the first call deletes nothing, the second w
     ((await (await rpc(g.access_token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "deleteCompany", arguments: { company: made.id }, ...(_meta ? { _meta } : {}) } }, headers)).json()) as any).result;
   const modernOn = (capabilities: unknown) => answerOf({ "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "deleteCompany" }, { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "x", version: "1" }, "io.modelcontextprotocol/clientCapabilities": capabilities });
   const told = / The founder also has this list in a panel here, with Delete and Keep it: .*don't call deleteCompany for it and don't ask again\.$/;
+  // (the same list on the same connection: the same code, said so in the note: delete-company.ts codeFor)
+  const { note: firstNote, ...firstRest } = r.json;
   for (const x of [await answerOf({ "mcp-session-id": withApps }), await modernOn(apps)]) {
-    const j = JSON.parse(x.content[0].text);
-    assert.match(j.note, told);
-    assert.deepEqual({ ...j, code: "", note: j.note.replace(told, "") }, { ...r.json, code: "" });
+    const { note, sameList, ...j } = JSON.parse(x.content[0].text);
+    assert.match(note, told);
+    assert.match(note, /^Nothing is deleted yet\. This is the same list as your last deleteCompany answer/);
+    assert.deepEqual([j, sameList], [firstRest, true]);
     assert.ok(x._meta[DELETE_META].codeUntil > Date.now());
   }
-  assert.equal(JSON.parse((await modernOn({})).content[0].text).note, r.json.note);
+  assert.match(firstNote, /^Nothing is deleted yet\. Show the founder/);
+  const plain = JSON.parse((await modernOn({})).content[0].text).note;
+  assert.equal(plain, (JSON.parse((await answerOf({ "mcp-session-id": withApps })).content[0].text).note as string).replace(told, ""));
   assert.doesNotMatch(r.json.note, /panel/);
   // The old link and its page are gone
   assert.equal((await call(ORIGIN + "/mcp/delete/opdl_" + "a".repeat(43), { headers: { cookie: four } })).status, 404);
