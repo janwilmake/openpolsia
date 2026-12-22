@@ -34,9 +34,12 @@
 // switch: the new company's copy is deleted again (abort) and the old app
 // unfrozen: as before.
 //
-// A move over MOVE_LIMITS (objects, their data, files) runs in the
-// background instead (app-move-job.ts): the same steps, a chunk at a time
+// A move runs in the background instead (app-move-job.ts), every app's
+// since 22 Dec (MOVE_LIMITS.inOneCall): the same steps, a chunk at a time
 // from the old company's alarm, while the app keeps serving and writing.
+// The target keeps a record of each copy coming in (app_move_copy): its
+// move is alive while steps come (copyBeatMs) or its background move runs
+// or waits; a copy left by a move that stopped is replaced by the next.
 //
 // This file is in the part every server starts: only what the rest of the
 // company needs of a move (the hold: isMoving, copying, jobHolds; the
@@ -66,9 +69,36 @@ export const MOVE_LIMITS = {
   holdMs: 30 * 60_000,
   /** The old copy's objects stay read-only this long after the switch */
   afterMs: 5 * 60_000,
-  /** A target app left "moving" by an interrupted move is cleared after this */
-  staleMs: 60 * 60_000
+  /** A target app left "moving" by an interrupted move from before the
+   *  copy's record (app_move_copy) is cleared after this; the crons of an
+   *  app that came in ask the old company after it (MoveIn.waits) */
+  staleMs: 60 * 60_000,
+  /** A target copy whose move fell silent this long (no step there) and no
+   *  background move holds is left over: the next move replaces it */
+  copyBeatMs: 5 * 60_000,
+  /** How long the target waits for the old company's word on a background
+   *  move's copy (no answer: the copy is kept, as alive) */
+  copyAskMs: 3_000,
+  /** Every app moves in the background (app-move-job.ts), whatever its
+   *  size: a move in one tool call is cut off by the client after about 4
+   *  minutes, with its copy left half-way (16 and 22 Dec). true: one under
+   *  the limits above moves in the call (the checks' own path; a move with
+   *  the phone or withPayments, or one the job refuses, does anyway) */
+  inOneCall: false
 };
+
+/** The target's record of a copy on its way in (one per app name): which
+ *  move it is (the old company, its app, the background move), and when a
+ *  step of it last came (beat). A copy whose move fell silent is replaced
+ *  by the next move of the name (copyState, app-move-copy.ts). */
+export const APP_MOVE_COPY_SQL = `CREATE TABLE IF NOT EXISTS app_move_copy (
+  app TEXT PRIMARY KEY,
+  incarnation TEXT NOT NULL,
+  from_company TEXT,
+  from_app TEXT,
+  job TEXT,
+  beat INTEGER NOT NULL
+)`;
 
 export interface MoveAppRow {
   name: string;
@@ -342,6 +372,7 @@ export class MoveIn {
 
   /** The old copy is put away: the crons start at their next time. */
   done(name: string): { ok: true } {
+    this.p.sql.exec("DELETE FROM app_move_copy WHERE app = ? AND NOT EXISTS (SELECT 1 FROM app WHERE name = ? AND disabled_by = 'move')", name, name);
     if ([...this.p.sql.exec("DELETE FROM app_move_in WHERE app = ? RETURNING app", name)].length && this.p.app(name)) this.p.afterEnable(name);
     return { ok: true };
   }

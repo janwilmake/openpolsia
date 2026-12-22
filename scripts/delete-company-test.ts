@@ -42,6 +42,7 @@ import { deleteCompanyEverything } from "../src/platform/companies";
 import { COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
 import { holdCurrentSlug, slugHeldByOther } from "../src/platform/slug-hold";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
+import { MOVE_LIMITS } from "../src/capabilities/hosting/app-move";
 import { runDomainsTool } from "../src/mcp/mcp-domains";
 import { runMoveStep } from "../src/platform/move-steps";
 import * as hookModule from "../src/capabilities/phone/phone-hook";
@@ -63,6 +64,9 @@ import { setPaid } from "./paid-fixture";
 const ROOT = process.env.OP_ROOT || process.cwd();
 const SECRET = "test-auth-secret";
 MOVE_SWITCH.waitMs = 0;
+// An app moves in the call here, as with the phone (production moves one
+// alone in the background: MOVE_LIMITS.inOneCall, company-move-test.ts)
+MOVE_LIMITS.inOneCall = true;
 if ((hookModule as any).PHONE_RETRY) (hookModule as any).PHONE_RETRY.waitMs = 20;
 const DAY = 86_400_000;
 let passed = 0;
@@ -1109,7 +1113,7 @@ await test("a copy cut off (the browser closed): the company stays, calls go on,
   assert.equal((await w.click({ with: "move", to: "c2" })).status, 409);
   age(w);
   const soon = await w.click({ with: "move", to: "c2" });
-  assert.match(soon.text, /"phone" is being moved into Beta already\. If that stopped half-way, try again after \d\d:\d\d UTC\. Nothing was deleted\./);
+  assert.match(soon.text, /"phone" is being moved into Beta already\. If that move stopped, its copy there is replaced from \d\d:\d\d UTC \(5 minutes after its last step\): try again then\. Nothing was deleted\./);
   assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM domain_registration`), [{ company_id: "c1" }, { company_id: "c1" }]);
   const real = Date.now;
   Date.now = () => real() + 61 * 60_000;

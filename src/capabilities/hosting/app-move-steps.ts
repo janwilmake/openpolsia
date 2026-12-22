@@ -16,6 +16,7 @@ import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
 import { b64url } from "../../platform/encode";
 import { MOVE_LIMITS, err, type Err, type MoveAppRow, type MoveAs, type MoveIn, type MoveObject, type MoveOut, type MoveOutPlan, type MovePort, type MoveSecret, type MoveVersionRow } from "./app-move";
+import { copyBeat, copyState } from "./app-move-copy";
 
 /** A short hash of a text (the plan's fingerprint). */
 function hashText(t: string): string {
@@ -36,6 +37,9 @@ function hashText(t: string): string {
 const ROW_TABLES = ["app_version", "app_file", "document", "static_signup", "an_day", "an_dim", "an_dims"] as const;
 const isAnalytics = (t: RowTable) => t === "an_day" || t === "an_dim" || t === "an_dims";
 type RowTable = (typeof ROW_TABLES)[number];
+
+/** What a move says of a copy left over in the target, which it replaces */
+const LEFT_OVER = (name: string) => `An incomplete copy of "${name}" in the target, left by a move that stopped (it never served), is replaced by this one.`;
 
 /** The old company's half. */
 export class MoveOutSteps {
@@ -465,14 +469,21 @@ export class MoveInSteps {
    *  and no secret of the same name with another value. plan: with its name
    *  and folder here; renamed: it is in this company already, under another
    *  name (its place counts once); taken: another name would do. */
-  async check(plan: MoveOutPlan, sealed: MoveSecret[], renamed = false): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[]; free: boolean } | (Err & { taken?: true })> {
+  async check(plan: MoveOutPlan, sealed: MoveSecret[], renamed = false): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[]; free: boolean; replaces?: string } | (Err & { taken?: true })> {
     const name = plan.name;
     const there = this.p.app(name);
-    if (there && !this.stale(there)) {
-      if (there.disabled_by === "move") {
-        // Or a move that was cut off: cleared by the next one, from then on (stale)
-        const until = new Date(Date.parse(there.created_at) + MOVE_LIMITS.staleMs).toISOString().slice(11, 16);
-        return err(`"${name}" is being moved into the target company already. If that stopped half-way, try again after ${until} UTC.`);
+    // A copy of another move coming in: alive, or left over (replaced)
+    const copy = there ? await copyState(this.o.p, name) : null;
+    // (left over: begin clears it)
+    const leftOver = !!copy && !copy.alive;
+    if (there && !leftOver) {
+      if (copy) {
+        const until = copy.until ? new Date(copy.until).toISOString().slice(11, 16) : "";
+        return err(
+          copy.job
+            ? `"${name}" is being moved into the target company already, in the background (job ${copy.job}${copy.fromApp ? ` of ${copy.fromApp}` : ""}): moveToCompany with that app and its company says how far it is, and cancel: true stops it.`
+            : `"${name}" is being moved into the target company already. If that move stopped, its copy there is replaced from ${until} UTC (${MOVE_LIMITS.copyBeatMs / 60_000} minutes after its last step): try again then.`
+        );
       }
       return {
         ...err(`The target company already has an app named "${name}", maybe from a move that stopped halfway. Move to another company, or delete that one there first (it goes to the trash, and the name is free again after ${TRASH_DAYS} days).`),
@@ -525,24 +536,36 @@ export class MoveInSteps {
     if (secretCount(this.p.sql) + isNew(false) > MAX_SECRETS || secretCount(this.p.sql, appLevel(name)) + isNew(true) > MAX_SECRETS) {
       return err(`The target company would have more than ${MAX_SECRETS} secrets. Delete unused ones there first.`);
     }
-    return { ok: true, secretsNew, secretsSame, free: tier !== "paid" };
+    return { ok: true, secretsNew, secretsSame, free: tier !== "paid", ...(leftOver ? { replaces: LEFT_OVER(name) } : {}) };
   }
 
   /** The app's row here, turned off until the switch; a new incarnation
-   *  (its objects here start empty). */
-  /** An app left half-moved here by a move that was interrupted (the worker
-   *  restarted): turned off, never served, cleared by the next move. */
-  private stale(a: MoveAppRow): boolean {
-    return a.disabled_by === "move" && Date.parse(a.created_at) < Date.now() - MOVE_LIMITS.staleMs;
-  }
-
-  async begin(app: MoveAppRow, incarnation: string): Promise<{ ok: true } | Err> {
+   *  (its objects here start empty). A copy left over by a move that
+   *  stopped (copyState: its move silent, no background move holding it)
+   *  is replaced: turned off, it never served. from: whose move this is
+   *  (the copy's record, app_move_copy). */
+  async begin(app: MoveAppRow, incarnation: string, from: { company?: string; app?: string; job?: string } = {}): Promise<{ ok: true; replaced?: string } | Err> {
     const left = this.p.app(app.name);
-    if (left && this.stale(left)) {
-      this.p.removeAppData(left);
-      const prefix = left.folder + "/";
-      this.p.sql.exec("DELETE FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix);
+    let replaced: string | undefined;
+    if (left && left.disabled_by === "move") {
+      const state = await copyState(this.o.p, app.name);
+      // Replaceable: left over, or an earlier copy of this same background
+      // move (a try cut off before it recorded that copy: its own, never alive)
+      const mine = !!from.job && state?.job === from.job;
+      if (state && (!state.alive || mine)) {
+        // Asked across an await: only the copy it asked about goes (another
+        // move's begin may have put its own there meanwhile: then refused below)
+        const now = this.p.app(app.name);
+        if (now?.created_at === left.created_at && now.disabled_by === "move") {
+          this.p.removeAppData(now);
+          const prefix = now.folder + "/";
+          this.p.sql.exec("DELETE FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix);
+          this.p.sql.exec("DELETE FROM app_move_copy WHERE app = ?", app.name);
+          replaced = LEFT_OVER(app.name);
+        }
+      }
     }
+    // (From here to the insert nothing waits: no other begin comes between)
     if (this.p.app(app.name)) return err(`The target company has an app named "${app.name}" now.`);
     const have = new Set<string>(this.p.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
     const row: Record<string, unknown> = {
@@ -564,7 +587,8 @@ export class MoveInSteps {
     };
     const cols = Object.keys(row).filter((c) => have.has(c));
     this.p.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (row[c] ?? null) as any));
-    return { ok: true };
+    if (from.company) copyBeat(this.o.p, app.name, { incarnation, from: from.company, fromApp: from.app, job: from.job });
+    return { ok: true, ...(replaced ? { replaced } : {}) };
   }
 
   /** One page of rows (rowsPage's JSON text). Documents get new ids
@@ -709,6 +733,7 @@ export class MoveInSteps {
     }
     if (off) this.p.sql.exec("UPDATE app SET disabled_reason = NULL, disabled_by = 'founder' WHERE name = ?", name);
     else this.p.sql.exec("UPDATE app SET disabled_at = NULL, disabled_reason = NULL, disabled_by = NULL WHERE name = ?", name);
+    // (A switch undone turns it off again, the record kept: undoSwitch)
     this.p.sql.exec(
       "INSERT OR REPLACE INTO app_move_in (app, incarnation, from_company, from_app, from_incarnation, at) VALUES (?, ?, ?, ?, ?, ?)",
       name,
@@ -735,6 +760,7 @@ export class MoveInSteps {
     if (removed) {
       this.p.removeAppData(a);
       this.p.sql.exec("DELETE FROM app_move_in WHERE app = ?", name);
+      this.p.sql.exec("DELETE FROM app_move_copy WHERE app = ?", name);
       try {
         this.p.sql.exec("DELETE FROM an_day WHERE app = ?", name);
         this.p.sql.exec("DELETE FROM an_dim WHERE app = ?", name);
