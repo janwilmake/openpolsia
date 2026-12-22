@@ -58,6 +58,8 @@ export const MOVE_LIMITS = {
   jobObjects: 5_000,
   jobBytes: 5 * 1024 * 1024 * 1024,
   pageBytes: 2_000_000,
+  /** A page that stopped the object is asked again smaller, down to this */
+  minPageBytes: 30_000,
   rowsPage: 200,
   freezeMs: 10 * 60_000,
   /** From the start of the copy to the switch: no deploys, scripts or new objects */

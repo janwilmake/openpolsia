@@ -42,7 +42,8 @@ import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
-import { MOVE_JOB_LIMITS, moveJobTick, moveJobView } from "../src/capabilities/hosting/app-move-job";
+import { MOVE_JOB_LIMITS, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView } from "../src/capabilities/hosting/app-move-job";
+import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { analyticsSummary } from "../src/capabilities/analytics/analytics-summary";
@@ -1892,7 +1893,11 @@ await test("a big app moves in the background: 205 objects and one of many pages
     // (Phases as seen between steps: a step goes on into the next while it has time)
     const order = ["prepare", "files", "objects", "scan", "delta", "prune", "freeze", "verify", "restart", "alarms", "final", "switch", "after", "unmark"];
     for (const p of ["objects", "verify", "unmark"]) assert.ok(phases.includes(p), `${p} in ${phases.join(" ")}`);
-    assert.deepEqual(phases, [...phases].sort((a, b) => order.indexOf(a) - order.indexOf(b)), "in order, once each");
+    // (Its background rounds, objects then scan, may come again: only before the freeze)
+    const once = phases.filter((x, i) => phases.indexOf(x) === i);
+    assert.deepEqual(phases.filter((x, i) => phases.indexOf(x) === i || x === "objects" || x === "scan"), phases, "only its rounds again: " + phases.join(" "));
+    assert.ok(phases.filter((x) => x === "objects").length <= MOVE_JOB_LIMITS.rounds && Math.max(phases.lastIndexOf("objects"), phases.lastIndexOf("scan")) < phases.indexOf("freeze"), phases.join(" "));
+    assert.deepEqual(once, [...once].sort((a, b) => order.indexOf(a) - order.indexOf(b)), "in order: " + phases.join(" "));
     // There: the same data, every object, with what was written meanwhile
     const there = (await w.req("c2", "big", `/all?n=${ITEMS + 2}`)).json;
     assert.ok(there?.items, JSON.stringify(there).slice(0, 300));
@@ -2595,6 +2600,215 @@ await test("a background move is refused above its own limit, and with the phone
     assert.match(out.body.error, /a move takes at most 100 Durable Objects and 5 GB in all\. Write to support/);
   } finally {
     Object.assign(MOVE_LIMITS, keep);
+    w.cleanup();
+  }
+});
+
+// ----- The move's object path: the import's sandbox, errors as they were, the last check -----
+
+/** The big app whose App makes an index in its constructor (most apps make
+ *  their schema there, "IF NOT EXISTS"), with rows over many pages */
+async function indexedApp(w: ReturnType<typeof world>, rows: number) {
+  const c1 = w.companies.c1;
+  for (const c of Object.values(w.companies)) (c.apps as any).busyObjectsMax = 10_000;
+  const js = BIG_JS.replace(
+    `ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS big (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)");`,
+    `ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS big (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)");
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS big_body ON big(body)");`
+  );
+  assert.notEqual(js, BIG_JS);
+  c1.write("apps/big/index.js", js);
+  assert.equal((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error, undefined);
+  assert.deepEqual((await w.req("c1", "big", `/fill?n=${rows}&t=a`)).json, { ok: true });
+  for (let k = 0; k < 2; k++) assert.deepEqual((await w.req("c1", "big", `/item?k=${k}&t=v${k}`)).json, { ok: true });
+  MOVE_LIMITS.objects = 2;
+}
+/** App "main" (production) among the company's running facets */
+const mainKey = (c: any) => [...c.facets.running.keys()].find((k: string) => k === "big:production");
+
+await test("a background move whose object in the target restarts between pages (its constructor makes an index) and whose finish comes twice: it moves, none of the app's code runs there during the copy, the index there once", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    const c2 = w.companies.c2;
+    await indexedApp(w, 60);
+    let restarts = 0;
+    let twice = 0;
+    w.stubs.set("inObject", async (id, a) => {
+      const out = await realStep(w, id, "inObject", a);
+      // A restart of the object there (eviction, a deploy) between two pages
+      if (a.object.cls === "App" && a.body.phase === "rows" && mainKey(c2)) {
+        restarts++;
+        c2.facets.facets.abort(mainKey(c2));
+      }
+      // The same finish again (a step cut off after it ran)
+      if (a.object.cls === "App" && a.body.phase === "finish" && !twice++) return realStep(w, id, "inObject", a);
+      return out;
+    });
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    const { job } = await runJob(w);
+    w.stubs.clear();
+    assert.equal(job.status, "done", job.last_error);
+    assert.ok(restarts > 2 && twice > 0, `${restarts} ${twice}`);
+    const there = (await w.req("c2", "big", "/all?n=2")).json;
+    assert.equal(there?.big?.n, 60, JSON.stringify(there));
+    const st = [...c2.facets.storages.entries()].find(([k]: [string, any]) => k === "big:production")![1] as any;
+    assert.deepEqual([...st.sql.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'big_body'")].map((r: any) => r.name), ["big_body"]);
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    restore();
+    w.cleanup();
+  }
+});
+
+await test("a background move whose old object stops on an export page (its CPU limit): the job says so (not only \"This app ran into an error.\"); a smaller page gets through", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  const keep = { pageBytes: MOVE_LIMITS.pageBytes, minPageBytes: MOVE_LIMITS.minPageBytes };
+  try {
+    const c1 = w.companies.c1;
+    await indexedApp(w, 200);
+    // Pages of 800 KB, asked again at 100 KB and 12.5 KB when one stops
+    Object.assign(MOVE_LIMITS, { pageBytes: 800_000, minPageBytes: 10_000 });
+    let most = Infinity;
+    const asked: number[] = [];
+    const patch = async () => {
+      if (!mainKey(c1)) await w.req("c1", "big", "/all?n=0");
+      const inst = await c1.facets.running.get(mainKey(c1)).inst;
+      if (inst.__stops) return;
+      const own = inst.fetch.bind(inst);
+      inst.__stops = true;
+      inst.fetch = async (r: Request) => {
+        if (r.headers.get(OP_HEADER) === MOVE_EXPORT_OP) {
+          const b = await r.clone().json();
+          if (b.cursor) asked.push(b.maxBytes);
+          if (b.cursor && b.maxBytes > most) throw new Error("Worker exceeded CPU time limit.");
+        }
+        return own(r);
+      };
+    };
+    // Every page stops: the job's error says where and why
+    most = 0;
+    await patch();
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    const stopped = await runJob(w, { between: patch });
+    assert.equal(stopped.job.status, "paused", stopped.job.last_error);
+    assert.match(stopped.job.last_error, /App "main" \(production\): in the old company, export: .*Stopped by the CPU limit/);
+    assert.deepEqual([...new Set(asked)], [800_000, 100_000, 12_500], "asked again smaller");
+    // Only the large pages stop: it moves, in smaller pages
+    most = 50_000;
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    const { job } = await runJob(w, { between: patch });
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal((await w.req("c2", "big", "/all?n=2")).json?.big?.n, 200);
+  } finally {
+    Object.assign(MOVE_LIMITS, keep);
+    MOVE_LIMITS.objects = objects;
+    restore();
+    w.cleanup();
+  }
+});
+
+await smallJobTest("a background move whose last check keeps finding a write stops with which object and why (writes work again), and copies again, restarts and checks only what it found in between", async (w) => {
+  const c1 = w.companies.c1;
+  const phase = () => JSON.parse(([...c1.sql.exec("SELECT state FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any).state).phase;
+  let finals = 0;
+  w.stubs.set("outObject", async (id, a) => {
+    const out = await realStep(w, id, "outObject", a);
+    // Item "i0" looks written to each last check
+    if (a.op === "written" && a.object.name === "i0" && phase() === "final") {
+      finals++;
+      return JSON.stringify({ ok: true, written: true, why: "rows written" });
+    }
+    return out;
+  });
+  const restarted: string[][] = [];
+  w.stubs.set("inRestart", async (id, a) => {
+    restarted.push(a.objects.map((o: any) => o.name));
+    return realStep(w, id, "inRestart", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w, { max: 600 });
+  assert.equal(job.status, "paused", job.last_error);
+  assert.match(job.last_error, /the last check before the switch found objects written while read-only 4 times in a row \(1 now: Item "i0" \(production\): rows written\)/);
+  assert.equal(finals, MOVE_JOB_LIMITS.finalPasses);
+  // The first restart is all of them; after each last check only "i0"
+  assert.ok(restarted.length > 1 && restarted.slice(-(MOVE_JOB_LIMITS.finalPasses - 1)).every((x) => x.join() === "i0"), JSON.stringify(restarted));
+  assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=after")).json, { ok: true }, "writes work again");
+  // Resumed: the check passes now, and it moves
+  w.stubs.clear();
+  assert.equal((await w.move({ name: "big" })).body.resumed, true);
+  const done = await runJob(w);
+  assert.equal(done.job.status, "done", done.job.last_error);
+});
+
+await test("the alarm the freeze put off, for an object frozen or renewed minutes after the job's freeze, is the one it had; a new one isn't; and minutesLeft is from the job's real pace", async () => {
+  const ms = MOVE_JOB_LIMITS.freezeMs;
+  const t = Date.UTC(2026, 11, 16, 12);
+  const pre = t - 60_000;
+  // Frozen 5 minutes after the first batch: put off to its own freeze's end
+  assert.equal(freezeMovedAlarm(t + 5 * 60_000 + ms + 1000, pre, t, t + 6 * 60_000), true);
+  // Renewed 12 minutes in
+  assert.equal(freezeMovedAlarm(t + 12 * 60_000 + ms + 1000, pre, t, t + 13 * 60_000), true);
+  // Set by the app (none before), or earlier than before, or far later: its own
+  assert.equal(freezeMovedAlarm(t + ms + 1000, null, t, t + 60_000), false);
+  assert.equal(freezeMovedAlarm(pre - 1000, pre, t, t + 60_000), false);
+  assert.equal(freezeMovedAlarm(t + 3 * 3600_000, pre, t, t + 60_000), false);
+  // 239 small objects done in 40 minutes, 1,712 left: hours, not 13 minutes
+  const now = Date.now();
+  const left = moveJobMinutesLeft({ objects: 1712, bytes: 90e6, files: 0 }, { at: now - 40 * 60_000, work: 239 * 0.4 }, now);
+  assert.ok(left > 200, String(left));
+  assert.ok(moveJobMinutesLeft({ objects: 1712, bytes: 90e6, files: 0 }, null, now) < 20, "without a pace: the estimate");
+});
+
+await test("a background move started on the code before (one object at a time, its object mid-copy, schema hashes of the first form, no pace) goes on on this code: nothing copied again for its hashes, and it moves", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  const parallel = MOVE_JOB_LIMITS.parallel;
+  try {
+    const c1 = w.companies.c1;
+    await indexedApp(w, 60);
+    // The code before: one object at a time, cut into small steps
+    Object.assign(MOVE_JOB_LIMITS, { parallel: 1, stepCalls: 4 });
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    const jobRow = () => [...c1.sql.exec("SELECT * FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any;
+    await runJob(w, { stop: () => JSON.parse(jobRow().state).cur?.step === "pages" && [...c1.sql.exec("SELECT 1 FROM app_move_job_object WHERE status = 'copied'")].length > 0 });
+    // Its rows and state as the code before wrote them
+    const hashOf = (x: string) => {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < x.length; i++) h = Math.imul(h ^ x.charCodeAt(i), 16777619);
+      return (h >>> 0).toString(16) + ":" + x.length;
+    };
+    const OLD_SQL = `SELECT (SELECT group_concat(x, char(10)) FROM (SELECT type || ' ' || name || ' ' || coalesce(sql, '') AS x FROM sqlite_master WHERE substr(name, 1, 12) != '_openpolsia_' AND substr(name, 1, 4) != '_cf_' ORDER BY type, name)) AS s`;
+    const storageOf = (o: any) => c1.facets.storages.get(o.cls === "App" ? "big:production" : `big:production:${o.cls}:${o.name}`) as any;
+    const rows = [...c1.sql.exec("SELECT rowid AS rid, * FROM app_move_job_object WHERE status = 'copied'")] as any[];
+    for (const o of rows) {
+      assert.match(String(o.schema), /^v2:/);
+      c1.sql.exec("UPDATE app_move_job_object SET schema = ? WHERE rowid = ?", hashOf(String([...storageOf(o).sql.exec(OLD_SQL)][0].s ?? "")), o.rid);
+    }
+    const j = jobRow();
+    const st = JSON.parse(j.state);
+    for (const k of ["pace", "alone", "redo", "redoWhy", "finalPasses"]) delete st[k];
+    st.cur.schema = hashOf(String([...storageOf(st.cur).sql.exec(OLD_SQL)][0].s ?? ""));
+    c1.sql.exec("UPDATE app_move_job SET state = ? WHERE id = ?", JSON.stringify(st), j.id);
+    // This code from here
+    Object.assign(MOVE_JOB_LIMITS, { parallel, stepCalls: 60 });
+    const begun: string[] = [];
+    w.stubs.set("inObject", async (id, a) => {
+      if (a.body.phase === "begin") begun.push(a.object.name);
+      return realStep(w, id, "inObject", a);
+    });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual(begun.filter((n) => rows.some((o) => o.name === n)), [], "an object copied before isn't copied again for its hash's form");
+    assert.equal((await w.req("c2", "big", "/all?n=2")).json?.big?.n, 60);
+  } finally {
+    MOVE_JOB_LIMITS.parallel = parallel;
+    MOVE_LIMITS.objects = objects;
+    restore();
     w.cleanup();
   }
 });

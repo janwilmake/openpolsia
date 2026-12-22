@@ -5,9 +5,10 @@
 // (MoveInSteps: the checks, the app made there, its rows, secrets and
 // objects, alarms, turned on, or taken away again). Here apart from
 // app-move.ts so they load behind late(), not in every server's start.
-import { MAIN_CLASS, MAIN_OBJECT, type AppEnv } from "./app-serve";
+import { APP_CPU_MAX_MS, MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode } from "./app-serve";
 import { hostOp } from "./app-host";
-import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, oldRuntimeFtsHint } from "./runtime-api";
+import { EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE, oldRuntimeFtsHint } from "./runtime-api";
+import { decodeHeaderText } from "./app-logs";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
 import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
 import { listDocFiles, trashFolder } from "../files/doc-files";
@@ -282,7 +283,13 @@ export class MoveOutSteps {
     if (!this.o.isMoving(name)) return err(`${name} isn't frozen for a move (it took too long): try again.`);
     const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
     if (!v) return err(`${name} has no ${o.env} version.`);
-    const out = await objectRequest(this.p, a, v, o, op === "counts" ? MOVE_COUNTS_OP : MOVE_EXPORT_OP, op === "counts" ? {} : { cursor, maxBytes: MOVE_LIMITS.pageBytes });
+    let out = await objectRequest(this.p, a, v, o, op === "counts" ? MOVE_COUNTS_OP : MOVE_EXPORT_OP, op === "counts" ? {} : { cursor, maxBytes: MOVE_LIMITS.pageBytes });
+    // A page that stopped the object (its CPU or memory: the app's own
+    // limits, the app's live work beside it) is asked again smaller: the
+    // same rows, fewer at once (the cursor says where it goes on)
+    for (let bytes = MOVE_LIMITS.pageBytes / 8; op === "export" && cursor && isErr(out) && STOPPED.test(out.error) && bytes >= MOVE_LIMITS.minPageBytes; bytes /= 8) {
+      out = await objectRequest(this.p, a, v, o, MOVE_EXPORT_OP, { cursor, maxBytes: Math.round(bytes) });
+    }
     if (op !== "counts" || typeof out !== "string") return out;
     // Its alarm (kept by its AppHost, not in its storage): set again there
     try {
@@ -344,12 +351,80 @@ export class MoveOutSteps {
   }
 }
 
+/** An object stopped by Cloudflare (its CPU or memory limit, app-serve.ts
+ *  plainStop), not an error of the operation itself */
+const STOPPED = /Stopped by the (CPU|memory) limit|exceeded (its )?(CPU time|memory) limit|isolate exceeded/i;
+
+const isErr = (v: unknown): v is Err => !!v && typeof v === "object" && typeof (v as Err).error === "string";
+
+/** A version's sandbox code for a while (the steps of one object come in a
+ *  row, and a background move asks for many objects of one version), by
+ *  its sandbox id: what changes the code (a secret, the plan) changes the
+ *  id, so a sandbox is never made from code that isn't its own */
+const CODE_KEEP_MS = 60_000;
+const codeKept = new WeakMap<MovePort, Map<string, { at: number; code: Promise<SandboxCode> }>>();
+function codeOf(p: MovePort, a: MoveAppRow, env: AppEnv, v: MoveVersionRow, loaderId: string): Promise<SandboxCode> {
+  let m = codeKept.get(p);
+  if (!m) codeKept.set(p, (m = new Map()));
+  const key = `${loaderId}|${a.name}|${a.created_at}|${env}|${v.id}`;
+  const hit = m.get(key);
+  if (hit && Date.now() - hit.at < CODE_KEEP_MS) return hit.code;
+  for (const [k, x] of m) if (Date.now() - x.at >= CODE_KEEP_MS) m.delete(k);
+  const code = p.codeFor(a, env, v);
+  m.set(key, { at: Date.now(), code });
+  code.catch(() => m!.delete(key));
+  return code;
+}
+
+/** The sandbox an import into the new company runs in: the version's own
+ *  wrapper (its runtime: the move's operations as that runtime has them),
+ *  but none of the app's code. Its classes are empty Durable Objects, so
+ *  no constructor of the app runs there while its data comes in (a
+ *  constructor's CREATE INDEX IF NOT EXISTS, run by a restart between two
+ *  pages, made the index the import makes at its end, and its migrations
+ *  ran on half the rows). Its own sandbox id (a running facet of the app's
+ *  code is restarted into it, and back at the app's first request after
+ *  the switch), with the most CPU an app may have: the index of a large
+ *  table is made in one request. null: a wrapper this doesn't know. */
+export function importSandbox(code: SandboxCode, spec: HostSpec): { code: SandboxCode; spec: HostSpec } | null {
+  const wrapper = (code.modules as Record<string, any>)?.[WRAPPER_MODULE]?.js;
+  if (typeof wrapper !== "string") return null;
+  const entry = /import \* as user from "\.\/([^"]+)";/.exec(wrapper)?.[1];
+  if (!entry || !(entry in code.modules)) return null;
+  const classes = [...new Set([...wrapper.matchAll(/__wrapObject\(user\.([A-Za-z_$][A-Za-z0-9_$]*),/g)].map((m) => m[1]))];
+  const stub =
+    `import { DurableObject } from "cloudflare:workers";\n` +
+    classes.map((c) => `export class ${c} extends DurableObject {}\n`).join("") +
+    `export default { fetch() { return new Response("This app is moving here.", { status: 503 }); } };\n`;
+  const { cut: _cut, cpuWaits: _waits, ...rest } = spec;
+  return {
+    code: { ...code, modules: { ...code.modules, [entry]: { js: stub } } as SandboxCode["modules"] },
+    spec: { ...rest, loaderId: `${spec.loaderId}~import`, cpuMs: APP_CPU_MAX_MS }
+  };
+}
+
 /** One internal operation on an object's AppHost (with the version's code,
- *  so a turned-off app's objects answer too), as the JSON text. */
-export async function objectRequest(p: MovePort, a: MoveAppRow, v: MoveVersionRow, o: { env: AppEnv; cls: string; name: string }, op: string, body: unknown): Promise<string | Err> {
+ *  so a turned-off app's objects answer too), as the JSON text. import:
+ *  in the import's own sandbox (importSandbox), not the app's code. An
+ *  answer that isn't the operation's (the object stopped, or threw before
+ *  it answered: "This app ran into an error.") says what the AppHost found
+ *  (EXC_HEADER), and on which side. */
+export async function objectRequest(
+  p: MovePort,
+  a: MoveAppRow,
+  v: MoveVersionRow,
+  o: { env: AppEnv; cls: string; name: string },
+  op: string,
+  body: unknown,
+  opts: { import?: boolean } = {}
+): Promise<string | Err> {
   const companyId = await p.companyId();
-  const spec = await p.specFor(a, o.env, v, o.cls, o.name);
-  const code = await p.codeFor(a, o.env, v);
+  let spec = await p.specFor(a, o.env, v, o.cls, o.name);
+  let code = await codeOf(p, a, o.env, v, spec.loaderId);
+  if (opts.import) {
+    const own = importSandbox(code, spec);
+    if (own) ({ code, spec } = own);
+  }
   const req = new Request("https://openpolsia.internal/__openpolsia/move", {
     method: "POST",
     headers: { [OP_HEADER]: op, "Content-Type": "application/json" },
@@ -362,11 +437,21 @@ export async function objectRequest(p: MovePort, a: MoveAppRow, v: MoveVersionRo
     parsed = JSON.parse(text);
   } catch {}
   if (!parsed || parsed.ok !== true) {
-    const why = parsed?.error ? String(parsed.error) : `HTTP ${res.status} ${text.slice(0, 200)}`;
-    return err(`${o.cls} "${o.name}" (${o.env}): ${oldRuntimeFtsHint(why.replace(/^NO_MOVE: /, "").slice(0, 400))}`);
+    let why = parsed?.error ? String(parsed.error) : `HTTP ${res.status} ${text.slice(0, 200)}`;
+    const exc = res.headers.get(EXC_HEADER);
+    if (!parsed?.error && exc) {
+      // The exception itself: its first lines (where it was), not the page
+      const real = decodeHeaderText(exc).split("\n").slice(0, 3).join(" | ");
+      why = `${opts.import ? "in the new company" : "in the old company"}, ${op === MOVE_IMPORT_OP ? `the import's ${String((body as { phase?: unknown })?.phase ?? "")}` : op}: ${real}`;
+      console.error("move: an object stopped", o.cls, o.name, o.env, why.slice(0, 300));
+    }
+    return err(`${o.cls} "${o.name}" (${o.env}): ${oldRuntimeFtsHint(why.replace(/^NO_MOVE: /, "").slice(0, 600))}`);
   }
   return text;
 }
+
+/** An identifier in SQL */
+const quoteId = (n: string) => `"${String(n).replace(/"/g, '""')}"`;
 
 /** The new company's half. */
 export class MoveInSteps {
@@ -553,13 +638,34 @@ export class MoveInSteps {
     return { ok: true, added };
   }
 
-  /** One import phase on one of the new app's objects here. */
+  /** One import phase on one of the new app's objects here, in the
+   *  import's own sandbox (importSandbox: none of the app's code runs).
+   *  The schema's phases may come twice (a step cut off and sent again, a
+   *  restart of the object between them): what they make is taken away
+   *  first if it is there (the tables right after begin, still empty; the
+   *  indexes, views and triggers of finish), so a second one makes the same
+   *  again instead of failing on "already exists". Here, in front of every
+   *  runtime's import (the runtimes' own code never changes). */
   async objectOp(name: string, o: { env: AppEnv; cls: string; name: string }, body: Record<string, unknown>): Promise<string | Err> {
     const a = this.p.app(name);
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
     if (!v) return err(`${name} has no ${o.env} version here.`);
-    return objectRequest(this.p, a, v, o, MOVE_IMPORT_OP, body);
+    const drops: string[] = [];
+    if (body.phase === "tables" && Array.isArray(body.tables)) {
+      for (const t of body.tables as { name?: unknown }[]) if (typeof t?.name === "string") drops.push(`DROP TABLE IF EXISTS ${quoteId(t.name)}`);
+    }
+    if (body.phase === "finish" && Array.isArray(body.others)) {
+      for (const x of body.others as { type?: unknown; name?: unknown }[]) {
+        const kind = x?.type === "index" ? "INDEX" : x?.type === "view" ? "VIEW" : x?.type === "trigger" ? "TRIGGER" : null;
+        if (kind && typeof x.name === "string") drops.push(`DROP ${kind} IF EXISTS ${quoteId(x.name)}`);
+      }
+    }
+    if (drops.length) {
+      const r = await objectRequest(this.p, a, v, o, SCRIPT_OP, { kind: "sql", statements: drops }, { import: true });
+      if (isErr(r)) return r;
+    }
+    return objectRequest(this.p, a, v, o, MOVE_IMPORT_OP, body, { import: true });
   }
 
   /** One object's alarm here, as it was set there: after its data is in,
