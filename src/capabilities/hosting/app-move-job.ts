@@ -1,7 +1,9 @@
 // A move of a big app to another company, in the background (the move
 // tool starts it: mcp-move.ts; app-move-steps.ts has each company's half).
-// For apps over MOVE_LIMITS: hundreds of Durable Objects, one of hundreds
-// of MB, many files. The same steps as the move in one call, but a chunk at
+// For every app (MOVE_LIMITS.inOneCall), built for the big ones: hundreds
+// of Durable Objects, one of hundreds of MB, many files (a move in one tool
+// call was cut off by the client after about 4 minutes, its copy left
+// half-way). The same steps as the move in one call, but a chunk at
 // a time from the old company's alarm (beside its crons, as
 // import-jobs.ts), each chunk recorded in app_move_job, so a restart, a
 // deploy or an error goes on where it stopped; and paced, so the shared D1
@@ -55,7 +57,10 @@
 // keys and counts as done), keys and files are puts. minutesLeft is the
 // estimate of what is left at the pace the job really had (pace).
 // Every step on the target names the target app's incarnation (into):
-// another app of the name there (another move's) is never written.
+// another app of the name there (another move's) is never written. It
+// names this job too (moveJob): the target keeps its copy while the job
+// runs or waits paused, and replaces it once the job ended without taking
+// it away (MoveIn.copyState), never after a fixed hour.
 // After `retries` errors in a row the job stops ("paused": the freeze
 // lifted, the target's copy kept); the same move call goes on from there,
 // cancel takes the copy away again (also with the target company gone).
@@ -455,7 +460,8 @@ export async function objectWatch(
 }
 
 /** The new company: its copy is still there (another move into the same
- *  name clears one older than an hour: MoveIn stale; the job starts over). */
+ *  name replaces it only once this job no longer holds it: MoveIn.copyState;
+ *  gone anyway, the job starts over). */
 export function keepCopy(inn: MoveIn, name: string, incarnation: string): { ok: true } | Err {
   const a = inn.p.app(name);
   return a && a.created_at === incarnation ? { ok: true } : err(`${name} isn't being moved here.`);
@@ -717,8 +723,9 @@ class Run {
       : to === d.companyId
         ? d.src
         : (s, a = {}) => (companyDo(d.env, to) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<unknown> }).moveStep(to, s, a);
-    // Every step there names this move's copy (intoError)
-    this.dstStep = (s, a = {}) => step(s, { ...a, into: this.params.targetIncarnation });
+    // Every step there names this move's copy (intoError), and whose it is:
+    // the copy's record there, alive while this job holds it (MoveIn.copyState)
+    this.dstStep = (s, a = {}) => step(s, { ...a, into: this.params.targetIncarnation, moveFrom: d.companyId, moveFromApp: this.params.name, moveJob: r.id });
   }
 
   private get there(): string {

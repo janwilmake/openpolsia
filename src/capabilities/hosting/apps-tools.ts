@@ -297,12 +297,16 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         // Old versions judged first: what a live version runs without shows (never silent)
         await apps.settleTrust();
-        // One moving to another company in the background: how far (app-move-job.ts)
+        // One moving to another company in the background: how far
+        // (app-move-job.ts); one coming in: its move, or a copy left by one
+        // that stopped (the next move replaces it: MoveIn.copyState)
         return {
-          apps: apps.list(slug()).map((a) => {
-            const move = moveJobView(apps.moveOut.p.sql, a.name);
-            return move ? { ...a, move } : a;
-          })
+          apps: await Promise.all(
+            apps.list(slug()).map(async (a) => {
+              const move = moveJobView(apps.moveOut.p.sql, a.name) ?? ((a.disabled as { by?: string } | null)?.by === "move" ? await incomingView(apps, a.name) : null);
+              return move ? { ...a, move } : a;
+            })
+          )
         };
       }
     }),
@@ -352,4 +356,17 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       }
     })
   };
+}
+
+/** An app coming in from another company, as listApps shows it (move):
+ *  copying (its move goes on), or incomplete (a move that stopped left it:
+ *  it never served, and the next move of the app replaces it). */
+async function incomingView(apps: CompanyApps, name: string): Promise<Record<string, unknown> | null> {
+  const s = await apps.moveIn.copyState(name).catch(() => null);
+  if (!s) return null;
+  const from = s.from ? ((await apps.moveOut.p.env?.DB?.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(s.from).first().catch(() => null)) as { slug?: string } | null)?.slug || s.from : null;
+  const what = `${s.fromApp || name}${from ? ` from ${from}` : ""}`;
+  return s.alive
+    ? { incoming: "copying", ...(s.job ? { job: s.job } : {}), note: `Being moved here (${what}): it turns on at the switch.${s.job ? ` moveToCompany with that app and company says how far.` : ""}` }
+    : { incoming: "incomplete", note: `An incomplete copy (${what}), left by a move that stopped: it never served. The next move of the app replaces it (the same moveToCompany call again); nothing else to do.` };
 }

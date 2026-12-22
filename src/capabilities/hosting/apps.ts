@@ -283,7 +283,7 @@ import { hostOp, hostStub } from "./app-host";
 import { codeId, copyTag, nearOn, type BuiltCode } from "./app-copies";
 import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from "./app-region";
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
-import { APP_MOVE_IN_SQL, APP_MOVE_OUT_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, type MovePort } from "./app-move";
+import { APP_MOVE_COPY_SQL, APP_MOVE_IN_SQL, APP_MOVE_OUT_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import { validAppName } from "./company-host";
 import { late } from "../../late";
@@ -1181,6 +1181,7 @@ export function ensureAppTables(sql: any) {
   sql.exec(APP_CRON_SQL);
   sql.exec(APP_MOVE_IN_SQL);
   sql.exec(APP_MOVE_OUT_SQL);
+  sql.exec(APP_MOVE_COPY_SQL);
   // The live home page's speed, the latest run per app (app-pagespeed.ts)
   sql.exec("CREATE TABLE IF NOT EXISTS app_pagespeed (app TEXT PRIMARY KEY, at TEXT NOT NULL, result TEXT NOT NULL)");
   // App Provenance (app-provenance.ts): per live version of an app with

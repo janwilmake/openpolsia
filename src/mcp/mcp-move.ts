@@ -19,7 +19,12 @@
 // companies' activity (team activity) and noted in their chats. Secret
 // values never leave the company DOs (the source seals them for the target).
 // An app's withPayments: the source's own Stripe account switches with the
-// app, as it is (stripe-move.ts).
+// app, as it is (stripe-move.ts). An app moves in the background
+// (app-move-job.ts: the answer comes at once with its job), whatever its
+// size; only one that switches with the phone or its payments, or that the
+// job refuses (an import runs, the free plan), still moves in the call
+// (MOVE_LIMITS.inOneCall). A copy in the target that a stopped move left
+// is replaced by the next move (MoveIn.copyState), never after a fixed hour.
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
@@ -456,11 +461,19 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   const tied = await tiedTo(c, name);
   if (tied) return { ok: false, answer: fail(tied), what };
   const files = await src("filesSize", { name });
-  // Big: in the background (app-move-job.ts), up to a limit
+  // In the background (app-move-job.ts), up to a limit: a big app always,
+  // and every other one too (MOVE_LIMITS.inOneCall), unless it switches
+  // with the phone or its payments (those switch in one call), or the job
+  // refuses it here (an import runs, the free plan): then in this call
   const fileCount = Number(files?.files) || 0;
   const fileBytes = Number(files?.bytes) || 0;
-  const background = plan.objects.length > MOVE_LIMITS.objects || plan.objectBytes > MOVE_LIMITS.objectBytes || fileCount > MOVE_LIMITS.files;
-  if (background) {
+  const big = plan.objects.length > MOVE_LIMITS.objects || plan.objectBytes > MOVE_LIMITS.objectBytes || fileCount > MOVE_LIMITS.files;
+  let background = big;
+  if (!big && !MOVE_LIMITS.inOneCall && !also && !c.numbers && !c.withPayments) {
+    const refused = await src("jobCheck", { name }).catch((e: unknown) => ({ error: String((e as Error)?.message || e) }));
+    background = !isErr(refused);
+  }
+  if (big) {
     const size = `${(plan.objectBytes / 1048576).toFixed(0)} MB in ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"}${fileCount ? `, ${fileCount} files (${(fileBytes / 1048576).toFixed(0)} MB)` : ""}`;
     if (plan.objects.length > MOVE_LIMITS.jobObjects || plan.objectBytes + fileBytes > MOVE_LIMITS.jobBytes) {
       return {
@@ -587,6 +600,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         }
       }
     : {};
+  // A copy another move left there half-way (it stopped): this one replaces it
+  const replaces = typeof check.replaces === "string" ? { replaces: check.replaces } : {};
   if (c.dryRun) {
     return {
       ok: true,
@@ -598,6 +613,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         from: c.from.slug,
         to: c.to.slug,
         moves,
+        ...replaces,
         ...(stays.length ? { stays } : {}),
         ...(after.length ? { after } : {}),
         ...paymentsField(pay),
@@ -636,6 +652,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         from: c.from.slug,
         to: c.to.slug,
         moves,
+        ...replaces,
         ...(stays.length ? { stays } : {}),
         ...(after.length ? { after } : {}),
         ...bg,
@@ -694,7 +711,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         // The old company still runs the platform's version from before `as`
         if (page.app.name !== there) return abort("the platform is being updated: try again in a few minutes.");
         began = true;
-        const b = await dst("inBegin", { app: page.app, incarnation });
+        // (whose: the copy there is alive while this sends steps, MoveIn.copyState)
+        const b = await dst("inBegin", { app: page.app, incarnation, moveFrom: c.from.id, moveFromApp: name });
         if (isErr(b)) {
           // Nothing of this move is there: what has the name isn't ours to clear
           began = false;
@@ -864,6 +882,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       from: c.from.slug,
       to: c.to.slug,
       moves,
+      ...replaces,
       ...(stays.length ? { stays } : {}),
       ...(after.length ? { after } : {}),
       ...paymentsField(pay),
