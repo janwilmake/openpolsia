@@ -8,6 +8,7 @@
 
 import cloudflareOnCloudflare from "../../../blog/we-built-cloudflare-on-top-of-cloudflare.md";
 import movingFromCloudflare from "../../../blog/moving-from-cloudflare-to-firmkit.md";
+import knowWhatRuns from "../../../blog/know-what-runs.md";
 import { splitFrontMatter, type FrontMatter } from "./blog-md";
 
 export interface Post {
@@ -19,7 +20,8 @@ export interface Post {
 
 const SOURCES: Record<string, string> = {
   "we-built-cloudflare-on-top-of-cloudflare": cloudflareOnCloudflare,
-  "moving-from-cloudflare-to-firmkit": movingFromCloudflare
+  "moving-from-cloudflare-to-firmkit": movingFromCloudflare,
+  "know-what-runs": knowWhatRuns
 };
 
 /** Every post, newest first */
