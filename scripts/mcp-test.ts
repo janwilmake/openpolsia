@@ -9351,7 +9351,8 @@ await test("the terms of 2027-02-01: /terms/2027-02-01 and /privacy/2027-02-01 o
     }
     const termsNow = await (await call(`${site}/terms`)).text();
     if (Date.now() < Date.parse("2026-12-21T00:00:00Z")) assert.match(termsNow, /made and run by W, a sole proprietorship/, "BV_FROM unset (entity.ts)");
-    else assert.match(termsNow, /Version 2027-02-01, in force/);
+    // A later version of the same terms (2027-02-01-b, -c) replaces it on its own date
+    else assert.match(termsNow, /Version 2027-02-01(-[a-z])?, in force/);
     assert.equal((await call(`${site}/terms/2026-12-08`)).status, 404);
   }
 });
