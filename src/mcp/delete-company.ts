@@ -91,6 +91,8 @@ export async function deleteForOwner(
       const ending = gone ? keeps.domains.filter((d) => d.auto_renew && !renewalPaid(d)).map((d) => d.domain) : [];
       const lost = [numbers.length ? `the phone number ${numbers.join(", ")}: gone for good` : "", ending.length ? `the renewal of ${ending.join(", ")}: turn auto-renew on again` : ""].filter(Boolean);
       const done = await trashCompany(env, { companyId, userId, via: o.via, lost });
+      // No code made before (also one made while a confirm link waited) deletes it after a restore
+      if ("until" in done) await spendCodes(env.DB, companyId);
       if ("until" in done) waitUntil(tellOwner(env, { ...done, companyId, userId, connection: o.connection }).catch((e) => console.error("company delete: owner not emailed", companyId, String(e).slice(0, 120))));
       return done;
     } finally {
@@ -183,15 +185,18 @@ const listed = (what: string, names: string[]) => (names.length ? `${what}: ${na
 const tried = <T>(p: Promise<T>, or: T): Promise<T> => p.catch(() => or);
 
 /** Its live Stripe account's subscriptions that still charge (Stripe, read
- *  now): a count ("100+": more), null when it can't be read, undefined
- *  when it has no live account. */
+ *  now): a count ("100+": more), null when it can't be read or isn't known
+ *  (a full page of others, none charging), undefined when it has no live
+ *  account. Stripe's default listing: every one not cancelled (a page of
+ *  cancelled ones can't hide the live ones behind has_more). */
 async function liveSubscriptions(env: Env, companyId: string): Promise<string | null | undefined> {
   const live = await tried(getAccount(env.DB, companyId, "live"), null);
   if (!live?.account_id || !platformKey(env, "live")) return undefined;
   try {
-    const r = await platformCall(env, "live", "GET", "/v1/subscriptions", { status: "all", limit: 100 }, { account: live.account_id });
+    const r = await platformCall(env, "live", "GET", "/v1/subscriptions", { limit: 100 }, { account: live.account_id });
     const charging = ((r?.data ?? []) as { status?: string }[]).filter((x) => x.status === "active" || x.status === "trialing" || x.status === "past_due").length;
-    return r?.has_more && charging ? `${charging}+` : String(charging);
+    if (r?.has_more) return charging ? `${charging}+` : null;
+    return String(charging);
   } catch {
     return null;
   }
@@ -212,21 +217,37 @@ async function othersOn(db: D1Database, companyId: string, domains: string[]): P
   return out;
 }
 
-/** What goes with the company now, and the mark of it: the parts that make
- *  a yes to an older list no yes to this one. Sign-ups and documents come
- *  in by themselves, so they aren't in the mark; neither are the sizes (an
- *  app's data and files grow by themselves) nor what is read for the
- *  warnings only. */
-async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string[]; again: string[]; keeps: Keeps; mark: string }> {
+/** The list's mark: the parts that make a yes to an older list no yes to
+ *  this one (the second call and the founder's confirm compare it). Only
+ *  the company's own rows and its object: no Stripe or other company read
+ *  here, so a delete never waits on one. Sign-ups and documents come in by
+ *  themselves, so they aren't in it; neither are the sizes (an app's data
+ *  and files grow by themselves). */
+async function listMark(env: Env, c: Co, userId: string) {
   const db = env.DB;
   const names = async (sql: string) => ((await db.prepare(sql).bind(c.id).all<{ x: string }>()).results ?? []).map((r) => r.x);
-  const [facts, keeps, again, hosts, mail, team, served, files, subs, ads, credit] = await Promise.all([
+  const [facts, keeps, again, hosts, mail, team] = await Promise.all([
     (companyDo(env, c.id) as unknown as { deleteFacts(): Promise<Facts> }).deleteFacts(),
     readKeeps(env, c.id, userId),
     notBack(db, c.id),
     names(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`),
     names(`SELECT domain AS x FROM mail_domain WHERE company_id = ? ORDER BY domain`),
-    names(`SELECT user_id AS x FROM company_member WHERE company_id = ? ORDER BY user_id`),
+    names(`SELECT user_id AS x FROM company_member WHERE company_id = ? ORDER BY user_id`)
+  ]);
+  const mark = await sha256Hex(JSON.stringify([c.name, facts.apps.map((a) => ({ name: a.name, live: a.live })), facts.repos, hosts, mail, team, keeps.stripe, keysOf(keeps), again]));
+  return { facts, keeps, again, hosts, mail, team, mark };
+}
+
+/** The first answer: what goes (the warnings first), the list's mark, and
+ *  the mark of the warnings too (warn: what a code given again must not
+ *  have changed: other companies' addresses on a domain bought here,
+ *  whether live subscriptions charge, the live apps' crons, the secrets,
+ *  callers' credit). The reads for the warnings (Stripe, other companies,
+ *  Open Access) are here only. */
+async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string[]; again: string[]; keeps: Keeps; mark: string; warn: string }> {
+  const db = env.DB;
+  const [base, served, files, subs, ads, credit] = await Promise.all([
+    listMark(env, c, userId),
     tried(db.prepare(`SELECT hostname, app_name AS app FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`).bind(c.id).all<{ hostname: string; app: string }>().then((r) => r.results ?? []), []),
     tried(db.prepare(`SELECT files, bytes FROM file_total WHERE company_id = ?`).bind(c.id).first<{ files: number; bytes: number }>(), null),
     liveSubscriptions(env, c.id),
@@ -234,6 +255,7 @@ async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string
     tried(db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ?`).bind(c.id, userId).first<{ n: number }>().then((r) => Number(r?.n) || 0), 0),
     env.APP_OPEN ? tried(late().then((l) => l.openCreditLeft(env, c.id)), null) : Promise.resolve(null)
   ]);
+  const { facts, keeps, again, hosts, mail, team, mark } = base;
   const registered = keeps.domains.filter((d) => d.state === "registered").map((d) => d.domain);
   const breaks = await tried(othersOn(db, c.id, registered), []);
   // What stops that others see: a live app (its addresses, its crons), another company's addresses on a domain bought here
@@ -278,22 +300,42 @@ async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string
     ads > 0 ? `ad balance: $${(ads / 1_000_000).toFixed(2)} of the owner's credit set aside for its ads` : "",
     team.length ? `${many(team.length, "team member")}: no access any more` : ""
   ].filter(Boolean);
-  const mark = await sha256Hex(JSON.stringify([c.name, facts.apps.map((a) => ({ name: a.name, live: a.live })), facts.repos, hosts, mail, team, keeps.stripe, keysOf(keeps), again]));
-  return { goes, again, keeps, mark };
+  const charging = subs === undefined ? "none" : subs === null ? "unknown" : subs === "0" ? "0" : "some";
+  const warn = await sha256Hex(
+    JSON.stringify([
+      breaks.map((b) => [b.domain, b.hosts]),
+      charging,
+      facts.apps.filter((a) => a.live).map((a) => [a.name, a.crons ?? 0]),
+      facts.secrets ?? [],
+      credit ? credit.callers : 0
+    ])
+  );
+  return { goes, again, keeps, mark, warn };
 }
 
 const codeHash = (code: string, grantId: string) => sha256Hex(`mcp-delete-code:${grantId}:${code}`);
 
 // A code and the list it was shown with (22 Dec 2026: Jan confirmed the
 // same list twice, his yes given just before a new code). The row's shown
-// is "<mark>:<nonce>": its code is made again from the nonce (an HMAC with
-// the server's secret, so the table alone gives no code), and a new first
-// call for the same list on the same connection, while that code is
-// unused, answers that same code again, good for CODE_MS from then: one
-// code per list, one use, 15 minutes from the last answer that gave it. A
-// changed list gets another code (its mark differs). Rows from before
-// (shown without ":") are compared as they are.
+// is "<mark>:<nonce>:<warn>": its code is made again from the nonce (an
+// HMAC with the server's secret, so the table alone gives no code), and a
+// new first call on the same connection answers that same code again, good
+// for CODE_MS from then, only while it is unused, the list and its
+// warnings are the same (mark and warn), and it was last shown at most
+// CODE_AGAIN_MS ago: one code per list, one use, 15 minutes from the last
+// answer that gave it. Otherwise a new code. A used code, a delete and a
+// restore spend the company's other codes (spendCodes). Rows from before
+// (shown without ":") are compared as they are, never given again.
 const markOf = (shown: string) => shown.split(":")[0];
+/** How long after it was last shown a code can be given again */
+const CODE_AGAIN_MS = 30 * 60_000;
+/** Every unused code of the company goes (a delete, a restore, a used code) */
+export const spendCodes = (db: D1Database, companyId: string) =>
+  db
+    .prepare(`UPDATE company_delete_code SET used_at = ? WHERE company_id = ? AND used_at IS NULL`)
+    .bind(Date.now(), companyId)
+    .run()
+    .catch((e) => console.error("delete codes not spent", companyId, String(e).slice(0, 120)));
 async function codeFor(env: Env, who: DeleteCaller, companyId: string, nonce: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.BETTER_AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`delete-code:${who.grantId}:${who.userId}:${companyId}:${nonce}`)));
@@ -302,7 +344,7 @@ async function codeFor(env: Env, who: DeleteCaller, companyId: string, nonce: st
 
 /** The first call's answer (first: why it is shown again). */
 async function ask(env: Env, who: DeleteCaller, c: Co, first?: string): Promise<Record<string, unknown>> {
-  const { goes, again, keeps, mark } = await whatGoes(env, c, who.userId);
+  const { goes, again, keeps, mark, warn } = await whatGoes(env, c, who.userId);
   // (said now, not after the founder's yes)
   if (keeps.moving.length) return { error: `${keeps.moving[0]} is moving here from another registrar: ${c.name} can be deleted once it is here. Nothing was deleted.` };
   const db = env.DB;
@@ -312,17 +354,17 @@ async function ask(env: Env, who: DeleteCaller, c: Co, first?: string): Promise<
   // shown again because the list changed: a new one too)
   const secret = !!env.BETTER_AUTH_SECRET;
   const had = !secret || first ? null : await db
-    .prepare(`SELECT code_hash, shown FROM company_delete_code WHERE grant_id = ? AND user_id = ? AND company_id = ? AND used_at IS NULL AND shown LIKE ? ORDER BY expires_at DESC LIMIT 1`)
-    .bind(who.grantId, who.userId, c.id, `${mark}:%`)
+    .prepare(`SELECT code_hash, shown FROM company_delete_code WHERE grant_id = ? AND user_id = ? AND company_id = ? AND used_at IS NULL AND shown LIKE ? AND expires_at > ? ORDER BY expires_at DESC LIMIT 1`)
+    .bind(who.grantId, who.userId, c.id, `${mark}:%:${warn}`, Date.now() + CODE_MS - CODE_AGAIN_MS)
     .first<{ code_hash: string; shown: string }>();
-  let code = had ? await codeFor(env, who, c.id, had.shown.slice(mark.length + 1)) : "";
+  let code = had ? await codeFor(env, who, c.id, had.shown.split(":")[1] ?? "") : "";
   const same = !!had && (await codeHash(code, who.grantId)) === had.code_hash;
   if (same) await db.prepare(`UPDATE company_delete_code SET expires_at = ? WHERE code_hash = ? AND used_at IS NULL`).bind(until, had!.code_hash).run();
   else {
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(12)));
     code = secret ? await codeFor(env, who, c.id, nonce) : b64url(crypto.getRandomValues(new Uint8Array(6)));
     await db.prepare(`INSERT INTO company_delete_code (code_hash, grant_id, user_id, company_id, shown, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
-      .bind(await codeHash(code, who.grantId), who.grantId, who.userId, c.id, secret ? `${mark}:${nonce}` : mark, until)
+      .bind(await codeHash(code, who.grantId), who.grantId, who.userId, c.id, secret ? `${mark}:${nonce}:${warn}` : mark, until)
       .run();
   }
   const choice = keysOf(keeps).length ? choiceView(keeps) : null;
@@ -377,22 +419,22 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
   const hash = await codeHash(String(a.code).trim(), who.grantId);
   const mine = `code_hash = ?1 AND grant_id = ?2 AND user_id = ?3 AND company_id = ?4 AND used_at IS NULL AND expires_at > ?5`;
   const bound = () => [hash, who.grantId, who.userId, c.id, Date.now()];
-  // A code used: the company's other codes go with it (none is given again after a restore)
-  const spendOthers = () => db.prepare(`UPDATE company_delete_code SET used_at = ? WHERE company_id = ? AND user_id = ? AND used_at IS NULL`).bind(Date.now(), c.id, who.userId).run();
+  // A code used: the company's other codes go with it
+  const spendOthers = () => spendCodes(db, c.id);
   const row = CODE.test(String(a.code).trim()) ? await db.prepare(`SELECT shown FROM company_delete_code WHERE ${mine}`).bind(...bound()).first<{ shown: string }>() : null;
   const asked = row ? { shown: markOf(row.shown) } : null;
   const bad = { error: "This code doesn't work: it was used, it ran out, or it is for another company or connection. Nothing was deleted. Call deleteCompany without a code and ask the founder again." };
   if (!asked) {
-    // Only ran out, and the list is the same: the first call gives this code again, and a yes to it still counts
+    // Only just ran out, and the list is the same: the first call may give this code again (sameList)
     const old = CODE.test(String(a.code).trim())
       ? await db
-          .prepare(`SELECT shown FROM company_delete_code WHERE code_hash = ?1 AND grant_id = ?2 AND user_id = ?3 AND company_id = ?4 AND used_at IS NULL AND expires_at <= ?5`)
-          .bind(...bound())
+          .prepare(`SELECT shown FROM company_delete_code WHERE code_hash = ?1 AND grant_id = ?2 AND user_id = ?3 AND company_id = ?4 AND used_at IS NULL AND expires_at <= ?5 AND expires_at > ?6`)
+          .bind(...bound(), Date.now() + CODE_MS - CODE_AGAIN_MS)
           .first<{ shown: string }>()
       : null;
-    if (old && old.shown.includes(":") && markOf(old.shown) === (await whatGoes(env, c, who.userId)).mark)
+    if (old && old.shown.split(":").length === 3 && markOf(old.shown) === (await listMark(env, c, who.userId)).mark)
       return {
-        error: `This code ran out (${CODE_MS / 60_000} minutes). Nothing was deleted. The list is the same: call deleteCompany without a code, it answers this same code again for ${CODE_MS / 60_000} minutes, and the founder's yes to this list still counts (no need to ask again).`
+        error: `This code ran out (${CODE_MS / 60_000} minutes). Nothing was deleted. Call deleteCompany without a code: if it answers this same code again (sameList), nothing that counts changed and the founder's yes to this list still counts; else show the new list and ask again.`
       };
     return bad;
   }
@@ -403,7 +445,7 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
   if (lasts.length) {
     const problem = choiceProblem(keeps, f);
     if (problem) return { error: `${problem} Nothing was deleted.` };
-    if ((await whatGoes(env, c, who.userId)).mark !== asked.shown) {
+    if ((await listMark(env, c, who.userId)).mark !== asked.shown) {
       await db.prepare(`UPDATE company_delete_code SET used_at = ? WHERE code_hash = ?`).bind(Date.now(), hash).run();
       return ask(env, who, c, "The company changed since the founder saw the list. Nothing was deleted: show this new one and ask again.");
     }
@@ -443,7 +485,7 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
     via: who.client,
     connection: who.client,
     f,
-    agreed: async () => ((changed = (await whatGoes(env, c, who.userId)).mark !== asked.shown) ? CHANGED : null),
+    agreed: async () => ((changed = (await listMark(env, c, who.userId)).mark !== asked.shown) ? CHANGED : null),
     // (a choice that is missing doesn't use it up)
     claim: async () => ((await db.prepare(`UPDATE company_delete_code SET used_at = ?5 WHERE ${mine} RETURNING code_hash`).bind(...bound()).first()) ? (await spendOthers(), null) : bad.error)
   });
@@ -485,7 +527,7 @@ export async function confirmedDelete(env: Env, waitUntil: WaitUntil, row: Pick<
     via: "confirm link",
     connection: p.client === undefined ? undefined : String(p.client),
     f,
-    agreed: async () => ((await whatGoes(env, c, row.user_id)).mark !== p.shown ? `${CHANGED} Ask your AI for the list again.` : null)
+    agreed: async () => ((await listMark(env, c, row.user_id)).mark !== p.shown ? `${CHANGED} Ask your AI for the list again.` : null)
   });
   if ("gone" in out) return { ok: false, text: "This company was deleted already, or it isn't yours any more." };
   if ("busy" in out) return { ok: false, text: out.busy === "delete" ? "It is being deleted already." : "Something is moving in or out of this company. Nothing was deleted. Try again in a few minutes." };

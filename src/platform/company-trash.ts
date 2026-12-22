@@ -194,7 +194,9 @@ async function putBack(env: Env, t: TrashRow, via: string, now: number): Promise
     db.prepare(`DELETE FROM company_trash WHERE company_id = ?`).bind(id),
     // The chats that worked on it do again (mcp-oauth.ts forgetMcpCompany)
     db.prepare(`UPDATE mcp_grant SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY),
-    db.prepare(`UPDATE mcp_session SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY)
+    db.prepare(`UPDATE mcp_session SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY),
+    // No deleteCompany code from before the delete counts for it now (delete-company.ts spendCodes)
+    db.prepare(`UPDATE company_delete_code SET used_at = ? WHERE company_id = ? AND used_at IS NULL`).bind(now, id)
   ]);
   await recordAudit(db, { companyId: id, kind: "user", actorId: t.user_id, via, action: "company.restore" });
   return { company, ...(company.slug !== was.slug ? { slugWas: was.slug } : {}), again: JSON.parse(t.again) as string[] };
