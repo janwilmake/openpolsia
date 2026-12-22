@@ -3239,5 +3239,50 @@ await test("a background move whose calls reach Cloudflare's subrequest depth (r
   }
 });
 
+await test("a background move of 120 objects whose every step over 40 calls reaches Cloudflare's subrequest depth (a production step's budget): smaller steps after each rest, it moves, never paused", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    const c1 = w.companies.c1;
+    await smallApp(w, 120);
+    MOVE_JOB_LIMITS.stepCalls = 300;
+    // A fresh alarm starts a fresh chain: the calls of one step counted
+    let calls = 0;
+    let deep = 0;
+    for (const step of ["outObject", "inObject", "inRestart", "inAlarm", "outFreezeSome"]) {
+      w.stubs.set(step, async (id, a) => {
+        if (++calls > 40) {
+          deep++;
+          return { error: `Item "${a.object?.name ?? ""}" (production): Subrequest depth limit exceeded. This request looped back into the Workers runtime too many times.` };
+        }
+        return realStep(w, id, step, a);
+      });
+    }
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    let paused = 0;
+    let resting = 0;
+    const { job } = await runJob(w, {
+      max: 5000,
+      between: async () => {
+        calls = 0;
+        const j = [...c1.sql.exec("SELECT status FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any;
+        if (j.status === "paused") paused++;
+        const st = await w.move({ name: "big", dryRun: true });
+        if (/resting until/.test(String(st.body?.step))) resting++;
+      }
+    });
+    w.stubs.clear();
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(paused, 0);
+    assert.ok(deep > 2 && resting > 0, `${deep} ${resting}`);
+    assert.equal((await w.req("c2", "big", "/all?n=120")).json?.items?.length, 120);
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    restore();
+    w.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

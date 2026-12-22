@@ -64,7 +64,12 @@
 // A read of an object that hits a passing error (its AppHost restarted
 // under the call: "Network connection lost.", a busy one) is asked again
 // (checkTries, within the step's budget), `checks` at once (checksFrozen
-// while read-only). After `retries` errors in a row the job stops ("paused": the freeze
+// while read-only). A call refused at Cloudflare's subrequest depth
+// (DEPTH) ends the step: the next comes after a rest (depthWaitMs) with a
+// smaller call budget (callCap, growing back on good steps), not counted
+// as an error; more than depthYields rests in a row without progress
+// (depthYieldsFrozen while read-only) count as one.
+// After `retries` errors in a row the job stops ("paused": the freeze
 // lifted, the target's copy kept); the same move call goes on from there,
 // cancel takes the copy away again (also with the target company gone).
 // A switch that can't be put back stops as "half": the old app turned
@@ -140,6 +145,10 @@ export const MOVE_JOB_LIMITS = {
    *  times in a row */
   depthWaitMs: 30_000,
   depthYields: 10,
+  /** ... while read-only (freeze to switch): the read-only time short */
+  depthYieldsFrozen: 3,
+  /** The call budget after a rest: never below this */
+  depthMinCalls: 12,
   /** ... while read-only (verify, final): the read-only time short */
   checksFrozen: 12,
   /** Objects up to this size (their last reported one) are copied several
@@ -261,8 +270,11 @@ interface JobState {
   redo?: number[] | null;
   finalPasses?: number;
   redoWhy?: string[] | null;
-  /** Steps in a row that ended on Cloudflare's subrequest depth (DEPTH) */
+  /** Steps in a row that ended on Cloudflare's subrequest depth (DEPTH)
+   *  without moving on */
   depthInRow?: number;
+  /** A step's call budget after such a rest (growing back on good steps) */
+  callCap?: number | null;
   /** Small ones that turned out larger (or whose copy didn't match): copied
    *  alone, page by page (rowids) */
   alone?: number[];
@@ -287,15 +299,16 @@ class Pause extends Error {}
 /** An error that passes: the call didn't reach the object or its answer
  *  didn't come back (its AppHost or its sandbox restarted under it) */
 const TRANSIENT = /Network connection lost|Durable Object (was )?reset|object reset|code (was|has been) updated|internal error|Connection (reset|closed)|disconnected|timed? ?out|HTTP 503 [\s\S]*This app is busy/i;
-/** Cloudflare's subrequest depth limit. An object's AppHost reports its
- *  usage to the company DO a few seconds after each call (app-host.ts
- *  flushLines, usageFlushMs), one hop deeper than the call; Cloudflare
- *  counts a call the company DO makes as part of the newest request it is
- *  handling, so while those reports keep coming in, each wave of calls of a
- *  long job step goes a level deeper, until a call is refused. It passes
- *  only once the reports stop for a while: the step ends and the next one
- *  comes after a rest (depthWaitMs), never asked again at once (that only
- *  goes deeper), and never counted toward a pause. */
+/** Cloudflare's subrequest depth limit. An object's AppHost calls the
+ *  company DO back around each call the job makes: its size during the call
+ *  when it changed (app-host.ts noteSize, appObjectSize), its usage at once
+ *  when it is idle again (flushLater, flushLines, appEdgeReport), one hop
+ *  deeper than the call. Cloudflare counts a call the company DO makes as
+ *  part of the newest request it is handling, so while those come in, each
+ *  wave of calls of a long job step goes a level deeper, until a call is
+ *  refused (likely; not measured on Cloudflare). Asking again at once only
+ *  goes deeper: the step ends, the next comes after a rest (depthWaitMs),
+ *  with fewer calls (callCap), never counted toward a pause. */
 const DEPTH = /Subrequest depth limit exceeded|looped back into the Workers runtime/i;
 /** ... matched on the error itself, after the object's own words
  *  (`Cls "name" (env): `: a class or object named "SessionTimeout" or
@@ -689,7 +702,7 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
     status: r.status,
     ...(r.cancel && r.status === "running" ? { cancelling: true } : {}),
     phase: state?.phase || "",
-    step: phaseWords(state, r.status),
+    step: phaseWords(state, r.status) + (r.status === "running" && state?.callCap && Number(r.next_at) > Date.now() && /Subrequest depth/i.test(String(r.last_error || "")) ? ` (resting until ${new Date(Number(r.next_at)).toISOString().slice(11, 19)} UTC: Cloudflare's call depth)` : ""),
     progress: { objects: `${r.objects_done} of ${r.objects}`, dataMB: `${mb(r.bytes_done)} of ${mb(r.bytes)}`, files: `${r.files_done} of ${r.files}` },
     ...(left !== null ? { minutesLeft: left } : {}),
     ...(state?.frozenAt && r.status === "running" && ["freeze", "verify", "restart", "alarms", "final", "switch"].includes(state.phase) ? { readOnlySince: new Date(state.frozenAt).toISOString() } : {}),
@@ -812,7 +825,27 @@ class Run {
   }
 
   private left(): boolean {
-    return this.yieldAt === null && Date.now() - this.started < MOVE_JOB_LIMITS.stepMs && this.calls < MOVE_JOB_LIMITS.stepCalls;
+    return this.yieldAt === null && Date.now() - this.started < MOVE_JOB_LIMITS.stepMs && this.calls < this.budget();
+  }
+  /** Another rest on DEPTH: counted unless the step moved on (an object
+   *  or file copied, its check further, another phase); false past
+   *  depthYields in a row (depthYieldsFrozen while read-only): an error */
+  private restAgain(from: { phase: string; scan: number; cur: string }): boolean {
+    const s = this.state;
+    const moved = this.objects > 0 || this.files > 0 || s.phase !== from.phase || (s.scan ?? 0) !== from.scan || JSON.stringify(s.cur?.cursor ?? null) !== from.cur;
+    s.depthInRow = moved ? 0 : (s.depthInRow ?? 0) + 1;
+    const frozen = ["freeze", "verify", "restart", "alarms", "final", "switch"].includes(s.phase);
+    return s.depthInRow <= (frozen ? MOVE_JOB_LIMITS.depthYieldsFrozen : MOVE_JOB_LIMITS.depthYields);
+  }
+  /** This step's calls: stepCalls, or fewer after a rest (callCap) */
+  private budget(): number {
+    return Math.min(MOVE_JOB_LIMITS.stepCalls, this.state.callCap || Infinity);
+  }
+  /** How many objects a batch takes now: `most`, or after a rest (callCap)
+   *  what the budget left has room for (`per` calls each) */
+  private room(per: number, most: number): number {
+    if (!this.state.callCap) return most;
+    return Math.max(1, Math.min(most, Math.floor((this.budget() - this.calls) / per)));
   }
 
   /** A step on either side: its answer, an error thrown on the way as an answer */
@@ -906,6 +939,8 @@ class Run {
 
   async step(): Promise<void> {
     let next = Date.now() + MOVE_JOB_LIMITS.gapMs;
+    // Where it was (a step that ends on DEPTH but moved on is no rest in a row)
+    const from = { phase: this.state.phase, scan: this.state.scan ?? 0, cur: JSON.stringify(this.state.cur?.cursor ?? null) };
     try {
       this.cancelAsked();
       // Once a minute: both companies locked while it runs (let go when it
@@ -949,6 +984,8 @@ class Run {
       const pace = Math.max((this.bytes / L.bytesPerSecond) * 1000, (this.objects / L.objectsPerSecond) * 1000, (this.files / L.filesPerSecond) * 1000) - elapsed;
       next = Math.max(this.yieldAt ?? 0, Date.now() + Math.max(L.gapMs, pace));
       if (this.state.depthInRow) this.state.depthInRow = 0;
+      // A smaller budget after a rest grows back, a quarter a good step
+      if (this.state.callCap) this.state.callCap = this.state.callCap * 1.25 >= MOVE_JOB_LIMITS.stepCalls ? null : Math.ceil(this.state.callCap * 1.25);
       // (Ended: what ended it stays to be read)
       this.save({ errors_in_row: 0, next_at: next, ...(this.state.phase === "thaw" || this.ended ? {} : { last_error: null }) });
     } catch (e) {
@@ -967,10 +1004,12 @@ class Run {
         this.state.thawThen = "cancelled";
         this.state.cur = null;
         this.save({ errors_in_row: 0, last_error: msg, next_at: Date.now() + MOVE_JOB_LIMITS.gapMs });
-      } else if (DEPTH.test(msg) && (this.state.depthInRow ?? 0) < MOVE_JOB_LIMITS.depthYields) {
-        // Too deep (DEPTH): a rest, then on from where it was (not an error)
-        this.state.depthInRow = (this.state.depthInRow ?? 0) + 1;
-        this.save({ errors_in_row: Number(this.r.errors_in_row) || 0, last_error: msg, next_at: Date.now() + MOVE_JOB_LIMITS.depthWaitMs });
+      } else if (!(e instanceof Pause) && DEPTH.test(msg) && this.restAgain(from)) {
+        // Too deep (DEPTH): a rest, then on from where it was, with fewer
+        // calls a step (half of this one's): not an error
+        const L = MOVE_JOB_LIMITS;
+        this.state.callCap = Math.max(L.depthMinCalls, Math.floor(Math.min(this.calls, this.budget()) / 2));
+        this.save({ errors_in_row: Number(this.r.errors_in_row) || 0, last_error: msg, next_at: Date.now() + L.depthWaitMs });
       } else if (this.state.phase === "after" || this.state.phase === "unmark" || this.state.unmarkThen || this.state.phase === "thaw") {
         // It moved or is half moved (only its last steps are left: never
         // thawed, never copied again), or it is stopping: tried again,
@@ -1306,7 +1345,7 @@ class Run {
         this.r.id,
         L.smallBytes,
         JSON.stringify(alone),
-        L.parallel
+        this.room(8, L.parallel)
       )
     ] as any[];
     if (!list.length) return false;
@@ -1372,7 +1411,7 @@ class Run {
   // ----- scan: the copied ones written since? Another round, or the freeze -----
 
   private batch(where: string, after: number, ...args: unknown[]): any[] {
-    return [...this.d.sql.exec(`SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND ${where} AND rowid > ? ORDER BY rowid LIMIT ?`, this.r.id, ...args, after, MOVE_JOB_LIMITS.batch)];
+    return [...this.d.sql.exec(`SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND ${where} AND rowid > ? ORDER BY rowid LIMIT ?`, this.r.id, ...args, after, this.room(3, MOVE_JOB_LIMITS.batch))];
   }
 
   /** Whether each of these wrote since its copy (its mark) */
