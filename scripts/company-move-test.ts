@@ -48,7 +48,7 @@ import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
-import { MOVE_JOB_LIMITS, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView } from "../src/capabilities/hosting/app-move-job";
+import { MOVE_JOB_LIMITS, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView, passingError } from "../src/capabilities/hosting/app-move-job";
 import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -3153,10 +3153,52 @@ await smallJobTest("a background move stopped in its background check goes on fr
   MOVE_JOB_LIMITS.batch = 20;
 });
 
-await test("minutesLeft counts the checks still ahead: all objects copied, 1,951 still to check, is more than a minute", async () => {
-  // (Copied all; the background check, the read-only one and the last one ahead)
-  assert.ok(moveJobMinutesLeft({ objects: 0, bytes: 0, files: 0, checks: 1951 * 3 }, null) >= 10);
+await test("minutesLeft counts the checks still ahead (written in the background check; written and alarm read-only and in the last one; the current pass from where it is), and which errors pass", async () => {
+  assert.equal(checksAhead("objects", 100, 100), 500);
+  assert.equal(checksAhead("scan", 100, 30), 30 + 400);
+  assert.equal(checksAhead("freeze", 100, 100), 400);
+  assert.equal(checksAhead("verify", 100, 40), 80 + 200);
+  assert.equal(checksAhead("alarms", 100, 100), 200);
+  assert.equal(checksAhead("final", 100, 10), 20);
+  assert.equal(checksAhead("switch", 100, 100), 0);
+  // All copied, 1,951 still to check: more than a minute
+  assert.ok(moveJobMinutesLeft({ objects: 0, bytes: 0, files: 0, checks: checksAhead("scan", 1951, 1951) }, null) >= 10);
   assert.equal(moveJobMinutesLeft({ objects: 0, bytes: 0, files: 0 }, null), 1);
+  // Passing: a lost connection, a reset, a busy object; on the error, not on the object's name
+  assert.equal(passingError('TextDO "n-05d0" (production): Network connection lost.'), true);
+  assert.equal(passingError('Item "i1" (preview): HTTP 503 <!doctype html><html lang="en"><head><title>This app is busy</title>'), true);
+  assert.equal(passingError('SessionTimeout "disconnected-users" (production): no such table: x'), false);
+  assert.equal(passingError('Item "a \\"quoted\\" timeout" (production): boom'), false);
+  assert.equal(passingError("D1_ERROR: overloaded"), false, "overloaded: the step waits a minute on it");
+});
+
+await smallJobTest("a background move whose large object's export page loses its connection asks that page again (copied alone, page by page)", async (w) => {
+  MOVE_JOB_LIMITS.checkWaitMs = 1;
+  // Every object alone, page by page
+  MOVE_JOB_LIMITS.parallel = 1;
+  const c1 = w.companies.c1;
+  assert.deepEqual((await w.req("c1", "big", "/fill?n=40&t=a")).json, { ok: true });
+  const n = new Map<string, number>();
+  let lost = 0;
+  w.stubs.set("outObject", async (id, a) => {
+    if (a.op === "export" && a.cursor) {
+      const k = `${a.object.name}:${JSON.stringify(a.cursor)}`;
+      n.set(k, (n.get(k) || 0) + 1);
+      if (n.get(k) === 1) {
+        lost++;
+        return { error: `${a.object.cls} "${a.object.name}" (production): Network connection lost.` };
+      }
+    }
+    return realStep(w, id, "outObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  let errors = 0;
+  const { job } = await runJob(w, { between: async () => void (Number(([...c1.sql.exec("SELECT errors_in_row FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any).errors_in_row) && errors++) });
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(lost > 3, String(lost));
+  assert.equal(errors, 0, "no step failed on it");
+  assert.equal((await w.req("c2", "big", "/all?n=0")).json?.big?.n, 40);
+  w.stubs.clear();
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
