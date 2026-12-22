@@ -61,7 +61,10 @@
 // names this job too (moveJob): the target keeps its copy while the job
 // runs or waits paused, and replaces it once the job ended without taking
 // it away (copyState in app-move-copy.ts), never after a fixed hour.
-// After `retries` errors in a row the job stops ("paused": the freeze
+// A read of an object that hits a passing error (its AppHost restarted
+// under the call: "Network connection lost.", a busy one) is asked again
+// (checkTries, within the step's budget), `checks` at once (checksFrozen
+// while read-only). After `retries` errors in a row the job stops ("paused": the freeze
 // lifted, the target's copy kept); the same move call goes on from there,
 // cancel takes the copy away again (also with the target company gone).
 // A switch that can't be put back stops as "half": the old app turned
@@ -125,6 +128,15 @@ export const MOVE_JOB_LIMITS = {
   renewMs: 7 * 60_000,
   /** Errors in a row before the job stops (paused) */
   retries: 5,
+  /** A check of an object (written, its alarm, a read of its data) that
+   *  hit a passing error (TRANSIENT: its AppHost restarted under the call)
+   *  is asked again, this often, waitMs apart; and at most `checks` such
+   *  calls run at once */
+  checkTries: 3,
+  checkWaitMs: 1_000,
+  checks: 6,
+  /** ... while read-only (verify, final): the read-only time short */
+  checksFrozen: 12,
   /** Objects up to this size (their last reported one) are copied several
    *  at once, each whole in one step (most apps' many objects are small) */
   smallBytes: 1_000_000,
@@ -265,6 +277,17 @@ interface JobRow {
 
 const isErr = (v: unknown): v is { error: string } => !!v && typeof v === "object" && typeof (v as { error?: unknown }).error === "string";
 class Pause extends Error {}
+/** An error that passes: the call didn't reach the object or its answer
+ *  didn't come back (its AppHost or its sandbox restarted under it) */
+const TRANSIENT = /Network connection lost|Durable Object (was )?reset|object reset|code (was|has been) updated|internal error|Connection (reset|closed)|disconnected|timed? ?out|HTTP 503 [\s\S]*This app is busy/i;
+/** ... matched on the error itself, after the object's own words
+ *  (`Cls "name" (env): `: a class or object named "SessionTimeout" or
+ *  "disconnected-users" makes no error a passing one). "overloaded" is
+ *  none: the step waits a minute on it (a shared database overloaded). */
+export function passingError(error: string): boolean {
+  const m = /^[A-Za-z_$][\w$]* "(?:[^"\\]|\\.)*" \((?:production|preview)\): /.exec(error);
+  return TRANSIENT.test(m ? error.slice(m[0].length) : error);
+}
 /** The target company is gone: the job is cancelled */
 class Gone extends Error {}
 const words = (e: unknown) => String((e as Error)?.message || e).slice(0, 400);
@@ -286,11 +309,42 @@ export function moveJobEstimate(o: { objects: number; bytes: number; files: numb
   return Math.max(1, Math.ceil((moveJobWork(o) + 60) / 60));
 }
 
+/** About 0.1 s per check of an object (written, or its alarm) */
+const CHECK_SECONDS = 0.1;
+
+/** The checks still ahead (all copied already, it said a minute while
+ *  1,951 objects were still to check): the background check (written),
+ *  the read-only one and the last one (written and alarm each), the
+ *  current pass from where it is (after: objects it hasn't reached) */
+export function checksAhead(phase: string | undefined, objects: number, after: number): number {
+  switch (phase) {
+    case "prepare":
+    case "files":
+    case "objects":
+      return 5 * objects;
+    case "scan":
+      return after + 4 * objects;
+    case "delta":
+    case "prune":
+    case "freeze":
+      return 4 * objects;
+    case "verify":
+      return 2 * after + 2 * objects;
+    case "restart":
+    case "alarms":
+      return 2 * objects;
+    case "final":
+      return 2 * after;
+    default:
+      return 0;
+  }
+}
+
 /** The minutes left of a running job: the estimate of what is left, at the
  *  pace it really had (its time per second of estimated work, once it did
  *  a minute's worth: the estimate alone said 15 minutes for hours). */
-export function moveJobMinutesLeft(left: { objects: number; bytes: number; files: number }, pace: { at: number; work: number } | null | undefined, now = Date.now()): number {
-  const est = moveJobWork(left) + 60;
+export function moveJobMinutesLeft(left: { objects: number; bytes: number; files: number; checks?: number }, pace: { at: number; work: number } | null | undefined, now = Date.now()): number {
+  const est = moveJobWork(left) + (left.checks || 0) * CHECK_SECONDS + 60;
   const spent = pace ? (now - pace.at) / 1000 : 0;
   const factor = pace && pace.work >= 20 && spent >= 60 ? Math.min(200, Math.max(0.25, spent / pace.work)) : 1;
   return Math.max(1, Math.ceil((est * factor) / 60));
@@ -603,7 +657,13 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
     state = JSON.parse(r.state);
     params = JSON.parse(r.params);
   } catch {}
-  const left = r.status === "running" ? moveJobMinutesLeft({ objects: Math.max(0, r.objects - r.objects_done), bytes: Math.max(0, r.bytes - r.bytes_done), files: Math.max(0, r.files - r.files_done) }, state?.pace) : null;
+  let after = Number(r.objects) || 0;
+  if (r.status === "running" && state?.scan && ["scan", "verify", "final"].includes(state.phase)) {
+    try {
+      after = Number(([...sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object WHERE job = ? AND rowid > ?", r.id, state.scan)][0] as any)?.n) || 0;
+    } catch {}
+  }
+  const left = r.status === "running" ? moveJobMinutesLeft({ objects: Math.max(0, r.objects - r.objects_done), bytes: Math.max(0, r.bytes - r.bytes_done), files: Math.max(0, r.files - r.files_done), checks: checksAhead(state?.phase, Number(r.objects) || 0, after) }, state?.pace) : null;
   return {
     job: r.id,
     app: r.app,
@@ -703,6 +763,8 @@ class Run {
   private bytes = 0;
   private files = 0;
   private objects = 0;
+  /** Objects checked in this step (read: written, alarm) */
+  private checked = 0;
   /** The step ends now (paced), the alarm comes back at next */
   private yieldAt: number | null = null;
   private dstStep: Step;
@@ -744,6 +806,41 @@ class Run {
     } catch (e) {
       return { error: words(e) };
     }
+  }
+  /** A read of the old company's object (written, alarm, counts, export):
+   *  asked again after a passing error (TRANSIENT) instead of failing the
+   *  step. (Each check wakes an object's AppHost; one in a thousand calls
+   *  lost its connection, and with every check an error, an app of 1,951
+   *  objects failed nearly every step: paused, resumed, paused again.) */
+  private async read(a: Record<string, unknown>): Promise<any> {
+    if (a.op === "written" || a.op === "alarm") this.checked++;
+    for (let i = 1; ; i++) {
+      const v = await this.call("src", "outObject", a);
+      // (Not past the step's own budget: the next step asks again)
+      if (!isErr(v) || i >= MOVE_JOB_LIMITS.checkTries || !passingError(v.error) || !this.left()) return v;
+      await new Promise((r) => setTimeout(r, MOVE_JOB_LIMITS.checkWaitMs * i));
+    }
+  }
+  /** fn over the list, at most `checks` at once (checksFrozen while
+   *  read-only), in its order; after one throws, no more start */
+  private async each<T, R>(list: T[], fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
+    const out: R[] = new Array(list.length);
+    let next = 0;
+    let failed = false;
+    const worker = async () => {
+      while (next < list.length && !failed) {
+        const i = next++;
+        try {
+          out[i] = await fn(list[i], i);
+        } catch (e) {
+          failed = true;
+          throw e;
+        }
+      }
+    };
+    const most = this.state.phase === "verify" || this.state.phase === "final" ? MOVE_JOB_LIMITS.checksFrozen : MOVE_JOB_LIMITS.checks;
+    await Promise.all(Array.from({ length: Math.min(most, list.length) }, worker));
+    return out;
   }
   private async must(side: "src" | "dst", step: string, a: Record<string, unknown> = {}, calls = 1): Promise<any> {
     const v = await this.call(side, step, a, calls);
@@ -827,7 +924,7 @@ class Run {
       }
       const elapsed = Date.now() - this.started;
       const L = MOVE_JOB_LIMITS;
-      const work = moveJobWork({ objects: this.objects, bytes: this.bytes, files: this.files });
+      const work = moveJobWork({ objects: this.objects, bytes: this.bytes, files: this.files }) + this.checked * CHECK_SECONDS;
       if (work > 0 && !this.ended) {
         this.state.pace ??= { at: this.started, work: 0 };
         this.state.pace.work += work;
@@ -1080,7 +1177,9 @@ class Run {
     const p = this.params;
     const sql = this.d.sql;
     const object: Obj = { env: c.env, cls: c.cls, name: c.name };
-    const out = (op: string, cursor: unknown = null, extra: Record<string, unknown> = {}) => this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object, op, cursor, ...extra });
+    // (Its reads asked again after a passing error; its watch, which sets the mark, once)
+    const out = (op: string, cursor: unknown = null, extra: Record<string, unknown> = {}) =>
+      op === "watch" ? this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object, op, cursor, ...extra }) : this.read({ name: p.name, incarnation: this.r.incarnation, object, op, cursor, ...extra });
     const put = async (body: Record<string, unknown>) => this.call("dst", "inObject", { name: this.there, object, body });
     const again = () => {
       // From its start once more (a new mark: what it wrote meanwhile is in the new copy)
@@ -1206,7 +1305,9 @@ class Run {
     const sql = this.d.sql;
     const rid = Number(o.rid);
     const object = objOf(o);
-    const out = (op: string, cursor: unknown = null, extra: Record<string, unknown> = {}) => this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object, op, cursor, ...extra });
+    // (Its reads asked again after a passing error; its watch, which sets the mark, once)
+    const out = (op: string, cursor: unknown = null, extra: Record<string, unknown> = {}) =>
+      op === "watch" ? this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object, op, cursor, ...extra }) : this.read({ name: p.name, incarnation: this.r.incarnation, object, op, cursor, ...extra });
     const put = (body: Record<string, unknown>) => this.call("dst", "inObject", { name: this.there, object, body });
     const alone = () => {
       s.alone = [...new Set([...(s.alone ?? []), rid])];
@@ -1259,12 +1360,10 @@ class Run {
   /** ... and why (null: it didn't) */
   private async writtenWhy(list: any[]): Promise<(string | null)[]> {
     const p = this.params;
-    return Promise.all(
-      list.map(async (o) => {
-        const r = this.parsed(await this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "written", cursor: o.epoch, schema: o.schema }));
-        return r.written === true ? String(r.why || "written") : null;
-      })
-    );
+    return this.each(list, async (o) => {
+      const r = this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "written", cursor: o.epoch, schema: o.schema }));
+      return r.written === true ? String(r.why || "written") : null;
+    });
   }
 
   /** The alarm it carries over: the one read now, unless the freeze put it
@@ -1370,9 +1469,7 @@ class Run {
     const list = this.batch("status = 'copied'", s.scan || 0);
     if (list.length) {
       const w = await this.writtenSince(list);
-      const alarms = await Promise.all(
-        list.map(async (o, i) => (w[i] ? null : this.parsed(await this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "alarm" })).alarm))
-      );
+      const alarms = await this.each(list, async (o, i) => (w[i] ? null : this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "alarm" })).alarm));
       list.forEach((o, i) => this.d.sql.exec("UPDATE app_move_job_object SET status = ?, alarm = ? WHERE job = ? AND rowid = ?", w[i] ? "dirty" : "ok", this.alarmOf(o.rid, alarms[i]), this.r.id, o.rid));
       s.scan = Number(list[list.length - 1].rid);
       this.save();
@@ -1441,7 +1538,7 @@ class Run {
       const p = this.params;
       const w = await this.writtenWhy(list);
       // An alarm set (or deleted) while read-only counts as a write too
-      const alarms = await Promise.all(list.map(async (o) => this.alarmOf(o.rid, this.parsed(await this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "alarm" })).alarm)));
+      const alarms = await this.each(list, async (o) => this.alarmOf(o.rid, this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "alarm" })).alarm));
       const when = (t: unknown) => (typeof t === "number" ? new Date(t).toISOString() : "none");
       list.forEach((o, i) => {
         const why = w[i] ?? ((alarms[i] ?? null) !== (o.alarm ?? null) ? `its alarm changed (${when(o.alarm)} to ${when(alarms[i])})` : null);
@@ -1813,7 +1910,9 @@ class Run {
       s.cur = null;
       s.round = Math.max(s.round, MOVE_JOB_LIMITS.rounds - 1);
     }
-    if (s.phase === "scan") s.scan = 0;
+    // (Stopped in the background check itself: on from where it was, so a
+    // resume converges; nothing is read-only then. From the freeze on: all again)
+    if (s.phase === "scan" && from !== "scan") s.scan = 0;
     s.thawThen = s.thawFrom = null;
     if (then === "running") {
       this.save();

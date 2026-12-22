@@ -48,7 +48,7 @@ import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
-import { MOVE_JOB_LIMITS, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView } from "../src/capabilities/hosting/app-move-job";
+import { MOVE_JOB_LIMITS, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView, passingError } from "../src/capabilities/hosting/app-move-job";
 import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -3100,6 +3100,105 @@ await test("the old company not answering about a background move's copy (a DO t
     restore();
     w.cleanup();
   }
+});
+
+await smallJobTest("a background move whose checks lose their connection now and then (an AppHost restarted under the call) asks those again and moves, never paused", async (w) => {
+  const c1 = w.companies.c1;
+  MOVE_JOB_LIMITS.checkWaitMs = 1;
+  // Every other read of each object loses its connection
+  const n = new Map<string, number>();
+  let lost = 0;
+  w.stubs.set("outObject", async (id, a) => {
+    const k = `${a.object.name}:${a.op}`;
+    n.set(k, (n.get(k) || 0) + 1);
+    if (["written", "alarm", "counts", "export"].includes(a.op) && n.get(k)! % 2 === 1) {
+      lost++;
+      return { error: `Item "${a.object.name}" (production): Network connection lost.` };
+    }
+    return realStep(w, id, "outObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  let paused = 0;
+  const { job } = await runJob(w, { between: async () => void ([...c1.sql.exec("SELECT status FROM app_move_job WHERE status = 'paused'")].length && paused++) });
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(paused, 0);
+  assert.ok(lost > 10, String(lost));
+  w.stubs.clear();
+});
+
+await smallJobTest("a background move stopped in its background check goes on from the object it was at when resumed (not from the first again)", async (w) => {
+  const c1 = w.companies.c1;
+  const state = () => JSON.parse(([...c1.sql.exec("SELECT state FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any).state);
+  MOVE_JOB_LIMITS.batch = 1;
+  const checked: string[] = [];
+  let failing = true;
+  w.stubs.set("outObject", async (id, a) => {
+    if (a.op === "written" && state().phase === "scan") {
+      checked.push(a.object.name);
+      if (failing && a.object.name === "i2") return { error: `Item "i2" (production): boom (test)` };
+    }
+    return realStep(w, id, "outObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const stopped = await runJob(w);
+  assert.equal(stopped.job.status, "paused", stopped.job.last_error);
+  assert.match(stopped.job.last_error, /boom \(test\)/);
+  assert.ok(checked.includes("i0") && checked.includes("i1"), checked.join());
+  failing = false;
+  checked.length = 0;
+  assert.equal((await w.move({ name: "big" })).body.resumed, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(checked[0], "i2", "on from where it stopped: " + checked.join());
+  MOVE_JOB_LIMITS.batch = 20;
+});
+
+await test("minutesLeft counts the checks still ahead (written in the background check; written and alarm read-only and in the last one; the current pass from where it is), and which errors pass", async () => {
+  assert.equal(checksAhead("objects", 100, 100), 500);
+  assert.equal(checksAhead("scan", 100, 30), 30 + 400);
+  assert.equal(checksAhead("freeze", 100, 100), 400);
+  assert.equal(checksAhead("verify", 100, 40), 80 + 200);
+  assert.equal(checksAhead("alarms", 100, 100), 200);
+  assert.equal(checksAhead("final", 100, 10), 20);
+  assert.equal(checksAhead("switch", 100, 100), 0);
+  // All copied, 1,951 still to check: more than a minute
+  assert.ok(moveJobMinutesLeft({ objects: 0, bytes: 0, files: 0, checks: checksAhead("scan", 1951, 1951) }, null) >= 10);
+  assert.equal(moveJobMinutesLeft({ objects: 0, bytes: 0, files: 0 }, null), 1);
+  // Passing: a lost connection, a reset, a busy object; on the error, not on the object's name
+  assert.equal(passingError('TextDO "n-05d0" (production): Network connection lost.'), true);
+  assert.equal(passingError('Item "i1" (preview): HTTP 503 <!doctype html><html lang="en"><head><title>This app is busy</title>'), true);
+  assert.equal(passingError('SessionTimeout "disconnected-users" (production): no such table: x'), false);
+  assert.equal(passingError('Item "a \\"quoted\\" timeout" (production): boom'), false);
+  assert.equal(passingError("D1_ERROR: overloaded"), false, "overloaded: the step waits a minute on it");
+});
+
+await smallJobTest("a background move whose large object's export page loses its connection asks that page again (copied alone, page by page)", async (w) => {
+  MOVE_JOB_LIMITS.checkWaitMs = 1;
+  // Every object alone, page by page
+  MOVE_JOB_LIMITS.parallel = 1;
+  const c1 = w.companies.c1;
+  assert.deepEqual((await w.req("c1", "big", "/fill?n=40&t=a")).json, { ok: true });
+  const n = new Map<string, number>();
+  let lost = 0;
+  w.stubs.set("outObject", async (id, a) => {
+    if (a.op === "export" && a.cursor) {
+      const k = `${a.object.name}:${JSON.stringify(a.cursor)}`;
+      n.set(k, (n.get(k) || 0) + 1);
+      if (n.get(k) === 1) {
+        lost++;
+        return { error: `${a.object.cls} "${a.object.name}" (production): Network connection lost.` };
+      }
+    }
+    return realStep(w, id, "outObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  let errors = 0;
+  const { job } = await runJob(w, { between: async () => void (Number(([...c1.sql.exec("SELECT errors_in_row FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any).errors_in_row) && errors++) });
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(lost > 3, String(lost));
+  assert.equal(errors, 0, "no step failed on it");
+  assert.equal((await w.req("c2", "big", "/all?n=0")).json?.big?.n, 40);
+  w.stubs.clear();
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
