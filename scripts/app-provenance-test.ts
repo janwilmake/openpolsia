@@ -38,7 +38,7 @@ import { adjustHeaders, provenanceUrl, type AppTarget } from "../src/capabilitie
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { commitFolder, commitSourceFiles, pushLink, restoreFromRepo, setRepoPublic, setSourcePublic, sourceRepo, listRepos, trashRepo, repoTrashHandler, repoMoveSource, FILES_REPO, type RepoCtx } from "../src/capabilities/git/repos";
 import { NO_KEY, NOT_COVERED, NOT_COVERED_TEXT, PREDICATE_TYPE, SOURCE_TRIES, signingKey, keysResponse, pae, secretLookalikes, sourceView, statementOf, verifyEnvelope, type DsseEnvelope, type ProvenanceStatement } from "../src/capabilities/hosting/app-provenance";
-import { handleProvenanceSite, forgetProvenanceViews, PROVENANCE_RATE_PER_MINUTE, PROVENANCE_INDEX_PAGE } from "../src/platform/pages/provenance-page";
+import { handleProvenanceSite, forgetProvenanceViews, PROVENANCE_RATE_PER_MINUTE, PROVENANCE_INDEX_PAGE, ROUTE } from "../src/platform/pages/provenance-page";
 // The spec's own verifier, draft 0.2, byte for byte (https://github.com/janwilmake/app-provenance/blob/7dfe79e/verify.js): copy it again when the spec changes
 // @ts-expect-error: plain JavaScript, no types
 import * as spec from "./app-provenance-verify.js";
@@ -928,6 +928,56 @@ await test('/provenance/index.json: every live app with "source": "public" and a
   const fk = JSON.parse(await (await get("/provenance/index.json", "firmkit.ai")).text());
   assert.equal(fk.keys, "https://firmkit.ai/.well-known/provenance-keys.json");
   assert.equal(fk.apps[0].statement, linkOf(c, "ledger"));
+  // The edge cache (caches.default): every casing of a path shares one key, so
+  // one answer. The index's in any casing is the index: an INDEX.json first
+  // never leaves a 404 under the index's key
+  const store = new Map<string, Response>();
+  const g = globalThis as { caches?: unknown };
+  g.caches = { default: { match: async (k: Request) => store.get(k.url)?.clone(), put: async (k: Request, r: Response) => void store.set(k.url, r) } };
+  const plain = async (path: string) => {
+    const was = g.caches;
+    delete g.caches;
+    try {
+      const r = await get(path);
+      return `${r.status} ${await r.text()}`;
+    } finally {
+      g.caches = was;
+    }
+  };
+  try {
+    const want = await plain("/provenance/index.json");
+    assert.match(want, /^200 /);
+    for (const first of ["/provenance/INDEX.json", "/provenance/Index.JSON", "/provenance/index.JSON"]) {
+      store.clear();
+      const a = await get(first);
+      assert.equal(`${a.status} ${await a.text()}`, want, first);
+      const b = await get("/provenance/index.json");
+      assert.equal(`${b.status} ${await b.text()}`, want, `${first}, then index.json`);
+    }
+    const H = host("ledger");
+    const V = c.live("ledger");
+    for (const [canon, other] of [
+      [`/provenance/${H}`, `/provenance/${H.toUpperCase()}`],
+      [`/provenance/${H}.json`, `/provenance/${H.toUpperCase()}.JSON`],
+      [`/provenance/${H}@${V}.json`, `/provenance/${H}@${V.toUpperCase()}.Json`],
+      [`/provenance/${H}@${V}`, `/provenance/${H.replace("ledger", "LEDGER")}@${V.toUpperCase()}`],
+      ["/provenance/nowhere.example.com", "/provenance/NOWHERE.Example.COM"]
+    ]) {
+      const want = await plain(canon);
+      assert.equal(await plain(other), want, `${other}: the answer of ${canon}, as it shares its key`);
+      store.clear();
+      const a = await get(other);
+      assert.equal(`${a.status} ${await a.text()}`, want, other);
+      const b = await get(canon);
+      assert.equal(`${b.status} ${await b.text()}`, want, `${other}, then ${canon}`);
+    }
+  } finally {
+    delete g.caches;
+  }
+  // A host has a dot and never ends in .json: never "index" or a bare name
+  for (const p of ["/provenance/index.json", "/provenance/index", "/provenance/localhost.json", "/provenance/shop", "/provenance/a.json.json"]) assert.ok(!ROUTE.test(p), p);
+  assert.equal((await get("/provenance/localhost.json")).status, 404);
+  assert.equal(ROUTE.exec(`/provenance/${host("ledger")}.json`)?.[1], host("ledger"));
   // The company back: listed, A to Z
   db.prepare(`INSERT INTO "company" (id) VALUES (?)`).run(gone.companyId);
   assert.deepEqual(JSON.parse(await (await get("/provenance/index.json")).text()).apps.map((a: any) => a.hosts[0]), [host("ledger"), host("zeppelin")]);

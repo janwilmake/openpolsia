@@ -33,8 +33,10 @@ import { HOST_NAME } from "../../capabilities/hosting/provenance-index";
 import { appCallerOf } from "../self-fetch";
 
 const e = escapeHtml;
-/** /provenance/<host>[@<version>][.json] */
-const ROUTE = /^\/provenance\/([a-z0-9][a-z0-9.-]{0,252}?)(?:@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?(\.json)?$/;
+/** /provenance/<host>[@<version>][.json], lowercased; a host has a dot and
+ *  never ends in .json (no such top-level domain), so "index.json" or
+ *  "localhost.json" is never an app's address */
+export const ROUTE = /^\/provenance\/([a-z0-9][a-z0-9-]{0,62}\.[a-z0-9.-]{1,189}?)(?<!\.json)(?:@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?(\.json)?$/;
 
 const HEADERS = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Cache-Control": "public, max-age=60" };
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -84,17 +86,21 @@ export async function handleProvenanceSite(request: Request, env: Env, url: URL,
   if (p !== PROVENANCE_PATH && !p.startsWith(PROVENANCE_PATH + "/")) return null;
   if (!isRead) return new Response("Not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
   const cache = request.method === "GET" ? ((globalThis as { caches?: { default?: Cache } }).caches?.default ?? null) : null;
-  // (the index's page is part of its address)
-  const key = new Request(`https://${url.hostname}${p.toLowerCase()}${p === PROVENANCE_INDEX_PATH ? url.search : ""}`);
+  // Decided once, on the lowercased path, for the cache key and the route
+  // alike: every casing of an address shares one key and one answer (an
+  // app's page lowercases the path too); the index's page is in its key
+  const lower = p.toLowerCase();
+  const isIndex = lower === PROVENANCE_INDEX_PATH;
+  const key = new Request(`https://${url.hostname}${lower}${isIndex ? url.search : ""}`);
   const hit = cache ? await cache.match(key).catch(() => undefined) : undefined;
   if (hit) return hit;
-  const res = p === PROVENANCE_INDEX_PATH ? await index(request, env, url, brand) : await answer(request, env, p, brand);
+  const res = isIndex ? await index(request, env, url, brand) : await answer(request, env, lower, brand);
   // (not a version's "not signed yet": the Link may point there any moment)
   if (cache && (res.status === 200 || (res.status === 404 && !p.includes("@")))) waitUntil(cache.put(key, res.clone()).catch(() => {}));
   return res;
 
   async function answer(request: Request, env: Env, p: string, brand: Brand): Promise<Response> {
-    const m = p.toLowerCase().match(ROUTE);
+    const m = p.match(ROUTE);
     const json = !!m?.[3];
     const cors = { ...HEADERS, "Access-Control-Allow-Origin": "*" };
     // (a version's: not kept, it may be signed any moment)
