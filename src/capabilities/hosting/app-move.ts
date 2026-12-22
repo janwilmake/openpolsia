@@ -90,7 +90,7 @@ export const MOVE_LIMITS = {
 /** The target's record of a copy on its way in (one per app name): which
  *  move it is (the old company, its app, the background move), and when a
  *  step of it last came (beat). A copy whose move fell silent is replaced
- *  by the next move of the name (MoveIn.copyState). */
+ *  by the next move of the name (copyState, app-move-copy.ts). */
 export const APP_MOVE_COPY_SQL = `CREATE TABLE IF NOT EXISTS app_move_copy (
   app TEXT PRIMARY KEY,
   incarnation TEXT NOT NULL,
@@ -99,17 +99,6 @@ export const APP_MOVE_COPY_SQL = `CREATE TABLE IF NOT EXISTS app_move_copy (
   job TEXT,
   beat INTEGER NOT NULL
 )`;
-
-/** A copy coming in, as the target sees it: alive (its move goes on, or a
- *  background move holds it) or left over (replaced by the next move). */
-export interface CopyState {
-  alive: boolean;
-  from?: string;
-  fromApp?: string;
-  job?: string;
-  /** When it counts as left over, if its move stays silent (ms) */
-  until?: number;
-}
 
 export interface MoveAppRow {
   name: string;
@@ -379,81 +368,6 @@ export class MoveIn {
   came(name: string): boolean {
     const a = this.p.app(name);
     return !!a && !!this.cameIn(a);
-  }
-
-  /** A step of a move came for the copy of `name` here (incarnation: the
-   *  copy's, when the step names it): its record is fresh again. from: the
-   *  move says whose it is (the copy's start, and every step of a
-   *  background move: one from before the record gets one this way). */
-  beat(name: string, o: { incarnation?: string; from?: string; fromApp?: string; job?: string } = {}): void {
-    const a = this.p.app(name);
-    if (!a || a.disabled_by !== "move" || (o.incarnation && o.incarnation !== a.created_at)) return;
-    const now = Date.now();
-    if (!o.from) {
-      this.p.sql.exec("UPDATE app_move_copy SET beat = ? WHERE app = ? AND incarnation = ?", now, name, a.created_at);
-      return;
-    }
-    // (Another incarnation's row is a copy replaced since: all of it new)
-    const same = (col: string) => `CASE WHEN incarnation = excluded.incarnation THEN COALESCE(excluded.${col}, ${col}) ELSE excluded.${col} END`;
-    this.p.sql.exec(
-      `INSERT INTO app_move_copy (app, incarnation, from_company, from_app, job, beat) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(app) DO UPDATE SET from_company = ${same("from_company")}, from_app = ${same("from_app")}, job = ${same("job")}, incarnation = excluded.incarnation, beat = excluded.beat`,
-      name,
-      a.created_at,
-      o.from,
-      o.fromApp ?? null,
-      o.job ?? null,
-      now
-    );
-  }
-
-  /** The copy of `name` coming in here (turned off, "move"), or null: alive
-   *  while its move sends steps (copyBeatMs) or a background move in the old
-   *  company holds it (running or paused: it goes on with this copy); else
-   *  left over by a move that stopped, and the next move replaces it. A
-   *  copy from before its record: as before, an hour from its start. */
-  async copyState(name: string): Promise<CopyState | null> {
-    const a = this.p.app(name);
-    if (!a || a.disabled_by !== "move") return null;
-    const r = [...this.p.sql.exec("SELECT * FROM app_move_copy WHERE app = ? AND incarnation = ?", name, a.created_at)][0] as
-      | { from_company: string | null; from_app: string | null; job: string | null; beat: number }
-      | undefined;
-    if (!r) {
-      const until = Date.parse(a.created_at) + MOVE_LIMITS.staleMs;
-      return { alive: Date.now() < until, until };
-    }
-    const base: CopyState = { alive: true, ...(r.from_company ? { from: r.from_company } : {}), ...(r.from_app ? { fromApp: r.from_app } : {}), ...(r.job ? { job: r.job } : {}) };
-    const until = Number(r.beat) + MOVE_LIMITS.copyBeatMs;
-    if (Date.now() < until) return { ...base, until };
-    if (!r.job || !r.from_company) return { ...base, alive: false };
-    // A background move: asked in the old company (gone: nothing holds it;
-    // this one, a new name inside it: its own table)
-    try {
-      const here = await this.p.companyId();
-      let j: { status?: string; to?: string; error?: unknown } | null;
-      if (r.from_company === here) {
-        const row = [...this.p.sql.exec("SELECT status, to_company FROM app_move_job WHERE id = ?", r.job)][0] as { status: string; to_company: string } | undefined;
-        j = row ? { status: row.status, to: row.to_company } : null;
-      } else {
-        if (!(await this.p.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(r.from_company).first())) return { ...base, alive: false };
-        // (A short wait: listApps and the move ask this; one that hangs is no answer)
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          j = await Promise.race([
-            (companyDo(this.p.env, r.from_company) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<any> }).moveStep(r.from_company, "jobStatus", { job: r.job }),
-            new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`no answer within ${MOVE_LIMITS.copyAskMs} ms`)), MOVE_LIMITS.copyAskMs)))
-          ]);
-        } finally {
-          clearTimeout(timer);
-        }
-      }
-      if (j && typeof j.error === "string") throw new Error(j.error);
-      return { ...base, alive: !!j && (j.status === "running" || j.status === "paused") && j.to === here };
-    } catch (e) {
-      // Not known now: kept (a running move's copy is never taken)
-      console.error("move: the old company not asked about its copy", String(e).slice(0, 200));
-      return base;
-    }
   }
 
   /** The old copy is put away: the crons start at their next time. */

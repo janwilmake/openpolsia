@@ -8,6 +8,7 @@ import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files
 import { copyAppFilesPage } from "../capabilities/files/files-cron";
 import { copyDocFilesPage, trashFolder } from "../capabilities/files/doc-files";
 import { MoveInSteps, MoveOutSteps } from "../capabilities/hosting/app-move-steps";
+import { copyBeat } from "../capabilities/hosting/app-move-copy";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
 export interface MoveStepDeps {
@@ -31,9 +32,9 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
   const s = (v: unknown) => String(v ?? "");
   // Whose move a step is (moveFrom: the old company, moveFromApp, moveJob:
   // a background move's id), and a step for a copy coming in here: its
-  // move is alive (MoveIn.copyState; a silent one is replaced by the next)
+  // move is alive (copyState in app-move-copy.ts; a silent one is replaced by the next)
   const from = a.moveFrom ? { from: s(a.moveFrom), ...(a.moveFromApp ? { fromApp: s(a.moveFromApp) } : {}), ...(a.moveJob ? { job: s(a.moveJob) } : {}) } : {};
-  if (typeof a.into === "string" || COPY_STEPS.has(step)) apps.moveIn.beat(s(a.name), { ...(typeof a.into === "string" ? { incarnation: a.into } : {}), ...from });
+  if (typeof a.into === "string" || COPY_STEPS.has(step)) copyBeat(apps.moveIn.p, s(a.name), { ...(typeof a.into === "string" ? { incarnation: a.into } : {}), ...from });
   const objectOf = (o: any) => ({ env: o?.env === "preview" ? ("preview" as const) : ("production" as const), cls: s(o?.cls), name: s(o?.name) });
   const objectsOf = (v: unknown) => (Array.isArray(v) ? v.slice(0, 200).map(objectOf) : []);
 

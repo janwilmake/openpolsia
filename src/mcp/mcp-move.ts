@@ -24,7 +24,7 @@
 // size; only one that switches with the phone or its payments, or that the
 // job refuses (an import runs, the free plan), still moves in the call
 // (MOVE_LIMITS.inOneCall). A copy in the target that a stopped move left
-// is replaced by the next move (MoveIn.copyState), never after a fixed hour.
+// is replaced by the next move (copyState in app-move-copy.ts), never after a fixed hour.
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
@@ -711,7 +711,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         // The old company still runs the platform's version from before `as`
         if (page.app.name !== there) return abort("the platform is being updated: try again in a few minutes.");
         began = true;
-        // (whose: the copy there is alive while this sends steps, MoveIn.copyState)
+        // (whose: the copy there is alive while this sends steps, copyState in app-move-copy.ts)
         const b = await dst("inBegin", { app: page.app, incarnation, moveFrom: c.from.id, moveFromApp: name });
         if (isErr(b)) {
           // Nothing of this move is there: what has the name isn't ours to clear

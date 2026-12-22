@@ -60,7 +60,7 @@
 // another app of the name there (another move's) is never written. It
 // names this job too (moveJob): the target keeps its copy while the job
 // runs or waits paused, and replaces it once the job ended without taking
-// it away (MoveIn.copyState), never after a fixed hour.
+// it away (copyState in app-move-copy.ts), never after a fixed hour.
 // After `retries` errors in a row the job stops ("paused": the freeze
 // lifted, the target's copy kept); the same move call goes on from there,
 // cancel takes the copy away again (also with the target company gone).
@@ -460,7 +460,7 @@ export async function objectWatch(
 }
 
 /** The new company: its copy is still there (another move into the same
- *  name replaces it only once this job no longer holds it: MoveIn.copyState;
+ *  name replaces it only once this job no longer holds it: copyState in app-move-copy.ts;
  *  gone anyway, the job starts over). */
 export function keepCopy(inn: MoveIn, name: string, incarnation: string): { ok: true } | Err {
   const a = inn.p.app(name);
@@ -724,7 +724,7 @@ class Run {
         ? d.src
         : (s, a = {}) => (companyDo(d.env, to) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<unknown> }).moveStep(to, s, a);
     // Every step there names this move's copy (intoError), and whose it is:
-    // the copy's record there, alive while this job holds it (MoveIn.copyState)
+    // the copy's record there, alive while this job holds it (copyState in app-move-copy.ts)
     this.dstStep = (s, a = {}) => step(s, { ...a, into: this.params.targetIncarnation, moveFrom: d.companyId, moveFromApp: this.params.name, moveJob: r.id });
   }
 

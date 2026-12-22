@@ -16,6 +16,7 @@ import { toolRole } from "../../platform/tool-roles";
 import { DO_IMPORT_LIMITS } from "./do-import";
 import { IMPORT_JOB_LIMITS } from "./import-jobs";
 import { moveJobView } from "./app-move-job";
+import { copyState } from "./app-move-copy";
 
 /** Who calls (members.ts): the caller's role and email, and why an app's
  *  live code is the owner's alone (liveRuleBlock), checked here again,
@@ -299,7 +300,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.settleTrust();
         // One moving to another company in the background: how far
         // (app-move-job.ts); one coming in: its move, or a copy left by one
-        // that stopped (the next move replaces it: MoveIn.copyState)
+        // that stopped (the next move replaces it: copyState in app-move-copy.ts)
         return {
           apps: await Promise.all(
             apps.list(slug()).map(async (a) => {
@@ -362,7 +363,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
  *  copying (its move goes on), or incomplete (a move that stopped left it:
  *  it never served, and the next move of the app replaces it). */
 async function incomingView(apps: CompanyApps, name: string): Promise<Record<string, unknown> | null> {
-  const s = await apps.moveIn.copyState(name).catch(() => null);
+  const s = await copyState(apps.moveIn.p, name).catch(() => null);
   if (!s) return null;
   const from = s.from ? ((await apps.moveOut.p.env?.DB?.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(s.from).first().catch(() => null)) as { slug?: string } | null)?.slug || s.from : null;
   const what = `${s.fromApp || name}${from ? ` from ${from}` : ""}`;

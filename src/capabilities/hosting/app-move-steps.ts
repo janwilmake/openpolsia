@@ -16,6 +16,7 @@ import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
 import { b64url } from "../../platform/encode";
 import { MOVE_LIMITS, err, type Err, type MoveAppRow, type MoveAs, type MoveIn, type MoveObject, type MoveOut, type MoveOutPlan, type MovePort, type MoveSecret, type MoveVersionRow } from "./app-move";
+import { copyBeat, copyState } from "./app-move-copy";
 
 /** A short hash of a text (the plan's fingerprint). */
 function hashText(t: string): string {
@@ -472,7 +473,7 @@ export class MoveInSteps {
     const name = plan.name;
     const there = this.p.app(name);
     // A copy of another move coming in: alive, or left over (replaced)
-    const copy = there ? await this.o.copyState(name) : null;
+    const copy = there ? await copyState(this.o.p, name) : null;
     // (left over: begin clears it)
     const leftOver = !!copy && !copy.alive;
     if (there && !leftOver) {
@@ -547,7 +548,7 @@ export class MoveInSteps {
     const left = this.p.app(app.name);
     let replaced: string | undefined;
     if (left && left.disabled_by === "move") {
-      const state = await this.o.copyState(app.name);
+      const state = await copyState(this.o.p, app.name);
       // Replaceable: left over, or an earlier copy of this same background
       // move (a try cut off before it recorded that copy: its own, never alive)
       const mine = !!from.job && state?.job === from.job;
@@ -586,7 +587,7 @@ export class MoveInSteps {
     };
     const cols = Object.keys(row).filter((c) => have.has(c));
     this.p.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (row[c] ?? null) as any));
-    if (from.company) this.o.beat(app.name, { incarnation, from: from.company, fromApp: from.app, job: from.job });
+    if (from.company) copyBeat(this.o.p, app.name, { incarnation, from: from.company, fromApp: from.app, job: from.job });
     return { ok: true, ...(replaced ? { replaced } : {}) };
   }
 
