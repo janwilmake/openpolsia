@@ -312,6 +312,8 @@ ${hero({
   colors: ["#9ad3b4", "#2f5d46", "#0b1711"],
   chip: `<span class="us">${MARK}OpenPolsia for AI agents</span>`,
   h1: "Add OpenPolsia to the AI you already use",
+  // The answer first: AI search indexes keep the h1 and about 200 characters
+  lead: `OpenPolsia is one connector for Claude, ChatGPT and ${n - 2} other AIs. Your AI builds your website, puts it on your domain, sets up its email and takes payments through Stripe.`,
   bullets: [`${n} guides: chat apps, coding agents, terminals`, "One URL, OAuth sign-in, no API keys", "The same companies in every client"],
   ctas: `${copyCta(MCP_URL)}<a class="btn btn-o" href="#clients">Pick your AI${icon("arrow")}</a>`,
   hint: "Free to start. Streamable HTTP with OAuth.",

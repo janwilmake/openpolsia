@@ -292,7 +292,7 @@ function alternativesIndex(footer: FooterLinks): string {
   const body = `
   <section class="alt-top"><div class="wrap">
     <h1>OpenPolsia as an alternative</h1>
-    <p class="sec-sub">Side by side with the tools people compare it with.</p>
+    <p class="sec-sub">OpenPolsia is not Polsia: it is an open-source company builder that works inside your own AI, such as Claude or ChatGPT, with the website, domain, email and Stripe payments. Below, side by side with ${ALTERNATIVES.map((a) => a.name).join(", ").replace(/, ([^,]*)$/, " and $1")}, from their own pages.</p>
     <nav class="alt-list" aria-label="Alternatives">${ALTERNATIVES.map((a) => `<a href="/alternatives/${a.slug}">${a.name} alternative</a>`).join("")}</nav>
     <p class="note" style="margin-top:20px">Per tool (Vercel, Stripe, Twilio and more): <a href="/capabilities">compared</a>.</p>
     <div class="ctas" style="margin-top:28px">${GET_STARTED}</div>
