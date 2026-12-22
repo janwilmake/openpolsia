@@ -3201,5 +3201,43 @@ await smallJobTest("a background move whose large object's export page loses its
   w.stubs.clear();
 });
 
+await test("a background move whose calls reach Cloudflare's subrequest depth (reports coming in while a step runs on) rests and goes on, never paused", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    const c1 = w.companies.c1;
+    await smallApp(w, 40);
+    // Too deep after 50 calls to the old company's objects, until the job rests half a minute
+    let calls = 0;
+    let deep = 0;
+    w.stubs.set("outObject", async (id, a) => {
+      if (++calls > 50) {
+        deep++;
+        return { error: `Item "${a.object.name}" (production): Subrequest depth limit exceeded. This request looped back into the Workers runtime too many times.` };
+      }
+      return realStep(w, id, "outObject", a);
+    });
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    let paused = 0;
+    const { job } = await runJob(w, {
+      between: async () => {
+        const j = [...c1.sql.exec("SELECT status, next_at FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any;
+        if (j.status === "paused") paused++;
+        if (Number(j.next_at) - Date.now() >= 25_000) calls = 0;
+      }
+    });
+    w.stubs.clear();
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(paused, 0);
+    assert.ok(deep > 2, String(deep));
+    assert.equal((await w.req("c2", "big", "/all?n=40")).json?.items?.length, 40);
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    restore();
+    w.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

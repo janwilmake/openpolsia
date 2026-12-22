@@ -135,6 +135,11 @@ export const MOVE_JOB_LIMITS = {
   checkTries: 3,
   checkWaitMs: 1_000,
   checks: 6,
+  /** Cloudflare's subrequest depth reached (DEPTH): the step ends and the
+   *  next comes after this rest, not counted as an error, up to depthYields
+   *  times in a row */
+  depthWaitMs: 30_000,
+  depthYields: 10,
   /** ... while read-only (verify, final): the read-only time short */
   checksFrozen: 12,
   /** Objects up to this size (their last reported one) are copied several
@@ -256,6 +261,8 @@ interface JobState {
   redo?: number[] | null;
   finalPasses?: number;
   redoWhy?: string[] | null;
+  /** Steps in a row that ended on Cloudflare's subrequest depth (DEPTH) */
+  depthInRow?: number;
   /** Small ones that turned out larger (or whose copy didn't match): copied
    *  alone, page by page (rowids) */
   alone?: number[];
@@ -280,6 +287,16 @@ class Pause extends Error {}
 /** An error that passes: the call didn't reach the object or its answer
  *  didn't come back (its AppHost or its sandbox restarted under it) */
 const TRANSIENT = /Network connection lost|Durable Object (was )?reset|object reset|code (was|has been) updated|internal error|Connection (reset|closed)|disconnected|timed? ?out|HTTP 503 [\s\S]*This app is busy/i;
+/** Cloudflare's subrequest depth limit. An object's AppHost reports its
+ *  usage to the company DO a few seconds after each call (app-host.ts
+ *  flushLines, usageFlushMs), one hop deeper than the call; Cloudflare
+ *  counts a call the company DO makes as part of the newest request it is
+ *  handling, so while those reports keep coming in, each wave of calls of a
+ *  long job step goes a level deeper, until a call is refused. It passes
+ *  only once the reports stop for a while: the step ends and the next one
+ *  comes after a rest (depthWaitMs), never asked again at once (that only
+ *  goes deeper), and never counted toward a pause. */
+const DEPTH = /Subrequest depth limit exceeded|looped back into the Workers runtime/i;
 /** ... matched on the error itself, after the object's own words
  *  (`Cls "name" (env): `: a class or object named "SessionTimeout" or
  *  "disconnected-users" makes no error a passing one). "overloaded" is
@@ -931,6 +948,7 @@ class Run {
       }
       const pace = Math.max((this.bytes / L.bytesPerSecond) * 1000, (this.objects / L.objectsPerSecond) * 1000, (this.files / L.filesPerSecond) * 1000) - elapsed;
       next = Math.max(this.yieldAt ?? 0, Date.now() + Math.max(L.gapMs, pace));
+      if (this.state.depthInRow) this.state.depthInRow = 0;
       // (Ended: what ended it stays to be read)
       this.save({ errors_in_row: 0, next_at: next, ...(this.state.phase === "thaw" || this.ended ? {} : { last_error: null }) });
     } catch (e) {
@@ -949,6 +967,10 @@ class Run {
         this.state.thawThen = "cancelled";
         this.state.cur = null;
         this.save({ errors_in_row: 0, last_error: msg, next_at: Date.now() + MOVE_JOB_LIMITS.gapMs });
+      } else if (DEPTH.test(msg) && (this.state.depthInRow ?? 0) < MOVE_JOB_LIMITS.depthYields) {
+        // Too deep (DEPTH): a rest, then on from where it was (not an error)
+        this.state.depthInRow = (this.state.depthInRow ?? 0) + 1;
+        this.save({ errors_in_row: Number(this.r.errors_in_row) || 0, last_error: msg, next_at: Date.now() + MOVE_JOB_LIMITS.depthWaitMs });
       } else if (this.state.phase === "after" || this.state.phase === "unmark" || this.state.unmarkThen || this.state.phase === "thaw") {
         // It moved or is half moved (only its last steps are left: never
         // thawed, never copied again), or it is stopping: tried again,
