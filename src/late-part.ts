@@ -24,6 +24,7 @@ export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, 
 export { forgetAllSocialData, keepOnlySocialData } from "./capabilities/social/social-retention";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";
+export { deleteFactsMore } from "./platform/delete-facts";
 export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";
 // A company's own skills (skill-index.ts): their index to D1, one file for skill:// over MCP
 export { skillFileText, syncSkillIndex, writeSkillIndex } from "./platform/skill-index";

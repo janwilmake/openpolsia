@@ -9,6 +9,7 @@ import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
+import type { DeleteFacts } from "./delete-facts";
 import { late } from "../late";
 import type { AccountsGone } from "../capabilities/social/account-cards";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
@@ -538,8 +539,11 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.waitUntil(this.apps.payerChanged().catch((e) => console.error("wallet not read after the restore", String(e).slice(0, 200))));
   }
 
-  /** What a delete takes along that only this object knows. */
-  async deleteFacts(): Promise<{ apps: { name: string; live: boolean }[]; repos: string[]; documents: number; signups: number; subscribers: number }> {
+  /** What a delete takes along that only this object knows: also its apps'
+   *  Durable Objects (how many, their last reported bytes), the names of
+   *  the company's and apps' secrets (never a value) and its emails, for
+   *  deleteCompany's list (delete-company.ts). */
+  async deleteFacts(): Promise<DeleteFacts> {
     await this.regionGate();
     await this.ensureInit();
     const count = (q: string) => Number(([...this.ctx.storage.sql.exec(q)][0] as { n: number } | undefined)?.n) || 0;
@@ -550,12 +554,15 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       subscribers = count("SELECT COUNT(*) AS n FROM list_subscriber");
     } catch {}
+    // The rest (data, secrets, emails, crons) from the second part: only a delete asks
+    const { crons, ...more } = (await late()).deleteFactsMore(this.ctx.storage.sql);
     return {
-      apps: apps.map((a) => ({ name: a.name, live: !!a.production })),
+      apps: apps.map((a) => ({ name: a.name, live: !!a.production, crons: a.production ? crons[a.name] || 0 : 0 })),
       repos: ([...this.ctx.storage.sql.exec("SELECT name FROM repo ORDER BY name")] as unknown as { name: string }[]).map((r) => r.name),
       documents: count("SELECT COUNT(*) AS n FROM document"),
       signups,
-      subscribers
+      subscribers,
+      ...more
     };
   }
 
