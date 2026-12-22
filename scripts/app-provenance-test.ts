@@ -24,7 +24,7 @@
 // all documents and the files repo are never made public.
 import { fakeCompany, fakeLoader, edgeControlOf, fakeStorage } from "./app-fakes";
 import { AppOpen } from "../src/capabilities/hosting/app-open-object";
-import { openStub } from "../src/capabilities/hosting/app-open-gate";
+import { PAY_HEADER, openStub } from "../src/capabilities/hosting/app-open-gate";
 import { mintKey } from "../src/capabilities/hosting/app-open-pages";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -44,7 +44,7 @@ import { handleProvenanceSite, forgetProvenanceViews, PROVENANCE_RATE_PER_MINUTE
 import * as spec from "./app-provenance-verify.js";
 import { inTrash } from "../src/platform/trash";
 import { DatabaseSync } from "node:sqlite";
-import { AppGateway } from "../src/capabilities/hosting/apps";
+import { AppGateway, WORKER_SUBREQUEST_IP } from "../src/capabilities/hosting/apps";
 import { setSelfHandler } from "../src/platform/self-fetch";
 import { indexedProvenance, writeProvenanceIndex } from "../src/capabilities/hosting/provenance-index";
 import { DEFAULT_BRAND } from "../src/platform/brand";
@@ -671,6 +671,81 @@ await test('Open Access and "source": "public" together: paid and free answers c
   const again = await visit("meter", "/run", host("meter"), "GET", { ...ip, authorization: `Bearer ${fk}` });
   assert.equal(again.headers.get("Firmkit-Balance"), "90", "only the two paid calls cost anything");
   await A.co.apps.deleteApp("meter", SLUG);
+});
+
+
+await test("an Open Access app read by another company's app (AppGateway, in-process) meets every gate an outside caller meets: the ip tier shared with outside Workers, the 402, Firmkit-Pay for that host only, the app's block rules, signed out, counted", async () => {
+  const c = company();
+  const objects = new Map<string, AppOpen>();
+  const ns = (): any => ({
+    idFromName: (n: string) => ({ name: n }),
+    get: (id: { name: string }) => objects.get(id.name) || (objects.set(id.name, new AppOpen({ storage: fakeStorage(), id } as any, openEnv)), objects.get(id.name)),
+    jurisdiction: () => ns()
+  });
+  const noD1: any = { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null, all: async () => ({ results: [] }) }) }) };
+  const openEnv: any = { APP_OPEN: ns(), DB: noD1, BETTER_AUTH_SECRET: "test-auth-secret" };
+  const app = 'export default { fetch(r) { return new Response("seen cookie: " + (r.headers.get("cookie") || "none")); } };';
+  const d = await c.deploy("toll", { "index.js": app, "openpolsia.json": JSON.stringify({ source: "public", open: { free: { ip: 1, firmkit: 2 }, price: 5 }, block: [{ path: "/blocked" }] }) });
+  assert.equal(d.error, undefined, String(d.error));
+  const link = `<${linkOf(c, "toll")}>; rel="provenance"`;
+  // The worker's own handler, as entry.ts answers a company's host: the very request, through AppEdge.serve
+  const edge = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(c.co.apps), limits: { flushMs: 5 } });
+  const edgeEnv: any = { ...openEnv, LOADER: fakeLoader().loader, FILES: {}, APP_HOST: c.co.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: (r: Request) => c.co.apps.serveFromWorker(r) }) } };
+  const pending: Promise<unknown>[] = [];
+  const ctx: any = { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: { AppGateway: (o: any) => ({ gateway: o.props }), AppFiles: (o: any) => ({ files: o.props }) } };
+  const serve = async (r: Request) => {
+    const res = await edge.serve(r, edgeEnv, ctx, { companyId: c.companyId, slug: SLUG, app: "toll", env: "production", via: "app-host" } as AppTarget);
+    await Promise.all(pending.splice(0));
+    return res;
+  };
+  setSelfHandler((r) => serve(r));
+  const { db, d1 } = sqliteD1();
+  db.exec(`CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));`);
+  const reports: any[] = [];
+  const reader = Object.assign(Object.create(AppGateway.prototype), {
+    env: { DB: d1, BETTER_AUTH_SECRET: "test-auth-secret", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appEdgeReport: async (r: any) => void reports.push(r) }) } },
+    ctx: { props: { companyId: "readerco", app: "productsim", tier: "paid", env: "production" }, waitUntil() {} }
+  }) as AppGateway;
+  const url = `https://${host("toll")}/run`;
+  try {
+    // The ip tier: the address of a Worker's subrequest, as for an outside Worker
+    const first = await reader.fetch(new Request(url, { headers: { cookie: "session=someone" } }));
+    assert.equal(first.status, 200);
+    assert.equal(await first.text(), "seen cookie: none", "signed out");
+    assert.equal(first.headers.get("Firmkit-Free-Left"), "0");
+    assert.equal(first.headers.get("Link"), link);
+    const second = await reader.fetch(new Request(url));
+    assert.equal(second.status, 402, "no free call left: the 402, as outside");
+    assert.equal(second.headers.get("Link"), link);
+    const outsideWorker = await serve(new Request(url, { headers: { "cf-connecting-ip": WORKER_SUBREQUEST_IP } }));
+    assert.equal(outsideWorker.status, 402, "the same bucket an outside Worker's call is counted in: no extra free calls in-process");
+    // Firmkit-Pay naming this host: the company's proof, its own tier (2 a day), then the 402
+    const pay = { [PAY_HEADER]: host("toll") };
+    assert.equal((await reader.fetch(new Request(url, { headers: pay }))).headers.get("Firmkit-Free-Left"), "1");
+    assert.equal((await reader.fetch(new Request(url, { headers: pay }))).headers.get("Firmkit-Free-Left"), "0");
+    assert.equal((await reader.fetch(new Request(url, { headers: pay }))).status, 402);
+    // ... naming another host: no proof, the ip tier (used up)
+    assert.equal((await reader.fetch(new Request(url, { headers: { [PAY_HEADER]: "other.example.com" } }))).status, 402);
+    // A paid call with a key in Authorization, as outside: charged
+    const name = [...objects.keys()].find((n) => /:__open:[^/]+\/ip-\d+$/.test(n))!;
+    const [, key, appEnv, inc] = /^[^:]+:([^:]+):([^:]+):__open:([^/]+)\//.exec(name)!;
+    const ref = { companyId: c.companyId, key, env: appEnv as "production", inc };
+    const id = "o_" + "r".repeat(24);
+    const fk = await mintKey(openEnv, ref, id, "key");
+    await openStub(openEnv, ref, id).credit({ ref, id, kind: "key", pi: "pi_reader", cents: 100, currency: "eur" });
+    const paid = await reader.fetch(new Request(url, { headers: { authorization: `Bearer ${fk}` } }));
+    assert.equal(paid.status, 200);
+    assert.equal(paid.headers.get("Firmkit-Balance"), "95", "charged as an outside call is");
+    // The app's traffic rules come first, for the reading app too
+    const blocked = await reader.fetch(new Request(`https://${host("toll")}/blocked`, { headers: pay }));
+    assert.equal(blocked.status, 403);
+    assert.match(await blocked.text(), /traffic rules/);
+    // A write is refused at the gateway; never in-process
+    assert.equal((await reader.fetch(new Request(url, { method: "POST", body: "{}", headers: pay }))).status, 403);
+  } finally {
+    setSelfHandler(async () => new Response("Not found", { status: 404 }));
+  }
+  await c.co.apps.deleteApp("toll", SLUG).catch(() => {});
 });
 
 await test("the page: /provenance/<host> a summary, @<version> the files, hashes and statement; <host>.json the live version's envelope, @<version>.json that version's", async () => {

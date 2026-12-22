@@ -163,9 +163,14 @@ Without a usable `PROVENANCE_KEY`, nothing is signed or committed. The tool's an
 
 A founder's worker app reads these with `fetch`, like any outside caller: its cron can check another app's statement.
 
-- **GET and HEAD** to a brand site itself (`firmkit.ai`, `openpolsia.com`, `firmkit.cc`) and to a company's address on an apps domain (`<app>--<slug>.firmkit.cloud`, `<slug>.openpolsia.app`, previews too) are answered in-process by AppGateway (`platformRead` in apps.ts). A subrequest to our own zones never comes back to this worker, so the gateway hands the request to the worker's own handler (`self-fetch.ts`).
-- **As from the internet**: the request is built fresh (`ownHostRequest`): no edge headers, the Worker subrequest address, a hop count. The brand site gets it signed out: no cookie, no `Authorization`, so no session or token reaches the dashboard, the API or `/mcp`. The answer is the same as an outside caller's, the provenance `Link` included.
-- **Still refused**: any other method to our own addresses, the trials' `firmkit.dev`, `www.`, `stripe.`, `fallback.`, the repos hosts and deeper names.
+- **GET and HEAD** are answered in-process by AppGateway (`platformRead` in apps.ts) for:
+  - a brand site itself (`firmkit.ai`, `openpolsia.com`, `firmkit.cc`), only on a fixed list of paths (`SITE_READ_PATHS`, least privilege): `/provenance` and everything under it, `/.well-known/provenance-keys.json` and `/status.json`;
+  - a company's address on an apps domain (`<app>--<slug>.firmkit.cloud`, `<slug>.openpolsia.app`, previews too).
+
+  A subrequest to our own zones never comes back to this worker, so the gateway hands the request to the worker's own handler (`self-fetch.ts`).
+- **As from the internet**: the request is built fresh (`ownHostRequest`): no edge headers, the Worker subrequest address, a hop count. It is signed out: no cookie, and on a brand site no `Authorization` either. The answer is the same as an outside caller's, the provenance `Link` included.
+- **The same gates as an outside caller**: an app's address goes through the worker's own handler and `AppEdge.serve`, exactly as a visitor's request: the app's `block` rules, its rate limits, sign-in (`"auth": true`, signed out), and Open Access (`openCall`: the ip tier, which an in-process read shares with every outside Worker, the 402, a key in `Authorization`, `Firmkit-Pay`'s company proof only for the host it names). Nothing in-process skips them. One difference: an in-process read carries no `request.cf`, so a `block` rule by country doesn't match it (a rule by `ip` 2a06:98c0:3600::103 or by user agent does).
+- **Still refused**: any other path of a brand site and any other method to our own addresses (403, the old messages), the trials' `firmkit.dev`, `www.`, `stripe.`, `fallback.`, the repos hosts and deeper names.
 - **Limits**: each read is one of the company's outgoing requests (a saved card, the daily limit, metered). The pages' per-client limit counts one company's apps as one client, not by the address every Worker's subrequest shares. The hop count stops a loop (508).
 
 Before this, the gateway refused every URL on our own domains with a 403 ("OpenPolsia's own addresses aren't allowed"): there was no in-process route for them, and a subrequest sent out would never have reached this worker.

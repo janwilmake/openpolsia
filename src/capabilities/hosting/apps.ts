@@ -665,19 +665,30 @@ export function outboundBlockReason(raw: string): string | null {
   return null;
 }
 
+/** The paths of a brand site an app may read (platformRead "site"), and
+ *  nothing else there: App Provenance's pages and statements (/provenance,
+ *  provenance-page.ts), the operator's keys (app-provenance.ts KEYS_PATH)
+ *  and the live status (status.ts STATUS_JSON_PATH). Least privilege: the
+ *  dashboard, API, /mcp, OAuth, sign-in and the rest stay refused
+ *  (app-gateway-test checks the names against those constants). */
+export const SITE_READ_PATHS = { prefix: "/provenance/", exact: ["/provenance", "/.well-known/provenance-keys.json", "/status.json"] };
+
 /** An app's read of the platform's own addresses (AppGateway), or null:
  *  GET or HEAD, https on the default port, no user name or password, to
- *  - "site": a brand's site itself (openpolsia.com, firmkit.ai, firmkit.cc:
- *    isPlatformApex), its public pages and JSON (/provenance/..., the keys,
- *    /status.json), asked as anyone on the internet asks: no cookie, no
- *    Authorization (the gateway drops both);
+ *  - "site": a brand site itself (openpolsia.com, firmkit.ai, firmkit.cc:
+ *    isPlatformApex), only on SITE_READ_PATHS (the URL parser has resolved
+ *    dot segments, also percent-encoded ones), asked signed out: no cookie,
+ *    no Authorization (the gateway drops both);
  *  - "apps": a company's address on an apps domain, one label under
- *    openpolsia.app or firmkit.cloud (<slug>, <app>--<slug>, a preview), as
- *    a visitor's request: the platform's Link rel="provenance" included.
- *  Never the trials' firmkit.dev, a deeper name, www., stripe., the repos hosts
- *  or fallback. (outboundBlockReason still refuses those). Served
- *  in-process: a subrequest to our own zones never comes back to this
- *  worker. */
+ *    openpolsia.app or firmkit.cloud (<slug>, <app>--<slug>, a preview),
+ *    signed out (no cookie), through the same edge as any visitor: the app's
+ *    "block" rules, its rate limits, Open Access (the free tiers, the 402,
+ *    a key in Authorization, Firmkit-Pay's proof for that host only), its
+ *    sign-in, and the platform's Link rel="provenance".
+ *  Never the trials' firmkit.dev, a deeper name, www., stripe., the repos
+ *  hosts or fallback. (outboundBlockReason still refuses those, and any
+ *  other path of a site, with its old message). Served in-process: a
+ *  subrequest to our own zones never comes back to this worker. */
 export function platformRead(raw: string, method: string): "site" | "apps" | null {
   if (method !== "GET" && method !== "HEAD") return null;
   let u: URL;
@@ -688,7 +699,7 @@ export function platformRead(raw: string, method: string): "site" | "apps" | nul
   }
   if (u.protocol !== "https:" || (u.port && u.port !== "443") || u.username || u.password) return null;
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
-  if (isPlatformApex(host)) return "site";
+  if (isPlatformApex(host)) return u.pathname.startsWith(SITE_READ_PATHS.prefix) || SITE_READ_PATHS.exact.includes(u.pathname) ? "site" : null;
   return SITES_DOMAINS.some((d) => host.endsWith("." + d)) && siteLabel(host) && !isSitesApex(host) ? "apps" : null;
 }
 
@@ -1036,12 +1047,15 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
         inner.headers.delete(FROM_HEADER);
         if (pay && props.env === "production" && props.companyId && props.app && this.env.BETTER_AUTH_SECRET)
           inner.headers.set(FROM_HEADER, await signFrom(this.env.BETTER_AUTH_SECRET, { companyId: props.companyId, app: String(props.app), env: "production" }, host));
-        // The platform's site: as anyone on the internet asks, signed out
-        // (no one's session or token reaches its dashboard, API or /mcp)
-        if (read === "site") {
-          inner.headers.delete("cookie");
-          inner.headers.delete("authorization");
-        }
+        // A read (platformRead) signed out, as anyone on the internet asks:
+        // no session reaches the site or another app; on the site no token
+        // either. (Authorization
+        // stays for an app's address: an Open Access key, an API key of the
+        // other app's, as an outside caller sends them.) Everything else is
+        // the edge's, exactly as for an outside caller: entry.ts answer,
+        // appEdge.serve (block rules, rate limits, Open Access, sign-in)
+        if (read) inner.headers.delete("cookie");
+        if (read === "site") inner.headers.delete("authorization");
         // Per-client limits there count this company's apps, not the one
         // address every Worker's subrequest has (self-fetch.ts)
         const res = await self(markFromApp(inner, props.companyId));

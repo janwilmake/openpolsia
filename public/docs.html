@@ -184,7 +184,7 @@
       <li>Each answer of the app carries <code>Link: &lt;…&gt;; rel="provenance"</code>: the signed statement of the version that answered.</li>
       <li>A page per app: <code>https://openpolsia.com/provenance/&lt;address&gt;</code>. The keys: <a href="/.well-known/provenance-keys.json"><code>/.well-known/provenance-keys.json</code></a>.</li>
       <li>Every app that does this: <a href="/provenance/index.json"><code>/provenance/index.json</code></a>, 100 a page; <code>next</code> is the following page.</li>
-      <li>Your apps read these with <code>fetch</code> (GET and HEAD), as anyone does: OpenPolsia's site and other apps' addresses. It counts as an outgoing request, so it needs a saved card.</li>
+      <li>Your apps read these pages and keys, <code>/status.json</code> and other apps' addresses with <code>fetch</code> (GET and HEAD), signed out, as anyone does. It counts as an outgoing request, so it needs a saved card.</li>
     </ul>
 
     <h3 id="daily-ideas">Daily ideas</h3>
