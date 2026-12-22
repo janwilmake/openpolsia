@@ -194,6 +194,7 @@ import { hunksOf } from "../src/mcp/tools/text-view";
 import { wrapDocument } from "../src/platform/cards";
 import { stepupFor } from "./stepup-fake";
 import { ScopedFiles } from "../src/capabilities/files/files";
+import { trashAppFilesFolder } from "../src/capabilities/files/app-files-trash";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { safeRepoPath } from "../src/capabilities/git/repos-host";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
@@ -398,9 +399,13 @@ class FakeR2 {
     this.objects.set(key, o);
     return this.meta(key, o);
   }
-  async list(opts: { prefix?: string } = {}) {
-    const objects = [...this.objects.keys()].filter((k) => k.startsWith(opts.prefix || "")).sort().map((k) => this.meta(k, this.objects.get(k)!));
-    return { objects, truncated: false, delimitedPrefixes: [] };
+  async list(opts: { prefix?: string; limit?: number; cursor?: string } = {}) {
+    const all = [...this.objects.keys()].filter((k) => k.startsWith(opts.prefix || "")).sort().map((k) => this.meta(k, this.objects.get(k)!));
+    // (as R2: at most limit, 1,000 at most, and a cursor for the rest)
+    const start = Number(opts.cursor || 0);
+    const end = start + Math.min(opts.limit || 1000, 1000);
+    const truncated = end < all.length;
+    return { objects: all.slice(start, end), truncated, ...(truncated ? { cursor: String(end) } : {}), delimitedPrefixes: [] };
   }
   async delete(keys: string | string[]) {
     for (const k of Array.isArray(keys) ? keys : [keys]) this.objects.delete(k);
@@ -6116,6 +6121,47 @@ await test("an app in the trash takes no files (an upload, a restored file) unti
   assert.deepEqual((await s7("listFiles", { folder: "apps/left/production/" })).json.files.map((f: any) => f.path), ["old.bin"]);
   assert.equal((await s7("deleteFile", { path: "apps/left/production/old.bin" })).isError, false);
   assert.match((await s7("listFiles", { folder: "apps/left/production/" })).json.error, /No app named/);
+});
+
+// gcombinator's crawler4 (22 Dec 2026): 665,673 files under
+// apps/crawler4/{preview,production}/r2/; deleteFile with that folder
+// answered "No documents", so the app couldn't be made smaller
+await test("deleteFile with a folder of an app's own files: those files into the trash, a page at a time, one entry each; restoreFromTrash puts them back", async () => {
+  const bin = new Uint8Array([7, 7, 7]);
+  const files = new ScopedFiles({ bucket: r2 as any, db: DB, companies: fileIdx.ns, companyId: "c1", tier: "paid", scope: { kind: "app", app: "blog", env: "production" } });
+  const paths = ["r2/hn/1/a.json", "r2/hn/1/b.json", "r2/hn/2/a.json"];
+  for (const p of paths) await files.put(p, bin);
+  await files.put("keep/me.bin", bin);
+  const used = async () => (await s7("listFiles", { folder: "apps/blog/production/" })).json.usedBytes;
+  const before = await used();
+  // At most MAX_TRASH_DOCUMENTS a call (2 here: the same rule, smaller)
+  const one = await s7("deleteFile", { folder: "apps/blog/production/r2/" });
+  assert.equal(one.isError, false, JSON.stringify(one.json));
+  assert.deepEqual([one.json.count, one.json.deleted], [3, paths.map((p) => "apps/blog/production/" + p)]);
+  assert.equal(one.json.more, undefined, "all of them in one call");
+  assert.match(one.json.note, /^In the trash until \d{4}-\d\d-\d\d: restoreFromTrash \{id: "[^"]+"\} puts them back\.$/);
+  for (const p of paths) assert.ok(!r2.objects.has("c1/apps/blog/production/" + p), p);
+  assert.ok(r2.objects.has("c1/apps/blog/production/keep/me.bin"), "only that folder");
+  assert.equal(await used(), before, "still counted while in the trash (7 days)");
+  const trash = (await s7("listFiles", { trash: true })).json.trash as { id: string; line: string }[];
+  assert.equal(trash.find((t) => t.id === one.json.trashed[0].id)?.line, "Deleted 3 files in apps/blog/production/r2/");
+  // Nothing left there: as before, no documents either
+  assert.match((await s7("deleteFile", { folder: "apps/blog/production/r2" })).json.error, /No documents in apps\/blog\/production\/r2\//);
+  assert.equal((await s7("restoreFromTrash", { id: one.json.trashed[0].id })).isError, false);
+  for (const p of paths) assert.deepEqual(r2.objects.get("c1/apps/blog/production/" + p)?.bytes, bin, p);
+  // More than one call takes: the first ones, and the next call the rest
+  const ctx = mcpContext(depsOf("c1"), { userId: "u1", grantId: "g-c1", client: "test" });
+  const first = await trashAppFilesFolder(ctx as any, "apps/blog/production/r2", "mcp", 2);
+  assert.ok(first && !("error" in first), JSON.stringify(first));
+  assert.deepEqual([first.count, first.more], [2, "apps/blog/production/r2/ has more files: the same call again puts the next 500 in the trash."]);
+  const rest = await trashAppFilesFolder(ctx as any, "apps/blog/production/r2", "mcp", 2);
+  assert.ok(rest && !("error" in rest));
+  assert.deepEqual([rest.count, rest.more], [1, undefined]);
+  // Not an app's files, or not a valid one: the documents' way, or its error
+  assert.equal(await trashAppFilesFolder(ctx as any, "apps/blog", "mcp"), null);
+  assert.equal(await trashAppFilesFolder(ctx as any, "notes", "mcp"), null);
+  for (const id of [first.trashed[0].id, rest.trashed[0].id]) assert.equal((await s7("restoreFromTrash", { id })).isError, false);
+  for (const p of [...paths, "keep/me.bin"]) await files.delete(p);
 });
 
 await test("files by path: listFiles shows a folder's documents (path, id, kind, size) with its files and subfolders; copyFile renames a document; deleteFile and deleteDocuments take paths (into the trash)", async () => {

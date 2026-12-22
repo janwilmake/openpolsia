@@ -10,7 +10,10 @@ export function trashTools(
   onChange?: (type: string) => void,
   docChanged?: (...titles: string[]) => void,
   /** The binary files of the documents (images, fonts, PDFs, audio: doc-files.ts) go with them */
-  files?: { env?: DocFilesEnv; companyId: string }
+  files?: { env?: DocFilesEnv; companyId: string },
+  /** A folder of an app's own files (apps/<app>/preview/ or production/):
+   *  those files into the trash (app-files-trash.ts); null: not one */
+  appFolder?: (folder: string) => Promise<Record<string, unknown> | { error: string } | null>
 ) {
   return {
     deleteDocuments: tool({
@@ -22,6 +25,17 @@ export function trashTools(
         folder: z.string().optional().describe("Every document in this folder, e.g. apps/old-app")
       }),
       execute: async ({ paths, ids, folder }) => {
+        // An app's own files (R2), not documents: a page of them at a time
+        if (folder && !paths?.length && !ids?.length && appFolder) {
+          const app = await appFolder(folder);
+          if (app && "error" in app) return app;
+          if (app) {
+            onChange?.("files");
+            onChange?.("trash");
+            const t = app as { trashed: { id: string }[]; restoreUntil: string };
+            return { ...app, note: `In the trash until ${t.restoreUntil.slice(0, 10)}: restoreFromTrash {id: "${t.trashed[0].id}"} puts them back.` };
+          }
+        }
         const out = files ? await trashDocumentsAndFiles({ sql, ...files }, { ids, folder, paths }, "ai") : trashDocuments(sql, { ids, folder, paths }, "ai");
         if ("error" in out) return out;
         if ((out as { files?: string[] }).files?.length) onChange?.("files");

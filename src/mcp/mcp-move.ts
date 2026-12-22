@@ -475,11 +475,14 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   }
   if (big) {
     const size = `${(plan.objectBytes / 1048576).toFixed(0)} MB in ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"}${fileCount ? `, ${fileCount} files (${(fileBytes / 1048576).toFixed(0)} MB)` : ""}`;
-    if (plan.objects.length > MOVE_LIMITS.jobObjects || plan.objectBytes + fileBytes > MOVE_LIMITS.jobBytes) {
+    if (plan.objects.length > MOVE_LIMITS.jobObjects || plan.objectBytes > MOVE_LIMITS.jobBytes || fileCount > MOVE_LIMITS.jobFiles || fileBytes > MOVE_LIMITS.jobFileBytes) {
+      const L = MOVE_LIMITS;
       return {
         ok: false,
         what,
-        answer: fail(`${name}'s data is ${size}; a move takes at most ${MOVE_LIMITS.jobObjects.toLocaleString("en-US")} Durable Objects and ${MOVE_LIMITS.jobBytes / 1073741824} GB in all. Write to support to move it.`)
+        answer: fail(
+          `${name}'s data is ${size}; a move takes at most ${L.jobObjects.toLocaleString("en-US")} Durable Objects with ${L.jobBytes / 1073741824} GB of data, and ${L.jobFiles.toLocaleString("en-US")} files of ${L.jobFileBytes / 1073741824} GB. Write to support to move it.`
+        )
       };
     }
     if (also || c.numbers) return { ok: false, what, answer: fail(`${name} is too big to move with the phone in one step (${size}). Write to support to move it.`) };

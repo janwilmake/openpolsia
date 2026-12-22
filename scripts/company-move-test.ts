@@ -2620,7 +2620,37 @@ await test("a background move is refused above its own limit, and with the phone
     MOVE_LIMITS.jobObjects = 100;
     const out = await w.move({ name: "big", dryRun: true });
     assert.ok(out.error);
-    assert.match(out.body.error, /a move takes at most 100 Durable Objects and 5 GB in all\. Write to support/);
+    assert.match(out.body.error, /a move takes at most 100 Durable Objects with 5 GB of data, and 1,000,000 files of 20 GB\. Write to support/);
+  } finally {
+    Object.assign(MOVE_LIMITS, keep);
+    w.cleanup();
+  }
+});
+
+// gcombinator's crawler4 (22 Dec 2026): 246 MB in 33 objects and 665,673
+// files of 5.2 GB was refused, its files counted against the objects' 5 GB
+await test("a background move: its files have a limit of their own, not the objects' data's; over it, refused", async () => {
+  const w = world();
+  const keep = { ...MOVE_LIMITS };
+  try {
+    await bigApp(w);
+    const plan = await realStep(w, "c1", "outPlan", { name: "big" });
+    assert.ok(plan.objectBytes > 0);
+    // The objects' data right at its limit: with its 3 files on top it was refused before
+    MOVE_LIMITS.jobBytes = plan.objectBytes;
+    const ok = await w.move({ name: "big", dryRun: true });
+    assert.equal(ok.error, false, ok.text);
+    assert.equal(ok.body.background.files, 3);
+    assert.match(ok.body.next, /starts in the background/);
+    // Past the files' own limits (count, then bytes): refused, nothing started
+    MOVE_LIMITS.jobFiles = 2;
+    const many = await w.move({ name: "big" });
+    assert.equal(many.error, true);
+    assert.match(many.body.error, /^big's data is .*, 3 files \(0 MB\); a move takes at most 5,000 Durable Objects with .* GB of data, and 2 files of 20 GB\. Write to support/);
+    MOVE_LIMITS.jobFiles = keep.jobFiles;
+    MOVE_LIMITS.jobFileBytes = 17;
+    assert.match((await w.move({ name: "big" })).body.error, /a move takes at most .*, and 1,000,000 files of .* GB\. Write to support/);
+    assert.equal(jobsIn(w.companies.c1), 0, "nothing started");
   } finally {
     Object.assign(MOVE_LIMITS, keep);
     w.cleanup();

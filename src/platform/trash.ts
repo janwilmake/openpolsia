@@ -17,7 +17,9 @@
 //             (repos.ts: trashRepo).
 //   document  the documents, copied into trash_document (here).
 //   command   what one bash command moved, changed or deleted, documents and
-//             files together (capabilities/shell/save.ts: commandTrashHandler).
+//             files together (capabilities/shell/save.ts: commandTrashHandler);
+//             also deleteFile with a folder of an app's own files, a page
+//             of them per call (files/app-files-trash.ts).
 //
 // A name in the trash stays taken (an app, a repo) until it is restored or
 // purged. Purging (the company DO's alarm, purgeDue) deletes for good what
