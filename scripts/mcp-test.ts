@@ -6134,7 +6134,6 @@ await test("deleteFile with a folder of an app's own files: those files into the
   await files.put("keep/me.bin", bin);
   const used = async () => (await s7("listFiles", { folder: "apps/blog/production/" })).json.usedBytes;
   const before = await used();
-  // At most MAX_TRASH_DOCUMENTS a call (2 here: the same rule, smaller)
   const one = await s7("deleteFile", { folder: "apps/blog/production/r2/" });
   assert.equal(one.isError, false, JSON.stringify(one.json));
   assert.deepEqual([one.json.count, one.json.deleted], [3, paths.map((p) => "apps/blog/production/" + p)]);
@@ -6153,7 +6152,7 @@ await test("deleteFile with a folder of an app's own files: those files into the
   const ctx = mcpContext(depsOf("c1"), { userId: "u1", grantId: "g-c1", client: "test" });
   const first = await trashAppFilesFolder(ctx as any, "apps/blog/production/r2", "mcp", 2);
   assert.ok(first && !("error" in first), JSON.stringify(first));
-  assert.deepEqual([first.count, first.more], [2, "apps/blog/production/r2/ has more files: the same call again puts the next 500 in the trash."]);
+  assert.deepEqual([first.count, first.more], [2, "apps/blog/production/r2/ has more files: the same call again puts the next ones in the trash."]);
   const rest = await trashAppFilesFolder(ctx as any, "apps/blog/production/r2", "mcp", 2);
   assert.ok(rest && !("error" in rest));
   assert.deepEqual([rest.count, rest.more], [1, undefined]);
@@ -6162,6 +6161,68 @@ await test("deleteFile with a folder of an app's own files: those files into the
   assert.equal(await trashAppFilesFolder(ctx as any, "notes", "mcp"), null);
   for (const id of [first.trashed[0].id, rest.trashed[0].id]) assert.equal((await s7("restoreFromTrash", { id })).isError, false);
   for (const p of [...paths, "keep/me.bin"]) await files.delete(p);
+});
+
+// Review of #875: 500 files a call was ~1,500 R2 calls and any number of
+// bytes in one request; bash takes MAX_FILE_STEPS files of at most
+// MAX_FILE_STEP_BYTES. And a call that stopped halfway said "Nothing was
+// deleted" while part of it was in the trash.
+await test("deleteFile with an app's files folder keeps within one bash command's limits (50 files, 200 MB; a larger file alone), and a call that stopped halfway says how many went and the entry that puts them back", async () => {
+  const bin = new Uint8Array([5, 5]);
+  const MB = 1024 * 1024;
+  const files = new ScopedFiles({ bucket: r2 as any, db: DB, companies: fileIdx.ns, companyId: "c1", tier: "paid", scope: { kind: "app", app: "blog", env: "preview" } });
+  const paths = Array.from({ length: 55 }, (_, i) => `r2/${String(i).padStart(2, "0")}.json`);
+  for (const p of paths) await files.put(p, bin);
+  const ctx = mcpContext(depsOf("c1"), { userId: "u1", grantId: "g-c1", client: "test" });
+  const first = await trashAppFilesFolder(ctx as any, "apps/blog/preview/r2", "mcp");
+  assert.ok(first && !("error" in first), JSON.stringify(first));
+  assert.deepEqual([first.count, !!first.more], [50, true]);
+  const rest = await trashAppFilesFolder(ctx as any, "apps/blog/preview/r2", "mcp");
+  assert.ok(rest && !("error" in rest));
+  assert.deepEqual([rest.count, rest.more], [5, undefined]);
+  for (const t of [first, rest]) assert.equal((await s7("restoreFromTrash", { id: t.trashed[0].id })).isError, false);
+  // Bytes: what R2 says of their sizes (made larger here): 90 MB each, two fit in 200 MB
+  const list = r2.list.bind(r2);
+  let size = 90 * MB;
+  r2.list = (async (o: any) => {
+    const r = await list(o);
+    return { ...r, objects: r.objects.map((x) => ({ ...x, size })) };
+  }) as any;
+  try {
+    const big = await trashAppFilesFolder(ctx as any, "apps/blog/preview/r2", "mcp");
+    assert.ok(big && !("error" in big));
+    assert.deepEqual([big.count, !!big.more], [2, true]);
+    assert.equal((await s7("restoreFromTrash", { id: big.trashed[0].id })).isError, false);
+    // One file over 200 MB: on its own
+    size = 300 * MB;
+    const one = await trashAppFilesFolder(ctx as any, "apps/blog/preview/r2", "mcp");
+    assert.ok(one && !("error" in one));
+    assert.deepEqual([one.count, !!one.more], [1, true]);
+    assert.equal((await s7("restoreFromTrash", { id: one.trashed[0].id })).isError, false);
+  } finally {
+    r2.list = list as any;
+  }
+  // Stopped halfway: the third file can't go into the trash, and the first two can't be taken back
+  const put = r2.put.bind(r2);
+  let intoTrash = 0;
+  r2.put = (async (key: string, value: any, opts?: any) => {
+    if (key.startsWith("c1/trash/") && ++intoTrash >= 3) throw new Error("storage down");
+    if (key.startsWith("c1/apps/blog/preview/") && intoTrash >= 3) throw new Error("storage down");
+    return put(key, value, opts);
+  }) as any;
+  let half: Awaited<ReturnType<typeof trashAppFilesFolder>>;
+  try {
+    half = await trashAppFilesFolder(ctx as any, "apps/blog/preview/r2", "mcp", 3);
+  } finally {
+    r2.put = put as any;
+  }
+  assert.ok(half && "error" in half, JSON.stringify(half));
+  assert.match(half.error, /^2 of 3 files went to the trash before it stopped; the others are still there\. restoreFromTrash \{id: "([^"]+)"\} puts them back\./);
+  assert.doesNotMatch(half.error, /Nothing was deleted/);
+  const id = /restoreFromTrash \{id: "([^"]+)"\}/.exec(half.error)![1];
+  assert.equal((await s7("restoreFromTrash", { id })).isError, false);
+  for (const p of paths) assert.deepEqual(r2.objects.get("c1/apps/blog/preview/" + p)?.bytes, bin, p);
+  for (const p of paths) await files.delete(p);
 });
 
 await test("files by path: listFiles shows a folder's documents (path, id, kind, size) with its files and subfolders; copyFile renames a document; deleteFile and deleteDocuments take paths (into the trash)", async () => {

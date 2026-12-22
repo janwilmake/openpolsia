@@ -14,6 +14,7 @@ import { forgetRunning, oneAtATime } from "../src/capabilities/shell/queue";
 import { trialArgsProblem } from "../src/mcp/trial-rules";
 import { BUILD_TOOLS } from "../src/mcp/mcp-oauth";
 import { BIN, MCP_DOC_SOURCE, PNG, bytesOf, company, type Company } from "./bash-fakes";
+import { FILE_DAILY_OPS } from "../src/capabilities/files/files";
 
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -65,6 +66,24 @@ async function undone(c: Company, command: string, check: (a: any) => unknown) {
 }
 
 // ---------- State ----------
+
+// Review of #875: each file rm moved to the trash took one of a free
+// company's 200 file writes a day, the same ones its live app writes with
+await test("rm takes none of a free company's daily file writes: its files go to the trash with today's writes used up", async () => {
+  const c = company({ paid: false });
+  await c.file("apps/shop/preview/a.bin", BIN);
+  await c.file("apps/shop/preview/b.bin", BIN);
+  const day = new Date().toISOString().slice(0, 10);
+  const kind = `files_write:${c.id}`;
+  c.db.raw.prepare("INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)").run(day, kind, FILE_DAILY_OPS.free.write);
+  const a = ok(await c.bashWrite("rm -r apps/shop/preview"));
+  assert.equal(a.trashed?.length, 1, JSON.stringify(a));
+  assert.deepEqual(Object.keys(c.all()).filter((k) => k.startsWith("apps/shop/preview/")), []);
+  assert.equal((c.db.raw.prepare("SELECT n FROM daily_cap WHERE kind = ?").get(kind) as any).n, FILE_DAILY_OPS.free.write, "nothing more counted");
+  // Writing a file still counts, and is refused at the limit
+  assert.match(JSON.stringify(await c.bashWrite("printf x > apps/shop/preview/z.bin")), /daily limit of \d+ file writes/);
+});
+
 
 await test("reading changes nothing: ls, cat, find, grep -rn, wc, head over documents and stored files", async () => {
   const c = await mixed();

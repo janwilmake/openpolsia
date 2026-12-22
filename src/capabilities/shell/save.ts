@@ -198,7 +198,8 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
     };
     try {
       for (const f of data.files.kept) {
-        await scoped(f.scope).op("write");
+        // Into the trash: no write of today's limit (a delete; a free app's
+        // own writes share that limit, and a big rm would use it up)
         const r = await move(key(f), trashFileKey(ctx.companyId, f.id), shown(f));
         f.type = r.httpMetadata?.contentType;
       }
