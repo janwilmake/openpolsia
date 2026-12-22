@@ -6,8 +6,8 @@
 // objects, alarms, turned on, or taken away again). Here apart from
 // app-move.ts so they load behind late(), not in every server's start.
 import { APP_CPU_MAX_MS, MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode } from "./app-serve";
-import { hostOp } from "./app-host";
-import { EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE, oldRuntimeFtsHint } from "./runtime-api";
+import { hostOp, usageOfAnswer } from "./app-host";
+import { DB_BYTES_HEADER, USAGE_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE, oldRuntimeFtsHint } from "./runtime-api";
 import { decodeHeaderText } from "./app-logs";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
 import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
@@ -298,7 +298,7 @@ export class MoveOutSteps {
     // Its alarm (kept by its AppHost, not in its storage): set again there
     try {
       const companyId = await this.p.companyId();
-      const alarm = await this.p.host(a, o.env, companyId, o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "get", null);
+      const alarm = await this.p.host(a, o.env, companyId, o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "get", null, true);
       return JSON.stringify({ ...JSON.parse(out), alarm: typeof alarm === "number" ? alarm : null });
     } catch (e) {
       return err(`${o.cls} "${o.name}" (${o.env}): its alarm couldn't be read (${String((e as Error)?.message || e).slice(0, 160)}).`);
@@ -409,7 +409,10 @@ export function importSandbox(code: SandboxCode, spec: HostSpec): { code: Sandbo
 
 /** One internal operation on an object's AppHost (with the version's code,
  *  so a turned-off app's objects answer too), as the JSON text. import:
- *  in the import's own sandbox (importSandbox), not the app's code. An
+ *  in the import's own sandbox (importSandbox), not the app's code. Quiet
+ *  (app-host.ts HostOpOptions): the AppHost calls this company DO back for
+ *  nothing, here is where the object is registered (an import's: a new
+ *  object), its usage counted and its size noted. An
  *  answer that isn't the operation's (the object stopped, or threw before
  *  it answered: "This app ran into an error.") says what the AppHost found
  *  (EXC_HEADER), and on which side. */
@@ -434,7 +437,18 @@ export async function objectRequest(
     headers: { [OP_HEADER]: op, "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
-  const res = await hostOp(p.host(a, o.env, companyId, o.cls, o.name), spec, req, { code });
+  if (opts.import) {
+    const reg = await p.apps.registerObject(a.name, o.env, o.cls, o.name, spec.incarnation);
+    if (isErr(reg)) return err(`${o.cls} "${o.name}" (${o.env}): ${reg.error}`);
+  }
+  const began = Date.now();
+  let res: Response | null = null;
+  try {
+    res = await hostOp(p.host(a, o.env, companyId, o.cls, o.name), spec, req, { code, quiet: true, registered: !!opts.import });
+  } finally {
+    // (also one that threw: its request)
+    quietAfter(p, a, o, res, Date.now() - began);
+  }
   const text = await res.text();
   let parsed: any = null;
   try {
@@ -452,6 +466,45 @@ export async function objectRequest(
     return err(`${o.cls} "${o.name}" (${o.env}): ${oldRuntimeFtsHint(why.replace(/^NO_MOVE: /, "").slice(0, 600))}`);
   }
   return text;
+}
+
+/** The usage of the move's operations here, per app environment, until
+ *  the step ends (moveUsageReport) */
+const opUsage = new WeakMap<MovePort, Map<string, Record<string, number>>>();
+
+/** A quiet operation (AppHost.op quiet) metered here as its AppHost would
+ *  (the request, its time, what its answer says the facet read and wrote),
+ *  added up until the step ends; the object's size noted when it changed
+ *  (the move reads thousands of objects as they are). Never in the way of
+ *  the move: an error is only logged. */
+function quietAfter(p: MovePort, a: MoveAppRow, o: { env: AppEnv; cls: string; name: string }, res: Response | null, ms: number): void {
+  try {
+    const all = opUsage.get(p) ?? new Map<string, Record<string, number>>();
+    opUsage.set(p, all);
+    const key = JSON.stringify([a.name, o.env]);
+    const m = all.get(key) ?? {};
+    for (const [k, v] of Object.entries({ do_requests: 1, ...(res ? { do_ms: ms } : {}), ...usageOfAnswer(res?.headers.get(USAGE_HEADER)) })) if (v > 0) m[k] = (m[k] || 0) + v;
+    all.set(key, m);
+    const bytes = Number(res?.headers.get(DB_BYTES_HEADER));
+    if (!res?.headers.has(DB_BYTES_HEADER) || !(bytes >= 0)) return;
+    const had = [...p.sql.exec("SELECT bytes FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", a.name, o.env, o.cls, o.name)][0] as { bytes: number } | undefined;
+    if (!had || Number(had.bytes) !== Math.round(bytes)) p.apps.noteObjectSize(a.name, o.env, o.cls, o.name, bytes);
+  } catch (e) {
+    console.error("move: usage or size not noted", String(e).slice(0, 200));
+  }
+}
+
+/** The step's operations' usage, one report (as an AppHost's: held, then
+ *  written); move-steps.ts runMoveStep after each step */
+export async function moveUsageReport(p: MovePort): Promise<void> {
+  const all = opUsage.get(p);
+  if (!all?.size) return;
+  opUsage.delete(p);
+  const usage = [...all].map(([k, m]) => {
+    const [app, env] = JSON.parse(k) as [string, AppEnv];
+    return { app, env, m };
+  });
+  await p.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage }).catch((e) => console.error("move: usage not reported", String(e).slice(0, 200)));
 }
 
 /** An identifier in SQL */
@@ -702,7 +755,7 @@ export class MoveInSteps {
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
     try {
-      if (v && Number.isFinite(at)) await this.p.host(a, o.env, await this.p.companyId(), o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at);
+      if (v && Number.isFinite(at)) await this.p.host(a, o.env, await this.p.companyId(), o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at, true);
       return { ok: true };
     } catch (e) {
       return err(`The alarm of ${o.cls} "${o.name}" couldn't be set here (${String((e as Error)?.message || e).slice(0, 160)}).`);

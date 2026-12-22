@@ -6149,6 +6149,7 @@ export class CompanyApps {
       specFor: (a, env, v, cls, name) => this.specFor(a as unknown as AppRow, env, v as unknown as VersionRow, cls, name),
       codeFor: async (a, env, v) => this.sandboxCode(a.name, env, v as unknown as VersionRow, await this.o.companyId()),
       host: (a, env, companyId, cls, name) => this.host(a as unknown as AppRow, env, companyId, cls, name),
+      apps: this,
       maxApps: (tier) => (tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE),
       freeFacetKey: (name) => this.freeFacetKey(name),
       objectsFull: (tier) => this.objectsFull(tier),

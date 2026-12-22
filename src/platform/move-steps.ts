@@ -7,7 +7,7 @@ import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, typ
 import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { copyAppFilesPage } from "../capabilities/files/files-cron";
 import { copyDocFilesPage, trashFolder } from "../capabilities/files/doc-files";
-import { MoveInSteps, MoveOutSteps } from "../capabilities/hosting/app-move-steps";
+import { MoveInSteps, MoveOutSteps, moveUsageReport } from "../capabilities/hosting/app-move-steps";
 import { copyBeat } from "../capabilities/hosting/app-move-copy";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
@@ -22,6 +22,15 @@ export interface MoveStepDeps {
 /** Runs one step; `changed` says whether it changed what the company shows
  *  (apps, repos), for the DO to refresh its dashboards. */
 export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<string, any>): Promise<{ out: unknown; changed: boolean }> {
+  try {
+    return await moveStepOf(d, step, a);
+  } finally {
+    // What the step's object operations used (app-move-steps.ts quietAfter)
+    await moveUsageReport(d.apps.moveOut.p);
+  }
+}
+
+async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>): Promise<{ out: unknown; changed: boolean }> {
   const apps = d.apps;
   // Each company's own steps (app-move-steps.ts)
   const out = new MoveOutSteps(apps.moveOut);
