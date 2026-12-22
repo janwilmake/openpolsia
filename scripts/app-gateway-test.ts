@@ -10,10 +10,12 @@
 // Run: node scripts/check.mjs app-gateway
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { AppGateway, LIST_API_DAILY, OUTBOUND_LIMITS, APP_DAILY_FETCHES, APP_FETCHES_ALERT, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, SERVED_HERE, WORKER_SUBREQUEST_IP, fetchCounter, servedHere } from "../src/capabilities/hosting/apps";
+import { AppGateway, platformRead, SITE_READ_PATHS, LIST_API_DAILY, OUTBOUND_LIMITS, APP_DAILY_FETCHES, APP_FETCHES_ALERT, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, SERVED_HERE, WORKER_SUBREQUEST_IP, fetchCounter, servedHere } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
-import { setSelfHandler } from "../src/platform/self-fetch";
+import { appCallerOf, setSelfHandler } from "../src/platform/self-fetch";
+import { KEYS_PATH, PROVENANCE_PATH } from "../src/capabilities/hosting/app-provenance";
+import { STATUS_JSON_PATH } from "../src/platform/status";
 import { FROM_HEADER, PAY_HEADER, readFrom } from "../src/capabilities/hosting/app-open-gate";
 import { usageBuffer, companySink } from "../src/platform/usage";
 import { DailyCounter, capDay } from "../src/platform/caps";
@@ -600,6 +602,145 @@ await test("own domain: counted and limited like any outgoing request, the body 
     await assert.rejects(call("https://app.own-test.com/upload", { method: "POST", body: chunked(3 * MB) }));
   } finally {
     OUTBOUND_LIMITS.maxBodyBytes = saved;
+  }
+});
+
+
+// ---------- Reads of the platform's own site and of app addresses ----------
+// (a founder's worker app read https://firmkit.ai/provenance/... from its
+// cron and got the gateway's 403 "OpenPolsia's own addresses aren't
+// allowed"; its fetch of another app's openpolsia.app address got the same
+// 403, never the app's answer with its Link rel="provenance")
+
+await test("platformRead: GET and HEAD to a brand site's provenance pages, keys and status only, or to a company's address on an apps domain; nothing else of ours", () => {
+  // The list names the real routes (provenance-page.ts, app-provenance.ts, status.ts)
+  assert.equal(SITE_READ_PATHS.prefix, PROVENANCE_PATH + "/");
+  assert.deepEqual(SITE_READ_PATHS.exact, [PROVENANCE_PATH, KEYS_PATH, STATUS_JSON_PATH]);
+  for (const u of ["https://firmkit.ai/provenance/x.json", "https://openpolsia.com/.well-known/provenance-keys.json", "https://firmkit.cc/status.json", "https://FIRMKIT.AI./provenance/index.json", "https://firmkit.ai:443/provenance/x@v.json", "https://firmkit.ai/provenance"]) {
+    assert.equal(platformRead(u, "GET"), "site", u);
+    assert.equal(platformRead(u, "HEAD"), "site", u);
+  }
+  for (const u of ["https://shop--acme.openpolsia.app/", "https://acme.firmkit.cloud/api", "https://shop--preview-abc123--acme.openpolsia.app/"]) assert.equal(platformRead(u, "GET"), "apps", u);
+  for (const u of [
+    "https://a.b.openpolsia.app/",
+    "https://openpolsia.app/",
+    "https://www.openpolsia.app/",
+    "https://shop--preview-tok12345--co-1.firmkit.dev/",
+    "https://stripe.openpolsia.com/v1/charges",
+    "https://fallback.openpolsia.com/",
+    "https://acme-repos.openpolsia.com/",
+    "https://www.firmkit.ai/",
+    "http://firmkit.ai/",
+    "https://firmkit.ai:8443/",
+    "https://user:pw@firmkit.ai/",
+    "https://firmkit.ai.evil.example/",
+    "https://api.upstream-test.com/",
+    // Any other path of a site: the dashboard, API, /mcp, OAuth, sign-in, pages, other well-known files
+    "https://firmkit.ai/",
+    "https://firmkit.ai/dashboard",
+    "https://firmkit.ai/api/companies",
+    "https://firmkit.ai/mcp",
+    "https://firmkit.ai/oauth/authorize?client_id=x",
+    "https://firmkit.ai/admin",
+    "https://firmkit.ai/pricing",
+    "https://firmkit.ai/status",
+    "https://firmkit.ai/.well-known/oauth-authorization-server",
+    "https://firmkit.ai/provenancex",
+    "https://firmkit.ai/Provenance/x.json",
+    "https://firmkit.ai/provenance/../mcp",
+    "https://firmkit.ai/provenance/%2e%2e/mcp",
+    "https://firmkit.ai/provenance/.%2E/api/x",
+    "https://firmkit.ai/provenance%2f..%2fmcp"
+  ])
+    assert.equal(platformRead(u, "GET"), null, u);
+  for (const m of ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"]) {
+    assert.equal(platformRead("https://firmkit.ai/provenance/x.json", m), null, m);
+    assert.equal(platformRead("https://shop--acme.openpolsia.app/", m), null, m);
+  }
+});
+
+await test("an app reads firmkit.ai and another app's openpolsia.app address: served in-process as anyone's request (the provenance Link kept), never sent out, counted like any fetch", async () => {
+  const served: Request[] = [];
+  const LINK = '<https://firmkit.ai/provenance/shop--acme.openpolsia.app@v1.json>; rel="provenance"';
+  setSelfHandler(async (r) => {
+    served.push(r);
+    const u = new URL(r.url);
+    if (u.hostname.endsWith(".openpolsia.app")) return new Response("the app", { headers: { Link: LINK } });
+    return Response.json({ ok: true }, { headers: { "Access-Control-Allow-Origin": "*" } });
+  });
+  const reader = Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "reader1", app: "productsim", tier: "paid", env: "production" }, waitUntil() {} } }) as AppGateway;
+  const before = seen.length;
+  const site = await reader.fetch(new Request("https://firmkit.ai/provenance/shop--acme.openpolsia.app.json", { headers: { cookie: "better-auth.session_token=s", authorization: "Bearer mcp-token", "x-firmkit-edge-sig": "0", "cf-connecting-ip": "203.0.113.9", accept: "application/json" } }));
+  assert.equal(site.status, 200, await site.clone().text());
+  assert.deepEqual(await site.json(), { ok: true });
+  const app = await reader.fetch(new Request("https://shop--acme.openpolsia.app/", { headers: { authorization: "Bearer key-of-the-other-app", cookie: "session=someone" } }));
+  assert.equal(app.status, 200);
+  assert.equal(app.headers.get("Link"), LINK, "the platform's Link reaches the app as it reaches anyone");
+  const head = await reader.fetch(new Request("https://openpolsia.com/.well-known/provenance-keys.json", { method: "HEAD" }));
+  assert.equal(head.status, 200);
+  assert.equal(seen.length, before, "nothing went upstream (it would never come back to this worker)");
+  assert.equal(served.length, 3);
+  const [s, a, h] = served;
+  assert.equal(s.url, "https://firmkit.ai/provenance/shop--acme.openpolsia.app.json");
+  assert.equal(s.method, "GET");
+  assert.equal(s.headers.get("cookie"), null, "the site is asked signed out");
+  assert.equal(s.headers.get("authorization"), null, "no token reaches the site's API or /mcp");
+  assert.equal(s.headers.get("x-firmkit-edge-sig"), null);
+  assert.equal(s.headers.get("cf-connecting-ip"), WORKER_SUBREQUEST_IP);
+  assert.equal(s.headers.get("accept"), "application/json");
+  assert.equal(s.headers.get(OWN_HOST_HOPS), "1");
+  assert.equal(appCallerOf(s), "reader1", "the site's per-client limits count this company's apps");
+  assert.equal(appCallerOf(new Request(s.url, { headers: s.headers })), null, "a copy (or a request from the internet) is never marked");
+  assert.equal(a.headers.get("authorization"), "Bearer key-of-the-other-app", "an app's own API key (an Open Access key) still reaches the other app, as from outside");
+  assert.equal(a.headers.get("cookie"), null, "signed out: no session reaches another app");
+  assert.equal(h.method, "HEAD");
+  await usageBuffer.flush(companySink(env));
+  const fetches = reports.filter((x) => x.company === "reader1").flatMap((x) => x.usage).filter((u: any) => u.app === "productsim").reduce((n: number, u: any) => n + (u.m.fetches || 0), 0);
+  assert.equal(fetches, 3, "each metered as one of the company's outgoing requests (and counted against its daily limit: takeFetch)");
+});
+
+await test("what stays refused: a write to our own addresses, the trials' domain, our other hosts; without a card nothing; a loop between an app and our addresses stops; no handler: 503, never sent out", async () => {
+  const served: Request[] = [];
+  setSelfHandler(async (r) => {
+    served.push(r);
+    return new Response("ok");
+  });
+  const before = seen.length;
+  for (const [url, method, said] of [
+    ["https://firmkit.ai/provenance/x.json", "POST", /only GET and HEAD requests reach OpenPolsia's own addresses/],
+    ["https://shop--acme.openpolsia.app/signup", "POST", /only GET and HEAD requests reach OpenPolsia's own addresses/],
+    ["https://firmkit.ai/api/companies", "POST", /OpenPolsia's own addresses aren't allowed/],
+    ["https://firmkit.ai/mcp", "DELETE", /OpenPolsia's own addresses aren't allowed/]
+  ] as const) {
+    const res = await call(url, { method, ...(method === "POST" ? { body: "{}" } : {}) });
+    assert.equal(res.status, 403, url);
+    assert.match(await res.text(), said, url);
+  }
+  for (const url of ["https://shop--preview-tok12345--co-1.firmkit.dev/", "https://fallback.openpolsia.com/", "https://acme-repos.openpolsia.com/", "https://a.b.openpolsia.app/", "https://www.firmkit.ai/", "https://firmkit.ai/mcp", "https://firmkit.ai/dashboard", "https://firmkit.ai/api/companies", "https://firmkit.ai/provenance/%2e%2e/oauth/authorize"]) {
+    const res = await call(url);
+    assert.equal(res.status, 403, url);
+    assert.match(await res.text(), /OpenPolsia's own addresses aren't allowed/, url);
+  }
+  assert.equal(served.length, 0);
+  assert.equal(seen.length, before, "nothing sent");
+  // Without a card: no fetch at all, these neither
+  const free = Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "free-reader", app: "shop", tier: "free", env: "production" }, waitUntil() {} } }) as AppGateway;
+  const refused = await free.fetch(new Request("https://firmkit.ai/provenance/x.json"));
+  assert.equal(refused.status, 403);
+  assert.match(await refused.text(), /need a saved card/);
+  assert.equal(served.length, 0);
+  // An app whose page reads our site, whose page reads the app ...: the hops stop it
+  const loop = await call("https://firmkit.ai/provenance/x.json", { headers: { [OWN_HOST_HOPS]: String(OWN_HOST_MAX_HOPS) } });
+  assert.equal(loop.status, 508);
+  assert.equal(served.length, 0);
+  // Before worker.ts registered its handler (never in production): not sent out
+  setSelfHandler(null as any);
+  try {
+    const res = await call("https://firmkit.ai/provenance/x.json");
+    assert.equal(res.status, 503);
+    assert.equal(seen.length, before, "never sent out: it would not come back here");
+  } finally {
+    setSelfHandler(async () => new Response("ok"));
   }
 });
 

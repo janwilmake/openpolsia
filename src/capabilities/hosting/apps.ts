@@ -54,7 +54,8 @@
 // Each deploy is a snapshot (app_version + app_file): editing the documents
 // afterwards changes nothing until the next deploy. Apps get no bindings;
 // their fetch() goes through AppGateway (public https only, plus the
-// OpenPolsia images API, see image-transform.ts). A worker app gets
+// OpenPolsia images API, see image-transform.ts, and GET and HEAD to the
+// platform's site and to app addresses, in-process: platformRead). A worker app gets
 // env.FILES: its own folder of files in R2 for its environment (AppFiles,
 // app-files.ts and files.ts).
 //
@@ -130,7 +131,7 @@ import { DailyCounter, addDailyAmount, capDay, freeKey, reserveDailyLimit } from
 import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
-import { selfFetch } from "../../platform/self-fetch";
+import { markFromApp, selfFetch } from "../../platform/self-fetch";
 import {
   CompanyUsage,
   USAGE_CAPS,
@@ -301,7 +302,7 @@ import {
   seoWarnings
 } from "./app-seo";
 import { notFoundPaths } from "../analytics/analytics";
-import { SITES_MOVED_AT, TRIAL_SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
+import { SITES_DOMAINS, SITES_MOVED_AT, TRIAL_SITES_DOMAIN, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandOf, companyBrand, type Brand } from "../../platform/brand";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../../platform/slugs";
 import {
@@ -637,7 +638,9 @@ const PRIVATE_TLDS = new Set(["localhost", "local", "internal", "intranet", "lan
 
 /** Why an app may not fetch this URL, or null when it may: https on the
  *  default port, a public host name (no IP addresses, no private names),
- *  and nothing on openpolsia.com, openpolsia.app or workers.dev. */
+ *  and nothing on openpolsia.com, openpolsia.app or workers.dev. (A GET or
+ *  HEAD to the platform's site or an app's address is answered in-process
+ *  before this is asked: platformRead.) */
 export function outboundBlockReason(raw: string): string | null {
   let u: URL;
   try {
@@ -660,6 +663,44 @@ export function outboundBlockReason(raw: string): string | null {
   // Workers (OpenPolsia's own among them) on their default domain
   if (host === "workers.dev" || host.endsWith(".workers.dev")) return "workers.dev addresses aren't allowed";
   return null;
+}
+
+/** The paths of a brand site an app may read (platformRead "site"), and
+ *  nothing else there: App Provenance's pages and statements (/provenance,
+ *  provenance-page.ts), the operator's keys (app-provenance.ts KEYS_PATH)
+ *  and the live status (status.ts STATUS_JSON_PATH). Least privilege: the
+ *  dashboard, API, /mcp, OAuth, sign-in and the rest stay refused
+ *  (app-gateway-test checks the names against those constants). */
+export const SITE_READ_PATHS = { prefix: "/provenance/", exact: ["/provenance", "/.well-known/provenance-keys.json", "/status.json"] };
+
+/** An app's read of the platform's own addresses (AppGateway), or null:
+ *  GET or HEAD, https on the default port, no user name or password, to
+ *  - "site": a brand site itself (openpolsia.com, firmkit.ai, firmkit.cc:
+ *    isPlatformApex), only on SITE_READ_PATHS (the URL parser has resolved
+ *    dot segments, also percent-encoded ones), asked signed out: no cookie,
+ *    no Authorization (the gateway drops both);
+ *  - "apps": a company's address on an apps domain, one label under
+ *    openpolsia.app or firmkit.cloud (<slug>, <app>--<slug>, a preview),
+ *    signed out (no cookie), through the same edge as any visitor: the app's
+ *    "block" rules, its rate limits, Open Access (the free tiers, the 402,
+ *    a key in Authorization, Firmkit-Pay's proof for that host only), its
+ *    sign-in, and the platform's Link rel="provenance".
+ *  Never the trials' firmkit.dev, a deeper name, www., stripe., the repos
+ *  hosts or fallback. (outboundBlockReason still refuses those, and any
+ *  other path of a site, with its old message). Served in-process: a
+ *  subrequest to our own zones never comes back to this worker. */
+export function platformRead(raw: string, method: string): "site" | "apps" | null {
+  if (method !== "GET" && method !== "HEAD") return null;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || (u.port && u.port !== "443") || u.username || u.password) return null;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (isPlatformApex(host)) return u.pathname.startsWith(SITE_READ_PATHS.prefix) || SITE_READ_PATHS.exact.includes(u.pathname) ? "site" : null;
+  return SITES_DOMAINS.some((d) => host.endsWith("." + d)) && siteLabel(host) && !isSitesApex(host) ? "apps" : null;
 }
 
 /** Header that counts app-to-app fetches served in-process (AppGateway).
@@ -951,7 +992,11 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       if (!props.companyId) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
       return handleImageTransform(this.env, { companyId: props.companyId, tier: props.tier === "paid" ? "paid" : "free", source: "app" }, request);
     }
-    const blocked = outboundBlockReason(request.url);
+    // A read of the platform's own site or of an app's address (platformRead):
+    // served in-process below, never sent out. Anything else to our own
+    // addresses stays refused (outboundBlockReason)
+    const read = platformRead(request.url, request.method);
+    const blocked = read ? null : platformRead(request.url, "GET") ? "only GET and HEAD requests reach OpenPolsia's own addresses" : outboundBlockReason(request.url);
     if (blocked) {
       log("blocked");
       return new Response(`Blocked by OpenPolsia: ${blocked}.`, { status: 403 });
@@ -973,10 +1018,12 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     // of our own Cloudflare for SaaS zone never comes back to this worker
     // (Cloudflare answers 522), so it is served in-process, as a visitor's
     // request would be, with nothing of the app's that Cloudflare's edge
-    // would have replaced (ownHostRequest). The hop header stops a loop
-    // between apps that pass their request headers on; one that drops them
-    // is bounded by Cloudflare's limit on Workers calling Workers.
-    if (await servedHere(this.env.DB, host)) {
+    // would have replaced (ownHostRequest). The same for a read of the
+    // platform's site or an app's address (platformRead): this worker's own
+    // zones, which a subrequest never reaches either. The hop header stops
+    // a loop between apps that pass their request headers on; one that
+    // drops them is bounded by Cloudflare's limit on Workers calling Workers.
+    if (read || (await servedHere(this.env.DB, host))) {
       const raw = (request.headers.get(OWN_HOST_HOPS) || "").trim();
       const hops = /^\d{1,4}$/.test(raw) ? Number(raw) : 0;
       if (hops >= OWN_HOST_MAX_HOPS) {
@@ -995,14 +1042,30 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
         // elsewhere carries none) does a live app say which company's app
         // calls, signed for this host only (the called app never sees it),
         // so that company's free calls and agents' top-ups apply
-        const pay = (inner.headers.get(PAY_HEADER) || "").trim().toLowerCase().replace(/\.$/, "") === host.toLowerCase().replace(/\.$/, "");
+        const pay = (inner.headers.get(PAY_HEADER) || "").trim().toLowerCase().replace(/\.$/, "") === host.toLowerCase().replace(/\.$/, "") && read !== "site";
         inner.headers.delete(PAY_HEADER);
         inner.headers.delete(FROM_HEADER);
         if (pay && props.env === "production" && props.companyId && props.app && this.env.BETTER_AUTH_SECRET)
           inner.headers.set(FROM_HEADER, await signFrom(this.env.BETTER_AUTH_SECRET, { companyId: props.companyId, app: String(props.app), env: "production" }, host));
-        const res = await self(inner);
-        log(`own:${res.status}`);
+        // A read (platformRead) signed out, as anyone on the internet asks:
+        // no session reaches the site or another app; on the site no token
+        // either. (Authorization
+        // stays for an app's address: an Open Access key, an API key of the
+        // other app's, as an outside caller sends them.) Everything else is
+        // the edge's, exactly as for an outside caller: entry.ts answer,
+        // appEdge.serve (block rules, rate limits, Open Access, sign-in)
+        if (read) inner.headers.delete("cookie");
+        if (read === "site") inner.headers.delete("authorization");
+        // Per-client limits there count this company's apps, not the one
+        // address every Worker's subrequest has (self-fetch.ts)
+        const res = await self(markFromApp(inner, props.companyId));
+        log(`${read || "own"}:${res.status}`);
         return res;
+      }
+      // Never sent out: it would not come back here
+      if (read) {
+        log("unavailable");
+        return new Response("Not available just now: try again in a minute.", { status: 503 });
       }
     }
     // The body streams through (OUTBOUND_LIMITS), never held here; the
@@ -1880,6 +1943,10 @@ export interface AppsHostOptions {
   onOpenGone?: (name: string, key: string, incarnation: string) => void;
   /** The live crons changed (the next alarm may have to come earlier). */
   onCronsChanged?: () => void;
+  /** A publishSource run ended (app-provenance.ts): a statement signed, or
+   *  the source turned off; the public index of App Provenance follows
+   *  (provenance-index.ts) */
+  onSourceChanged?: () => void;
   /** Send a promote's changed pages to IndexNow (submitIndexNow in
    *  app-seo.ts); without it nothing is sent (tests). */
   indexNow?: (s: { origin: string; key: string; urls: string[] }) => Promise<unknown>;
@@ -4633,6 +4700,8 @@ export class CompanyApps {
         const { signed, ...out } = await (await late()).publishSource({ sql: this.sql, env: this.o.env, app: name, repo: await this.o.repoCtx(), companyId: await this.o.companyId() });
         // Its answers carry Link rel="provenance" from now on
         if (signed) this.recordsChanged();
+        // ... and the public index lists it, or no longer
+        this.o.onSourceChanged?.();
         return out;
       })
       .catch((e) => {

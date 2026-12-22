@@ -24,7 +24,7 @@
 // all documents and the files repo are never made public.
 import { fakeCompany, fakeLoader, edgeControlOf, fakeStorage } from "./app-fakes";
 import { AppOpen } from "../src/capabilities/hosting/app-open-object";
-import { openStub } from "../src/capabilities/hosting/app-open-gate";
+import { PAY_HEADER, openStub } from "../src/capabilities/hosting/app-open-gate";
 import { mintKey } from "../src/capabilities/hosting/app-open-pages";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -38,11 +38,15 @@ import { adjustHeaders, provenanceUrl, type AppTarget } from "../src/capabilitie
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { commitFolder, commitSourceFiles, pushLink, restoreFromRepo, setRepoPublic, setSourcePublic, sourceRepo, listRepos, trashRepo, repoTrashHandler, repoMoveSource, FILES_REPO, type RepoCtx } from "../src/capabilities/git/repos";
 import { NO_KEY, NOT_COVERED, NOT_COVERED_TEXT, PREDICATE_TYPE, SOURCE_TRIES, signingKey, keysResponse, pae, secretLookalikes, sourceView, statementOf, verifyEnvelope, type DsseEnvelope, type ProvenanceStatement } from "../src/capabilities/hosting/app-provenance";
-import { handleProvenanceSite, forgetProvenanceViews, PROVENANCE_RATE_PER_MINUTE } from "../src/platform/pages/provenance-page";
+import { handleProvenanceSite, forgetProvenanceViews, PROVENANCE_RATE_PER_MINUTE, PROVENANCE_INDEX_PAGE, ROUTE } from "../src/platform/pages/provenance-page";
 // The spec's own verifier, draft 0.2, byte for byte (https://github.com/janwilmake/app-provenance/blob/7dfe79e/verify.js): copy it again when the spec changes
 // @ts-expect-error: plain JavaScript, no types
 import * as spec from "./app-provenance-verify.js";
 import { inTrash } from "../src/platform/trash";
+import { DatabaseSync } from "node:sqlite";
+import { AppGateway, WORKER_SUBREQUEST_IP } from "../src/capabilities/hosting/apps";
+import { setSelfHandler } from "../src/platform/self-fetch";
+import { indexedProvenance, writeProvenanceIndex } from "../src/capabilities/hosting/provenance-index";
 import { DEFAULT_BRAND } from "../src/platform/brand";
 
 const ROOT_DIR = process.env.OP_ROOT || process.cwd();
@@ -144,7 +148,8 @@ function company(o: { key?: boolean; paid?: boolean } = {}) {
   // eslint-disable-next-line prefer-const
   let co: ReturnType<typeof fakeCompany>;
   const ctx = (): RepoCtx => ({ sql: co.sql, artifacts: ARTIFACTS, companyId, companySlug: SLUG, authSecret: "test-secret" });
-  co = fakeCompany({ companyId, paid: o.paid, repoCtx: async () => ctx() });
+  const sourceRuns = { n: 0 };
+  co = fakeCompany({ companyId, paid: o.paid, repoCtx: async () => ctx(), onSourceChanged: () => void sourceRuns.n++ });
   co.sql.exec(REPO_TABLE_SQL);
   co.sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
   if (o.key !== false) co.workerEnv.PROVENANCE_KEY = PROVENANCE_KEY;
@@ -171,7 +176,7 @@ function company(o: { key?: boolean; paid?: boolean } = {}) {
     },
     COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ sourceView: async (app: string, v?: string) => (calls.view++, JSON.parse(JSON.stringify(sourceView(co.sql, app, v)))) }) }
   };
-  return { co, ctx, companyId, deploy, rows, repoRow, gitDir, live, status, check, env, calls };
+  return { co, ctx, companyId, deploy, rows, repoRow, gitDir, live, status, check, env, calls, sourceRuns };
 }
 const sha = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
 const SITE = DEFAULT_BRAND.siteDomain;
@@ -668,6 +673,81 @@ await test('Open Access and "source": "public" together: paid and free answers c
   await A.co.apps.deleteApp("meter", SLUG);
 });
 
+
+await test("an Open Access app read by another company's app (AppGateway, in-process) meets every gate an outside caller meets: the ip tier shared with outside Workers, the 402, Firmkit-Pay for that host only, the app's block rules, signed out, counted", async () => {
+  const c = company();
+  const objects = new Map<string, AppOpen>();
+  const ns = (): any => ({
+    idFromName: (n: string) => ({ name: n }),
+    get: (id: { name: string }) => objects.get(id.name) || (objects.set(id.name, new AppOpen({ storage: fakeStorage(), id } as any, openEnv)), objects.get(id.name)),
+    jurisdiction: () => ns()
+  });
+  const noD1: any = { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null, all: async () => ({ results: [] }) }) }) };
+  const openEnv: any = { APP_OPEN: ns(), DB: noD1, BETTER_AUTH_SECRET: "test-auth-secret" };
+  const app = 'export default { fetch(r) { return new Response("seen cookie: " + (r.headers.get("cookie") || "none")); } };';
+  const d = await c.deploy("toll", { "index.js": app, "openpolsia.json": JSON.stringify({ source: "public", open: { free: { ip: 1, firmkit: 2 }, price: 5 }, block: [{ path: "/blocked" }] }) });
+  assert.equal(d.error, undefined, String(d.error));
+  const link = `<${linkOf(c, "toll")}>; rel="provenance"`;
+  // The worker's own handler, as entry.ts answers a company's host: the very request, through AppEdge.serve
+  const edge = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(c.co.apps), limits: { flushMs: 5 } });
+  const edgeEnv: any = { ...openEnv, LOADER: fakeLoader().loader, FILES: {}, APP_HOST: c.co.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: (r: Request) => c.co.apps.serveFromWorker(r) }) } };
+  const pending: Promise<unknown>[] = [];
+  const ctx: any = { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: { AppGateway: (o: any) => ({ gateway: o.props }), AppFiles: (o: any) => ({ files: o.props }) } };
+  const serve = async (r: Request) => {
+    const res = await edge.serve(r, edgeEnv, ctx, { companyId: c.companyId, slug: SLUG, app: "toll", env: "production", via: "app-host" } as AppTarget);
+    await Promise.all(pending.splice(0));
+    return res;
+  };
+  setSelfHandler((r) => serve(r));
+  const { db, d1 } = sqliteD1();
+  db.exec(`CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));`);
+  const reports: any[] = [];
+  const reader = Object.assign(Object.create(AppGateway.prototype), {
+    env: { DB: d1, BETTER_AUTH_SECRET: "test-auth-secret", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appEdgeReport: async (r: any) => void reports.push(r) }) } },
+    ctx: { props: { companyId: "readerco", app: "productsim", tier: "paid", env: "production" }, waitUntil() {} }
+  }) as AppGateway;
+  const url = `https://${host("toll")}/run`;
+  try {
+    // The ip tier: the address of a Worker's subrequest, as for an outside Worker
+    const first = await reader.fetch(new Request(url, { headers: { cookie: "session=someone" } }));
+    assert.equal(first.status, 200);
+    assert.equal(await first.text(), "seen cookie: none", "signed out");
+    assert.equal(first.headers.get("Firmkit-Free-Left"), "0");
+    assert.equal(first.headers.get("Link"), link);
+    const second = await reader.fetch(new Request(url));
+    assert.equal(second.status, 402, "no free call left: the 402, as outside");
+    assert.equal(second.headers.get("Link"), link);
+    const outsideWorker = await serve(new Request(url, { headers: { "cf-connecting-ip": WORKER_SUBREQUEST_IP } }));
+    assert.equal(outsideWorker.status, 402, "the same bucket an outside Worker's call is counted in: no extra free calls in-process");
+    // Firmkit-Pay naming this host: the company's proof, its own tier (2 a day), then the 402
+    const pay = { [PAY_HEADER]: host("toll") };
+    assert.equal((await reader.fetch(new Request(url, { headers: pay }))).headers.get("Firmkit-Free-Left"), "1");
+    assert.equal((await reader.fetch(new Request(url, { headers: pay }))).headers.get("Firmkit-Free-Left"), "0");
+    assert.equal((await reader.fetch(new Request(url, { headers: pay }))).status, 402);
+    // ... naming another host: no proof, the ip tier (used up)
+    assert.equal((await reader.fetch(new Request(url, { headers: { [PAY_HEADER]: "other.example.com" } }))).status, 402);
+    // A paid call with a key in Authorization, as outside: charged
+    const name = [...objects.keys()].find((n) => /:__open:[^/]+\/ip-\d+$/.test(n))!;
+    const [, key, appEnv, inc] = /^[^:]+:([^:]+):([^:]+):__open:([^/]+)\//.exec(name)!;
+    const ref = { companyId: c.companyId, key, env: appEnv as "production", inc };
+    const id = "o_" + "r".repeat(24);
+    const fk = await mintKey(openEnv, ref, id, "key");
+    await openStub(openEnv, ref, id).credit({ ref, id, kind: "key", pi: "pi_reader", cents: 100, currency: "eur" });
+    const paid = await reader.fetch(new Request(url, { headers: { authorization: `Bearer ${fk}` } }));
+    assert.equal(paid.status, 200);
+    assert.equal(paid.headers.get("Firmkit-Balance"), "95", "charged as an outside call is");
+    // The app's traffic rules come first, for the reading app too
+    const blocked = await reader.fetch(new Request(`https://${host("toll")}/blocked`, { headers: pay }));
+    assert.equal(blocked.status, 403);
+    assert.match(await blocked.text(), /traffic rules/);
+    // A write is refused at the gateway; never in-process
+    assert.equal((await reader.fetch(new Request(url, { method: "POST", body: "{}", headers: pay }))).status, 403);
+  } finally {
+    setSelfHandler(async () => new Response("Not found", { status: 404 }));
+  }
+  await c.co.apps.deleteApp("toll", SLUG).catch(() => {});
+});
+
 await test("the page: /provenance/<host> a summary, @<version> the files, hashes and statement; <host>.json the live version's envelope, @<version>.json that version's", async () => {
   const live = A.live("shop");
   const res = (await sitePage(A, `/provenance/${host("shop")}`))!;
@@ -720,6 +800,226 @@ await test("the page is kept a minute (one call to the company for many visits, 
   const u = new URL(`https://${SITE}/provenance/y.example.com`);
   assert.equal((await handleProvenanceSite(new Request(u, { headers: { "cf-connecting-ip": "198.51.100.8" } }), A.env, u, async () => null))!.status, 404, "another client isn't limited");
   forgetProvenanceViews();
+});
+
+
+// ---------- Read by an app, and the public index ----------
+
+/** D1 on Node's SQLite (batch: one transaction) */
+function sqliteD1() {
+  const db = new DatabaseSync(":memory:");
+  const stmt = (sql: string, args: any[] = []) => ({
+    bind: (...a: any[]) => stmt(sql, a),
+    first: async () => (db.prepare(sql).get(...args) as any) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...args) as any[] }),
+    run: async () => {
+      const r = db.prepare(sql).run(...args);
+      return { meta: { changes: Number(r.changes) } };
+    }
+  });
+  const d1 = {
+    prepare: (sql: string) => stmt(sql),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = [];
+        for (const x of list) out.push(await x.run());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    }
+  } as unknown as D1Database;
+  return { db, d1 };
+}
+
+await test("a founder's app reads the brand site and another app's address with fetch (AppGateway, in-process): the same statement and Link an outside caller gets; the page's limit counts each reading company on its own", async () => {
+  const c = company();
+  await c.deploy("radar", SITE_FILES);
+  const visit = edgeOf(c);
+  const outside = await visit("radar");
+  assert.equal(outside.headers.get("Link"), `<${linkOf(c, "radar")}>; rel="provenance"`);
+  // The worker's handler as the gateway reaches it (entry.ts answer): the brand site, the app's address
+  setSelfHandler(async (r) => {
+    const u = new URL(r.url);
+    if (u.host === SITE) return (await handleProvenanceSite(r, c.env, u, resolver(c))) ?? new Response("Not found", { status: 404 });
+    if (u.host.endsWith(`--${SLUG}.${DEFAULT_BRAND.appsDomain}`)) return visit(u.host.split("--")[0], u.pathname, u.host, r.method);
+    return new Response("Not found", { status: 404 });
+  });
+  const { db, d1 } = sqliteD1();
+  db.exec(`CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));`);
+  const gw = (companyId: string) =>
+    Object.assign(Object.create(AppGateway.prototype), {
+      env: { DB: d1, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appEdgeReport: async () => {} }) } },
+      ctx: { props: { companyId, app: "productsim", tier: "paid", env: "production" }, waitUntil() {} }
+    }) as AppGateway;
+  try {
+    forgetProvenanceViews();
+    const st = await gw("reader").fetch(new Request(linkOf(c, "radar")));
+    assert.equal(st.status, 200, "not the gateway's 403");
+    assert.deepEqual(await st.json(), envelopeOf(c, c.live("radar")));
+    assert.equal((await gw("reader").fetch(new Request(`https://${SITE}/.well-known/provenance-keys.json`))).status, 200);
+    const page = await gw("reader").fetch(new Request(`https://${host("radar")}/`));
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get("Link"), outside.headers.get("Link"), "the Link an outside caller sees");
+    assert.equal(spec.provenanceLink(page.headers.get("Link")), linkOf(c, "radar"));
+    // Each reading company is a client of its own (not the one address of every Worker's subrequest)
+    forgetProvenanceViews();
+    let last = 0;
+    for (let i = 0; i <= PROVENANCE_RATE_PER_MINUTE; i++) last = (await gw("reader").fetch(new Request(`https://${SITE}/provenance/r${i}.example.com.json`))).status;
+    assert.equal(last, 429, "one company's apps: one client");
+    assert.equal((await gw("other").fetch(new Request(`https://${SITE}/provenance/o.example.com.json`))).status, 404, "another company's apps aren't limited by it");
+    const u = new URL(`https://${SITE}/provenance/v.example.com.json`);
+    assert.equal((await handleProvenanceSite(new Request(u, { headers: { "cf-connecting-ip": "2a06:98c0:3600::103" } }), c.env, u, resolver(c)))!.status, 404, "nor an outside Worker");
+  } finally {
+    forgetProvenanceViews();
+    setSelfHandler(async () => new Response("Not found", { status: 404 }));
+  }
+});
+
+await test('/provenance/index.json: every live app with "source": "public" and a signed statement, as each company\'s object lists it; nothing private; a page at a time', async () => {
+  const { db, d1 } = sqliteD1();
+  db.exec(readFileSync(join(ROOT_DIR, "migrations/0191_provenance_app.sql"), "utf8"));
+  db.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY)`);
+  const c = company();
+  const runs = c.sourceRuns.n;
+  await c.deploy("ledger", SITE_FILES);
+  assert.ok(c.sourceRuns.n > runs, "the object hears when a statement is signed (company-do.ts syncRepoIndex)");
+  await c.deploy("plain", { "index.html": "<!doctype html><h1>Plain</h1>" });
+  await c.deploy("draft", SITE_FILES, false);
+  await c.deploy("paused", SITE_FILES);
+  assert.equal(c.co.apps.setDisabled("paused", true, "test", "founder").error, undefined);
+  const list = indexedProvenance(c.co.sql);
+  assert.deepEqual(list.map((a) => a.app), ["ledger"], "not without the setting, not a preview, not turned off");
+  const st = statementOf(envelopeOf(c, c.live("ledger")))!.predicate;
+  assert.deepEqual(list[0], { app: "ledger", hosts: st.hosts, operator: st.operator, version: st.version, repository: st.source.repository, liveSince: st.liveSince });
+  await writeProvenanceIndex(d1, c.companyId, list);
+  // Another company's rows, while it isn't in "company" (deleted, or in the trash)
+  const gone = company();
+  await gone.deploy("zeppelin", SITE_FILES);
+  await writeProvenanceIndex(d1, gone.companyId, indexedProvenance(gone.co.sql));
+  db.prepare(`INSERT INTO "company" (id) VALUES (?)`).run(c.companyId);
+  const env = { ...c.env, DB: d1 };
+  const get = async (path: string, site = SITE, init?: RequestInit) => {
+    forgetProvenanceViews();
+    const url = new URL(`https://${site}${path}`);
+    return (await handleProvenanceSite(new Request(url, init), env, url, resolver(c)))!;
+  };
+  const res = await get("/provenance/index.json");
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("Cache-Control"), "public, max-age=60");
+  assert.equal(res.headers.get("Access-Control-Allow-Origin"), "*");
+  assert.match(res.headers.get("Content-Type") || "", /^application\/json/);
+  const text = await res.text();
+  const body = JSON.parse(text);
+  assert.deepEqual(Object.keys(body), ["spec", "keys", "apps", "next"]);
+  assert.equal(body.spec, "https://github.com/janwilmake/app-provenance");
+  assert.equal(body.keys, `https://${SITE}/.well-known/provenance-keys.json`);
+  assert.equal(body.next, null);
+  assert.deepEqual(body.apps, [
+    { hosts: st.hosts, operator: SITE, version: c.live("ledger"), statement: linkOf(c, "ledger"), page: `https://${SITE}/provenance/${host("ledger")}`, repository: st.source.repository, liveSince: st.liveSince }
+  ]);
+  for (const x of [c.companyId, gone.companyId, "zeppelin", "plain", "draft", "paused", "preview", "test-secret", "founder"]) assert.ok(!text.includes(x), x);
+  // Its statement is the one the app's Link names
+  assert.deepEqual(await (await sitePage(c, new URL(body.apps[0].statement).pathname))!.json(), envelopeOf(c, c.live("ledger")));
+  // On the other brand's site too: its keys, each app's statement at the site that signed it
+  const fk = JSON.parse(await (await get("/provenance/index.json", "firmkit.ai")).text());
+  assert.equal(fk.keys, "https://firmkit.ai/.well-known/provenance-keys.json");
+  assert.equal(fk.apps[0].statement, linkOf(c, "ledger"));
+  // The edge cache (caches.default): every casing of a path shares one key, so
+  // one answer. The index's in any casing is the index: an INDEX.json first
+  // never leaves a 404 under the index's key
+  const store = new Map<string, Response>();
+  const g = globalThis as { caches?: unknown };
+  g.caches = { default: { match: async (k: Request) => store.get(k.url)?.clone(), put: async (k: Request, r: Response) => void store.set(k.url, r) } };
+  const plain = async (path: string) => {
+    const was = g.caches;
+    delete g.caches;
+    try {
+      const r = await get(path);
+      return `${r.status} ${await r.text()}`;
+    } finally {
+      g.caches = was;
+    }
+  };
+  try {
+    const want = await plain("/provenance/index.json");
+    assert.match(want, /^200 /);
+    for (const first of ["/provenance/INDEX.json", "/provenance/Index.JSON", "/provenance/index.JSON"]) {
+      store.clear();
+      const a = await get(first);
+      assert.equal(`${a.status} ${await a.text()}`, want, first);
+      const b = await get("/provenance/index.json");
+      assert.equal(`${b.status} ${await b.text()}`, want, `${first}, then index.json`);
+    }
+    const H = host("ledger");
+    const V = c.live("ledger");
+    for (const [canon, other] of [
+      [`/provenance/${H}`, `/provenance/${H.toUpperCase()}`],
+      [`/provenance/${H}.json`, `/provenance/${H.toUpperCase()}.JSON`],
+      [`/provenance/${H}@${V}.json`, `/provenance/${H}@${V.toUpperCase()}.Json`],
+      [`/provenance/${H}@${V}`, `/provenance/${H.replace("ledger", "LEDGER")}@${V.toUpperCase()}`],
+      ["/provenance/nowhere.example.com", "/provenance/NOWHERE.Example.COM"]
+    ]) {
+      const want = await plain(canon);
+      assert.equal(await plain(other), want, `${other}: the answer of ${canon}, as it shares its key`);
+      store.clear();
+      const a = await get(other);
+      assert.equal(`${a.status} ${await a.text()}`, want, other);
+      const b = await get(canon);
+      assert.equal(`${b.status} ${await b.text()}`, want, `${other}, then ${canon}`);
+    }
+  } finally {
+    delete g.caches;
+  }
+  // A host has a dot and never ends in .json: never "index" or a bare name
+  for (const p of ["/provenance/index.json", "/provenance/index", "/provenance/localhost.json", "/provenance/shop", "/provenance/a.json.json"]) assert.ok(!ROUTE.test(p), p);
+  assert.equal((await get("/provenance/localhost.json")).status, 404);
+  assert.equal(ROUTE.exec(`/provenance/${host("ledger")}.json`)?.[1], host("ledger"));
+  // The company back: listed, A to Z
+  db.prepare(`INSERT INTO "company" (id) VALUES (?)`).run(gone.companyId);
+  assert.deepEqual(JSON.parse(await (await get("/provenance/index.json")).text()).apps.map((a: any) => a.hosts[0]), [host("ledger"), host("zeppelin")]);
+  // Source off: gone from the object's list, so from the index
+  const before = c.sourceRuns.n;
+  await c.deploy("ledger", { "openpolsia.json": "{}" });
+  assert.ok(c.sourceRuns.n > before);
+  assert.deepEqual(indexedProvenance(c.co.sql), []);
+  await writeProvenanceIndex(d1, c.companyId, []);
+  assert.deepEqual(JSON.parse(await (await get("/provenance/index.json")).text()).apps.map((a: any) => a.hosts[0]), [host("zeppelin")]);
+  // Pages: PROVENANCE_INDEX_PAGE a page, "next" until the end, nothing twice
+  const many = Array.from({ length: 2 * PROVENANCE_INDEX_PAGE + 5 }, (_, i) => ({
+    app: `a${i}`,
+    hosts: [`p${String(i).padStart(3, "0")}.example.com`],
+    operator: SITE,
+    version: "00000000-0000-4000-8000-000000000000",
+    repository: `https://${SITE}/repo/x/a${i}`,
+    liveSince: "2026-12-22T00:00:00.000Z"
+  }));
+  await writeProvenanceIndex(d1, gone.companyId, many);
+  const seen: string[] = [];
+  const sizes: number[] = [];
+  let next: string | null = `https://${SITE}/provenance/index.json`;
+  while (next) {
+    const u: URL = new URL(next);
+    const b: any = JSON.parse(await (await get(u.pathname + u.search)).text());
+    sizes.push(b.apps.length);
+    seen.push(...b.apps.map((a: any) => a.hosts[0]));
+    next = b.next;
+  }
+  assert.deepEqual(sizes, [PROVENANCE_INDEX_PAGE, PROVENANCE_INDEX_PAGE, 5]);
+  assert.deepEqual(seen, many.map((m) => m.hosts[0]));
+  // Only after=<host>
+  for (const q of ["?after=Not%20a%20host!", "?page=2", "?after=a.example.com&x=1"]) assert.equal((await get(`/provenance/index.json${q}`)).status, 400, q);
+  assert.equal((await get("/provenance/index.json", SITE, { method: "POST" })).status, 405);
+  // Before migration 0191: an empty list
+  const bare = sqliteD1();
+  bare.db.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY)`);
+  forgetProvenanceViews();
+  const url = new URL(`https://${SITE}/provenance/index.json`);
+  const empty = await handleProvenanceSite(new Request(url), { ...c.env, DB: bare.d1 }, url, resolver(c));
+  assert.deepEqual(JSON.parse(await empty!.text()).apps, []);
 });
 
 // ---------- Only the live version, the live one first ----------
