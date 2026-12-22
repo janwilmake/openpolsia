@@ -18,7 +18,10 @@
 //            then exported page by page (a large object's rows and keys in
 //            pages of MOVE_LIMITS.pageBytes, the export's own cursor) into
 //            the target's object, its counts compared; unwritten at its
-//            end, it is "copied", else "dirty"
+//            end, it is "copied", else "dirty". Small ones (smallBytes)
+//            `parallel` at a time, each whole in one step; large ones one
+//            at a time, a page per call. The target's object runs none of
+//            the app's code meanwhile (app-move-steps.ts importSandbox)
 //   scan     the copied ones asked again; dirty ones copied again, up to
 //            `rounds` rounds while that shrinks; objects made meanwhile added
 //   delta    the files written since, and the ones deleted since taken
@@ -33,7 +36,9 @@
 //            alarms are set there (MoveIn.alarm), one request each (an
 //            alarm the freeze put off keeps its own time)
 //   final    every object asked once more right before the switch (a
-//            socket that outlived the restart): written ones copied again
+//            socket that outlived the restart): written ones copied again,
+//            restarted and checked (only those again: redo); after
+//            `finalPasses` such passes it stops, naming them and why
 //   switch   one step: the rest of its rows (documents, sign-ups, visits),
 //            the files checked, the app turned on there, its domains
 //            switched (recorded before: a step cut off there is finished or
@@ -44,8 +49,11 @@
 //            (unmark), both companies' activity
 // Nothing switches before every object is "ok" and the files are all
 // there. A chunk is idempotent: an object's import starts by emptying it,
-// a page of rows is one transaction (sent twice, its rows are there: the
-// second fails on its keys and counts as done), keys and files are puts.
+// its tables, indexes, views and triggers are taken away there before
+// they are made (sent twice, they are made again), a page of rows is one
+// transaction (sent twice, its rows are there: the second fails on its
+// keys and counts as done), keys and files are puts. minutesLeft is the
+// estimate of what is left at the pace the job really had (pace).
 // Every step on the target names the target app's incarnation (into):
 // another app of the name there (another move's) is never written.
 // After `retries` errors in a row the job stops ("paused": the freeze
@@ -112,6 +120,16 @@ export const MOVE_JOB_LIMITS = {
   renewMs: 7 * 60_000,
   /** Errors in a row before the job stops (paused) */
   retries: 5,
+  /** Objects up to this size (their last reported one) are copied several
+   *  at once, each whole in one step (most apps' many objects are small) */
+  smallBytes: 1_000_000,
+  /** ... this many at once (each a handful of calls; paced by objectsPerSecond) */
+  parallel: 6,
+  /** ... and one with more pages than this is copied alone after all */
+  smallPages: 8,
+  /** The last check before the switch, again over what it found, at most
+   *  this often: then the job stops and says which objects and why */
+  finalPasses: 4,
   /** How often it checks that its copy in the target is still there */
   checkMs: 60_000,
   /** Its locks on the two companies renewed this often (company-lock.ts
@@ -213,6 +231,17 @@ interface JobState {
   /** Its locks on both companies (company-lock.ts): neither is deleted while it runs */
   locks?: Record<string, string>;
   locksAt?: number;
+  /** Its measured pace (an honest minutesLeft): since when, and the work
+   *  done since in moveJobEstimate's seconds */
+  pace?: { at: number; work: number } | null;
+  /** The last check found objects written: only those are copied,
+   *  restarted and checked again (rowids), how often, and why */
+  redo?: number[] | null;
+  finalPasses?: number;
+  redoWhy?: string[] | null;
+  /** Small ones that turned out larger (or whose copy didn't match): copied
+   *  alone, page by page (rowids) */
+  alone?: number[];
 }
 
 interface JobRow {
@@ -239,12 +268,27 @@ const objOf = (r: any): Obj => ({ env: r.env === "preview" ? "preview" : "produc
 type Err = { error: string };
 const err = (error: string): Err => ({ error });
 
+/** The work of a move in seconds, as the job paces it: about 0.4 s per
+ *  object, its data at bytesPerSecond, its files at filesPerSecond. */
+function moveJobWork(o: { objects: number; bytes: number; files: number }): number {
+  const L = MOVE_JOB_LIMITS;
+  return o.objects * 0.4 + o.bytes / L.bytesPerSecond + o.files / L.filesPerSecond;
+}
+
 /** About how long it takes (minutes), from its sizes: at its pace, about
  *  0.4 s per object and a minute for the rest. */
 export function moveJobEstimate(o: { objects: number; bytes: number; files: number }): number {
-  const L = MOVE_JOB_LIMITS;
-  const s = o.objects * 0.4 + o.bytes / L.bytesPerSecond + o.files / L.filesPerSecond + 60;
-  return Math.max(1, Math.ceil(s / 60));
+  return Math.max(1, Math.ceil((moveJobWork(o) + 60) / 60));
+}
+
+/** The minutes left of a running job: the estimate of what is left, at the
+ *  pace it really had (its time per second of estimated work, once it did
+ *  a minute's worth: the estimate alone said 15 minutes for hours). */
+export function moveJobMinutesLeft(left: { objects: number; bytes: number; files: number }, pace: { at: number; work: number } | null | undefined, now = Date.now()): number {
+  const est = moveJobWork(left) + 60;
+  const spent = pace ? (now - pace.at) / 1000 : 0;
+  const factor = pace && pace.work >= 20 && spent >= 60 ? Math.min(200, Math.max(0.25, spent / pace.work)) : 1;
+  return Math.max(1, Math.ceil((est * factor) / 60));
 }
 
 /** Its tables in the old company, made by its first job (app-move.ts reads
@@ -303,6 +347,20 @@ export async function thawSome(out: MoveOut, name: string, objects: Obj[], last:
   return { ok: true };
 }
 
+/** Whether an object's alarm, at now, is only the one it had before the
+ *  freeze (pre), put off by it: AppHost.alarm sets a due one to its own
+ *  freeze's end and a second. Each object's freeze ends freezeMs after
+ *  the batch that froze it (or renewed it: every few minutes, a batch at
+ *  a time), anywhere from the job's freeze (frozenAt) until now: a later
+ *  time than pre in that window. (Measured from the job's freeze alone, a
+ *  batch frozen or renewed minutes later looked like a new alarm, and the
+ *  last check copied it again on every pass.) */
+export function freezeMovedAlarm(at: number | null, pre: number | null, frozenAt: number | null, now: number, ms = MOVE_JOB_LIMITS.freezeMs): boolean {
+  if (at === null || pre === null || frozenAt === null || at <= pre) return false;
+  const slack = 120_000;
+  return at >= frozenAt + ms + 1000 - slack && at <= now + ms + 1000 + slack;
+}
+
 /** A short hash of a text (an object's schema) */
 function hashOf(t: string): string {
   let h = 0x811c9dc5;
@@ -311,15 +369,24 @@ function hashOf(t: string): string {
 }
 
 /** Its schema, as one text (its tables, indexes, views and triggers; not
- *  the runtime's own) */
-const SCHEMA_SQL = `(SELECT group_concat(x, char(10)) FROM (SELECT type || ' ' || name || ' ' || coalesce(sql, '') AS x FROM sqlite_master WHERE substr(name, 1, 12) != '_openpolsia_' AND substr(name, 1, 4) != '_cf_' ORDER BY type, name))`;
+ *  the runtime's own). The first form also had SQLite's own (sqlite_stat1,
+ *  which ANALYZE and PRAGMA optimize make and change without a write of
+ *  the app's: a read-only object looked written); a hash says its form
+ *  ("v2:"; the first had none), so one taken before is compared as it was taken. */
+const SCHEMA_SQL_1 = `(SELECT group_concat(x, char(10)) FROM (SELECT type || ' ' || name || ' ' || coalesce(sql, '') AS x FROM sqlite_master WHERE substr(name, 1, 12) != '_openpolsia_' AND substr(name, 1, 4) != '_cf_' ORDER BY type, name))`;
+const SCHEMA_SQL = `(SELECT group_concat(x, char(10)) FROM (SELECT type || ' ' || name || ' ' || coalesce(sql, '') AS x FROM sqlite_master WHERE substr(name, 1, 12) != '_openpolsia_' AND substr(name, 1, 4) != '_cf_' AND substr(name, 1, 7) != 'sqlite_' ORDER BY type, name))`;
+const schemaHash = (t: string) => "v2:" + hashOf(t);
+const schemaSqlOf = (hash: string) => (hash.startsWith("v2:") ? SCHEMA_SQL : SCHEMA_SQL_1);
+const schemaHashOf = (hash: string, t: string) => (hash.startsWith("v2:") ? schemaHash(t) : hashOf(t));
 
 /** One of the app's objects in the old company: its alarm, or its write
  *  mark (header): watch (a clean mark of this epoch; the row from before,
  *  if any, answered as prior; its schema's hash), written (whether the
- *  object wrote rows or changed its schema since), unmark (the row from
- *  before back, written since or not), as JSON. gone: the app is in the
- *  trash (moved): its row there. */
+ *  object wrote rows or changed its schema since, and why: rows, another
+ *  mark, its mark gone, schema), unmark (the row from before back, written
+ *  since or not), as JSON. gone: the app is in the trash (moved): its row
+ *  there. An object that can't be asked is an error, never "written" (a
+ *  hiccup counted as a write copied it again, and again in the last check). */
 export async function objectWatch(
   out: MoveOut,
   name: string,
@@ -357,15 +424,23 @@ export async function objectWatch(
       if (isErr(r)) throw new Error(r.error);
     };
     if (op === "written") {
-      const row = await sqlOf([`SELECT (SELECT run FROM ${IMPORT_MARK_TABLE} WHERE id = 1) AS run, (SELECT dirty FROM ${IMPORT_MARK_TABLE} WHERE id = 1) AS dirty, ${SCHEMA_SQL} AS s`]).catch(() => null);
-      const changed = !!x.schema && (!row || hashOf(String(row.s ?? "")) !== x.schema);
-      return JSON.stringify({ ok: true, written: !row || row.run !== epoch || Number(row.dirty) !== 0 || changed });
+      const was = String(x.schema ?? "");
+      let row: Record<string, unknown> | null;
+      try {
+        row = await sqlOf([`SELECT (SELECT run FROM ${IMPORT_MARK_TABLE} WHERE id = 1) AS run, (SELECT dirty FROM ${IMPORT_MARK_TABLE} WHERE id = 1) AS dirty, ${schemaSqlOf(was)} AS s`]);
+      } catch (e) {
+        // Its mark is gone (the object was emptied): written; anything else is an error
+        if (!/no such table/i.test(words(e))) throw e;
+        row = null;
+      }
+      const why = !row ? "its mark is gone" : row.run !== epoch ? "another mark" : Number(row.dirty) !== 0 ? "rows written" : !!was && schemaHashOf(was, String(row.s ?? "")) !== was ? "its schema changed" : null;
+      return JSON.stringify({ ok: true, written: why !== null, ...(why ? { why } : {}) });
     }
     const was = await sqlOf([`CREATE TABLE IF NOT EXISTS ${IMPORT_MARK_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1), run TEXT, at INTEGER, dirty INTEGER NOT NULL DEFAULT 0)`, `DELETE FROM ${IMPORT_MARK_TABLE} RETURNING run, at, dirty`]);
     if (op === "watch") {
       await put({ run: epoch, at: Date.now(), dirty: 0 });
       const schema = await sqlOf([`SELECT ${SCHEMA_SQL} AS s`]);
-      return JSON.stringify({ ok: true, prior: was ? { run: was.run, at: was.at, dirty: Number(was.dirty) || 0 } : null, schema: hashOf(String(schema?.s ?? "")) });
+      return JSON.stringify({ ok: true, prior: was ? { run: was.run, at: was.at, dirty: Number(was.dirty) || 0 } : null, schema: schemaHash(String(schema?.s ?? "")) });
     }
     // unmark: no mark before, none now; else the one from before, written
     // if it was or the object wrote since (a later import asks for replace)
@@ -522,7 +597,7 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
     state = JSON.parse(r.state);
     params = JSON.parse(r.params);
   } catch {}
-  const left = r.status === "running" ? moveJobEstimate({ objects: Math.max(0, r.objects - r.objects_done), bytes: Math.max(0, r.bytes - r.bytes_done), files: Math.max(0, r.files - r.files_done) }) : null;
+  const left = r.status === "running" ? moveJobMinutesLeft({ objects: Math.max(0, r.objects - r.objects_done), bytes: Math.max(0, r.bytes - r.bytes_done), files: Math.max(0, r.files - r.files_done) }, state?.pace) : null;
   return {
     job: r.id,
     app: r.app,
@@ -534,7 +609,7 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
     step: phaseWords(state, r.status),
     progress: { objects: `${r.objects_done} of ${r.objects}`, dataMB: `${mb(r.bytes_done)} of ${mb(r.bytes)}`, files: `${r.files_done} of ${r.files}` },
     ...(left !== null ? { minutesLeft: left } : {}),
-    ...(state?.frozenAt && r.status === "running" && ["freeze", "verify", "restart", "alarms", "switch"].includes(state.phase) ? { readOnlySince: new Date(state.frozenAt).toISOString() } : {}),
+    ...(state?.frozenAt && r.status === "running" && ["freeze", "verify", "restart", "alarms", "final", "switch"].includes(state.phase) ? { readOnlySince: new Date(state.frozenAt).toISOString() } : {}),
     ...(r.last_error ? { lastError: String(r.last_error) } : {}),
     startedAt: r.started_at,
     ...(r.finished_at ? { finishedAt: r.finished_at } : {}),
@@ -558,7 +633,9 @@ function phaseWords(s: JobState | null, status?: string): string {
       return "copying the files changed meanwhile";
     case "freeze":
     case "verify":
-      return "read-only for the last check: copying what changed since";
+      return s.redo?.length ? `read-only: copying again what the last check found (${s.redo.length})` : "read-only for the last check: copying what changed since";
+    case "final":
+      return `read-only: the last check before the switch${s.finalPasses ? ` (again: ${s.finalPasses})` : ""}`;
     case "restart":
     case "alarms":
     case "switch":
@@ -585,7 +662,9 @@ export function controlMoveJob(sql: any, id: string, what: "resume" | "cancel", 
   if (what === "resume") {
     if (r.status !== "paused") return { ok: true, status: r.status };
     if (o.withDomains) params.withDomains = true;
-    sql.exec("UPDATE app_move_job SET status = 'running', errors_in_row = 0, next_at = 0, params = ?, updated_at = ? WHERE id = ?", JSON.stringify(params), now, id);
+    // Its pace measured anew (not over the pause)
+    state.pace = null;
+    sql.exec("UPDATE app_move_job SET status = 'running', errors_in_row = 0, next_at = 0, params = ?, state = ?, updated_at = ? WHERE id = ?", JSON.stringify(params), JSON.stringify(state), now, id);
     return { ok: true, status: "running" };
   }
   if (r.status === "done" || r.status === "cancelled") return { error: `It ${r.status === "done" ? "moved already" : "was cancelled already"}.` };
@@ -741,6 +820,11 @@ class Run {
       }
       const elapsed = Date.now() - this.started;
       const L = MOVE_JOB_LIMITS;
+      const work = moveJobWork({ objects: this.objects, bytes: this.bytes, files: this.files });
+      if (work > 0 && !this.ended) {
+        this.state.pace ??= { at: this.started, work: 0 };
+        this.state.pace.work += work;
+      }
       const pace = Math.max((this.bytes / L.bytesPerSecond) * 1000, (this.objects / L.objectsPerSecond) * 1000, (this.files / L.filesPerSecond) * 1000) - elapsed;
       next = Math.max(this.yieldAt ?? 0, Date.now() + Math.max(L.gapMs, pace));
       // (Ended: what ended it stays to be read)
@@ -968,6 +1052,7 @@ class Run {
   private async objectsPass(): Promise<boolean> {
     const s = this.state;
     if (!s.cur) {
+      if (await this.copySmall(false)) return true;
       const o = this.nextObject(["todo", "dirty"]);
       if (!o) {
         s.phase = "scan";
@@ -1079,6 +1164,81 @@ class Run {
     return true;
   }
 
+  /** Small objects (MOVE_JOB_LIMITS.smallBytes) copied several at once,
+   *  each whole in this step: false if none is left (the others are copied
+   *  one at a time, page by page, copyObject). One cut off on the way is
+   *  copied again from its start (its import begins by emptying it). */
+  private async copySmall(frozen: boolean): Promise<boolean> {
+    const L = MOVE_JOB_LIMITS;
+    if (L.parallel <= 1 || !this.left()) return false;
+    const alone = this.state.alone ?? [];
+    const list = [
+      ...this.d.sql.exec(
+        `SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND status IN ('todo', 'dirty') AND bytes <= ? AND rowid NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT ?`,
+        this.r.id,
+        L.smallBytes,
+        JSON.stringify(alone),
+        L.parallel
+      )
+    ] as any[];
+    if (!list.length) return false;
+    const done = await Promise.allSettled(list.map((o) => this.copyWhole(o, frozen)));
+    this.save();
+    const bad = done.find((d): d is PromiseRejectedResult => d.status === "rejected");
+    if (bad) throw bad.reason;
+    return true;
+  }
+
+  /** One small object copied whole: its clean mark, its data, its counts
+   *  and whether it wrote meanwhile, as copyObject does in steps. More
+   *  pages than smallPages, or a copy that doesn't match: copied alone. */
+  private async copyWhole(o: any, frozen: boolean): Promise<void> {
+    const L = MOVE_JOB_LIMITS;
+    const s = this.state;
+    const p = this.params;
+    const sql = this.d.sql;
+    const rid = Number(o.rid);
+    const object = objOf(o);
+    const out = (op: string, cursor: unknown = null, extra: Record<string, unknown> = {}) => this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object, op, cursor, ...extra });
+    const put = (body: Record<string, unknown>) => this.call("dst", "inObject", { name: this.there, object, body });
+    const alone = () => {
+      s.alone = [...new Set([...(s.alone ?? []), rid])];
+    };
+    const epoch = `${this.r.id}:${crypto.randomUUID().slice(0, 8)}`;
+    sql.exec("UPDATE app_move_job_object SET prior = COALESCE(prior, ?) WHERE job = ? AND rowid = ?", UNKNOWN, this.r.id, rid);
+    const w = this.parsed(await out("watch", epoch));
+    const schema = String(w.schema ?? "");
+    if (!String(w.prior?.run ?? "").startsWith(this.r.id + ":")) sql.exec("UPDATE app_move_job_object SET prior = ? WHERE job = ? AND rowid = ? AND prior = ?", JSON.stringify(w.prior ?? null), this.r.id, rid, UNKNOWN);
+    const first = this.parsed(await out("export"));
+    this.parsed(await put({ phase: "begin" }));
+    this.parsed(await put({ phase: "tables", tables: first.schema.tables.map((t: { name: string; sql: string; config?: unknown }) => ({ name: t.name, sql: t.sql, ...(t.config ? { config: t.config } : {}) })) }));
+    let cursor = first.cursor;
+    for (let i = 0; cursor; i++) {
+      if (i >= L.smallPages) return alone();
+      const text = await out("export", cursor);
+      const page = this.parsed(text);
+      if (page.rows?.length) this.parsed(await put({ phase: "rows", rows: page.rows }));
+      if (page.kv?.length) this.parsed(await put({ phase: "kv", kv: page.kv }));
+      this.bytes += typeof text === "string" ? text.length : 0;
+      cursor = page.cursor;
+    }
+    const finished = this.parsed(await put({ phase: "finish", others: first.schema.others, seq: first.schema.seq }));
+    const counts = this.parsed(await out("counts"));
+    const written = this.parsed(await out("written", epoch, { schema })).written === true;
+    this.objects++;
+    if (written) {
+      if (frozen) {
+        s.tries = (s.tries || 0) + 1;
+        if (s.tries > L.frozenTries) throw new Error(`${object.cls} "${object.name}" (${object.env}) was written while read-only, ${s.tries - 1} times.`);
+      }
+      sql.exec("UPDATE app_move_job_object SET status = 'dirty' WHERE job = ? AND rowid = ?", this.r.id, rid);
+      return;
+    }
+    // Unwritten, yet another copy: alone, from its start (a few times)
+    if (countsDiffer(counts, finished)) return alone();
+    sql.exec("UPDATE app_move_job_object SET status = ?, epoch = ?, schema = ?, alarm = ? WHERE job = ? AND rowid = ?", frozen ? "ok" : "copied", epoch, schema, this.alarmOf(rid, counts.alarm), this.r.id, rid);
+  }
+
   // ----- scan: the copied ones written since? Another round, or the freeze -----
 
   private batch(where: string, after: number, ...args: unknown[]): any[] {
@@ -1087,19 +1247,28 @@ class Run {
 
   /** Whether each of these wrote since its copy (its mark) */
   private async writtenSince(list: any[]): Promise<boolean[]> {
+    return (await this.writtenWhy(list)).map((w) => w !== null);
+  }
+  /** ... and why (null: it didn't) */
+  private async writtenWhy(list: any[]): Promise<(string | null)[]> {
     const p = this.params;
-    return Promise.all(list.map(async (o) => this.parsed(await this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "written", cursor: o.epoch, schema: o.schema })).written === true));
+    return Promise.all(
+      list.map(async (o) => {
+        const r = this.parsed(await this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "written", cursor: o.epoch, schema: o.schema }));
+        return r.written === true ? String(r.why || "written") : null;
+      })
+    );
   }
 
   /** The alarm it carries over: the one read now, unless the freeze put it
-   *  off (a later time than before the freeze, from the freeze on): then
-   *  the one it had (due already: it runs at once there) */
+   *  off (freezeMovedAlarm): then the one it had (due already: it runs at
+   *  once there) */
   private alarmOf(rid: number, now: unknown): number | null {
     const at = typeof now === "number" ? now : null;
     const pre = ([...this.d.sql.exec("SELECT alarm_pre FROM app_move_job_object WHERE job = ? AND rowid = ?", this.r.id, rid)][0] as any)?.alarm_pre;
-    // AppHost.alarm puts a due one off to its freeze's end and a second
-    const until = this.state.frozenUntil ?? (this.state.freezing ? this.state.freezing.started + MOVE_JOB_LIMITS.freezeMs : null);
-    return at !== null && typeof pre === "number" && until !== null && at > pre && Math.abs(at - (until + 1000)) < 120_000 ? pre : at;
+    const s = this.state;
+    const from = s.frozenAt ?? s.freezing?.started ?? null;
+    return freezeMovedAlarm(at, typeof pre === "number" ? pre : null, from, Date.now()) ? pre : at;
   }
 
   /** Objects the app made since the list was made: added to it */
@@ -1155,6 +1324,8 @@ class Run {
         this.d.sql.exec("UPDATE app_move_job_object SET status = 'copied' WHERE job = ? AND status = 'ok'", this.r.id);
         await this.addNew();
         s.tries = 0;
+        // (All of them restarted there again, not only what a check found)
+        s.redo = null;
       }
       f.held = true;
       this.save();
@@ -1200,6 +1371,7 @@ class Run {
       this.save();
       return true;
     }
+    if (await this.copySmall(true)) return true;
     const o = this.nextObject(["todo", "dirty"]);
     if (o) {
       s.cur = { ...objOf(o), rid: Number(o.rid), epoch: "", step: "start", frozen: true, bytes: 0 };
@@ -1215,7 +1387,8 @@ class Run {
 
   private async restart(): Promise<boolean> {
     const s = this.state;
-    const list = this.batch("1 = 1", s.scan || 0);
+    // After a last check that found some: only those (copied again)
+    const list = s.redo ? this.batch("rowid IN (SELECT value FROM json_each(?))", s.scan || 0, JSON.stringify(s.redo)) : this.batch("1 = 1", s.scan || 0);
     if (list.length) {
       await this.must("dst", "inRestart", { name: this.there, objects: list.map(objOf) });
       s.scan = Number(list[list.length - 1].rid);
@@ -1232,7 +1405,7 @@ class Run {
    *  a request of its own each; one due meanwhile comes back soon after) */
   private async alarms(): Promise<boolean> {
     const s = this.state;
-    const list = this.batch("alarm IS NOT NULL", s.scan || 0);
+    const list = s.redo ? this.batch("alarm IS NOT NULL AND rowid IN (SELECT value FROM json_each(?))", s.scan || 0, JSON.stringify(s.redo)) : this.batch("alarm IS NOT NULL", s.scan || 0);
     if (list.length) {
       const r = await Promise.all(list.map((o) => this.call("dst", "inAlarm", { name: this.there, object: objOf(o), at: Number(o.alarm) })));
       const bad = r.find(isErr);
@@ -1249,22 +1422,45 @@ class Run {
 
   /** Every object asked once more right before the switch (read-only all
    *  along, but a WebSocket that outlived the freeze's restart may have
-   *  written): one that did is copied again (verify), then on as before */
+   *  written): one that did is copied again (verify), restarted and given
+   *  its alarm there (only those), then all are checked again. At most
+   *  finalPasses times: then it stops (writes work again) and says which
+   *  objects and why, instead of staying read-only. */
   private async final(): Promise<boolean> {
     const s = this.state;
+    if (!s.scan) s.redoWhy = [];
     const list = this.batch("status = 'ok'", s.scan || 0);
     if (list.length) {
       const p = this.params;
-      const w = await this.writtenSince(list);
+      const w = await this.writtenWhy(list);
       // An alarm set (or deleted) while read-only counts as a write too
       const alarms = await Promise.all(list.map(async (o) => this.alarmOf(o.rid, this.parsed(await this.call("src", "outObject", { name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "alarm" })).alarm)));
-      list.forEach((o, i) => (w[i] || (alarms[i] ?? null) !== (o.alarm ?? null)) && this.d.sql.exec("UPDATE app_move_job_object SET status = 'dirty' WHERE job = ? AND rowid = ?", this.r.id, o.rid));
+      const when = (t: unknown) => (typeof t === "number" ? new Date(t).toISOString() : "none");
+      list.forEach((o, i) => {
+        const why = w[i] ?? ((alarms[i] ?? null) !== (o.alarm ?? null) ? `its alarm changed (${when(o.alarm)} to ${when(alarms[i])})` : null);
+        if (!why) return;
+        this.d.sql.exec("UPDATE app_move_job_object SET status = 'dirty' WHERE job = ? AND rowid = ?", this.r.id, o.rid);
+        if ((s.redoWhy ??= []).length < 5) s.redoWhy.push(`${o.cls} "${o.name}" (${o.env}): ${why}`);
+      });
       s.scan = Number(list[list.length - 1].rid);
       this.save();
       return true;
     }
-    s.phase = this.nextObject(["dirty"]) ? "verify" : "switch";
     s.scan = 0;
+    const dirty = [...this.d.sql.exec("SELECT rowid AS rid FROM app_move_job_object WHERE job = ? AND status = 'dirty' ORDER BY rowid", this.r.id)].map((o: any) => Number(o.rid));
+    if (!dirty.length) {
+      s.phase = "switch";
+      s.redo = s.redoWhy = null;
+      this.save();
+      return true;
+    }
+    s.finalPasses = (s.finalPasses || 0) + 1;
+    if (s.finalPasses >= MOVE_JOB_LIMITS.finalPasses) {
+      const n = s.finalPasses;
+      throw new Pause(`the last check before the switch found objects written while read-only ${n} times in a row (${dirty.length} now: ${(s.redoWhy ?? []).join("; ")}). Writes work again; resume to try again.`);
+    }
+    s.redo = dirty;
+    s.phase = "verify";
     this.save();
     return true;
   }
@@ -1567,6 +1763,8 @@ class Run {
     s.frozenAt = null;
     // A copy read-only now isn't one any more (a background one goes on)
     if (s.cur?.frozen) s.cur = null;
+    s.redo = s.redoWhy = null;
+    s.finalPasses = 0;
     // A cancel asked while it stopped: cancelled, not paused
     const asked = !!([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", this.r.id)][0] as any)?.cancel;
     const then = asked ? "cancelled" : s.thawThen || "paused";
