@@ -3102,5 +3102,62 @@ await test("the old company not answering about a background move's copy (a DO t
   }
 });
 
+await smallJobTest("a background move whose checks lose their connection now and then (an AppHost restarted under the call) asks those again and moves, never paused", async (w) => {
+  const c1 = w.companies.c1;
+  MOVE_JOB_LIMITS.checkWaitMs = 1;
+  // Every other read of each object loses its connection
+  const n = new Map<string, number>();
+  let lost = 0;
+  w.stubs.set("outObject", async (id, a) => {
+    const k = `${a.object.name}:${a.op}`;
+    n.set(k, (n.get(k) || 0) + 1);
+    if (["written", "alarm", "counts", "export"].includes(a.op) && n.get(k)! % 2 === 1) {
+      lost++;
+      return { error: `Item "${a.object.name}" (production): Network connection lost.` };
+    }
+    return realStep(w, id, "outObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  let paused = 0;
+  const { job } = await runJob(w, { between: async () => void ([...c1.sql.exec("SELECT status FROM app_move_job WHERE status = 'paused'")].length && paused++) });
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(paused, 0);
+  assert.ok(lost > 10, String(lost));
+  w.stubs.clear();
+});
+
+await smallJobTest("a background move stopped in its background check goes on from the object it was at when resumed (not from the first again)", async (w) => {
+  const c1 = w.companies.c1;
+  const state = () => JSON.parse(([...c1.sql.exec("SELECT state FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any).state);
+  MOVE_JOB_LIMITS.batch = 1;
+  const checked: string[] = [];
+  let failing = true;
+  w.stubs.set("outObject", async (id, a) => {
+    if (a.op === "written" && state().phase === "scan") {
+      checked.push(a.object.name);
+      if (failing && a.object.name === "i2") return { error: `Item "i2" (production): boom (test)` };
+    }
+    return realStep(w, id, "outObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const stopped = await runJob(w);
+  assert.equal(stopped.job.status, "paused", stopped.job.last_error);
+  assert.match(stopped.job.last_error, /boom \(test\)/);
+  assert.ok(checked.includes("i0") && checked.includes("i1"), checked.join());
+  failing = false;
+  checked.length = 0;
+  assert.equal((await w.move({ name: "big" })).body.resumed, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(checked[0], "i2", "on from where it stopped: " + checked.join());
+  MOVE_JOB_LIMITS.batch = 20;
+});
+
+await test("minutesLeft counts the checks still ahead: all objects copied, 1,951 still to check, is more than a minute", async () => {
+  // (Copied all; the background check, the read-only one and the last one ahead)
+  assert.ok(moveJobMinutesLeft({ objects: 0, bytes: 0, files: 0, checks: 1951 * 3 }, null) >= 10);
+  assert.equal(moveJobMinutesLeft({ objects: 0, bytes: 0, files: 0 }, null), 1);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
