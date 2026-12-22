@@ -9,6 +9,7 @@ import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
+import type { DeleteFacts } from "./delete-facts";
 import { late } from "../late";
 import type { AccountsGone } from "../capabilities/social/account-cards";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
@@ -542,17 +543,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  Durable Objects (how many, their last reported bytes), the names of
    *  the company's and apps' secrets (never a value) and its emails, for
    *  deleteCompany's list (delete-company.ts). */
-  async deleteFacts(): Promise<{
-    apps: { name: string; live: boolean; crons: number }[];
-    repos: string[];
-    documents: number;
-    signups: number;
-    subscribers: number;
-    objects: number;
-    objectBytes: number;
-    secrets: string[];
-    emails: number;
-  }> {
+  async deleteFacts(): Promise<DeleteFacts> {
     await this.regionGate();
     await this.ensureInit();
     const count = (q: string) => Number(([...this.ctx.storage.sql.exec(q)][0] as { n: number } | undefined)?.n) || 0;

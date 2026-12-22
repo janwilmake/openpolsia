@@ -6,6 +6,19 @@
 // (delete-company.ts). In the second part (late-part.ts): only a delete
 // asks. A table an object doesn't have yet counts as empty.
 
+/** What deleteFacts answers (on one line in company-do.ts: its methods' heads are read by company-region-test) */
+export type DeleteFacts = {
+  apps: { name: string; live: boolean; crons: number }[];
+  repos: string[];
+  documents: number;
+  signups: number;
+  subscribers: number;
+  objects: number;
+  objectBytes: number;
+  secrets: string[];
+  emails: number;
+};
+
 const tried = <T>(f: () => T, or: T): T => {
   try {
     return f();
