@@ -149,6 +149,13 @@ export interface MovePort {
   specFor(a: MoveAppRow, env: AppEnv, v: MoveVersionRow, cls: string, name: string): Promise<HostSpec>;
   codeFor(a: MoveAppRow, env: AppEnv, v: MoveVersionRow): Promise<SandboxCode>;
   host(a: MoveAppRow, env: AppEnv, companyId: string, cls: string, name: string): AppHostStub;
+  /** The move's own operations on objects (objectRequest: AppHost.op
+   *  quiet) call nothing back: the object registered here first (as its
+   *  AppHost would ask), the usage the answer says counted here (as its
+   *  AppHost would report it), its size noted here */
+  registerObject(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
+  opUsage(name: string, env: AppEnv, m: Record<string, number>): Promise<void>;
+  objectSize(name: string, env: AppEnv, cls: string, objName: string, bytes: number): void;
   maxApps(tier: Tier): number;
   freeFacetKey(name: string): string | null;
   objectsFull(tier: Tier): boolean;

@@ -670,6 +670,20 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
   const hosts = new Map<string, any>();
   const storages = new Map<string, any>();
   const pending: Promise<unknown>[] = [];
+  /** The AppHosts' calls back to the company DO, by method, while `on` */
+  const calls = { on: true, list: [] as string[] };
+  const tracked = <T extends object>(door: T): T =>
+    new Proxy(door, {
+      get: (t, k, r) => {
+        const f = Reflect.get(t, k, r);
+        return typeof f === "function"
+          ? (...a: unknown[]) => {
+              if (calls.on) calls.list.push(String(k));
+              return f(...a);
+            }
+          : f;
+      }
+    });
   const exports = {
     AppGateway: () => null,
     AppObjects: (opts: { props: any }) => {
@@ -724,7 +738,7 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
           },
           BETTER_AUTH_SECRET: o.workerEnv.BETTER_AUTH_SECRET,
           APP_HOST: ns,
-          COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
+          COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => tracked(hostControlOf(o.apps(cid || companyId))) }
         };
         h = new AppHost(ctx as any, hostEnv as any);
         // op is RPC: its request is copied as workerd copies it (a signal refused)
@@ -740,7 +754,7 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
     for (const h of hosts.values()) h.flushLines();
     while (pending.length) await Promise.all(pending.splice(0));
   };
-  return { ns, hosts, storages, exports, settle };
+  return { ns, hosts, storages, exports, settle, calls };
 }
 
 /** Delete an app (deleteApp: into the trash) and purge it from the trash

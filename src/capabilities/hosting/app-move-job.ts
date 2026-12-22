@@ -299,16 +299,19 @@ class Pause extends Error {}
 /** An error that passes: the call didn't reach the object or its answer
  *  didn't come back (its AppHost or its sandbox restarted under it) */
 const TRANSIENT = /Network connection lost|Durable Object (was )?reset|object reset|code (was|has been) updated|internal error|Connection (reset|closed)|disconnected|timed? ?out|HTTP 503 [\s\S]*This app is busy/i;
-/** Cloudflare's subrequest depth limit. An object's AppHost calls the
- *  company DO back around each call the job makes: its size during the call
- *  when it changed (app-host.ts noteSize, appObjectSize), its usage at once
- *  when it is idle again (flushLater, flushLines, appEdgeReport), one hop
- *  deeper than the call. Cloudflare counts a call the company DO makes as
- *  part of the newest request it is handling, so while those come in, each
- *  wave of calls of a long job step goes a level deeper, until a call is
- *  refused (likely; not measured on Cloudflare). Asking again at once only
- *  goes deeper: the step ends, the next comes after a rest (depthWaitMs),
- *  with fewer calls (callCap), never counted toward a pause. */
+/** Cloudflare's subrequest depth limit. An object's AppHost called the
+ *  company DO back around each call the job made: its registration, its
+ *  size during the call when it changed (app-host.ts noteSize,
+ *  appObjectSize), its usage at once when it was idle again (flushLater,
+ *  flushLines, appEdgeReport), one hop deeper than the call. Cloudflare
+ *  counts a call the company DO makes as part of the newest request it is
+ *  handling, so while those came in, each wave of calls of a long job step
+ *  went a level deeper, until a call was refused (likely; not measured on
+ *  Cloudflare). The job's own operations are quiet now (objectRequest,
+ *  alarmOp quiet: nothing calls back, the company DO counts and notes from
+ *  the answers); this stays for what else may: asking again at once only
+ *  goes deeper, so the step ends, the next comes after a rest
+ *  (depthWaitMs), with fewer calls (callCap), never counted toward a pause. */
 const DEPTH = /Subrequest depth limit exceeded|looped back into the Workers runtime/i;
 /** ... matched on the error itself, after the object's own words
  *  (`Cls "name" (env): `: a class or object named "SessionTimeout" or
@@ -414,7 +417,7 @@ export async function freezeSome(out: MoveOut, name: string, incarnation: string
       const host = out.p.host(a, o.env, companyId, o.cls, o.name);
       // Its alarm as it is before the freeze (one due meanwhile is put off: AppHost.alarm)
       const v = out.p.version(o.env === "preview" ? a.preview_version : a.production_version);
-      alarms[i] = v ? await host.alarmOp(await out.p.specFor(a, o.env, v, o.cls, o.name), "get", null).catch(() => null) : null;
+      alarms[i] = v ? await host.alarmOp(await out.p.specFor(a, o.env, v, o.cls, o.name), "get", null, true).catch(() => null) : null;
       const r = await host.freeze(a.created_at, ms).catch((e) => ({ error: words(e) }));
       if (!("error" in r)) await host.abortApp("This app is moving to another company: connect again in a moment.").catch(() => {});
       return r;
@@ -496,7 +499,7 @@ export async function objectWatch(
   if (!v) return err(`${name} has no ${o.env} version.`);
   try {
     if (op === "alarm") {
-      const at = await out.p.host(a, o.env, await out.p.companyId(), o.cls, o.name).alarmOp(await out.p.specFor(a, o.env, v, o.cls, o.name), "get", null);
+      const at = await out.p.host(a, o.env, await out.p.companyId(), o.cls, o.name).alarmOp(await out.p.specFor(a, o.env, v, o.cls, o.name), "get", null, true);
       return JSON.stringify({ ok: true, alarm: typeof at === "number" ? at : null });
     }
     // SQL through the internal script operation (a row it deletes marks

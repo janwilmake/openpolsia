@@ -6,8 +6,8 @@
 // objects, alarms, turned on, or taken away again). Here apart from
 // app-move.ts so they load behind late(), not in every server's start.
 import { APP_CPU_MAX_MS, MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode } from "./app-serve";
-import { hostOp } from "./app-host";
-import { EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE, oldRuntimeFtsHint } from "./runtime-api";
+import { hostOp, OP_USAGE_HEADER } from "./app-host";
+import { DB_BYTES_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE, oldRuntimeFtsHint } from "./runtime-api";
 import { decodeHeaderText } from "./app-logs";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
 import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
@@ -298,7 +298,7 @@ export class MoveOutSteps {
     // Its alarm (kept by its AppHost, not in its storage): set again there
     try {
       const companyId = await this.p.companyId();
-      const alarm = await this.p.host(a, o.env, companyId, o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "get", null);
+      const alarm = await this.p.host(a, o.env, companyId, o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "get", null, true);
       return JSON.stringify({ ...JSON.parse(out), alarm: typeof alarm === "number" ? alarm : null });
     } catch (e) {
       return err(`${o.cls} "${o.name}" (${o.env}): its alarm couldn't be read (${String((e as Error)?.message || e).slice(0, 160)}).`);
@@ -409,7 +409,10 @@ export function importSandbox(code: SandboxCode, spec: HostSpec): { code: Sandbo
 
 /** One internal operation on an object's AppHost (with the version's code,
  *  so a turned-off app's objects answer too), as the JSON text. import:
- *  in the import's own sandbox (importSandbox), not the app's code. An
+ *  in the import's own sandbox (importSandbox), not the app's code. Quiet
+ *  (app-host.ts HostOpOptions): the AppHost calls this company DO back for
+ *  nothing, here is where the object is registered (an import's: a new
+ *  object), its usage counted and its size noted. An
  *  answer that isn't the operation's (the object stopped, or threw before
  *  it answered: "This app ran into an error.") says what the AppHost found
  *  (EXC_HEADER), and on which side. */
@@ -434,8 +437,13 @@ export async function objectRequest(
     headers: { [OP_HEADER]: op, "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
-  const res = await hostOp(p.host(a, o.env, companyId, o.cls, o.name), spec, req, { code });
+  if (opts.import) {
+    const reg = await p.registerObject(a.name, o.env, o.cls, o.name, spec.incarnation);
+    if (isErr(reg)) return err(`${o.cls} "${o.name}" (${o.env}): ${reg.error}`);
+  }
+  const res = await hostOp(p.host(a, o.env, companyId, o.cls, o.name), spec, req, { code, quiet: true, registered: !!opts.import });
   const text = await res.text();
+  await quietAfter(p, a, o, res);
   let parsed: any = null;
   try {
     parsed = JSON.parse(text);
@@ -452,6 +460,19 @@ export async function objectRequest(
     return err(`${o.cls} "${o.name}" (${o.env}): ${oldRuntimeFtsHint(why.replace(/^NO_MOVE: /, "").slice(0, 600))}`);
   }
   return text;
+}
+
+/** What a quiet operation's answer says: its usage counted, the object's
+ *  size noted (never in the way of the move: an error is only logged) */
+async function quietAfter(p: MovePort, a: MoveAppRow, o: { env: AppEnv; cls: string; name: string }, res: Response): Promise<void> {
+  try {
+    const used = res.headers.get(OP_USAGE_HEADER);
+    if (used) await p.opUsage(a.name, o.env, JSON.parse(used));
+    const bytes = Number(res.headers.get(DB_BYTES_HEADER));
+    if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes) && bytes >= 0) p.objectSize(a.name, o.env, o.cls, o.name, bytes);
+  } catch (e) {
+    console.error("move: usage or size not noted", String(e).slice(0, 200));
+  }
 }
 
 /** An identifier in SQL */
@@ -702,7 +723,7 @@ export class MoveInSteps {
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
     try {
-      if (v && Number.isFinite(at)) await this.p.host(a, o.env, await this.p.companyId(), o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at);
+      if (v && Number.isFinite(at)) await this.p.host(a, o.env, await this.p.companyId(), o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at, true);
       return { ok: true };
     } catch (e) {
       return err(`The alarm of ${o.cls} "${o.name}" couldn't be set here (${String((e as Error)?.message || e).slice(0, 160)}).`);

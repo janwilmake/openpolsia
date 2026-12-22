@@ -3284,5 +3284,56 @@ await test("a background move of 120 objects whose every step over 40 calls reac
   }
 });
 
+await smallJobTest("a background move calls neither company DO back from an object's AppHost (its registration, size, usage: one hop deeper each, Cloudflare's depth limit): both count and note them from the answers; every object's size there as here", async (w) => {
+  const c1 = w.companies.c1;
+  const c2 = w.companies.c2;
+  const month = new Date().toISOString().slice(0, 7);
+  const requests = (c: typeof c1) => c.apps.usage.rows(month).filter((r: any) => r.app === "big" && r.metric === "do_requests").reduce((n: number, r: any) => n + r.amount, 0);
+  // Every object in memory as it is now (sizes reported, usage sent), then new instances: what a long job meets
+  await c1.hosts.settle();
+  const sizes = Object.fromEntries([...c1.sql.exec("SELECT env, cls, name, bytes FROM app_object WHERE app = 'big'")].map((r: any) => [`${r.env}/${r.cls}/${r.name}`, Number(r.bytes)]));
+  assert.ok(Object.values(sizes).filter((b) => b > 0).length >= 5, JSON.stringify(sizes));
+  (c1.apps as any).writeHeld?.();
+  const before = requests(c1);
+  // (a new instance: it reported no size yet, and no usage for a while)
+  for (const h of c1.hosts.hosts.values()) Object.assign(h, { reportedBytes: -1, lastFlushAt: 0 });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  // Recorded while the job's steps run, not while the test sends what waits (settle: a later report)
+  const record = (c: typeof c1) => {
+    const settle = c.hosts.settle;
+    c.hosts.calls.list.length = 0;
+    c.hosts.settle = async () => {
+      c.hosts.calls.on = false;
+      try {
+        await settle();
+      } finally {
+        c.hosts.calls.on = true;
+      }
+    };
+    return () => {
+      c.hosts.settle = settle;
+      return c.hosts.calls.list.filter((k: string) => /^app(ObjectSize|EdgeReport|ObjectRegister|HostCode|NearCode|ObjectLease)$/.test(k));
+    };
+  };
+  const [done1, done2] = [record(c1), record(c2)];
+  const until = (phase: string) => phase === "after" || phase === "unmark";
+  const { job: jobState } = await runJob(w, { stop: (phase) => until(phase) });
+  const back1 = done1();
+  const back2 = done2();
+  assert.deepEqual(back1, [], "the old company's AppHosts called it back");
+  assert.deepEqual(back2, [], "the new company's AppHosts called it back");
+  assert.ok(until(JSON.parse(jobState.state).phase) || jobState.status === "done", jobState.status + " " + jobState.last_error);
+  // Their usage counted all the same, by the company DOs themselves
+  (c1.apps as any).writeHeld?.();
+  (c2.apps as any).writeHeld?.();
+  assert.ok(requests(c1) > before, `the old company: ${before} -> ${requests(c1)}`);
+  assert.ok(requests(c2) > 0, `the new company: ${requests(c2)}`);
+  // Every object's size there as it was here (the import's answers)
+  const there = Object.fromEntries([...c2.sql.exec("SELECT env, cls, name, bytes FROM app_object WHERE app = 'big'")].map((r: any) => [`${r.env}/${r.cls}/${r.name}`, Number(r.bytes)]));
+  for (const [k, b] of Object.entries(sizes)) if (b > 0) assert.ok(there[k] > 0, `${k}: ${b} here, ${there[k]} there`);
+  const { job: end } = await runJob(w);
+  assert.equal(end.status, "done", end.last_error);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

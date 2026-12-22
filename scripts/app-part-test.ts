@@ -89,7 +89,11 @@ import { build, type Metafile } from "esbuild";
 // its in-process path (apps.ts), the company object's check for its rows in
 // the App Provenance index; the index itself and its page are behind late();
 // measured, 2 KB
-const MAX_FIRST_KB = 1366;
+// 1368: a move's own operations call no company DO back (23 Dec 2026):
+// AppHost.op quiet and registered (serveQuiet, OP_USAGE_HEADER), alarmOp
+// quiet, and the move's port registering, counting and noting from the
+// answers (app-move-steps.ts, apps.ts); measured, 2 KB
+const MAX_FIRST_KB = 1368;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
@@ -102,7 +106,9 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // measured (Open Access +10 on 381).
 // 392: its third money review (21 Dec 2026): the gate's preflight check and
 // the app's Firmkit-* dropped (app-open-gate.ts), 1 KB.
-const MAX_DOOR_KB = 392;
+// 395: a move's own operations call no company DO back (23 Dec 2026):
+// AppHost.op quiet and registered, alarmOp quiet (app-host.ts), 3 KB.
+const MAX_DOOR_KB = 395;
 
 const options = {
   bundle: true,
