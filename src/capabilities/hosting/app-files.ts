@@ -14,12 +14,39 @@
 //   await env.FILES.put("uploads/a.pdf", bytesOrText, { contentType: "application/pdf" });
 //   await env.FILES.put("uploads/b.pdf", request.body, { size: Number(request.headers.get("content-length")) });
 //   await env.FILES.head(path); await env.FILES.list({ prefix: "uploads/", cursor, limit }); await env.FILES.delete(path);
+//
+// Large files from the app's visitors, straight from their browser to R2
+// (never through the app or the Worker; since r43):
+//
+//   const u = await env.FILES.uploadUrl("uploads/v.mp4", { size: 734003200, contentType: "video/mp4" });
+//   // → { url, method: "PUT", headers: { "Content-Type": "video/mp4" }, path, size, expiresAt }
+//   // the browser: fetch(u.url, { method: "PUT", headers: u.headers, body: file })
+//   //   (or XMLHttpRequest for progress; any S3-presigned uploader works)
+//   await env.FILES.confirm("uploads/v.mp4");                // → { path, size }: saved
+//
+// uploadUrl signs one S3 PUT to a staging place: the Content-Type and the
+// size are signed (a PUT with others is refused), valid an hour. A put's
+// limits: up to 5 GB a file for a company with a card, 100 MB and the 100
+// MB of all files without (counted with the valid links not saved yet). confirm
+// copies it to this app's folder of its environment, indexed and billed
+// (storage per MB-day, class A writes: its PUT and copy) as a put; refused (over the
+// quota) confirm throws why. Never confirmed: the cron does it within a
+// few hours (mcp-upload-large.ts). It replaces what the path held, as put
+// does; a PUT after confirm changes nothing. Any origin may PUT (CORS).
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { ScopedFiles, FilesError, type FilesTier, type FilesEnv } from "../files/files";
 import { usageBuffer, companySink, type UsageMetric } from "../../platform/usage";
 import { regionEnv } from "../../platform/region-files";
+import { companyDo } from "../../platform/company-region";
+import type { AppUploadUrl } from "../../mcp/mcp-upload-large";
+
+/** The company DO's methods behind uploadUrl and confirm (company-do.ts) */
+interface AppUploadStub {
+  appUploadUrl(x: { app: string; env: string; path: string; size: number; contentType?: string }): Promise<AppUploadUrl | { error: string; status: number }>;
+  appUploadConfirm(x: { app: string; env: string; path: string }): Promise<{ path: string; size: number } | { error: string; status: number }>;
+}
 
 export interface AppFilesProps {
   companyId: string;
@@ -157,5 +184,33 @@ export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
       await this.pace();
       return this.files().delete(String(path));
     });
+  }
+  /** A signed PUT for a large file from the app's visitors (the top) */
+  async uploadUrl(path: string, options?: { size?: number; contentType?: string }): Promise<AppUploadUrl> {
+    return call(async () => {
+      await this.pace();
+      const out = await this.uploads().appUploadUrl({ ...this.where(), path: String(path), size: Number(options?.size), ...(options?.contentType !== undefined ? { contentType: String(options.contentType) } : {}) });
+      if ("error" in out) throw new FilesError(out.status, out.error);
+      return out;
+    });
+  }
+  /** The file of an uploadUrl, saved: indexed and billed (the top) */
+  async confirm(path: string): Promise<{ path: string; size: number }> {
+    return call(async () => {
+      await this.pace();
+      const out = await this.uploads().appUploadConfirm({ ...this.where(), path: String(path) });
+      if ("error" in out) throw new FilesError(out.status, out.error);
+      return out;
+    });
+  }
+  private where() {
+    const p = (this.ctx.props || {}) as Partial<AppFilesProps>;
+    if (!p.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) throw new FilesError(503, "Files aren't available for this app.");
+    return { app: p.app, env: p.env };
+  }
+  private uploads(): AppUploadStub {
+    const p = (this.ctx.props || {}) as Partial<AppFilesProps>;
+    if (!this.env.COMPANY_DO || !p.companyId) throw new FilesError(503, "Files aren't available here.");
+    return companyDo(this.env as Env & { COMPANY_DO: DurableObjectNamespace }, p.companyId) as unknown as AppUploadStub;
   }
 }

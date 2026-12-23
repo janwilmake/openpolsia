@@ -576,5 +576,70 @@
       "wrapper": "0d80a160291791be24016bdf88013e31e061137c5c5a72c2848a035862ace1d0",
       "helper": null
     }
+  },
+  "r43": {
+    "helper": {
+      "compatibilityDate": "2026-11-01",
+      "mainModule": "__openpolsia_main.js",
+      "modules": [
+        "about/index.html text",
+        "app.js js",
+        "data.json json",
+        "index.html text",
+        "index.js js",
+        "lib.mjs js",
+        "logo.svg text",
+        "notes.md text",
+        "openpolsia.json json",
+        "photo.png text",
+        "style.css text",
+        "tsconfig.json text",
+        "util.js js",
+        "__openpolsia.js js",
+        "__openpolsia_caches.js js",
+        "__openpolsia_main.js js"
+      ],
+      "assets": null,
+      "wrapper": "a8580ae0c4c9827b567b8331e4bac66f5c334782fa2f78a364139d3e7b32e96b",
+      "helper": "e4d436d948e205f99b27b3cbaa3423d7af51f28f235c99e831feae10ba072ff0"
+    },
+    "app": {
+      "compatibilityDate": "2026-11-01",
+      "mainModule": "__openpolsia_main.js",
+      "modules": [
+        "index.js js",
+        "page.html text",
+        "__openpolsia_caches.js js",
+        "__openpolsia_main.js js"
+      ],
+      "assets": null,
+      "wrapper": "70ac3af78f3292824b69d32a1b5afbf4d246228180b0d3ea54d59b4e2466a712",
+      "helper": null
+    },
+    "wrangler": {
+      "compatibilityDate": "2026-11-01",
+      "mainModule": "__openpolsia_main.js",
+      "modules": [
+        "__openpolsia/entry.js js",
+        "public/index.html text",
+        "src/index.js js",
+        "src/util.js js",
+        "wrangler.toml text",
+        "__openpolsia_caches.js js",
+        "__openpolsia_main.js js"
+      ],
+      "assets": {
+        "dir": "public",
+        "binding": "ASSETS",
+        "paths": [
+          "public/app.js",
+          "public/index.html",
+          "public/z.js"
+        ],
+        "notModified": true
+      },
+      "wrapper": "42190e30253005b63597c59f1d93ed2dfd45bedadda442320112c3f69112b40d",
+      "helper": null
+    }
   }
 }

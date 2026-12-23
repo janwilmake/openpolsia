@@ -590,6 +590,18 @@ export class ScopedFiles {
     return r;
   }
 
+  /** The checks of a put of `size` bytes before its link is signed (an
+   *  app's env.FILES.uploadUrl, mcp-upload-large.ts): the path, the type,
+   *  the most a file may be. Today's write (op) and the quota are the
+   *  caller's, after its own checks; adopt counts the quota again at the end. */
+  signable(path: unknown, size: number, contentType?: unknown): { key: string; path: string; contentType: string } {
+    const key = this.key(path);
+    const type = contentTypeFor(String(path), contentType, true);
+    const max = maxFileBytes(this.o.tier);
+    if (size > max) throw tooLargeError(max);
+    return { key, path: key.slice(this.prefix.length), contentType: type };
+  }
+
   /** A file that landed in R2 at this path by a signed link
    *  (mcp-upload-large.ts), not through put: counted and billed as put
    *  counts it. Over the quota or the budget's stop: put's FilesError (the

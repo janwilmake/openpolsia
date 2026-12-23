@@ -82,7 +82,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r42";
+export const RUNTIME_VERSION = "r43";
 
 export * from "./runtime-api";
 import {
@@ -1226,7 +1226,8 @@ function __wsClosed(s) {
   } catch (e) {}
 })();
 /** env.FILES with its calls counted (FILE_OPS_PER_REQUEST): per request
- *  (c fresh per request), or per second in an object (c.window). */
+ *  (c fresh per request), or per second in an object (c.window). Since r43
+ *  also uploadUrl and confirm (app-files.ts). */
 function __cappedFiles(files, c) {
   if (!files || typeof files !== "object" || typeof files.get !== "function") return files;
   const wrap = (name) => (...a) => {
@@ -1240,7 +1241,7 @@ function __cappedFiles(files, c) {
     return files[name](...a);
   };
   const get = wrap("get");
-  return { get: (...a) => get(...a).then(__fileBody), head: wrap("head"), put: wrap("put"), list: wrap("list"), delete: wrap("delete") };
+  return { get: (...a) => get(...a).then(__fileBody), head: wrap("head"), put: wrap("put"), list: wrap("list"), delete: wrap("delete"), uploadUrl: wrap("uploadUrl"), confirm: wrap("confirm") };
 }
 /** A file from env.FILES.get as R2's R2ObjectBody reads (RPC brings only
  *  its body): text(), json(), arrayBuffer(), blob(), bodyUsed. */
