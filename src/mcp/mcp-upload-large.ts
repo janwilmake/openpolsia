@@ -57,12 +57,20 @@
 // copies staging over the path (r2CopyObject: never empty); indexed and
 // billed (ScopedFiles.adopt), then the trash copy counted and listed;
 // saved, then staging deleted. A copy that fails leaves all as it was.
+// The part's trash_id says how far a pass got: "~<id>" the trash copy made,
+// "!<id>" (or "!": nothing was there) the copy over the path begun. A part
+// let go after "!" (refused, discarded, never sent) gets the path back as
+// it was first (undoOverwrite); one changed since keeps its file, and the
+// old one is kept in the trash.
 // Metered: R2's class A writes of each file saved (its PUT, the copy, a
 // trash copy), once. Not there yet: waits for the next /done; at the end
 // "missing", its staging deleted. A file that isn't saved gives back what
 // /sign took of the day's limits for it, on that day. A link whose
 // connection may no longer upload saves nothing at the cron's pass. What a
-// link wrote after the last look goes with its rows (pruneMcpUploads).
+// link wrote after the last look (also to an old URL of a path signed
+// again) goes when the session closes, by listing its staging folder
+// (deleteLinkStaging), again with its rows (pruneMcpUploads), and after a
+// day by the buckets' rule.
 // The company chat gets one note per /done that saved files ("An outside
 // agent (MCP) uploaded 12 files to `videos/`."). Then the session closes.
 
@@ -80,7 +88,7 @@ import { objectUrl, presignUrl, r2CopyObject, r2S3Ready } from "../platform/r2-p
 import { companyDo, companyRegion } from "../platform/company-region";
 import { LARGE_STAGING_FOLDER } from "../platform/region-files";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
-import { REVOKED, cleanFolder, hashOf, isMacFile, linkCaller, relPath, sizeText } from "./mcp-upload";
+import { REVOKED, cleanFolder, deleteLinkStaging, hashOf, isMacFile, linkCaller, relPath, sizeText } from "./mcp-upload";
 import { argsSummary, logMcpCall, redactError } from "./mcp";
 import { emailOf, recordAudit } from "../platform/audit";
 import { readCapped } from "../platform/net-guard";
@@ -285,7 +293,12 @@ export async function sweepLargeUploads(env: Env, max = 50, budgetMs = SWEEP_BUD
     )
       .bind(now - SWEEP_AFTER_MS, start, max)
       .all<{ token_hash: string; grant_id: string; company_id: string }>();
+    let outOfTime = false;
     for (const r of results || []) {
+      if (Date.now() - start >= budgetMs && closed + (results?.indexOf(r) ?? 0) > 0) {
+        outOfTime = true;
+        break;
+      }
       try {
         await env.DB.prepare(`UPDATE mcp_upload SET swept_at = ? WHERE token_hash = ?`).bind(Math.max(now, start), r.token_hash).run();
         // A deleted company's files go with it (files.ts cleanup), its
@@ -307,7 +320,7 @@ export async function sweepLargeUploads(env: Env, max = 50, budgetMs = SWEEP_BUD
         console.error("large upload sweep: session not closed", String((e as Error)?.message || e).slice(0, 200));
       }
     }
-    if ((results?.length ?? 0) < max || Date.now() - start >= budgetMs) break;
+    if (outOfTime || (results?.length ?? 0) < max || Date.now() - start >= budgetMs) break;
   }
   return closed;
 }
@@ -575,7 +588,7 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
     // (never sent; a part not saved for another reason says it)
     missing: parts.filter((p) => p.state === "missing" && (!p.reason || p.reason === NOT_SENT)).map((p) => p.rel),
     refused: parts.filter((p) => p.state === "refused" || (p.state === "missing" && p.reason && p.reason !== NOT_SENT)).map((p) => ({ path: p.rel, reason: String(p.reason) })),
-    trashed: parts.filter((p) => p.trash_id && !p.trash_id.startsWith("~")).map((p) => String(p.trash_id)),
+    trashed: parts.filter((p) => p.trash_id && !p.trash_id.startsWith("~") && !p.trash_id.startsWith("!")).map((p) => String(p.trash_id)),
     ...(pending.size ? { pending: parts.filter((p) => pending.has(p.title)).map((p) => p.rel) } : {}),
     ...(link.session_until ? { sessionUntil: link.session_until } : {}),
     ...(link.closed_at ? { closed: true } : {}),
@@ -631,6 +644,45 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
     await bucket.delete(p.staging_key).catch(() => {});
     if (await move(p, "adopting", state, { reason })) await giveBack(p);
   };
+  /** A part an earlier pass copied over its path ("!<id>": what the path
+   *  held is at that trash key; "!": nothing was there) and then lost:
+   *  the path as it was, before the part is let go. If the path changed
+   *  since (not this link's size), it stays, and the old file is kept in
+   *  the trash so nothing is lost */
+  const undoOverwrite = async (p: PartRow) => {
+    const m = p.trash_id;
+    if (m?.startsWith("~")) {
+      // (a copy of the path's file a dead pass left; the path never changed)
+      await bucket.delete(trashFileKey(d.companyId, m.slice(1))).catch(() => {});
+      await setTrash(p, null);
+      p.trash_id = null;
+      return;
+    }
+    if (!m?.startsWith("!")) return;
+    const id = m.slice(1);
+    const at = await bucket.head(p.r2_key);
+    const ours = !!at && at.size === Number(p.declared);
+    if (id) {
+      const key = trashFileKey(d.companyId, id);
+      const t = await bucket.head(key);
+      if (t && (ours || !at)) {
+        await copyKey(key, p.r2_key);
+        await bucket.delete(key);
+      } else if (t) {
+        const kept: TrashedFile = { id, scope: { kind: "company" }, path: p.title, key, size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
+        await files.keepTrashCopy(kept);
+        addTrash(d.sql, { id, kind: "file", name: trashedFileName(kept), data: { scope: kept.scope, path: kept.path, key, size: kept.size, contentType: kept.contentType }, by: "mcp" });
+        addedTrash++;
+      }
+    } else if (ours) await bucket.delete(p.r2_key);
+    await setTrash(p, null);
+    p.trash_id = null;
+  };
+  /** refuse, after the path is as it was (undoOverwrite) */
+  const letGo = async (p: PartRow, state: "refused" | "missing", reason: string) => {
+    await undoOverwrite(p);
+    await refuse(p, state, reason);
+  };
   /** One object's copy, from one key to another (large ones by R2 itself) */
   const copyKey = async (from: string, to: string) => {
     const o = await bucket.head(from);
@@ -653,22 +705,24 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
     /** The path's file as copied to the trash (not counted yet); madeHere:
      *  by this pass, so it may go if the path never changed */
     let copied: TrashedFile | null = null;
-    let madeHere = false;
-    let overwritten = false;
+    /** earlier: a pass before began the copy over the path; marked: this
+     *  one did (or may have): the mark stays for the next pass */
+    let earlier = false;
+    let marked = false;
     try {
       if (x.discard) {
-        await refuse(p, "missing", x.discard);
+        await letGo(p, "missing", x.discard);
         continue;
       }
       const o = await bucket.head(p.staging_key);
       if (!o) {
-        if (x.final) await refuse(p, "missing", NOT_SENT);
+        if (x.final) await letGo(p, "missing", NOT_SENT);
         else await move(p, "adopting", "signed", { reason: p.reason });
         continue;
       }
       // (R2 keeps a signed length exact: this can't be the link's PUT)
       if (o.size !== Number(p.declared)) {
-        await refuse(p, "refused", `${sizeText(o.size)} arrived, not the ${sizeText(Number(p.declared))} signed for`);
+        await letGo(p, "refused", `${sizeText(o.size)} arrived, not the ${sizeText(Number(p.declared))} signed for`);
         continue;
       }
       // Room for it (put's limits): checked before anything moves
@@ -677,22 +731,28 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
         // A company with a card: kept until the session's end, so a top-up
         // and another /done can still save it
         if (tier === "paid" && !x.final) await move(p, "adopting", "signed", { reason: blockedText(blocked) });
-        else await refuse(p, "refused", blockedText(blocked) + ": deleted");
+        else await letGo(p, "refused", blockedText(blocked) + ": deleted");
         continue;
       }
       const quota = fileQuotaBytes(tier);
       if (quota !== null && (await index.total()) + o.size > quota) {
-        await refuse(p, "refused", `the files of this company would be over ${sizeLabel(quota)}: deleted`);
+        await letGo(p, "refused", `the files of this company would be over ${sizeLabel(quota)}: deleted`);
         continue;
       }
       // 1. What the path holds: a copy in the trash, the path untouched.
       //    "~<id>" while it isn't counted (a pass that died: that copy is
-      //    the path's file as it was, taken again)
-      let trash = p.trash_id;
-      if (trash === null) {
+      //    the path's file as it was, taken again). "!<id>" / "!": an
+      //    earlier pass began the copy over the path (step 2): its copy
+      //    of the path's file is kept, the copy over the path done again
+      const trash = p.trash_id;
+      if (trash?.startsWith("!")) {
+        earlier = true;
+        const id = trash.slice(1);
+        const t = id ? await bucket.head(trashFileKey(d.companyId, id)) : null;
+        if (t) copied = { id, scope: { kind: "company" }, path: p.title, key: trashFileKey(d.companyId, id), size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
+      } else if (trash === null || trash === "") {
         const there = await bucket.head(p.r2_key);
-        if (!there) trash = "";
-        else {
+        if (there) {
           if (!(await reserveDailyAmount(d.db, `mcp_versions:${link.grant_id}`, 1, MCP_VERSIONS_PER_DAY))) {
             await refuse(p, "refused", `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day`);
             continue;
@@ -700,27 +760,27 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
           const id = crypto.randomUUID();
           await setTrash(p, "~" + id);
           copied = await files.copyToTrash(p.title, id, serverCopy);
-          madeHere = !!copied;
-          trash = copied ? "~" + id : "";
         }
-        if (trash === "") await setTrash(p, "");
       } else if (trash.startsWith("~")) {
         const id = trash.slice(1);
         const t = await bucket.head(trashFileKey(d.companyId, id));
         if (t) copied = { id, scope: { kind: "company" }, path: p.title, key: trashFileKey(d.companyId, id), size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
-        else {
-          // (it died before its copy: from the start)
-          copied = await files.copyToTrash(p.title, id, serverCopy);
-          madeHere = !!copied;
-          if (!copied) {
-            trash = "";
-            await setTrash(p, "");
-          }
-        }
+        // (it died before its copy: from the start)
+        else copied = await files.copyToTrash(p.title, id, serverCopy);
       }
-      // 2. R2 copies staging over the path (never empty: the old file until the new one)
-      await r2copy(p.staging_key, p.r2_key);
-      overwritten = true;
+      // 2. R2 copies staging over the path (never empty: the old file until
+      //    the new one). Marked first: a copy whose answer got lost may
+      //    still have been made
+      await setTrash(p, "!" + (copied ? copied.id : ""));
+      marked = true;
+      try {
+        await r2copy(p.staging_key, p.r2_key);
+      } catch (e) {
+        // (not made: the path as it was, so the mark goes again in the catch)
+        const at = await bucket.head(p.r2_key).catch(() => undefined);
+        if (at !== undefined && !(at && at.size === o.size && (!at.etag || !o.etag || at.etag === o.etag))) marked = false;
+        throw e;
+      }
       const now2 = await bucket.head(p.r2_key);
       if (!now2 || now2.size !== o.size) throw new Error("the copy isn't at the path");
       // 3. Counted: the new file, then the trash copy (put's limits on the new one)
@@ -732,8 +792,8 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
         if (copied) {
           await copyKey(copied.key, p.r2_key);
           await bucket.delete(copied.key);
-          await setTrash(p, null);
         } else await bucket.delete(p.r2_key);
+        await setTrash(p, null);
         await refuse(p, "refused", `${e.message.replace(/\.$/, "")}: deleted`);
         continue;
       }
@@ -741,7 +801,7 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
         await files.keepTrashCopy(copied);
         addTrash(d.sql, { id: copied.id, kind: "file", name: trashedFileName(copied), data: { scope: copied.scope, path: copied.path, key: copied.key, size: copied.size, contentType: copied.contentType }, by: "mcp" });
         await setTrash(p, copied.id);
-      }
+      } else await setTrash(p, "");
       // 4. Saved, then its staging goes
       if (await move(p, "adopting", "saved", { size: o.size })) {
         added++;
@@ -753,8 +813,10 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
       // R2 or the index didn't answer: as it was, the next /done (or pass)
       // tries again (a trash copy made before the path changed goes)
       retry = true;
-      if (copied && madeHere && !overwritten) {
-        await bucket.delete(copied.key).catch(() => {});
+      if (!earlier && !marked) {
+        // (the path never changed: its trash copy and any mark go, so the
+        // next pass looks at the path afresh)
+        if (copied) await bucket.delete(copied.key).catch(() => {});
         await setTrash(p, null).catch(() => {});
       }
       await move(p, "adopting", "signed", { reason: p.reason }).catch(() => {});
@@ -780,6 +842,8 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
   if (x.final && !retry) {
     await d.db.prepare(`UPDATE mcp_upload SET closed_at = ? WHERE token_hash = ?`).bind(Date.now(), x.linkHash).run();
     closed = true;
+    // (its URLs have all expired: what a late or re-signed PUT left goes)
+    await deleteLinkStaging(bucket, d.companyId, x.linkHash).catch((e) => console.error("large upload: staging not cleared", String((e as Error)?.message || e).slice(0, 200)));
   }
   return summary(await read(), { added, ...(closed ? { closed: true } : {}) });
 }

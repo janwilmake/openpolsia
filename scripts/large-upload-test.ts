@@ -600,6 +600,71 @@ await test("what the path holds goes to the trash only when its new file is save
   assert.ok(Buffer.from(r2.objects.get("c2/files/tr/small.mp4")!.bytes!).equals(small));
 });
 
+await test("a pass that copied over the path and then failed, then the link let go (revoked, discarded): the path as it was, no copy left anywhere; a copy that failed on an empty path leaves no mark, so a file put there later goes to the trash", async () => {
+  fresh();
+  const files = new ScopedFiles({ bucket: r2 as any, db: DB, companies: COMPANY_DO as any, companyId: "c2", tier: "paid", scope: { kind: "company" } });
+  const original = randomBytes(3 * MB);
+  await files.put("undo/a.bin", original);
+  const a = await uploadLink("c2", { folder: "undo" });
+  const s = await sign(a.url, `${4 * MB} ./a.bin\n${2 * MB} ./b.bin\n`);
+  for (const l of s.put) await s3Put(l[3], { size: l[1] === "a.bin" ? 4 * MB : 2 * MB }, l[2]);
+  const trashKeys = () => [...r2.objects.keys()].filter((k) => k.startsWith("c2/trash/")).length;
+  const keys0 = trashKeys();
+  const total0 = await total("c2");
+  const hash = linkRow(a.url).token_hash;
+  // The index doesn't answer once, after the copy over the path; R2 fails the copy to the empty b.bin
+  const adopt = ScopedFiles.prototype.adopt;
+  let threw = 0;
+  ScopedFiles.prototype.adopt = async function (this: any, ...args: any[]) {
+    if (!threw++) throw new Error("index down");
+    return (adopt as any).apply(this, args);
+  } as any;
+  failCopyTo.add("c2/files/undo/b.bin");
+  try {
+    const d = await finishLargeUpload(depsOf("c2"), { linkHash: hash, final: false });
+    assert.equal(d.saved.length, 0, JSON.stringify(d));
+  } finally {
+    ScopedFiles.prototype.adopt = adopt;
+  }
+  assert.equal(r2.objects.get("c2/files/undo/a.bin")?.size, 4 * MB, "the copy over the path was made");
+  assert.match(String(q(`SELECT trash_id FROM mcp_upload_part WHERE token_hash = ? AND title = 'undo/a.bin'`, hash)[0].trash_id), /^!/);
+  assert.equal(q(`SELECT trash_id FROM mcp_upload_part WHERE token_hash = ? AND title = 'undo/b.bin'`, hash)[0].trash_id, null, "no mark: the path never changed");
+  // Let go (as the cron does for a revoked connection): a.bin as it was
+  await finishLargeUpload(depsOf("c2"), { linkHash: hash, final: true, discard: "the connection that signed it may no longer upload: not saved" });
+  assert.ok(Buffer.from(r2.objects.get("c2/files/undo/a.bin")!.bytes!).equals(original), "the original bytes at the path");
+  assert.equal(trashKeys(), keys0, "no copy left in the trash's keys");
+  assert.equal(([...companyOf("c2").sql.exec("SELECT id FROM trash WHERE name LIKE 'undo/%'")] as any[]).length, 0);
+  assert.equal(await total("c2"), total0, "nothing counted");
+  assert.equal(r2.objects.has("c2/files/undo/b.bin"), false);
+  // b.bin, signed again by a new link, after someone put a file there: that file goes to the trash
+  const b2 = await uploadLink("c2", { folder: "undo" });
+  const s2 = await sign(b2.url, `${2 * MB} ./b.bin\n`);
+  await s3Put(s2.put[0][3], { size: 2 * MB }, s2.put[0][2]);
+  failCopyTo.add("c2/files/undo/b.bin");
+  await done(b2.url);
+  await files.put("undo/b.bin", randomBytes(1 * MB));
+  const d2 = await done(b2.url);
+  assert.match(d2.text, /What these paths held before is in the trash/, d2.text);
+  assert.equal(([...companyOf("c2").sql.exec("SELECT id FROM trash WHERE name = 'undo/b.bin'")] as any[]).length, 1, "the file put there is in the trash");
+});
+
+await test("what a link's PUTs wrote goes when its session closes: also a late PUT to a URL signed again (its old staging key)", async () => {
+  fresh();
+  const a = await uploadLink("c2", { folder: "leak" });
+  const first = await sign(a.url, `${2 * MB} ./c.bin\n`);
+  const again = await sign(a.url, `${2 * MB} ./c.bin\n`);
+  assert.notEqual(stagingOf(first.put[0][3]), stagingOf(again.put[0][3]));
+  await s3Put(again.put[0][3], { size: 2 * MB }, again.put[0][2]);
+  // The old URL still works: a late PUT
+  assert.equal(await s3Put(first.put[0][3], { size: 2 * MB }, first.put[0][2]), 200);
+  const hash = linkRow(a.url).token_hash;
+  const folder = `mcp-large/c2/${hash.slice(0, 16)}/`;
+  assert.ok([...r2.objects.keys()].some((k) => k.startsWith(folder)));
+  const d = await finishLargeUpload(depsOf("c2"), { linkHash: hash, final: true });
+  assert.ok(d.closed && d.saved.length === 1, JSON.stringify(d));
+  assert.deepEqual([...r2.objects.keys()].filter((k) => k.startsWith(folder)), [], "nothing left under the link's staging folder");
+});
+
 await test("/done's time: one pass does what fits (at least one file), the rest is \"pending\" for the next /done; a part a dead pass left is taken by one pass only", async () => {
   fresh();
   const a = await uploadLink("c2", { folder: "slow" });
@@ -757,6 +822,12 @@ await test("the cron: one session that doesn't close doesn't hold up the others;
     r2.head = head as any;
   }
   assert.ok(linkRow(ok.url).closed_at && !linkRow(stuck.url).closed_at);
+  // The run's time is checked per session, not per batch: none left, one done
+  fresh();
+  main.prepare(`UPDATE mcp_upload SET closed_at = 1 WHERE closed_at IS NULL`).run();
+  for (const f of ["t1", "t2", "t3"]) await sign((await uploadLink("c2", { folder: f })).url, `${2 * MB} ./x.bin\n`);
+  await later(SESSION_MS + SWEEP_AFTER_MS + 60_000, async () => assert.equal(await sweepLargeUploads(env, 50, 0), 1, "one session, then the time is up"));
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_upload WHERE closed_at IS NULL AND folder IN ('t1', 't2', 't3')`)[0].n, 2);
   // A big session: PASS_HEADS a pass, the rest at the next
   fresh();
   const big = await uploadLink("c2", { folder: "big-session" });

@@ -32,6 +32,7 @@ export const STAGING_FOLDER = "mcp-staging";
  *  link writes there, /done copies it to its path (mcp-upload-large.ts).
  *  Not under mcp-staging/, whose sweep lists from the start: what is left
  *  of a link goes with its rows (pruneMcpUploads), in every bucket. */
+// (a bucket rule, "expire-mcp-large", deletes what is under it after 1 day)
 export const LARGE_STAGING_FOLDER = "mcp-large";
 
 /** The company a key (or a list's prefix) belongs to, or null. */

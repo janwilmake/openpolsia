@@ -70,7 +70,7 @@ import type { ToolContext } from "./tools/context";
 import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
 import { companyDo } from "../platform/company-region";
-import { filesEverywhere } from "../platform/region-files";
+import { LARGE_STAGING_FOLDER, filesEverywhere } from "../platform/region-files";
 
 /** App folders keep the limits deployApp checks (apps.ts; the larger,
  *  paid size here: deployApp holds a free company to its own). */
@@ -476,8 +476,32 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
 
 /** The daily cron: links a day after they expired (a large upload's
  *  session once it is closed: mcp-upload-large.ts), and their files. */
+/** Everything a large upload link's PUTs may have written: its staging
+ *  folder (a link signed again leaves the old URL working: what a late PUT
+ *  wrote is under it too) */
+export async function deleteLinkStaging(bucket: R2Bucket, companyId: string, linkHash: string): Promise<void> {
+  const prefix = `${LARGE_STAGING_FOLDER}/${companyId}/${linkHash.slice(0, 16)}/`;
+  let cursor: string | undefined;
+  for (let i = 0; i < 100; i++) {
+    const l = await bucket.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+    const keys = l.objects.map((o) => o.key).filter((k) => k.startsWith(prefix));
+    if (keys.length) await bucket.delete(keys);
+    if (!l.truncated) break;
+    cursor = (l as { cursor?: string }).cursor;
+  }
+}
+
 export async function pruneMcpUploads(db: D1Database, files?: R2Bucket): Promise<void> {
-  await db.prepare(`DELETE FROM mcp_upload WHERE expires_at < ? AND (session_until IS NULL OR closed_at IS NOT NULL)`).bind(Date.now() - 86400_000).run();
+  const cutoff = Date.now() - 86400_000;
+  // A large upload link's staging folder, in every region's bucket, first
+  if (files) {
+    const { results } = await db
+      .prepare(`SELECT token_hash, company_id FROM mcp_upload WHERE expires_at < ? AND session_until IS NOT NULL AND closed_at IS NOT NULL LIMIT 2000`)
+      .bind(cutoff)
+      .all<{ token_hash: string; company_id: string }>();
+    for (const r of results || []) for (const b of filesEverywhere(files)) await deleteLinkStaging(b, r.company_id, r.token_hash).catch(() => {});
+  }
+  await db.prepare(`DELETE FROM mcp_upload WHERE expires_at < ? AND (session_until IS NULL OR closed_at IS NOT NULL)`).bind(cutoff).run();
   // A large upload's parts go with their link, and what their links may
   // still have written (a PUT after the last look) with them, in every
   // region's bucket (a company that moved or is gone): never saved
