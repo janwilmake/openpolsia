@@ -914,7 +914,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
-  const next = (i.step === "order" ? `<p class="gpn"><span class="gpc"><a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a></span></p>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
+  const next = (i.step === "order" ? `<div class="gpn"><span class="gpc"><a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a></span></div>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
   const admin = c.role === "owner" || c.role === "admin";
   const own = c.domains
     .map(

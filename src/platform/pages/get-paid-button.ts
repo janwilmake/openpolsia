@@ -22,7 +22,7 @@ export const GET_PAID_BUTTON = `<a class="cta sec" href="${GET_PAID_PATH}">Get p
 /** "This is your Stripe for all…" and the country line, right-aligned: under the head's buttons, or above the Next line */
 export function getPaidLines(c: PayCountry | null, forAll = false): string {
   const lines = [forAll ? FOR_ALL_LINE : "", c ? countryLine(c) : ""].filter(Boolean);
-  return lines.length ? `<p class="gpn">${lines.join("<br>")}</p>` : "";
+  return lines.length ? `<div class="gpn">${lines.join("<br>")}</div>` : "";
 }
 export const GET_PAID_CSS = `.gpc{font-size:12px;color:var(--muted)}.gpc a{color:var(--muted)}.head .gpn{flex-basis:100%;margin:-4px 0 0}
 .gpf{display:grid;gap:12px;justify-items:start;padding:16px 0}.gpf label{display:grid;gap:4px;font-size:13px;color:var(--muted)}

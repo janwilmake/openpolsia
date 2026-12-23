@@ -217,15 +217,15 @@ await test("the dashboard: one Get paid; on the Next line when that is the step,
   const nl = { country: "NL", taken: true };
   const head = dash("form", { country: nl, head: true });
   // The form would be their Stripe for every company they run alone: said above the country line
-  assert.match(dash("form", { country: nl, head: true, forAll: true }), /<\/div><p class="gpn"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><br><span class="gpc">Stripe account in Netherlands/);
-  assert.match(dash("pay", { country: nl, head: false, forAll: true }), /<p class="gpn"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><br><span class="gpc">Stripe account in Netherlands/);
+  assert.match(dash("form", { country: nl, head: true, forAll: true }), /<\/div><div class="gpn"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><br><span class="gpc">Stripe account in Netherlands/);
+  assert.match(dash("pay", { country: nl, head: false, forAll: true }), /<div class="gpn"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><br><span class="gpc">Stripe account in Netherlands/);
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash-get-paid-for-all.html"), dash("form", { country: nl, head: true, forAll: true }));
   assert.equal(count(head), 1);
-  assert.match(head, /<div class="acts"><a class="cta sec" href="\/get-paid">Get paid<\/a>[\s\S]*?<\/div><p class="gpn"><span class="gpc">Stripe account in Netherlands · <a href="\/get-paid\?pick=1">change<\/a><\/span><\/p><\/div>/);
+  assert.match(head, /<div class="acts"><a class="cta sec" href="\/get-paid">Get paid<\/a>[\s\S]*?<\/div><div class="gpn"><span class="gpc">Stripe account in Netherlands · <a href="\/get-paid\?pick=1">change<\/a><\/span><\/div><\/div>/);
   for (const s of ["pay", "payForm"]) {
     const h = dash(s, { country: nl, head: false });
     assert.equal(count(h), 1, s);
-    assert.match(h, /<p class="gpn"><span class="gpc">Stripe account in Netherlands · <a href="\/get-paid\?pick=1">change<\/a><\/span><\/p><div class="next">[\s\S]*href="\/get-paid">(Get paid|Finish it)<\/a>/);
+    assert.match(h, /<div class="gpn"><span class="gpc">Stripe account in Netherlands · <a href="\/get-paid\?pick=1">change<\/a><\/span><\/div><div class="next">[\s\S]*href="\/get-paid">(Get paid|Finish it)<\/a>/);
   }
   // Where they signed up from isn't in Stripe's list: no "Stripe account in Ghana" (there is none), and the way on for a business elsewhere
   const gh = dash("form", { country: { country: "GH", taken: false }, head: true });
