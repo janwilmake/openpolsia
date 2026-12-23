@@ -43,7 +43,8 @@
 // as a put (ScopedFiles.adopt: the quota and the budget's stop) and one
 // class A write metered (a PUT that didn't pass the Worker); larger, or
 // over the quota: deleted and said. Not there yet: waits for the next
-// /done; at the end, "missing". The company chat gets one note per /done
+// /done; at the end, "missing" (what /sign took of the day's limits for it
+// given back). The company chat gets one note per /done
 // that saved files ("An outside agent (MCP) uploaded 12 files to
 // `videos/`."). The cron's pass also looks again at what was saved (a
 // second PUT to a link could have replaced it), then closes the session.
@@ -273,6 +274,7 @@ interface PartRow {
   rel: string;
   r2_key: string;
   declared: number;
+  signed_at: number;
   trash_id: string | null;
   state: "signed" | "saved" | "refused" | "missing";
   size: number | null;
@@ -456,7 +458,7 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
   const link = await d.db.prepare(`SELECT folder, session_until, closed_at FROM mcp_upload WHERE token_hash = ? AND company_id = ?`).bind(x.linkHash, d.companyId).first<{ folder: string; session_until: number | null; closed_at: number | null }>();
   if (!link) return { ...empty, status: 404, error: "Unknown upload link." };
   const folder = cleanFolder(link.folder);
-  const read = async () => ((await d.db.prepare(`SELECT title, rel, r2_key, declared, trash_id, state, size, reason FROM mcp_upload_part WHERE token_hash = ? ORDER BY title`).bind(x.linkHash).all<PartRow>()).results || []) as PartRow[];
+  const read = async () => ((await d.db.prepare(`SELECT title, rel, r2_key, declared, signed_at, trash_id, state, size, reason FROM mcp_upload_part WHERE token_hash = ? ORDER BY title`).bind(x.linkHash).all<PartRow>()).results || []) as PartRow[];
   const summary = (parts: PartRow[], more: Partial<DoneAnswer> = {}): DoneAnswer => ({
     ...empty,
     folder,
@@ -499,7 +501,13 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
           // (deleted meanwhile, by the founder or an app: nothing to bill)
           continue;
         }
-        if (x.final) await set(p, "missing", null, "not sent within the session");
+        if (x.final) {
+          await set(p, "missing", null, "not sent within the session");
+          // What /sign took of the day's limits for it, given back
+          const day = capDay(Number(p.signed_at));
+          await releaseDailyAmount(d.db, `mcp_upload:${d.companyId}`, Number(p.declared), day);
+          if (!(await isPaidCompany(d.db, d.companyId))) await releaseDailyAmount(d.db, `files_write:${d.companyId}`, 1, day);
+        }
         continue;
       }
       if (p.state === "saved" && o.size === Number(p.size)) continue;

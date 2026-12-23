@@ -534,6 +534,21 @@ await test("the cron: a session nobody finished with /done is indexed and billed
   assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_upload_part WHERE token_hash = ?`, row.token_hash)[0].n, 0);
 });
 
+await test("the cron gives back what /sign took of the day's limits for a file that never came (without a card: the 50 MB and the file writes)", async () => {
+  fresh();
+  const a = await uploadLink("c1", { folder: "half" });
+  const s = await sign(a.url, `${5 * MB} ./a.mp4\n${7 * MB} ./b.mp4\n`);
+  assert.equal(s.put.length, 2, s.text);
+  const cap = (kind: string) => Number(q(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`, capDay(), kind)[0]?.n ?? 0);
+  assert.equal(cap("mcp_upload:c1"), 12 * MB);
+  assert.equal(cap("files_write:c1"), 2);
+  await s3Put(s.put.find((l) => l[1] === "a.mp4")![3], { size: 5 * MB }, "video/mp4");
+  main.prepare(`UPDATE mcp_upload SET closed_at = 1 WHERE closed_at IS NULL AND token_hash != ?`).run(linkRow(a.url).token_hash);
+  await later(SESSION_MS + SWEEP_AFTER_MS + 60_000, async () => assert.equal(await sweepLargeUploads(env), 1));
+  assert.equal(cap("mcp_upload:c1"), 5 * MB, "b.mp4's 7 MB given back");
+  assert.equal(cap("files_write:c1"), 1);
+});
+
 await test("the cron's pass looks again at what was saved: a second PUT that grew a file within its signed size is billed by the difference", async () => {
   fresh();
   const a = await uploadLink("c2", { folder: "again" });
