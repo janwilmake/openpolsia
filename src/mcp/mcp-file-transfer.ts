@@ -45,7 +45,7 @@ import { MAX_UPLOAD_BYTES, appImageTooLarge, cleanFolder, isMacFile, planEntry, 
 import { logMcpCall } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpDeps, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
-import { STAGING_FOLDER, filesEverywhere } from "../platform/region-files";
+import { LARGE_STAGING, LARGE_STAGING_MS, STAGING_FOLDER, filesEverywhere } from "../platform/region-files";
 
 export const FILES_EXTENSION = "io.modelcontextprotocol/files";
 export const FILE_TRANSFER_PATH = "/mcp/files/";
@@ -604,7 +604,8 @@ export async function sweepFileTransfers(env: Pick<Env, "DB" | "FILES">, now = D
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
       const r = await bucket.list({ prefix: STAGING_PREFIX, limit: 1000, ...(cursor ? { cursor } : {}) });
-      const old = r.objects.filter((o) => o.uploaded.getTime() < now - STATE_TTL.several - PUT_MS).map((o) => o.key);
+      // (a large upload's staging: kept for its session, region-files.ts)
+      const old = r.objects.filter((o) => o.uploaded.getTime() < now - (LARGE_STAGING.test(o.key) ? LARGE_STAGING_MS : STATE_TTL.several + PUT_MS)).map((o) => o.key);
       if (old.length) await bucket.delete(old);
       if (!r.truncated) break;
       cursor = r.cursor;

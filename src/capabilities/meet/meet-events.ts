@@ -525,10 +525,15 @@ async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
   const u = downloadUrl(f.source_url);
   if (!u) return finish("skipped", "Not a download address we fetch.");
   let res: Response;
+  // (a minute for the answer to start; the body, up to 5 GB, takes its time)
+  const start = new AbortController();
+  const timer = setTimeout(() => start.abort(), 60_000);
   try {
-    res = await (d.fetcher || fetch)(u.toString(), { signal: AbortSignal.timeout(60_000) });
+    res = await (d.fetcher || fetch)(u.toString(), { signal: start.signal });
   } catch {
     return retry("The download didn't start. Trying again later.");
+  } finally {
+    clearTimeout(timer);
   }
   if (GONE.includes(res.status)) return finish("skipped", GONE_NOTE);
   if (!res.ok || !res.body) return retry(`RealtimeKit answered ${res.status}. Trying again later.`);

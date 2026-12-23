@@ -1784,10 +1784,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** ... and /done (or the cron's pass once the session is over): what
    *  landed indexed and billed, or deleted */
-  async mcpUploadDone(x: { linkHash: string; final: boolean }): Promise<DoneAnswer> {
+  async mcpUploadDone(x: { linkHash: string; final: boolean; discard?: string }): Promise<DoneAnswer> {
     await this.regionGate();
     const { finishLargeUpload } = await late();
-    return finishLargeUpload(await this.mcpDeps(), { linkHash: String(x.linkHash), final: x.final === true });
+    return finishLargeUpload(await this.mcpDeps(), { linkHash: String(x.linkHash), final: x.final === true, ...(x.discard ? { discard: String(x.discard).slice(0, 200) } : {}) });
   }
 
   /** The drop zone's replace (uploadFiles, mcp-upload-files.ts), after the

@@ -11,47 +11,60 @@
 //                        put <path> <content-type> <signed url>
 //                        doc <path> document: send with the normal upload
 //                        no  <path> <why not>
-//   (PUT each file to its url: curl -T; the small ones in one .tar.gz to
+//   (PUT each file to its url: curl -T; the "doc" ones in one .tar.gz to
 //   <link> as uploadLink's upload: they may be documents, and only the
 //   normal upload reads them)
-//   POST <link>/done   what landed: indexed and billed, or deleted
+//   POST <link>/done   what landed: saved, indexed and billed, or refused
 //
 // The session: the first /sign that signs a file turns the link into one,
 // SESSION_MS long, for its grant, company and folder (each /sign and /done
 // checks the grant as an upload does: live, its user still the owner). The
 // link's one normal upload works as long. /sign may be called again
-// (batches), up to MAX_SESSION_FILES files a session. A /sign that signs
-// nothing leaves the link as it was.
+// (batches), up to MAX_SESSION_FILES files a session; a list takes twice
+// that, each file past it gets a "no" line. A /sign that signs nothing
+// leaves the link as it was. Two /sign at once are taken one after the
+// other (oneAtATime), so the limits can't be passed together.
 //
-// Per file: today's path rules (relPath, a document title, a file path),
-// not under apps/, and the limits of a file put (files.ts): a company with
-// a card (tier "paid", billed per MB-day) up to R2_PUT_MAX_BYTES a file and
-// no daily cap once it has paid (isPaidCompany, as every upload); refused
-// while its budget stops its files from growing (storageBlocked). Without a
-// card: MAX_FILE_BYTES a file, FILE_FREE_BYTES in all, the daily
-// MCP_UPLOAD_BYTES_PER_DAY and file writes; counted on the declared sizes.
-// A file of a document's size (up to MAX_SAVED_DOC_BYTES) is "doc": the
-// normal upload decides text or binary from its bytes. The link signs the
-// Content-Type (from the name) and the Content-Length (the declared size):
-// R2 refuses a PUT whose signed headers differ (SignatureDoesNotMatch).
-// What the path held goes to the trash first (as an upload replaces a file;
-// a large one is copied by R2 itself: files.ts moveObject's serverCopy).
+// Per file: today's path rules (relPath, a document title, a file path,
+// R2's key length), not under apps/, and the limits of a file put
+// (files.ts): a company with a card (tier "paid", billed per MB-day) up to
+// R2_PUT_MAX_BYTES a file, and no daily cap once it has paid
+// (isPaidCompany, as every upload); refused while its budget stops its
+// files from growing (storageBlocked). Without a card: MAX_FILE_BYTES a
+// file, FILE_FREE_BYTES in all, the daily MCP_UPLOAD_BYTES_PER_DAY and file
+// writes; counted on the declared sizes. A text file of a document's size
+// (up to MAX_SAVED_DOC_BYTES, not an image, video, archive...) is "doc",
+// while the .tar.gz stays under TAR_MAX_BYTES and TAR_MAX_FILES: the normal
+// upload decides text or binary from its bytes; every other file is signed.
+//
+// Each link writes a staging key of its own (mcp-staging/<companyId>/
+// large/..., in the company's region), never the file's path: so what
+// anyone else writes at the path (the founder, an app, an upload) is never
+// touched by a link. The link signs the Content-Type (from the name) and
+// the Content-Length (the declared size): R2 refuses a PUT whose signed
+// headers differ or that adds a header (an x-amz-copy-source too:
+// SignatureDoesNotMatch), so what a link wrote is exactly the declared size.
 //
 // /done (idempotent; and the cron, SWEEP_AFTER_MS past the session's end,
-// so a forgotten /done leaves nothing unindexed or unbilled): R2's head of
-// each signed file; there and at most its declared size: indexed and billed
-// as a put (ScopedFiles.adopt: the quota and the budget's stop) and one
-// class A write metered (a PUT that didn't pass the Worker); larger, or
-// over the quota: deleted and said. Not there yet: waits for the next
-// /done; at the end, "missing" (what /sign took of the day's limits for it
-// given back). The company chat gets one note per /done
-// that saved files ("An outside agent (MCP) uploaded 12 files to
-// `videos/`."). The cron's pass also looks again at what was saved (a
-// second PUT to a link could have replaced it), then closes the session.
+// so a forgotten /done leaves nothing unindexed or unbilled) adopts each
+// part that landed, at most PASS_HEADS a pass: R2's head of its staging
+// (not the declared size: not its link's PUT, deleted); the put's limits
+// (the budget's stop, the quota); what the path holds to the trash (a large
+// one copied by R2 itself: files.ts moveObject's serverCopy); R2 copies
+// staging to the path (r2CopyObject); indexed and billed (ScopedFiles.adopt)
+// and one class A write metered, once (on the state change: two passes at
+// once, one does it); staging deleted. Not there yet: waits for the next
+// /done; at the end "missing", its staging deleted. A file that isn't
+// saved gives back what /sign took of the day's limits for it. A link
+// whose connection may no longer upload saves nothing at the cron's pass.
+// What staging still holds LARGE_STAGING_MS after it was written (a PUT
+// that finished after the last pass) the staging sweep deletes, unsaved.
+// The company chat gets one note per /done that saved files ("An outside
+// agent (MCP) uploaded 12 files to `videos/`."). Then the session closes.
 
 import type { Env } from "../platform/types";
 import { MAX_SAVED_DOC_BYTES, newTitleError } from "../platform/doc-store";
-import { FILE_DAILY_OPS, FilesError, MAX_FILE_BYTES, ScopedFiles, blockedText, filePathError, fileQuotaBytes, forgetObjects, guessContentType, maxFileBytes, sizeLabel, storageBlocked, trashedFileName, type FilesTier } from "../capabilities/files/files";
+import { FILE_DAILY_OPS, FilesError, MAX_FILE_BYTES, MAX_KEY_BYTES, ScopedFiles, blockedText, filePathError, fileQuotaBytes, forgetObjects, guessContentType, maxFileBytes, sizeLabel, storageBlocked, trashedFileName, type FilesTier } from "../capabilities/files/files";
 import { fileIndex } from "../capabilities/files/file-index";
 import { addTrash } from "../platform/trash";
 import { chatNote } from "../platform/chat-note";
@@ -61,6 +74,8 @@ import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmo
 import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
 import { objectUrl, presignUrl, r2CopyObject, r2S3Ready } from "../platform/r2-presign";
 import { companyDo, companyRegion } from "../platform/company-region";
+import { STAGING_FOLDER } from "../platform/region-files";
+import { PLATFORM_DOMAIN } from "../platform/hosts";
 import { REVOKED, cleanFolder, hashOf, isMacFile, linkCaller, relPath, sizeText } from "./mcp-upload";
 import { argsSummary, logMcpCall, redactError } from "./mcp";
 import { emailOf, recordAudit } from "../platform/audit";
@@ -75,6 +90,8 @@ export const MAX_SESSION_FILES = 1000;
 export const MAX_SIGN_BODY = 1024 * 1024;
 export const LARGE_UPLOAD = /^(opup_[A-Za-z0-9_-]{43})\/(sign|done)$/;
 export const DOC_REASON = "document: send with the normal upload";
+/** Objects one /done or cron pass looks at (R2 heads); the rest next time */
+export const PASS_HEADS = 200;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -143,7 +160,7 @@ export interface DoneAnswer {
 /** The company DO's side (company-do.ts) */
 export interface LargeUploadStub {
   mcpUploadSign(caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer>;
-  mcpUploadDone(x: { linkHash: string; final: boolean }): Promise<DoneAnswer>;
+  mcpUploadDone(x: { linkHash: string; final: boolean; discard?: string }): Promise<DoneAnswer>;
 }
 
 const textAnswer = (body: string, status = 200) => new Response(body.endsWith("\n") ? body : body + "\n", { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
@@ -241,24 +258,37 @@ export async function handleLargeUpload(request: Request, env: Env, ctx: Pick<Ex
 }
 
 /** Cron (every 15 minutes): sessions SWEEP_AFTER_MS past their end get
- *  /done's pass in their company's object, then are closed. The number
- *  closed. */
-export async function sweepLargeUploads(env: Env, max = 20): Promise<number> {
+ *  /done's last pass in their company's object, then are closed; the one
+ *  looked at longest ago first (swept_at), so a session that doesn't close
+ *  (R2 down, more than PASS_HEADS files) doesn't hold up the others. A
+ *  link whose connection may no longer upload (revoked, its user no longer
+ *  the owner) saves nothing: its staging is deleted. The number closed. */
+export async function sweepLargeUploads(env: Env, max = 50): Promise<number> {
   if (!env.COMPANY_DO) return 0;
-  const { results } = await env.DB.prepare(`SELECT token_hash, company_id FROM mcp_upload WHERE session_until IS NOT NULL AND closed_at IS NULL AND session_until < ? ORDER BY session_until LIMIT ?`)
-    .bind(Date.now() - SWEEP_AFTER_MS, max)
-    .all<{ token_hash: string; company_id: string }>();
+  const now = Date.now();
+  const { results } = await env.DB.prepare(
+    `SELECT token_hash, grant_id, company_id FROM mcp_upload WHERE session_until IS NOT NULL AND closed_at IS NULL AND session_until < ? ORDER BY COALESCE(swept_at, 0), session_until LIMIT ?`
+  )
+    .bind(now - SWEEP_AFTER_MS, max)
+    .all<{ token_hash: string; grant_id: string; company_id: string }>();
   let closed = 0;
   for (const r of results || []) {
     try {
-      // A deleted company's files go with it (files.ts cleanup): nothing to index
+      await env.DB.prepare(`UPDATE mcp_upload SET swept_at = ? WHERE token_hash = ?`).bind(now, r.token_hash).run();
+      // A deleted company's files go with it (files.ts cleanup), its
+      // staging with the staging sweep (every region's bucket)
       const there = await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(r.company_id).first();
       if (!there) {
-        await env.DB.prepare(`UPDATE mcp_upload SET closed_at = ? WHERE token_hash = ?`).bind(Date.now(), r.token_hash).run();
+        await env.DB.prepare(`UPDATE mcp_upload SET closed_at = ? WHERE token_hash = ?`).bind(now, r.token_hash).run();
         closed++;
         continue;
       }
-      const a = await (companyDo(env as Env & { COMPANY_DO: DurableObjectNamespace }, r.company_id) as unknown as LargeUploadStub).mcpUploadDone({ linkHash: r.token_hash, final: true });
+      const who = await linkCaller(env, r, new URL(`https://${PLATFORM_DOMAIN}/`));
+      const a = await (companyDo(env as Env & { COMPANY_DO: DurableObjectNamespace }, r.company_id) as unknown as LargeUploadStub).mcpUploadDone({
+        linkHash: r.token_hash,
+        final: true,
+        ...(who ? {} : { discard: "the connection that signed it may no longer upload: not saved" })
+      });
       if (a.closed) closed++;
     } catch (e) {
       console.error("large upload sweep: session not closed", String((e as Error)?.message || e).slice(0, 200));
@@ -273,22 +303,48 @@ interface PartRow {
   title: string;
   rel: string;
   r2_key: string;
+  staging_key: string;
   declared: number;
   signed_at: number;
+  valid_until: number;
   trash_id: string | null;
-  state: "signed" | "saved" | "refused" | "missing";
+  state: "signed" | "adopting" | "saved" | "refused" | "missing";
+  claimed_at: number | null;
   size: number | null;
   reason: string | null;
 }
+/** An adopt that died midway (state adopting): taken again after this */
+const ADOPT_STALE_MS = 10 * 60_000;
+/** Text files of a document's size go the normal way (they may be
+ *  documents), as one .tar.gz of at most this much; the rest is signed */
+export const TAR_MAX_BYTES = 20 * 1024 * 1024;
+export const TAR_MAX_FILES = 900;
+/** Types that are never documents: signed at any size */
+const BINARY_TYPE = /^(image|video|audio|font)\/|^application\/(pdf|zip|gzip|x-gzip|x-tar|x-7z-compressed|x-rar-compressed|x-bzip2|wasm|msword|vnd\.)/;
 
 function companyFiles(d: McpDeps, tier: FilesTier): ScopedFiles {
   if (!d.env?.FILES) throw new FilesError(503, "Files aren't available right now.");
   return new ScopedFiles({ bucket: d.env.FILES, db: d.db, companies: d.env.COMPANY_DO, companyId: d.companyId, tier, scope: { kind: "company" }, onSize: (delta) => d.apps?.noteFilesDelta(delta) });
 }
+/** Where a part's link writes: the company's staging, in its region */
+export const stagingKey = (companyId: string, linkHash: string) => `${STAGING_FOLDER}/${companyId}/large/${linkHash.slice(0, 16)}/${crypto.randomUUID()}`;
+/** One /sign at a time in a company's object: the limits checked and
+ *  reserved together (two at once could both pass them) */
+const signing = new Map<string, Promise<unknown>>();
+export function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const run = (signing.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  signing.set(key, tail);
+  void tail.then(() => signing.get(key) === tail && signing.delete(key));
+  return run;
+}
 
 /** /sign in the company DO: each file checked (see the top), the session
- *  started or continued, what the paths held to the trash, the links. */
-export async function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
+ *  started or continued, the links. */
+export function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
+  return oneAtATime(d.companyId, () => signLocked(d, caller, x));
+}
+async function signLocked(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
   const env = d.env;
   if (!env?.FILES || !r2S3Ready(env)) return { status: 503, error: "Large uploads aren't available here: send the files with the normal upload (up to 25 MB).", lines: [] };
   const link = await d.db.prepare(`SELECT folder, replace, expires_at, used_at, session_until, closed_at FROM mcp_upload WHERE token_hash = ? AND company_id = ?`).bind(x.linkHash, d.companyId).first<LinkRow>();
@@ -297,17 +353,24 @@ export async function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHa
   if (link.replace || folder === "apps" || folder.startsWith("apps/")) return { status: 400, error: "Large uploads go to company files, without replace.", lines: [] };
   const tier: FilesTier = d.paid ? "paid" : "free";
   const max = maxFileBytes(tier);
-  const files = companyFiles(d, tier);
   const lines: SignLine[] = [];
   const no = (path: string, reason: string) => lines.push({ path, kind: "no", reason });
   // This session's files so far
-  const parts = new Map(((await d.db.prepare(`SELECT title, declared, state FROM mcp_upload_part WHERE token_hash = ?`).bind(x.linkHash).all<{ title: string; declared: number; state: string }>()).results || []).map((p) => [p.title, p]));
-  const want: { rel: string; title: string; key: string; size: number }[] = [];
+  const parts = new Map(
+    ((await d.db.prepare(`SELECT title, declared, state, size, staging_key FROM mcp_upload_part WHERE token_hash = ?`).bind(x.linkHash).all<{ title: string; declared: number; state: string; size: number | null; staging_key: string }>()).results || []).map((p) => [p.title, p])
+  );
+  const want: { rel: string; title: string; key: string; size: number; again: boolean }[] = [];
   const seen = new Set<string>();
-  for (const f of x.files.slice(0, MAX_SESSION_FILES * 2)) {
+  let tarBytes = 0;
+  let tarFiles = 0;
+  for (const [i, f] of x.files.entries()) {
+    const shown = String(f.path).replace(/^(\.\/)+/, "");
+    if (i >= MAX_SESSION_FILES * 2) {
+      no(shown.slice(0, 300), `the list takes at most ${MAX_SESSION_FILES * 2} files: send the rest in another list`);
+      continue;
+    }
     const r = relPath(f.path);
     if (r === null) continue;
-    const shown = f.path.replace(/^(\.\/)+/, "");
     if (typeof r !== "string") {
       no(shown.slice(0, 300), r.reason);
       continue;
@@ -337,7 +400,16 @@ export async function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHa
       no(shown, "no size");
       continue;
     }
-    if (f.size <= MAX_SAVED_DOC_BYTES) {
+    const had = parts.get(title);
+    if (had?.state === "saved" && Number(had.size) === f.size) {
+      no(shown, "already saved in this session");
+      continue;
+    }
+    // Text of a document's size: the normal upload (it may be a document),
+    // as long as that one .tar.gz stays small; anything else is signed
+    if (f.size <= MAX_SAVED_DOC_BYTES && !BINARY_TYPE.test(guessContentType(title)) && tarBytes + f.size <= TAR_MAX_BYTES && tarFiles < TAR_MAX_FILES) {
+      tarBytes += f.size;
+      tarFiles++;
       lines.push({ path: shown, kind: "doc", reason: DOC_REASON });
       continue;
     }
@@ -346,15 +418,21 @@ export async function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHa
       no(shown, fileBad.replace(/\.$/, ""));
       continue;
     }
+    const key = `${d.companyId}/files/${title}`;
+    if (new TextEncoder().encode(key).byteLength > MAX_KEY_BYTES) {
+      no(shown, "the path is too long (letters outside A-Z count more)");
+      continue;
+    }
     if (f.size > max) {
       no(shown, `${sizeLabel(f.size)}: a file can be at most ${sizeLabel(max)}${tier === "free" ? ` for a company without a card (with one: ${sizeLabel(maxFileBytes("paid"))})` : " (R2's largest single upload)"}`);
       continue;
     }
-    if (!parts.has(title) && parts.size + want.length >= MAX_SESSION_FILES) {
+    if (!had && parts.size + want.length >= MAX_SESSION_FILES) {
       no(shown, `a session takes at most ${MAX_SESSION_FILES} files: get a new link with uploadLink for the rest`);
       continue;
     }
-    want.push({ rel: shown, title, key: `${d.companyId}/files/${title}`, size: f.size });
+    // (signed before and not here yet: its limits were taken then)
+    want.push({ rel: shown, title, key, size: f.size, again: had?.state === "signed" && Number(had.declared) >= f.size });
   }
   const refuseAll = (reason: string) => {
     for (const w of want) no(w.rel, reason);
@@ -372,7 +450,7 @@ export async function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHa
   const quota = fileQuotaBytes(tier);
   if (quota !== null) {
     let used = await fileIndex({ DB: d.db, COMPANY_DO: env.COMPANY_DO }, d.companyId).total();
-    for (const [t, p] of parts) if (p.state === "signed" && !seen.has(t)) used += Number(p.declared);
+    for (const [t, p] of parts) if (p.state === "signed" && !want.some((w) => w.title === t)) used += Number(p.declared);
     for (const w of [...want]) {
       if (used + w.size <= quota) {
         used += w.size;
@@ -385,88 +463,88 @@ export async function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHa
   }
   const paid = await isPaidCompany(d.db, d.companyId);
   const day = capDay();
-  const total = want.reduce((n, w) => n + w.size, 0);
+  const fresh = want.filter((w) => !w.again);
+  const total = fresh.reduce((n, w) => n + w.size, 0);
   if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, paid), day))) {
     refuseAll(`this company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / 1024 / 1024} MB today (UTC).${payLifts(caller.origin, caller.chatgpt)}`.trim());
     return answer();
   }
   const writes = FILE_DAILY_OPS[tier].write;
-  if (!paid && !(await reserveDailyAmount(d.db, `files_write:${d.companyId}`, want.length, writes, day))) {
+  if (!paid && !(await reserveDailyAmount(d.db, `files_write:${d.companyId}`, fresh.length, writes, day))) {
     await releaseDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, day);
     refuseAll(`the daily limit of ${writes} file writes would be passed. Try again tomorrow.${payLifts(caller.origin, caller.chatgpt)}`);
     return answer();
   }
+  /** What a file that isn't signed after all took of the day's limits, back */
+  const giveBack = async (w: (typeof want)[number]) => {
+    if (w.again) return;
+    await releaseDailyAmount(d.db, `mcp_upload:${d.companyId}`, w.size, day);
+    if (!paid) await releaseDailyAmount(d.db, `files_write:${d.companyId}`, 1, day);
+  };
 
-  // The session: started by the first /sign that signs a file, atomic (of
-  // two at once on a fresh link, one starts it; both then sign in it)
+  // The links first (nothing changes yet): to staging keys, until the
+  // session's end (a fresh link's: from now)
   const now = Date.now();
-  let until = link.session_until;
-  if (!until) {
-    const start = now + SESSION_MS;
-    await d.db.prepare(`UPDATE mcp_upload SET session_until = ?1, expires_at = ?1 WHERE token_hash = ?2 AND session_until IS NULL AND used_at IS NULL AND expires_at > ?3`).bind(start, x.linkHash, now).run();
-    until = (await d.db.prepare(`SELECT session_until FROM mcp_upload WHERE token_hash = ?`).bind(x.linkHash).first<{ session_until: number | null }>())?.session_until ?? null;
-  }
-  const seconds = until ? Math.floor((until - now) / 1000) : 0;
-  if (!until || seconds < 60) {
-    await releaseDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, day);
-    if (!paid) await releaseDailyAmount(d.db, `files_write:${d.companyId}`, want.length, day);
-    return { status: 410, error: "This upload link was used or expired: get a new one with uploadLink.", lines: [] };
-  }
-
+  const until0 = link.session_until ?? now + SESSION_MS;
   const region = await companyRegion(env, d.companyId);
-  const serverCopy = { minBytes: MAX_FILE_BYTES, copy: (from: string, to: string) => r2CopyObject(env, region, from, to) };
-  let trashed = 0;
+  const signed: { w: (typeof want)[number]; staging: string; type: string; url: string }[] = [];
   for (const w of want) {
     try {
-      // What the path holds goes to the trash first (not this session's
-      // own earlier upload of it: that is replaced, and /done counts it again)
-      let trashId: string | null = null;
-      if (!parts.has(w.title) && (await env.FILES.head(w.key))) {
-        if (!(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
-          no(w.rel, `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day`);
-          continue;
-        }
-        const f = await files.trash(w.title, crypto.randomUUID(), serverCopy);
-        if (f) {
-          trashId = addTrash(d.sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }, by: "mcp" }).id;
-          trashed++;
-        }
-      }
+      const staging = stagingKey(d.companyId, x.linkHash);
       const type = guessContentType(w.title);
-      const url = await presignUrl({ method: "PUT", url: objectUrl(env, region, w.key), accessKeyId: env.R2_ACCESS_KEY_ID!, secretAccessKey: env.R2_SECRET_ACCESS_KEY!, expires: seconds, headers: { "content-type": type, "content-length": String(w.size) } });
-      await d.db
-        .prepare(
-          `INSERT INTO mcp_upload_part (token_hash, title, rel, r2_key, declared, signed_at, trash_id, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'signed')
-           ON CONFLICT(token_hash, title) DO UPDATE SET rel = ?3, declared = ?5, signed_at = ?6, trash_id = COALESCE(trash_id, ?7), state = 'signed', size = NULL, reason = NULL`
-        )
-        .bind(x.linkHash, w.title, w.rel, w.key, w.size, now, trashId)
-        .run();
-      parts.set(w.title, { title: w.title, declared: w.size, state: "signed" });
-      lines.push({ path: w.rel, kind: "put", type, url });
+      const seconds = Math.floor((until0 - now) / 1000);
+      if (seconds < 60) throw new FilesError(410, "the session is over: get a new link with uploadLink");
+      const url = await presignUrl({ method: "PUT", url: objectUrl(env, region, staging), accessKeyId: env.R2_ACCESS_KEY_ID!, secretAccessKey: env.R2_SECRET_ACCESS_KEY!, expires: seconds, headers: { "content-type": type, "content-length": String(w.size) } });
+      signed.push({ w, staging, type, url });
     } catch (e) {
-      const msg = e instanceof FilesError ? e.message : `it couldn't be signed (${String((e as Error)?.message || e).slice(0, 120)})`;
-      no(w.rel, msg.replace(/\.$/, ""));
+      await giveBack(w);
+      no(w.rel, (e instanceof FilesError ? e.message : `it couldn't be signed (${String((e as Error)?.message || e).slice(0, 120)})`).replace(/\.$/, ""));
     }
   }
-  if (trashed) d.onDataChange?.("trash");
+  if (!signed.length) return answer();
+  // The session: started by the first /sign that signs a file
+  let until = link.session_until;
+  if (!until) {
+    await d.db.prepare(`UPDATE mcp_upload SET session_until = ?1, expires_at = ?1 WHERE token_hash = ?2 AND session_until IS NULL AND used_at IS NULL AND expires_at > ?3`).bind(until0, x.linkHash, now).run();
+    until = (await d.db.prepare(`SELECT session_until FROM mcp_upload WHERE token_hash = ?`).bind(x.linkHash).first<{ session_until: number | null }>())?.session_until ?? null;
+  }
+  if (!until || until <= now) {
+    for (const s of signed) await giveBack(s.w);
+    return { status: 410, error: "This upload link was used or expired: get a new one with uploadLink.", lines: [] };
+  }
+  for (const s of signed) {
+    const before = parts.get(s.w.title);
+    await d.db
+      .prepare(
+        `INSERT INTO mcp_upload_part (token_hash, title, rel, r2_key, staging_key, declared, signed_at, valid_until, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'signed')
+         ON CONFLICT(token_hash, title) DO UPDATE SET rel = ?3, staging_key = ?5, declared = ?6, signed_at = ?7, valid_until = ?8, state = 'signed', trash_id = NULL, claimed_at = NULL, size = NULL, reason = NULL`
+      )
+      .bind(x.linkHash, s.w.title, s.w.rel, s.w.key, s.staging, s.w.size, now, Math.min(until, until0))
+      .run();
+    // (its earlier link's staging, if that one was sent: not this file any more)
+    if (before?.staging_key) await env.FILES.delete(before.staging_key).catch(() => {});
+    lines.push({ path: s.w.rel, kind: "put", type: s.type, url: s.url });
+  }
   return answer(until);
 }
 
-/** /done in the company DO (and the cron's pass: final). See the top. */
-export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final: boolean }): Promise<DoneAnswer> {
+/** /done in the company DO (and the cron's pass: final; discard: the
+ *  connection or the company is gone, so what waits in staging is deleted,
+ *  never saved). See the top. */
+export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final: boolean; discard?: string }): Promise<DoneAnswer> {
   const empty: DoneAnswer = { status: 200, saved: [], waiting: [], missing: [], refused: [], trashed: [] };
-  const link = await d.db.prepare(`SELECT folder, session_until, closed_at FROM mcp_upload WHERE token_hash = ? AND company_id = ?`).bind(x.linkHash, d.companyId).first<{ folder: string; session_until: number | null; closed_at: number | null }>();
+  const link = await d.db.prepare(`SELECT grant_id, folder, session_until, closed_at FROM mcp_upload WHERE token_hash = ? AND company_id = ?`).bind(x.linkHash, d.companyId).first<{ grant_id: string; folder: string; session_until: number | null; closed_at: number | null }>();
   if (!link) return { ...empty, status: 404, error: "Unknown upload link." };
   const folder = cleanFolder(link.folder);
-  const read = async () => ((await d.db.prepare(`SELECT title, rel, r2_key, declared, signed_at, trash_id, state, size, reason FROM mcp_upload_part WHERE token_hash = ? ORDER BY title`).bind(x.linkHash).all<PartRow>()).results || []) as PartRow[];
+  const read = async () => ((await d.db.prepare(`SELECT * FROM mcp_upload_part WHERE token_hash = ? ORDER BY title`).bind(x.linkHash).all<PartRow>()).results || []) as PartRow[];
   const summary = (parts: PartRow[], more: Partial<DoneAnswer> = {}): DoneAnswer => ({
     ...empty,
     folder,
     saved: parts.filter((p) => p.state === "saved").map((p) => ({ path: p.rel, bytes: Number(p.size) })),
-    waiting: parts.filter((p) => p.state === "signed").map((p) => ({ path: p.rel, ...(p.reason ? { reason: p.reason } : {}) })),
+    waiting: parts.filter((p) => p.state === "signed" || p.state === "adopting").map((p) => ({ path: p.rel, ...(p.reason ? { reason: p.reason } : {}) })),
     missing: parts.filter((p) => p.state === "missing").map((p) => p.rel),
     refused: parts.filter((p) => p.state === "refused").map((p) => ({ path: p.rel, reason: String(p.reason) })),
-    trashed: parts.filter((p) => p.trash_id).map((p) => String(p.trash_id)),
+    trashed: parts.filter((p) => p.state === "saved" && p.trash_id).map((p) => String(p.trash_id)),
     ...(link.session_until ? { sessionUntil: link.session_until } : {}),
     ...(link.closed_at ? { closed: true } : {}),
     ...more
@@ -478,76 +556,113 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
   const tier: FilesTier = d.paid ? "paid" : "free";
   const files = companyFiles(d, tier);
   const index = fileIndex({ DB: d.db, COMPANY_DO: env.COMPANY_DO }, d.companyId);
+  const region = await companyRegion(env, d.companyId);
+  const serverCopy = { minBytes: MAX_FILE_BYTES, copy: (from: string, to: string) => r2CopyObject(env, region, from, to) };
   const parts = await read();
-  const set = (p: PartRow, state: PartRow["state"], size: number | null, reason: string | null) =>
-    d.db.prepare(`UPDATE mcp_upload_part SET state = ?, size = ?, reason = ? WHERE token_hash = ? AND title = ?`).bind(state, size, reason, x.linkHash, p.title).run();
-  /** An object that may not stay: deleted, with its row (and its bytes off the bill) */
-  const drop = async (p: PartRow) => {
-    await bucket.delete(p.r2_key);
-    const n = await forgetObjects(index, [p.r2_key]);
-    if (n) d.apps?.noteFilesDelta(-n);
-  };
   let added = 0;
-  let landed = 0;
   let addedTrash = 0;
   let retry = false;
-  for (const p of parts) {
-    // (the last pass looks again at what was saved: a second PUT to its link)
-    if (!(p.state === "signed" || (x.final && p.state === "saved"))) continue;
+  const now = Date.now();
+  /** A part's state from what it was (of two passes at once, one does it) */
+  const move = async (p: PartRow, from: PartRow["state"], to: PartRow["state"], o: { size?: number; reason?: string | null; trash?: string | null } = {}) =>
+    Number(
+      (
+        await d.db
+          .prepare(`UPDATE mcp_upload_part SET state = ?1, size = ?2, reason = ?3, trash_id = COALESCE(?4, trash_id), claimed_at = ?5 WHERE token_hash = ?6 AND title = ?7 AND state = ?8`)
+          .bind(to, o.size ?? null, o.reason ?? null, o.trash ?? null, to === "adopting" ? now : null, x.linkHash, p.title, from)
+          .run()
+      ).meta?.changes ?? 1
+    ) > 0;
+  /** What /sign took of the day's limits for it, given back */
+  const giveBack = async (p: PartRow) => {
+    const day = capDay(Number(p.signed_at));
+    await releaseDailyAmount(d.db, `mcp_upload:${d.companyId}`, Number(p.declared), day);
+    if (!(await isPaidCompany(d.db, d.companyId))) await releaseDailyAmount(d.db, `files_write:${d.companyId}`, 1, day);
+  };
+  /** Not saved: its staging deleted (never the path's own file), its limits back */
+  const refuse = async (p: PartRow, state: "refused" | "missing", reason: string) => {
+    await bucket.delete(p.staging_key).catch(() => {});
+    if (await move(p, "adopting", state, { reason })) await giveBack(p);
+  };
+  // At most PASS_HEADS a pass; an adopt that died midway is taken again
+  const todo = parts.filter((p) => p.state === "signed" || (p.state === "adopting" && Number(p.claimed_at) < now - ADOPT_STALE_MS));
+  if (todo.length > PASS_HEADS) retry = true;
+  for (const p of todo.slice(0, PASS_HEADS)) {
+    // This pass's, or another's
+    if (!(await move(p, p.state, "adopting"))) continue;
     try {
-      const o = await bucket.head(p.r2_key);
+      if (x.discard) {
+        await refuse(p, "missing", x.discard);
+        continue;
+      }
+      const o = await bucket.head(p.staging_key);
       if (!o) {
-        if (p.state === "saved") {
-          // (deleted meanwhile, by the founder or an app: nothing to bill)
-          continue;
-        }
-        if (x.final) {
-          await set(p, "missing", null, "not sent within the session");
-          // What /sign took of the day's limits for it, given back
-          const day = capDay(Number(p.signed_at));
-          await releaseDailyAmount(d.db, `mcp_upload:${d.companyId}`, Number(p.declared), day);
-          if (!(await isPaidCompany(d.db, d.companyId))) await releaseDailyAmount(d.db, `files_write:${d.companyId}`, 1, day);
-        }
+        if (x.final) await refuse(p, "missing", "not sent within the session");
+        else await move(p, "adopting", "signed", { reason: p.reason });
         continue;
       }
-      if (p.state === "saved" && o.size === Number(p.size)) continue;
-      landed++;
-      if (o.size > Number(p.declared)) {
-        await drop(p);
-        await set(p, "refused", null, `${sizeText(o.size)} arrived, more than the ${sizeText(Number(p.declared))} signed for: deleted`);
+      // (R2 keeps a signed length exact: this can't be the link's PUT)
+      if (o.size !== Number(p.declared)) {
+        await refuse(p, "refused", `${sizeText(o.size)} arrived, not the ${sizeText(Number(p.declared))} signed for`);
         continue;
       }
+      // Room for it (put's limits): checked before the path's file moves
+      const blocked = await storageBlocked(d.db, d.companyId);
+      if (blocked) {
+        // A company with a card: kept until the session's end, so a top-up
+        // and another /done can still save it
+        if (tier === "paid" && !x.final) await move(p, "adopting", "signed", { reason: blockedText(blocked) });
+        else await refuse(p, "refused", blockedText(blocked) + ": deleted");
+        continue;
+      }
+      const quota = fileQuotaBytes(tier);
+      if (quota !== null && (await index.total()) + o.size > quota) {
+        await refuse(p, "refused", `the files of this company would be over ${sizeLabel(quota)}: deleted`);
+        continue;
+      }
+      // What the path holds goes to the trash (once: '' when nothing)
+      let trash = p.trash_id;
+      if (trash === null) {
+        trash = "";
+        if (await bucket.head(p.r2_key)) {
+          if (!(await reserveDailyAmount(d.db, `mcp_versions:${link.grant_id}`, 1, MCP_VERSIONS_PER_DAY))) {
+            await refuse(p, "refused", `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day`);
+            continue;
+          }
+          const f = await files.trash(p.title, crypto.randomUUID(), serverCopy);
+          if (f) trash = addTrash(d.sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }, by: "mcp" }).id;
+        }
+        await d.db.prepare(`UPDATE mcp_upload_part SET trash_id = ? WHERE token_hash = ? AND title = ?`).bind(trash, x.linkHash, p.title).run();
+      }
+      // R2 copies it to its path (never through here), then it is counted
+      await r2CopyObject(env, region, p.staging_key, p.r2_key);
       try {
         await files.adopt(p.title, o.size);
       } catch (e) {
-        if (!(e instanceof FilesError)) throw e;
-        // The budget stopped the files growing: kept until the session's
-        // end, so a top-up and another /done can still save it
-        if (e.status === 507 && tier === "paid" && !x.final) {
-          if (p.state === "signed") await set(p, "signed", null, e.message);
-          continue;
-        }
-        if (e.status === 503) throw e;
-        await drop(p);
-        await set(p, "refused", null, `${e.message.replace(/\.$/, "")}: deleted`);
+        if (!(e instanceof FilesError) || e.status === 503) throw e;
+        // (room went meanwhile: the copy, ours, goes; the earlier file stays in the trash)
+        await bucket.delete(p.r2_key);
+        await refuse(p, "refused", `${e.message.replace(/\.$/, "")}: deleted${trash ? " (what the path held is in the trash)" : ""}`);
         continue;
       }
-      if (p.state === "signed") {
+      await bucket.delete(p.staging_key);
+      if (await move(p, "adopting", "saved", { size: o.size })) {
         added++;
-        if (p.trash_id) addedTrash++;
+        if (trash) addedTrash++;
       }
-      await set(p, "saved", o.size, null);
     } catch (e) {
       // R2 or the index didn't answer: the next /done (or pass) tries again
       retry = true;
-      console.error("large upload: not looked at", String((e as Error)?.message || e).slice(0, 200));
+      await move(p, "adopting", "signed", { reason: p.reason }).catch(() => {});
+      console.error("large upload: not adopted", String((e as Error)?.message || e).slice(0, 200));
     }
   }
-  // Each PUT that landed: one class A write, as an app's env.FILES.put is
-  // metered (app-files.ts); it never passed the Worker
-  if (landed) {
+  if (addedTrash) d.onDataChange?.("trash");
+  // Each file saved: one class A write, as an app's env.FILES.put is
+  // metered (app-files.ts); its PUT never passed the Worker
+  if (added) {
     try {
-      await d.apps?.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { r2_class_a: landed } }] } as any);
+      await d.apps?.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { r2_class_a: added } }] } as any);
     } catch (e) {
       console.error("large upload: writes not metered", String((e as Error)?.message || e).slice(0, 200));
     }
@@ -572,10 +687,11 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
  *  with spaces; no file of its own (the list stays in a variable). */
 export function largeUploadCommand(link: string): string {
   return [
-    `cd <your folder> && L='${link}'`,
+    `cd '<your folder>' && { L='${link}'`,
     `S=$(find . -type f ! -name .DS_Store ! -name '._*' -exec wc -c {} + | curl -sS --data-binary @- "$L/sign")`,
-    `printf '%s\\n' "$S" | grep '^put' | cut -f2- | tr '\\t\\n' '\\000\\000' | xargs -0 -n 3 -P 4 sh -c 'curl -sSf -o /dev/null -H "Content-Type: $1" -T "$0" "$2" || echo "failed: $0"'`,
+    `printf '%s\\n' "$S" | grep '^put' | cut -f2- | tr '\\t\\n' '\\000\\000' | xargs -0 -r -n 3 -P 4 sh -c 'curl -sSf -o /dev/null -H "Content-Type: $1" -T "$0" "$2" || echo "failed: $0"'`,
     `if printf '%s\\n' "$S" | grep -q '^doc'; then printf '%s\\n' "$S" | grep '^doc' | cut -f2 | tr '\\n' '\\000' | COPYFILE_DISABLE=1 tar czf - --null -T - | curl -sS -T - "$L"; echo; fi`,
-    `printf '%s\\n' "$S" | grep -E '^(no|error)' | cut -f2-; curl -sS -X POST "$L/done"`
+    `printf '%s\\n' "$S" | grep -E '^(no|error)' | cut -f2-`,
+    `if printf '%s\\n' "$S" | grep -q '^put'; then curl -sS -X POST "$L/done"; fi; }`
   ].join("; ");
 }

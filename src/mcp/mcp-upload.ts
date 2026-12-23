@@ -166,7 +166,7 @@ export function uploadLinkTool(ctx: ToolContext) {
         ...(large
           ? {
               largeFiles: largeUploadCommand(link),
-              largeNote: `Files over ${MAX_UPLOAD_BYTES / MB} MB, or very many: largeFiles instead, one shell command run in the folder. Each file goes straight to storage (up to ${sizeLabel(maxFileBytes("paid"))} a file with a card, ${sizeLabel(MAX_FILE_BYTES)} without), the small ones as one .tar.gz to this link, then it says what was saved. Its links work ${SESSION_MS / 3600_000} hours.`
+              largeNote: `Files over ${MAX_UPLOAD_BYTES / MB} MB, or very many: largeFiles instead, one shell command (your folder's path in place of <your folder>). Each file goes straight to storage (up to ${sizeLabel(maxFileBytes("paid"))} a file with a card, ${sizeLabel(MAX_FILE_BYTES)} without), small text files as one .tar.gz to this link (they may be documents), then it says what was saved. Its links work ${SESSION_MS / 3600_000} hours.`
             }
           : {}),
         note: `${once} On macOS, COPYFILE_DISABLE=1 before tar leaves out the ._ files.${replace ? "" : " A file sent without ?path= must be a .tar.gz."}`

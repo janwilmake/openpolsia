@@ -57,7 +57,7 @@ export async function presignUrl(p: Presign): Promise<string> {
   const u = new URL(p.url);
   const region = p.region ?? "auto";
   const service = p.service ?? "s3";
-  const amzDate = (p.now ?? new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const amzDate = (p.now ?? new Date(Date.now())).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   const day = amzDate.slice(0, 8);
   const scope = `${day}/${region}/${service}/aws4_request`;
   const headers = new Map<string, string>([["host", u.host]]);

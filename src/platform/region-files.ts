@@ -27,6 +27,12 @@ const COMPANY_ID = /^[A-Za-z0-9_-]{1,80}$/;
 /** Platform prefixes: never a company's id */
 const NO_COMPANY = new Set(["account-exports", "status"]);
 export const STAGING_FOLDER = "mcp-staging";
+/** Large uploads' staging (mcp-staging/<companyId>/large/...): a signed link
+ *  writes there, /done copies it to its path. Its links work 6 hours and
+ *  the last look is 2 hours later (mcp-upload-large.ts), so the staging
+ *  sweep leaves it this long; what is left then was never saved. */
+export const LARGE_STAGING = /^mcp-staging\/[^/]+\/large\//;
+export const LARGE_STAGING_MS = 12 * 3600_000;
 
 /** The company a key (or a list's prefix) belongs to, or null. */
 export function companyOfR2Key(key: string): string | null {
