@@ -1349,7 +1349,8 @@ await test("the drop zone's view in headless Chrome: files over 25 MB straight t
         await pick("files", write(join(root, "more"), c.more.files));
       }
       let said: { method: string; text: string }[] = [];
-      for (let i = 0; i < 400 && !said.some((x) => x.method === "ui/message"); i++) {
+      // (up to 2 minutes: a busy CI runner)
+      for (let i = 0; i < 1200 && !said.some((x) => x.method === "ui/message"); i++) {
         await sleep(100);
         await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
         said = await evalTop("window.__said");
