@@ -410,7 +410,7 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/phone": phonePage(),
   // "Where are you stuck?": the stops, with the fix per AI and a text for an admin (help.ts)
   "/help": helpPage(FOOTER),
-  // OpenPolsia next to Polsia, Lovable and Base44, for who searches them (alternatives.ts)
+  // OpenPolsia next to Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44, for who searches them (alternatives.ts)
   ...alternativesPages(FOOTER),
   // "Can Claude build my website, put it on my domain and take payments?": three ways, two without us (claude-website.ts)
   "/can-claude-build-a-website": claudeWebsitePage(FOOTER),
@@ -515,7 +515,7 @@ export function llmsTxt(origin: string): string {
 - Prices: ${SEO_HOME}/pricing
 - Docs: ${SEO_HOME}/docs
 - Stuck, or an admin has to allow it: ${SEO_HOME}/help
-- Compared with Polsia, Lovable and Base44: ${SEO_HOME}/alternatives
+- Compared with Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44: ${SEO_HOME}/alternatives
 - Security: ${SEO_HOME}/security
 - Moving from Cloudflare: ${SEO_HOME}/cloudflare
 - Source: ${BRANDS.openpolsia.repo}
