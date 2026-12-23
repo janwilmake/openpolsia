@@ -13,16 +13,15 @@ export const en = {
     description: "Website, email, payments and customers, from the AI you already use.",
     h1: "AI that runs your company *while you sleep*",
     sub: "Works with your {grokBot} or {claude}. Ready in minutes.",
-    // The field's label (LinkedIn first); an email address typed in it: refused, no way on with it (pages/join.ts)
-    url: "Your website or social URL (e.g. LinkedIn)",
+    // The field's label (socials first: most founders have socials, not a real website; Jan 23 Dec); an email address typed in it: refused, no way on with it (pages/join.ts)
+    url: "Your Instagram, LinkedIn or TikTok (or website)",
     isEmail: "We need a website or social, no email",
     phName: "yourname",
-    noBiz: "No website or business yet? Start with an idea.",
     cta: "GO",
     // start: the phone's sticky button (pages/join.ts stickyStart), back to the field; startNote: under the field, no time asked here
     start: "Start",
     startNote: "Sign in, and your AI shows where it can help your business most.",
-    badUrl: "Your website or a social media profile, like linkedin.com/in/yourname or example.com.",
+    badUrl: "A social media profile like instagram.com/yourname or linkedin.com/in/yourname, or your website.",
     thanksTitle: "You're on the waiting list.",
     thanks: "We'll onboard people gradually and email you when it's your turn.",
     thanksIdea: "Got an idea? Once you're in, just tell your AI and it builds it.",

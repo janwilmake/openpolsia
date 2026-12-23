@@ -311,15 +311,17 @@ await test("landing: one promise, the AIs, the website field (then the interview
   // One button, and Start in the bar a phone keeps at the bottom once it scrolled out of view (Matt, 18 Dec 2026)
   assert.equal((html.match(/class="cta[ "]/g) || []).length, 2);
   assert.ok(html.includes('<div class="sticky-start" id="sticky-start"><a class="cta start" href="#w-url">Start<svg'), "back to the field");
-  // Their website or social first (Jan, 19 Dec 2026), then sign in and the interview by their own AI (first-run.ts)
-  assert.ok(html.includes('<form class="join" method="post" action="/waitlist"') && html.includes('<input type="hidden" name="to" value="interview">') && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>'), "the field");
+  // Their social (or website) first (Jan, 19 Dec 2026; socials first 23 Dec), then sign in and the interview by their own AI (first-run.ts)
+  assert.ok(html.includes('<form class="join" method="post" action="/waitlist"') && html.includes('<input type="hidden" name="to" value="interview">') && html.includes('<label for="w-url">Your Instagram, LinkedIn or TikTok (or website)</label>'), "the field");
   // What they get, no time asked here (Matt, 18 Dec: the time and the 7-day plan come later, in the interview)
   assert.ok(html.includes('<p class="snote">Sign in, and your AI shows where it can help your business most.</p>'));
   assert.ok(!/5 minutes|7-day plan/.test(html), "no time investment on the landing");
   assert.ok(!html.includes("Free to start") && html.includes('<div class="device">') && html.includes("Reply to Claude"), "the Claude app on a phone");
   assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
-  assert.ok(html.includes("<p class=\"nobiz\"><a href=\"/start/interview\" data-sign-in data-next=\"/start/interview\">No website or business yet? Start with an idea.</a></p>"));
+  // No way past the field: a social or website is always asked, to learn who they are (Jan, 23 Dec 2026)
+  assert.ok(!html.includes('class="nobiz"') && !html.includes("Start with an idea"), "no idea link");
+  assert.ok(html.includes('placeholder="instagram.com/yourname"'), "a social as the example");
   // The two apps as on a phone: their icons
   assert.match(html, /<p class="sub">Works with your <span class="app"><span class="ic" style="background:#000"><svg [^>]+><path [^>]+><\/svg><\/span>Grok Bot<\/span> or <span class="app"><span class="ic" style="background:#D97757"><svg [^>]+><path [^>]+><\/svg><\/span>Claude<\/span>\. Ready in minutes\.<\/p>/);
   assert.ok(html.includes('<a href="/dashboard" data-sign-in>Sign in</a>'));
@@ -765,13 +767,13 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     assert.equal(only(win), only(page), lang + ": one source");
     // One line under the buttons: the terms; nothing about emails (mail-steps.ts)
     assert.ok(/<p class="agree">[^]*?href="\/privacy"[^]*?<\/p><\/form>/.test(win) && !win.includes("mail_no") && !win.includes("mail-line"), lang + ": the terms line only");
-    // The field, in each language, then the interview (first-run.ts); a link there without one
-    assert.ok(html.includes(`data-next="/start/interview">${s.landing.noBiz}</a>`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && html.includes('id="w-url"') && html.includes('name="to" value="interview"'), lang);
+    // The field, in each language, then the interview (first-run.ts); no link past it (Jan, 23 Dec 2026)
+    assert.ok(!html.includes('class="nobiz"') && html.includes(`<label for="w-url">${s.landing.url}</label>`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && html.includes('id="w-url"') && html.includes('name="to" value="interview"'), lang);
     assert.doesNotMatch(html, / on(?:click|submit|input)=|<script[^>]+src=|<link rel="(?:preload|preconnect)"/);
   }
   for (const path of ["/for/hiring", "/for/teams", "/for/smb"]) {
     const html = await (await new Browser().get(path)).text();
-    assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>') && !html.includes('name="to"'), path + ": the waiting list, not the interview");
+    assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your Instagram, LinkedIn or TikTok (or website)</label>') && !html.includes('name="to"'), path + ": the waiting list, not the interview");
     assert.ok(!html.includes("if:microsoft"), path);
     assert.ok(html.includes("By signing in you accept our") && !html.includes('name="mail_no"'), path + ": the terms line, nothing about emails");
   }
