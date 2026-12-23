@@ -24,9 +24,7 @@ import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { pruneMcpUploads, receiveUpload } from "../src/mcp/mcp-upload";
-import { DOC_REASON, MAX_SESSION_FILES, PASS_HEADS, SESSION_MS, SWEEP_AFTER_MS, TAR_MAX_BYTES, finishLargeUpload, parseFileList, signLargeUpload, sweepLargeUploads } from "../src/mcp/mcp-upload-large";
-import { sweepFileTransfers } from "../src/mcp/mcp-file-transfer";
-import { LARGE_STAGING_MS } from "../src/platform/region-files";
+import { DOC_REASON, MAX_SESSION_FILES, PASS_HEADS, PENDING_LINE, SESSION_MS, SWEEP_AFTER_MS, TAR_MAX_BYTES, doneText, finishLargeUpload, parseFileList, signLargeUpload, sweepLargeUploads } from "../src/mcp/mcp-upload-large";
 import { objectUrl, presignUrl } from "../src/platform/r2-presign";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { MCP_UPLOAD_BYTES_PER_DAY, capDay } from "../src/platform/caps";
@@ -241,6 +239,8 @@ async function s3Put(url: string, bytes: Uint8Array | { size: number }, type: st
   return 200;
 }
 let copies = 0;
+/** CopyObject to these keys fails (R2 not answering), once each */
+const failCopyTo = new Set<string>();
 // Our own requests to R2 (CopyObject for the trash of a large file), checked the same way
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = typeof input === "string" ? input : input.url;
@@ -251,6 +251,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     const from = decodeURIComponent(h.get("x-amz-copy-source")!).split("/").slice(2).join("/");
     const o = r2.objects.get(from);
     if (!o) return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+    if (failCopyTo.delete(keyOf(url))) return new Response("<Error><Code>InternalError</Code></Error>", { status: 500 });
     r2.objects.set(keyOf(url), { ...o, at: Date.now() });
     copies++;
     return new Response("<CopyObjectResult></CopyObjectResult>");
@@ -350,7 +351,7 @@ await test("uploadLink's answer: the one command for large files, for company fo
   assert.match(a.largeFiles, /\/sign"/);
   assert.match(a.largeFiles, /xargs -0 -r -n 3 -P 4/);
   assert.match(a.largeFiles, /^cd '<your folder>' && \{ /);
-  assert.match(a.largeFiles, /then curl -sS -X POST "\$L\/done"; fi; \}$/);
+  assert.match(a.largeFiles, /while :; do R=\$\(curl -sS -X POST "\$L\/done"\).*Still saving:.*fi; \}$/);
   assert.match(a.largeNote, /5 GB a file with a card, 100 MB without/);
   assert.equal((await uploadLink("c2", { folder: "apps/blog" })).largeFiles, undefined);
   assert.equal((await uploadLink("c2", { folder: "videos", replace: true })).largeFiles, undefined);
@@ -376,7 +377,7 @@ await test("/sign, paid company: a 3 GB file signed (its type and size in the si
   assert.equal(path, "videos/launch day.mp4");
   assert.equal(type, "video/mp4");
   // (to a staging key of the company's: never the file's path)
-  assert.match(url, /^https:\/\/0123456789abcdef0123456789abcdef\.r2\.cloudflarestorage\.com\/files-test\/mcp-staging\/c2\/large\/[0-9a-f]{16}\/[0-9a-f-]{36}\?/);
+  assert.match(url, /^https:\/\/0123456789abcdef0123456789abcdef\.r2\.cloudflarestorage\.com\/files-test\/mcp-large\/c2\/[0-9a-f]{16}\/[0-9a-f-]{36}\?/);
   const p = new URL(url).searchParams;
   assert.equal(p.get("X-Amz-SignedHeaders"), "content-length;content-type;host");
   assert.ok(Number(p.get("X-Amz-Expires")) <= SESSION_MS / 1000 && Number(p.get("X-Amz-Expires")) > SESSION_MS / 1000 - 60);
@@ -518,13 +519,13 @@ await test("/done: what landed is indexed and billed as a put (+ one class A wri
   assert.match(d1.text, /Not here yet \(1\): b\.mp4/);
   assert.equal((await total("c2")) - before, bytes.byteLength, "indexed");
   assert.deepEqual(billed.c2, [bytes.byteLength], "billed from its size at once");
-  assert.equal(metered.c2, 1, "one class A write");
+  assert.equal(metered.c2, 2, "R2's class A writes: its PUT and the copy to its path");
   assert.deepEqual(notes("c2").filter((n) => /uploaded.*videos/.test(n)), ["(Note: An outside agent (MCP) uploaded 1 file to `videos/`.)"]);
   // Again: the same answer, nothing counted twice
   const d2 = await done(a.url);
   assert.match(d2.text, /^Saved 1 file/);
   assert.deepEqual(billed.c2, [bytes.byteLength]);
-  assert.equal(metered.c2, 1);
+  assert.equal(metered.c2, 2);
   assert.equal(notes("c2").filter((n) => /uploaded.*videos/.test(n)).length, 1);
   assert.equal(r2.objects.get("c2/files/videos/a.mp4")?.type, "video/mp4");
 });
@@ -556,7 +557,7 @@ await test("/done: staging of another size than signed (not its link's PUT) is d
   await files2.delete("big/a.bin");
 });
 
-await test("what the path holds goes to the trash only when its new file is saved (a large one copied by R2 itself, never streamed here); a file never sent leaves it in place", async () => {
+await test("what the path holds goes to the trash only when its new file is saved (a large one copied by R2 itself, never streamed here): a copy first, the new file copied over it, the path never empty; a copy that fails leaves all as it was; a file never sent leaves it in place", async () => {
   fresh();
   const files = new ScopedFiles({ bucket: r2 as any, db: DB, companies: COMPANY_DO as any, companyId: "c2", tier: "paid", scope: { kind: "company" } });
   const small = randomBytes(3 * MB);
@@ -570,21 +571,53 @@ await test("what the path holds goes to the trash only when its new file is save
   const s = await sign(a.url, `${4 * MB} ./small.mp4\n${3 * MAX_FILE_BYTES} ./large.mp4\n`);
   assert.equal(s.put.length, 2, s.text);
   assert.equal(copies, copied, "nothing moved at /sign");
-  assert.ok(r2.objects.has("c2/files/tr/large.mp4") && r2.objects.has("c2/files/tr/small.mp4"));
   assert.equal(await s3Put(s.put.find((l) => l[1] === "large.mp4")![3], { size: 3 * MAX_FILE_BYTES }, "video/mp4"), 200);
+  const trashRows = () => ([...companyOf("c2").sql.exec("SELECT id, kind, name, data FROM trash WHERE name LIKE 'tr/%'")] as any[]);
+  const trashKeys = () => [...r2.objects.keys()].filter((k) => k.startsWith("c2/trash/"));
+  const before = trashKeys().length;
+  const total0 = await total("c2");
+  // R2 fails the copy over the path: the path as it was, no trash entry, no trash copy left, nothing counted
+  failCopyTo.add("c2/files/tr/large.mp4");
+  const d0 = await done(a.url);
+  assert.match(d0.text, /Not here yet \(2\)/, d0.text);
+  assert.equal(r2.objects.get("c2/files/tr/large.mp4")?.size, 2 * MAX_FILE_BYTES, "the path's file still there");
+  assert.equal(trashRows().length, 0);
+  assert.equal(trashKeys().length, before, "the trash copy gone again");
+  assert.equal(await total("c2"), total0);
+  // Again: saved
   const d = await done(a.url);
   assert.match(d.text, /What these paths held before is in the trash/);
-  assert.equal(copies - copied, 2, "R2 copied the old one to the trash, then staging to the path");
   assert.equal(r2.gets - gets, 0, "no bytes read here");
   assert.equal(r2.objects.get("c2/files/tr/large.mp4")?.size, 3 * MAX_FILE_BYTES);
-  const trash = [...companyOf("c2").sql.exec("SELECT id, kind, name, data FROM trash WHERE name LIKE 'tr/%'")] as any[];
+  const trash = trashRows();
   assert.deepEqual(trash.map((t) => t.name), ["tr/large.mp4"]);
-  assert.ok(r2.objects.has(JSON.parse(trash[0].data).key), "kept under its trash key");
+  assert.equal(r2.objects.get(JSON.parse(trash[0].data).key)?.size, 2 * MAX_FILE_BYTES, "kept under its trash key");
+  assert.equal((await total("c2")) - total0, 3 * MAX_FILE_BYTES, "the new one counted, the old one still (in the trash)");
   assert.match(notes("c2").at(-1)!, /uploaded 1 file to `tr\/` and moved 1 earlier version to the trash/);
   // small.mp4 never sent: the cron leaves the founder's file as it was
   main.prepare(`UPDATE mcp_upload SET closed_at = 1 WHERE closed_at IS NULL AND token_hash != ?`).run(linkRow(a.url).token_hash);
   await later(SESSION_MS + SWEEP_AFTER_MS + 60_000, () => sweepLargeUploads(env));
   assert.ok(Buffer.from(r2.objects.get("c2/files/tr/small.mp4")!.bytes!).equals(small));
+});
+
+await test("/done's time: one pass does what fits (at least one file), the rest is \"pending\" for the next /done; a part a dead pass left is taken by one pass only", async () => {
+  fresh();
+  const a = await uploadLink("c2", { folder: "slow" });
+  const s = await sign(a.url, `${2 * MB} ./a.bin\n${2 * MB} ./b.bin\n${2 * MB} ./c.bin\n`);
+  for (const l of s.put) await s3Put(l[3], { size: 2 * MB }, l[2]);
+  const hash = linkRow(a.url).token_hash;
+  const first = await finishLargeUpload(depsOf("c2"), { linkHash: hash, final: false, budgetMs: 0 });
+  assert.equal(first.saved.length, 1);
+  assert.equal(first.pending?.length, 2);
+  assert.equal(first.waiting.length, 0, "pending, not \"not here yet\"");
+  assert.ok(doneText(first).startsWith(PENDING_LINE), doneText(first));
+  // A pass that died mid-adopt: its part taken again, by one of two passes
+  main.prepare(`UPDATE mcp_upload_part SET state = 'adopting', claimed_at = ? WHERE token_hash = ? AND title = 'slow/b.bin'`).run(Date.now() - 3600_000, hash);
+  metered.c2 = 0;
+  await Promise.all([finishLargeUpload(depsOf("c2"), { linkHash: hash, final: false }), finishLargeUpload(depsOf("c2"), { linkHash: hash, final: false })]);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_upload_part WHERE token_hash = ? AND state = 'saved'`, hash)[0].n, 3);
+  assert.equal(metered.c2, 4, "b and c once each");
+  assert.doesNotMatch(doneText(await finishLargeUpload(depsOf("c2"), { linkHash: hash, final: false })), /Still saving/);
 });
 
 // ---------- The cron ----------
@@ -612,7 +645,7 @@ await test("the cron: a session nobody finished with /done is indexed and billed
   });
   assert.equal((await total("c2")) - before, 5 * MB);
   assert.deepEqual(billed.c2, [5 * MB]);
-  assert.equal(metered.c2, 1);
+  assert.equal(metered.c2, 2);
   const row = linkRow(a.url);
   assert.ok(row.closed_at);
   const parts = q(`SELECT rel, state FROM mcp_upload_part WHERE token_hash = ? ORDER BY rel`, row.token_hash);
@@ -661,7 +694,7 @@ await test("what others write at a path is never touched: the founder's own uplo
   await files.delete("others/waits.mp4");
 });
 
-await test("the cron: a link whose connection was revoked saves nothing (staging deleted, the day's share back); a PUT that lands after the last look stays in staging until the staging sweep, never indexed", async () => {
+await test("the cron: a link whose connection was revoked saves nothing (staging deleted, the day's share back, the reason said); a PUT that lands after the last look goes with the link's rows, in every bucket, never indexed", async () => {
   fresh();
   const who = connect("u1");
   const out: any = await mcpRunTool(mcpContext(depsOf("c1"), who), "uploadLink", { folder: "rev" });
@@ -676,15 +709,31 @@ await test("the cron: a link whose connection was revoked saves nothing (staging
   assert.equal(await total("c1"), before);
   assert.ok(!r2.objects.has(stagingOf(s.put[0][3])) && !r2.objects.has("c1/files/rev/r.mp4"));
   assert.equal(Number(q(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`, capDay(), "mcp_upload:c1")[0]?.n ?? 0), 0);
-  // Late: it lands in staging after the session closed
+  const told = doneText(await finishLargeUpload(depsOf("c1"), { linkHash: linkRow(url).token_hash, final: true }));
+  assert.match(told, /Not saved: r\.mp4: the connection that signed it may no longer upload/, told);
+  assert.doesNotMatch(told, /Never sent[^\n]*r\.mp4/);
+  // Late: it lands in staging after the session closed; it goes when the link's rows go
   const late = stagingOf(s.put[1][3]);
   r2.objects.set(late, { bytes: null, size: 6 * MB, at: Date.now() });
-  assert.ok(SESSION_MS + SWEEP_AFTER_MS + 3600_000 <= LARGE_STAGING_MS, "the staging sweep waits past the last look");
-  await sweepFileTransfers(env, Date.now() + 3 * 3600_000);
-  assert.ok(r2.objects.has(late), "not the short staging sweep's (it would take a 3-hour-old upload in a 6-hour session)");
-  await sweepFileTransfers(env, Date.now() + LARGE_STAGING_MS + 60_000);
+  await later(SESSION_MS + 2 * 86400_000, () => pruneMcpUploads(DB, r2 as any));
   assert.ok(!r2.objects.has(late));
   assert.equal(await total("c1"), before, "never indexed");
+});
+
+await test("a card ready to charge lifts the 50 MB a day on the upload routes (not only a first payment); without one they stay", async () => {
+  fresh();
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(capDay(), "mcp_upload:c1", MCP_UPLOAD_BYTES_PER_DAY);
+  const up = () => receiveUpload(depsOf("c1"), free, { folder: "card", replace: false, path: `n${Math.random()}.md` }, new Response("# note" as any).body!);
+  assert.equal((await up()).status, 429, "no card: the cap");
+  PAID.c1 = true;
+  try {
+    assert.equal((await up()).status, 200, "a card: lifted");
+    const a = await uploadLink("c1", { folder: "card2" });
+    const s = await sign(a.url, `${30 * MB} ./v.mp4\n`);
+    assert.equal(s.put.length, 1, s.text);
+  } finally {
+    PAID.c1 = false;
+  }
 });
 
 await test("the cron: one session that doesn't close doesn't hold up the others; a big one goes PASS_HEADS files a pass; two /done at once save and meter a file once", async () => {
@@ -701,8 +750,8 @@ await test("the cron: one session that doesn't close doesn't hold up the others;
   r2.head = (async (k: string) => (k === bad ? Promise.reject(new Error("R2 down")) : head(k))) as any;
   try {
     await later(SESSION_MS + SWEEP_AFTER_MS + 60_000, async () => {
-      assert.equal(await sweepLargeUploads(env, 1), 0, "the stuck one first: not closed");
-      assert.equal(await sweepLargeUploads(env, 1), 1, "then the other");
+      assert.equal(await sweepLargeUploads(env, 1, 0), 0, "the stuck one first: not closed");
+      assert.equal(await sweepLargeUploads(env, 1, 0), 1, "then the other");
     });
   } finally {
     r2.head = head as any;
@@ -718,10 +767,10 @@ await test("the cron: one session that doesn't close doesn't hold up the others;
   const [d1, d2] = await Promise.all([done(big.url), done(big.url)]);
   const saved = q(`SELECT COUNT(*) AS n FROM mcp_upload_part WHERE token_hash = ? AND state = 'saved'`, linkRow(big.url).token_hash)[0].n;
   assert.ok(saved >= PASS_HEADS && saved <= PASS_HEADS + 5, String(saved));
-  assert.equal(metered.c2, saved, "each saved file metered once");
+  assert.equal(metered.c2, 2 * saved, "each saved file metered once (its PUT and its copy)");
   await done(big.url);
   assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_upload_part WHERE token_hash = ? AND state = 'saved'`, linkRow(big.url).token_hash)[0].n, PASS_HEADS + 5);
-  assert.equal(metered.c2, PASS_HEADS + 5);
+  assert.equal(metered.c2, 2 * (PASS_HEADS + 5));
   assert.ok(d1.status === 200 && d2.status === 200);
 });
 
@@ -772,7 +821,7 @@ await test("uploadLink's answer texts: a large binary file is \"binary\", and on
 
 // ---------- The one shell command, for real ----------
 
-await test("the one shell command of uploadLink's answer, run with this machine's sh and zsh: large files to their links, small ones by the normal upload, then /done", async () => {
+await test("the one shell command of uploadLink's answer, run with this machine's sh and zsh: large files to their links, small ones by the normal upload, then /done until nothing is pending", async () => {
   // The worker and the S3 endpoint on one local server
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -790,9 +839,16 @@ await test("the one shell command of uploadLink's answer, run with this machine'
       res.writeHead(200).end();
       return;
     }
+    // The first /done of each run: as if its time ran out (the command asks again)
+    if (req.url!.endsWith("/done") && !donesSeen.has(req.url!)) {
+      donesSeen.add(req.url!);
+      res.writeHead(200, { "content-type": "text/plain" }).end(`${PENDING_LINE} 2 files to look at: POST /done again.\nSaved 0 files (0 B) in x/.\n`);
+      return;
+    }
     const r = await call(req.url!, { method: req.method, headers, ...(body.byteLength ? { body } : {}) });
     res.writeHead(r.status, { "content-type": r.headers.get("content-type") || "text/plain" }).end(Buffer.from(await r.arrayBuffer()));
   });
+  const donesSeen = new Set<string>();
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
   PORT = (server.address() as any).port;
   env.R2_S3_ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -831,6 +887,7 @@ await test("the one shell command of uploadLink's answer, run with this machine'
       assert.ok(Buffer.from(r2.objects.get(`${top}/sub dir/clip 2.mov`)!.bytes!).equals(b), said);
       assert.equal(r2.objects.get(`${top}/sub dir/clip 2.mov`)?.type, "video/quicktime");
       assert.match(said, /Saved 2 files \(5 MB\) in shell-/, said);
+      assert.doesNotMatch(said, /Still saving/, "asked /done again until nothing was pending, then said only that");
       assert.doesNotMatch(said, /failed:/, said);
       const docs = ([...companyOf("c2").sql.exec("SELECT title, content FROM document WHERE title LIKE ?", `shell-${shell.split("/").pop()}/%`)] as any[]).map((r) => [r.title, r.content]).sort();
       assert.deepEqual(docs, [

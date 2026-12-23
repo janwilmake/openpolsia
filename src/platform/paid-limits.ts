@@ -20,6 +20,7 @@
 // (payer-of.ts). Kept a minute per isolate.
 import { billingUrl } from "./billing-urls";
 import { ARRANGEMENT_SQL } from "../capabilities/payments/payer-of";
+import { companyTier } from "./plan";
 
 /** A lifted limit (an integer D1 binds; never reached) */
 export const LIFTED = Number.MAX_SAFE_INTEGER;
@@ -122,6 +123,15 @@ const companyPaid = (db: D1Database, companyId: string): Promise<boolean> =>
     ]);
     return owner || (!!c?.payer && (await accountPaid(db, c.payer)));
   });
+
+/** The daily byte cap of the file uploads (MCP_UPLOAD_BYTES_PER_DAY) lifts
+ *  for a company that is billed: a card ready to charge (the files' tier
+ *  "paid", COMPANY_PAID_SQL) or a first payment. Only those caps: the rest
+ *  of dailyLimit keeps isPaidCompany. */
+export async function uploadsLifted(env: { DB: D1Database; TEAM_PAYER?: string }, companyId: string, tierPaid?: boolean): Promise<boolean> {
+  if (tierPaid || (await isPaidCompany(env.DB, companyId))) return true;
+  return tierPaid === undefined && (await companyTier(env, companyId)) === "paid";
+}
 
 /** Whether the company's owner, or who pays for it, has paid. */
 export async function isPaidCompany(db: D1Database, companyId: string | null | undefined): Promise<boolean> {

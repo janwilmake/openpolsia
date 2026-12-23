@@ -48,7 +48,7 @@ import { emailOf, recordAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "../platform/caps";
-import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
+import { dailyLimit, payLifts, uploadsLifted } from "../platform/paid-limits";
 import { b64url, sha256Hex } from "../platform/encode";
 import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { MAX_IMAGE_BYTES, MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, type FolderLimit, type NotSaved } from "../platform/doc-store";
@@ -70,6 +70,7 @@ import type { ToolContext } from "./tools/context";
 import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
 import { companyDo } from "../platform/company-region";
+import { filesEverywhere } from "../platform/region-files";
 
 /** App folders keep the limits deployApp checks (apps.ts; the larger,
  *  paid size here: deployApp holds a free company to its own). */
@@ -475,9 +476,19 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
 
 /** The daily cron: links a day after they expired (a large upload's
  *  session once it is closed: mcp-upload-large.ts), and their files. */
-export async function pruneMcpUploads(db: D1Database): Promise<void> {
+export async function pruneMcpUploads(db: D1Database, files?: R2Bucket): Promise<void> {
   await db.prepare(`DELETE FROM mcp_upload WHERE expires_at < ? AND (session_until IS NULL OR closed_at IS NOT NULL)`).bind(Date.now() - 86400_000).run();
-  await db.prepare(`DELETE FROM mcp_upload_part WHERE token_hash NOT IN (SELECT token_hash FROM mcp_upload)`).run();
+  // A large upload's parts go with their link, and what their links may
+  // still have written (a PUT after the last look) with them, in every
+  // region's bucket (a company that moved or is gone): never saved
+  for (let i = 0; i < 20; i++) {
+    const { results } = await db.prepare(`SELECT token_hash, title, staging_key FROM mcp_upload_part WHERE token_hash NOT IN (SELECT token_hash FROM mcp_upload) LIMIT 500`).all<{ token_hash: string; title: string; staging_key: string | null }>();
+    if (!results?.length) break;
+    const keys = results.map((r) => r.staging_key).filter((k): k is string => !!k);
+    if (keys.length && files) for (const b of filesEverywhere(files)) await b.delete(keys);
+    await db.prepare(`DELETE FROM mcp_upload_part WHERE token_hash || char(9) || title IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(results.map((r) => `${r.token_hash}\t${r.title}`))).run();
+    if (results.length < 500) break;
+  }
 }
 
 // ---------- The upload: the company DO's side ----------
@@ -815,7 +826,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
 
   // 5. Today's bytes for the company (unpacked), and the earlier versions
   const total = writes.reduce((n, w) => n + w.p.bytes, 0) + filePlan.reduce((n, p) => n + p.data.byteLength, 0);
-  if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(d.db, d.companyId))))) {
+  if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await uploadsLifted({ DB: d.db }, d.companyId, d.paid))))) {
     return {
       status: 429,
       takenAt,

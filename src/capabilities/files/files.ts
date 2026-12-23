@@ -61,8 +61,9 @@ export const FILES_API_PATH = "/api/files";
 /** One file. (Cloudflare's own request limit is also 100 MB per upload.) */
 export const MAX_FILE_BYTES = 100 * MB;
 /** One file of a company with a card (billed per MB-day): R2's largest
- *  single PUT, 5 GiB (Cloudflare's R2 limits) */
-export const R2_PUT_MAX_BYTES = 5 * 1024 * MB;
+ *  single-part upload, 5 GiB less 5 MiB (Cloudflare's R2 limits page);
+ *  "5 GB" in sizeLabel */
+export const R2_PUT_MAX_BYTES = 5 * 1024 * MB - 5 * MB;
 /** The largest file a tier may store */
 export const maxFileBytes = (tier: FilesTier): number => (tier === "paid" ? R2_PUT_MAX_BYTES : MAX_FILE_BYTES);
 const tooLargeError = (max: number) => new FilesError(413, `A file can be at most ${sizeLabel(max)}.`);
@@ -753,6 +754,30 @@ export class ScopedFiles {
     await forgetObjects(this.index, [key]);
     if (old) this.sized(-old.size);
     return !!old;
+  }
+
+  /** A copy of the file under a trash key, the file itself left where it
+   *  is (a large upload then copies its new file over it: the path is never
+   *  empty); nothing counted yet: keepTrashCopy, once the new one is there.
+   *  Null when there is no such file. */
+  async copyToTrash(path: string, id: string, serverCopy?: ServerCopy): Promise<TrashedFile | null> {
+    const key = this.key(path);
+    const to = trashFileKey(this.o.companyId, id);
+    await this.op("write");
+    const big = serverCopy ? await this.o.bucket.head(key) : null;
+    const o = big && big.size >= serverCopy!.minBytes ? big : await this.o.bucket.get(key);
+    if (!o) return null;
+    const contentType = o.httpMetadata?.contentType || guessContentType(key);
+    if (o === big) await serverCopy!.copy(key, to);
+    else await this.o.bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata: { contentType } });
+    return { id, scope: this.o.scope, path: key.slice(this.prefix.length), key: to, size: o.size, contentType };
+  }
+
+  /** copyToTrash's copy counted: its row and its bytes, as a move to the
+   *  trash keeps them (the path's row is the new file's, adopt) */
+  async keepTrashCopy(f: TrashedFile): Promise<void> {
+    await this.index.put([{ key: f.key, size: f.size, ver: newVer() }]);
+    this.sized(f.size);
   }
 
   /** Move a file to the trash (trashFileKey): the same bytes, type and

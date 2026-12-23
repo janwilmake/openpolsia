@@ -111,7 +111,9 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // 394: large uploads (23 Dec 2026): files.ts's put split in reserveFor and
 // adopt (a file that landed by a signed link), the 5 GB per file with a card,
 // the trash's copy by R2 for a large file; measured
-const MAX_DOOR_KB = 394;
+// 395: its re-review (23 Dec 2026): the trash copy made before the new file
+// is copied over the path (copyToTrash, keepTrashCopy in files.ts), 1 KB
+const MAX_DOOR_KB = 395;
 
 const options = {
   bundle: true,

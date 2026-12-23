@@ -38,14 +38,14 @@ import { detailsNote, isAppPhoto, isShrunk, photoPath, readyPhotos } from "../ca
 import { MCP_UPLOAD_BYTES_PER_DAY, capDay } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { newTitleError, type NotSaved } from "../platform/doc-store";
-import { burstLimit, dailyLimit, isPaidAccount, isPaidCompany, payLifts } from "../platform/paid-limits";
+import { burstLimit, dailyLimit, isPaidAccount, payLifts, uploadsLifted } from "../platform/paid-limits";
 import { companyAccess, type McpCompany } from "./mcp-account";
 import { usableGrant } from "../platform/claude-org";
 import { MAX_UPLOAD_BYTES, appImageTooLarge, cleanFolder, isMacFile, planEntry, receiveUpload, relPath, uploadFolderError, type UploadAnswer, type UploadEntry } from "./mcp-upload";
 import { logMcpCall } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpDeps, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
-import { LARGE_STAGING, LARGE_STAGING_MS, STAGING_FOLDER, filesEverywhere } from "../platform/region-files";
+import { STAGING_FOLDER, filesEverywhere } from "../platform/region-files";
 
 export const FILES_EXTENSION = "io.modelcontextprotocol/files";
 export const FILE_TRANSFER_PATH = "/mcp/files/";
@@ -309,7 +309,7 @@ async function firstCall(x: SaveFileContext, params: Record<string, unknown>, ar
   const hash = await argsHash(params);
   if (!hash) return refuse("Each of files is a file from the chat (id, mimeType, size, name).");
   // Today's bytes, as receiveUpload counts them once the files are here
-  const perDay = dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(db, x.company.id));
+  const perDay = dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await uploadsLifted(x.env, x.company.id));
   const today = await db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), `mcp_upload:${x.company.id}`).first<{ n: number }>();
   if ((Number(today?.n) || 0) + plan.bytes > perDay) {
     return refuse(`This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was sent. Try again tomorrow, or send less.${payLifts(x.origin, x.caller.chatgpt)}`);
@@ -604,8 +604,7 @@ export async function sweepFileTransfers(env: Pick<Env, "DB" | "FILES">, now = D
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
       const r = await bucket.list({ prefix: STAGING_PREFIX, limit: 1000, ...(cursor ? { cursor } : {}) });
-      // (a large upload's staging: kept for its session, region-files.ts)
-      const old = r.objects.filter((o) => o.uploaded.getTime() < now - (LARGE_STAGING.test(o.key) ? LARGE_STAGING_MS : STATE_TTL.several + PUT_MS)).map((o) => o.key);
+      const old = r.objects.filter((o) => o.uploaded.getTime() < now - STATE_TTL.several - PUT_MS).map((o) => o.key);
       if (old.length) await bucket.delete(old);
       if (!r.truncated) break;
       cursor = r.cursor;
