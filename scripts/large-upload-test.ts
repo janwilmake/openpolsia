@@ -1355,7 +1355,14 @@ await test("the drop zone's view in headless Chrome: files over 25 MB straight t
         await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
         said = await evalTop("window.__said");
       }
-      return { status: await evalTop(statusText), message: said.find((x) => x.method === "ui/message")?.text || "", said, r2Puts: entry.puts, preflights: entry.preflights, rows: await evalTop(rowsOf), timeline: entry.landed };
+      // (the rows are drawn on the next animation frame, which a busy
+      // headless Chrome may hold back: read them once they settled)
+      let rows: { path: string; state: string; note: string }[] = await evalTop(rowsOf);
+      for (let i = 0; i < 50 && rows.some((r) => r.state === "checking" || /%$/.test(r.state)); i++) {
+        await sleep(100);
+        rows = await evalTop(rowsOf);
+      }
+      return { status: await evalTop(statusText), message: said.find((x) => x.method === "ui/message")?.text || "", said, r2Puts: entry.puts, preflights: entry.preflights, rows, timeline: entry.landed };
     };
     const big = randomBytes(26 * MB);
     const mid = randomBytes(3 * MB);
