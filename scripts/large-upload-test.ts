@@ -1215,7 +1215,8 @@ await test("the drop zone's view in headless Chrome: files over 25 MB straight t
     const body = Buffer.concat(chunks);
     const url = `http://127.0.0.1:${(s3.address() as any).port}${req.url}`;
     const headers = new Headers(Object.entries(req.headers).map(([k, v]) => [k, String(v)]));
-    const rel = decodeURIComponent(new URL(url).pathname).split(`/files/${c.folder ? c.folder + "/" : ""}`).pop()!;
+    // (a link writes its staging key: the part's row says which file)
+    const rel = String(q(`SELECT rel FROM mcp_upload_part WHERE staging_key = ?`, keyOf(url))[0]?.rel ?? keyOf(url));
     c.puts.push(rel);
     if (c.expiredLink?.includes(rel)) return void res.writeHead(403).end("<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>");
     if (c.failOnce?.includes(rel) && !c.failed.has(rel)) {
