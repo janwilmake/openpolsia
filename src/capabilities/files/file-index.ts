@@ -303,7 +303,16 @@ export interface FileIndexHostOptions {
   background: (p: Promise<unknown>) => void;
   /** The second part's half (file-index-cold.ts) */
   cold: ColdLoader;
+  /** D1's totals at most this often (FILE_TOTAL_EVERY_MS; tests: less) */
+  totalEveryMs?: number;
 }
+
+/** D1's file_total of a company at most once a minute: a move or an import
+ *  changes the totals with every file (23 Dec 2026: 666,000 files would
+ *  have been as many writes to one row of the shared D1). The last change
+ *  always goes, at most a minute late; /dashboard's Files count and the
+ *  repo list may lag that long. The quota and billing read the DO itself. */
+export const FILE_TOTAL_EVERY_MS = 60_000;
 
 /** One company's index in its DO, and its totals to D1. */
 export class FileIndexHost {
@@ -342,6 +351,11 @@ export class FileIndexHost {
     const r = one(this.o.sql, "SELECT files, bytes FROM file_total_sent WHERE id = 1");
     return r ? { files: Number(r.files) || 0, bytes: Number(r.bytes) || 0 } : null;
   }
+  /** When D1 last got them (0: never, or not known) */
+  private sentAt(): number {
+    const at = one(this.o.sql, "SELECT at FROM file_total_sent WHERE id = 1")?.at;
+    return at ? Date.parse(String(at)) || 0 : 0;
+  }
   private sentIsCurrent(): boolean {
     const s = this.sent();
     const now = this.rows.sum();
@@ -364,6 +378,14 @@ export class FileIndexHost {
           const forced = this.force;
           this.force = false;
           if (!forced && this.sentIsCurrent()) continue;
+          // (not forced: at most once per FILE_TOTAL_EVERY_MS; what changes
+          // while it waits goes with this write)
+          const wait = forced ? 0 : this.sentAt() + (this.o.totalEveryMs ?? FILE_TOTAL_EVERY_MS) - Date.now();
+          if (wait > 0) {
+            await new Promise((r) => setTimeout(r, wait));
+            this.again = true;
+            continue;
+          }
           const t = this.rows.sum();
           await writeFileTotal(this.o.db, this.o.companyId, { ...t, countedAt: this.rows.countedAt() });
           this.o.sql.exec(
@@ -444,6 +466,8 @@ export interface FileIndexDoorOptions {
   /** The cold ops (file-index-cold.ts): the crons, cleanups and tools
    *  need them, so they come with the Worker's second part */
   cold: ColdLoader;
+  /** D1's totals at most this often (default FILE_TOTAL_EVERY_MS) */
+  totalEveryMs?: number;
 }
 
 /** The door in the company DO: its host, or none for a deleted company
@@ -467,7 +491,7 @@ export class FileIndexObject implements FileIndexDoor {
   private async hostFor(companyId: string): Promise<FileIndexHost | null> {
     if (!(await this.isCompany(companyId))) return null;
     if (this.host?.companyId === companyId) return this.host;
-    return (this.host = new FileIndexHost({ sql: this.o.sql, db: this.o.db, companyId, background: this.o.background, cold: this.o.cold }));
+    return (this.host = new FileIndexHost({ sql: this.o.sql, db: this.o.db, companyId, background: this.o.background, cold: this.o.cold, totalEveryMs: this.o.totalEveryMs }));
   }
   async fileIndex(companyId: string, op: FileIndexOp): Promise<unknown> {
     const host = await this.hostFor(String(companyId));

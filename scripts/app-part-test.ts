@@ -89,7 +89,10 @@ import { build, type Metafile } from "esbuild";
 // its in-process path (apps.ts), the company object's check for its rows in
 // the App Provenance index; the index itself and its page are behind late();
 // measured, 2 KB
-const MAX_FIRST_KB = 1366;
+// 1367: faster moves (#883, 23 Dec 2026): a company's file totals to D1 at
+// most once a minute (file-index.ts, the company object), its page copies
+// three at a time with one index write (files-cron.ts); measured, 1 KB
+const MAX_FIRST_KB = 1367;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
