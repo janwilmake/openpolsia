@@ -47,7 +47,8 @@ import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, pushRefs, type GitObject } from "./git-pack";
 import { IMPORT_LIMITS, ImportError, bundleSource, pickDefaultBranch, remoteSource, sourceUrl, type ImportSource } from "./git-import";
 import { isBase64Title } from "../files/images";
-import { docFilePathError, docFiles, filesPrefix, listDocFiles, noteEntryFiles, trashDocFilesInto } from "../files/doc-files";
+import { docFilePathError, docFiles, filesPrefix, isDocFilePath, listDocFiles, noteEntryFiles, trashDocFilesInto } from "../files/doc-files";
+import { fileIndex, prefixEnd } from "../files/file-index";
 import { base64TypeOf } from "../files/image-types";
 import { FilesError, ScopedFiles } from "../files/files";
 import { MAX_SAVED_DOC_BYTES, strictUtf8 } from "../../platform/doc-store";
@@ -291,6 +292,82 @@ async function folderBinaries(ctx: RepoCtx, folder: string): Promise<Map<string,
     if (f.size <= MAX_BASE64_DOC_BYTES) out.set(folder ? f.path.slice(folder.length + 1) : f.path, { title: f.path, size: f.size, etag: f.etag });
   }
   return out;
+}
+
+// ---------- What stays in Files, not in git ----------
+// Git holds code and small files: the folder's documents and its images,
+// fonts, PDFs and audio up to MAX_BASE64_DOC_BYTES (folderBinaries). Every
+// other company file under the folder (a larger one, a zip, a video) stays
+// in Files only; a commit leaves it out and a restore leaves it alone. The
+// answers of createRepo, commitFolder and restoreFromRepo say so
+// (notInRepo), and the repo page has one line for the team.
+
+/** Index rows read at most for that; past them: "more than" (or, when
+ *  none of those was such a file, unchecked: how many weren't read) */
+export const NOT_IN_REPO_SCAN = 10_000;
+const KB = 1024;
+const MiB = 1024 * 1024;
+/** "0 bytes", "640 KB", "1.4 MB", "3.2 GB" */
+export function bytesLabel(n: number): string {
+  if (n < KB) return `${n} byte${n === 1 ? "" : "s"}`;
+  if (n < MiB) return `${Math.round(n / KB)} KB`;
+  if (n < 1024 * MiB) return `${Math.round((n / MiB) * 10) / 10} MB`;
+  return `${Math.round((n / 1024 / MiB) * 10) / 10} GB`;
+}
+
+export type NotInRepo = { files: number; bytes: number; examples: string[]; more?: true; unchecked?: number };
+
+/** The company files under a repo's folder that git doesn't hold, from
+ *  the files index in the company's object (file-index.ts: no R2 listing),
+ *  at most NOT_IN_REPO_SCAN rows read. Null: none, or the index can't be
+ *  read now. */
+export async function filesNotInRepo(ctx: RepoCtx, folder: string, scan = NOT_IN_REPO_SCAN): Promise<NotInRepo | null> {
+  if (!ctx.db || !ctx.env?.COMPANY_DO) return null;
+  const base = filesPrefix(ctx.companyId);
+  const from = base + (folder ? folder.replace(/\/+$/, "") + "/" : "");
+  const to = prefixEnd(from);
+  const index = fileIndex({ DB: ctx.db, COMPANY_DO: ctx.env.COMPANY_DO }, ctx.companyId);
+  const out: NotInRepo = { files: 0, bytes: 0, examples: [] };
+  let after: string | undefined;
+  let read = 0;
+  try {
+    // One row past the scan: whether there is more at all
+    while (read <= scan) {
+      const limit = Math.min(1000, scan + 1 - read);
+      const rows = await index.range(from, to, limit, after);
+      for (const r of rows.slice(0, scan - read)) {
+        const path = r.key.slice(base.length);
+        if (isDocFilePath(path) && r.size <= MAX_BASE64_DOC_BYTES) continue;
+        out.files++;
+        out.bytes += r.size;
+        if (out.examples.length < 5) out.examples.push(path);
+      }
+      if (read + rows.length > scan) {
+        // Past the scan: at least these; when none, how many weren't checked
+        if (out.files) return { ...out, more: true };
+        const all = await index.rangeTotal(from, to);
+        return { ...out, unchecked: Math.max(1, all.files - scan) };
+      }
+      read += rows.length;
+      if (rows.length < limit) break;
+      after = rows[rows.length - 1].key;
+    }
+  } catch (e) {
+    console.error("repo: files not in git not read", String((e as Error)?.message || e).slice(0, 200));
+    return null;
+  }
+  return out.files ? out : null;
+}
+
+/** An answer's notInRepo: how many files stay in Files only, with a link
+ *  to them; undefined when there are none */
+export async function notInRepoAnswer(ctx: RepoCtx, folder: string, restore = false) {
+  const n = await filesNotInRepo(ctx, folder);
+  if (!n) return undefined;
+  const link = filesPageUrl(ctx.companySlug, folder, true, ctx.site);
+  const rule = `Files over ${bytesLabel(MAX_BASE64_DOC_BYTES)} and other files (zip, video, large CSV) stay in Files (${link}), not in git${restore ? ": a restore leaves them as they are" : ""}.`;
+  if (n.unchecked) return { unchecked: n.unchecked, note: `The first ${NOT_IN_REPO_SCAN.toLocaleString("en")} files of the folder are all in git; ${n.unchecked.toLocaleString("en")} more weren't checked. ${rule}` };
+  return { files: n.files, ...(n.more ? { more: true } : {}), bytes: n.bytes, examples: n.examples, note: rule };
 }
 
 /** folderFiles with the folder's binary files (a file wins over a document
@@ -2250,6 +2327,9 @@ export interface HostRepoPage {
   folderRepo?: string;
   /** The files repo: stored files too many to list (null: how many unknown) */
   filesMore?: number | null;
+  /** The top folder, for the team: company files under the repo's folder
+   *  that git doesn't hold (filesNotInRepo); more: at least that many */
+  inFilesOnly?: { files: number; bytes: number; more?: true; unchecked?: number };
 }
 /** One file of a repo. */
 export interface HostBlobPage {
@@ -2453,8 +2533,18 @@ export async function hostRepoPage(ctx: RepoCtx, name: string, owner: boolean, p
     const text = b?.bytes ? decodeText(b.bytes) : null;
     return { path: rp, sha, size: b?.size ?? 0, text, ...(text === null ? { problem: !b ? "unavailable" : !b.bytes ? "large" : "binary" } : {}) };
   };
-  const [readme, history] = await Promise.all([readmeOf(), pageHistory(ctx, row)]);
-  return { repo: pageRepo(ctx, row), path: p, entries: entries.slice(0, MAX_TREE_ENTRIES), entryTotal: entries.length, readme, ...history };
+  // Only for the team (the Files page is theirs alone), on the top folder
+  const filesOnly = async () => (owner && !p ? await filesNotInRepo(ctx, row.folder) : null);
+  const [readme, history, only] = await Promise.all([readmeOf(), pageHistory(ctx, row), filesOnly()]);
+  return {
+    repo: pageRepo(ctx, row),
+    path: p,
+    entries: entries.slice(0, MAX_TREE_ENTRIES),
+    entryTotal: entries.length,
+    readme,
+    ...history,
+    ...(only ? { inFilesOnly: { files: only.files, bytes: only.bytes, ...(only.more ? { more: true as const } : {}), ...(only.unchecked ? { unchecked: only.unchecked } : {}) } } : {})
+  };
 }
 
 /** The repo as its page shows it: with the file count when that came in
@@ -2917,8 +3007,10 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
       }),
       execute: async ({ name, folder }) => {
         const out = await createRepo(ctx, { name, folder });
-        if (!("error" in out)) onChange?.("repo");
-        return out;
+        if ("error" in out) return out;
+        onChange?.("repo");
+        const notInRepo = await notInRepoAnswer(ctx, out.repo.folder);
+        return notInRepo ? { ...out, notInRepo } : out;
       }
     }),
 
@@ -2964,7 +3056,9 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
           onChange?.("document");
           if (out.fromGit.undo) onChange?.("trash");
         }
-        return out;
+        const row = "error" in out ? undefined : getRow(ctx.sql, out.repo);
+        const notInRepo = row ? await notInRepoAnswer(ctx, row.folder) : undefined;
+        return notInRepo ? { ...out, notInRepo } : out;
       }
     }),
 
@@ -2986,12 +3080,13 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
       }),
       execute: async ({ repo, commit }) => {
         const out = await restoreFromRepo(ctx, { repo, commit });
-        if (!("error" in out)) {
-          onChange?.("document");
-          onChange?.("repo");
-          if (out.trashed) onChange?.("trash");
-        }
-        return out;
+        if ("error" in out) return out;
+        onChange?.("document");
+        onChange?.("repo");
+        if (out.trashed) onChange?.("trash");
+        const row = getRow(ctx.sql, repo);
+        const notInRepo = row ? await notInRepoAnswer(ctx, row.folder, true) : undefined;
+        return notInRepo ? { ...out, notInRepo } : out;
       }
     }),
 
