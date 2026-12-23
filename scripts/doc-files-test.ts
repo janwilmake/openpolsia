@@ -16,6 +16,10 @@
 //   (what has a path since steps aside into an entry of its own), purged
 //   for good; deleteDocuments with a file's path; a base64 document that
 //   comes back from the trash becomes its file
+// - deleteFile with a folder or paths (deleteDocuments): every company file
+//   there, not only the documents' binary files (a zip, a .bin, a 2.4 MB
+//   file), as one entry restored together; an app's own files stay; over
+//   the cap it says so and moves nothing
 // - a move: a folder's files copied to another company, and into the trash again when it stops
 // - the move of a document never overwrites a file an upload wrote meanwhile
 import { DatabaseSync } from "node:sqlite";
@@ -37,7 +41,8 @@ import {
   trashFolder,
   withDocFiles
 } from "../src/capabilities/files/doc-files";
-import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL } from "../src/platform/trash";
+import { CompanyTrash, DOCUMENT_TRASH, MAX_TRASH_DOCUMENTS, TRASH_SQL } from "../src/platform/trash";
+import { trashTools } from "../src/platform/trash-tools";
 import { DOC_REV_SQL, MAX_IMAGE_BYTES } from "../src/platform/doc-store";
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -342,6 +347,58 @@ console.log("the trash");
   const lt = await trashDocumentsAndFiles({ sql, env, companyId: "c1" }, { ids: ["legacy"] }, "ai");
   const lb = await trash.restore((lt as any).trashed[0].id);
   ok(!("error" in lb) && !titles(sql).includes("apps/old/img/l.png") && same(r2.objects.get("c1/files/apps/old/img/l.png")?.bytes, PNG), "a base64 document restored from the trash becomes its file", lb);
+}
+
+// ---------- deleteFile with a folder or paths: every company file ----------
+// Found live 23 Dec 2026: an upload of note.md, doc.pdf, shot.png, pack.zip,
+// blob.bin and big.dat (2.4 MB), then deleteFile {folder}: only note.md,
+// doc.pdf and shot.png went; deleteFile {paths} on the other three said
+// "No document ..." (only the documents' binary files were looked for).
+console.log("deleteFile with a folder or paths");
+{
+  const sql = doSql();
+  const trash = new CompanyTrash(sql, { document: withDocFiles(DOCUMENT_TRASH(sql), sql, env, "c1") });
+  const tools = trashTools(() => trash, sql, undefined, undefined, { env, companyId: "c1" }, async () => null);
+  const del = (input: { folder?: string; paths?: string[] }) => (tools.deleteDocuments as any).execute(input, {}) as Promise<any>;
+  const files = new ScopedFiles({ bucket: r2 as any, db, companies: fobj.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  const BIG = new Uint8Array(2.4 * 1024 * 1024).map((_, i) => (i * 7) % 251);
+  const ZIP = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+  const BIN = new Uint8Array([0, 1, 2, 3, 254, 255]);
+  const upload = async () => {
+    doc(sql, "note", "tmp-upload-test/note.md", "# note");
+    await docFiles(env, "c1").put("tmp-upload-test/doc.pdf", new TextEncoder().encode("%PDF-1.4 x"));
+    await docFiles(env, "c1").put("tmp-upload-test/shot.png", PNG);
+    await files.put("tmp-upload-test/pack.zip", ZIP);
+    await files.put("tmp-upload-test/blob.bin", BIN);
+    await files.put("tmp-upload-test/big.dat", BIG);
+  };
+  const all = ["big.dat", "blob.bin", "doc.pdf", "pack.zip", "shot.png"].map((n) => `c1/files/tmp-upload-test/${n}`);
+  await upload();
+  ok(r2.keys("c1/files/tmp-upload-test/").join() === all.join(), "the upload's five files are company files", r2.keys("c1/files/tmp-upload-test/"));
+  const used0 = await usedBytes(db, "c1", fobj.ns);
+  const out = await del({ folder: "tmp-upload-test" });
+  const id = out?.trashed?.[0]?.id;
+  ok(!out.error && !r2.keys("c1/files/tmp-upload-test/").length && !titles(sql).length, "a folder: the document and all five files go, the zip, .bin and the 2.4 MB file too", out);
+  ok(out.files?.slice().sort().join() === "tmp-upload-test/big.dat,tmp-upload-test/blob.bin,tmp-upload-test/doc.pdf,tmp-upload-test/pack.zip,tmp-upload-test/shot.png" && out.deleted?.length === 6, "... the answer names them all", out);
+  ok(out.trashed?.length === 1 && r2.keys(`c1/trash/${id}/`).length === 5, "... as one trash entry", r2.keys(`c1/trash/${id}/`));
+  ok((await usedBytes(db, "c1", fobj.ns)) === used0, "... still counted while in the trash");
+  const back = await trash.restore(id);
+  ok(!("error" in back) && r2.keys("c1/files/tmp-upload-test/").join() === all.join() && same(r2.objects.get("c1/files/tmp-upload-test/big.dat")?.bytes, BIG) && titles(sql).join() === "tmp-upload-test/note.md", "one restoreFromTrash puts the document and all five files back", back);
+  // paths: the files that aren't documents' binary files too
+  const byPaths = await del({ paths: ["tmp-upload-test/pack.zip", "tmp-upload-test/blob.bin", "tmp-upload-test/big.dat"] });
+  ok(!byPaths.error && byPaths.files?.length === 3 && r2.keys("c1/files/tmp-upload-test/").join() === "c1/files/tmp-upload-test/doc.pdf,c1/files/tmp-upload-test/shot.png", "paths: pack.zip, blob.bin and big.dat go to the trash (no \"No document\")", byPaths);
+  const back2 = await trash.restore(byPaths.trashed[0].id);
+  ok(!("error" in back2) && r2.keys("c1/files/tmp-upload-test/").length === 5, "... and come back together", back2);
+  // An app's folder: its images go, its own files (env.FILES) never
+  const appFiles = new ScopedFiles({ bucket: r2 as any, db, companies: fobj.ns, companyId: "c1", tier: "paid", scope: { kind: "app", app: "shop", env: "production" } });
+  await appFiles.put("orders.bin", BIN);
+  await docFiles(env, "c1").put("apps/shop/img/logo.png", PNG);
+  const app = await del({ folder: "apps/shop" });
+  ok(!app.error && app.files?.join() === "apps/shop/img/logo.png" && r2.objects.has("c1/apps/shop/production/orders.bin"), "apps/<app>/: its images go, the live app's own files stay", app);
+  // Over the cap: said, nothing moved
+  for (let i = 0; i <= MAX_TRASH_DOCUMENTS; i++) await r2.put(`c1/files/many/f${String(i).padStart(4, "0")}.bin`, BIN);
+  const many = await del({ folder: "many" });
+  ok(/many\/ has 501 files; at most 500 go to the trash in one call\. Nothing was deleted/.test(String(many.error)) && r2.keys("c1/files/many/").length === MAX_TRASH_DOCUMENTS + 1, "a folder over the cap: said clearly, nothing moved", many);
 }
 
 // ---------- A move to another company ----------

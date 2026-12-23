@@ -83,6 +83,14 @@ export interface DocFile {
 /** The binary files in a folder ("apps/site"; "" for all) and below, from
  *  R2 itself, at most `max`. */
 export async function listDocFiles(bucket: R2Bucket | undefined, companyId: string, folder: string, max = 5000): Promise<{ files: DocFile[]; truncated: boolean }> {
+  return listCompanyFiles(bucket, companyId, folder, max, isDocFilePath);
+}
+
+/** Every company file in a folder ("apps/site"; "" for all) and below,
+ *  from R2 itself, at most `max`: the documents' binary files and any
+ *  other company file (a zip, a .bin, a file too large for a document:
+ *  files.ts). `only`: just the paths it says yes to. */
+export async function listCompanyFiles(bucket: R2Bucket | undefined, companyId: string, folder: string, max = 5000, only?: (path: string) => boolean): Promise<{ files: DocFile[]; truncated: boolean }> {
   if (!bucket) return { files: [], truncated: false };
   const base = filesPrefix(companyId);
   const prefix = base + (folder ? folder.replace(/\/+$/, "") + "/" : "");
@@ -92,7 +100,7 @@ export async function listDocFiles(bucket: R2Bucket | undefined, companyId: stri
     const r = await bucket.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
     for (const o of r.objects) {
       const path = o.key.slice(base.length);
-      if (!isDocFilePath(path)) continue;
+      if (only && !only(path)) continue;
       if (files.length >= max) return { files, truncated: true };
       files.push({ path, size: o.size, uploaded: o.uploaded, etag: o.httpEtag || o.etag });
     }
@@ -439,22 +447,35 @@ export async function trashFolder(
   return { ...entry, documents: ids.length, files: moved };
 }
 
-/** deleteDocuments: documents (ids, paths, a folder) and the binary files
- *  at those paths or in that folder, into the trash as one entry. */
+/** deleteDocuments (deleteFile with paths, ids or a folder): documents and
+ *  every company file at those paths or in that folder (images, PDFs, but
+ *  also a zip, a .bin or a file too large for a document), into the trash
+ *  as one entry. Until 23 Dec 2026 only the binary files of documents
+ *  (isDocFilePath) went: a folder's other files stayed, and their paths
+ *  answered "No document". An app's own files (apps/<app>/preview|production/)
+ *  are not company files: trashAppFilesFolder takes those. */
 export async function trashDocumentsAndFiles(
   d: { sql: any; env?: DocFilesEnv; companyId: string },
   input: { ids?: string[]; folder?: string; paths?: string[] },
   by: string
-): Promise<ReturnType<typeof trashDocuments> & { files?: string[] }> {
+): Promise<ReturnType<typeof trashDocuments> & { files?: string[]; fileCount?: number; filesNote?: string }> {
   const folder = String(input.folder || "").trim().replace(/^\/+|\/+$/g, "");
   const paths = (input.paths || []).map((p) => String(p || "").trim().replace(/^\/+/, "")).filter(Boolean);
   let files: string[] = [];
+  let more = false;
   if (d.env?.FILES) {
-    if (folder) files = (await listDocFiles(d.env.FILES, d.companyId, folder)).files.map((f) => f.path);
-    for (const p of paths) if (isDocFilePath(p) && !docFilePathError(p) && !files.includes(p) && (await d.env.FILES.head(filesPrefix(d.companyId) + p))) files.push(p);
+    if (folder) {
+      const l = await listCompanyFiles(d.env.FILES, d.companyId, folder, MAX_TRASH_DOCUMENTS + 1);
+      files = l.files.map((f) => f.path).filter((p) => !docFilePathError(p));
+      more = l.truncated;
+    }
+    for (const p of paths) if (!docFilePathError(p) && !files.includes(p) && (await d.env.FILES.head(filesPrefix(d.companyId) + p))) files.push(p);
   }
   if (!files.length) return trashDocuments(d.sql, input, by);
-  if (files.length > MAX_TRASH_DOCUMENTS) return { error: `That is ${files.length} images, fonts, PDFs and audio files; at most ${MAX_TRASH_DOCUMENTS} in one call. Nothing was deleted.` };
+  if (more || files.length > MAX_TRASH_DOCUMENTS) {
+    const n = `${more ? "more than " : ""}${more ? MAX_TRASH_DOCUMENTS : files.length} files`;
+    return { error: `${folder ? `${folder}/ has ${n}` : `That is ${n}`}; at most ${MAX_TRASH_DOCUMENTS} go to the trash in one call. Nothing was deleted: delete ${folder ? "its subfolders one at a time, or " : ""}at most ${MAX_TRASH_DOCUMENTS} paths a call.` };
+  }
   // The paths that are files only aren't missing documents
   const docPaths = paths.filter((p) => !files.includes(p) || [...d.sql.exec("SELECT 1 FROM document WHERE title = ? LIMIT 1", p)].length);
   const hasDocs = (input.ids || []).length || docPaths.length || (folder && [...d.sql.exec("SELECT 1 FROM document WHERE title >= ? AND title < ? LIMIT 1", folder + "/", folder + "0")].length);
@@ -467,7 +488,7 @@ export async function trashDocumentsAndFiles(
   if ("error" in t) return t;
   const moved = await trashDocFilesInto(d.env!, d.companyId, t.trashed[0].id, files);
   if (moved.length) noteEntryFiles(d.sql, t.trashed[0].id, { files: moved.length });
-  return { ...t, deleted: [...t.deleted, ...moved].slice(0, 50), files: moved.slice(0, 50) };
+  return { ...t, deleted: [...t.deleted, ...moved].slice(0, 50), files: moved.slice(0, 50), ...(moved.length > 50 ? { fileCount: moved.length } : {}), ...(moved.length < files.length ? { filesNote: `${files.length - moved.length} of the files were gone meanwhile.` } : {}) };
 }
 
 /** A document entry's count of files and the paths the change wrote
