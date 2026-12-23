@@ -115,7 +115,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var zone = $("zone"), filesInput = $("files"), folderInput = $("folder");
   // The upload link (the result's _meta, never shown to the model)
-  var cfg = null, maxFiles = 1000, target = "", folderPath = "";
+  var cfg = null, maxFiles = 1000, maxBytes = 25 * 1048576, target = "", folderPath = "";
   var rows = [], running = false, begun = false, moved = 0, problem = null, reported = 0;
 
   function el(tag, cls, text) {
@@ -132,7 +132,7 @@
     sendSize();
   }
   function size(n) {
-    return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB";
+    return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
   }
   function showTarget(folder, replace, path) {
     folderPath = folder ? folder.replace(/\/+$/, "") + "/" : "";
@@ -155,6 +155,7 @@
     var m = r && r._meta && r._meta["com.openpolsia/upload"];
     var s = r && r.structuredContent;
     if (s && s.limits && s.limits.files) maxFiles = s.limits.files;
+    if (s && s.limits && s.limits.bytes) maxBytes = s.limits.bytes;
     if (!m || !m.token || !m.uploadUrl) {
       var text = r && r.content && r.content[0] && r.content[0].text || "";
       if (r && r.isError) {
@@ -353,7 +354,7 @@
       var row = el("div", "row");
       row.appendChild(el("span", "path", r.path));
       row.appendChild(el("span", "size", size(r.size)));
-      var label = r.state === "wait" ? "waiting" : r.state === "up" ? Math.round(r.pct * 100) + "%" : r.state === "saved" ? (r.note === "unchanged" ? "unchanged" : "saved") : "not saved";
+      var label = r.state === "wait" ? "waiting" : r.state === "up" ? Math.round(r.pct * 100) + "%" : r.state === "sent" ? "checking" : r.state === "saved" ? (r.note === "unchanged" ? "unchanged" : "saved") : "not saved";
       row.appendChild(el("span", "state " + r.state, label));
       box.appendChild(row);
       if (r.state === "up") {
@@ -374,6 +375,10 @@
   }
 
   // ---------- Uploading (one file per request, three at a time) ----------
+  // Company folders (cfg.large): the server first says per file which way
+  // it goes (/sign): a large one straight to its signed R2 link (via "r2",
+  // never through the platform host), the rest one PUT each to the host
+  // (via "dz"); then /done says what landed
   function start() {
     if (running) return;
     if (expired()) return setStatus(EXPIRED, "bad");
@@ -381,13 +386,71 @@
     problem = null;
     (cfg.replace && !begun ? clear() : Promise.resolve(true)).then(function (ok) {
       if (!ok) { running = false; return; }
-      var lanes = [];
-      for (var i = 0; i < 3; i++) lanes.push(lane());
-      return Promise.all(lanes).then(function () {
+      return (cfg.large ? sign() : Promise.resolve()).then(function () {
+        var lanes = [];
+        for (var i = 0; i < 3; i++) lanes.push(lane());
+        return Promise.all(lanes);
+      }).then(function () {
+        return rows.some(function (r) { return r.state === "sent"; }) && !problem ? done(0) : null;
+      }).then(function () {
         running = false;
         if (rows.some(function (r) { return r.state === "wait"; }) && !problem) return start();
         finish();
       });
+    });
+  }
+  function nfc(p) { try { return p.normalize("NFC"); } catch (e) { return p; } }
+  function sign() {
+    var todo = rows.filter(function (r) { return r.state === "wait" && !r.via; }).slice(0, 1000);
+    if (!todo.length) return Promise.resolve();
+    setStatus("Preparing " + todo.length + " file" + (todo.length === 1 ? "" : "s") + "…");
+    var body = JSON.stringify({ files: todo.map(function (r) { return { path: r.path, size: r.size }; }) });
+    return send("POST", cfg.uploadUrl + "/sign", new Blob([body], { type: "application/json" }), null).then(function (r) {
+      log("sign: HTTP", r.status, r.body && r.body.error);
+      var byPath = {};
+      todo.forEach(function (row) { byPath[nfc(row.path)] = row; row.via = "dz"; });
+      var lines = r.status === 200 && r.body && Array.isArray(r.body.lines) ? r.body.lines : null;
+      if (!lines) {
+        // Not signed (a limit, or no large uploads here): the small ones
+        // still go the usual way; the large ones can't
+        var why = r.body && r.body.error || (r.status ? "HTTP " + r.status : "no answer (blocked?)");
+        todo.forEach(function (row) { if (row.size > maxBytes) { row.state = "failed"; row.note = why; } });
+        return renderSoon();
+      }
+      lines.forEach(function (l) {
+        var row = byPath[nfc(String(l.path || ""))];
+        if (!row) return;
+        if (l.kind === "put" && l.url) { row.via = "r2"; row.url = l.url; row.type = l.type || "application/octet-stream"; }
+        else if (l.kind === "no") { row.state = "failed"; row.note = l.reason || "refused"; }
+      });
+      renderSoon();
+    });
+  }
+  // /done: what landed is indexed and billed; what isn't there yet is
+  // asked again once a few seconds later
+  function done(round) {
+    setStatus("Checking what landed…");
+    return send("POST", cfg.uploadUrl + "/done", null, null).then(function (r) {
+      log("done: HTTP", r.status, r.body && r.body.error);
+      var b = r.body || {};
+      if (r.status !== 200) {
+        rows.forEach(function (row) { if (row.state === "sent") { row.state = "failed"; row.note = b.error || "HTTP " + r.status + " (saved within the hour anyway if it landed)"; } });
+        return renderSoon();
+      }
+      var by = function (list, key) { var m = {}; (list || []).forEach(function (x) { m[nfc(String(key ? x[key] : x))] = x; }); return m; };
+      var saved = by(b.saved, "path"), refused = by(b.refused, "path"), waiting = by(b.waiting, "path"), missing = by(b.missing);
+      var again = false;
+      rows.forEach(function (row) {
+        if (row.state !== "sent") return;
+        var p = nfc(row.path), s = saved[p], x = refused[p];
+        if (s) { row.state = "saved"; row.note = "company file"; row.line = folderPath + row.path + " (" + size(s.bytes) + ", company file)"; }
+        else if (x) { row.state = "failed"; row.note = x.reason; }
+        else if (missing[p]) { row.state = "failed"; row.note = "never arrived"; }
+        else if (waiting[p] && round < 1) again = true;
+        else { row.state = "failed"; row.note = (waiting[p] && waiting[p].reason) || "not there yet (saved within the hour anyway if it landed)"; }
+      });
+      renderSoon();
+      if (again) return new Promise(function (ok) { setTimeout(ok, 3000); }).then(function () { return done(round + 1); });
     });
   }
   // replace: the folder's documents to the trash, once, before the first file
@@ -407,10 +470,12 @@
   function lane() {
     if (problem) return Promise.resolve();
     var row = null;
-    for (var i = 0; i < rows.length; i++) if (rows[i].state === "wait") { row = rows[i]; break; }
+    // (with cfg.large, only files /sign has seen: a later drop waits for the next round)
+    for (var i = 0; i < rows.length; i++) if (rows[i].state === "wait" && (!cfg.large || rows[i].via)) { row = rows[i]; break; }
     if (!row) return Promise.resolve();
     row.state = "up";
     progress();
+    if (row.via === "r2") return direct(row, 0).then(function () { renderSoon(); progress(); return lane(); });
     var url = cfg.uploadUrl + "/" + row.path.split("/").map(encodeURIComponent).join("/");
     return send("PUT", url, row.file, function (p) { row.pct = p; renderSoon(); }).then(function (r) {
       log("PUT", row.path, "HTTP", r.status, r.body);
@@ -432,18 +497,31 @@
       return lane();
     });
   }
+  // A large file to its signed link: the Content-Type it was signed with,
+  // its length from the file; once more on a failure
+  function direct(row, attempt) {
+    return send("PUT", row.url, row.file, function (p) { row.pct = p; renderSoon(); }, { type: row.type, noAuth: true }).then(function (r) {
+      log("PUT (R2)", row.path, "HTTP", r.status, "attempt", attempt + 1);
+      if (r.status >= 200 && r.status < 300) { row.state = "sent"; return; }
+      if (attempt < 1 && (r.status === 0 || r.status >= 500)) { row.pct = 0; return direct(row, attempt + 1); }
+      row.state = "failed";
+      row.note = r.status === 0 ? "no answer from storage (blocked or offline)" : r.status === 403 ? "storage refused it (HTTP 403: the link expired or the file changed)" : "storage answered HTTP " + r.status;
+    });
+  }
   function progress() {
-    var done = rows.filter(function (r) { return r.state === "saved" || r.state === "failed"; }).length;
+    var done = rows.filter(function (r) { return r.state === "saved" || r.state === "failed" || r.state === "sent"; }).length;
     if (!problem) setStatus("Uploading " + Math.min(done + 1, rows.length) + " of " + rows.length + "…");
   }
   // XHR, for the upload's progress; resolves {status, body} (status 0: no answer)
-  function send(method, url, body, onProgress) {
+  // (o.noAuth: a signed link, no token; o.type: the Content-Type it was signed with)
+  function send(method, url, body, onProgress, o) {
+    o = o || {};
     return new Promise(function (resolve) {
       var x = new XMLHttpRequest();
       try {
         x.open(method, url);
-        x.setRequestHeader("Authorization", "Bearer " + cfg.token);
-        if (body) x.setRequestHeader("Content-Type", body.type || "application/octet-stream");
+        if (!o.noAuth) x.setRequestHeader("Authorization", "Bearer " + cfg.token);
+        if (body) x.setRequestHeader("Content-Type", o.type || body.type || "application/octet-stream");
       } catch (e) {
         log(method, "couldn't start:", e && e.message);
         return resolve({ status: 0, body: { error: String(e && e.message || e) } });
