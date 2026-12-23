@@ -210,18 +210,18 @@ await test("several companies: which one (the unfinished one if only one is); an
   assert.deepEqual(await page("bo", "?company=c-eve"), { redirect: "/get-paid" });
 });
 
-await test("the dashboard: one Get paid; on the Next line when that is the step, else in the head; above it \"Stripe account in … · change\"", () => {
+await test("the dashboard: one Get paid; on the Next line when that is the step, else in the head, in one row with the other buttons; its lines \"Stripe account in … · change\" under the row", () => {
   const co = { id: "c1", name: "Rose", slug: "rose", role: "owner", appsHost: "rose.firmkit.app", address: "rose@firmkit.ai", apps: [], domains: [], parked: [], repos: [], people: [], site: null } as any;
   const dash = (step: any, getPaid?: any) => dashboardHTML({ email: "a@example.com", companies: [co], approvals: 0, step, getPaid, brand, routines: claude });
   const count = (h: string) => (h.match(/href="\/get-paid"/g) || []).length;
   const nl = { country: "NL", taken: true };
   const head = dash("form", { country: nl, head: true });
   // The form would be their Stripe for every company they run alone: said above the country line
-  assert.match(dash("form", { country: nl, head: true, forAll: true }), /<span class="gpb"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><span class="gpc">Stripe account in Netherlands/);
+  assert.match(dash("form", { country: nl, head: true, forAll: true }), /<\/div><p class="gpn"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><br><span class="gpc">Stripe account in Netherlands/);
   assert.match(dash("pay", { country: nl, head: false, forAll: true }), /<p class="gpn"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><br><span class="gpc">Stripe account in Netherlands/);
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash-get-paid-for-all.html"), dash("form", { country: nl, head: true, forAll: true }));
   assert.equal(count(head), 1);
-  assert.match(head, /<span class="gpb"><span class="gpc">Stripe account in Netherlands · <a href="\/get-paid\?pick=1">change<\/a><\/span><a class="cta sec" href="\/get-paid">Get paid<\/a><\/span>/);
+  assert.match(head, /<div class="acts"><a class="cta sec" href="\/get-paid">Get paid<\/a>[\s\S]*?<\/div><p class="gpn"><span class="gpc">Stripe account in Netherlands · <a href="\/get-paid\?pick=1">change<\/a><\/span><\/p><\/div>/);
   for (const s of ["pay", "payForm"]) {
     const h = dash(s, { country: nl, head: false });
     assert.equal(count(h), 1, s);
