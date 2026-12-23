@@ -995,7 +995,7 @@ await test("the drop zone: large: true for company folders when R2's keys are se
   assert.match(read.contents[0].text, /\/sign"/);
 });
 
-await test("the drop zone's /sign and /done: its large files signed and saved as uploadLink's (indexed, billed, one class A write each); the small ones the usual way; one link for the drop zone", async () => {
+await test("the drop zone's /sign and /done: its large files signed and saved as uploadLink's (indexed, billed, R2's class A writes per operation); the small ones the usual way; one link for the drop zone", async () => {
   fresh();
   const z = await dropZone("c2", { folder: "drops" });
   const big = randomBytes(3 * MB);
@@ -1025,7 +1025,7 @@ await test("the drop zone's /sign and /done: its large files signed and saved as
   assert.deepEqual(out.saved, [{ path: "clip one.mp4", bytes: big.byteLength }]);
   assert.deepEqual(out.waiting.map((w: any) => w.path), ["two.mov"]);
   assert.deepEqual(billed.c2, [big.byteLength]);
-  assert.equal(metered.c2, 1);
+  assert.equal(metered.c2, 2, "its PUT and its copy");
   assert.ok(Buffer.from(r2.objects.get("c2/files/drops/clip one.mp4")!.bytes!).equals(big));
   // After the drop zone's hour: /done still answers while its session runs; /sign doesn't
   await later(2 * 3600_000, async () => {
@@ -1164,6 +1164,8 @@ interface ViewCase {
   files: Record<string, Uint8Array | string>;
   /** Set on the folder picker (one folder) instead of the files picker */
   folderPick?: string;
+  /** The first /done answers these as pending (its time ran out), nothing saved */
+  pendingOnce?: string[];
   /** The view's CSP without R2's origins */
   noR2Csp?: boolean;
   /** The drop zone ends this many ms after the view gets it */
@@ -1196,7 +1198,7 @@ await test("the drop zone's view in headless Chrome: files over 25 MB straight t
     return;
   }
   const html = readFileSync(join(ROOT, "src/mcp/mcp-apps/upload.html"), "utf8");
-  const cases = new Map<string, ViewCase & { meta?: any; started?: number; puts: string[]; preflights: string[]; failed: Set<string>; landed: { path: string; at: number }[] }>();
+  const cases = new Map<string, ViewCase & { meta?: any; started?: number; puts: string[]; preflights: string[]; failed: Set<string>; landed: { path: string; at: number }[]; dones?: number }>();
   const caseOf = (url: string) => cases.get(new URL(url, "http://x").searchParams.get("case") || "") ?? [...cases.values()].pop()!;
   let current = "";
   const s3 = createServer(async (req, res) => {
@@ -1262,6 +1264,12 @@ await test("the drop zone's view in headless Chrome: files over 25 MB straight t
     if (req.method === "PUT" && c.delay?.[rel]) await new Promise((ok) => setTimeout(ok, c.delay![rel]));
     if (req.method === "PUT" && c.status?.[rel]) return void res.writeHead(c.status[rel], { ...cors, "content-type": "application/json" }).end(JSON.stringify({ error: "This connection was revoked." }));
     const headers = new Headers(Object.entries(req.headers).map(([k, v]) => [k, String(v)]));
+    if (req.method === "POST" && rel === "done" && c.pendingOnce && !c.failed.has("done")) {
+      c.failed.add("done");
+      c.dones = (c.dones || 0) + 1;
+      return void res.writeHead(200, { ...cors, "content-type": "application/json" }).end(JSON.stringify({ status: 200, saved: [], refused: [], waiting: [], missing: [], pending: c.pendingOnce, text: "Still saving:" }));
+    }
+    if (req.method === "POST" && rel === "done") c.dones = (c.dones || 0) + 1;
     const r = await call(req.url!, { method: req.method, headers, ...(body.byteLength ? { body } : {}) });
     let out = Buffer.from(await r.arrayBuffer());
     if (rel === "sign" && c.sessionOver && r.status === 200) out = Buffer.from(JSON.stringify({ ...JSON.parse(out.toString()), sessionUntil: Date.now() - 1000 }));
@@ -1351,8 +1359,10 @@ await test("the drop zone's view in headless Chrome: files over 25 MB straight t
     const mid = randomBytes(3 * MB);
 
     // 1. Over 25 MB to R2 (a 500 first: sent again); 3 MB and a note the usual way
-    const a = await run({ folder: "dz-browser", files: { "big clip.mp4": big, "photo.bin": mid, "notes.md": "# Notes from the browser" }, failOnce: ["big clip.mp4"] });
+    // (and the first /done's time runs out: pending, asked again)
+    const a = await run({ folder: "dz-browser", files: { "big clip.mp4": big, "photo.bin": mid, "notes.md": "# Notes from the browser" }, failOnce: ["big clip.mp4"], pendingOnce: ["big clip.mp4"] });
     assert.equal(a.status, "Done: 3 saved.", a.message || JSON.stringify(a.rows));
+    assert.equal(cases.get(current)!.dones, 2, "asked /done again while a file was pending");
     assert.match(a.message, /dz-browser\/big clip\.mp4 \(26\.0 MB, company file\)/);
     assert.deepEqual(a.r2Puts, ["big clip.mp4", "big clip.mp4"], "only the file over 25 MB went to R2, sent again after the 500");
     assert.ok(a.preflights.length >= 1 && a.preflights.every((p) => p === "PUT content-type"), a.preflights.join("; "));

@@ -384,6 +384,7 @@
   // Not checked at /done yet: saved by the cron within SESSION_MS + its
   // margin (mcp-upload-large.ts) if it landed
   var LATER = "sent to storage; if it landed it is saved within 8 hours anyway";
+  var DONE_ROUNDS = 30;
   function isBig(row) {
     return !!cfg.large && row.size > maxBytes && !/^apps(\/|$)/.test(folderPath + row.path);
   }
@@ -523,19 +524,24 @@
         return renderSoon();
       }
       var by = function (list, key) { var m = {}; (list || []).forEach(function (x) { m[nfc(String(key ? x[key] : x))] = x; }); return m; };
-      var saved = by(b.saved, "path"), refused = by(b.refused, "path"), waiting = by(b.waiting, "path"), missing = by(b.missing);
-      var again = false;
+      var saved = by(b.saved, "path"), refused = by(b.refused, "path"), waiting = by(b.waiting, "path"), missing = by(b.missing), pending = by(b.pending);
+      var again = false, more = false;
       rows.forEach(function (row) {
         if (row.state !== "sent") return;
         var p = nfc(row.path), s = saved[p], x = refused[p];
         if (s) { row.state = "saved"; row.note = "company file"; row.line = folderPath + row.path + " (" + size(s.bytes) + ", company file)"; }
         else if (x) why2(row, x.reason);
         else if (missing[p]) why2(row, "never arrived");
+        else if (pending[p]) { more = true; row.note = "being saved…"; }
         else if (waiting[p] && waiting[p].reason) why2(row, waiting[p].reason);
         else if (round < 1) again = true;
         else row.note = LATER;
       });
       renderSoon();
+      // /done saves what fits in its time: the rest is "pending", asked again
+      // (at most DONE_ROUNDS, then the cron saves it)
+      if (more && round < DONE_ROUNDS) return new Promise(function (ok) { setTimeout(ok, 1000); }).then(function () { return done(round + 1); });
+      if (more) rows.forEach(function (row) { if (row.state === "sent" && pending[nfc(row.path)]) row.note = LATER; });
       if (again) return new Promise(function (ok) { setTimeout(ok, 3000); }).then(function () { return done(round + 1); });
     });
   }
