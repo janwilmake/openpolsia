@@ -767,13 +767,13 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     assert.equal(only(win), only(page), lang + ": one source");
     // One line under the buttons: the terms; nothing about emails (mail-steps.ts)
     assert.ok(/<p class="agree">[^]*?href="\/privacy"[^]*?<\/p><\/form>/.test(win) && !win.includes("mail_no") && !win.includes("mail-line"), lang + ": the terms line only");
-    // The field, in each language, then the interview (first-run.ts); a link there without one
-    assert.ok(html.includes(`data-next="/start/interview">${s.landing.noBiz}</a>`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && html.includes('id="w-url"') && html.includes('name="to" value="interview"'), lang);
+    // The field, in each language, then the interview (first-run.ts); no link past it (Jan, 23 Dec 2026)
+    assert.ok(!html.includes('class="nobiz"') && html.includes(`<label for="w-url">${s.landing.url}</label>`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && html.includes('id="w-url"') && html.includes('name="to" value="interview"'), lang);
     assert.doesNotMatch(html, / on(?:click|submit|input)=|<script[^>]+src=|<link rel="(?:preload|preconnect)"/);
   }
   for (const path of ["/for/hiring", "/for/teams", "/for/smb"]) {
     const html = await (await new Browser().get(path)).text();
-    assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>') && !html.includes('name="to"'), path + ": the waiting list, not the interview");
+    assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your Instagram, LinkedIn or TikTok (or website)</label>') && !html.includes('name="to"'), path + ": the waiting list, not the interview");
     assert.ok(!html.includes("if:microsoft"), path);
     assert.ok(html.includes("By signing in you accept our") && !html.includes('name="mail_no"'), path + ": the terms line, nothing about emails");
   }
