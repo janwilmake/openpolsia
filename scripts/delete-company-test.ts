@@ -84,16 +84,24 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
   }
 }
 
-/** D1 on SQLite; a batch is one transaction, as D1's */
+/** D1 on SQLite; a batch is one transaction, as D1's. Like D1, a LIKE or
+ *  GLOB pattern over 50 bytes is refused (SQLite's own limit is 50,000:
+ *  a long pattern passed here and failed in production, 23 Dec 2026). */
+const D1_LIKE_MAX = 50;
 function fakeD1(db: DatabaseSync) {
   const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a);
+  const likeCheck = (sql: string, args: any[]) => {
+    if (!/\b(LIKE|GLOB)\b/i.test(sql)) return;
+    for (const a of args) if (typeof a === "string" && /[%*]/.test(a) && Buffer.byteLength(a) > D1_LIKE_MAX) throw new Error("D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR");
+  };
   const exec = (sql: string, args: any[]) => {
+    likeCheck(sql, args);
     const st = db.prepare(sql);
     const r = st.run(...args);
     return { success: true, results: [], meta: { changes: Number(r.changes) } };
   };
   const stmt = (sql: string, args: any[] = []): any => ({
-    bind: (...a: any[]) => stmt(sql, a.map(conv)),
+    bind: (...a: any[]) => (likeCheck(sql, a.map(conv)), stmt(sql, a.map(conv))),
     first: async (col?: string) => {
       const r = db.prepare(sql).get(...args) as any;
       return r ? (col ? r[col] : { ...r }) : null;
