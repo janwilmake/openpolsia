@@ -58,12 +58,12 @@ export function joinForm(lang: Lang, v: JoinField): string {
     <p class="err" id="w-err" role="alert" data-email="${esc(s.isEmail)}"${v.error ? "" : " hidden"}>${esc(v.error ?? "")}</p></div>`;
 }
 
-/** The home page's: the form, and for who has no website a link to the same interview */
+/** The home page's: the form and its note. No way past the field: we
+ *  always want a social (or website) to learn who they are (Jan, 23 Dec 2026) */
 export function homeForm(lang: Lang, v: JoinField): string {
   const s = stringsOf(lang).landing;
   return `${joinForm(lang, { ...v, interview: true })}
-    <p class="snote">${esc(s.startNote)}</p>
-    <p class="nobiz"><a href="${FIRST_RUN}" data-sign-in data-next="${FIRST_RUN}">${esc(s.noBiz)}</a></p>`;
+    <p class="snote">${esc(s.startNote)}</p>`;
 }
 /** Back to the field, in a bar at the bottom of a phone's screen once the
  *  form has scrolled out of view (Matt, 18 Dec 2026: watching the demo, you

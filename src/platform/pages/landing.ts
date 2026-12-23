@@ -140,7 +140,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     english: lang === DEFAULT_LANG ? "" : `<span>${text("english")}</span>` };
   // Their website or social, sign in, then the interview by their own AI
   // (first-run.ts). Also back here to fix what a POST to /waitlist sent (form)
-  const phs = [`linkedin.com/in/${s.phName}`, DEMO_SITE.label, `instagram.com/${s.phName}`];
+  const phs = [`instagram.com/${s.phName}`, `linkedin.com/in/${s.phName}`, `tiktok.com/@${s.phName}`];
   const field = { placeholder: phs[0], examples: phs, value: form?.url, error: form?.error };
   parts.joinForm = form?.door ? joinForm(lang, field) : homeForm(lang, field);
   parts.stickyStart = form ? "" : stickyStart(lang);
