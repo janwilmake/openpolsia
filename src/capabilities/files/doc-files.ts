@@ -28,7 +28,7 @@
 // Only the cron, the tools and a move use this file: it loads behind
 // late(), never with what serves apps.
 
-import { FilesError, ScopedFiles, filePathError, forgetObjects, moveObject, newVer, storageBlocked, type FilesBindings, type FilesTier } from "./files";
+import { FilesError, ScopedFiles, exactly, filePathError, forgetObjects, guessContentType, moveObject, newVer, storageBlocked, type FilesBindings, type FilesTier } from "./files";
 import { fileIndex } from "./file-index";
 import { BINARY_TYPES, IMAGE_EXTS, base64TypeOf, isBase64Path } from "./image-types";
 import { imageBytes } from "./images";
@@ -83,6 +83,14 @@ export interface DocFile {
 /** The binary files in a folder ("apps/site"; "" for all) and below, from
  *  R2 itself, at most `max`. */
 export async function listDocFiles(bucket: R2Bucket | undefined, companyId: string, folder: string, max = 5000): Promise<{ files: DocFile[]; truncated: boolean }> {
+  return listCompanyFiles(bucket, companyId, folder, max, isDocFilePath);
+}
+
+/** Every company file in a folder ("apps/site"; "" for all) and below,
+ *  from R2 itself, at most `max`: the documents' binary files and any
+ *  other company file (a zip, a .bin, a file too large for a document:
+ *  files.ts). `only`: just the paths it says yes to. */
+export async function listCompanyFiles(bucket: R2Bucket | undefined, companyId: string, folder: string, max = 5000, only?: (path: string) => boolean): Promise<{ files: DocFile[]; truncated: boolean }> {
   if (!bucket) return { files: [], truncated: false };
   const base = filesPrefix(companyId);
   const prefix = base + (folder ? folder.replace(/\/+$/, "") + "/" : "");
@@ -92,7 +100,7 @@ export async function listDocFiles(bucket: R2Bucket | undefined, companyId: stri
     const r = await bucket.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
     for (const o of r.objects) {
       const path = o.key.slice(base.length);
-      if (!isDocFilePath(path)) continue;
+      if (only && !only(path)) continue;
       if (files.length >= max) return { files, truncated: true };
       files.push({ path, size: o.size, uploaded: o.uploaded, etag: o.httpEtag || o.etag });
     }
@@ -439,35 +447,144 @@ export async function trashFolder(
   return { ...entry, documents: ids.length, files: moved };
 }
 
-/** deleteDocuments: documents (ids, paths, a folder) and the binary files
- *  at those paths or in that folder, into the trash as one entry. */
+/** Company files one delete streams into the trash, as one bash command
+ *  may (shell/plan.ts MAX_FILE_STEPS, MAX_FILE_STEP_BYTES; doc-files-test
+ *  checks they are the same: plan.ts imports this file); one larger file
+ *  goes on its own. More: the same call again takes the next ones. */
+export const TRASH_STEP_FILES = 50;
+export const TRASH_STEP_BYTES = 200 * 1024 * 1024;
+
+/** moveObject (files.ts), but only while `from` is still the object it
+ *  copied (its etag): one written there meanwhile (an upload) stays, with
+ *  its row, and the copy goes again ("changed"); one gone meanwhile
+ *  (another delete took it) leaves no second copy (null). Here, not in
+ *  files.ts: that one is in every app's door (app-part-test). */
+async function moveIfUnchanged(env: DocFilesEnv, from: string, to: string, index: ReturnType<typeof fileIndex>): Promise<"moved" | "changed" | null> {
+  const bucket = env.FILES!;
+  const o = await bucket.get(from);
+  if (!o) return null;
+  await bucket.put(to, exactly(o.body, o.size), { httpMetadata: { contentType: o.httpMetadata?.contentType || guessContentType(from) } });
+  const now = await bucket.head(from);
+  if (!now || now.etag !== o.etag) {
+    await bucket.delete(to);
+    return now ? "changed" : null;
+  }
+  try {
+    await index.rename(from, to);
+  } catch (e) {
+    // The cron's reconcile corrects the row
+    console.error("files: usage row not moved", String(e).slice(0, 200));
+  }
+  await bucket.delete(from);
+  return "moved";
+}
+
+/** These company files (document paths) into a trash entry, one at a
+ *  time, each only if it is still the file that was read (moveIfUnchanged).
+ *  Stops at the first failure: what moved stays in the entry. */
+async function moveFilesInto(env: DocFilesEnv, companyId: string, entryId: string, paths: string[]): Promise<{ moved: string[]; changed: string[]; left: string[]; error?: string }> {
+  const out = { moved: [] as string[], changed: [] as string[], left: [] as string[] };
+  const index = fileIndex(env, companyId);
+  for (let i = 0; i < paths.length; i++) {
+    const path = paths[i];
+    try {
+      // (a large file streams through here: R2's own copy, serverCopy, once #887 has it)
+      const m = await moveIfUnchanged(env, filesPrefix(companyId) + path, bundlePrefix(companyId, entryId) + path, index);
+      if (m === "changed") out.changed.push(path);
+      else if (m === "moved") out.moved.push(path);
+    } catch (e) {
+      return { ...out, left: paths.slice(i), error: String((e as Error)?.message || e).slice(0, 200) };
+    }
+  }
+  return out;
+}
+
+const fileWord = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+const mbLabel = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${Math.round((n / 1024 / 1024) * 10) / 10} MB`);
+
+/** deleteDocuments (deleteFile with paths, ids or a folder): documents and
+ *  every company file at those paths or in that folder (images, PDFs, but
+ *  also a zip, a .bin or a file too large for a document), into the trash
+ *  as one entry. Until 23 Dec 2026 only the binary files of documents
+ *  (isDocFilePath) went: a folder's other files stayed, and their paths
+ *  answered "No document". An app's own files (apps/<app>/preview|production/)
+ *  are not company files: trashAppFilesFolder takes those.
+ *  Files are streamed (moveObject), so one call takes at most
+ *  TRASH_STEP_FILES and TRASH_STEP_BYTES of them, with the documents;
+ *  `more` says what is left (the same call again takes the next ones, in
+ *  an entry of their own). A failure midway keeps what moved in the entry
+ *  and says what stayed. */
 export async function trashDocumentsAndFiles(
   d: { sql: any; env?: DocFilesEnv; companyId: string },
   input: { ids?: string[]; folder?: string; paths?: string[] },
   by: string
-): Promise<ReturnType<typeof trashDocuments> & { files?: string[] }> {
+): Promise<
+  | (Extract<ReturnType<typeof trashDocuments>, { trashed: unknown }> & { files?: string[]; fileCount?: number; filesNote?: string; more?: string; left?: string[]; filesError?: string })
+  | { error: string }
+> {
   const folder = String(input.folder || "").trim().replace(/^\/+|\/+$/g, "");
   const paths = (input.paths || []).map((p) => String(p || "").trim().replace(/^\/+/, "")).filter(Boolean);
-  let files: string[] = [];
+  const found: { path: string; size: number }[] = [];
+  let listCut = false;
   if (d.env?.FILES) {
-    if (folder) files = (await listDocFiles(d.env.FILES, d.companyId, folder)).files.map((f) => f.path);
-    for (const p of paths) if (isDocFilePath(p) && !docFilePathError(p) && !files.includes(p) && (await d.env.FILES.head(filesPrefix(d.companyId) + p))) files.push(p);
+    if (folder) {
+      const l = await listCompanyFiles(d.env.FILES, d.companyId, folder, 1000);
+      for (const f of l.files) if (!docFilePathError(f.path)) found.push({ path: f.path, size: f.size });
+      listCut = l.truncated;
+    }
+    for (const p of paths) {
+      if (docFilePathError(p) || found.some((f) => f.path === p)) continue;
+      const h = await d.env.FILES.head(filesPrefix(d.companyId) + p);
+      if (h) found.push({ path: p, size: h.size });
+    }
   }
-  if (!files.length) return trashDocuments(d.sql, input, by);
-  if (files.length > MAX_TRASH_DOCUMENTS) return { error: `That is ${files.length} images, fonts, PDFs and audio files; at most ${MAX_TRASH_DOCUMENTS} in one call. Nothing was deleted.` };
+  if (!found.length) return trashDocuments(d.sql, input, by);
+  // This call's files: up to the step's count and bytes (the first one always)
+  let bytes = 0;
+  const take: string[] = [];
+  for (const f of found) {
+    if (take.length >= TRASH_STEP_FILES || (take.length && bytes + f.size > TRASH_STEP_BYTES)) break;
+    take.push(f.path);
+    bytes += f.size;
+  }
+  const notNow = found.slice(take.length);
+  const files = found.map((f) => f.path);
   // The paths that are files only aren't missing documents
   const docPaths = paths.filter((p) => !files.includes(p) || [...d.sql.exec("SELECT 1 FROM document WHERE title = ? LIMIT 1", p)].length);
   const hasDocs = (input.ids || []).length || docPaths.length || (folder && [...d.sql.exec("SELECT 1 FROM document WHERE title >= ? AND title < ? LIMIT 1", folder + "/", folder + "0")].length);
   let t: ReturnType<typeof trashDocuments>;
-  if (hasDocs) t = trashDocuments(d.sql, { ...input, paths: docPaths }, by, files.length > 1 || folder ? { name: folder ? `${folder}/` : `${paths.length + (input.ids || []).length} documents and files` } : {});
+  if (hasDocs) t = trashDocuments(d.sql, { ...input, paths: docPaths }, by, take.length > 1 || folder ? { name: folder ? `${folder}/` : `${paths.length + (input.ids || []).length} documents and files` } : {});
   else {
-    const e = addTrash(d.sql, { kind: "document", name: files.length === 1 ? files[0] : folder ? `${folder}/` : `${files.length} files`, data: { count: 0, titles: [] }, by });
+    const e = addTrash(d.sql, { kind: "document", name: folder ? `${folder}/` : take.length === 1 ? `file ${take[0]}` : fileWord(take.length), data: { count: 0, titles: [] }, by });
     t = { trashed: [{ id: e.id, line: e.line }], count: 0, deleted: [], restoreUntil: e.purgeAt };
   }
   if ("error" in t) return t;
-  const moved = await trashDocFilesInto(d.env!, d.companyId, t.trashed[0].id, files);
-  if (moved.length) noteEntryFiles(d.sql, t.trashed[0].id, { files: moved.length });
-  return { ...t, deleted: [...t.deleted, ...moved].slice(0, 50), files: moved.slice(0, 50) };
+  const id = t.trashed[0].id;
+  const m = await moveFilesInto(d.env!, d.companyId, id, take);
+  if (m.moved.length) noteEntryFiles(d.sql, id, { files: m.moved.length });
+  else if (!hasDocs) {
+    // Nothing in it after all (gone or changed meanwhile: another delete, an upload)
+    d.sql.exec("DELETE FROM trash WHERE id = ?", id);
+    return { error: m.error ? `Nothing was deleted: ${m.error}. Try again.` : `Nothing was deleted: ${take.length === 1 ? take[0] : "those files"} changed or went meanwhile (an upload, another delete). listFiles shows what is there now.` };
+  }
+  const left = [...m.left, ...notNow.map((f) => f.path)];
+  const leftBytes = found.filter((f) => left.includes(f.path)).reduce((n, f) => n + f.size, 0);
+  const howMany = `${listCut ? "more than " : ""}${fileWord(left.length)}`;
+  const again = folder ? "The same call again" : "deleteFile with this answer's left as paths";
+  return {
+    ...t,
+    deleted: [...t.deleted, ...m.moved].slice(0, 50),
+    files: m.moved.slice(0, 50),
+    ...(m.moved.length > 50 ? { fileCount: m.moved.length } : {}),
+    ...(m.changed.length ? { filesNote: `${fileWord(m.changed.length)} changed meanwhile (an upload) and stayed: ${m.changed.slice(0, 5).join(", ")}${m.changed.length > 5 ? ", ..." : ""}.` } : {}),
+    ...(m.error ? { filesError: `Stopped after ${fileWord(m.moved.length)} (${m.error}); what moved is in this entry.` } : {}),
+    ...(left.length || listCut
+      ? {
+          more: `${howMany} (${mbLabel(leftBytes)}${listCut ? " and more" : ""}) ${left.length === 1 && !listCut ? "is" : "are"} still there${m.error ? "" : `: one call moves at most ${TRASH_STEP_FILES} files and ${TRASH_STEP_BYTES / 1024 / 1024} MB`}. ${again} puts the next ones in the trash, in an entry of their own.`,
+          ...(folder ? {} : { left })
+        }
+      : {})
+  };
 }
 
 /** A document entry's count of files and the paths the change wrote
@@ -537,6 +654,7 @@ async function restoreDocFilesOf(sql: any, env: DocFilesEnv, companyId: string, 
     if (m && m !== "taken") aside.n++;
   }
   const back: string[] = [];
+  // (each file streams through here, a large one too: R2's own copy, serverCopy, once #887 has it)
   for (const path of kept) {
     const m = await moveObject(env, prefix + path, filesPrefix(companyId) + path, { index, onlyIfAbsent: true });
     if (m && m !== "taken") back.push(path);

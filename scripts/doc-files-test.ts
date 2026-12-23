@@ -16,6 +16,12 @@
 //   (what has a path since steps aside into an entry of its own), purged
 //   for good; deleteDocuments with a file's path; a base64 document that
 //   comes back from the trash becomes its file
+// - deleteFile with a folder or paths (deleteDocuments): every company file
+//   there, not only the documents' binary files (a zip, a .bin, a 2.4 MB
+//   file), as one entry restored together; an app's own files stay; at
+//   most a bash command's files and bytes a call (`more`: the next call
+//   takes the rest); R2 failing midway; an upload or another delete
+//   meanwhile (nothing lost, no second copy, no empty entry)
 // - a move: a folder's files copied to another company, and into the trash again when it stops
 // - the move of a document never overwrites a file an upload wrote meanwhile
 import { DatabaseSync } from "node:sqlite";
@@ -35,9 +41,13 @@ import {
   moveDocFilesHere,
   trashDocumentsAndFiles,
   trashFolder,
-  withDocFiles
+  withDocFiles,
+  TRASH_STEP_FILES,
+  TRASH_STEP_BYTES
 } from "../src/capabilities/files/doc-files";
 import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL } from "../src/platform/trash";
+import { MAX_FILE_STEPS, MAX_FILE_STEP_BYTES } from "../src/capabilities/shell/plan";
+import { trashTools } from "../src/platform/trash-tools";
 import { DOC_REV_SQL, MAX_IMAGE_BYTES } from "../src/platform/doc-store";
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -66,6 +76,10 @@ async function throws(fn: () => Promise<unknown>, re: RegExp, msg: string) {
 class FakeR2 {
   objects = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: Date }>();
   failPut = false;
+  /** The nth put from now on throws (1: the next one); null: none */
+  failPutAt: number | null = null;
+  /** Sizes the listing reports instead (a large file without its bytes) */
+  listedSize = new Map<string, number>();
   /** Called during a put, before it lands (a write that happens meanwhile) */
   duringPut: (() => void) | null = null;
   private meta(key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date }) {
@@ -84,6 +98,10 @@ class FakeR2 {
   private clock = Date.parse("2026-12-15T10:00:00Z");
   async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string }; onlyIf?: Headers }) {
     if (this.failPut) throw new Error("R2 is down");
+    if (this.failPutAt !== null && --this.failPutAt === 0) {
+      this.failPutAt = null;
+      throw new Error("R2 is down");
+    }
     let bytes: Uint8Array;
     if (value instanceof Uint8Array) bytes = value.slice();
     else bytes = new Uint8Array(await new Response(value).arrayBuffer());
@@ -98,7 +116,7 @@ class FakeR2 {
     const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
     const start = Number(opts.cursor || 0);
     const limit = Math.min(opts.limit || 1000, 1000);
-    const page = keys.slice(start, start + limit).map((k) => this.meta(k, this.objects.get(k)!));
+    const page = keys.slice(start, start + limit).map((k) => ({ ...this.meta(k, this.objects.get(k)!), ...(this.listedSize.has(k) ? { size: this.listedSize.get(k)! } : {}) }));
     const truncated = start + limit < keys.length;
     return { objects: page, truncated, ...(truncated ? { cursor: String(start + limit) } : {}), delimitedPrefixes: [] };
   }
@@ -342,6 +360,105 @@ console.log("the trash");
   const lt = await trashDocumentsAndFiles({ sql, env, companyId: "c1" }, { ids: ["legacy"] }, "ai");
   const lb = await trash.restore((lt as any).trashed[0].id);
   ok(!("error" in lb) && !titles(sql).includes("apps/old/img/l.png") && same(r2.objects.get("c1/files/apps/old/img/l.png")?.bytes, PNG), "a base64 document restored from the trash becomes its file", lb);
+}
+
+// ---------- deleteFile with a folder or paths: every company file ----------
+// Found live 23 Dec 2026: an upload of note.md, doc.pdf, shot.png, pack.zip,
+// blob.bin and big.dat (2.4 MB), then deleteFile {folder}: only note.md,
+// doc.pdf and shot.png went; deleteFile {paths} on the other three said
+// "No document ..." (only the documents' binary files were looked for).
+console.log("deleteFile with a folder or paths");
+{
+  const sql = doSql();
+  const trash = new CompanyTrash(sql, { document: withDocFiles(DOCUMENT_TRASH(sql), sql, env, "c1") });
+  const tools = trashTools(() => trash, sql, undefined, undefined, { env, companyId: "c1" }, async () => null);
+  const del = (input: { folder?: string; paths?: string[] }) => (tools.deleteDocuments as any).execute(input, {}) as Promise<any>;
+  const files = new ScopedFiles({ bucket: r2 as any, db, companies: fobj.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  const BIG = new Uint8Array(2.4 * 1024 * 1024).map((_, i) => (i * 7) % 251);
+  const ZIP = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+  const BIN = new Uint8Array([0, 1, 2, 3, 254, 255]);
+  const upload = async () => {
+    doc(sql, "note", "tmp-upload-test/note.md", "# note");
+    await docFiles(env, "c1").put("tmp-upload-test/doc.pdf", new TextEncoder().encode("%PDF-1.4 x"));
+    await docFiles(env, "c1").put("tmp-upload-test/shot.png", PNG);
+    await files.put("tmp-upload-test/pack.zip", ZIP);
+    await files.put("tmp-upload-test/blob.bin", BIN);
+    await files.put("tmp-upload-test/big.dat", BIG);
+  };
+  const all = ["big.dat", "blob.bin", "doc.pdf", "pack.zip", "shot.png"].map((n) => `c1/files/tmp-upload-test/${n}`);
+  await upload();
+  ok(r2.keys("c1/files/tmp-upload-test/").join() === all.join(), "the upload's five files are company files", r2.keys("c1/files/tmp-upload-test/"));
+  const used0 = await usedBytes(db, "c1", fobj.ns);
+  const out = await del({ folder: "tmp-upload-test" });
+  const id = out?.trashed?.[0]?.id;
+  ok(!out.error && !r2.keys("c1/files/tmp-upload-test/").length && !titles(sql).length, "a folder: the document and all five files go, the zip, .bin and the 2.4 MB file too", out);
+  ok(out.files?.slice().sort().join() === "tmp-upload-test/big.dat,tmp-upload-test/blob.bin,tmp-upload-test/doc.pdf,tmp-upload-test/pack.zip,tmp-upload-test/shot.png" && out.deleted?.length === 6, "... the answer names them all", out);
+  ok(out.trashed?.length === 1 && r2.keys(`c1/trash/${id}/`).length === 5, "... as one trash entry", r2.keys(`c1/trash/${id}/`));
+  ok((await usedBytes(db, "c1", fobj.ns)) === used0, "... still counted while in the trash");
+  const back = await trash.restore(id);
+  ok(!("error" in back) && r2.keys("c1/files/tmp-upload-test/").join() === all.join() && same(r2.objects.get("c1/files/tmp-upload-test/big.dat")?.bytes, BIG) && titles(sql).join() === "tmp-upload-test/note.md", "one restoreFromTrash puts the document and all five files back", back);
+  // paths: the files that aren't documents' binary files too
+  const byPaths = await del({ paths: ["tmp-upload-test/pack.zip", "tmp-upload-test/blob.bin", "tmp-upload-test/big.dat"] });
+  ok(!byPaths.error && byPaths.files?.length === 3 && r2.keys("c1/files/tmp-upload-test/").join() === "c1/files/tmp-upload-test/doc.pdf,c1/files/tmp-upload-test/shot.png", "paths: pack.zip, blob.bin and big.dat go to the trash (no \"No document\")", byPaths);
+  const back2 = await trash.restore(byPaths.trashed[0].id);
+  ok(!("error" in back2) && r2.keys("c1/files/tmp-upload-test/").length === 5, "... and come back together", back2);
+  // An app's folder: its images go, its own files (env.FILES) never
+  const appFiles = new ScopedFiles({ bucket: r2 as any, db, companies: fobj.ns, companyId: "c1", tier: "paid", scope: { kind: "app", app: "shop", env: "production" } });
+  await appFiles.put("orders.bin", BIN);
+  await docFiles(env, "c1").put("apps/shop/img/logo.png", PNG);
+  const app = await del({ folder: "apps/shop" });
+  ok(!app.error && app.files?.join() === "apps/shop/img/logo.png" && r2.objects.has("c1/apps/shop/production/orders.bin"), "apps/<app>/: its images go, the live app's own files stay", app);
+  // A call streams at most TRASH_STEP_FILES files: `more`, and the same call again takes the next ones
+  ok(TRASH_STEP_FILES === MAX_FILE_STEPS && TRASH_STEP_BYTES === MAX_FILE_STEP_BYTES, "a delete's step is a bash command's (shell/plan.ts)");
+  doc(sql, "many-doc", "many/readme.md", "# many");
+  for (let i = 0; i < TRASH_STEP_FILES + 2; i++) await files.put(`many/f${String(i).padStart(3, "0")}.bin`, BIN);
+  const m1 = await del({ folder: "many" });
+  ok(!m1.error && m1.files?.length === TRASH_STEP_FILES && m1.count === 1 && /^2 files \(1 KB\) are still there: one call moves at most 50 files and 200 MB\. The same call again puts the next ones in the trash/.test(m1.more) && r2.keys("c1/files/many/").length === 2, "a folder over the step: the document and the first 50 files, `more` says what is left", m1);
+  const m2 = await del({ folder: "many" });
+  ok(!m2.error && m2.files?.length === 2 && !m2.more && !r2.keys("c1/files/many/").length && m2.trashed[0].line === "Deleted folder many/", "... the same call again takes the rest, in an entry of its own", m2);
+  ok(/No documents in many\//.test(String((await del({ folder: "many" })).error)), "... and then there is nothing left");
+  // Bytes: a file that would pass the step's bytes waits for the next call (a larger one goes on its own)
+  await files.put("huge/a.bin", BIN);
+  await files.put("huge/b.bin", BIN);
+  r2.listedSize.set("c1/files/huge/a.bin", 150 * 1024 * 1024);
+  r2.listedSize.set("c1/files/huge/b.bin", 100 * 1024 * 1024);
+  const h1 = await del({ folder: "huge" });
+  ok(!h1.error && h1.files?.join() === "huge/a.bin" && /^1 file \(100 MB\) is still there/.test(h1.more), "over the step's bytes: one file now, the next with the next call", h1);
+  r2.listedSize.clear();
+  ok((await del({ folder: "huge" })).files?.join() === "huge/b.bin", "... which takes it");
+  // paths over the step: `left` names them
+  for (let i = 0; i < TRASH_STEP_FILES + 1; i++) await files.put(`p/f${String(i).padStart(3, "0")}.bin`, BIN);
+  const ps = Array.from({ length: TRASH_STEP_FILES + 1 }, (_, i) => `p/f${String(i).padStart(3, "0")}.bin`);
+  const p1 = await del({ paths: ps });
+  ok(!p1.error && p1.files?.length === TRASH_STEP_FILES && p1.left?.join() === "p/f050.bin" && /deleteFile with this answer's left as paths puts the next ones/.test(p1.more), "paths over the step: `left` names the rest", p1);
+  const p2 = await del({ paths: p1.left });
+  ok(!p2.error && p2.trashed[0].line === "Deleted file p/f050.bin", "... one zip, .bin or other company file: \"Deleted file <path>\", not \"document\"", p2);
+  // R2 fails at the 3rd put: what moved stays in its entry, with its count; the rest stays, said
+  for (const n of ["a", "b", "c", "d", "e"]) await files.put(`part/${n}.zip`, ZIP);
+  r2.failPutAt = 3;
+  const part = await del({ folder: "part" });
+  const partRow = sql.exec("SELECT name, data FROM trash WHERE id = ?", part.trashed?.[0]?.id).toArray()[0] as any;
+  ok(!part.error && part.files?.join() === "part/a.zip,part/b.zip" && /Stopped after 2 files \(R2 is down\)/.test(part.filesError) && /^3 files \(1 KB\) are still there\. The same call again/.test(part.more), "a failure midway: what moved and what stayed, with the entry's id", part);
+  ok(JSON.parse(partRow.data).files === 2 && part.trashed[0].line === "Deleted folder part/" && r2.keys(`c1/trash/${part.trashed[0].id}/`).length === 2 && r2.keys("c1/files/part/").length === 3, "... the entry counts its 2 files", partRow);
+  ok(!("error" in (await trash.restore(part.trashed[0].id))) && r2.keys("c1/files/part/").length === 5, "... and its restore puts them back");
+  ok((await del({ folder: "part" })).files?.length === 5, "... a call after it takes them all");
+  // An upload that lands while its file is moved: the upload stays (with its row), nothing of it in the trash
+  await files.put("race/a.zip", ZIP);
+  const usedR = await usedBytes(db, "c1", fobj.ns);
+  r2.duringPut = () => {
+    r2.duringPut = null;
+    r2.objects.set("c1/files/race/a.zip", { bytes: BIN, uploaded: new Date(Date.parse("2027-01-01T00:00:00Z")) });
+  };
+  const race = await del({ folder: "race" });
+  ok(/Nothing was deleted: race\/a\.zip changed or went meanwhile/.test(String(race.error)) && same(r2.objects.get("c1/files/race/a.zip")?.bytes, BIN) && !r2.keys("c1/trash/").some((k) => k.endsWith("/race/a.zip")), "an upload during the move stays; no copy of the old one in the trash", race);
+  ok((await usedBytes(db, "c1", fobj.ns)) === usedR && !sql.exec("SELECT 1 FROM trash WHERE name = 'race/'").toArray().length, "... its row stays counted, and no empty entry is left");
+  // Another delete took the file meanwhile: no second copy, no empty entry
+  r2.duringPut = () => {
+    r2.duringPut = null;
+    r2.objects.delete("c1/files/race/a.zip");
+  };
+  const twice = await del({ paths: ["race/a.zip"] });
+  ok(/Nothing was deleted/.test(String(twice.error)) && !r2.keys("c1/trash/").some((k) => k.endsWith("/race/a.zip")) && !sql.exec("SELECT 1 FROM trash WHERE name = 'file race/a.zip'").toArray().length, "a file another delete took meanwhile: no second copy, no empty entry", twice);
 }
 
 // ---------- A move to another company ----------

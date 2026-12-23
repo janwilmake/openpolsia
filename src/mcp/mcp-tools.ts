@@ -221,7 +221,12 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   restoreFromRepo: (a) => `put the folder of the repo ${q(a.repo)} back to commit ${q(a.commit, 12)}`,
   deleteApp: (a) => `deleted the app ${q(a.app ?? a.name)} (in the trash)`,
   deleteSignups: (a, out) => (out?.deleted ? `deleted ${Number(out.deleted)} sign-up${out.deleted === 1 ? "" : "s"} of ${q(a.app)} (${short(a.env || "production", 12)})` : null),
-  deleteDocuments: (a, out) => `deleted ${Number(out?.count) || "some"} document${out?.count === 1 ? "" : "s"}${a.folder ? ` in ${q(a.folder)}` : ""} (in the trash)`,
+  deleteDocuments: (a, out) => {
+    const docs = Number(out?.count) || 0;
+    const files = Number(out?.fileCount) || (Array.isArray(out?.files) ? out.files.length : 0);
+    const what = [docs ? `${docs} document${docs === 1 ? "" : "s"}` : "", files ? `${files} file${files === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ") || "some documents";
+    return `deleted ${what}${a.folder ? ` in ${q(a.folder)}` : ""} (in the trash)`;
+  },
   restoreFromTrash: (a, out) => `restored ${q(out?.restored || a.id)} from the trash`,
   stripeTestEvent: (a) => `sent a Stripe test event to ${q(a.app)} (preview)`,
   setupPayments: () => `asked you to verify with Stripe for live payments (a card)`,

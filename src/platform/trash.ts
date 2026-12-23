@@ -84,11 +84,14 @@ export interface Trashed {
 export const newTrashId = () => crypto.randomUUID();
 
 /** "Deleted app shop", "Deleted 3 documents in apps/old/", "Replaced 2
- *  documents by restoring shop to 1a2b3c4" (a Git restore, repos.ts). */
+ *  documents by restoring shop to 1a2b3c4" (a Git restore, repos.ts). A
+ *  document entry of company files only (doc-files.ts): "Deleted file
+ *  x.zip", "Deleted 3 files"; of a folder: "Deleted folder apps/old/". */
 export function trashLine(kind: TrashKind, name: string): string {
   if (kind === "command") return name;
   if (kind === "document" && /^\d+ documents? replaced by /.test(name)) return `Replaced ${name.replace(" replaced by ", " by ")}`;
-  return kind === "document" && /^\d+ documents\b/.test(name) ? `Deleted ${name}` : `Deleted ${kind} ${name}`;
+  if (kind === "document" && /^(\d+ documents|\d+ files?|file )/.test(name)) return `Deleted ${name}`;
+  return kind === "document" && name.endsWith("/") ? `Deleted folder ${name}` : `Deleted ${kind} ${name}`;
 }
 
 export function trashRow(sql: any, id: string): TrashRow | undefined {
