@@ -157,11 +157,13 @@ function memoryR2() {
       objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType, uploaded: new Date(Date.now() + ++tick) });
       return meta(key, objects.get(key)!);
     },
-    async list(o: { prefix?: string; cursor?: string; limit?: number; delimiter?: string } = {}) {
+    async list(o: { prefix?: string; cursor?: string; startAfter?: string; limit?: number; delimiter?: string } = {}) {
       const keys = [...objects.keys()].filter((k) => k.startsWith(o.prefix || "")).sort();
       const out: any[] = [];
       for (const k of keys) {
         if (o.cursor && k <= o.cursor) continue;
+        // (R2's startAfter: the keys after this one)
+        if (o.startAfter && k <= o.startAfter) continue;
         if (out.length >= (o.limit || 1000)) return { objects: out, truncated: true, cursor: out[out.length - 1].key, delimitedPrefixes: [] };
         out.push(meta(k, objects.get(k)!));
       }

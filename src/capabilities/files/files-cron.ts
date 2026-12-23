@@ -218,6 +218,9 @@ export async function copyAppFilesPage(
   // The page's rows in one write to the index, also those copied before a
   // failure: never a file there without its row
   const rows: { key: string; size: number; ver: string }[] = [];
+  // (a file there without its row: added only if still without one, as the
+  // reconcile does: never over a row the app wrote meanwhile)
+  const adds: FileFix[] = [];
   let copied = 0;
   let bytes = 0;
   const one = async (head: R2Object) => {
@@ -226,7 +229,7 @@ export async function copyAppFilesPage(
       const there = await R2.head(key);
       // Copied already, or written there since (never overwritten by an older one)
       if (there && there.uploaded.getTime() >= head.uploaded.getTime()) {
-        if (!indexed.has(key)) rows.push({ key, size: there.size, ver: newVer() });
+        if (!indexed.has(key)) adds.push({ key, add: there.size });
         return;
       }
     }
@@ -251,7 +254,10 @@ export async function copyAppFilesPage(
     }
   }));
   if (rows.length) await index.put(rows);
+  if (adds.length) await index.fix(adds);
   if (failed) throw (failed as { e: unknown }).e;
-  const cursor = cut ? "after:" + heads[heads.length - 1].key : list.truncated ? list.cursor : null;
+  // (the next page begins after this page's last key: also after R2's own
+  // cursor of a job from before, never the two mixed)
+  const cursor = cut || list.truncated ? "after:" + heads[heads.length - 1].key : null;
   return { copied, bytes, cursor };
 }
