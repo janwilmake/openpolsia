@@ -1283,7 +1283,8 @@ await test("the drop zone's view in headless Chrome: files over 25 MB straight t
   let ws: WebSocket | null = null;
   try {
     let port = "";
-    for (let i = 0; i < 100 && !port; i++) {
+    // (up to 30 s: a busy CI runner can take more than 10)
+    for (let i = 0; i < 300 && !port; i++) {
       await new Promise((ok) => setTimeout(ok, 100));
       if (existsSync(join(profile, "DevToolsActivePort"))) port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
     }
