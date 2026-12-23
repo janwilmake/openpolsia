@@ -84,12 +84,12 @@ export default async function (db, env) {
 
 - `createRepo` mirrors one folder (all files when folder is empty).
 - `createRepo` with url or bundle brings an existing repo with its whole history: every branch, tag and commit. url: a public https repository. A private one: in it run `git bundle create repo.bundle --all`, upload the file with `uploadLink` (folder "imports", path "shop.bundle"), then bundle "imports/shop.bundle". At most 62 MB packed and 50000 objects. Keep pushing to it with `repoPushLink`.
-- `commitFolder` saves a snapshot (images are stored as real image files). Do it after a meaningful change; nothing happens when nothing changed since the last commit. After a git push it first writes the pushed changes into the documents (one undo step), unless a file changed on both sides.
+- `commitFolder` saves a snapshot after a meaningful change (none if nothing changed). Git holds code and small files (images, PDFs up to 1.4 MB); Files holds everything (the answer lists the rest). After a git push it first writes the pushed changes into the documents (one undo step), unless a file changed on both sides.
 - `repoPushLink`: a write URL for git push from the founder's shell (all branches and tags; 1 hour by default, up to 24). It holds a token: use it in commands, never in files or messages. The repo page and `listRepos history` show what was pushed; `commitFolder` won't overwrite pushed commits.
 - `listRepos list`: each repo's page is where the founder revokes links or deletes it at once.
 - `manageRepo restoreFiles` needs no approval: files changed since that commit go back to it and documents added since are removed; what it replaces or removes goes to the trash as one entry.
 - `manageRepo visibility`: public means anyone sees its page and clones it, no token; private again stops its public address at once. Before making code public, check it holds no secrets (.env, .dev.vars, keys), and tell the founder which repo went public.
-- `manageRepo delete` needs no approval: its page and clone links stop, and it stays in the trash 7 days with its whole history (`restoreFromTrash`), then gone for good. The documents it mirrored stay.
+- `manageRepo delete` needs no approval: its page and clone links stop; it stays in the trash 7 days with its history (`restoreFromTrash`). The documents it mirrored stay.
 
 ## importAppData: a Cloudflare Worker's data
 

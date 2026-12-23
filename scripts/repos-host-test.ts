@@ -1824,6 +1824,22 @@ await test("files repo: stored files past the tree's 10,000 are counted, not dro
   assert.ok((await page(env, "/repo/acme/files/tree/brand", "member")).includes("and 9 more files"), "on every folder");
 });
 
+await test("a repo page: the team sees one line for the folder's files git doesn't hold, linked to Files there; visitors and subfolders don't", async () => {
+  const { env, file } = filesSetup();
+  file("media/long.mp3", new Uint8Array(1_500_000), "audio/mpeg");
+  const line = /<p class="note"><a href="\/repo\/acme\/files\/tree\/media">2 files \(1\.4 MB\)<\/a> stay in Files only, not in git\.<\/p>/;
+  for (const as of ["owner", "member"] as const) assert.match(await (await site(env, "/repo/acme/media", as)).text(), line, as);
+  assert.doesNotMatch(await (await site(env, "/repo/acme/media", null)).text(), /in Files only/, "a visitor of the public repo");
+  // The repo of all documents: every company file that isn't in git, linked to the top of Files
+  const all = await (await site(env, "/repo/acme/open", "member")).text();
+  assert.match(all, /<a href="\/repo\/acme\/files">\d+ files \([\d.]+ [KMG]B\)<\/a> stay in Files only/, "folder \"\": the top of Files");
+  // One file; none: no line
+  const page = (n: any) => repoTreePageHTML(pageCtx(), { repo: { name: "x", folder: "apps/a b", public: false, last_commit: "a".repeat(40), files: 1 } as any, path: "", entries: [], entryTotal: 0, readme: null, commits: [], commitsMore: false, ...(n ? { inFilesOnly: n } : {}) });
+  assert.match(page({ files: 1, bytes: 2048 }), /<a href="\/repo\/acme\/files\/tree\/apps\/a%20b">1 file \(2 KB\)<\/a> stays in Files only/);
+  assert.match(page({ files: 10000, bytes: 3.2 * 1024 ** 3, more: true }), />More than 10,000 files \(3\.2 GB\)<\/a> stay/);
+  assert.doesNotMatch(page(null), /in Files only/);
+});
+
 await test("files repo: the name is reserved; an older real repo of that name stays for visitors", async () => {
   const { ctx, env, sql } = filesSetup();
   for (const name of ["files", "Files", " FILES "]) {

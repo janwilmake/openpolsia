@@ -286,7 +286,7 @@ function company(paid = true) {
   // The company's file index: in its object (file-index.ts)
   const files = fileObjects(db);
   const ctx: RepoCtx = { sql, db, artifacts: ART.artifacts, companyId, companySlug: "acme" + companyN, companyName: "Acme", paidSubscriber: paid, env: { FILES: bucket as unknown as R2Bucket, COMPANY_DO: files.ns } as any };
-  return { ctx, sql, bucket, companyId };
+  return { ctx, sql, bucket, companyId, files };
 }
 const rowOf = (sql: any, name: string) => [...sql.exec("SELECT * FROM repo WHERE name = ?", name)][0] as any;
 const artDir = (companyId: string, name: string) => ART.repos.get(`${companyId}--${name}`)?.dir || "";
@@ -1400,6 +1400,52 @@ await test("a page opened while the repo list reads the head of a first push sho
   const page = (await hostRepoPage(r.ctx, "big", true)) as any;
   assert.equal(namesOf(page), "README.md");
   await list;
+});
+
+await test("files git doesn't hold (over 1.4 MB, a zip, a video): createRepo, commitFolder and restoreFromRepo say so (notInRepo, a link to Files); git holds the rest; the repo page has them for the team", async () => {
+  const { ctx, sql, bucket, companyId, files } = company();
+  const tools = repoTools(ctx) as Record<string, any>;
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const put = (path: string, bytes: Uint8Array) => {
+    const key = `${companyId}/files/${path}`;
+    bucket.objects.set(key, bytes);
+    files.rows(companyId).set({ key, size: bytes.byteLength, ver: "v" + path, updated_at: "2026-12-23" });
+  };
+  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('i', 'site/index.html', '<h1>Hi</h1>', '2026-12-23')");
+  put("site/logo.png", PNG);
+  put("site/big.png", new Uint8Array(1_500_000).fill(1));
+  put("site/pack.zip", new Uint8Array([0x50, 0x4b, 3, 4]));
+  put("site/media/clip.mp4", new Uint8Array(3 * 1024 * 1024).fill(2));
+  put("elsewhere/other.zip", new Uint8Array([1]));
+  const made = await tools.createRepo.execute({ name: "site", folder: "site" }, {} as any);
+  assert.ok(!isErr(made), JSON.stringify(made));
+  const n = made.notInRepo;
+  assert.equal(n?.files, 3, JSON.stringify(made));
+  assert.equal(n.bytes, 1_500_000 + 4 + 3 * 1024 * 1024);
+  assert.deepEqual(n.examples, ["site/big.png", "site/media/clip.mp4", "site/pack.zip"]);
+  assert.match(n.note, /^Files over 1\.4 MB and other binary files \(zip, video\) stay in Files \(https:\/\/openpolsia\.com\/repo\/acme\d+\/files\/tree\/site\), not in git\.$/, n.note);
+  const c = await tools.commitFolder.execute({ repo: "site", message: "First" }, {} as any);
+  assert.ok(!isErr(c) && c.files === 2 && c.notInRepo?.files === 3, JSON.stringify(c));
+  assert.deepEqual(Object.keys(JSON.parse(rowOf(sql, "site").files)).sort(), ["index.html", "logo.png"], "git holds the document and the small image only");
+  const r = await tools.restoreFromRepo.execute({ repo: "site", commit: rowOf(sql, "site").last_commit }, {} as any);
+  assert.ok(!isErr(r) && r.notInRepo?.files === 3 && /a restore leaves them as they are\.$/.test(r.notInRepo.note), JSON.stringify(r));
+  assert.ok(bucket.objects.has(`${companyId}/files/site/big.png`) && bucket.objects.has(`${companyId}/files/site/media/clip.mp4`), "the restore left them alone");
+  // The repo page: for the team only, on the top folder
+  const page = (await hostRepoPage(ctx, "site", true)) as any;
+  assert.deepEqual(page.inFilesOnly, { files: 3, bytes: n.bytes });
+  sql.exec("UPDATE repo SET public = 1 WHERE name = 'site'");
+  assert.equal(((await hostRepoPage(ctx, "site", false)) as any).inFilesOnly, undefined, "not for visitors of a public repo");
+  assert.equal(((await hostRepoPage(ctx, "site", true, "media")) as any)?.inFilesOnly, undefined, "not on a subfolder");
+  // A folder with none: no field
+  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('t', 'text/a.md', '# A', '2026-12-23')");
+  const plain = await tools.createRepo.execute({ name: "text", folder: "text" }, {} as any);
+  assert.ok(!isErr(plain) && !("notInRepo" in plain), JSON.stringify(plain));
+  const pc = await tools.commitFolder.execute({ repo: "text", message: "First" }, {} as any);
+  assert.ok(!isErr(pc) && !("notInRepo" in pc), JSON.stringify(pc));
+  // The index can't be read: the answer is as before, no error
+  const broken = { ...ctx, env: { ...ctx.env, COMPANY_DO: undefined } } as RepoCtx;
+  const quiet = await (repoTools(broken) as Record<string, any>).createRepo.execute({ name: "site2", folder: "site" }, {} as any);
+  assert.ok(!isErr(quiet) && !("notInRepo" in quiet), JSON.stringify(quiet));
 });
 
 globalThis.fetch = realFetch;

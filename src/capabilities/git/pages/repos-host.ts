@@ -21,7 +21,7 @@
 // and public/repo-mermaid.js.txt, which draws each block as an <img> of
 // its SVG. An .svg file is shown as an <img> too, from the raw host with
 // ?as=image (rawFileResponse); never in the page itself.
-import { FILES_REPO, REPO_PATH, type HostCommit, type HostRepo, type HostRepoPage, type HostBlobPage, type HostEntry } from "../repos";
+import { FILES_REPO, REPO_PATH, bytesLabel, type HostCommit, type HostRepo, type HostRepoPage, type HostBlobPage, type HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
 import { MD_RENDER_MAX, SVG_IMAGE_MAX, decodeText, encodePath, hasMermaid, inlineFile, isRasterImage, isSvg, renderRepoMarkdownCached, svgImageQuery } from "./repo-markdown";
 import { escapeHtml } from "../../../platform/types";
@@ -652,6 +652,15 @@ ${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(ctx, r.name))}/com
 const repoAttrs = (ctx: ReposPageCtx, r: HostRepo) =>
   ` data-repo="${esc(r.name)}"${ctx.member && ctx.api && !r.virtual ? ` data-api="${esc(ctx.api)}"` : ""} data-list="${esc(ctx.base)}"${r.folder ? "" : ' data-all-docs="1"'}`;
 
+/** The repo page's line for the team: the company files under its folder
+ *  that git doesn't hold (repos.ts filesNotInRepo), to the Files page there */
+function filesOnlyLine(ctx: ReposPageCtx, r: HostRepo, n: NonNullable<HostRepoPage["inFilesOnly"]>): string {
+  const folder = r.folder.replace(/^\/+|\/+$/g, "");
+  const href = treeHref(ctx, FILES_REPO, folder);
+  const count = `${n.more ? "More than " : ""}${n.files.toLocaleString("en")} ${n.files === 1 && !n.more ? "file" : "files"}`;
+  return `<p class="note"><a href="${esc(href)}">${esc(count)} (${esc(bytesLabel(n.bytes))})</a> ${n.files === 1 && !n.more ? "stays" : "stay"} in Files only, not in git.</p>`;
+}
+
 /** A folder of a repo; the top folder (path "") is the repo page, with the About sidebar. */
 export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string {
   const r = page.repo;
@@ -664,7 +673,7 @@ export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string 
     ? `<div class="box"><div class="empty"><h3>This repository is empty</h3><p>Nothing is committed yet.</p></div></div>`
     : `<div class="box">${v ? "" : commitRow(ctx, r, page.commits, page.commitsMore, ctx.now)}${page.entries.length ? fileTable(ctx, r, page.path, page.entries, page.entryTotal) : `<div class="empty"><p>No files.</p></div>`}</div>`;
   const cut = v && page.filesMore !== undefined ? `<p class="note">and ${page.filesMore === null ? "" : esc(page.filesMore.toLocaleString("en")) + " "}more files, not listed here</p>` : "";
-  const main = `<div class="main-col">${toolbar}${box}${cut}${page.readme ? readmeBox(ctx, r, page.readme) : ""}</div>`;
+  const main = `<div class="main-col">${toolbar}${box}${cut}${!v && top && page.inFilesOnly ? filesOnlyLine(ctx, r, page.inFilesOnly) : ""}${page.readme ? readmeBox(ctx, r, page.readme) : ""}</div>`;
   const body = top && !v ? `<div class="layout">${main}${aboutSidebar(ctx, page)}</div>` : main;
   const title = top ? `${r.name} · ${ctx.companyName}` : `${r.name}/${page.path} · ${ctx.companyName}`;
   return shell(ctx, title, body, { repo: r, tab: "code", commitCount: commitCount(page.commits, page.commitsMore), attrs: repoAttrs(ctx, r) });
