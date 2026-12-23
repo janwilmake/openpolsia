@@ -302,42 +302,54 @@ async function folderBinaries(ctx: RepoCtx, folder: string): Promise<Map<string,
 // answers of createRepo, commitFolder and restoreFromRepo say so
 // (notInRepo), and the repo page has one line for the team.
 
-/** Index rows read at most for that (more: "more than") */
-const NOT_IN_REPO_SCAN = 10_000;
+/** Index rows read at most for that; past them: "more than" (or, when
+ *  none of those was such a file, unchecked: how many weren't read) */
+export const NOT_IN_REPO_SCAN = 10_000;
 const KB = 1024;
 const MiB = 1024 * 1024;
-/** "640 KB", "1.4 MB", "3.2 GB" */
+/** "0 bytes", "640 KB", "1.4 MB", "3.2 GB" */
 export function bytesLabel(n: number): string {
-  if (n < MiB) return `${Math.max(1, Math.round(n / KB))} KB`;
+  if (n < KB) return `${n} byte${n === 1 ? "" : "s"}`;
+  if (n < MiB) return `${Math.round(n / KB)} KB`;
   if (n < 1024 * MiB) return `${Math.round((n / MiB) * 10) / 10} MB`;
   return `${Math.round((n / 1024 / MiB) * 10) / 10} GB`;
 }
 
+export type NotInRepo = { files: number; bytes: number; examples: string[]; more?: true; unchecked?: number };
+
 /** The company files under a repo's folder that git doesn't hold, from
- *  the files index in the company's object (file-index.ts: no R2 listing).
- *  Null: none, or the index can't be read now. */
-export async function filesNotInRepo(ctx: RepoCtx, folder: string): Promise<{ files: number; bytes: number; examples: string[]; more?: true } | null> {
+ *  the files index in the company's object (file-index.ts: no R2 listing),
+ *  at most NOT_IN_REPO_SCAN rows read. Null: none, or the index can't be
+ *  read now. */
+export async function filesNotInRepo(ctx: RepoCtx, folder: string, scan = NOT_IN_REPO_SCAN): Promise<NotInRepo | null> {
   if (!ctx.db || !ctx.env?.COMPANY_DO) return null;
   const base = filesPrefix(ctx.companyId);
   const from = base + (folder ? folder.replace(/\/+$/, "") + "/" : "");
   const to = prefixEnd(from);
   const index = fileIndex({ DB: ctx.db, COMPANY_DO: ctx.env.COMPANY_DO }, ctx.companyId);
-  const out = { files: 0, bytes: 0, examples: [] as string[] };
+  const out: NotInRepo = { files: 0, bytes: 0, examples: [] };
   let after: string | undefined;
   let read = 0;
   try {
-    for (;;) {
-      const rows = await index.range(from, to, 1000, after);
-      for (const r of rows) {
+    // One row past the scan: whether there is more at all
+    while (read <= scan) {
+      const limit = Math.min(1000, scan + 1 - read);
+      const rows = await index.range(from, to, limit, after);
+      for (const r of rows.slice(0, scan - read)) {
         const path = r.key.slice(base.length);
         if (isDocFilePath(path) && r.size <= MAX_BASE64_DOC_BYTES) continue;
         out.files++;
         out.bytes += r.size;
         if (out.examples.length < 5) out.examples.push(path);
       }
+      if (read + rows.length > scan) {
+        // Past the scan: at least these; when none, how many weren't checked
+        if (out.files) return { ...out, more: true };
+        const all = await index.rangeTotal(from, to);
+        return { ...out, unchecked: Math.max(1, all.files - scan) };
+      }
       read += rows.length;
-      if (rows.length < 1000) break;
-      if (read >= NOT_IN_REPO_SCAN) return out.files ? { ...out, more: true } : null;
+      if (rows.length < limit) break;
       after = rows[rows.length - 1].key;
     }
   } catch (e) {
@@ -353,13 +365,9 @@ export async function notInRepoAnswer(ctx: RepoCtx, folder: string, restore = fa
   const n = await filesNotInRepo(ctx, folder);
   if (!n) return undefined;
   const link = filesPageUrl(ctx.companySlug, folder, true, ctx.site);
-  return {
-    files: n.files,
-    ...(n.more ? { more: true } : {}),
-    bytes: n.bytes,
-    examples: n.examples,
-    note: `Files over ${bytesLabel(MAX_BASE64_DOC_BYTES)} and other binary files (zip, video) stay in Files (${link}), not in git${restore ? ": a restore leaves them as they are" : ""}.`
-  };
+  const rule = `Files over ${bytesLabel(MAX_BASE64_DOC_BYTES)} and other files (zip, video, large CSV) stay in Files (${link}), not in git${restore ? ": a restore leaves them as they are" : ""}.`;
+  if (n.unchecked) return { unchecked: n.unchecked, note: `The first ${NOT_IN_REPO_SCAN.toLocaleString("en")} files of the folder are all in git; ${n.unchecked.toLocaleString("en")} more weren't checked. ${rule}` };
+  return { files: n.files, ...(n.more ? { more: true } : {}), bytes: n.bytes, examples: n.examples, note: rule };
 }
 
 /** folderFiles with the folder's binary files (a file wins over a document
@@ -2321,7 +2329,7 @@ export interface HostRepoPage {
   filesMore?: number | null;
   /** The top folder, for the team: company files under the repo's folder
    *  that git doesn't hold (filesNotInRepo); more: at least that many */
-  inFilesOnly?: { files: number; bytes: number; more?: true };
+  inFilesOnly?: { files: number; bytes: number; more?: true; unchecked?: number };
 }
 /** One file of a repo. */
 export interface HostBlobPage {
@@ -2535,7 +2543,7 @@ export async function hostRepoPage(ctx: RepoCtx, name: string, owner: boolean, p
     entryTotal: entries.length,
     readme,
     ...history,
-    ...(only ? { inFilesOnly: { files: only.files, bytes: only.bytes, ...(only.more ? { more: true as const } : {}) } } : {})
+    ...(only ? { inFilesOnly: { files: only.files, bytes: only.bytes, ...(only.more ? { more: true as const } : {}), ...(only.unchecked ? { unchecked: only.unchecked } : {}) } } : {})
   };
 }
 

@@ -657,6 +657,7 @@ const repoAttrs = (ctx: ReposPageCtx, r: HostRepo) =>
 function filesOnlyLine(ctx: ReposPageCtx, r: HostRepo, n: NonNullable<HostRepoPage["inFilesOnly"]>): string {
   const folder = r.folder.replace(/^\/+|\/+$/g, "");
   const href = treeHref(ctx, FILES_REPO, folder);
+  if (n.unchecked) return `<p class="note"><a href="${esc(href)}">${esc(n.unchecked.toLocaleString("en"))} more files</a> weren&#39;t checked for what stays in Files only, not in git.</p>`;
   const count = `${n.more ? "More than " : ""}${n.files.toLocaleString("en")} ${n.files === 1 && !n.more ? "file" : "files"}`;
   return `<p class="note"><a href="${esc(href)}">${esc(count)} (${esc(bytesLabel(n.bytes))})</a> ${n.files === 1 && !n.more ? "stays" : "stay"} in Files only, not in git.</p>`;
 }

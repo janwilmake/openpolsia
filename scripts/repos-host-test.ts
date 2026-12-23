@@ -1837,6 +1837,7 @@ await test("a repo page: the team sees one line for the folder's files git doesn
   const page = (n: any) => repoTreePageHTML(pageCtx(), { repo: { name: "x", folder: "apps/a b", public: false, last_commit: "a".repeat(40), files: 1 } as any, path: "", entries: [], entryTotal: 0, readme: null, commits: [], commitsMore: false, ...(n ? { inFilesOnly: n } : {}) });
   assert.match(page({ files: 1, bytes: 2048 }), /<a href="\/repo\/acme\/files\/tree\/apps\/a%20b">1 file \(2 KB\)<\/a> stays in Files only/);
   assert.match(page({ files: 10000, bytes: 3.2 * 1024 ** 3, more: true }), />More than 10,000 files \(3\.2 GB\)<\/a> stay/);
+  assert.match(page({ files: 0, bytes: 0, unchecked: 120 }), /<a href="[^"]+">120 more files<\/a> weren&#39;t checked for what stays in Files only, not in git\./);
   assert.doesNotMatch(page(null), /in Files only/);
 });
 

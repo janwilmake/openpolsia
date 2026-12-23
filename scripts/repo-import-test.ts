@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, hostBlobPage, hostRawFile, listRepos, refreshRepos, handleRepoHostRoute, repoTools, READ_LIMIT, type RepoCtx } from "../src/capabilities/git/repos";
+import { bytesLabel, filesNotInRepo, importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, hostBlobPage, hostRawFile, listRepos, refreshRepos, handleRepoHostRoute, repoTools, READ_LIMIT, type RepoCtx } from "../src/capabilities/git/repos";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
@@ -1412,6 +1412,7 @@ await test("files git doesn't hold (over 1.4 MB, a zip, a video): createRepo, co
     files.rows(companyId).set({ key, size: bytes.byteLength, ver: "v" + path, updated_at: "2026-12-23" });
   };
   sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('i', 'site/index.html', '<h1>Hi</h1>', '2026-12-23')");
+  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('m', 'site/media/readme.md', '# Media', '2026-12-23')");
   put("site/logo.png", PNG);
   put("site/big.png", new Uint8Array(1_500_000).fill(1));
   put("site/pack.zip", new Uint8Array([0x50, 0x4b, 3, 4]));
@@ -1423,10 +1424,10 @@ await test("files git doesn't hold (over 1.4 MB, a zip, a video): createRepo, co
   assert.equal(n?.files, 3, JSON.stringify(made));
   assert.equal(n.bytes, 1_500_000 + 4 + 3 * 1024 * 1024);
   assert.deepEqual(n.examples, ["site/big.png", "site/media/clip.mp4", "site/pack.zip"]);
-  assert.match(n.note, /^Files over 1\.4 MB and other binary files \(zip, video\) stay in Files \(https:\/\/openpolsia\.com\/repo\/acme\d+\/files\/tree\/site\), not in git\.$/, n.note);
+  assert.match(n.note, /^Files over 1\.4 MB and other files \(zip, video, large CSV\) stay in Files \(https:\/\/openpolsia\.com\/repo\/acme\d+\/files\/tree\/site\), not in git\.$/, n.note);
   const c = await tools.commitFolder.execute({ repo: "site", message: "First" }, {} as any);
-  assert.ok(!isErr(c) && c.files === 2 && c.notInRepo?.files === 3, JSON.stringify(c));
-  assert.deepEqual(Object.keys(JSON.parse(rowOf(sql, "site").files)).sort(), ["index.html", "logo.png"], "git holds the document and the small image only");
+  assert.ok(!isErr(c) && c.files === 3 && c.notInRepo?.files === 3, JSON.stringify(c));
+  assert.deepEqual(Object.keys(JSON.parse(rowOf(sql, "site").files)).sort(), ["index.html", "logo.png", "media/readme.md"], "git holds the documents and the small image only");
   const r = await tools.restoreFromRepo.execute({ repo: "site", commit: rowOf(sql, "site").last_commit }, {} as any);
   assert.ok(!isErr(r) && r.notInRepo?.files === 3 && /a restore leaves them as they are\.$/.test(r.notInRepo.note), JSON.stringify(r));
   assert.ok(bucket.objects.has(`${companyId}/files/site/big.png`) && bucket.objects.has(`${companyId}/files/site/media/clip.mp4`), "the restore left them alone");
@@ -1435,7 +1436,9 @@ await test("files git doesn't hold (over 1.4 MB, a zip, a video): createRepo, co
   assert.deepEqual(page.inFilesOnly, { files: 3, bytes: n.bytes });
   sql.exec("UPDATE repo SET public = 1 WHERE name = 'site'");
   assert.equal(((await hostRepoPage(ctx, "site", false)) as any).inFilesOnly, undefined, "not for visitors of a public repo");
-  assert.equal(((await hostRepoPage(ctx, "site", true, "media")) as any)?.inFilesOnly, undefined, "not on a subfolder");
+  const sub = (await hostRepoPage(ctx, "site", true, "media")) as any;
+  assert.ok(sub && sub.path === "media" && sub.entries.length === 1, "the subfolder's page is there");
+  assert.equal(sub.inFilesOnly, undefined, "not on a subfolder");
   // A folder with none: no field
   sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('t', 'text/a.md', '# A', '2026-12-23')");
   const plain = await tools.createRepo.execute({ name: "text", folder: "text" }, {} as any);
@@ -1446,6 +1449,28 @@ await test("files git doesn't hold (over 1.4 MB, a zip, a video): createRepo, co
   const broken = { ...ctx, env: { ...ctx.env, COMPANY_DO: undefined } } as RepoCtx;
   const quiet = await (repoTools(broken) as Record<string, any>).createRepo.execute({ name: "site2", folder: "site" }, {} as any);
   assert.ok(!isErr(quiet) && !("notInRepo" in quiet), JSON.stringify(quiet));
+  // The index's range read fails: the same, the commit and the page still work
+  const asked: string[] = [];
+  const failing = { idFromName: (id: string) => id, get: () => ({ fileIndex: async (_c: string, op: { op: string }) => { asked.push(op.op); throw new Error("index down"); } }) };
+  const down = { ...ctx, env: { ...ctx.env, COMPANY_DO: failing } } as unknown as RepoCtx;
+  const dc = await (repoTools(down) as Record<string, any>).commitFolder.execute({ repo: "site", message: "Again" }, {} as any);
+  assert.ok(!isErr(dc) && !("notInRepo" in dc), JSON.stringify(dc));
+  const dp = (await hostRepoPage(down, "site", true)) as any;
+  assert.ok(dp && dp.inFilesOnly === undefined, "the page without the line");
+  assert.ok(asked.length >= 2 && asked.every((o) => o === "range"), `the range read was tried and failed: ${asked}`);
+  // The scan's end: exactly `scan` rows is all of them; one more row past it: "more" or, with none found, unchecked
+  const edge = (folder: string, names: string[]) => {
+    for (const nm of names) put(`${folder}/${nm}`, nm.endsWith(".zip") ? new Uint8Array([0x50, 0x4b]) : PNG);
+    return folder;
+  };
+  assert.equal(await filesNotInRepo(ctx, edge("e1", ["a.png", "b.png", "c.png"]), 3), null, "3 small images, scan 3: none, and not \"more\"");
+  assert.deepEqual(await filesNotInRepo(ctx, edge("e2", ["a.png", "b.png", "c.zip"]), 3), { files: 1, bytes: 2, examples: ["e2/c.zip"] }, "scan 3 of 3 rows: exact");
+  assert.deepEqual(await filesNotInRepo(ctx, edge("e3", ["a.zip", "b.png", "c.png", "d.png"]), 3), { files: 1, bytes: 2, examples: ["e3/a.zip"], more: true }, "a 4th row past the scan: more");
+  assert.deepEqual(await filesNotInRepo(ctx, edge("e4", ["a.png", "b.png", "c.png", "d.zip"]), 3), { files: 0, bytes: 0, examples: [], unchecked: 1 }, "the scan's rows all in git, more after them: unchecked, not null");
+  assert.equal(bytesLabel(0), "0 bytes");
+  assert.equal(bytesLabel(1), "1 byte");
+  assert.equal(bytesLabel(1536), "2 KB");
+  assert.equal(bytesLabel(3.2 * 1024 ** 3), "3.2 GB");
 });
 
 globalThis.fetch = realFetch;
