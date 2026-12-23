@@ -51,7 +51,8 @@ import * as r39 from "./r39.js";
 import * as r40 from "./r40.js";
 import * as r41 from "./r41.js";
 import * as r42 from "./r42.js";
-export const FROZEN: Record<string, RuntimeBuild> = { r34, r35, r36, r37, r38, r39, r40, r41, r42 };
+import * as r43 from "./r43.js";
+export const FROZEN: Record<string, RuntimeBuild> = { r34, r35, r36, r37, r38, r39, r40, r41, r42, r43 };
 export const FROZEN_SHA256: Record<string, string> = {
   r34: "b0516b7cab660efbb7e2644c7675b099cfa9985b045269fd3ad6f59c9bc415b4",
   r35: "69c435fd4561de83d748f3c224c3757fe17ee0e53bcca517a29ee3e905a7dc14",
@@ -61,7 +62,8 @@ export const FROZEN_SHA256: Record<string, string> = {
   r39: "76dba508188524194f5d837f8dc1a3c5e6e36abbeb773a8bbf8f263f96e54b3d",
   r40: "9da5604e3dfe40e57546c7228c4ef12b9755f59704d4a6e19d1841a307728a4a",
   r41: "800c29eaf0a3a160fa49d003835ff3403fa1ff1449a1748e124b39e5adf4e63a",
-  r42: "3fd9fbd4aa2860746c55a6b43002108bc16c7753a41472f805e4900a4bb34254"
+  r42: "3fd9fbd4aa2860746c55a6b43002108bc16c7753a41472f805e4900a4bb34254",
+  r43: "b5d6b3b6077bd79a96dae41c514f82df5ab6cab82f01acbc21e2180da243eedb"
 };
 // END FROZEN
 

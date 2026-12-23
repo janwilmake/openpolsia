@@ -95,7 +95,9 @@ import { build, type Metafile } from "esbuild";
 // 1368: large uploads (23 Dec 2026): files.ts counts a file that landed by a
 // signed link as a put does (adopt), a large trash copy is R2's own, and a
 // file of a company with a card may be up to 5 GB; measured, 1 KB
-const MAX_FIRST_KB = 1368;
+// 1369: apps' env.FILES.uploadUrl and confirm (23 Dec 2026): two company
+// object methods and files.ts's signable; measured, 1 KB
+const MAX_FIRST_KB = 1369;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
@@ -113,7 +115,9 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // the trash's copy by R2 for a large file; measured
 // 395: its re-review (23 Dec 2026): the trash copy made before the new file
 // is copied over the path (copyToTrash, keepTrashCopy in files.ts), 1 KB
-const MAX_DOOR_KB = 395;
+// 397: with env.FILES.uploadUrl and confirm (23 Dec 2026): app-files.ts's two
+// methods and their documentation in its header; measured
+const MAX_DOOR_KB = 397;
 
 const options = {
   bundle: true,

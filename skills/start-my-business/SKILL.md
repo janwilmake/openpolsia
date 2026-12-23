@@ -137,7 +137,7 @@ Apps you build give you JSON routes for what their team does, listed in the reci
 
 ## The tools in detail
 
-What each tool takes and does, beyond its short description: apps.md (deploy, test, logs, data, crons, files, secrets), speed.md (a slow app: the edge cache, purge, the default export first), domains-and-email.md (domains, DNS, the company's email addresses) and account-and-team.md (companies, the team, handovers, moving things between companies, secrets, the founder's account), in this skill.
+What each tool takes and does, beyond its short description: apps.md (deploy, test, logs, data, crons, files, secrets), speed.md (a slow app: the edge cache, purge, the default export first), large-uploads.md (visitors' large files straight to storage), domains-and-email.md (domains, DNS, the company's email addresses) and account-and-team.md (companies, the team, handovers, moving things between companies, secrets, the founder's account), in this skill.
 
 ## Done
 

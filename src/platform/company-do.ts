@@ -71,7 +71,7 @@ import type { McpCaller, McpCallAnswer, McpDeps, McpToolDef } from "../mcp/mcp-t
 import { mcpNote } from "../mcp/mcp-note";
 import { chatNote } from "./chat-note";
 import type { UploadAnswer, UploadRequest } from "../mcp/mcp-upload";
-import type { DoneAnswer, SignAnswer } from "../mcp/mcp-upload-large";
+import type { AppUploadUrl, DoneAnswer, SignAnswer } from "../mcp/mcp-upload-large";
 import type { SavedAnswer, StagedFiles } from "../mcp/mcp-file-transfer";
 import type { SecretSaveAnswer } from "../mcp/mcp-secret";
 import type { FounderCardAnswer, FounderCardDeps, FounderCardInput } from "./founder-cards";
@@ -1788,6 +1788,19 @@ export class CompanyDO extends DurableObject<Env> {
     await this.regionGate();
     const { finishLargeUpload } = await late();
     return finishLargeUpload(await this.mcpDeps(), { linkHash: String(x.linkHash), final: x.final === true, ...(x.discard ? { discard: String(x.discard).slice(0, 200) } : {}) });
+  }
+
+  /** An app's env.FILES.uploadUrl and confirm (app-files.ts): a refusal as
+   *  {error, status}, since RPC keeps only an error's message */
+  async appUploadUrl(x: { app: string; env: string; path: string; size: number; contentType?: string }): Promise<AppUploadUrl | { error: string; status: number }> {
+    await this.regionGate();
+    const { signAppUpload, asRefusal } = await late();
+    return signAppUpload(await this.mcpDeps(), { app: String(x.app), env: String(x.env), path: String(x.path), size: Number(x.size), ...(x.contentType !== undefined ? { contentType: x.contentType } : {}) }).catch(asRefusal);
+  }
+  async appUploadConfirm(x: { app: string; env: string; path: string }): Promise<{ path: string; size: number } | { error: string; status: number }> {
+    await this.regionGate();
+    const { confirmAppUpload, asRefusal } = await late();
+    return confirmAppUpload(await this.mcpDeps(), { app: String(x.app), env: String(x.env), path: String(x.path) }).catch(asRefusal);
   }
 
   /** The drop zone's replace (uploadFiles, mcp-upload-files.ts), after the
