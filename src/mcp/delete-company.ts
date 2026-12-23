@@ -207,8 +207,8 @@ async function othersOn(db: D1Database, companyId: string, domains: string[]): P
   const out: { domain: string; hosts: string[]; companies: string[] }[] = [];
   for (const domain of domains) {
     const { results } = await db
-      .prepare(`SELECT cd.hostname AS host, c.name AS co FROM custom_domain cd JOIN "company" c ON c.id = cd.company_id WHERE cd.company_id != ?1 AND (cd.hostname = ?2 OR cd.hostname LIKE ?3) ORDER BY cd.hostname`)
-      .bind(companyId, domain, `%.${domain}`)
+      .prepare(`SELECT cd.hostname AS host, c.name AS co FROM custom_domain cd JOIN "company" c ON c.id = cd.company_id WHERE cd.company_id != ?1 AND (cd.hostname = ?2 OR substr(cd.hostname, -length(?3)) = ?3) ORDER BY cd.hostname`)
+      .bind(companyId, domain, `.${domain}`) // (no LIKE: D1 refuses patterns over 50 bytes)
       .all<{ host: string; co: string }>();
     const rows = (results ?? []).filter((r) => r.host === domain || r.host.endsWith("." + domain));
     if (rows.length) out.push({ domain, hosts: rows.map((r) => r.host), companies: [...new Set(rows.map((r) => r.co))] });
