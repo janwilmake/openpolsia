@@ -27,9 +27,9 @@
 // uploadUrl signs one S3 PUT to a staging place: the Content-Type and the
 // size are signed (a PUT with others is refused), valid an hour. A put's
 // limits: up to 5 GB a file for a company with a card, 100 MB and the 100
-// MB of all files without (counted with the links not saved yet). confirm
+// MB of all files without (counted with the valid links not saved yet). confirm
 // copies it to this app's folder of its environment, indexed and billed
-// (storage per MB-day, one class A write) as a put; refused (over the
+// (storage per MB-day, class A writes: its PUT and copy) as a put; refused (over the
 // quota) confirm throws why. Never confirmed: the cron does it within a
 // few hours (mcp-upload-large.ts). It replaces what the path held, as put
 // does; a PUT after confirm changes nothing. Any origin may PUT (CORS).

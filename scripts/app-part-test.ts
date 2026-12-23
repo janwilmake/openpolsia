@@ -97,7 +97,9 @@ import { build, type Metafile } from "esbuild";
 // file of a company with a card may be up to 5 GB; measured, 1 KB
 // 1369: apps' env.FILES.uploadUrl and confirm (23 Dec 2026): two company
 // object methods and files.ts's signable; measured, 1 KB
-const MAX_FIRST_KB = 1369;
+// 1370: its re-review (23 Dec 2026): an app's quota counts the valid links
+// and a replace's difference, the path's file copied aside; measured, 1 KB
+const MAX_FIRST_KB = 1370;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed

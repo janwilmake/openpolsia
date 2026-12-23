@@ -1162,7 +1162,7 @@ const rejects = async (p: Promise<unknown>, re: RegExp) => {
   assert.match(String(e.message), re);
 };
 
-await test("env.FILES.uploadUrl, paid: a 3 GB file signed for the app's own folder (type and size in the signature, an hour); the PUT from anywhere; confirm indexes and bills it as a put (+ one class A write, for the app); again: nothing twice", async () => {
+await test("env.FILES.uploadUrl, paid: a 3 GB file signed for the app's own folder (type and size in the signature, an hour); the PUT from anywhere; confirm indexes and bills it as a put (+ two class A writes, its PUT and its copy, for the app); again: nothing twice", async () => {
   fresh();
   const f = appFiles("c2");
   const u = await f.uploadUrl("media/big video.mp4", { size: 3 * 1024 * MB, contentType: "video/mp4" });
@@ -1170,7 +1170,7 @@ await test("env.FILES.uploadUrl, paid: a 3 GB file signed for the app's own fold
   assert.deepEqual(u.headers, { "Content-Type": "video/mp4" });
   assert.equal(u.path, "media/big video.mp4");
   // (to a staging key of the company's; confirm copies it to the app's folder)
-  assert.match(u.url, new RegExp(`^https://${R2.R2_ACCOUNT_ID}\\.r2\\.cloudflarestorage\\.com/${R2.R2_BUCKET}/mcp-staging/c2/large/[0-9a-f]{16}/[0-9a-f-]{36}\\?`), u.url);
+  assert.match(u.url, new RegExp(`^https://${R2.R2_ACCOUNT_ID}\\.r2\\.cloudflarestorage\\.com/${R2.R2_BUCKET}/mcp-large/c2/[0-9a-f]{16}/[0-9a-f-]{36}\\?`), u.url);
   const p = new URL(u.url).searchParams;
   assert.equal(p.get("X-Amz-SignedHeaders"), "content-length;content-type;host");
   assert.ok(Number(p.get("X-Amz-Expires")) <= APP_URL_SECONDS);
@@ -1185,11 +1185,11 @@ await test("env.FILES.uploadUrl, paid: a 3 GB file signed for the app's own fold
   assert.deepEqual(await f.confirm("media/big video.mp4"), { path: "media/big video.mp4", size: 3 * 1024 * MB });
   assert.equal((await total("c2")) - before, 3 * 1024 * MB, "indexed");
   assert.deepEqual(billed.c2, [3 * 1024 * MB]);
-  assert.equal(metered.c2, 1);
+  assert.equal(metered.c2, 2, "its PUT and its copy");
   assert.deepEqual(meteredFor, ["shop/production"], "metered for the app");
   assert.deepEqual(await f.confirm("media/big video.mp4"), { path: "media/big video.mp4", size: 3 * 1024 * MB });
   assert.deepEqual(billed.c2, [3 * 1024 * MB], "not twice");
-  assert.equal(metered.c2, 1);
+  assert.equal(metered.c2, 2);
   assert.equal((await f.head("media/big video.mp4")).size, 3 * 1024 * MB, "the app reads it as its own file");
   // A PUT to the link after confirm changes nothing
   assert.equal(await s3Put(u.url, { size: 3 * 1024 * MB }, "video/mp4"), 200);
@@ -1256,6 +1256,58 @@ await test("env.FILES.uploadUrl: a path signed again the next hour is the new li
   await later(APP_URL_SECONDS * 1000 + 120_000, () => rejects(f.confirm("p/z.mp4"), /expired/));
 });
 
+await test("env.FILES.uploadUrl: an older link that landed is saved while the newer one isn't used (it replaces it if it lands); a replace has no trash, its copy over the path never leaves it empty", async () => {
+  fresh();
+  const f = appFiles("c2", "older");
+  const trashKeys = () => [...r2.objects.keys()].filter((k) => k.startsWith("c2/trash/")).length;
+  const kept = trashKeys();
+  const first = randomBytes(2 * MB);
+  await f.put("q/v.bin", first);
+  const old = await f.uploadUrl("q/v.bin", { size: 5 * MB });
+  assert.equal(await s3Put(old.url, { size: 5 * MB }, old.headers["Content-Type"]), 200);
+  await later(3600_000, async () => {
+    const newer = await f.uploadUrl("q/v.bin", { size: 6 * MB });
+    assert.ok(newer.url);
+    // R2 fails the copy over the path: the app's file as it was
+    failCopyTo.add("c2/apps/older/production/q/v.bin");
+    main.prepare(`UPDATE mcp_upload SET closed_at = 1 WHERE closed_at IS NULL AND (scope IS NULL OR scope != 'app:older:production')`).run();
+    await later(3600_000 + SWEEP_AFTER_MS + 60_000, () => sweepLargeUploads(env));
+    assert.ok(Buffer.from(r2.objects.get("c2/apps/older/production/q/v.bin")!.bytes!).equals(first), "never empty, as it was");
+    // The next pass: the older link's file (the newer one never used)
+    metered.c2 = 0;
+    const left = q(`SELECT token_hash FROM mcp_upload WHERE scope = 'app:older:production' AND closed_at IS NULL ORDER BY session_until`);
+    for (const l of left) await finishLargeUpload(depsOf("c2"), { linkHash: l.token_hash, final: true });
+    assert.equal(r2.objects.get("c2/apps/older/production/q/v.bin")?.size, 5 * MB, "the older link's file");
+    assert.equal(metered.c2, 3, "its PUT, the copy aside and its copy");
+    assert.equal(([...companyOf("c2").sql.exec("SELECT id FROM trash WHERE name LIKE '%q/v.bin%'")] as any[]).length, 0, "an app's files have no trash");
+    assert.equal(trashKeys(), kept, "the copy aside gone");
+  });
+});
+
+await test("env.FILES.uploadUrl without a card: a link not used before it expired no longer counts; a replace counts only what it adds", async () => {
+  fresh();
+  const f = appFiles("c1", "quota");
+  const used = await total("c1");
+  const room = 100 * MB - used;
+  await f.uploadUrl("r/a.bin", { size: room - 10 * MB });
+  await rejects(f.uploadUrl("r/b.bin", { size: 20 * MB }), /would be over 100 MB/);
+  // Expired, never sent: room again (the same hour's session still open)
+  await later(APP_URL_SECONDS * 1000 + 1000, async () => {
+    const b = await f.uploadUrl("r/b.bin", { size: 20 * MB });
+    assert.ok(b.url);
+  });
+  // A file of 30 MB replaced by a larger one: only what it adds
+  fresh();
+  main.prepare(`UPDATE mcp_upload SET closed_at = 1 WHERE scope = 'app:quota:production'`).run();
+  const g = appFiles("c1", "quota2");
+  await g.put("r/c.bin", randomBytes(30 * MB));
+  const left = 100 * MB - (await total("c1"));
+  assert.ok(left > 5 * MB && 30 * MB + left + 1024 < 100 * MB, String(left));
+  const c = await g.uploadUrl("r/c.bin", { size: 30 * MB + left - 1024 });
+  assert.ok(c.url, "only the difference counts");
+  await rejects(g.uploadUrl("r/c.bin", { size: 30 * MB + left + 1024 }), /would be over 100 MB/);
+});
+
 await test("env.FILES.uploadUrl: preview and production apart; an EU company's links at the EU endpoint; an app deleted or moved away keeps nothing; at most APP_URLS_PER_HOUR links an hour, whatever became of them", async () => {
   fresh();
   const prod = appFiles("c2", "two");
@@ -1270,7 +1322,7 @@ await test("env.FILES.uploadUrl: preview and production apart; an EU company's l
   resetCompanyRegions();
   try {
     const eu = await prod.uploadUrl("eu.mp4", { size: 2 * MB });
-    assert.match(eu.url, new RegExp(`^https://${R2.R2_ACCOUNT_ID}\\.eu\\.r2\\.cloudflarestorage\\.com/${R2.R2_BUCKET_EU}/mcp-staging/c2/large/`), eu.url);
+    assert.match(eu.url, new RegExp(`^https://${R2.R2_ACCOUNT_ID}\\.eu\\.r2\\.cloudflarestorage\\.com/${R2.R2_BUCKET_EU}/mcp-large/c2/`), eu.url);
   } finally {
     main.prepare(`UPDATE "company" SET region = NULL WHERE id = 'c2'`).run();
     resetCompanyRegions();
@@ -1289,7 +1341,7 @@ await test("env.FILES.uploadUrl: preview and production apart; an EU company's l
   const h = await appFiles("c2", "many").uploadUrl("0.bin", { size: 1 });
   const session = q(`SELECT token_hash FROM mcp_upload WHERE scope = 'app:many:production'`)[0].token_hash;
   const ins = main.prepare(`INSERT INTO mcp_upload_part (token_hash, title, rel, r2_key, staging_key, declared, signed_at, valid_until, state) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`);
-  for (let i = 1; i < APP_URLS_PER_HOUR; i++) ins.run(session, `${i}.bin`, `${i}.bin`, `c2/apps/many/production/${i}.bin`, `mcp-staging/c2/large/x/${i}`, Date.now(), Date.now() + 1000, i % 2 ? "saved" : "missing");
+  for (let i = 1; i < APP_URLS_PER_HOUR; i++) ins.run(session, `${i}.bin`, `${i}.bin`, `c2/apps/many/production/${i}.bin`, `mcp-large/c2/x/${i}`, Date.now(), Date.now() + 1000, i % 2 ? "saved" : "missing");
   await rejects(appFiles("c2", "many").uploadUrl("late.bin", { size: 1 }), /at most 1000 upload links an hour/);
   assert.ok(h.url);
 });
@@ -1306,7 +1358,7 @@ await test("env.FILES.uploadUrl: a link nobody confirmed is indexed and billed b
   assert.equal(await sweepLargeUploads(env), 0);
   await later(2 * 3600_000 + SWEEP_AFTER_MS + 60_000, async () => assert.equal(await sweepLargeUploads(env), 1));
   assert.deepEqual(billed.c2, [7 * MB]);
-  assert.equal(metered.c2, 1);
+  assert.equal(metered.c2, 2);
   assert.equal(q(`SELECT state FROM mcp_upload_part WHERE token_hash = ?`, session)[0].state, "saved");
   assert.ok(q(`SELECT closed_at FROM mcp_upload WHERE token_hash = ?`, session)[0].closed_at);
   const keep = env.R2_SECRET_ACCESS_KEY;

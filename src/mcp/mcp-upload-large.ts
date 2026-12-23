@@ -934,17 +934,21 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
 // Content-Type and Content-Length signed, valid APP_URL_SECONDS. The limits
 // of a put of that size (files.ts: the path rules, maxFileBytes by tier,
 // the budget's stop, without a card the daily writes and FILE_FREE_BYTES,
-// counted with what is signed and not saved yet, each path once), checked
+// counted with the links still valid and not saved yet, each path once;
+// a replace counts only what it adds), checked
 // before anything is written; at most APP_URLS_PER_HOUR links an hour per
 // app environment. Each link is a part of the app's session of the hour
 // (mcp_upload with scope "app:<app>:<env>", migration 0194; its token is
 // no one's, so no /sign or /done reaches it), so env.FILES.confirm(path) is
 // /done for that one file (adopted into <companyId>/apps/<app>/<env>/<path>,
-// replacing what it held, as a put does: an app's files have no trash), and
+// replacing what it held, as a put does: an app's files have no trash; the
+// path's file is copied aside until the new one is counted, then goes), and
 // the cron's pass saves what was never confirmed. A path signed again later
-// (the next hour's session) is that link's: the older one never lands. A
-// PUT to a link after its confirm changes nothing (the part is saved; what
-// it wrote stays in staging until the staging sweep). An app deleted or
+// (the next hour's session) is that link's once it is saved or being saved:
+// the older one goes; until then the older one's file is saved (and the
+// newer, if it lands, replaces it). A PUT to a link after its confirm
+// changes nothing (the part is saved; what it wrote goes with the link's
+// rows, pruneMcpUploads). An app deleted or
 // moved to another company meanwhile keeps nothing here (finishLargeUpload).
 
 /** How long an app's signed link works */
