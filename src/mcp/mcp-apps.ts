@@ -112,6 +112,7 @@ import socialHTML from "./mcp-apps/social.html";
 import { SOCIAL_APP_NAME, SOCIAL_APP_TOOL, SOCIAL_URI, socialAppCall, socialView } from "../capabilities/social/social-app";
 import { DELETE_URI } from "./delete-company";
 import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
+import { r2S3Ready } from "../platform/r2-presign";
 import domainHTML from "./mcp-apps/domain.html";
 import { DOMAIN_URI } from "./domain-app";
 
@@ -148,30 +149,33 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/delete-company-1.html": DELETE_URI,
   "ui://openpolsia/domain-1.html": DOMAIN_URI,
   "ui://openpolsia/social-1.html": SOCIAL_URI,
-  "ui://openpolsia/social-2.html": SOCIAL_URI
+  "ui://openpolsia/social-2.html": SOCIAL_URI,
+  "ui://openpolsia/upload-3.html": UPLOAD_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
 
 // connect: the view sends requests to the platform host (the drop zone's
-// uploads); media: it shows images and videos from it (a post card's). Its
-// origin in the CSP the host makes (_meta.ui.csp)
+// uploads; its large files straight to R2's signed links too, r2:
+// r2S3Origins); media: it shows images and videos from it (a post card's).
+// Its origin in the CSP the host makes (_meta.ui.csp)
 const RESOURCES = [
   { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML, connect: false, media: true },
   { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML, connect: false, media: false },
-  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false },
+  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false, r2: true },
   { uri: DELETE_URI, name: "deleteCompany", title: "Delete company", description: "What goes, Delete or Keep it, and Undo", html: deleteCompanyHTML, connect: false, media: false },
   { uri: UNIPILE_URI, name: "connectUnipile", title: "Connect through Unipile", description: "The risk to accept, then Unipile's sign-in", html: unipileHTML, connect: false, media: false },
   { uri: SOCIAL_URI, name: "connectSocial", title: "Social accounts", description: "Each network, connected or not, a button to connect", html: socialView(socialHTML), connect: false, media: false },
   { uri: DOMAIN_URI, name: "domainSteps", title: "Domain steps", description: "A domain's steps and their live state, with what to copy", html: domainHTML, connect: false, media: false }
 ];
-type ViewReach = { connect: boolean; media: boolean };
+type ViewReach = { connect: boolean; media: boolean; r2?: boolean };
 
 /** A view's CSP: declared, even empty (claude.ai shows "There was a problem
- *  displaying content" for a view without it). Only the platform host
- *  (origin, issuerOf: the connection's own brand) is ever reached: the drop
- *  zone's uploads, the approvals view's media. */
-const cspOf = (r: ViewReach, origin: string) => ({ connectDomains: r.connect ? [origin] : [], resourceDomains: r.media ? [origin] : [] });
+ *  displaying content" for a view without it). The platform host (origin,
+ *  issuerOf: the connection's own brand) for the drop zone's uploads and the
+ *  approvals view's media; R2's two S3 endpoints (r2) for the drop zone's
+ *  large files, which go straight to their signed links. */
+const cspOf = (r: ViewReach, origin: string, r2: string[] = []) => ({ connectDomains: r.connect ? [origin, ...(r.r2 ? r2 : [])] : [], resourceDomains: r.media ? [origin] : [] });
 
 /** A view's _meta: its CSP (also as ChatGPT's openai/widgetCSP), and
  *  ChatGPT's domain for it. ChatGPT wants the app's own domain on every view
@@ -180,8 +184,8 @@ const cspOf = (r: ViewReach, origin: string) => ({ connectDomains: r.connect ? [
  *  Under its compatibility key openai/widgetDomain, not ui.domain: Claude
  *  reads ui.domain as its own sandbox origin (claudeAppDomain) and shows no
  *  view for any other value. */
-const viewMeta = (r: ViewReach, origin: string, domain?: string) => {
-  const csp = cspOf(r, origin);
+const viewMeta = (r: ViewReach, origin: string, domain?: string, r2: string[] = []) => {
+  const csp = cspOf(r, origin, r2);
   return {
     ui: { csp, ...(domain ? { domain } : {}) },
     "openai/widgetDomain": origin,
@@ -190,21 +194,22 @@ const viewMeta = (r: ViewReach, origin: string, domain?: string) => {
 };
 
 /** origin: the platform host (issuerOf); unipile: whether connectUnipile is
- *  offered (unipile.ts unipileConnectOn), else its view isn't listed */
-export function appResources(origin: string, unipile: boolean) {
+ *  offered (unipile.ts unipileConnectOn), else its view isn't listed; r2:
+ *  the origins of R2's signed links (r2-presign.ts r2S3Origins) */
+export function appResources(origin: string, unipile: boolean, r2: string[] = []) {
   // _meta.ui on the list entry too: claude.ai looks the view up in its stored
   // resources list and reads the view's settings from there
-  return RESOURCES.filter((r) => unipile || r.uri !== UNIPILE_URI).map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin) }));
+  return RESOURCES.filter((r) => unipile || r.uri !== UNIPILE_URI).map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin, undefined, r2) }));
 }
 
 /** resources/read: the view's HTML, or null for an unknown URI. origin: the
  *  platform host (issuerOf); domain: the sandbox origin the host wants
  *  (claudeAppDomain), if any; unipile: as appResources. */
-export function readAppResource(uri: unknown, origin: string, domain?: string, unipile = false) {
+export function readAppResource(uri: unknown, origin: string, domain?: string, unipile = false, r2: string[] = []) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
   const r = RESOURCES.find((x) => x.uri === current);
   if (!r || (r.uri === UNIPILE_URI && !unipile)) return null;
-  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r, origin, domain) }] };
+  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r, origin, domain, r2) }] };
 }
 
 /** The tool a view is for, also by an address it had before */
@@ -1174,7 +1179,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
     case "overview":
       return overview(x, company);
     case "uploadFiles":
-      return uploadFilesCall({ db: x.env.DB, grantId: x.grantId, origin: x.origin, companyId: company.id }, a);
+      return uploadFilesCall({ db: x.env.DB, grantId: x.grantId, origin: x.origin, companyId: company.id, large: r2S3Ready(x.env) }, a);
     case "connectUnipile":
       return connectUnipileCall(x.env, { userId: x.userId, grantId: x.grantId, origin: x.origin, companyId: company.id, panel: !!x.panel, fromView: !!x.fromView }, a);
     case SOCIAL_APP_NAME:

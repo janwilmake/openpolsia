@@ -130,6 +130,7 @@ import { ideasForAnswer, somethingBuilt } from "../platform/ideas/state";
 import { landingServer } from "../platform/pages/landing";
 import { landingLang } from "../platform/start-flow";
 import { companyDo } from "../platform/company-region";
+import { r2S3Origins } from "../platform/r2-presign";
 /** The landing page with its shared parts (pages/landing.ts) */
 const landingPage = landingServer(mcpPageHTML);
 
@@ -793,7 +794,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     // (skill://): static, the same for everyone
     case "resources/list":
       skillUse("list");
-      return skillsAnswer(Promise.all([skillResources(brand, editions), ownSkills()]).then(([resources, theirs]) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env)).filter((r) => editions.hasTool(r.name)), ...resources, ...companySkillResources(theirs)], ...PRIVATE_CACHE } })));
+      return skillsAnswer(Promise.all([skillResources(brand, editions), ownSkills()]).then(([resources, theirs]) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env), r2S3Origins(env)).filter((r) => editions.hasTool(r.name)), ...resources, ...companySkillResources(theirs)], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
@@ -816,7 +817,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // Off for now: Fastmail's views render in claude.ai without a domain
       const domain = CLAUDE_APP_DOMAIN && /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
       const its = viewTool(uri);
-      const view = its && !editions.hasTool(its) ? null : readAppResource(uri, issuer, domain, unipileConnectOn(env));
+      const view = its && !editions.hasTool(its) ? null : readAppResource(uri, issuer, domain, unipileConnectOn(env), r2S3Origins(env));
       // Which client read which view on which revision: whether a host that
       console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view, client: clientName.slice(0, 40) || null, version: version || null }));
       // As every other result: on 2026-07-28 a read MUST carry resultType,

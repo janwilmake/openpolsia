@@ -329,6 +329,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "
 // The founder's posting rule (post-rule.ts)
 main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0193_upload_files_large.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0133_confirm_in_chat.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0161_confirmations.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));

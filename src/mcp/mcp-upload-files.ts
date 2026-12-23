@@ -1,6 +1,6 @@
 // The drop zone: uploads from claude.ai chat (web, desktop, mobile), where
 // Claude has no shell to curl a folder to uploadLink. uploadFiles {folder,
-// replace?} shows a view in the chat (ui://openpolsia/upload-3.html, MCP Apps,
+// replace?} shows a view in the chat (ui://openpolsia/upload-4.html, MCP Apps,
 // mcp-apps.ts and mcp-apps/upload.html) where the founder picks or drops
 // files or a whole folder; they land in the company's documents exactly as
 // an uploadLink upload's (receiveUpload in mcp-upload.ts: documents, or
@@ -27,6 +27,18 @@
 //                                       file: the folder's documents go to the
 //                                       trash as one entry (beginDropZone);
 //                                       files wait until it is done
+//   POST /mcp/upload-files/sign         {files: [{path, size}]}: the view's
+//                                       files over MAX_UPLOAD_BYTES in company
+//                                       folders (not under apps/), one signed
+//                                       R2 PUT link each (the view PUTs
+//                                       straight to R2, never through us);
+//                                       everything else takes the PUT above
+//   POST /mcp/upload-files/done         what landed indexed and billed
+// /sign and /done are uploadLink's (mcp-upload-large.ts): the first /sign
+// makes the drop zone a link of that kind (mcp_upload, never handed out;
+// mcp_upload_files.large_hash, migration 0193) whose 6-hour session they
+// use, with the same limits; the cron closes what /done never saw. /done
+// still works after the drop zone's hour, while that session runs.
 // Overwritten documents keep their earlier version in the trash as an
 // edit's (keepEditVersion); the company's log (chat-note.ts) gets one
 // running note per drop zone.
@@ -42,11 +54,15 @@ import { argsSummary } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
 import { companyDo } from "../platform/company-region";
+import { hashOf as linkHashOf } from "./mcp-upload";
+import { MAX_SESSION_FILES, type LargeUploadStub } from "./mcp-upload-large";
+import { readCapped } from "../platform/net-guard";
+import { FilesError } from "../capabilities/files/files";
 
 export const UPLOAD_FILES_PATH = "/mcp/upload-files";
 export const UPLOAD_FILES_TTL_MS = 60 * 60_000;
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
-export const UPLOAD_URI = "ui://openpolsia/upload-3.html";
+export const UPLOAD_URI = "ui://openpolsia/upload-4.html";
 /** The result's _meta key with what the view needs to upload (not for the model) */
 export const UPLOAD_META = "com.openpolsia/upload";
 const MB = 1024 * 1024;
@@ -86,7 +102,7 @@ export const UPLOAD_FILES_TOOL: McpToolDef = {
 };
 
 /** uploadFiles: a token for the view, a plain answer for the model. */
-export async function uploadFilesCall(x: { db: D1Database; grantId: string; origin: string; companyId: string }, a: Record<string, unknown>): Promise<McpCallAnswer> {
+export async function uploadFilesCall(x: { db: D1Database; grantId: string; origin: string; companyId: string; large?: boolean }, a: Record<string, unknown>): Promise<McpCallAnswer> {
   const fail = (error: string): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true });
   if (typeof a.folder !== "string") return fail("folder is required: e.g. \"apps/blog/\" (\"\" for the top).");
   const folder = cleanFolder(a.folder);
@@ -107,6 +123,7 @@ export async function uploadFilesCall(x: { db: D1Database; grantId: string; orig
   }
   const token = "opuf_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + UPLOAD_FILES_TTL_MS;
+  const large = !!x.large && !(folder === "apps" || folder.startsWith("apps/"));
   await x.db
     .prepare(`INSERT INTO mcp_upload_files (token_hash, grant_id, company_id, folder, replace, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .bind(await hashOf(token), x.grantId, x.companyId, folder, replace ? 1 : 0, new Date().toISOString(), expires)
@@ -118,12 +135,14 @@ export async function uploadFilesCall(x: { db: D1Database; grantId: string; orig
     (saveAs ? `A drop zone is shown for one file; the file the founder adds is saved as ${saveAs}, whatever its name` : `A drop zone is shown; files the founder adds land in ${shown}`) +
     (replace ? " (replace: the folder's documents go to the trash first, as one entry that restoreFromTrash undoes)" : "") +
     `. When done, the view tells you what landed. It works for ${UPLOAD_FILES_TTL_MS / 60_000} minutes. ` +
+    (large ? "Files over 25 MB go straight to storage as company files (up to 5 GB a file with a card, 100 MB without). " : "") +
     "If no drop zone appears (a client without MCP Apps), use uploadLink and curl from a shell instead.";
   return {
     content: [{ type: "text", text }],
     structuredContent: { folder: shown, ...(saveAs ? { saveAs } : {}), replace, expiresAt, limits: { files: saveAs ? 1 : MAX_UPLOAD_ENTRIES, bytes: MAX_UPLOAD_BYTES, bytesPerDayPerCompany: MCP_UPLOAD_BYTES_PER_DAY } },
     isError: false,
-    _meta: { [UPLOAD_META]: { uploadUrl: x.origin + UPLOAD_FILES_PATH, token, expiresAt, folder, replace, ...(path ? { path } : {}) } }
+    // large: company files over the drop zone's limit go straight to R2 (/sign)
+    _meta: { [UPLOAD_META]: { uploadUrl: x.origin + UPLOAD_FILES_PATH, token, expiresAt, folder, replace, ...(path ? { path } : {}), ...(large ? { large: true } : {}) } }
   };
 }
 
@@ -151,6 +170,7 @@ interface Row {
   replace: number;
   expires_at: number;
   begun_at: number | null;
+  large_hash: string | null;
 }
 
 /** /mcp/upload-files and below, on the platform host. */
@@ -164,7 +184,8 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
     return top ? answer({ ok: true }) : answer({ error: "Upload with PUT." }, 405, { Allow: "PUT, OPTIONS" });
   }
   const begin = rest === "/begin" && request.method === "POST";
-  if (!begin && request.method !== "PUT") {
+  const large = (rest === "/sign" || rest === "/done") && request.method === "POST" ? (rest.slice(1) as "sign" | "done") : null;
+  if (!begin && !large && request.method !== "PUT") {
     drop();
     return answer({ error: "PUT a file to /mcp/upload-files/<path>, or POST /mcp/upload-files/begin." }, 405, { Allow: "GET, PUT, POST, OPTIONS" });
   }
@@ -177,11 +198,12 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
   };
   if (!TOKEN.test(token)) return unauthorized("Send the drop zone's token: Authorization: Bearer <token>.");
   const hash = await hashOf(token);
-  const row = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, folder, replace, expires_at, begun_at FROM mcp_upload_files WHERE token_hash = ?`)
+  const row = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, folder, replace, expires_at, begun_at, large_hash FROM mcp_upload_files WHERE token_hash = ?`)
     .bind(hash)
     .first<Row>();
   if (!row) return unauthorized("Unknown upload token.");
-  if (Number(row.expires_at) <= Date.now()) return unauthorized(`This drop zone expired (they work ${UPLOAD_FILES_TTL_MS / 60_000} minutes): ask Claude for a new one.`);
+  // (/done also after the hour, while its large files' session runs)
+  if (Number(row.expires_at) <= Date.now() && !(large === "done" && row.large_hash)) return unauthorized(`This drop zone expired (they work ${UPLOAD_FILES_TTL_MS / 60_000} minutes): ask Claude for a new one.`);
   const grant = await usableGrant(env, row.grant_id, row.company_id);
   if (!grant) return unauthorized("This connection was revoked, or it can't reach this company now.");
   const owned = await companyAccess(env.DB, grant.user_id, row.company_id);
@@ -236,6 +258,12 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
       .bind(out.status >= 400 ? null : Date.now(), hash, clearing)
       .run();
     log({ begin: true, moved: out.body.moved }, out.status < 400);
+    return answer(out.body, out.status);
+  }
+
+  if (large) {
+    const out = await dropZoneLarge(env, row, caller, stub as unknown as LargeUploadStub, large, request).catch((e): UploadAnswer => (e instanceof FilesError ? { status: e.status, body: { error: e.message } } : ourFault(e)));
+    log({ [large]: true, ...(Array.isArray(out.body.lines) ? { signed: (out.body.lines as { kind: string }[]).filter((l) => l.kind === "put").length } : {}), ...(Array.isArray(out.body.saved) ? { saved: out.body.saved.length } : {}) }, out.status < 400);
     return answer(out.body, out.status);
   }
 
@@ -294,6 +322,54 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
   }
   log({ path, saved: savedCount }, out.status < 400);
   return answer(out.body, out.status);
+}
+
+/** /sign and /done of the drop zone: its link of uploadLink's kind, made at
+ *  the first /sign (see the top). */
+async function dropZoneLarge(env: Env, row: Row, caller: McpCaller, stub: LargeUploadStub, action: "sign" | "done", request: Request): Promise<UploadAnswer> {
+  const folder = row.folder;
+  if (action === "done") {
+    request.body?.cancel().catch(() => {});
+    if (!row.large_hash) return { status: 400, body: { error: "Nothing was signed with this drop zone: POST /sign first." } };
+    const a = await stub.mcpUploadDone({ linkHash: row.large_hash, final: false });
+    return { status: a.status, body: { ...a } };
+  }
+  if (folder === "apps" || folder.startsWith("apps/")) {
+    request.body?.cancel().catch(() => {});
+    return { status: 400, body: { error: "App folders take files up to the drop zone's limit; large files go to company folders." } };
+  }
+  if (row.replace && !(Number(row.begun_at) > 0)) {
+    request.body?.cancel().catch(() => {});
+    return { status: 409, body: { error: "This drop zone replaces the folder: POST /mcp/upload-files/begin first." } };
+  }
+  const raw = await readCapped(request, 512 * 1024, () => new FilesError(413, "The list is too long: send it in parts."));
+  let files: { path: string; size: number }[] = [];
+  try {
+    const list = (JSON.parse(new TextDecoder().decode(raw)) as { files?: unknown }).files;
+    if (Array.isArray(list)) files = list.filter((f): f is { path: string; size: number } => !!f && typeof f.path === "string" && Number.isSafeInteger(f.size) && f.size >= 0).slice(0, MAX_SESSION_FILES * 2);
+  } catch {
+    // (answered below)
+  }
+  if (!files.length) return { status: 400, body: { error: 'Send {"files": [{"path": "videos/a.mp4", "size": 123}]}.' } };
+  let hash = row.large_hash;
+  if (!hash) {
+    // Its link: a hash nobody holds the token of, the drop zone's grant,
+    // company, folder and end (replace: the folder was cleared already)
+    const made = await linkHashOf("opuf-large:" + crypto.randomUUID());
+    await env.DB.prepare(`INSERT INTO mcp_upload (token_hash, grant_id, company_id, folder, replace, created_at, expires_at) VALUES (?, ?, ?, ?, 0, ?, ?)`)
+      .bind(made, row.grant_id, row.company_id, folder, new Date().toISOString(), Number(row.expires_at))
+      .run();
+    const won = await env.DB.prepare(`UPDATE mcp_upload_files SET large_hash = ? WHERE token_hash = ? AND large_hash IS NULL RETURNING large_hash`).bind(made, row.token_hash).first();
+    if (won) hash = made;
+    else {
+      // (a /sign at the same moment made one first)
+      await env.DB.prepare(`DELETE FROM mcp_upload WHERE token_hash = ?`).bind(made).run();
+      hash = (await env.DB.prepare(`SELECT large_hash FROM mcp_upload_files WHERE token_hash = ?`).bind(row.token_hash).first<{ large_hash: string | null }>())?.large_hash ?? null;
+      if (!hash) return { status: 409, body: { error: "Try again in a moment." } };
+    }
+  }
+  const a = await stub.mcpUploadSign(caller, { linkHash: hash, files });
+  return { status: a.status, body: { ...a } };
 }
 
 /** The daily cron: tokens a day after they expired. */

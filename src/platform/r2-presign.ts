@@ -108,6 +108,16 @@ export function objectUrl(env: R2S3Env, region: CompanyRegion | null, key: strin
   return `${origin}/${uriEncode(bucket)}/${uriEncode(key, true)}`;
 }
 
+/** The origins signed links point at (both regions), for a browser's CSP
+ *  (the drop zone's connectDomains, mcp-apps.ts). From the account id
+ *  alone, never whether the keys are set: a host keeps a view's CSP, so one
+ *  read before the keys were there must not leave R2 out. */
+export function r2S3Origins(env: R2S3Env): string[] {
+  if (env.R2_S3_ORIGIN) return [env.R2_S3_ORIGIN];
+  if (!ACCOUNT.test(env.R2_ACCOUNT_ID || "")) return [];
+  return [`https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`, `https://${env.R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com`];
+}
+
 /** A signed request of our own (not a link for someone else): R2 does it,
  *  the bytes never come here. Copy an object within its bucket (S3
  *  CopyObject, up to 5 GiB): the trash of a large file (files.ts

@@ -10,11 +10,14 @@
 // answer, run for real with this machine's sh and zsh (macOS: BSD find, wc,
 // xargs, tar; the same flags work with GNU's) against a local server. Also:
 // paying lifts the per-file cap of a file put and the daily byte caps of
-// the upload routes, and the answer texts of uploadLink's upload.
+// the upload routes, and the answer texts of uploadLink's upload. The drop
+// zone's /sign and /done (mcp-upload-files.ts), and its view in headless
+// Chrome (when there is one) under the host's CSP, against an S3 endpoint
+// that answers preflights by the CORS rule the buckets get.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -23,9 +26,11 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
-import { pruneMcpUploads, receiveUpload } from "../src/mcp/mcp-upload";
+import { beginDropZone, pruneMcpUploads, receiveUpload } from "../src/mcp/mcp-upload";
 import { DOC_REASON, MAX_SESSION_FILES, PASS_HEADS, PENDING_LINE, SESSION_MS, SWEEP_AFTER_MS, TAR_MAX_BYTES, doneText, finishLargeUpload, parseFileList, signLargeUpload, sweepLargeUploads } from "../src/mcp/mcp-upload-large";
-import { objectUrl, presignUrl } from "../src/platform/r2-presign";
+import { objectUrl, presignUrl, r2S3Origins } from "../src/platform/r2-presign";
+import { UPLOAD_FILES_PATH, UPLOAD_META, UPLOAD_URI, uploadFilesCall } from "../src/mcp/mcp-upload-files";
+import { appResources, readAppResource } from "../src/mcp/mcp-apps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { MCP_UPLOAD_BYTES_PER_DAY, capDay } from "../src/platform/caps";
 import { FILE_FREE_BYTES, MAX_FILE_BYTES, R2_PUT_MAX_BYTES, ScopedFiles, forgetBlocked } from "../src/capabilities/files/files";
@@ -157,7 +162,7 @@ for (const m of [
   "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0105_session_sign_in",
   "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains",
   "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0072_members", "0085_company_audit", "0108_company_parent",
-  "0022_files", "0030_company_usage", "0120_file_total", "0091_mcp_call_error", "0125_mcp_file_transfer", "0188_company_region", "0192_mcp_upload_large"
+  "0022_files", "0030_company_usage", "0120_file_total", "0091_mcp_call_error", "0125_mcp_file_transfer", "0188_company_region", "0192_mcp_upload_large", "0049_mcp_upload_files", "0193_upload_files_large"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -247,6 +252,7 @@ async function s3Put(url: string, bytes: Uint8Array | { size: number }, type: st
 let copies = 0;
 /** CopyObject to these keys fails (R2 not answering), once each */
 const failCopyTo = new Set<string>();
+const realFetch = globalThis.fetch.bind(globalThis);
 // Our own requests to R2 (CopyObject for the trash of a large file), checked the same way
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = typeof input === "string" ? input : input.url;
@@ -300,6 +306,7 @@ const COMPANY_DO = {
   get: (id: string) => ({
     ...fileIdx.door(id),
     mcpUpload: async (caller: McpCaller, u: any, body: ReadableStream<Uint8Array>) => receiveUpload(depsOf(id), caller, u, body),
+    mcpUploadBegin: async (caller: McpCaller, folder: string) => beginDropZone(depsOf(id), caller, folder),
     mcpUploadSign: async (caller: McpCaller, x: any) => signLargeUpload(depsOf(id), caller, structuredClone(x)),
     mcpUploadDone: async (x: any) => finishLargeUpload(depsOf(id), structuredClone(x)),
     fetch: async () => Response.json({ ok: true })
@@ -953,6 +960,103 @@ await test("uploadLink's answer texts: a large binary file is \"binary\", and on
 
 // ---------- The one shell command, for real ----------
 
+// ---------- The drop zone (PR: large files straight from the browser) ----------
+
+async function dropZone(id: string, args: Record<string, unknown>, large = true) {
+  const out: any = await uploadFilesCall({ db: DB, grantId: ownerOf(id).grantId, origin: ORIGIN, companyId: id, large }, args);
+  assert.equal(out.isError, false, JSON.stringify(out.content));
+  return out._meta[UPLOAD_META] as { token: string; uploadUrl: string; large?: boolean; folder: string };
+}
+const dz = (token: string, what: "sign" | "done" | "begin", body?: unknown) =>
+  call(UPLOAD_FILES_PATH + "/" + what, { method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json", origin: "https://abc.claudemcpcontent.com" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+const dzRowOf = (token: string) => q(`SELECT * FROM mcp_upload_files WHERE token_hash = ?`, createHash("sha256").update("mcp-upload-files:" + token).digest("hex"))[0];
+
+await test("the drop zone: large: true for company folders when R2's keys are set (not apps/); its CSP lets the view reach R2's two endpoints, no other view", async () => {
+  fresh();
+  assert.equal((await dropZone("c2", { folder: "videos" })).large, true);
+  const said: any = await uploadFilesCall({ db: DB, grantId: paid.grantId, origin: ORIGIN, companyId: "c2", large: true }, { folder: "videos" });
+  assert.match(said.content[0].text, /Files over 25 MB go straight to storage/);
+  const app: any = await uploadFilesCall({ db: DB, grantId: paid.grantId, origin: ORIGIN, companyId: "c2", large: true }, { folder: "apps/blog" });
+  assert.doesNotMatch(app.content[0].text, /straight to storage/);
+  assert.equal((await dropZone("c2", { folder: "apps/blog" })).large, undefined);
+  assert.equal((await dropZone("c2", { folder: "videos" }, false)).large, undefined);
+  const origins = r2S3Origins(env);
+  assert.deepEqual(origins, [`https://${R2.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`, `https://${R2.R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com`]);
+  assert.deepEqual(r2S3Origins({ ...env, R2_SECRET_ACCESS_KEY: "" }), origins, "from the account id alone: a CSP read before the keys were set still has R2");
+  assert.deepEqual(r2S3Origins({ R2_ACCOUNT_ID: "" }), []);
+  const list = appResources(ORIGIN, false, origins);
+  for (const r of list) {
+    const want = r.uri === UPLOAD_URI ? [ORIGIN, ...origins] : [];
+    assert.deepEqual(r._meta.ui.csp.connectDomains, want, r.uri);
+    assert.deepEqual(r._meta["openai/widgetCSP"].connect_domains, want, r.uri);
+  }
+  const read = readAppResource("ui://openpolsia/upload-3.html", ORIGIN, undefined, false, origins)!;
+  assert.deepEqual(read.contents[0]._meta.ui.csp.connectDomains, [ORIGIN, ...origins], "the old address reads the new view");
+  assert.match(read.contents[0].text, /\/sign"/);
+});
+
+await test("the drop zone's /sign and /done: its large files signed and saved as uploadLink's (indexed, billed, R2's class A writes per operation); the small ones the usual way; one link for the drop zone", async () => {
+  fresh();
+  const z = await dropZone("c2", { folder: "drops" });
+  const big = randomBytes(3 * MB);
+  const s = await dz(z.token, "sign", { files: [{ path: "clip one.mp4", size: big.byteLength }, { path: "notes.md", size: 12 }, { path: "../x", size: 5 }] });
+  const a = (await s.json()) as any;
+  assert.equal(s.status, 200, JSON.stringify(a));
+  assert.equal(s.headers.get("access-control-allow-origin"), "*", "the view reads the answer");
+  assert.deepEqual(a.lines.map((l: any) => `${l.path} ${l.kind}`).sort(), ["../x no", "clip one.mp4 put", "notes.md doc"]);
+  const put = a.lines.find((l: any) => l.kind === "put");
+  assert.equal(put.type, "video/mp4");
+  const link = dzRowOf(z.token).large_hash;
+  assert.ok(link, "its link of uploadLink's kind");
+  const linkRow0 = q(`SELECT * FROM mcp_upload WHERE token_hash = ?`, link)[0];
+  assert.equal(linkRow0.grant_id, paid.grantId);
+  assert.equal(linkRow0.folder, "drops");
+  assert.ok(linkRow0.session_until > Date.now() + SESSION_MS - 60_000, "a 6-hour session");
+  // A second /sign: the same link
+  const s2 = (await (await dz(z.token, "sign", { files: [{ path: "two.mov", size: 4 * MB }] })).json()) as any;
+  assert.equal(s2.lines[0].kind, "put");
+  assert.equal(dzRowOf(z.token).large_hash, link);
+  assert.equal(await s3Put(put.url, big, "video/mp4"), 200);
+  billed.c2.length = 0;
+  metered.c2 = 0;
+  const d = await dz(z.token, "done");
+  const out = (await d.json()) as any;
+  assert.equal(d.status, 200, JSON.stringify(out));
+  assert.deepEqual(out.saved, [{ path: "clip one.mp4", bytes: big.byteLength }]);
+  assert.deepEqual(out.waiting.map((w: any) => w.path), ["two.mov"]);
+  assert.deepEqual(billed.c2, [big.byteLength]);
+  assert.equal(metered.c2, 2, "its PUT and its copy");
+  assert.ok(Buffer.from(r2.objects.get("c2/files/drops/clip one.mp4")!.bytes!).equals(big));
+  // After the drop zone's hour: /done still answers while its session runs; /sign doesn't
+  await later(2 * 3600_000, async () => {
+    assert.equal((await dz(z.token, "done")).status, 200);
+    assert.equal((await dz(z.token, "sign", { files: [{ path: "three.mov", size: 4 * MB }] })).status, 401);
+  });
+  // The cron closes it like uploadLink's
+  main.prepare(`UPDATE mcp_upload SET closed_at = 1 WHERE closed_at IS NULL AND token_hash != ?`).run(link);
+  await later(SESSION_MS + SWEEP_AFTER_MS + 60_000, async () => assert.equal(await sweepLargeUploads(env), 1));
+  assert.deepEqual(q(`SELECT rel, state FROM mcp_upload_part WHERE token_hash = ? ORDER BY rel`, link), [{ rel: "clip one.mp4", state: "saved" }, { rel: "two.mov", state: "missing" }]);
+});
+
+await test("the drop zone's /sign: not for an app folder, not before replace cleared the folder, not without the token; /done before any /sign says so; the free limits count", async () => {
+  fresh();
+  const app = await dropZone("c2", { folder: "apps/blog" });
+  assert.equal((await dz(app.token, "sign", { files: [{ path: "v.mp4", size: 30 * MB }] })).status, 400);
+  const rep = await dropZone("c2", { folder: "replaced", replace: true });
+  assert.equal((await dz(rep.token, "sign", { files: [{ path: "v.mp4", size: 30 * MB }] })).status, 409);
+  assert.equal((await dz(rep.token, "begin")).status, 200);
+  assert.equal((await dz(rep.token, "sign", { files: [{ path: "v.mp4", size: 30 * MB }] })).status, 200);
+  const z = await dropZone("c2", { folder: "x" });
+  assert.equal((await dz(z.token, "done")).status, 400);
+  assert.equal((await dz(z.token, "sign", { nope: 1 })).status, 400);
+  assert.equal((await call(UPLOAD_FILES_PATH + "/sign", { method: "POST", body: "{}" })).status, 401);
+  // Without a card: 100 MB a file
+  const f = await dropZone("c1", { folder: "videos" });
+  const a = (await (await dz(f.token, "sign", { files: [{ path: "big.mp4", size: 101 * MB }, { path: "ok.mp4", size: 20 * MB }] })).json()) as any;
+  assert.deepEqual(a.lines.map((l: any) => l.kind).sort(), ["no", "put"]);
+  assert.match(a.lines.find((l: any) => l.kind === "no").reason, /100 MB/);
+});
+
 await test("the one shell command of uploadLink's answer, run with this machine's sh and zsh: large files to their links, small ones by the normal upload, then /done until nothing is pending", async () => {
   // The worker and the S3 endpoint on one local server
   const server = createServer(async (req, res) => {
@@ -1032,6 +1136,295 @@ await test("the one shell command of uploadLink's answer, run with this machine'
     delete env.R2_S3_ORIGIN;
     server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- The drop zone's view in a real browser ----------
+
+/** Chrome or Chromium on this machine (CHROME_PATH first), or null */
+function chromePath(): string | null {
+  for (const p of [process.env.CHROME_PATH, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"]) {
+    if (p && existsSync(p)) return p;
+  }
+  return null;
+}
+
+// R2's CORS rule for the buckets, as the PR says to apply it (the fake
+// S3 endpoint answers preflights by it): PUT from any origin, the
+// Content-Type header, ETag readable
+const CORS_RULE = { AllowedOrigins: ["*"], AllowedMethods: ["PUT"], AllowedHeaders: ["content-type"], ExposeHeaders: ["ETag"], MaxAgeSeconds: 3600 };
+
+// The view in Chrome: the host page (the chat, the MCP Apps bridge) and the
+// view on http://localhost:<port>, the platform host on http://127.0.0.1:
+// <port> (another origin: its CORS is used), R2 on a third. Each case: its
+// drop zone, the files set on the view's input over CDP, what the chat heard.
+interface ViewCase {
+  folder: string;
+  /** Files to create: name (may hold folders) → bytes */
+  files: Record<string, Uint8Array | string>;
+  /** Set on the folder picker (one folder) instead of the files picker */
+  folderPick?: string;
+  /** The first /done answers these as pending (its time ran out), nothing saved */
+  pendingOnce?: string[];
+  /** The view's CSP without R2's origins */
+  noR2Csp?: boolean;
+  /** The drop zone ends this many ms after the view gets it */
+  expiresInMs?: number;
+  /** Per path in the folder: the platform host waits, or answers this status itself */
+  delay?: Record<string, number>;
+  status?: Record<string, number>;
+  /** R2: answer the first PUT of these paths with a 500; these with a 403 without CORS headers (an expired link) */
+  failOnce?: string[];
+  expiredLink?: string[];
+  /** /sign's answer: the session already over */
+  sessionOver?: boolean;
+  /** After the first files: more, this many ms later */
+  more?: { afterMs: number; files: Record<string, Uint8Array | string> };
+}
+interface ViewRun {
+  status: string;
+  message: string;
+  said: { method: string; text: string }[];
+  r2Puts: string[];
+  preflights: string[];
+  rows: { path: string; state: string; note: string }[];
+  timeline: { path: string; at: number }[];
+}
+
+await test("the drop zone's view in headless Chrome: files over 25 MB straight to their signed R2 links (CORS preflight by the rule, one retry after a 500), up to 25 MB the usual way, apps/ paths too; /done even after a failure; files added during a round; the drop zone's end; R2 left out of the CSP fails", async () => {
+  const chrome = chromePath();
+  if (!chrome) {
+    console.log("  (no Chrome here: the view's browser checks skipped; set CHROME_PATH)");
+    return;
+  }
+  const html = readFileSync(join(ROOT, "src/mcp/mcp-apps/upload.html"), "utf8");
+  const cases = new Map<string, ViewCase & { meta?: any; started?: number; puts: string[]; preflights: string[]; failed: Set<string>; landed: { path: string; at: number }[]; dones?: number }>();
+  const caseOf = (url: string) => cases.get(new URL(url, "http://x").searchParams.get("case") || "") ?? [...cases.values()].pop()!;
+  let current = "";
+  const s3 = createServer(async (req, res) => {
+    const c = cases.get(current)!;
+    const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": CORS_RULE.ExposeHeaders.join(", ") };
+    if (req.method === "OPTIONS") {
+      const method = String(req.headers["access-control-request-method"] || "");
+      const asked = String(req.headers["access-control-request-headers"] || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+      c.preflights.push(method + " " + asked.join(","));
+      const ok = req.headers.origin && CORS_RULE.AllowedMethods.includes(method) && asked.every((h) => CORS_RULE.AllowedHeaders.includes(h));
+      res.writeHead(ok ? 204 : 403, ok ? { ...cors, "access-control-allow-methods": CORS_RULE.AllowedMethods.join(", "), "access-control-allow-headers": CORS_RULE.AllowedHeaders.join(", "), "access-control-max-age": String(CORS_RULE.MaxAgeSeconds) } : {}).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const x of req) chunks.push(x as Buffer);
+    const body = Buffer.concat(chunks);
+    const url = `http://127.0.0.1:${(s3.address() as any).port}${req.url}`;
+    const headers = new Headers(Object.entries(req.headers).map(([k, v]) => [k, String(v)]));
+    // (a link writes its staging key: the part's row says which file)
+    const rel = String(q(`SELECT rel FROM mcp_upload_part WHERE staging_key = ?`, keyOf(url))[0]?.rel ?? keyOf(url));
+    c.puts.push(rel);
+    if (c.expiredLink?.includes(rel)) return void res.writeHead(403).end("<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>");
+    if (c.failOnce?.includes(rel) && !c.failed.has(rel)) {
+      c.failed.add(rel);
+      return void res.writeHead(500, cors).end("<Error><Code>InternalError</Code></Error>");
+    }
+    const no = await s3Refusal(req.method!, url, headers);
+    if (no || Number(headers.get("content-length")) !== body.byteLength) return void res.writeHead(403, cors).end(`<Error><Code>${no || "BadDigest"}</Code></Error>`);
+    r2.objects.set(keyOf(url), { bytes: new Uint8Array(body), size: body.byteLength, type: headers.get("content-type") || undefined, at: Date.now() });
+    res.writeHead(200, { ...cors, etag: '"e1"' }).end();
+  });
+  await new Promise<void>((ok) => s3.listen(0, "127.0.0.1", ok));
+  env.R2_S3_ORIGIN = `http://127.0.0.1:${(s3.address() as any).port}`;
+  const host = createServer(async (req, res) => {
+    const port = (host.address() as any).port;
+    const c = caseOf(req.url!);
+    if (req.url!.startsWith("/view.html")) {
+      // The view under the CSP a host makes from its _meta (connectDomains)
+      const csp = appResources(`http://127.0.0.1:${port}`, false, c.noR2Csp ? [] : r2S3Origins(env)).find((r) => r.uri === UPLOAD_URI)!._meta.ui.csp;
+      return void res.writeHead(200, { "content-type": "text/html", "content-security-policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ${csp.connectDomains.join(" ")}` }).end(html);
+    }
+    if (req.url!.startsWith("/host.html")) {
+      const meta = { ...c.meta, uploadUrl: `http://127.0.0.1:${port}${UPLOAD_FILES_PATH}`, ...(c.expiresInMs ? { expiresAt: new Date(Date.now() + c.expiresInMs).toISOString() } : {}) };
+      return void res.writeHead(200, { "content-type": "text/html" }).end(`<!DOCTYPE html><iframe id="v" src="/view.html?case=${encodeURIComponent(current)}" style="width:600px;height:600px"></iframe><script>
+        window.__said = [];
+        var meta = ${JSON.stringify(meta)};
+        var v = document.getElementById("v");
+        window.addEventListener("message", function (e) {
+          var m = e.data;
+          if (!m || m.jsonrpc !== "2.0") return;
+          var reply = function (result) { v.contentWindow.postMessage({ jsonrpc: "2.0", id: m.id, result: result }, "*"); };
+          if (m.method === "ui/initialize") reply({ protocolVersion: "2026-01-26", hostInfo: { name: "check" }, hostContext: {} });
+          else if (m.method === "ui/notifications/initialized") v.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { content: [{ type: "text", text: "ok" }], structuredContent: { limits: { files: 1000, bytes: ${25 * MB} } }, _meta: { "${UPLOAD_META}": meta } } }, "*");
+          else if (m.method === "ui/message" || m.method === "ui/update-model-context") { window.__said.push({ method: m.method, text: m.params.content[0].text }); reply({}); }
+        });
+      </script>`);
+    }
+    const cors = { "access-control-allow-origin": "*" };
+    const rel = req.url!.startsWith(UPLOAD_FILES_PATH + "/") ? decodeURIComponent(req.url!.slice(UPLOAD_FILES_PATH.length + 1)) : "";
+    const chunks: Buffer[] = [];
+    for await (const x of req) chunks.push(x as Buffer);
+    const body = Buffer.concat(chunks);
+    if (req.method === "PUT" && c.delay?.[rel]) await new Promise((ok) => setTimeout(ok, c.delay![rel]));
+    if (req.method === "PUT" && c.status?.[rel]) return void res.writeHead(c.status[rel], { ...cors, "content-type": "application/json" }).end(JSON.stringify({ error: "This connection was revoked." }));
+    const headers = new Headers(Object.entries(req.headers).map(([k, v]) => [k, String(v)]));
+    if (req.method === "POST" && rel === "done" && c.pendingOnce && !c.failed.has("done")) {
+      c.failed.add("done");
+      c.dones = (c.dones || 0) + 1;
+      return void res.writeHead(200, { ...cors, "content-type": "application/json" }).end(JSON.stringify({ status: 200, saved: [], refused: [], waiting: [], missing: [], pending: c.pendingOnce, text: "Still saving:" }));
+    }
+    if (req.method === "POST" && rel === "done") c.dones = (c.dones || 0) + 1;
+    const r = await call(req.url!, { method: req.method, headers, ...(body.byteLength ? { body } : {}) });
+    let out = Buffer.from(await r.arrayBuffer());
+    if (rel === "sign" && c.sessionOver && r.status === 200) out = Buffer.from(JSON.stringify({ ...JSON.parse(out.toString()), sessionUntil: Date.now() - 1000 }));
+    if (req.method === "PUT" && r.status === 200) c.landed.push({ path: rel, at: Date.now() - (c.started || 0) });
+    res.writeHead(r.status, Object.fromEntries([...r.headers].filter(([k]) => k !== "content-length"))).end(out);
+  });
+  await new Promise<void>((ok) => host.listen(0, "127.0.0.1", ok));
+  const dir = mkdtempSync(join(tmpdir(), "op-dz-"));
+  const profile = join(dir, "profile");
+  const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], { stdio: "ignore" });
+  let ws: WebSocket | null = null;
+  try {
+    let port = "";
+    // (up to 30 s: a busy CI runner can take more than 10)
+    for (let i = 0; i < 300 && !port; i++) {
+      await new Promise((ok) => setTimeout(ok, 100));
+      if (existsSync(join(profile, "DevToolsActivePort"))) port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
+    }
+    assert.ok(port, "Chrome started");
+    const page = ((await (await realFetch(`http://127.0.0.1:${port}/json/list`)).json()) as any[]).find((t) => t.type === "page");
+    ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((ok, no) => ((ws!.onopen = ok), (ws!.onerror = no)));
+    let id = 0;
+    const waiting = new Map<number, (r: any) => void>();
+    ws.onmessage = (e) => {
+      const m = JSON.parse(String(e.data));
+      if (m.id && waiting.has(m.id)) waiting.get(m.id)!(m);
+    };
+    const cdp = (method: string, params: Record<string, unknown> = {}) =>
+      new Promise<any>((ok, no) => {
+        const n = ++id;
+        waiting.set(n, (m) => (m.error ? no(new Error(method + ": " + m.error.message)) : ok(m.result)));
+        ws!.send(JSON.stringify({ id: n, method, params }));
+      });
+    const evalTop = async (expr: string) => (await cdp("Runtime.evaluate", { expression: expr, returnByValue: true })).result.value;
+    const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+    const doc = `document.getElementById("v").contentDocument`;
+    const statusText = `(${doc} && ${doc}.getElementById("status") ? ${doc}.getElementById("status").textContent : "")`;
+    const rowsOf = `Array.from(${doc}.querySelectorAll("#list .row")).map(function (r) { var w = r.nextElementSibling; return { path: r.querySelector(".path").textContent, state: r.querySelector(".state").textContent, note: w && w.className === "why" ? w.textContent : "" }; })`;
+    const write = (root: string, files: Record<string, Uint8Array | string>) => {
+      for (const [name, bytes] of Object.entries(files)) {
+        mkdirSync(join(root, name, ".."), { recursive: true });
+        writeFileSync(join(root, name), bytes);
+      }
+      return Object.keys(files).map((n) => join(root, n));
+    };
+    const pick = async (inputId: string, paths: string[]) => {
+      const { root } = await cdp("DOM.getDocument", { depth: -1, pierce: true });
+      const find = (n: any): any => {
+        if (n.nodeName === "INPUT" && (n.attributes || []).join(" ").includes("id " + inputId)) return n;
+        for (const c of [...(n.children || []), ...(n.contentDocument ? [n.contentDocument] : [])]) {
+          const f = find(c);
+          if (f) return f;
+        }
+        return null;
+      };
+      const input = find(root);
+      assert.ok(input, "the view's input #" + inputId);
+      await cdp("DOM.setFileInputFiles", { files: paths, backendNodeId: input.backendNodeId });
+    };
+    let n = 0;
+    const run = async (c: ViewCase): Promise<ViewRun> => {
+      fresh();
+      current = "case" + ++n;
+      const z = await dropZone("c2", { folder: c.folder });
+      const entry = { ...c, meta: z, puts: [] as string[], preflights: [] as string[], failed: new Set<string>(), landed: [] as { path: string; at: number }[], started: 0 };
+      cases.set(current, entry);
+      const root = join(dir, current);
+      const paths = write(root, c.files);
+      await cdp("Page.navigate", { url: `http://localhost:${(host.address() as any).port}/host.html?case=${current}` });
+      for (let i = 0; i < 100 && (await evalTop(statusText)) !== "Ready."; i++) await sleep(100);
+      assert.equal(await evalTop(statusText), "Ready.", current);
+      entry.started = Date.now();
+      await pick(c.folderPick ? "folder" : "files", c.folderPick ? [join(root, c.folderPick)] : paths);
+      if (c.more) {
+        await sleep(c.more.afterMs);
+        await pick("files", write(join(root, "more"), c.more.files));
+      }
+      let said: { method: string; text: string }[] = [];
+      // (up to 2 minutes: a busy CI runner)
+      for (let i = 0; i < 1200 && !said.some((x) => x.method === "ui/message"); i++) {
+        await sleep(100);
+        await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+        said = await evalTop("window.__said");
+      }
+      // (the rows are drawn on the next animation frame, which a busy
+      // headless Chrome may hold back: read them once they settled)
+      let rows: { path: string; state: string; note: string }[] = await evalTop(rowsOf);
+      for (let i = 0; i < 50 && rows.some((r) => r.state === "checking" || /%$/.test(r.state)); i++) {
+        await sleep(100);
+        rows = await evalTop(rowsOf);
+      }
+      return { status: await evalTop(statusText), message: said.find((x) => x.method === "ui/message")?.text || "", said, r2Puts: entry.puts, preflights: entry.preflights, rows, timeline: entry.landed };
+    };
+    const big = randomBytes(26 * MB);
+    const mid = randomBytes(3 * MB);
+
+    // 1. Over 25 MB to R2 (a 500 first: sent again); 3 MB and a note the usual way
+    // (and the first /done's time runs out: pending, asked again)
+    const a = await run({ folder: "dz-browser", files: { "big clip.mp4": big, "photo.bin": mid, "notes.md": "# Notes from the browser" }, failOnce: ["big clip.mp4"], pendingOnce: ["big clip.mp4"] });
+    assert.equal(a.status, "Done: 3 saved.", a.message || JSON.stringify(a.rows));
+    assert.equal(cases.get(current)!.dones, 2, "asked /done again while a file was pending");
+    assert.match(a.message, /dz-browser\/big clip\.mp4 \(26\.0 MB, company file\)/);
+    assert.deepEqual(a.r2Puts, ["big clip.mp4", "big clip.mp4"], "only the file over 25 MB went to R2, sent again after the 500");
+    assert.ok(a.preflights.length >= 1 && a.preflights.every((p) => p === "PUT content-type"), a.preflights.join("; "));
+    assert.ok(Buffer.from(r2.objects.get("c2/files/dz-browser/big clip.mp4")!.bytes!).equals(big), "the bytes, straight to R2");
+    assert.ok(Buffer.from(r2.objects.get("c2/files/dz-browser/photo.bin")!.bytes!).equals(mid), "3 MB: the usual route");
+    assert.equal(([...companyOf("c2").sql.exec("SELECT content FROM document WHERE title = 'dz-browser/notes.md'")] as any[])[0]?.content, "# Notes from the browser");
+
+    // 2. The top of the documents, a project folder with apps/ in it: the
+    // usual route (a large one refused by it, with its reason), never /sign
+    const b = await run({ folder: "", folderPick: "proj", files: { "proj/apps/site/index.html": "<h1>hi</h1>", "proj/apps/site/hero.mp4": big } });
+    assert.deepEqual(b.r2Puts, [], "nothing under apps/ to R2");
+    assert.match(b.message, /1 saved, 1 not saved/, b.message);
+    assert.match(b.message, /apps\/site\/hero\.mp4 \(26\.0 MB\): A file can be at most 25 MB/);
+    assert.equal(([...companyOf("c2").sql.exec("SELECT content FROM document WHERE title = 'apps/site/index.html'")] as any[])[0]?.content, "<h1>hi</h1>");
+
+    // 3. The usual route fails (401) while a large file reached R2: /done still runs, the chat hears both
+    const c = await run({ folder: "dz-c", files: { "a.md": "# a", "big.mp4": big }, delay: { "a.md": 1500 }, status: { "a.md": 401 } });
+    assert.match(c.message, /1 saved, 1 not saved/, c.message);
+    assert.match(c.message, /dz-c\/big\.mp4 \(26\.0 MB, company file\)/);
+    assert.ok(r2.objects.get("c2/files/dz-c/big.mp4"));
+    assert.ok(!c.rows.some((r) => r.state === "checking"), JSON.stringify(c.rows));
+
+    // 4. Files added while a round runs go at once, not after it
+    const d = await run({ folder: "dz-d", files: { "slow.md": "# slow" }, delay: { "slow.md": 3000 }, more: { afterMs: 500, files: { "quick.md": "# quick" } } });
+    assert.match(d.message, /2 saved/, d.message);
+    const at = (p: string) => d.timeline.find((x) => x.path === p)?.at ?? -1;
+    assert.ok(at("quick.md") >= 0 && at("quick.md") < at("slow.md"), JSON.stringify(d.timeline));
+
+    // 5. The drop zone ends while files wait: they fail as expired, and the chat still hears
+    const e = await run({ folder: "dz-e", files: Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`f${i}.md`, `# ${i}`])), delay: Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`f${i}.md`, 3000])), expiresInMs: 2500 });
+    assert.match(e.message, /3 saved, 2 not saved/, e.message);
+    assert.match(e.message, /This drop zone expired/);
+
+    // 6. A signed link that ended: R2's 403 has no CORS headers (no answer
+    // to the view): not sent again, said as expired
+    const f = await run({ folder: "dz-f", files: { "late.mp4": big }, sessionOver: true, expiredLink: ["late.mp4"] });
+    assert.deepEqual(f.r2Puts, ["late.mp4"], "not sent twice");
+    assert.match(f.message, /late\.mp4 \(26\.0 MB\): its upload link expired: drop it again/, f.message);
+
+    // 7. Without R2's origins in the CSP the large file can't go (so the CSP part matters)
+    const g = await run({ folder: "dz-g", files: { "big.mp4": big }, noR2Csp: true });
+    assert.deepEqual(g.r2Puts, []);
+    assert.match(g.message, /0 saved, 1 not saved/, g.message);
+    assert.match(g.message, /no answer from storage/);
+  } finally {
+    ws?.close();
+    const gone = new Promise((ok) => (proc.exitCode !== null ? ok(null) : proc.once("exit", ok)));
+    proc.kill();
+    await Promise.race([gone, new Promise((ok) => setTimeout(ok, 5000))]);
+    delete env.R2_S3_ORIGIN;
+    host.close();
+    s3.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
