@@ -35,7 +35,7 @@ import { addDailyAmount, capDay } from "../../platform/caps";
 import { companySink } from "../../platform/usage";
 import { pricingV3BillingStart } from "../../platform/pricing";
 import { hostBlockReason, readCapped } from "../../platform/net-guard";
-import { ScopedFiles, FilesError, MAX_FILE_BYTES } from "../files/files";
+import { ScopedFiles, FilesError, maxFileBytes, sizeLabel } from "../files/files";
 import { MEET_LIMITS, minutesToday, liveInMeeting, queueSummary, rtkClient, sessionFolder, type MeetingRow, type RtkCall } from "./meet";
 import { NOVA, TranscribeError, fixNames, summarize, transcribeAudio, transcriptCsv, writeFollowUp, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
 import { companyDo } from "../../platform/company-region";
@@ -538,9 +538,11 @@ async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
   const path = `meetings/${meeting.id}/${f.name}`;
   try {
     if (Number.isFinite(size) && size > 0) {
-      if (size > MAX_FILE_BYTES) {
+      // (a company with a card: up to R2's 5 GB, files.ts)
+      const max = maxFileBytes(meeting.tier === "paid" ? "paid" : "free");
+      if (size > max) {
         res.body.cancel().catch(() => {});
-        return finish("skipped", `Larger than ${MAX_FILE_BYTES / 1024 / 1024} MB: not kept (RealtimeKit keeps it 7 days).`, size);
+        return finish("skipped", `Larger than ${sizeLabel(max)}: not kept (RealtimeKit keeps it 7 days).`, size);
       }
       await files.put(path, res.body, { size, contentType });
       await finish("stored", null, size);

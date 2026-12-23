@@ -22,7 +22,9 @@
 //   dashboard's own files route went in step 9 of research/mcp-only.md
 // Nothing is public: an app serves a file itself if it wants to.
 //
-// Limits: MAX_FILE_BYTES per file; FILE_FREE_BYTES per company without a
+// Limits: MAX_FILE_BYTES per file without a card (with one: R2's single
+// PUT, R2_PUT_MAX_BYTES; a route that holds the bytes in memory keeps its
+// own cap); FILE_FREE_BYTES per company without a
 // card (all its files and apps' files: one row per file in the company's
 // index, file-index.ts; see Usage below); FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts;
 // lifted and not counted once the company has paid, paid-limits.ts).
@@ -58,6 +60,12 @@ export const MB = 1024 * 1024;
 export const FILES_API_PATH = "/api/files";
 /** One file. (Cloudflare's own request limit is also 100 MB per upload.) */
 export const MAX_FILE_BYTES = 100 * MB;
+/** One file of a company with a card (billed per MB-day): R2's largest
+ *  single PUT, 5 GiB (Cloudflare's R2 limits) */
+export const R2_PUT_MAX_BYTES = 5 * 1024 * MB;
+/** The largest file a tier may store */
+export const maxFileBytes = (tier: FilesTier): number => (tier === "paid" ? R2_PUT_MAX_BYTES : MAX_FILE_BYTES);
+const tooLargeError = (max: number) => new FilesError(413, `A file can be at most ${sizeLabel(max)}.`);
 /** All files of a company without a card together (company files and its
  *  apps' files). A paid company has no fixed limit (billed per MB-day). */
 export const FILE_FREE_BYTES = 100 * MB;
@@ -102,7 +110,7 @@ export async function storageBlocked(db: D1Database, companyId: string, now = Da
   }
 }
 /** Why the files can't grow now (storageBlocked), for the 507 */
-function blockedText(blocked: "stopped" | "full"): string {
+export function blockedText(blocked: "stopped" | "full"): string {
   return blocked === "stopped"
     ? "This company's monthly budget is used (included amount, then the wallet: empty, paused or at its monthly cap), so its files can't grow now: the founder tops up the wallet or raises the cap (walletSettings), or delete files first. Nothing is deleted."
     : "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (walletSettings), or delete files first. Nothing is deleted.";
@@ -342,7 +350,7 @@ interface Body {
 }
 
 /** What put() takes: text, bytes, or a stream with its size. */
-function toBody(body: unknown, size: unknown, beforeEnd?: () => void): Body {
+function toBody(body: unknown, size: unknown, beforeEnd?: () => void, max = MAX_FILE_BYTES): Body {
   if (typeof body === "string") {
     const b = new TextEncoder().encode(body);
     return { value: b, size: b.byteLength };
@@ -354,12 +362,12 @@ function toBody(body: unknown, size: unknown, beforeEnd?: () => void): Body {
     if (size === undefined || size === null || !Number.isInteger(n) || n < 0) {
       throw new FilesError(411, "A stream needs its size: put(path, stream, { size }) (e.g. the request's Content-Length), or pass text or bytes.");
     }
-    if (n > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
+    if (n > max) throw tooLargeError(max);
     return { value: exactly(body as ReadableStream, n, beforeEnd), size: n };
   }
   if (body && typeof (body as Blob).stream === "function" && typeof (body as Blob).size === "number") {
     const blob = body as Blob;
-    if (blob.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
+    if (blob.size > max) throw tooLargeError(max);
     return { value: exactly(blob.stream(), blob.size, beforeEnd), size: blob.size };
   }
   throw new FilesError(400, "put() takes text, an ArrayBuffer or Uint8Array, or a ReadableStream with { size }.");
@@ -528,38 +536,16 @@ export class ScopedFiles {
       if (this.o.appGone?.()) throw new FilesError(409, "The app was deleted, so the file wasn't stored.");
     };
     still();
-    const b = toBody(body, options?.size, still);
-    if (b.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
+    const max = maxFileBytes(this.o.tier);
+    const b = toBody(body, options?.size, still, max);
+    if (b.size > max) throw tooLargeError(max);
     await this.op("write");
-    // Free: the fixed limit. Paid: none (billed per MB-day). Either way,
-    // while the budget has stopped the apps or can't pay for more storage
-    // this month the files can't grow (smaller replacements still fit)
-    const fixed = fileQuotaBytes(this.o.tier);
-    const cancel = () => {
-      if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
-    };
-    let blocked: Blocked;
-    let quota: number | null;
-    let r: Reservation | null;
+    let r: Reservation;
     try {
-      blocked = await storageBlocked(this.o.db, this.o.companyId, Date.now(), BLOCKED_KEEP_MS);
-      // (no limit: null, the reservation then sums nothing)
-      quota = blocked ? Math.min(fixed ?? Number.MAX_SAFE_INTEGER, await this.index.total().catch(() => 0)) : fixed;
-      r = await this.index.reserve(key, b.size, quota, newVer());
+      r = await this.reserveFor(key, b.size);
     } catch (e) {
-      cancel();
-      console.error("files: quota check failed", String(e).slice(0, 200));
-      throw new FilesError(503, "The file couldn't be stored right now. Try again.");
-    }
-    if (!r) {
-      cancel();
-      throw new FilesError(
-        507,
-        blocked
-          ? blockedText(blocked)
-          : `The files of this company would be over ${sizeLabel(quota ?? 0)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
-        this.o.tier === "paid" || blocked ? undefined : "storage"
-      );
+      if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
+      throw e;
     }
     let stored: R2Object;
     try {
@@ -571,6 +557,45 @@ export class ScopedFiles {
     }
     this.sized(b.size - (r.old?.size ?? 0));
     return this.info(stored);
+  }
+
+  /** Count `size` bytes at key, as a put does before it stores: free, the
+   *  fixed limit; paid, none (billed per MB-day). Either way, while the
+   *  budget has stopped the apps or can't pay for more storage this month
+   *  the files can't grow (smaller replacements still fit). */
+  private async reserveFor(key: string, size: number): Promise<Reservation> {
+    const fixed = fileQuotaBytes(this.o.tier);
+    let blocked: Blocked;
+    let quota: number | null;
+    let r: Reservation | null;
+    try {
+      blocked = await storageBlocked(this.o.db, this.o.companyId, Date.now(), BLOCKED_KEEP_MS);
+      // (no limit: null, the reservation then sums nothing)
+      quota = blocked ? Math.min(fixed ?? Number.MAX_SAFE_INTEGER, await this.index.total().catch(() => 0)) : fixed;
+      r = await this.index.reserve(key, size, quota, newVer());
+    } catch (e) {
+      console.error("files: quota check failed", String(e).slice(0, 200));
+      throw new FilesError(503, "The file couldn't be stored right now. Try again.");
+    }
+    if (!r) {
+      throw new FilesError(
+        507,
+        blocked
+          ? blockedText(blocked)
+          : `The files of this company would be over ${sizeLabel(quota ?? 0)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
+        this.o.tier === "paid" || blocked ? undefined : "storage"
+      );
+    }
+    return r;
+  }
+
+  /** A file that landed in R2 at this path by a signed link
+   *  (mcp-upload-large.ts), not through put: counted and billed as put
+   *  counts it. Over the quota or the budget's stop: put's FilesError (the
+   *  caller deletes the object). */
+  async adopt(path: string, size: number): Promise<void> {
+    const r = await this.reserveFor(this.key(path), size);
+    this.sized(size - (r.old?.size ?? 0));
   }
 
   /** Many files at once (bulk imports, app-import-runner.ts), with the
@@ -631,7 +656,7 @@ export class ScopedFiles {
     const keys: (string | null)[] = items.map((x, i) => {
       try {
         if (!(Number.isInteger(x.size) && x.size >= 0)) throw new FilesError(411, "A file needs its size.");
-        if (x.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
+        if (x.size > maxFileBytes(this.o.tier)) throw tooLargeError(maxFileBytes(this.o.tier));
         return this.key(x.path);
       } catch (e) {
         fail(i, e);
@@ -657,7 +682,7 @@ export class ScopedFiles {
     await pool(todo, async (i) => {
       const x = items[i];
       try {
-        const b = toBody(x.body, x.size);
+        const b = toBody(x.body, x.size, undefined, maxFileBytes(this.o.tier));
         await this.o.bucket.put(keys[i]!, b.value as any, { httpMetadata: { contentType: contentTypeFor(x.path, x.contentType, false) } });
         out[i] = { path: x.path, ok: true, size: b.size, old: old.has(keys[i]!) ? old.get(keys[i]!)! : null };
         stored.push(i);
@@ -732,11 +757,11 @@ export class ScopedFiles {
 
   /** Move a file to the trash (trashFileKey): the same bytes, type and
    *  usage row under the trash key. Null when there is no such file. */
-  async trash(path: string, id: string): Promise<TrashedFile | null> {
+  async trash(path: string, id: string, serverCopy?: ServerCopy): Promise<TrashedFile | null> {
     const key = this.key(path);
     const to = trashFileKey(this.o.companyId, id);
     await this.op("write");
-    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db, COMPANY_DO: this.o.companies }, key, to, { index: this.index });
+    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db, COMPANY_DO: this.o.companies }, key, to, { index: this.index, serverCopy });
     if (!moved || moved === "taken") return null;
     return {
       id,
@@ -862,17 +887,30 @@ export function trashedFileName(f: Pick<TrashedFile, "scope" | "path">): string 
   return (f.scope.kind === "app" ? `apps/${f.scope.app}/${f.scope.env}/` : "") + f.path;
 }
 
+/** A copy R2 makes itself (S3 CopyObject, r2-presign.ts), for objects of
+ *  at least minBytes */
+export interface ServerCopy {
+  minBytes: number;
+  copy: (from: string, to: string) => Promise<void>;
+}
+
 /** Move an object to another key of the same company: copy (bytes and
  *  type), the usage row with it (same size, so the quota doesn't change),
  *  then delete the old key. Null when there is nothing at `from`. */
-export async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean; index?: FileIndex } = {}): Promise<R2Object | null | "taken"> {
+export async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean; index?: FileIndex; serverCopy?: ServerCopy } = {}): Promise<R2Object | null | "taken"> {
   if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
   const bucket = env.FILES;
-  const o = await bucket.get(from);
+  // A large one is copied by R2 itself (its bytes don't stream through here)
+  const big = opts.serverCopy && !opts.onlyIfAbsent ? await bucket.head(from) : null;
+  const o = big && big.size >= opts.serverCopy!.minBytes ? big : await bucket.get(from);
   if (!o) return null;
   const httpMetadata = { contentType: o.httpMetadata?.contentType || guessContentType(from) };
   let stored: R2Object | null;
-  if (opts.onlyIfAbsent) {
+  if (o === big) {
+    await opts.serverCopy!.copy(from, to);
+    stored = await bucket.head(to);
+    if (!stored) throw new FilesError(500, "The file couldn't be moved: the copy isn't there.");
+  } else if (opts.onlyIfAbsent) {
     // Never over a file written meanwhile: a conditional put (If-None-Match:
     // *) returns null when the key exists. Should R2 refuse the condition,
     // the put goes ahead without it (the check before it still holds)

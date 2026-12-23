@@ -92,7 +92,10 @@ import { build, type Metafile } from "esbuild";
 // 1367: faster moves (#883, 23 Dec 2026): a company's file totals to D1 at
 // most once a minute (file-index.ts, the company object), its page copies
 // three at a time with one index write (files-cron.ts); measured, 1 KB
-const MAX_FIRST_KB = 1367;
+// 1368: large uploads (23 Dec 2026): files.ts counts a file that landed by a
+// signed link as a put does (adopt), a large trash copy is R2's own, and a
+// file of a company with a card may be up to 5 GB; measured, 1 KB
+const MAX_FIRST_KB = 1368;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
@@ -105,7 +108,10 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // measured (Open Access +10 on 381).
 // 392: its third money review (21 Dec 2026): the gate's preflight check and
 // the app's Firmkit-* dropped (app-open-gate.ts), 1 KB.
-const MAX_DOOR_KB = 392;
+// 394: large uploads (23 Dec 2026): files.ts's put split in reserveFor and
+// adopt (a file that landed by a signed link), the 5 GB per file with a card,
+// the trash's copy by R2 for a large file; measured
+const MAX_DOOR_KB = 394;
 
 const options = {
   bundle: true,

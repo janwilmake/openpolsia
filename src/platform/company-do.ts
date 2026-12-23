@@ -71,6 +71,7 @@ import type { McpCaller, McpCallAnswer, McpDeps, McpToolDef } from "../mcp/mcp-t
 import { mcpNote } from "../mcp/mcp-note";
 import { chatNote } from "./chat-note";
 import type { UploadAnswer, UploadRequest } from "../mcp/mcp-upload";
+import type { DoneAnswer, SignAnswer } from "../mcp/mcp-upload-large";
 import type { SavedAnswer, StagedFiles } from "../mcp/mcp-file-transfer";
 import type { SecretSaveAnswer } from "../mcp/mcp-secret";
 import type { FounderCardAnswer, FounderCardDeps, FounderCardInput } from "./founder-cards";
@@ -1771,6 +1772,22 @@ export class CompanyDO extends DurableObject<Env> {
     const { receiveUpload } = await late();
     // Then the indexes (a skills/ folder uploaded: company skills)
     return receiveUpload(await this.mcpDeps(), caller, u, body).finally(() => this.ctx.waitUntil(this.syncRepoIndex().catch(() => {})));
+  }
+
+  /** Large uploads (mcp-upload-large.ts), after the worker checked the
+   *  link and its grant: /sign's files checked and signed */
+  async mcpUploadSign(caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
+    await this.regionGate();
+    const { signLargeUpload } = await late();
+    return signLargeUpload(await this.mcpDeps(), caller, { linkHash: String(x.linkHash), files: Array.isArray(x.files) ? x.files : [] });
+  }
+
+  /** ... and /done (or the cron's pass once the session is over): what
+   *  landed indexed and billed, or deleted */
+  async mcpUploadDone(x: { linkHash: string; final: boolean }): Promise<DoneAnswer> {
+    await this.regionGate();
+    const { finishLargeUpload } = await late();
+    return finishLargeUpload(await this.mcpDeps(), { linkHash: String(x.linkHash), final: x.final === true });
   }
 
   /** The drop zone's replace (uploadFiles, mcp-upload-files.ts), after the

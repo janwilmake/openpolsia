@@ -52,7 +52,9 @@ import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
 import { b64url, sha256Hex } from "../platform/encode";
 import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { MAX_IMAGE_BYTES, MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, type FolderLimit, type NotSaved } from "../platform/doc-store";
-import { FilesError, ScopedFiles, trashedFileName } from "../capabilities/files/files";
+import { FilesError, MAX_FILE_BYTES, ScopedFiles, maxFileBytes, sizeLabel, trashedFileName } from "../capabilities/files/files";
+import { r2S3Ready } from "../platform/r2-presign";
+import { SESSION_MS, largeUploadCommand } from "./mcp-upload-large";
 import { docFilePathError, docFiles, folderDocFileSizes, listDocFiles, moveDocsIntoEntry, noteEntryFiles, trashDocFilesInto, trashFolder } from "../capabilities/files/doc-files";
 import { MAX_TRASH_DOCUMENTS, addTrash, trashReplaced, type Trashed } from "../platform/trash";
 import { chatAt, chatNote } from "../platform/chat-note";
@@ -84,7 +86,7 @@ export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const MAX_UPLOAD_ENTRIES = 1000;
 const MB = 1024 * 1024;
 const TOKEN = /^opup_[A-Za-z0-9_-]{43}$/;
-const hashOf = (token: string) => sha256Hex("mcp-upload:" + token);
+export const hashOf = (token: string) => sha256Hex("mcp-upload:" + token);
 
 /** The folder as stored: no slashes around it, "" for the top. */
 export function cleanFolder(raw: unknown): string {
@@ -140,6 +142,9 @@ export function uploadLinkTool(ctx: ToolContext) {
       const shown = folder ? folder + "/" : "(the top)";
       const expiresAt = new Date(expires).toISOString();
       const once = `One upload, within ${UPLOAD_TTL_MS / 60_000} minutes; a refused upload doesn't use the link.`;
+      // Large files, straight to R2 by signed links (mcp-upload-large.ts):
+      // company files only, not with replace
+      const large = !replace && folder !== "apps" && !folder.startsWith("apps/") && r2S3Ready(ctx.env);
       if (path) {
         const url = `${link}?path=${encodeURIComponent(path).replace(/%2F/g, "/")}`;
         return {
@@ -148,7 +153,7 @@ export function uploadLinkTool(ctx: ToolContext) {
           path,
           expiresAt,
           command: `curl -sS -T <your file> '${url}'`,
-          note: `${once} The URL takes one file, saved as ${folder ? folder + "/" : ""}${path}; for a folder, get a link without path.`
+          note: `${once} The URL takes one file, saved as ${folder ? folder + "/" : ""}${path}; for a folder, get a link without path.${large ? ` Over ${MAX_UPLOAD_BYTES / MB} MB: get a link without path; its answer has the command for large files.` : ""}`
         };
       }
       return {
@@ -158,6 +163,12 @@ export function uploadLinkTool(ctx: ToolContext) {
         expiresAt,
         command: `tar czf - -C <your folder> . | curl -sS -T - '${link}'`,
         ...(replace ? {} : { oneFile: `curl -sS -T <your file> '${link}?path=<path in the folder, e.g. video.mp4>'` }),
+        ...(large
+          ? {
+              largeFiles: largeUploadCommand(link),
+              largeNote: `Files over ${MAX_UPLOAD_BYTES / MB} MB, or very many: largeFiles instead, one shell command run in the folder. Each file goes straight to storage (up to ${sizeLabel(maxFileBytes("paid"))} a file with a card, ${sizeLabel(MAX_FILE_BYTES)} without), the small ones as one .tar.gz to this link, then it says what was saved. Its links work ${SESSION_MS / 3600_000} hours.`
+            }
+          : {}),
         note: `${once} On macOS, COPYFILE_DISABLE=1 before tar leaves out the ._ files.${replace ? "" : " A file sent without ?path= must be a .tar.gz."}`
       };
     }
@@ -346,7 +357,21 @@ async function takeLink(db: D1Database, hash: string): Promise<{ at: number } | 
   return { status: 410, body: { error: row?.used_at ? USED : EXPIRED } };
 }
 
-/** PUT (or POST) /mcp/upload/<token> on the platform host. */
+export const REVOKED = "This connection was revoked, or it lost access to the company.";
+
+/** The link's grant as on every MCP request: live, its user still the
+ *  owner of the link's company, and an agent trial's only while it is open
+ *  (mcp-trial.ts: the kill switch stops its links too). Null: refused. */
+export async function linkCaller(env: Env, link: { grant_id: string; company_id: string }, url: URL) {
+  const grant = await usableGrant(env, link.grant_id, link.company_id);
+  const owned = grant && (await trialGrantUsable(env, grant)) ? await companyAccess(env.DB, grant.user_id, link.company_id) : null;
+  if (!grant || !owned) return null;
+  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), ...(await actingAs(env.DB, grant.user_id, owned)) };
+  return { grant, owned, caller };
+}
+
+/** PUT (or POST) /mcp/upload/<token> on the platform host (POST
+ *  <token>/sign and <token>/done: mcp-upload-large.ts). */
 export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
   const drop = () => request.body?.cancel().catch(() => {});
   if (request.method !== "PUT" && request.method !== "POST") {
@@ -372,16 +397,12 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
     drop();
     return answer({ error: link.used_at ? USED : EXPIRED }, 410);
   }
-  // The grant as on every MCP request: live, its user still the owner of
-  // the link's company
-  const grant = await usableGrant(env, link.grant_id, link.company_id);
-  // ... and an agent trial's only while it is open
-  // (mcp-trial.ts: the kill switch stops its links too)
-  const owned = grant && (await trialGrantUsable(env, grant)) ? await companyAccess(env.DB, grant.user_id, link.company_id) : null;
-  if (!grant || !owned) {
+  const who = await linkCaller(env, link, url);
+  if (!who) {
     drop();
-    return answer({ error: "This connection was revoked, or it lost access to the company." }, 403);
+    return answer({ error: REVOKED }, 403);
   }
+  const { grant, owned } = who;
   const length = request.headers.get("content-length");
   if (length !== null && Number(length) > MAX_UPLOAD_BYTES) {
     drop();
@@ -390,7 +411,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   if (!request.body || length === "0") return answer({ error: `Nothing was sent. ${HOW}`, link: NOT_USED }, 400);
 
   const u: UploadRequest = { folder: link.folder, replace: link.replace === 1, path: url.searchParams.get("path"), linkHash: hash };
-  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), ...(await actingAs(env.DB, grant.user_id, owned)) };
+  const caller = who.caller;
   const stub = companyDo(env, owned.id) as unknown as UploadStub;
   const started = Date.now();
   let out: UploadAnswer;
@@ -452,9 +473,11 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   return answer(out.body, out.status);
 }
 
-/** The daily cron: links a day after they expired. */
+/** The daily cron: links a day after they expired (a large upload's
+ *  session once it is closed: mcp-upload-large.ts), and their files. */
 export async function pruneMcpUploads(db: D1Database): Promise<void> {
-  await db.prepare(`DELETE FROM mcp_upload WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
+  await db.prepare(`DELETE FROM mcp_upload WHERE expires_at < ? AND (session_until IS NULL OR closed_at IS NOT NULL)`).bind(Date.now() - 86400_000).run();
+  await db.prepare(`DELETE FROM mcp_upload_part WHERE token_hash NOT IN (SELECT token_hash FROM mcp_upload)`).run();
 }
 
 // ---------- The upload: the company DO's side ----------
@@ -519,10 +542,24 @@ export function planEntry(rel: string, title: string, bytes: Uint8Array): Planne
     if (!binaryFitsPath(title, bytes)) return { reason: `not a valid .${ext} file${strictUtf8(bytes.subarray(0, 300)) !== null ? " (it is text, probably an error message from the server)" : ""}` };
     return { rel, title, to: "file", data: bytes, why: `a .${ext.toLowerCase()} file`, doc: true };
   }
-  if (bytes.byteLength > MAX_SAVED_DOC_BYTES) return { rel, title, to: "file", data: bytes, why: `over the ${kb} KB a document holds` };
+  // (only its start is looked at: a large file is never decoded whole)
+  if (bytes.byteLength > MAX_SAVED_DOC_BYTES) return { rel, title, to: "file", data: bytes, why: startsAsText(bytes) ? `over the ${kb} KB a document holds` : "binary" };
   const text = strictUtf8(bytes);
   if (text === null) return { rel, title, to: "file", data: bytes, why: "binary" };
   return { rel, title, to: "document", content: text, kind: "text", bytes: utf8Size(text) };
+}
+
+/** Whether a file starts as text (UTF-8, no NUL) in its first 64 KB; a
+ *  character cut at the end doesn't count */
+export function startsAsText(bytes: Uint8Array): boolean {
+  let end = Math.min(bytes.byteLength, 65536);
+  if (end < bytes.byteLength) {
+    const cut = end;
+    while (end > 0 && cut - end < 3 && (bytes[end - 1] & 0xc0) === 0x80) end--;
+    if (end > 0 && bytes[end - 1] >= 0xc0) end--;
+  }
+  const head = bytes.subarray(0, end);
+  return !head.includes(0) && strictUtf8(head) !== null;
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -943,7 +980,9 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
           appGone: trashedApp
         });
         const path = m ? m[2] : p.title;
-        const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app (copyFile to apps/${m[1]}/production/${m[2]} puts it there)` : `company files (${p.why}): readFile reads it as text, listFiles (with path: a download link)`;
+        // (readFile only for text: a zip or a video is a download link)
+        const read = p.why.startsWith("over the") ? "readFile reads it as text; listFiles with path gives a download link" : "listFiles with path gives a download link";
+        const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app (copyFile to apps/${m[1]}/production/${m[2]} puts it there)` : `company files (${p.why}): ${read}`;
         const old = await files.head(path);
         if (old) {
           const got = old.size === p.data.byteLength ? await files.get(path) : null;

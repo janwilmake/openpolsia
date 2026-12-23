@@ -103,6 +103,7 @@ import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
 import { pruneAudit, recordAudit } from "./platform/audit";
 import { rollupFounderActivity } from "./platform/retention";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload";
+import { LARGE_UPLOAD, handleLargeUpload, sweepLargeUploads } from "./mcp/mcp-upload-large";
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { FILE_TRANSFER_PATH, handleFileTransfer, sweepFileTransfers } from "./mcp/mcp-file-transfer";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
@@ -543,6 +544,8 @@ const worker = {
       ctx.waitUntil(runDeleteRetries(env).catch((e) => console.log("delete retries failed", String(e).slice(0, 120))));
       // ... and those sent for saveFile, once their call expired (mcp-file-transfer.ts)
       ctx.waitUntil(sweepFileTransfers(env).catch((e) => console.log("file transfer sweep failed", String(e).slice(0, 120))));
+      // ... and large uploads whose session ended: what landed indexed and billed, or deleted (mcp-upload-large.ts)
+      ctx.waitUntil(sweepLargeUploads(env).then((n) => n && console.log("large upload sessions closed", n)).catch((e) => console.log("large upload sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
       ctx.waitUntil(feeOverRateAlert(env).catch((e) => console.log("fee over rate check failed", String(e).slice(0, 120))));
       // ... or less, or nothing (fee-missing.ts)
@@ -759,7 +762,12 @@ const worker = {
     // mcp-trial.ts)
     if (url.pathname === TRIAL_PATH) return handleTrialStart(request, env, url);
     // ... its one-time upload links (uploadLink; the link is the key, mcp-upload.ts)
-    if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
+    if (url.pathname.startsWith(UPLOAD_PATH)) {
+      // Large files: the link's session of signed R2 links (mcp-upload-large.ts)
+      const large = LARGE_UPLOAD.exec(url.pathname.slice(UPLOAD_PATH.length));
+      if (large) return handleLargeUpload(request, env, ctx, large[1], large[2] as "sign" | "done", url);
+      return handleMcpUpload(request, env, ctx, url);
+    }
     // ... the drop zone's uploads (uploadFiles; a bearer token, CORS for the view: mcp-upload-files.ts)
     if (url.pathname === UPLOAD_FILES_PATH || url.pathname.startsWith(UPLOAD_FILES_PATH + "/")) return handleUploadFiles(request, env, ctx, url);
     // ... the files Claude sends for saveFile (one-time URLs: mcp-file-transfer.ts)

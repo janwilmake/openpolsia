@@ -38,6 +38,7 @@ import {
   forgetBlocked,
   FILE_DAILY_OPS,
   MAX_FILE_BYTES,
+  R2_PUT_MAX_BYTES,
   FILES_API_PATH
 } from "../src/capabilities/files/files";
 import { reconcileFileUsage, sweepFileCleanups, copyAppFilesPage } from "../src/capabilities/files/files-cron";
@@ -295,7 +296,10 @@ const before = await usedBytes(db, "c1", files.ns);
 await throws(() => shopPreview.put("s3.bin", stream(PNG), { size: 10 }), /larger than the size/, "a stream longer than its size fails");
 await throws(() => shopPreview.put("s4.bin", stream(PNG), { size: PNG.byteLength + 5 }), /not the size given/, "a stream shorter than its size fails");
 ok((await usedBytes(db, "c1", files.ns)) === before && !r2.objects.has("c1/apps/shop/preview/s3.bin"), "a failed put gives its bytes back to the quota", await usedBytes(db, "c1", files.ns));
-await throws(() => shopPreview.put("big.bin", stream(new Uint8Array(1)), { size: MAX_FILE_BYTES + 1 }), /at most 100 MB/, "over 100 MB is refused before reading", 413);
+// Without a card 100 MB a file; with one R2's single PUT (5 GB): paying lifts the limit
+await throws(() => scoped({ kind: "app", app: "shop", env: "preview" }, "c1", "free").put("big.bin", stream(new Uint8Array(1)), { size: MAX_FILE_BYTES + 1 }), /at most 100 MB/, "without a card, over 100 MB is refused before reading", 413);
+await throws(() => shopPreview.put("big.bin", stream(new Uint8Array(1)), { size: MAX_FILE_BYTES + 1 }), /not the size given/, "with a card, over 100 MB is taken (this short stream then fails its length)", 400);
+await throws(() => shopPreview.put("big.bin", stream(new Uint8Array(1)), { size: R2_PUT_MAX_BYTES + 1 }), /at most 5 GB/, "over R2's 5 GB is refused before reading", 413);
 await throws(() => shopPreview.put("x.txt", "x", { contentType: "text/html\r\nX-Evil: 1" }), /media type/, "a content type with a line break is refused", 400);
 await throws(() => shopPreview.put("x.txt", { not: "a body" }), /takes text/, "an object body is refused", 400);
 const sum = () => [...r2.objects.entries()].filter(([k]) => k.startsWith("c1/")).reduce((n, [, o]) => n + o.bytes.byteLength, 0);
@@ -574,7 +578,7 @@ const totalRow = (t: any, c: string) => t.raw.prepare("SELECT files, bytes FROM 
       { path: "r2/b/a.txt", body: new TextEncoder().encode("aaaa"), size: 4, contentType: "text/plain" },
       { path: "r2/b/b.bin", body: new Response(new Uint8Array(6)).body!, size: 6 },
       { path: "r2/b/../x", body: new Uint8Array(1), size: 1 },
-      { path: "r2/b/huge", body: new Uint8Array(1), size: MAX_FILE_BYTES + 1 },
+      { path: "r2/b/huge", body: new Uint8Array(1), size: R2_PUT_MAX_BYTES + 1 },
       { path: "r2/b/c.txt", body: new TextEncoder().encode("c"), size: 1, contentType: "not a type" }
     ],
     { concurrency: 2 }

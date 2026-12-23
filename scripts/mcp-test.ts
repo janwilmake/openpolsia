@@ -2666,11 +2666,16 @@ await test("uploadLink with path: a URL for one file (curl -T without ?path=), t
 
 await test("routing: by size before decoding; tar meta headers count toward the unpacked size", async () => {
   const kb = Math.round(MAX_SAVED_DOC_BYTES / 1024);
-  // Not UTF-8 and over the limit: a file for its size (never decoded)
+  // Not UTF-8 and over the limit: a file for its size, said to be binary
+  // (only its start decoded)
   const bigBad = new Uint8Array(MAX_SAVED_DOC_BYTES + 1).fill(0xff);
   const p1 = planEntry("a.txt", "n/a.txt", bigBad) as any;
   assert.equal(p1.to, "file");
-  assert.equal(p1.why, `over the ${kb} KB a document holds`);
+  assert.equal(p1.why, "binary");
+  // Text over the limit: a file, for its size
+  const bigText = new Uint8Array(MAX_SAVED_DOC_BYTES + 1).fill(0x61);
+  bigText.set(new TextEncoder().encode("é"), 65535);
+  assert.equal((planEntry("a.txt", "n/a.txt", bigText) as any).why, `over the ${kb} KB a document holds`, "a character cut at 64 KB is still text");
   const p2 = planEntry("a.txt", "n/a.txt", new Uint8Array(MAX_SAVED_DOC_BYTES).fill(0x61)) as any;
   assert.equal(p2.to, "document");
   assert.equal((planEntry("a.bin", "n/a.bin", new Uint8Array([0xff, 0xfe])) as any).why, "binary");

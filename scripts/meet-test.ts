@@ -675,11 +675,11 @@ await test("recordings: metered once when uploaded (RealtimeKit's duration); vid
   const big = "x".repeat(10);
   downloads.set("https://files.rtk-test.com/big.mp4", { body: big });
   h.db.raw.prepare("INSERT INTO meet_file (key, meeting_id, company_id, session_id, name, kind, source_url, status, created_at) VALUES ('k', ?, 'c1', 's', 's/big.mp4', 'video', 'https://files.rtk-test.com/big.mp4', 'pending', ?)").run(m.id, new Date(clock).toISOString());
-  // (pretend the file is 200 MB)
+  // (pretend the file is 6 GB: past R2's 5 GB, the most with a card; without one 100 MB)
   const realFetcher = h.deps.fetcher!;
-  h.deps.fetcher = (async (u: any) => (String(u).endsWith("big.mp4") ? new Response("x", { headers: { "content-length": String(200 * 1024 * 1024) } }) : realFetcher(u))) as any;
+  h.deps.fetcher = (async (u: any) => (String(u).endsWith("big.mp4") ? new Response("x", { headers: { "content-length": String(6 * 1024 * 1024 * 1024) } }) : realFetcher(u))) as any;
   await copyPendingFiles(h.deps);
-  assert.match(h.db.raw.prepare("SELECT note FROM meet_file WHERE key = 'k'").get().note, /Larger than 100 MB/);
+  assert.match(h.db.raw.prepare("SELECT note FROM meet_file WHERE key = 'k'").get().note, /Larger than (5 GB|100 MB)/);
   // Only https on a public host is fetched
   h.db.raw.prepare("INSERT INTO meet_file (key, meeting_id, company_id, session_id, name, kind, source_url, status, created_at) VALUES ('k2', ?, 'c1', 's', 's/x.mp4', 'video', 'https://169.254.169.254/x.mp4', 'pending', ?)").run(m.id, new Date(clock).toISOString());
   await copyPendingFiles(h.deps);
