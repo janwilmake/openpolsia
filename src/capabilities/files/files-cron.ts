@@ -175,6 +175,10 @@ export async function reconcileFilesPages(
   return { checked, fixed, next: after };
 }
 
+/** Files of a page copied at once (copyAppFilesPage): R2 takes many
+ *  requests in parallel; one by one, 666,000 small files took days */
+export const COPY_AT_ONCE = 16;
+
 /** One page of an app's files copied to the same app in another company
  *  (same paths, type and bytes; the usage row counts for the new company).
  *  onlyChanged: a later pass copies only what is missing there or newer
@@ -189,22 +193,38 @@ export async function copyAppFilesPage(
   const fromPrefix = cleanupPrefix(o.from, o.fromApp);
   const toPrefix = cleanupPrefix(o.to, o.app);
   const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { cursor: o.cursor } : {}) });
-  let copied = 0;
   let bytes = 0;
   const index = fileIndex(env, o.to);
-  for (const head of list.objects) {
+  // COPY_AT_ONCE files at a time; the page's rows in one write to the index
+  // (also those copied before a failure: never a file there without its row)
+  const rows: { key: string; size: number; ver: string }[] = [];
+  const queue = [...list.objects];
+  const one = async (head: R2Object) => {
     const key = toPrefix + head.key.slice(fromPrefix.length);
     if (o.onlyChanged) {
-      const there = await env.FILES.head(key);
+      const there = await env.FILES!.head(key);
       // Copied already, or written there since (never overwritten by an older one)
-      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) continue;
+      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) return;
     }
-    const obj = await env.FILES.get(head.key);
-    if (!obj) continue;
-    await env.FILES.put(key, obj.body, { httpMetadata: obj.httpMetadata });
-    await index.put([{ key, size: obj.size, ver: newVer() }]);
-    copied++;
+    const obj = await env.FILES!.get(head.key);
+    if (!obj) return;
+    await env.FILES!.put(key, obj.body, { httpMetadata: obj.httpMetadata });
+    rows.push({ key, size: obj.size, ver: newVer() });
     bytes += obj.size;
-  }
-  return { copied, bytes, cursor: list.truncated ? list.cursor : null };
+  };
+  // (a failure stops the others taking more; the rows go once every copy
+  // under way has ended, then the first error)
+  let failed: { e: unknown } | null = null;
+  await Promise.all(Array.from({ length: Math.min(COPY_AT_ONCE, queue.length) }, async () => {
+    for (let head = queue.shift(); head && !failed; head = queue.shift()) {
+      try {
+        await one(head);
+      } catch (e) {
+        failed ??= { e };
+      }
+    }
+  }));
+  if (rows.length) await index.put(rows);
+  if (failed) throw (failed as { e: unknown }).e;
+  return { copied: rows.length, bytes, cursor: list.truncated ? list.cursor : null };
 }

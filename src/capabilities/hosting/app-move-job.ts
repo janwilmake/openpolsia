@@ -15,7 +15,8 @@
 // crons run and it may make new objects. The order:
 //   prepare  the target app, turned off ("move"), with its versions and
 //            their files, and its secrets (sealed, as in the move)
-//   files    its files, a page of filesPage at a time (one D1 row each)
+//   files    its files, a page of filesPage at a time (COPY_AT_ONCE in
+//            parallel, the page's index rows in one write to the target's DO)
 //   objects  each object: its write mark set inside it (watch, below),
 //            then exported page by page (a large object's rows and keys in
 //            pages of MOVE_LIMITS.pageBytes, the export's own cursor) into
@@ -116,9 +117,13 @@ export const MOVE_JOB_LIMITS = {
   /** Paced: at most this fast on average (a step that did more waits longer) */
   bytesPerSecond: 4_000_000,
   objectsPerSecond: 10,
-  filesPerSecond: 5,
-  /** Files per page (each one a row in the shared D1) */
-  filesPage: 25,
+  filesPerSecond: 300,
+  /** Files per page: one call to the target (a list, a get and a put per
+   *  file, a head too on a later pass: under the 1,000 subrequests of one
+   *  call), its index rows in one write to the target's own DO. (Until 23
+   *  Dec 2026 5 a second and 25 a page, from when each file was a row in
+   *  the shared D1: 666,000 files took 44 hours.) */
+  filesPage: 200,
   /** Objects frozen, checked, restarted or given their alarm at once */
   batch: 20,
   /** Background rounds over the written objects before the freeze */
@@ -1192,8 +1197,11 @@ class Run {
     s.filesCursor = page.cursor || null;
     if (!s.filesCursor) s.phase = onlyChanged ? "prune" : "objects";
     this.save();
-    // A page that copied files ends the step (paced: filesPerSecond)
-    return !page.copied;
+    // The next page in the same step while there are more, as long as it
+    // has time and calls; once they are all there, a step that copied
+    // files ends (paced: filesPerSecond), so the next phase starts in a step
+    // of its own
+    return s.filesCursor ? true : !this.files;
   }
 
   /** The files its old copy deleted meanwhile go there too, a page at a time */

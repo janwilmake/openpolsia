@@ -23,7 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, appFilesSize, usedBytes } from "../src/capabilities/files/files";
 import { fileTrashHandler } from "../src/capabilities/files/files-api";
-import { reconcileFileUsage, reconcileFilesPages, copyAppFilesPage } from "../src/capabilities/files/files-cron";
+import { reconcileFileUsage, reconcileFilesPages, copyAppFilesPage, COPY_AT_ONCE } from "../src/capabilities/files/files-cron";
 import { fileIndex, prefixEnd, lowerBound, rangeSql } from "../src/capabilities/files/file-index";
 import { fileTotalsBackfill, fileTotalsCheck } from "../src/capabilities/files/file-index-cold";
 import { fileObjects } from "./file-index-fakes";
@@ -490,6 +490,43 @@ console.log("reconcile and a copy to another company");
   const page = await copyAppFilesPage(env, { from: "c1", fromApp: "web", to: "c3", app: "web" });
   await co.settle();
   ok(page.copied === 2 && co.list("c3").length === 2 && co.list("c3").every((r) => r.key.startsWith("c3/apps/web/production/")) && same(d1Total(db, "c3"), { files: 2, bytes: 6 }), "a copy to another company: its rows in that company's object, its file_total", co.list("c3"));
+  // A page of many files: COPY_AT_ONCE at a time, their rows in one call
+  // to the target's object; a failure half-way keeps the rows of what was
+  // copied, and the page again copies the rest
+  for (let i = 0; i < 60; i++) r2.objects.set(`c1/apps/big/production/f${String(i).padStart(2, "0")}`, { bytes: new Uint8Array(2), uploaded: new Date() });
+  let busy = 0;
+  let most = 0;
+  const get = r2.get.bind(r2);
+  (r2 as any).get = async (k: string, ...a: any[]) => {
+    most = Math.max(most, ++busy);
+    await new Promise((r) => setTimeout(r, 2));
+    busy--;
+    return get(k, ...a);
+  };
+  const callsBefore = co.object("c3").calls;
+  const big = await copyAppFilesPage(env, { from: "c1", fromApp: "big", to: "c3", app: "big", limit: 60 });
+  await co.settle();
+  ok(big.copied === 60 && co.list("c3").filter((r) => r.key.startsWith("c3/apps/big/")).length === 60, "a page of 60 files: all copied, each with its row", big);
+  ok(most > 1 && most <= COPY_AT_ONCE, "several at once, never more than COPY_AT_ONCE", most);
+  ok(co.object("c3").calls - callsBefore === 1, "the page's rows in one call to the target's object", co.object("c3").calls - callsBefore);
+  for (let i = 0; i < 30; i++) r2.objects.set(`c1/apps/half/production/f${String(i).padStart(2, "0")}`, { bytes: new Uint8Array(1), uploaded: new Date() });
+  let n = 0;
+  const put = r2.put.bind(r2);
+  (r2 as any).put = async (k: string, ...a: any[]) => {
+    if (k.startsWith("c3/apps/half/") && ++n === 20) throw new Error("R2 put failed");
+    return put(k, ...a);
+  };
+  let failed = "";
+  await copyAppFilesPage(env, { from: "c1", fromApp: "half", to: "c3", app: "half", limit: 30 }).catch((e) => (failed = String(e)));
+  await co.settle();
+  const halfRows = co.list("c3").filter((r) => r.key.startsWith("c3/apps/half/")).map((r) => r.key);
+  const halfR2 = [...r2.objects.keys()].filter((k) => k.startsWith("c3/apps/half/"));
+  ok(/R2 put failed/.test(failed) && halfR2.length > 0 && same(halfRows.sort(), halfR2.sort()), "a put that fails half-way: the error, and a row for each file copied before it (none without)", [halfRows.length, halfR2.length]);
+  const again = await copyAppFilesPage(env, { from: "c1", fromApp: "half", to: "c3", app: "half", limit: 30, onlyChanged: true });
+  await co.settle();
+  ok(co.list("c3").filter((r) => r.key.startsWith("c3/apps/half/")).length === 30 && again.copied === 30 - halfR2.length, "the page again copies only the rest", again);
+  (r2 as any).get = get;
+  (r2 as any).put = put;
   // A large company's recount: once a day by the object's own time
   const idx = fileIndex(env, "c1");
   const r1 = await idx.recount(86400_000);
