@@ -1,5 +1,6 @@
 // /alternatives and /alternatives/<x>: OpenPolsia as an alternative to
-// Polsia, Lovable and Base44, for people who search their names. Comparison
+// Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44, for people who
+// search their names. Comparison
 // only: their names as words (nominative use), no logo, nothing that looks
 // like their site; only facts from their own public pages, with the day we
 // read them on the page. A fact we couldn't find there is left out.
@@ -56,6 +57,33 @@
 //     promoting-your-app/google-ads-campaigns and meta-ads-campaigns (15%
 //     service fee on spend), superagents/connecting-channels (a phone
 //     number for its Superagent), Building-your-app/building-from-your-phone.
+//   NanoCorp, Foundable and Cofounder, read 23 Dec 2026 (company builders
+//     that founders came to us from):
+//     NanoCorp: nanocorp.so/pricing (Founder $30/30 credits, Founder Pro
+//       $120, Founder Max from $240, $1 a credit, 3 free messages, 3-day
+//       trial with a card, 200 MCP calls on Founder, ads from Founder Pro,
+//       inbox, social posts, prospect search, "3% fee on withdrawals"),
+//       nanocorp.so/agents (Claude custom connector, mcp.nanocorp.so),
+//       docs.nanocorp.so: withdrawals.md (Stripe Connect Express, 3% kept,
+//       balance in USD), custom-domains.md (paid plans, buy or attach,
+//       nanocorp.app), faq.md (1 to 4 runs a day, every run billed, works
+//       until credits run out), github-access.md (private repo, CLI clone).
+//     Foundable: foundable.com/pricing (Free $0 with ads, Basic $20, Pro
+//       $50/$100, Max $200/$400/$800; posts from Basic; ads and phone from
+//       Pro; ads fee 20% of the approved total; own domain on paid plans),
+//       foundable.com/solutions/selling-online (a Whop account in your name,
+//       no platform fee on sales), foundable.com/blog/foundable-mcp (8 Dec
+//       2026: Claude, ChatGPT), docs.foundable.com/llms.txt (Ask first or On
+//       his own, foundable.app address, GitHub sync, database download).
+//     Cofounder (cofounder.co): cofounder.co/pricing (Scale $200 per company
+//       a month; 10 inboxes then $2 each; up to 10 domains; managed TikTok
+//       account plus 3 socials; Google Search, Meta, TikTok ads; credit
+//       expires at renewal; own agents, web and iOS apps; Claude, ChatGPT,
+//       Cursor, Codex), docs.cofounder.co: guide/payments (Cofounder Payments
+//       by default, 1% of each payment on top, tax collected and filed),
+//       ownership-access-continuity (resources under Cofounder's provider
+//       organizations are platform-managed), advanced/mcp-configuration
+//       (api.cofounder.co/mcp).
 // Read them again before changing a row: prices change.
 //
 // Written naming OpenPolsia (brandText renames it on firmkit.ai; "Polsia"
@@ -67,6 +95,8 @@ import { SITE, appLd, faqBlock, faqLd, page, type FooterLinks } from "./site-kit
 export const ALTERNATIVES_CHECKED = "14 December 2026";
 /** Polsia's side was read again after its launch of 15 December */
 export const POLSIA_CHECKED = "20 December 2026";
+/** NanoCorp, Foundable and Cofounder were read on */
+export const COMPANY_BUILDERS_CHECKED = "23 December 2026";
 
 const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
 
@@ -168,6 +198,103 @@ export const ALTERNATIVES: Alternative[] = [
       ["Can I move my Polsia company to OpenPolsia?", "A website, your files and a domain you own: yes, your AI does it with you. An app with its own server and database needs to be rewritten in part. Payments start again, in a Stripe account in your name."],
       ["Is OpenPolsia part of Polsia?", "No. OpenPolsia started as an open-source take on the same idea and is not affiliated with Polsia."],
       ["What's different?", "Your own AI does the work, in the app you already use. The code is open source (AGPL-3.0), companies are free, and every live payment change waits for your click."],
+      OUR_COST_FAQ
+    ]
+  },
+  {
+    slug: "nanocorp",
+    name: "NanoCorp",
+    title: "NanoCorp alternative: OpenPolsia, open source, in your own AI",
+    description: "NanoCorp vs OpenPolsia, side by side: who does the work, website, domain, payments, ads and pricing. OpenPolsia runs your company in the AI you already use.",
+    answer: "NanoCorp's own agent runs your business on a schedule, paid in credits. With OpenPolsia, your own AI does the work, the code is open, and companies are free.",
+    checked: COMPANY_BUILDERS_CHECKED,
+    rows: [
+      ["What it is", "AI agents that build and sell for you: you give a mission, its agent runs the business", "A connector that lets your own AI start and run a company with you"],
+      ["How you build", "Its own web app and chat; also from Claude and other AI apps through its MCP server (200 changes a month on Founder), and a CLI", OURS.build],
+      ["Who does the work", "Its agent, in 1 to 4 scheduled runs a day plus routines; each run and each chat message uses credits, until they run out", "Your own AI, when you ask it or on a routine you set; live payment changes wait for your click"],
+      ["Website", "A nanocorp.app address; your own domain on paid plans, bought in NanoCorp or one you have", OURS.hosting],
+      ["Email", "An inbox its agent reads", OURS.email],
+      ["Payments", "Sales go to your NanoCorp balance, held in US dollars; you withdraw through Stripe Connect Express, and NanoCorp keeps 3% of each withdrawal", OURS.payments],
+      ["Ads", "On Founder Pro and up", OURS.ads],
+      ["Social posts", "Social posts and prospect search included", OURS.social],
+      ["Code", "A private GitHub repository per business, cloned with its CLI", OURS.code],
+      ["Price", "3 messages free, then a 3-day trial with a card. Founder $30 (30 credits), Founder Pro $120 (120 credits), Founder Max from $240 a month; more credits $1 each. 3% on withdrawals", OUR_PRICE],
+      ["Pick it if", "You want an agent that works on its own every day, without an AI app of your own", "You want your own AI to do the work, code you can read, and free companies"]
+    ],
+    choose: [
+      "You want its agent to keep working every day, on a schedule, without you asking.",
+      "You don't use Claude, ChatGPT or another AI app, and don't want to.",
+      "You want ads, prospect search and social posts from one monthly plan."
+    ],
+    faq: [
+      ["How much does NanoCorp cost?", `The first 3 messages are free, then a 3-day trial of Founder with a card. Founder is $30 a month with 30 credits, Founder Pro $120 with 120 credits, Founder Max from $240; more credits cost $1 each. NanoCorp keeps 3% of every withdrawal. Checked ${COMPANY_BUILDERS_CHECKED}.`],
+      ["Can I use NanoCorp from Claude?", "Yes. NanoCorp has an MCP server that Claude and other AI apps connect to; on Founder, 200 changes a month come from outside AI apps. Its own agent still does the scheduled work."],
+      ["What's different?", "Your own AI does the work, in the app you already use. Payments go to a Stripe account in your own name, the code is open source (AGPL-3.0), and companies are free."],
+      OUR_COST_FAQ
+    ]
+  },
+  {
+    slug: "foundable",
+    name: "Foundable",
+    title: "Foundable alternative: OpenPolsia, open source, in your own AI",
+    description: "Foundable vs OpenPolsia, side by side: who does the work, website, email, payments, ads, phone and pricing. OpenPolsia runs your company in the AI you already use.",
+    answer: "Foundable's AI employee, Ted, works in its own app. With OpenPolsia, your own AI does the work, the code is open, and companies are free.",
+    checked: COMPANY_BUILDERS_CHECKED,
+    rows: [
+      ["What it is", "Ted, an AI employee that runs a small business: website, email, posts, ads, calls", "A connector that lets your own AI start and run a company with you"],
+      ["How you build", "Foundable's app, also by text from your phone; from Claude or ChatGPT through its MCP server", OURS.build],
+      ["Who does the work", "Ted, in shifts and on a schedule, from one weekly allowance. “Ask first” waits for your OK; “On his own” sends and posts without waiting", "Your own AI, when you ask it or on a routine you set; every post and live payment change waits for your OK"],
+      ["Website", "A foundable.app address; your own domain on paid plans", OURS.hosting],
+      ["Email", "Your own business inbox; email at your own address on paid plans", OURS.email],
+      ["Payments", "A Whop account in your name; no Foundable fee on sales, Whop's processing fees apply", OURS.payments],
+      ["Phone", "Ted answers your phone and makes calls, on Pro and up", OURS.phone],
+      ["Ads", "Facebook and Instagram on Pro and up; Foundable's fee is 20% of the total you approve. Your own ad accounts: the network bills you", OURS.ads],
+      ["Social posts", "Ted posts on your social media, from Basic", OURS.social],
+      ["Code", "Sync your website's code with GitHub, download its database", OURS.code],
+      ["Price", "Free with a small weekly allowance, may show ads. Basic $20, Pro $50 or $100, Max $200 to $800 a month", OUR_PRICE],
+      ["Pick it if", "You want an AI employee in one app that also answers your phone", "You want your own AI to do the work, code you can read, and free companies"]
+    ],
+    choose: [
+      "You want Ted to answer your business phone and make calls.",
+      "You sell a lot: Foundable takes no fee of its own on sales, only Whop's processing fees.",
+      "You don't use Claude, ChatGPT or another AI app, and want one app with everything."
+    ],
+    faq: [
+      ["How much does Foundable cost?", `Free with a small weekly allowance (it may show ads). Basic is $20 a month, Pro $50 or $100, Max $200, $400 or $800. Ads through Foundable add a 20% fee. Checked ${COMPANY_BUILDERS_CHECKED}.`],
+      ["Can I use Foundable from Claude?", "Yes. Foundable has an MCP server for Claude and ChatGPT, through which your AI asks Ted to do things and reads what he did."],
+      ["What's different?", "Your own AI does the work, in the app you already use. Payments go to a Stripe account in your own name, the code is open source (AGPL-3.0), and companies are free."],
+      OUR_COST_FAQ
+    ]
+  },
+  {
+    slug: "cofounder",
+    name: "Cofounder",
+    title: "Cofounder alternative: OpenPolsia, open source, in your own AI",
+    description: "Cofounder (cofounder.co) vs OpenPolsia, side by side: who does the work, website, email, payments, ads and pricing. OpenPolsia runs your company in the AI you already use.",
+    answer: "Cofounder's own agents run your company for $200 a month per company. With OpenPolsia, your own AI does the work, the code is open, and companies are free.",
+    note: "This page is about cofounder.co.",
+    checked: COMPANY_BUILDERS_CHECKED,
+    rows: [
+      ["What it is", "A fully autonomous company: its agents run customer acquisition, content and support", "A connector that lets your own AI start and run a company with you"],
+      ["How you build", "Cofounder's web and iPhone apps; from Claude, ChatGPT, Cursor or Codex through its MCP server", OURS.build],
+      ["Who does the work", "Its own agents, without an AI subscription of yours; work is paid from monthly credits", "Your own AI, when you ask it or on a routine you set; live payment changes wait for your click"],
+      ["Website", "Built and hosted with a database on your own domain, up to 10 domains; repository, hosting and database under Cofounder's managed accounts", OURS.hosting],
+      ["Email", "10 inboxes on your own domain, then $2 a month each; support replies", OURS.email],
+      ["Payments", "Cofounder Payments by default: 1% of each payment on top of processing, sales tax collected and filed for you", OURS.payments],
+      ["Ads", "Managed Google Search, Meta and TikTok ads, from your balance", OURS.ads],
+      ["Social posts", "A Cofounder-run TikTok account plus 3 of your own social accounts", OURS.social],
+      ["Price", "Scale: $200 per company a month, with agent work, hosting and research; the monthly credit expires at renewal, top-ups stay", OUR_PRICE],
+      ["Pick it if", "You want agents that run the company without you, ads and sales tax included", "You want your own AI to do the work, code you can read, and free companies"]
+    ],
+    choose: [
+      "You want agents that run sales, content and support without asking you.",
+      "You sell in many places and want sales tax collected and filed for you.",
+      "You want managed Google, Meta and TikTok ads in the same plan."
+    ],
+    faq: [
+      ["How much does Cofounder cost?", `Scale is $200 per company a month, with agent work, hosting and research included; the monthly credit expires at renewal. Cofounder Payments adds 1% of each payment. Checked ${COMPANY_BUILDERS_CHECKED}.`],
+      ["Can I use Cofounder from Claude?", "Yes. Cofounder has an MCP server for Claude, ChatGPT, Cursor and Codex. Its own agents do the work; you don't need an AI subscription of your own."],
+      ["What's different?", "Your own AI does the work, in the app you already use. Payments go to a Stripe account in your own name, the code is open source (AGPL-3.0), and companies are free."],
       OUR_COST_FAQ
     ]
   },
@@ -288,11 +415,12 @@ ${a.moving ? proseSection(a.moving) : ""}  <section class="sec"><div class="wrap
 }
 
 function alternativesIndex(footer: FooterLinks): string {
-  const description = "OpenPolsia next to Polsia, Lovable and Base44: how you build, what's included and what it costs, from their own pages.";
+  const names = ALTERNATIVES.map((a) => a.name).join(", ").replace(/, ([^,]*)$/, " and $1");
+  const description = `OpenPolsia next to ${names}: who does the work, what's included and what it costs, from their own pages.`;
   const body = `
   <section class="alt-top"><div class="wrap">
     <h1>OpenPolsia as an alternative</h1>
-    <p class="sec-sub">OpenPolsia is not Polsia: it is an open-source company builder that works inside your own AI, such as Claude or ChatGPT, with the website, domain, email and Stripe payments. Below, side by side with ${ALTERNATIVES.map((a) => a.name).join(", ").replace(/, ([^,]*)$/, " and $1")}, from their own pages.</p>
+    <p class="sec-sub">OpenPolsia is not Polsia: it is an open-source company builder that works inside your own AI, such as Claude or ChatGPT, with the website, domain, email and Stripe payments. Below, side by side with ${names}, from their own pages.</p>
     <nav class="alt-list" aria-label="Alternatives">${ALTERNATIVES.map((a) => `<a href="/alternatives/${a.slug}">${a.name} alternative</a>`).join("")}</nav>
     <p class="note" style="margin-top:20px">Per tool (Vercel, Stripe, Twilio and more): <a href="/capabilities">compared</a>.</p>
     <div class="ctas" style="margin-top:28px">${GET_STARTED}</div>
@@ -300,7 +428,7 @@ function alternativesIndex(footer: FooterLinks): string {
   <div class="wrap"><p class="legal">${ALTERNATIVES.map((a) => trademarkLine(a.name)).join(" ")}</p></div>`;
   return page({
     path: "/alternatives",
-    title: "OpenPolsia as an alternative to Polsia, Lovable and Base44",
+    title: `OpenPolsia as an alternative to ${names}`,
     description,
     body,
     footer,
