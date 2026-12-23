@@ -982,7 +982,8 @@ await test("the drop zone: large: true for company folders when R2's keys are se
   assert.equal((await dropZone("c2", { folder: "videos" }, false)).large, undefined);
   const origins = r2S3Origins(env);
   assert.deepEqual(origins, [`https://${R2.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`, `https://${R2.R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com`]);
-  assert.deepEqual(r2S3Origins({ ...env, R2_SECRET_ACCESS_KEY: "" }), []);
+  assert.deepEqual(r2S3Origins({ ...env, R2_SECRET_ACCESS_KEY: "" }), origins, "from the account id alone: a CSP read before the keys were set still has R2");
+  assert.deepEqual(r2S3Origins({ R2_ACCOUNT_ID: "" }), []);
   const list = appResources(ORIGIN, false, origins);
   for (const r of list) {
     const want = r.uri === UPLOAD_URI ? [ORIGIN, ...origins] : [];
@@ -1153,61 +1154,92 @@ function chromePath(): string | null {
 // Content-Type header, ETag readable
 const CORS_RULE = { AllowedOrigins: ["*"], AllowedMethods: ["PUT"], AllowedHeaders: ["content-type"], ExposeHeaders: ["ETag"], MaxAgeSeconds: 3600 };
 
-await test("the drop zone's view in headless Chrome: a large file straight to its signed R2 link (CORS preflight by the rule, one retry after a 500), a small one the usual way, then /done; the chat hears both", async () => {
+// The view in Chrome: the host page (the chat, the MCP Apps bridge) and the
+// view on http://localhost:<port>, the platform host on http://127.0.0.1:
+// <port> (another origin: its CORS is used), R2 on a third. Each case: its
+// drop zone, the files set on the view's input over CDP, what the chat heard.
+interface ViewCase {
+  folder: string;
+  /** Files to create: name (may hold folders) → bytes */
+  files: Record<string, Uint8Array | string>;
+  /** Set on the folder picker (one folder) instead of the files picker */
+  folderPick?: string;
+  /** The view's CSP without R2's origins */
+  noR2Csp?: boolean;
+  /** The drop zone ends this many ms after the view gets it */
+  expiresInMs?: number;
+  /** Per path in the folder: the platform host waits, or answers this status itself */
+  delay?: Record<string, number>;
+  status?: Record<string, number>;
+  /** R2: answer the first PUT of these paths with a 500; these with a 403 without CORS headers (an expired link) */
+  failOnce?: string[];
+  expiredLink?: string[];
+  /** /sign's answer: the session already over */
+  sessionOver?: boolean;
+  /** After the first files: more, this many ms later */
+  more?: { afterMs: number; files: Record<string, Uint8Array | string> };
+}
+interface ViewRun {
+  status: string;
+  message: string;
+  said: { method: string; text: string }[];
+  r2Puts: string[];
+  preflights: string[];
+  rows: { path: string; state: string; note: string }[];
+  timeline: { path: string; at: number }[];
+}
+
+await test("the drop zone's view in headless Chrome: files over 25 MB straight to their signed R2 links (CORS preflight by the rule, one retry after a 500), up to 25 MB the usual way, apps/ paths too; /done even after a failure; files added during a round; the drop zone's end; R2 left out of the CSP fails", async () => {
   const chrome = chromePath();
   if (!chrome) {
-    console.log("  (no Chrome here: the view's browser check skipped; set CHROME_PATH)");
+    console.log("  (no Chrome here: the view's browser checks skipped; set CHROME_PATH)");
     return;
   }
-  fresh();
   const html = readFileSync(join(ROOT, "src/mcp/mcp-apps/upload.html"), "utf8");
-  let failOnce = true;
-  const preflights: string[] = [];
-  const r2Puts: string[] = [];
-  // R2's S3 endpoint (another origin than the view's)
+  const cases = new Map<string, ViewCase & { meta?: any; started?: number; puts: string[]; preflights: string[]; failed: Set<string>; landed: { path: string; at: number }[] }>();
+  const caseOf = (url: string) => cases.get(new URL(url, "http://x").searchParams.get("case") || "") ?? [...cases.values()].pop()!;
+  let current = "";
   const s3 = createServer(async (req, res) => {
+    const c = cases.get(current)!;
     const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": CORS_RULE.ExposeHeaders.join(", ") };
     if (req.method === "OPTIONS") {
       const method = String(req.headers["access-control-request-method"] || "");
       const asked = String(req.headers["access-control-request-headers"] || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
-      preflights.push(method + " " + asked.join(","));
+      c.preflights.push(method + " " + asked.join(","));
       const ok = req.headers.origin && CORS_RULE.AllowedMethods.includes(method) && asked.every((h) => CORS_RULE.AllowedHeaders.includes(h));
       res.writeHead(ok ? 204 : 403, ok ? { ...cors, "access-control-allow-methods": CORS_RULE.AllowedMethods.join(", "), "access-control-allow-headers": CORS_RULE.AllowedHeaders.join(", "), "access-control-max-age": String(CORS_RULE.MaxAgeSeconds) } : {}).end();
       return;
     }
     const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
+    for await (const x of req) chunks.push(x as Buffer);
     const body = Buffer.concat(chunks);
     const url = `http://127.0.0.1:${(s3.address() as any).port}${req.url}`;
     const headers = new Headers(Object.entries(req.headers).map(([k, v]) => [k, String(v)]));
-    r2Puts.push(decodeURIComponent(new URL(url).pathname));
-    if (failOnce) {
-      failOnce = false;
-      res.writeHead(500, cors).end("<Error><Code>InternalError</Code></Error>");
-      return;
+    const rel = decodeURIComponent(new URL(url).pathname).split(`/files/${c.folder ? c.folder + "/" : ""}`).pop()!;
+    c.puts.push(rel);
+    if (c.expiredLink?.includes(rel)) return void res.writeHead(403).end("<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>");
+    if (c.failOnce?.includes(rel) && !c.failed.has(rel)) {
+      c.failed.add(rel);
+      return void res.writeHead(500, cors).end("<Error><Code>InternalError</Code></Error>");
     }
     const no = await s3Refusal(req.method!, url, headers);
-    if (no || Number(headers.get("content-length")) !== body.byteLength) {
-      res.writeHead(403, cors).end(`<Error><Code>${no || "BadDigest"}</Code></Error>`);
-      return;
-    }
+    if (no || Number(headers.get("content-length")) !== body.byteLength) return void res.writeHead(403, cors).end(`<Error><Code>${no || "BadDigest"}</Code></Error>`);
     r2.objects.set(keyOf(url), { bytes: new Uint8Array(body), size: body.byteLength, type: headers.get("content-type") || undefined, at: Date.now() });
     res.writeHead(200, { ...cors, etag: '"e1"' }).end();
   });
   await new Promise<void>((ok) => s3.listen(0, "127.0.0.1", ok));
   env.R2_S3_ORIGIN = `http://127.0.0.1:${(s3.address() as any).port}`;
-  let z: Awaited<ReturnType<typeof dropZone>>;
-  // The platform host: a host page (the chat, the MCP Apps bridge), the view, the worker
   const host = createServer(async (req, res) => {
-    // The view under the CSP a host makes from its _meta (connectDomains)
-    if (req.url === "/view.html") {
-      const self = `http://127.0.0.1:${(host.address() as any).port}`;
-      const csp = appResources(self, false, r2S3Origins(env)).find((r) => r.uri === UPLOAD_URI)!._meta.ui.csp;
+    const port = (host.address() as any).port;
+    const c = caseOf(req.url!);
+    if (req.url!.startsWith("/view.html")) {
+      // The view under the CSP a host makes from its _meta (connectDomains)
+      const csp = appResources(`http://127.0.0.1:${port}`, false, c.noR2Csp ? [] : r2S3Origins(env)).find((r) => r.uri === UPLOAD_URI)!._meta.ui.csp;
       return void res.writeHead(200, { "content-type": "text/html", "content-security-policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ${csp.connectDomains.join(" ")}` }).end(html);
     }
-    if (req.url === "/host.html") {
-      const meta = { ...z, uploadUrl: `http://127.0.0.1:${(host.address() as any).port}${UPLOAD_FILES_PATH}` };
-      return void res.writeHead(200, { "content-type": "text/html" }).end(`<!DOCTYPE html><iframe id="v" src="/view.html" style="width:600px;height:600px"></iframe><script>
+    if (req.url!.startsWith("/host.html")) {
+      const meta = { ...c.meta, uploadUrl: `http://127.0.0.1:${port}${UPLOAD_FILES_PATH}`, ...(c.expiresInMs ? { expiresAt: new Date(Date.now() + c.expiresInMs).toISOString() } : {}) };
+      return void res.writeHead(200, { "content-type": "text/html" }).end(`<!DOCTYPE html><iframe id="v" src="/view.html?case=${encodeURIComponent(current)}" style="width:600px;height:600px"></iframe><script>
         window.__said = [];
         var meta = ${JSON.stringify(meta)};
         var v = document.getElementById("v");
@@ -1221,23 +1253,26 @@ await test("the drop zone's view in headless Chrome: a large file straight to it
         });
       </script>`);
     }
+    const cors = { "access-control-allow-origin": "*" };
+    const rel = req.url!.startsWith(UPLOAD_FILES_PATH + "/") ? decodeURIComponent(req.url!.slice(UPLOAD_FILES_PATH.length + 1)) : "";
     const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
+    for await (const x of req) chunks.push(x as Buffer);
     const body = Buffer.concat(chunks);
+    if (req.method === "PUT" && c.delay?.[rel]) await new Promise((ok) => setTimeout(ok, c.delay![rel]));
+    if (req.method === "PUT" && c.status?.[rel]) return void res.writeHead(c.status[rel], { ...cors, "content-type": "application/json" }).end(JSON.stringify({ error: "This connection was revoked." }));
     const headers = new Headers(Object.entries(req.headers).map(([k, v]) => [k, String(v)]));
     const r = await call(req.url!, { method: req.method, headers, ...(body.byteLength ? { body } : {}) });
-    res.writeHead(r.status, Object.fromEntries(r.headers)).end(Buffer.from(await r.arrayBuffer()));
+    let out = Buffer.from(await r.arrayBuffer());
+    if (rel === "sign" && c.sessionOver && r.status === 200) out = Buffer.from(JSON.stringify({ ...JSON.parse(out.toString()), sessionUntil: Date.now() - 1000 }));
+    if (req.method === "PUT" && r.status === 200) c.landed.push({ path: rel, at: Date.now() - (c.started || 0) });
+    res.writeHead(r.status, Object.fromEntries([...r.headers].filter(([k]) => k !== "content-length"))).end(out);
   });
   await new Promise<void>((ok) => host.listen(0, "127.0.0.1", ok));
   const dir = mkdtempSync(join(tmpdir(), "op-dz-"));
   const profile = join(dir, "profile");
   const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], { stdio: "ignore" });
+  let ws: WebSocket | null = null;
   try {
-    z = await dropZone("c2", { folder: "dz-browser" });
-    const big = randomBytes(3 * MB);
-    writeFileSync(join(dir, "big clip.mp4"), big);
-    writeFileSync(join(dir, "notes.md"), "# Notes from the browser");
-    // CDP: the port Chrome chose, the page, then the view's file input
     let port = "";
     for (let i = 0; i < 100 && !port; i++) {
       await new Promise((ok) => setTimeout(ok, 100));
@@ -1245,8 +1280,8 @@ await test("the drop zone's view in headless Chrome: a large file straight to it
     }
     assert.ok(port, "Chrome started");
     const page = ((await (await realFetch(`http://127.0.0.1:${port}/json/list`)).json()) as any[]).find((t) => t.type === "page");
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((ok, no) => ((ws.onopen = ok), (ws.onerror = no)));
+    ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((ok, no) => ((ws!.onopen = ok), (ws!.onerror = no)));
     let id = 0;
     const waiting = new Map<number, (r: any) => void>();
     ws.onmessage = (e) => {
@@ -1257,45 +1292,112 @@ await test("the drop zone's view in headless Chrome: a large file straight to it
       new Promise<any>((ok, no) => {
         const n = ++id;
         waiting.set(n, (m) => (m.error ? no(new Error(method + ": " + m.error.message)) : ok(m.result)));
-        ws.send(JSON.stringify({ id: n, method, params }));
+        ws!.send(JSON.stringify({ id: n, method, params }));
       });
-    await cdp("Page.navigate", { url: `http://127.0.0.1:${(host.address() as any).port}/host.html` });
     const evalTop = async (expr: string) => (await cdp("Runtime.evaluate", { expression: expr, returnByValue: true })).result.value;
-    // Wait until the view is ready (its connection check)
-    const viewText = `document.getElementById("v").contentDocument && document.getElementById("v").contentDocument.getElementById("status") && document.getElementById("v").contentDocument.getElementById("status").textContent`;
-    for (let i = 0; i < 100 && (await evalTop(viewText)) !== "Ready."; i++) await new Promise((ok) => setTimeout(ok, 100));
-    assert.equal(await evalTop(viewText), "Ready.");
-    const { root } = await cdp("DOM.getDocument", { depth: -1, pierce: true });
-    const find = (n: any): any => {
-      if (n.nodeName === "INPUT" && (n.attributes || []).join(" ").includes("id files")) return n;
-      for (const c of [...(n.children || []), ...(n.contentDocument ? [n.contentDocument] : [])]) {
-        const f = find(c);
-        if (f) return f;
+    const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+    const doc = `document.getElementById("v").contentDocument`;
+    const statusText = `(${doc} && ${doc}.getElementById("status") ? ${doc}.getElementById("status").textContent : "")`;
+    const rowsOf = `Array.from(${doc}.querySelectorAll("#list .row")).map(function (r) { var w = r.nextElementSibling; return { path: r.querySelector(".path").textContent, state: r.querySelector(".state").textContent, note: w && w.className === "why" ? w.textContent : "" }; })`;
+    const write = (root: string, files: Record<string, Uint8Array | string>) => {
+      for (const [name, bytes] of Object.entries(files)) {
+        mkdirSync(join(root, name, ".."), { recursive: true });
+        writeFileSync(join(root, name), bytes);
       }
-      return null;
+      return Object.keys(files).map((n) => join(root, n));
     };
-    const input = find(root);
-    assert.ok(input, "the view's file input");
-    await cdp("DOM.setFileInputFiles", { files: [join(dir, "big clip.mp4"), join(dir, "notes.md")], backendNodeId: input.backendNodeId });
-    let said: { method: string; text: string }[] = [];
-    for (let i = 0; i < 300 && !said.some((x) => x.method === "ui/message"); i++) {
-      await new Promise((ok) => setTimeout(ok, 100));
-      await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
-      said = await evalTop("window.__said");
-    }
-    const status = await evalTop(viewText);
-    const message = said.find((x) => x.method === "ui/message")?.text || "";
-    assert.equal(status, "Done: 2 saved.", message || status);
-    assert.match(message, /2 saved/);
-    assert.match(message, /dz-browser\/big clip\.mp4 \(3\.0 MB, company file\)/);
-    assert.match(message, /dz-browser\/notes\.md/);
+    const pick = async (inputId: string, paths: string[]) => {
+      const { root } = await cdp("DOM.getDocument", { depth: -1, pierce: true });
+      const find = (n: any): any => {
+        if (n.nodeName === "INPUT" && (n.attributes || []).join(" ").includes("id " + inputId)) return n;
+        for (const c of [...(n.children || []), ...(n.contentDocument ? [n.contentDocument] : [])]) {
+          const f = find(c);
+          if (f) return f;
+        }
+        return null;
+      };
+      const input = find(root);
+      assert.ok(input, "the view's input #" + inputId);
+      await cdp("DOM.setFileInputFiles", { files: paths, backendNodeId: input.backendNodeId });
+    };
+    let n = 0;
+    const run = async (c: ViewCase): Promise<ViewRun> => {
+      fresh();
+      current = "case" + ++n;
+      const z = await dropZone("c2", { folder: c.folder });
+      const entry = { ...c, meta: z, puts: [] as string[], preflights: [] as string[], failed: new Set<string>(), landed: [] as { path: string; at: number }[], started: 0 };
+      cases.set(current, entry);
+      const root = join(dir, current);
+      const paths = write(root, c.files);
+      await cdp("Page.navigate", { url: `http://localhost:${(host.address() as any).port}/host.html?case=${current}` });
+      for (let i = 0; i < 100 && (await evalTop(statusText)) !== "Ready."; i++) await sleep(100);
+      assert.equal(await evalTop(statusText), "Ready.", current);
+      entry.started = Date.now();
+      await pick(c.folderPick ? "folder" : "files", c.folderPick ? [join(root, c.folderPick)] : paths);
+      if (c.more) {
+        await sleep(c.more.afterMs);
+        await pick("files", write(join(root, "more"), c.more.files));
+      }
+      let said: { method: string; text: string }[] = [];
+      for (let i = 0; i < 400 && !said.some((x) => x.method === "ui/message"); i++) {
+        await sleep(100);
+        await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+        said = await evalTop("window.__said");
+      }
+      return { status: await evalTop(statusText), message: said.find((x) => x.method === "ui/message")?.text || "", said, r2Puts: entry.puts, preflights: entry.preflights, rows: await evalTop(rowsOf), timeline: entry.landed };
+    };
+    const big = randomBytes(26 * MB);
+    const mid = randomBytes(3 * MB);
+
+    // 1. Over 25 MB to R2 (a 500 first: sent again); 3 MB and a note the usual way
+    const a = await run({ folder: "dz-browser", files: { "big clip.mp4": big, "photo.bin": mid, "notes.md": "# Notes from the browser" }, failOnce: ["big clip.mp4"] });
+    assert.equal(a.status, "Done: 3 saved.", a.message || JSON.stringify(a.rows));
+    assert.match(a.message, /dz-browser\/big clip\.mp4 \(26\.0 MB, company file\)/);
+    assert.deepEqual(a.r2Puts, ["big clip.mp4", "big clip.mp4"], "only the file over 25 MB went to R2, sent again after the 500");
+    assert.ok(a.preflights.length >= 1 && a.preflights.every((p) => p === "PUT content-type"), a.preflights.join("; "));
     assert.ok(Buffer.from(r2.objects.get("c2/files/dz-browser/big clip.mp4")!.bytes!).equals(big), "the bytes, straight to R2");
-    assert.equal(r2.objects.get("c2/files/dz-browser/big clip.mp4")!.type, "video/mp4");
-    assert.deepEqual(r2Puts, ["/" + R2.R2_BUCKET + "/c2/files/dz-browser/big clip.mp4", "/" + R2.R2_BUCKET + "/c2/files/dz-browser/big clip.mp4"], "one retry after the 500");
-    assert.ok(preflights.length >= 1 && preflights.every((p) => p === "PUT content-type"), preflights.join("; "));
-    assert.equal(([...companyOf("c2").sql.exec("SELECT content FROM document WHERE title = 'dz-browser/notes.md'")] as any[])[0]?.content, "# Notes from the browser", "the small one the usual way");
-    ws.close();
+    assert.ok(Buffer.from(r2.objects.get("c2/files/dz-browser/photo.bin")!.bytes!).equals(mid), "3 MB: the usual route");
+    assert.equal(([...companyOf("c2").sql.exec("SELECT content FROM document WHERE title = 'dz-browser/notes.md'")] as any[])[0]?.content, "# Notes from the browser");
+
+    // 2. The top of the documents, a project folder with apps/ in it: the
+    // usual route (a large one refused by it, with its reason), never /sign
+    const b = await run({ folder: "", folderPick: "proj", files: { "proj/apps/site/index.html": "<h1>hi</h1>", "proj/apps/site/hero.mp4": big } });
+    assert.deepEqual(b.r2Puts, [], "nothing under apps/ to R2");
+    assert.match(b.message, /1 saved, 1 not saved/, b.message);
+    assert.match(b.message, /apps\/site\/hero\.mp4 \(26\.0 MB\): A file can be at most 25 MB/);
+    assert.equal(([...companyOf("c2").sql.exec("SELECT content FROM document WHERE title = 'apps/site/index.html'")] as any[])[0]?.content, "<h1>hi</h1>");
+
+    // 3. The usual route fails (401) while a large file reached R2: /done still runs, the chat hears both
+    const c = await run({ folder: "dz-c", files: { "a.md": "# a", "big.mp4": big }, delay: { "a.md": 1500 }, status: { "a.md": 401 } });
+    assert.match(c.message, /1 saved, 1 not saved/, c.message);
+    assert.match(c.message, /dz-c\/big\.mp4 \(26\.0 MB, company file\)/);
+    assert.ok(r2.objects.get("c2/files/dz-c/big.mp4"));
+    assert.ok(!c.rows.some((r) => r.state === "checking"), JSON.stringify(c.rows));
+
+    // 4. Files added while a round runs go at once, not after it
+    const d = await run({ folder: "dz-d", files: { "slow.md": "# slow" }, delay: { "slow.md": 3000 }, more: { afterMs: 500, files: { "quick.md": "# quick" } } });
+    assert.match(d.message, /2 saved/, d.message);
+    const at = (p: string) => d.timeline.find((x) => x.path === p)?.at ?? -1;
+    assert.ok(at("quick.md") >= 0 && at("quick.md") < at("slow.md"), JSON.stringify(d.timeline));
+
+    // 5. The drop zone ends while files wait: they fail as expired, and the chat still hears
+    const e = await run({ folder: "dz-e", files: Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`f${i}.md`, `# ${i}`])), delay: Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`f${i}.md`, 3000])), expiresInMs: 2500 });
+    assert.match(e.message, /3 saved, 2 not saved/, e.message);
+    assert.match(e.message, /This drop zone expired/);
+
+    // 6. A signed link that ended: R2's 403 has no CORS headers (no answer
+    // to the view): not sent again, said as expired
+    const f = await run({ folder: "dz-f", files: { "late.mp4": big }, sessionOver: true, expiredLink: ["late.mp4"] });
+    assert.deepEqual(f.r2Puts, ["late.mp4"], "not sent twice");
+    assert.match(f.message, /late\.mp4 \(26\.0 MB\): its upload link expired: drop it again/, f.message);
+
+    // 7. Without R2's origins in the CSP the large file can't go (so the CSP part matters)
+    const g = await run({ folder: "dz-g", files: { "big.mp4": big }, noR2Csp: true });
+    assert.deepEqual(g.r2Puts, []);
+    assert.match(g.message, /0 saved, 1 not saved/, g.message);
+    assert.match(g.message, /no answer from storage/);
   } finally {
+    ws?.close();
     const gone = new Promise((ok) => (proc.exitCode !== null ? ok(null) : proc.once("exit", ok)));
     proc.kill();
     await Promise.race([gone, new Promise((ok) => setTimeout(ok, 5000))]);

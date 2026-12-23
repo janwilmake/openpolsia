@@ -171,9 +171,10 @@ const RESOURCES = [
 type ViewReach = { connect: boolean; media: boolean; r2?: boolean };
 
 /** A view's CSP: declared, even empty (claude.ai shows "There was a problem
- *  displaying content" for a view without it). Only the platform host
- *  (origin, issuerOf: the connection's own brand) is ever reached: the drop
- *  zone's uploads, the approvals view's media. */
+ *  displaying content" for a view without it). The platform host (origin,
+ *  issuerOf: the connection's own brand) for the drop zone's uploads and the
+ *  approvals view's media; R2's two S3 endpoints (r2) for the drop zone's
+ *  large files, which go straight to their signed links. */
 const cspOf = (r: ViewReach, origin: string, r2: string[] = []) => ({ connectDomains: r.connect ? [origin, ...(r.r2 ? r2 : [])] : [], resourceDomains: r.media ? [origin] : [] });
 
 /** A view's _meta: its CSP (also as ChatGPT's openai/widgetCSP), and

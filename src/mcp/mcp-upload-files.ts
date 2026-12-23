@@ -27,11 +27,12 @@
 //                                       file: the folder's documents go to the
 //                                       trash as one entry (beginDropZone);
 //                                       files wait until it is done
-//   POST /mcp/upload-files/sign         {files: [{path, size}]}: large files
-//                                       of company folders, one signed R2 PUT
-//                                       link each (the view PUTs straight to
-//                                       R2, never through us); small ones
-//                                       "doc": the PUT above
+//   POST /mcp/upload-files/sign         {files: [{path, size}]}: the view's
+//                                       files over MAX_UPLOAD_BYTES in company
+//                                       folders (not under apps/), one signed
+//                                       R2 PUT link each (the view PUTs
+//                                       straight to R2, never through us);
+//                                       everything else takes the PUT above
 //   POST /mcp/upload-files/done         what landed indexed and billed
 // /sign and /done are uploadLink's (mcp-upload-large.ts): the first /sign
 // makes the drop zone a link of that kind (mcp_upload, never handed out;
