@@ -25,7 +25,7 @@ import { STRIPE_SOURCE, countryName, stripeCountryFor, stripeCountryOptions, str
 import { noStripeIn } from "../capabilities/payments/no-stripe";
 export { stripeCountryFor };
 import { countryLine } from "./pages/get-paid-button";
-export { GET_PAID_CSS, getPaidButton } from "./pages/get-paid-button";
+export { GET_PAID_CSS, GET_PAID_BUTTON, getPaidLines } from "./pages/get-paid-button";
 import { GET_PAID_PATH, STEPS } from "./founder-step";
 import { nextLine, ROUTINES_LINE, ROUTINES_SCRIPT, type RoutinesButton } from "./pages/routines-button";
 import type { Brand } from "./brand";

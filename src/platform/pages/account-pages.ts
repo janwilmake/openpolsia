@@ -52,7 +52,7 @@ import { interviewCard } from "./interview-card";
 import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { forCompany, stepOfId, type StepId } from "../founder-step";
-import { FOR_ALL_LINE, GET_PAID_CSS, countryLine, getPaidButton, type PayCountry } from "./get-paid-button";
+import { GET_PAID_BUTTON, GET_PAID_CSS, getPaidLines, type PayCountry } from "./get-paid-button";
 import { CONNECT_CSS } from "./connect-rows";
 import { GET_PAID_PATH } from "../founder-step";
 import { PERSONAL_SOCIALS_CSS, networkIcon, personalSocialsHTML } from "./personal-socials";
@@ -799,12 +799,12 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   // Get paid's own step: its line says when Stripe isn't in their country
   const paid = !!step?.button && "href" in step.button && step.button.href === GET_PAID_PATH;
   // (its country line above it, as above the head's button)
-  const next = (paid && i.getPaid ? `<p class="gpn">${[i.getPaid.forAll ? FOR_ALL_LINE : "", i.getPaid.country ? countryLine(i.getPaid.country) : ""].filter(Boolean).join("<br>")}</p>` : "") + nextLine(step, i.routines, brand, i.step);
+  const next = (paid && i.getPaid ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : "") + nextLine(step, i.routines, brand, i.step);
   // Without a company: their AI goes on with it (the first message, the company); without an AI: Get started
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${passkey}${socials}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? getPaidButton(i.getPaid.country, i.getPaid.forAll) : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
+    ? `${lines(i.notice, i.terms)}${passkey}${socials}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}${interviewCard(i.waiting.lang, brand.name)}
@@ -914,7 +914,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
-  const next = (i.step === "order" ? `<p class="gpn"><span class="gpc"><a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a></span></p>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
+  const next = (i.step === "order" ? `<div class="gpn"><span class="gpc"><a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a></span></div>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
   const admin = c.role === "owner" || c.role === "admin";
   const own = c.domains
     .map(
