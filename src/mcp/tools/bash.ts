@@ -28,7 +28,7 @@ import { nameWithoutMarkers, wrapDocument } from "../../platform/cards";
 import { MAX_READ_FILES, MAX_READ_FILE_BYTES, MAX_TREE_FILES, companyTree, readLog, treeReader, usedSources, type Tree } from "../../capabilities/shell/tree";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { MCP_DOC_SOURCE, MEET_DOC_SOURCE, type NotSaved } from "../../platform/doc-store";
-import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
+import { dailyLimit, payLifts, uploadsLifted } from "../../platform/paid-limits";
 import { oneLine, pageOf, type ToolContext } from "./context";
 
 const MAX_COMMAND = 100_000;
@@ -215,7 +215,7 @@ async function run(ctx: ToolContext, command: string, save: boolean): Promise<Re
     back.push(() => releaseDailyAmount(ctx.db, key, amount, day));
     return true;
   };
-  if (!(await reserve(`mcp_upload:${ctx.companyId}`, bytes, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, bytes > 0 && (await isPaidCompany(ctx.db, ctx.companyId)))))) {
+  if (!(await reserve(`mcp_upload:${ctx.companyId}`, bytes, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, bytes > 0 && (await uploadsLifted(ctx.env ?? { DB: ctx.db }, ctx.companyId)))))) {
     await giveBack();
     return nothing(`what is written and uploaded would pass ${MCP_UPLOAD_BYTES_PER_DAY / 1024 / 1024} MB today (UTC).${payLifts(ctx.mcp?.origin, ctx.mcp?.chatgpt)}`);
   }

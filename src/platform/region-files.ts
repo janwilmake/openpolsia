@@ -10,7 +10,8 @@
 //
 // Keys: "<companyId>/..." (files.ts: files/, apps/<app>/<env>/, trash/) and
 // "mcp-staging/<companyId>/<uuid>" (an MCP file upload, until it is saved)
-// are the company's. The rest is no company's and stays in the default
+// and "mcp-large/<companyId>/..." (a large upload's, until /done) are the
+// company's. The rest is no company's and stays in the default
 // bucket: "account-exports/<hash>/" (an account's export, a few days),
 // "status/probe", "mcp-staging/<uuid>" (uploads from before).
 // A list without one company's prefix sees the default bucket only: a sweep
@@ -27,11 +28,17 @@ const COMPANY_ID = /^[A-Za-z0-9_-]{1,80}$/;
 /** Platform prefixes: never a company's id */
 const NO_COMPANY = new Set(["account-exports", "status"]);
 export const STAGING_FOLDER = "mcp-staging";
+/** Large uploads' staging (mcp-large/<companyId>/<link>/<uuid>): a signed
+ *  link writes there, /done copies it to its path (mcp-upload-large.ts).
+ *  Not under mcp-staging/, whose sweep lists from the start: what is left
+ *  of a link goes with its rows (pruneMcpUploads), in every bucket. */
+// (a bucket rule, "expire-mcp-large", deletes what is under it after 1 day)
+export const LARGE_STAGING_FOLDER = "mcp-large";
 
 /** The company a key (or a list's prefix) belongs to, or null. */
 export function companyOfR2Key(key: string): string | null {
   const parts = String(key).split("/");
-  if (parts[0] === STAGING_FOLDER) return parts.length > 2 && COMPANY_ID.test(parts[1]) ? parts[1] : null;
+  if (parts[0] === STAGING_FOLDER || parts[0] === LARGE_STAGING_FOLDER) return parts.length > 2 && COMPANY_ID.test(parts[1]) ? parts[1] : null;
   if (parts.length < 2 || NO_COMPANY.has(parts[0]) || !COMPANY_ID.test(parts[0])) return null;
   return parts[0];
 }

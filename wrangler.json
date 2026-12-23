@@ -11,7 +11,7 @@
     { "type": "Data", "globs": ["**/*.png", "**/*.webp"], "fallthrough": true }
   ],
   "assets": { "directory": "./static", "binding": "ASSETS", "run_worker_first": true },
-  "vars": { "LOCAL_DEV": "1", "APP_NEAR": "" },
+  "vars": { "LOCAL_DEV": "1", "APP_NEAR": "", "R2_ACCOUNT_ID": "080fd9e0587416d2fa30ed1f527e2323", "R2_BUCKET": "openpolsia-files-dev", "R2_BUCKET_EU": "openpolsia-files-eu-dev" },
   "durable_objects": {
     "bindings": [
       {
@@ -122,6 +122,9 @@
         "AI_GATEWAY_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
         "CF_REGISTRAR_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
         "CF_REALTIME_ACCOUNT_ID": "080fd9e0587416d2fa30ed1f527e2323",
+        "R2_ACCOUNT_ID": "080fd9e0587416d2fa30ed1f527e2323",
+        "R2_BUCKET": "openpolsia-files",
+        "R2_BUCKET_EU": "openpolsia-files-eu",
         "CF_REALTIME_APP_ID": "4e162714-585a-4883-afb2-52d6c30c3378",
         "ADS": "d80881c8-ef25-4d74-8513-aed68df725d4",
         "ADS_SHARED_ACCOUNT_COMPANY": "d80881c8-ef25-4d74-8513-aed68df725d4",

@@ -454,6 +454,8 @@ const accountNotes: { company: string; what: string }[] = [];
 const secretHooks: [string, string, boolean][] = [];
 /** More of the DO's env for one check (custom domains configured) */
 const doEnvExtra: Record<string, unknown> = {};
+/** Companies whose deps say tier "free" (no card ready to charge); the rest have one */
+const FREE_TIER = new Set<string>();
 function depsOf(id: string) {
   // A company made in the checks (createCompany) gets its fake DO here
   const row = companies[id] ? null : (q(`SELECT slug, name, brand FROM "company" WHERE id = ?`, id)[0] as any);
@@ -467,7 +469,7 @@ function depsOf(id: string) {
     companyId: id,
     companySlug: (co as any).meta.slug,
     companyName: (co as any).meta.name,
-    paid: true,
+    paid: !FREE_TIER.has(id),
     // Email is stored as sent, never delivered (as in eval companies)
     mailDryRun: true,
     onSecretChange: async (name: string, saved: boolean) => void secretHooks.push([id, name, saved])
@@ -1844,7 +1846,10 @@ await test("too large: over 25 MB sent, over 25 MB unpacked (a small .tar.gz), o
   assert.match(((await res2.json()) as any).error, /unpack to more than 25 MB/);
   const day = new Date().toISOString().slice(0, 10);
   main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 10);
+  // (a card ready to charge lifts it: paid-limits.ts uploadsLifted)
+  FREE_TIER.add("c1");
   const res3 = await put((await uploadLink(build.access_token, { folder: "research" })) + "?path=a.md", enc("more than ten bytes"));
+  FREE_TIER.delete("c1");
   assert.equal(res3.status, 429);
   assert.equal(c1Doc("research/a.md"), undefined, "nothing saved");
   main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
@@ -2597,7 +2602,9 @@ await test("a refused upload doesn't use the link: one file without ?path=, a ba
   const day = new Date().toISOString().slice(0, 10);
   main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 2);
   const capLink = await uploadLink(build.access_token, { folder: "clips" });
+  FREE_TIER.add("c1");
   const capped = await put(capLink + "?path=capped.txt", enc("more than two bytes"));
+  FREE_TIER.delete("c1");
   assert.equal(capped.status, 429);
   assert.match(((await capped.json()) as any).link, /wasn't used/);
   main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
@@ -2666,11 +2673,16 @@ await test("uploadLink with path: a URL for one file (curl -T without ?path=), t
 
 await test("routing: by size before decoding; tar meta headers count toward the unpacked size", async () => {
   const kb = Math.round(MAX_SAVED_DOC_BYTES / 1024);
-  // Not UTF-8 and over the limit: a file for its size (never decoded)
+  // Not UTF-8 and over the limit: a file for its size, said to be binary
+  // (only its start decoded)
   const bigBad = new Uint8Array(MAX_SAVED_DOC_BYTES + 1).fill(0xff);
   const p1 = planEntry("a.txt", "n/a.txt", bigBad) as any;
   assert.equal(p1.to, "file");
-  assert.equal(p1.why, `over the ${kb} KB a document holds`);
+  assert.equal(p1.why, "binary");
+  // Text over the limit: a file, for its size
+  const bigText = new Uint8Array(MAX_SAVED_DOC_BYTES + 1).fill(0x61);
+  bigText.set(new TextEncoder().encode("é"), 65535);
+  assert.equal((planEntry("a.txt", "n/a.txt", bigText) as any).why, `over the ${kb} KB a document holds`, "a character cut at 64 KB is still text");
   const p2 = planEntry("a.txt", "n/a.txt", new Uint8Array(MAX_SAVED_DOC_BYTES).fill(0x61)) as any;
   assert.equal(p2.to, "document");
   assert.equal((planEntry("a.bin", "n/a.bin", new Uint8Array([0xff, 0xfe])) as any).why, "binary");
@@ -7972,7 +7984,9 @@ await test(`caps: ${MAX_UPLOAD_BYTES / 1048576} MB a file, ${MAX_UPLOAD_ENTRIES}
   const t2 = (await dropZone({ folder: "notes/caps" })).token;
   const day = new Date().toISOString().slice(0, 10);
   main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY);
+  FREE_TIER.add("c1");
   const daily = await dzPut(t2, "d.txt", "d");
+  FREE_TIER.delete("c1");
   main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
   assert.equal(daily.status, 429);
   assert.equal(dzRow(t2).files, 0);

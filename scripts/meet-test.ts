@@ -647,7 +647,7 @@ await test("caps by webhook: a person over the meeting's limit is removed; over 
   assert.ok(h.rtk.calls.some((c) => c.path === `/meetings/${m.id}/active-session/kick-all`), "the cron ends the company's calls");
 });
 
-await test("recordings: metered once when uploaded (RealtimeKit's duration); video and audio copied into the company's files; deleted after 30 days; a large file is left at RealtimeKit", async () => {
+await test("recordings: metered once when uploaded (RealtimeKit's duration); video and audio copied into the company's files; deleted after 30 days; a large file is left at RealtimeKit (5 GB with a card, 100 MB without); a stalled download is given up; the webhook leaves large ones to the cron", async () => {
   const h = hookSetup();
   const m: any = await h.proxy().createMeeting({ title: "Rec" });
   downloads.set("https://files.rtk-test.com/rec.mp4", { body: "MP4DATA" });
@@ -675,11 +675,41 @@ await test("recordings: metered once when uploaded (RealtimeKit's duration); vid
   const big = "x".repeat(10);
   downloads.set("https://files.rtk-test.com/big.mp4", { body: big });
   h.db.raw.prepare("INSERT INTO meet_file (key, meeting_id, company_id, session_id, name, kind, source_url, status, created_at) VALUES ('k', ?, 'c1', 's', 's/big.mp4', 'video', 'https://files.rtk-test.com/big.mp4', 'pending', ?)").run(m.id, new Date(clock).toISOString());
-  // (pretend the file is 200 MB)
+  // (pretend the file is 6 GB: past R2's 5 GB, the most with a card; without one 100 MB)
   const realFetcher = h.deps.fetcher!;
-  h.deps.fetcher = (async (u: any) => (String(u).endsWith("big.mp4") ? new Response("x", { headers: { "content-length": String(200 * 1024 * 1024) } }) : realFetcher(u))) as any;
+  h.deps.fetcher = (async (u: any) => (String(u).endsWith("big.mp4") ? new Response("x", { headers: { "content-length": String(6 * 1024 * 1024 * 1024) } }) : realFetcher(u))) as any;
   await copyPendingFiles(h.deps);
-  assert.match(h.db.raw.prepare("SELECT note FROM meet_file WHERE key = 'k'").get().note, /Larger than 100 MB/);
+  assert.equal(h.db.raw.prepare("SELECT tier FROM meet_meeting WHERE id = ?").get(m.id).tier, "paid");
+  assert.match(h.db.raw.prepare("SELECT note FROM meet_file WHERE key = 'k'").get().note, /Larger than 5 GB/, "a company with a card: R2's single upload");
+  // Without a card: 100 MB
+  h.db.raw.prepare("UPDATE meet_meeting SET tier = 'free' WHERE id = ?").run(m.id);
+  h.db.raw.prepare("INSERT INTO meet_file (key, meeting_id, company_id, session_id, name, kind, source_url, status, created_at) VALUES ('kf', ?, 'c1', 's', 's/big2.mp4', 'video', 'https://files.rtk-test.com/big.mp4', 'pending', ?)").run(m.id, new Date(clock).toISOString());
+  await copyPendingFiles(h.deps);
+  assert.match(h.db.raw.prepare("SELECT note FROM meet_file WHERE key = 'kf'").get().note, /Larger than 100 MB/);
+  h.db.raw.prepare("UPDATE meet_meeting SET tier = 'paid' WHERE id = ?").run(m.id);
+  // A download that stalls is given up (the minute is between chunks, not for the whole body), tried again later
+  h.deps.fetcher = (async (u: any, init: any) => {
+    if (!String(u).endsWith("stall.mp4")) return realFetcher(u);
+    const body = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("abc")); init?.signal?.addEventListener("abort", () => { try { c.error(new Error("aborted")); } catch {} }); } });
+    return new Response(body, { headers: { "content-length": "10" } });
+  }) as any;
+  h.deps.idleMs = 50;
+  h.db.raw.prepare("INSERT INTO meet_file (key, meeting_id, company_id, session_id, name, kind, source_url, status, created_at) VALUES ('ks', ?, 'c1', 's', 's/stall.mp4', 'video', 'https://files.rtk-test.com/stall.mp4', 'pending', ?)").run(m.id, new Date(clock).toISOString());
+  const t0 = Date.now();
+  await copyPendingFiles(h.deps);
+  assert.ok(Date.now() - t0 < 5000, "not waiting for ever");
+  const ks = h.db.raw.prepare("SELECT status, attempts, note FROM meet_file WHERE key = 'ks'").get();
+  assert.equal(ks.status, "pending");
+  assert.equal(ks.attempts, 1);
+  // From the webhook only small files: a large one is left for the cron
+  h.deps.fetcher = (async (u: any) => (String(u).endsWith("stall.mp4") ? new Response("x", { headers: { "content-length": String(200 * 1024 * 1024) } }) : realFetcher(u))) as any;
+  h.db.raw.prepare("UPDATE meet_file SET next_at = NULL, attempts = 0 WHERE key = 'ks'").run();
+  await copyPendingFiles(h.deps, { meetingId: m.id, smallOnly: true });
+  assert.deepEqual({ ...h.db.raw.prepare("SELECT status, attempts FROM meet_file WHERE key = 'ks'").get() }, { status: "pending", attempts: 0 }, "untouched");
+  await copyPendingFiles(h.deps);
+  assert.equal(h.db.raw.prepare("SELECT attempts FROM meet_file WHERE key = 'ks'").get().attempts, 1, "the cron takes it (its 1 byte isn't the 200 MB said: tried again later)");
+  delete h.deps.idleMs;
+  h.deps.fetcher = realFetcher;
   // Only https on a public host is fetched
   h.db.raw.prepare("INSERT INTO meet_file (key, meeting_id, company_id, session_id, name, kind, source_url, status, created_at) VALUES ('k2', ?, 'c1', 's', 's/x.mp4', 'video', 'https://169.254.169.254/x.mp4', 'pending', ?)").run(m.id, new Date(clock).toISOString());
   await copyPendingFiles(h.deps);

@@ -32,6 +32,20 @@ export interface Env {
   /** R2 in Cloudflare's EU jurisdiction: the files of companies in the EU
    *  (company-region.ts). Only region-files.ts reads it */
   FILES_EU?: R2Bucket;
+  /** R2's S3 API, for signed links straight to the files buckets (large
+   *  uploads: r2-presign.ts, mcp-upload-large.ts). R2_ACCOUNT_ID (a var):
+   *  the account of the buckets; R2_BUCKET and R2_BUCKET_EU (vars): the
+   *  bucket_name of FILES and FILES_EU in the same environment of
+   *  wrangler.json. Secrets: R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY, an
+   *  R2 API token with Object Read & Write on exactly those two buckets.
+   *  Any unset: no signed links (large uploads say they aren't available). */
+  R2_ACCOUNT_ID?: string;
+  R2_BUCKET?: string;
+  R2_BUCKET_EU?: string;
+  R2_ACCESS_KEY_ID?: string;
+  R2_SECRET_ACCESS_KEY?: string;
+  /** Local checks only: the S3 origin instead of R2's (scripts/large-upload-test.ts) */
+  R2_S3_ORIGIN?: string;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
   /** App Provenance (app-provenance.ts): the platform's Ed25519 private key

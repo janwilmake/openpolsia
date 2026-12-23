@@ -35,7 +35,7 @@ import { addDailyAmount, capDay } from "../../platform/caps";
 import { companySink } from "../../platform/usage";
 import { pricingV3BillingStart } from "../../platform/pricing";
 import { hostBlockReason, readCapped } from "../../platform/net-guard";
-import { ScopedFiles, FilesError, MAX_FILE_BYTES } from "../files/files";
+import { ScopedFiles, FilesError, maxFileBytes, sizeLabel } from "../files/files";
 import { MEET_LIMITS, minutesToday, liveInMeeting, queueSummary, rtkClient, sessionFolder, type MeetingRow, type RtkCall } from "./meet";
 import { NOVA, TranscribeError, fixNames, summarize, transcribeAudio, transcriptCsv, writeFollowUp, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
 import { companyDo } from "../../platform/company-region";
@@ -151,6 +151,8 @@ export interface MeetEventDeps {
   waitUntil: (p: Promise<unknown>) => void;
   now?: () => number;
   fetcher?: typeof fetch;
+  /** A download that sends nothing this long is given up (checks: shorter) */
+  idleMs?: number;
 }
 
 export function meetEventDeps(env: Env, waitUntil: (p: Promise<unknown>) => void): MeetEventDeps {
@@ -437,7 +439,8 @@ export async function handleMeetWebhook(request: Request, d: MeetEventDeps): Pro
   d.waitUntil(
     (async () => {
       await deliverEvent(d, uuid).catch((e) => console.error("meet: delivery failed", String(e).slice(0, 200)));
-      await copyPendingFiles(d, { meetingId: row.id, max: 10 }).catch((e) => console.error("meet: file copy failed", String(e).slice(0, 200)));
+      // (large ones wait for the cron: copyOne)
+      await copyPendingFiles(d, { meetingId: row.id, max: 10, smallOnly: true }).catch((e) => console.error("meet: file copy failed", String(e).slice(0, 200)));
     })()
   );
   return Response.json({ ok: true });
@@ -514,8 +517,14 @@ function downloadUrl(raw: unknown): URL | null {
 const GONE = [403, 404, 410];
 const GONE_NOTE = "RealtimeKit no longer has it (its links last 7 days).";
 
+/** A download that sends no bytes this long is given up (tried again later) */
+const DOWNLOAD_IDLE_MS = 60_000;
+/** From the webhook's waitUntil only files up to this: a larger one is
+ *  the cron's (a waitUntil may not outlive a long stream) */
+const WEBHOOK_COPY_MAX = 100 * 1024 * 1024;
+
 /** Copy one queued file into the company's files. */
-async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
+async function copyOne(d: MeetEventDeps, f: any, o: { smallOnly?: boolean } = {}): Promise<unknown> {
   const db = d.env.DB;
   const { finish, retry } = fileSteps(d, f);
   const meeting = await db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(f.meeting_id).first<MeetingRow>();
@@ -525,39 +534,81 @@ async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
   const u = downloadUrl(f.source_url);
   if (!u) return finish("skipped", "Not a download address we fetch.");
   let res: Response;
+  // Given up when nothing comes for idleMs: before the answer starts, and
+  // between the body's chunks (up to 5 GB takes its time, but never stalls)
+  const idle = d.idleMs ?? DOWNLOAD_IDLE_MS;
+  const ac = new AbortController();
+  let stalled: ((e: Error) => void) | null = null;
+  let timer = setTimeout(() => ac.abort(), idle);
+  const bump = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      ac.abort();
+      stalled?.(new Error("the download stalled"));
+    }, idle);
+  };
   try {
-    res = await (d.fetcher || fetch)(u.toString(), { signal: AbortSignal.timeout(60_000) });
+    res = await (d.fetcher || fetch)(u.toString(), { signal: ac.signal });
   } catch {
+    clearTimeout(timer);
     return retry("The download didn't start. Trying again later.");
   }
-  if (GONE.includes(res.status)) return finish("skipped", GONE_NOTE);
-  if (!res.ok || !res.body) return retry(`RealtimeKit answered ${res.status}. Trying again later.`);
+  if (GONE.includes(res.status) || !res.ok || !res.body) {
+    clearTimeout(timer);
+    res.body?.cancel().catch(() => {});
+    return GONE.includes(res.status) ? finish("skipped", GONE_NOTE) : retry(`RealtimeKit answered ${res.status}. Trying again later.`);
+  }
+  if (o.smallOnly && !(Number(res.headers.get("content-length")) <= WEBHOOK_COPY_MAX)) {
+    // (the cron's: left pending, no try counted)
+    clearTimeout(timer);
+    res.body.cancel().catch(() => {});
+    return;
+  }
+  bump();
+  const body = res.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      start(c) {
+        stalled = (e) => c.error(e);
+      },
+      transform(chunk, c) {
+        bump();
+        c.enqueue(chunk);
+      },
+      flush() {
+        clearTimeout(timer);
+      }
+    })
+  );
   const ext = (/\.([a-z0-9]+)$/i.exec(f.name)?.[1] || "").toLowerCase();
   const contentType = CONTENT_TYPES[ext] || "application/octet-stream";
   const size = Number(res.headers.get("content-length"));
   const path = `meetings/${meeting.id}/${f.name}`;
   try {
     if (Number.isFinite(size) && size > 0) {
-      if (size > MAX_FILE_BYTES) {
-        res.body.cancel().catch(() => {});
-        return finish("skipped", `Larger than ${MAX_FILE_BYTES / 1024 / 1024} MB: not kept (RealtimeKit keeps it 7 days).`, size);
+      // (a company with a card: up to R2's single upload, files.ts)
+      const max = maxFileBytes(meeting.tier === "paid" ? "paid" : "free");
+      if (size > max) {
+        body.cancel().catch(() => {});
+        return finish("skipped", `Larger than ${sizeLabel(max)}: not kept (RealtimeKit keeps it 7 days).`, size);
       }
-      await files.put(path, res.body, { size, contentType });
+      await files.put(path, body, { size, contentType });
       await finish("stored", null, size);
     } else {
       // No length: small files only
-      const bytes = await readCapped(res, MAX_TEXT_BYTES);
+      const bytes = await readCapped(new Response(body, { headers: res.headers }), MAX_TEXT_BYTES);
       await files.put(path, bytes, { contentType });
       await finish("stored", null, bytes.byteLength);
     }
   } catch (e) {
     if (e instanceof FilesError && (e.status === 507 || e.status === 413)) return finish("skipped", e.message.slice(0, 300));
     return retry(e instanceof FilesError ? e.message.slice(0, 300) : "Storing it failed. Trying again later.");
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 /** Copy the files waiting (of one meeting, or the oldest due). */
-export async function copyPendingFiles(d: MeetEventDeps, o: { meetingId?: string; max?: number } = {}): Promise<number> {
+export async function copyPendingFiles(d: MeetEventDeps, o: { meetingId?: string; max?: number; smallOnly?: boolean } = {}): Promise<number> {
   const now = new Date((d.now || Date.now)()).toISOString();
   const q = o.meetingId
     ? d.env.DB.prepare("SELECT * FROM meet_file WHERE status = 'pending' AND kind IN ('video', 'audio') AND meeting_id = ? AND (next_at IS NULL OR next_at <= ?) ORDER BY created_at LIMIT ?").bind(o.meetingId, now, o.max ?? 10)
@@ -566,7 +617,7 @@ export async function copyPendingFiles(d: MeetEventDeps, o: { meetingId?: string
   let n = 0;
   for (const f of results || []) {
     try {
-      await copyOne(d, f);
+      await copyOne(d, f, { smallOnly: o.smallOnly });
       n++;
     } catch (e) {
       console.error("meet: copy failed", String(e).slice(0, 200));

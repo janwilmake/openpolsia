@@ -838,6 +838,8 @@ await test("whose a key is: a company's folder, its staged uploads; account expo
   assert.equal(companyOfR2Key("mcp-staging/c-1/0b7e"), "c-1");
   assert.equal(companyOfR2Key("mcp-staging/0b7e"), null);
   assert.equal(companyOfR2Key("mcp-staging/"), null);
+  assert.equal(companyOfR2Key("mcp-large/c-1/ab12/0b7e"), "c-1", "a large upload's staging: its company's region");
+  assert.equal(companyOfR2Key("mcp-large/"), null);
   assert.equal(companyOfR2Key("account-exports/ab12/x.json"), null);
   assert.equal(companyOfR2Key("status/probe"), null);
   assert.equal(companyOfR2Key(""), null);

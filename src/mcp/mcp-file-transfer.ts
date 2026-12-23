@@ -38,7 +38,7 @@ import { detailsNote, isAppPhoto, isShrunk, photoPath, readyPhotos } from "../ca
 import { MCP_UPLOAD_BYTES_PER_DAY, capDay } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { newTitleError, type NotSaved } from "../platform/doc-store";
-import { burstLimit, dailyLimit, isPaidAccount, isPaidCompany, payLifts } from "../platform/paid-limits";
+import { burstLimit, dailyLimit, isPaidAccount, payLifts, uploadsLifted } from "../platform/paid-limits";
 import { companyAccess, type McpCompany } from "./mcp-account";
 import { usableGrant } from "../platform/claude-org";
 import { MAX_UPLOAD_BYTES, appImageTooLarge, cleanFolder, isMacFile, planEntry, receiveUpload, relPath, uploadFolderError, type UploadAnswer, type UploadEntry } from "./mcp-upload";
@@ -309,7 +309,7 @@ async function firstCall(x: SaveFileContext, params: Record<string, unknown>, ar
   const hash = await argsHash(params);
   if (!hash) return refuse("Each of files is a file from the chat (id, mimeType, size, name).");
   // Today's bytes, as receiveUpload counts them once the files are here
-  const perDay = dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(db, x.company.id));
+  const perDay = dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await uploadsLifted(x.env, x.company.id));
   const today = await db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), `mcp_upload:${x.company.id}`).first<{ n: number }>();
   if ((Number(today?.n) || 0) + plan.bytes > perDay) {
     return refuse(`This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was sent. Try again tomorrow, or send less.${payLifts(x.origin, x.caller.chatgpt)}`);
