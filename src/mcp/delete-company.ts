@@ -356,10 +356,15 @@ async function ask(env: Env, who: DeleteCaller, c: Co, first?: string): Promise<
   // (without the server's secret: a new random code each time, as before;
   // shown again because the list changed: a new one too)
   const secret = !!env.BETTER_AUTH_SECRET;
+  // (no LIKE: D1 refuses a LIKE pattern over 50 bytes, and the mark alone is
+  // 64; the start of shown is compared in SQL, the rest here)
   const had = !secret || first ? null : ((await db
-    .prepare(`SELECT code_hash, shown FROM company_delete_code WHERE grant_id = ? AND user_id = ? AND company_id = ? AND used_at IS NULL AND shown LIKE ? AND expires_at > ? ORDER BY expires_at DESC LIMIT 5`)
-    .bind(who.grantId, who.userId, c.id, `${mark}:%:${warn}:${also}:%`, Date.now() + CODE_MS - CODE_AGAIN_MS)
-    .all<{ code_hash: string; shown: string }>()).results ?? []).find((r) => shownOf(r.shown).made > Date.now() - CODE_LIFE_MS);
+    .prepare(`SELECT code_hash, shown FROM company_delete_code WHERE grant_id = ? AND user_id = ? AND company_id = ? AND used_at IS NULL AND substr(shown, 1, ?) = ? AND expires_at > ? ORDER BY expires_at DESC LIMIT 20`)
+    .bind(who.grantId, who.userId, c.id, mark.length + 1, `${mark}:`, Date.now() + CODE_MS - CODE_AGAIN_MS)
+    .all<{ code_hash: string; shown: string }>()).results ?? []).find((r) => {
+    const s = shownOf(r.shown);
+    return (s.warn ?? "") === warn && s.also === also && s.made > Date.now() - CODE_LIFE_MS;
+  });
   let code = had ? await codeFor(env, who, c.id, shownOf(had.shown).nonce) : "";
   const same = !!had && (await codeHash(code, who.grantId)) === had.code_hash;
   if (same) await db.prepare(`UPDATE company_delete_code SET expires_at = ? WHERE code_hash = ? AND used_at IS NULL`).bind(until, had!.code_hash).run();
