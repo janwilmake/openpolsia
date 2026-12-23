@@ -15,8 +15,8 @@
 // crons run and it may make new objects. The order:
 //   prepare  the target app, turned off ("move"), with its versions and
 //            their files, and its secrets (sealed, as in the move)
-//   files    its files, a page of filesPage at a time (COPY_AT_ONCE in
-//            parallel, the page's index rows in one write to the target's DO)
+//   files    its files, a page of filesPage at a time (COPY_AT_ONCE at
+//            once, the page's index rows in one write to the target's DO)
 //   objects  each object: its write mark set inside it (watch, below),
 //            then exported page by page (a large object's rows and keys in
 //            pages of MOVE_LIMITS.pageBytes, the export's own cursor) into
@@ -120,9 +120,11 @@ export const MOVE_JOB_LIMITS = {
   filesPerSecond: 300,
   /** Files per page: one call to the target (a list, a get and a put per
    *  file, a head too on a later pass: under the 1,000 subrequests of one
-   *  call), its index rows in one write to the target's own DO. (Until 23
-   *  Dec 2026 5 a second and 25 a page, from when each file was a row in
-   *  the shared D1: 666,000 files took 44 hours.) */
+   *  call; at most COPY_PAGE_BYTES), COPY_AT_ONCE at a time within the
+   *  call's six connections, its index rows in one write to the target's
+   *  own DO. (Until 23 Dec 2026 5 a second and 25 a page, one by one, from
+   *  when each file was a row in the shared D1: 666,000 files took 44
+   *  hours.) filesPerSecond is a ceiling: the connections set the pace. */
   filesPage: 200,
   /** Objects frozen, checked, restarted or given their alarm at once */
   batch: 20,

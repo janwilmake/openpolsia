@@ -175,45 +175,71 @@ export async function reconcileFilesPages(
   return { checked, fixed, next: after };
 }
 
-/** Files of a page copied at once (copyAppFilesPage): R2 takes many
- *  requests in parallel; one by one, 666,000 small files took days */
-export const COPY_AT_ONCE = 16;
+/** Files of a page copied at once (copyAppFilesPage). Each copy holds two
+ *  of a call's six connections (the source's body while it streams into
+ *  the put), so three; more would make Cloudflare cut the oldest
+ *  ("Response closed due to connection limit"). More at once means more
+ *  calls at once (runners, as the move kit's import has). */
+export const COPY_AT_ONCE = 3;
+/** A page's bytes at most (files up to 100 MB each): the rest of the listed
+ *  page comes in the next call, from an "after:<key>" cursor */
+export const COPY_PAGE_BYTES = 256 * 1024 * 1024;
 
 /** One page of an app's files copied to the same app in another company
  *  (same paths, type and bytes; the usage row counts for the new company).
  *  onlyChanged: a later pass copies only what is missing there or newer
- *  here (written during the copy). The old company's files stay (its trash
- *  deletes them after 7 days). Bypasses the daily limits: a move is one
- *  operation of the platform, checked against the quota before it starts. */
+ *  here (written during the copy), and gives a file that is there without
+ *  its row its row (a page cut off before its rows were written). The old
+ *  company's files stay (its trash deletes them after 7 days). Bypasses
+ *  the daily limits: a move is one operation of the platform, checked
+ *  against the quota before it starts. */
 export async function copyAppFilesPage(
   env: FilesBindings,
   o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
 ): Promise<{ copied: number; bytes: number; cursor: string | null }> {
   if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
+  const R2 = env.FILES;
   const fromPrefix = cleanupPrefix(o.from, o.fromApp);
   const toPrefix = cleanupPrefix(o.to, o.app);
-  const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { cursor: o.cursor } : {}) });
-  let bytes = 0;
+  const after = o.cursor?.startsWith("after:") ? o.cursor.slice(6) : null;
+  const list = await R2.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(after ? { startAfter: after } : o.cursor ? { cursor: o.cursor } : {}) });
+  // (at most COPY_PAGE_BYTES, at least one file)
+  const heads: R2Object[] = [];
+  let pageBytes = 0;
+  for (const h of list.objects) {
+    if (heads.length && pageBytes + h.size > COPY_PAGE_BYTES) break;
+    heads.push(h);
+    pageBytes += h.size;
+  }
+  const cut = heads.length < list.objects.length;
+  const target = (h: R2Object) => toPrefix + h.key.slice(fromPrefix.length);
   const index = fileIndex(env, o.to);
-  // COPY_AT_ONCE files at a time; the page's rows in one write to the index
-  // (also those copied before a failure: never a file there without its row)
+  const indexed = o.onlyChanged ? new Set((await index.rows(heads.map(target))).map((r) => r.key)) : null;
+  // The page's rows in one write to the index, also those copied before a
+  // failure: never a file there without its row
   const rows: { key: string; size: number; ver: string }[] = [];
-  const queue = [...list.objects];
+  let copied = 0;
+  let bytes = 0;
   const one = async (head: R2Object) => {
-    const key = toPrefix + head.key.slice(fromPrefix.length);
-    if (o.onlyChanged) {
-      const there = await env.FILES!.head(key);
+    const key = target(head);
+    if (indexed) {
+      const there = await R2.head(key);
       // Copied already, or written there since (never overwritten by an older one)
-      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) return;
+      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) {
+        if (!indexed.has(key)) rows.push({ key, size: there.size, ver: newVer() });
+        return;
+      }
     }
-    const obj = await env.FILES!.get(head.key);
+    const obj = await R2.get(head.key);
     if (!obj) return;
-    await env.FILES!.put(key, obj.body, { httpMetadata: obj.httpMetadata });
+    await R2.put(key, obj.body, { httpMetadata: obj.httpMetadata });
     rows.push({ key, size: obj.size, ver: newVer() });
+    copied++;
     bytes += obj.size;
   };
   // (a failure stops the others taking more; the rows go once every copy
   // under way has ended, then the first error)
+  const queue = [...heads];
   let failed: { e: unknown } | null = null;
   await Promise.all(Array.from({ length: Math.min(COPY_AT_ONCE, queue.length) }, async () => {
     for (let head = queue.shift(); head && !failed; head = queue.shift()) {
@@ -226,5 +252,6 @@ export async function copyAppFilesPage(
   }));
   if (rows.length) await index.put(rows);
   if (failed) throw (failed as { e: unknown }).e;
-  return { copied: rows.length, bytes, cursor: list.truncated ? list.cursor : null };
+  const cursor = cut ? "after:" + heads[heads.length - 1].key : list.truncated ? list.cursor : null;
+  return { copied, bytes, cursor };
 }

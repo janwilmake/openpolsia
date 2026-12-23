@@ -23,7 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, appFilesSize, usedBytes } from "../src/capabilities/files/files";
 import { fileTrashHandler } from "../src/capabilities/files/files-api";
-import { reconcileFileUsage, reconcileFilesPages, copyAppFilesPage, COPY_AT_ONCE } from "../src/capabilities/files/files-cron";
+import { reconcileFileUsage, reconcileFilesPages, copyAppFilesPage, COPY_AT_ONCE, COPY_PAGE_BYTES } from "../src/capabilities/files/files-cron";
 import { fileIndex, prefixEnd, lowerBound, rangeSql } from "../src/capabilities/files/file-index";
 import { fileTotalsBackfill, fileTotalsCheck } from "../src/capabilities/files/file-index-cold";
 import { fileObjects } from "./file-index-fakes";
@@ -527,6 +527,28 @@ console.log("reconcile and a copy to another company");
   ok(co.list("c3").filter((r) => r.key.startsWith("c3/apps/half/")).length === 30 && again.copied === 30 - halfR2.length, "the page again copies only the rest", again);
   (r2 as any).get = get;
   (r2 as any).put = put;
+  ok(COPY_AT_ONCE * 2 <= 6, "within a call's six connections (each copy holds the source's body and the put)", COPY_AT_ONCE);
+  // A file there without its row (a page cut off before its rows): the
+  // later pass gives it its row and copies nothing
+  r2.objects.set("c1/apps/lost/production/x", { bytes: new Uint8Array(4), uploaded: new Date(Date.now() - 1000) });
+  r2.objects.set("c3/apps/lost/production/x", { bytes: new Uint8Array(4), uploaded: new Date() });
+  const lost = await copyAppFilesPage(env, { from: "c1", fromApp: "lost", to: "c3", app: "lost", onlyChanged: true });
+  await co.settle();
+  ok(lost.copied === 0 && co.list("c3").some((r) => r.key === "c3/apps/lost/production/x" && r.size === 4), "a file there without its row gets its row on the later pass", [lost, co.list("c3").filter((r) => r.key.includes("/lost/"))]);
+  // A page at most COPY_PAGE_BYTES: the rest from an "after:" cursor
+  for (const k of ["a", "b", "c"]) r2.objects.set(`c1/apps/heavy/production/${k}`, { bytes: new Uint8Array(1), uploaded: new Date() });
+  const realList = r2.list.bind(r2);
+  (r2 as any).list = async (opt: any) => {
+    const r = await realList(opt);
+    if (String(opt.prefix).includes("/heavy/")) for (const x of r.objects as any[]) x.size = COPY_PAGE_BYTES / 2 + 1;
+    return r;
+  };
+  const h1 = await copyAppFilesPage(env, { from: "c1", fromApp: "heavy", to: "c3", app: "heavy", limit: 10 });
+  const h2 = await copyAppFilesPage(env, { from: "c1", fromApp: "heavy", to: "c3", app: "heavy", limit: 10, cursor: h1.cursor });
+  const h3 = await copyAppFilesPage(env, { from: "c1", fromApp: "heavy", to: "c3", app: "heavy", limit: 10, cursor: h2.cursor });
+  (r2 as any).list = realList;
+  await co.settle();
+  ok(h1.copied === 1 && h1.cursor === "after:c1/apps/heavy/production/a" && h2.copied === 1 && h3.copied === 1 && h3.cursor === null && co.list("c3").filter((r) => r.key.includes("/heavy/")).length === 3, "a page over COPY_PAGE_BYTES is cut; the rest comes after its last key, none twice", [h1, h2, h3]);
   // A large company's recount: once a day by the object's own time
   const idx = fileIndex(env, "c1");
   const r1 = await idx.recount(86400_000);
