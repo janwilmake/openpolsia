@@ -44,7 +44,7 @@ export type FileObject = {
 };
 
 /** One object per company id with the door; db: D1 (its file_total). */
-export function fileObjects(db: any) {
+export function fileObjects(db: any, opt: { totalEveryMs?: number } = {}) {
   const objects = new Map<string, FileObject>();
   const object = (name: string): FileObject => {
     let o = objects.get(name);
@@ -59,7 +59,9 @@ export function fileObjects(db: any) {
           storedCompanyId: async () => rec.stored,
           destroyed: async () => rec.destroyed,
           background: (p: Promise<unknown>) => void pending.push(p),
-          cold: async () => cold
+          cold: async () => cold,
+          // (D1's totals at once here; the minute: its own test in files-test.ts)
+          totalEveryMs: opt.totalEveryMs ?? 0
         }));
       rec.wake();
       objects.set(name, rec);

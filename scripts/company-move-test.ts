@@ -157,11 +157,13 @@ function memoryR2() {
       objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType, uploaded: new Date(Date.now() + ++tick) });
       return meta(key, objects.get(key)!);
     },
-    async list(o: { prefix?: string; cursor?: string; limit?: number; delimiter?: string } = {}) {
+    async list(o: { prefix?: string; cursor?: string; startAfter?: string; limit?: number; delimiter?: string } = {}) {
       const keys = [...objects.keys()].filter((k) => k.startsWith(o.prefix || "")).sort();
       const out: any[] = [];
       for (const k of keys) {
         if (o.cursor && k <= o.cursor) continue;
+        // (R2's startAfter: the keys after this one)
+        if (o.startAfter && k <= o.startAfter) continue;
         if (out.length >= (o.limit || 1000)) return { objects: out, truncated: true, cursor: out[out.length - 1].key, delimitedPrefixes: [] };
         out.push(meta(k, objects.get(k)!));
       }
@@ -2894,9 +2896,10 @@ await test("every app moves in the background (selfdrivingrepo, 22 Dec: 3 object
     assert.ok(!inCall.some((x) => /:(inBegin|inRows|inObject|filesPage|outHold|outFreeze)$/.test(x)), `nothing is copied in the call: ${inCall.join(" ")}`);
     assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app WHERE name = 'notes'"), 0);
     // A step or two in: the target shows it coming in (copying), the source how far
-    await runJob(w, { stop: (phase) => phase === "files" });
+    // (a step copies pages until its time or calls end: it may be past its files)
+    const ran = await runJob(w, { stop: (phase) => phase === "files" || phase === "objects" });
     const incoming = (await listedApps(w, "c2")).find((a) => a.name === "notes");
-    assert.equal(incoming?.move?.incoming, "copying", JSON.stringify(incoming?.move));
+    assert.equal(incoming?.move?.incoming, "copying", JSON.stringify([incoming?.move, ran.phases]));
     assert.equal(incoming.move.job, out.body.job);
     assert.match(incoming.move.note, /Being moved here \(notes from acme\)/);
     assert.equal((await listedApps(w, "c1")).find((a) => a.name === "notes")?.move?.job, out.body.job);

@@ -358,6 +358,28 @@ await sized.put("sized.bin", new Uint8Array(30));
 await sized.put("sized.bin", new Uint8Array(10));
 await sized.delete("sized.bin");
 ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
+// D1's file_total at most once per totalEveryMs (FILE_TOTAL_EVERY_MS, a
+// minute): the first change at once, what follows in one write after it,
+// never lost
+{
+  const t = d1();
+  const tf = fileObjects(t, { totalEveryMs: 300 });
+  const b = new FakeR2();
+  const row = (c: string) => ({ ...(t.raw.prepare("SELECT files, bytes FROM file_total WHERE company_id = ?").get(c) as any) });
+  let writes = 0;
+  const prep = t.prepare.bind(t);
+  (t as any).prepare = (q: string) => (/INSERT INTO file_total /.test(q) && writes++, prep(q));
+  const f = new ScopedFiles({ bucket: b as any, db: t, companies: tf.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  await f.put("a.bin", new Uint8Array(10));
+  await tf.settle();
+  const first = writes;
+  ok(JSON.stringify(row("c1")) === '{"files":1,"bytes":10}' && first <= 2, "total once a minute: the first file reaches file_total (the wake's write, then at most one more)", [row("c1"), first]);
+  for (let i = 0; i < 20; i++) await f.put(`m${i}.bin`, new Uint8Array(1));
+  await new Promise((r) => setTimeout(r, 30));
+  ok(writes === first, "total once a minute: 20 puts within the minute write nothing yet", [row("c1"), writes]);
+  await tf.settle();
+  ok(JSON.stringify(row("c1")) === '{"files":21,"bytes":30}' && writes === first + 1, "total once a minute: then one write with all of them", [row("c1"), writes]);
+}
 // The company's kept total (file_sum in its object, file-index.ts): the
 // budget's stop read once for many puts, no sum per put; the reconcile counts
 // again, and the object writes what changed to D1's file_total

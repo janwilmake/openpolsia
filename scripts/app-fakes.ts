@@ -483,6 +483,7 @@ function fileDoorOf(apps: CompanyApps): FileIndexObject {
       storedCompanyId: () => o.companyId(),
       destroyed: async () => false,
       background: () => {},
+      totalEveryMs: 0,
       cold: async () => fileIndexCold
     });
     fileDoors.set(apps, door);
