@@ -60,8 +60,10 @@
 // The part's trash_id says how far a pass got: "~<id>" the trash copy made,
 // "!<id>" (or "!": nothing was there) the copy over the path begun. A part
 // let go after "!" (refused, discarded, never sent) gets the path back as
-// it was first (undoOverwrite); one changed since keeps its file, and the
-// old one is kept in the trash.
+// it was first (undoOverwrite). "Still ours" is the path's size and ETag
+// as right after the copy (copy_etag); a path written since keeps its
+// file, the old one is kept in the trash, and a retry trashes the newer
+// file before it copies over it.
 // Metered: R2's class A writes of each file saved (its PUT, the copy, a
 // trash copy), once. Not there yet: waits for the next /done; at the end
 // "missing", its staging deleted. A file that isn't saved gives back what
@@ -336,6 +338,7 @@ interface PartRow {
   signed_at: number;
   valid_until: number;
   trash_id: string | null;
+  copy_etag: string | null;
   cap_day: string | null;
   state: "signed" | "adopting" | "saved" | "refused" | "missing";
   claimed_at: number | null;
@@ -557,7 +560,7 @@ async function signLocked(d: McpDeps, caller: McpCaller, x: { linkHash: string; 
     await d.db
       .prepare(
         `INSERT INTO mcp_upload_part (token_hash, title, rel, r2_key, staging_key, declared, signed_at, valid_until, cap_day, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'signed')
-         ON CONFLICT(token_hash, title) DO UPDATE SET rel = ?3, staging_key = ?5, declared = ?6, signed_at = ?7, valid_until = ?8, cap_day = CASE WHEN ?10 THEN COALESCE(cap_day, ?9) ELSE ?9 END, state = 'signed', trash_id = NULL, claimed_at = NULL, size = NULL, reason = NULL`
+         ON CONFLICT(token_hash, title) DO UPDATE SET rel = ?3, staging_key = ?5, declared = ?6, signed_at = ?7, valid_until = ?8, cap_day = CASE WHEN ?10 THEN COALESCE(cap_day, ?9) ELSE ?9 END, state = 'signed', trash_id = NULL, copy_etag = NULL, claimed_at = NULL, size = NULL, reason = NULL`
       )
       .bind(x.linkHash, s.w.title, s.w.rel, s.w.key, s.staging, s.w.size, now, Math.min(until, until0), day, s.w.again ? 1 : 0)
       .run();
@@ -661,22 +664,35 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
     if (!m?.startsWith("!")) return;
     const id = m.slice(1);
     const at = await bucket.head(p.r2_key);
-    const ours = !!at && at.size === Number(p.declared);
+    const ours = await stillOurs(p, at);
     if (id) {
       const key = trashFileKey(d.companyId, id);
       const t = await bucket.head(key);
       if (t && (ours || !at)) {
         await copyKey(key, p.r2_key);
         await bucket.delete(key);
-      } else if (t) {
-        const kept: TrashedFile = { id, scope: { kind: "company" }, path: p.title, key, size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
-        await files.keepTrashCopy(kept);
-        addTrash(d.sql, { id, kind: "file", name: trashedFileName(kept), data: { scope: kept.scope, path: kept.path, key, size: kept.size, contentType: kept.contentType }, by: "mcp" });
-        addedTrash++;
-      }
+      } else if (t) await keepAsTrash(p, id, t);
     } else if (ours) await bucket.delete(p.r2_key);
     await setTrash(p, null);
     p.trash_id = null;
+  };
+  /** The path still holds this part's copy over it: its size and ETag as
+   *  right after the copy (copy_etag; a pass that died before it was kept:
+   *  the staging's, which R2's copy keeps). No ETag to compare: not ours */
+  const stillOurs = async (p: PartRow, at: R2Object | null) => {
+    if (!at || at.size !== Number(p.declared) || !at.etag) return false;
+    if (p.copy_etag) return at.etag === p.copy_etag;
+    const st = await bucket.head(p.staging_key);
+    return !!st?.etag && st.etag === at.etag;
+  };
+  /** A copy of what the path held, made by an earlier pass, kept as a real
+   *  trash entry (the path holds something else now) */
+  const keepAsTrash = async (p: PartRow, id: string, t: R2Object) => {
+    const key = trashFileKey(d.companyId, id);
+    const kept: TrashedFile = { id, scope: { kind: "company" }, path: p.title, key, size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
+    await files.keepTrashCopy(kept);
+    addTrash(d.sql, { id, kind: "file", name: trashedFileName(kept), data: { scope: kept.scope, path: kept.path, key, size: kept.size, contentType: kept.contentType }, by: "mcp" });
+    addedTrash++;
   };
   /** refuse, after the path is as it was (undoOverwrite) */
   const letGo = async (p: PartRow, state: "refused" | "missing", reason: string) => {
@@ -744,12 +760,24 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
       //    the path's file as it was, taken again). "!<id>" / "!": an
       //    earlier pass began the copy over the path (step 2): its copy
       //    of the path's file is kept, the copy over the path done again
-      const trash = p.trash_id;
+      //    If the path no longer holds that pass's copy (written since),
+      //    its copy of the old file becomes a real trash entry and this
+      //    pass starts afresh: the newer file goes to the trash first
+      let trash = p.trash_id;
       if (trash?.startsWith("!")) {
-        earlier = true;
         const id = trash.slice(1);
         const t = id ? await bucket.head(trashFileKey(d.companyId, id)) : null;
-        if (t) copied = { id, scope: { kind: "company" }, path: p.title, key: trashFileKey(d.companyId, id), size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
+        if (await stillOurs(p, await bucket.head(p.r2_key))) {
+          earlier = true;
+          if (t) copied = { id, scope: { kind: "company" }, path: p.title, key: trashFileKey(d.companyId, id), size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
+        } else {
+          if (t) await keepAsTrash(p, id, t);
+          await setTrash(p, null);
+          p.trash_id = trash = null;
+        }
+      }
+      if (trash?.startsWith("!")) {
+        // (taken again above)
       } else if (trash === null || trash === "") {
         const there = await bucket.head(p.r2_key);
         if (there) {
@@ -764,14 +792,19 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
       } else if (trash.startsWith("~")) {
         const id = trash.slice(1);
         const t = await bucket.head(trashFileKey(d.companyId, id));
-        if (t) copied = { id, scope: { kind: "company" }, path: p.title, key: trashFileKey(d.companyId, id), size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
-        // (it died before its copy: from the start)
-        else copied = await files.copyToTrash(p.title, id, serverCopy);
+        const at = await bucket.head(p.r2_key);
+        // (still the path's file: the same ETag, as R2's copies keep it)
+        if (t && at && t.etag && at.etag === t.etag) copied = { id, scope: { kind: "company" }, path: p.title, key: trashFileKey(d.companyId, id), size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
+        else {
+          // (it died before its copy, or the path was written since: from the start)
+          if (t) await bucket.delete(trashFileKey(d.companyId, id));
+          copied = await files.copyToTrash(p.title, id, serverCopy);
+        }
       }
       // 2. R2 copies staging over the path (never empty: the old file until
       //    the new one). Marked first: a copy whose answer got lost may
       //    still have been made
-      await setTrash(p, "!" + (copied ? copied.id : ""));
+      await d.db.prepare(`UPDATE mcp_upload_part SET trash_id = ?, copy_etag = NULL WHERE token_hash = ? AND title = ?`).bind("!" + (copied ? copied.id : ""), x.linkHash, p.title).run();
       marked = true;
       try {
         await r2copy(p.staging_key, p.r2_key);
@@ -783,6 +816,9 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
       }
       const now2 = await bucket.head(p.r2_key);
       if (!now2 || now2.size !== o.size) throw new Error("the copy isn't at the path");
+      // (what the path holds now is ours: so a later pass can tell)
+      if (now2.etag) await d.db.prepare(`UPDATE mcp_upload_part SET copy_etag = ? WHERE token_hash = ? AND title = ?`).bind(now2.etag, x.linkHash, p.title).run();
+      p.copy_etag = now2.etag || null;
       // 3. Counted: the new file, then the trash copy (put's limits on the new one)
       try {
         await files.adopt(p.title, o.size);

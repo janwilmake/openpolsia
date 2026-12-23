@@ -183,8 +183,14 @@ function connect(userId: string) {
 }
 
 /** R2: objects with their bytes, or a size only (a large one, never read) */
+/** An object's ETag as R2 gives it: the MD5 of its bytes (one PUT; a
+ *  copy keeps it); a size-only object gets one of its own */
+function etagOf(o: { bytes: Uint8Array | null; etag?: string }) {
+  o.etag ??= o.bytes ? createHash("md5").update(o.bytes).digest("hex") : crypto.randomUUID().replace(/-/g, "");
+  return o.etag;
+}
 class FakeR2 {
-  objects = new Map<string, { bytes: Uint8Array | null; size: number; type?: string; at: number }>();
+  objects = new Map<string, { bytes: Uint8Array | null; size: number; type?: string; at: number; etag?: string }>();
   gets = 0;
   async get(key: string) {
     this.gets++;
@@ -194,7 +200,7 @@ class FakeR2 {
   }
   async head(key: string) {
     const o = this.objects.get(key);
-    return o ? { key, size: o.size, uploaded: new Date(o.at), httpMetadata: { contentType: o.type } } : null;
+    return o ? { key, size: o.size, etag: etagOf(o), uploaded: new Date(o.at), httpMetadata: { contentType: o.type } } : null;
   }
   async put(key: string, value: any, opts: any = {}) {
     const bytes = value instanceof Uint8Array ? value.slice() : new Uint8Array(await new Response(value).arrayBuffer());
@@ -252,7 +258,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     const o = r2.objects.get(from);
     if (!o) return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
     if (failCopyTo.delete(keyOf(url))) return new Response("<Error><Code>InternalError</Code></Error>", { status: 500 });
-    r2.objects.set(keyOf(url), { ...o, at: Date.now() });
+    r2.objects.set(keyOf(url), { ...o, etag: etagOf(o), at: Date.now() });
     copies++;
     return new Response("<CopyObjectResult></CopyObjectResult>");
   }
@@ -646,6 +652,61 @@ await test("a pass that copied over the path and then failed, then the link let 
   const d2 = await done(b2.url);
   assert.match(d2.text, /What these paths held before is in the trash/, d2.text);
   assert.equal(([...companyOf("c2").sql.exec("SELECT id FROM trash WHERE name = 'undo/b.bin'")] as any[]).length, 1, "the file put there is in the trash");
+});
+
+/** The index fails once, at the next adopt (after the copy over the path) */
+function adoptFailsOnce(times = 1) {
+  const adopt = ScopedFiles.prototype.adopt;
+  ScopedFiles.prototype.adopt = async function (this: any) {
+    if (--times <= 0) ScopedFiles.prototype.adopt = adopt;
+    throw new Error("index down");
+  } as any;
+}
+const trashOf = (id: string, name: string) => ([...companyOf(id).sql.exec("SELECT id, data FROM trash WHERE name = ?", name)] as any[]).map((t) => JSON.parse(t.data).key as string);
+
+await test("a file written at the path between a failed pass and the next is never lost: of the same size (told apart by its ETag) it stays when the link is let go; any file is put in the trash before a retry copies over it", async () => {
+  fresh();
+  const files = new ScopedFiles({ bucket: r2 as any, db: DB, companies: COMPANY_DO as any, companyId: "c2", tier: "paid", scope: { kind: "company" } });
+  const original = randomBytes(3 * MB);
+  await files.put("etag/a.bin", original);
+  const a = await uploadLink("c2", { folder: "etag" });
+  const s = await sign(a.url, `${4 * MB} ./a.bin\n${2 * MB} ./b.bin\n`);
+  const ours = { "a.bin": randomBytes(4 * MB), "b.bin": randomBytes(2 * MB) } as Record<string, Uint8Array>;
+  for (const l of s.put) assert.equal(await s3Put(l[3], ours[l[1]], l[2]), 200);
+  const hash = linkRow(a.url).token_hash;
+  // a.bin: copied over, then the index fails; b.bin (an empty path) likewise
+  adoptFailsOnce(2);
+  await finishLargeUpload(depsOf("c2"), { linkHash: hash, final: false });
+  assert.deepEqual(q(`SELECT title, substr(trash_id, 1, 1) AS m FROM mcp_upload_part WHERE token_hash = ? ORDER BY title`, hash).map((r: any) => [r.title, r.m]), [["etag/a.bin", "!"], ["etag/b.bin", "!"]]);
+  // The founder writes files of the very same sizes there
+  const theirsA = randomBytes(4 * MB);
+  const theirsB = randomBytes(2 * MB);
+  await files.put("etag/a.bin", theirsA);
+  await files.put("etag/b.bin", theirsB);
+  // The link let go: their files stay; the original of a.bin is kept in the trash
+  await finishLargeUpload(depsOf("c2"), { linkHash: hash, final: true, discard: "the connection that signed it may no longer upload: not saved" });
+  assert.ok(Buffer.from(r2.objects.get("c2/files/etag/a.bin")!.bytes!).equals(theirsA), "their a.bin");
+  assert.ok(Buffer.from(r2.objects.get("c2/files/etag/b.bin")!.bytes!).equals(theirsB), "their b.bin");
+  const kept = trashOf("c2", "etag/a.bin");
+  assert.ok(kept.some((k) => r2.objects.get(k)?.bytes && Buffer.from(r2.objects.get(k)!.bytes!).equals(original)), "the original of a.bin in the trash");
+
+  // A retry after the founder wrote there: their file to the trash first, then ours
+  fresh();
+  await files.put("etag2/c.bin", original);
+  const c = await uploadLink("c2", { folder: "etag2" });
+  const sc = await sign(c.url, `${4 * MB} ./c.bin\n`);
+  const mine = randomBytes(4 * MB);
+  await s3Put(sc.put[0][3], mine, sc.put[0][2]);
+  adoptFailsOnce();
+  await done(c.url);
+  const theirs = randomBytes(1 * MB);
+  await files.put("etag2/c.bin", theirs);
+  const d = await done(c.url);
+  assert.match(d.text, /Saved 1 file/, d.text);
+  assert.ok(Buffer.from(r2.objects.get("c2/files/etag2/c.bin")!.bytes!).equals(mine), "ours at the path");
+  const inTrash = trashOf("c2", "etag2/c.bin").map((k) => r2.objects.get(k)?.bytes).filter(Boolean).map((b) => Buffer.from(b!));
+  assert.ok(inTrash.some((b) => b.equals(theirs)), "their file in the trash");
+  assert.ok(inTrash.some((b) => b.equals(original)), "the original in the trash");
 });
 
 await test("what a link's PUTs wrote goes when its session closes: also a late PUT to a URL signed again (its old staging key)", async () => {

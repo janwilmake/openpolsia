@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS mcp_upload_part (
   signed_at INTEGER NOT NULL,
   cap_day TEXT,              -- the day (UTC) its daily limits were taken
   valid_until INTEGER NOT NULL, -- its link's end
-  trash_id TEXT,             -- what the path held, in the trash ('' none; '~<id>' being copied)
+  trash_id TEXT,             -- what the path held, in the trash ('' none; '~<id>' being copied; '!<id>'/'!' copied over)
+  copy_etag TEXT,            -- the path's ETag right after the copy over it (still ours?)
   state TEXT NOT NULL DEFAULT 'signed', -- signed, adopting, saved, refused, missing
   claimed_at INTEGER,        -- adopting since (a pass that died: taken again later)
   size INTEGER,              -- saved: its bytes
