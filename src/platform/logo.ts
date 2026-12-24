@@ -11,13 +11,9 @@ import janWilmake from "../../public/jan-wilmake.png";
 // loaf by Ben Stein on Unsplash (unsplash.com/photos/NPYmhef4kX4, Unsplash
 // License), cropped square, 320 px, WebP
 import bread from "../../public/landing/bread.webp";
-// The example on /for/makers: an invented shop made with the launch skill's
-// recipe in a test company, its products drawn by us, 1280 px, WebP
-import exampleShop from "../../public/landing/example-shop.webp";
 
 const LOGOS: Record<string, ArrayBuffer> = {
   "/landing/bread.webp": bread,
-  "/landing/example-shop.webp": exampleShop,
   "/logo-512.png": logo512,
   "/logo-1024.png": logo1024,
   "/apple-touch-icon.png": logo512,

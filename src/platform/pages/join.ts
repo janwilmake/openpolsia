@@ -1,14 +1,14 @@
 // The form with a website or social URL, and the sign-in window it opens:
 // one source for the home page (public/mcp.html, landing.ts) and the door
-// pages (for-doors.ts, for-teams.ts; the page shell adds the window:
-// site-kit.ts page).
+// page /for/teams (for-teams.ts; the page shell adds the window: site-kit.ts
+// page).
 //
 // The home page's (homeForm) goes on to the interview with their own AI
 // (first-run.ts; hidden field to), whose first message then has the address:
 // most who sign up never connect an AI, and this way we know who they are
 // (Jan, 19 Dec 2026; from 18 to 19 Dec it was a Start button without a
 // field). Under it a link for who has no website: the same, no address. The
-// door pages' form goes to the waiting list (Jan calls those).
+// door page's form goes to the waiting list (Jan calls those).
 //
 // The form (POST /waitlist, waitlist.ts): a website or social URL (LinkedIn
 // first), and GO. The field says so above it and looks like one for a web

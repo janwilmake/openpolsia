@@ -184,14 +184,14 @@ await test("/cofounder: 200 on both brands, in the sitemap, linked from the post
     const res = await call(`https://${host}/cofounder`);
     assert.equal(res.status, 200, host);
     const html = await res.text();
-    assert.ok(html.includes("Looking for a co-founder who loves distribution"), host);
+    assert.ok(html.includes("Looking for an AI agency as co-founder"), host);
     if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
   }
   const sitemap = await (await call("https://firmkit.ai/sitemap.xml")).text();
   assert.ok(sitemap.includes("<loc>https://openpolsia.com/cofounder</loc>"));
   const post = await (await call("https://firmkit.ai/blog/we-built-cloudflare-on-top-of-cloudflare")).text();
   assert.ok(post.includes('<a href="/cofounder">tell me</a>'), "the post links it");
-  assert.ok(post.includes(`<a href="/cofounder">We're looking for a co-founder</a>`), "the site footer");
+  assert.ok(post.includes(`<a href="/cofounder">We're looking for an AI agency as co-founder</a>`), "the site footer");
 });
 
 await test("the renderer: escaping, safe links, tables, lists, code; an unknown diagram throws", () => {

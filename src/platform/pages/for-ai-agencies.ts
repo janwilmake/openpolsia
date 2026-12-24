@@ -1,6 +1,7 @@
 // /for/ai-agencies (was /for/agencies: a 301, guides.ts GUIDE_REDIRECTS):
-// for AI automation agencies, people who build AI solutions for clients
-// and want a place to host them, hand them over and earn from them.
+// for AI agencies, our partners: they roll out the company brain (/for/teams)
+// at organisations of 50 to 200 people, host what they build for them, hand
+// it over and earn from it. The closest partner: /cofounder.
 //
 // Every fact is the product's own: createCompany with parent (the agency's
 // company) shows the client's under it; manageTeam invite with role owner
@@ -26,6 +27,7 @@ const STEPS: [title: string, text: string][] = [
 ];
 
 const GET: string[] = [
+  'One company brain per client: their skills, files and apps, in every colleague\'s AI. <a href="/for/teams">What it gives them</a>',
   "A place to run what you build: sites, apps with AI in them and jobs on a schedule, on the client's own domain.",
   "The client owns it: their domain, their payments, their data. No servers of yours to keep running.",
   "After the handover the client runs it from their own AI, and you can stay on to help."
@@ -45,6 +47,7 @@ const FAQ: [string, string][] = [
   ["What is the builder share?", `Built a company for someone? ${SHARE}`],
   ["Can I keep helping after the handover?", "Yes, when the client ticks it as they take over. You stay on as admin, until they remove you. Every change is recorded, with who made it."],
   ["I already host clients' work on Cloudflare. Can I bring it?", 'Yes. Workers move over from your own Cloudflare account: <a href="/cloudflare">how it works</a>.'],
+  ["Can we partner more closely?", 'Yes. We\'re looking for an AI agency as co-founder: you bring the customers, we bring the platform. <a href="/cofounder">Co-founder</a>'],
   ["Does the client need Claude?", "To run it themselves, yes: their own Claude (a plan from Anthropic) with OpenPolsia added. The site and apps run either way."]
 ];
 
@@ -54,7 +57,7 @@ ${hero({
   colors: ["#c9bdf2", "#4b3a8c", "#120d24"],
   chip: `<span class="tile">${icon("grid")}</span><span>For AI agencies</span><span class="plus">·</span><span class="us">${MARK}OpenPolsia</span>`,
   h1: "A home for the AI you build for clients.",
-  lead: "Host it, hand it over, and keep earning from it.",
+  lead: "Roll out one company brain at organisations of 50 to 200 people. Host what you build, hand it over, and keep earning from it.",
   bullets: ["A company per client, under your agency", "Hand it over in one step", `${BUILDER_SHARE_BPS / 100}% of what we earn from it for ${BUILDER_SHARE_MONTHS} months`],
   ctas: `<a class="btn btn-w" href="${AGENCIES_ADD}" target="_blank" rel="noopener">${icon("plug")}Add to Claude</a><a class="btn btn-o" href="#how">How it works${icon("arrow")}</a>`,
   hint: "Free to start. Companies are free.",
@@ -95,6 +98,7 @@ const CSS = `
 .ag-steps .card .num{margin-bottom:14px}
 .ag-list{list-style:none;margin-top:20px;display:grid;gap:12px;max-width:40em}
 .ag-list li{display:flex;gap:12px;align-items:flex-start;font-size:17px;line-height:1.45}
+.ag-list a{color:var(--forest)}
 .ag-list .ico{width:22px;height:22px;padding:3px;border-radius:50%;background:var(--leaf);color:var(--forest);stroke-width:3;margin-top:1px}
 .ag-build{grid-template-columns:repeat(3,minmax(0,1fr))}
 @media (max-width:1020px){.ag-build{grid-template-columns:repeat(2,minmax(0,1fr))}}
