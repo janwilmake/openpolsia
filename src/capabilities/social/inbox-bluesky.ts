@@ -4,7 +4,7 @@
 // - Replies, mentions and quotes: app.bsky.notification.listNotifications
 //   (reasons reply, mention, quote) after the cursor's time (indexedAt).
 //   An answer is a post in reply (root and parent: the thread's root and the
-//   message itself), social.ts blueskyReplyPost.
+//   message itself), social-bluesky.ts blueskyReplyPost.
 // - DMs: chat.bsky.convo (listConvos, getMessages, getConvoForMembers,
 //   sendMessage) through the PDS with the atproto-proxy header to Bluesky's
 //   chat service. Only an app password made with "Allow access to your
@@ -17,7 +17,8 @@ import { open } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
 import { InboxError, type InboxProvider } from "./inbox-providers";
 import { metaOf, setInboxNote, type InboxMessage } from "./inbox";
-import { blueskyHandle, blueskyRef, blueskyReplyPost, blueskySession, call, markReconnect, publicHttpsOrigin, tokenName, type AccountRow } from "./social";
+import { blueskyHandle, blueskySession, call, markReconnect, publicHttpsOrigin, tokenName, type AccountRow } from "./social";
+import { blueskyRef, blueskyReplyPost } from "./social-bluesky";
 
 export const BSKY_CHAT_PROXY = "did:web:api.bsky.chat#bsky_chat";
 export const BSKY_DM_NOTE =

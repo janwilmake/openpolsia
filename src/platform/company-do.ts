@@ -1653,14 +1653,6 @@ export class CompanyDO extends DurableObject<Env> {
     return n;
   }
 
-  /** An account goes on here under another key (social.ts takeOverProfiles) */
-  async socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number> {
-    await this.regionGate();
-    if (!this.hasApps()) return 0;
-    await this.ensureInit();
-    return (await late()).renameAccountOnCards(this.ctx.storage.sql, a);
-  }
-
   async mcpAccountNote(what: string, actor?: string): Promise<void> {
     await this.regionGate();
     await this.ensureInit();

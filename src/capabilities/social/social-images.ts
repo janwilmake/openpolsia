@@ -4,7 +4,7 @@
 // order). Each network's rules (IMAGE_RULES) are checked when the card is
 // proposed (proposeCard: mail.ts) and again before anything posts
 // (socialPublisher's cantPost); the bytes are read and uploaded only on the
-// founder's approval (social.ts postX, postBluesky, postLinkedIn):
+// founder's approval (social-x.ts, social-bluesky.ts, social-linkedin.ts):
 // - X: POST /2/media/upload (multipart: media, media_category), the alt text
 //   with /2/media/metadata, then the post's media.media_ids. Needs the
 //   media.write scope: a connection made before it was asked for says to
@@ -17,7 +17,7 @@
 // Images only (no video) on these three. Read whole into memory: they are
 // small (X 5 MB, Bluesky 1 MB, LinkedIn our own 10 MB cap: LinkedIn states
 // a pixel limit, not a byte one).
-import { call, openMedia, readAll } from "./social-http";
+import { call, mediaOf, openMedia, readAll } from "./social-http";
 import { resolveMedia, type DocLookup, type MediaItem } from "./social-meta";
 import type { Env } from "../../platform/types";
 
@@ -70,6 +70,17 @@ export async function imagePostProblem(env: Env, companyId: string, network: Ima
   const items = await resolveMedia(env, companyId, media, docs);
   if ("error" in items) return items.error;
   return imageProblem(network, items);
+}
+
+/** A post card's images for X, Bluesky or LinkedIn: its media and their alt texts */
+export interface PostImages {
+  paths: string[];
+  alt: string[];
+  docs?: DocLookup;
+}
+export function postImagesOf(payload: Record<string, unknown>, docs?: DocLookup): PostImages {
+  const paths = mediaOf(payload);
+  return { paths, alt: altOf(payload, paths.length), docs };
 }
 
 /** A post card's alt texts (payload.alt), one per medium ("" where none) */

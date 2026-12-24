@@ -55,6 +55,8 @@ import { MAX_POST_MEDIA } from "../../platform/cards";
 import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
+import { mediaOf } from "./social-http";
+import type { PostAdapter } from "./post-adapters";
 import { companyDo } from "../../platform/company-region";
 
 export const META_NETWORKS = ["threads", "instagram", "facebook"] as const;
@@ -948,6 +950,29 @@ export async function metaReply(env: Env, row: AccountRow, chain: string[], text
   if (pub.status !== 200 || !ID.test(id)) return { error: refused(n, pub.status === 200 ? 0 : pub.status) };
   return { ref: id };
 }
+
+/** Posting on Threads, Instagram and a Facebook Page (post-adapters.ts): a
+ *  card's thread is a chain on Threads, its first comment a comment on a
+ *  Page that granted commenting (pages_manage_engagement); on Instagram
+ *  both join the text. */
+const metaPost = (network: MetaNetwork, replyMode?: PostAdapter["replyMode"]): PostAdapter => ({
+  network,
+  problem: async (c) => {
+    const id = await c.companyId();
+    return id ? metaPostProblem(c.env, id, network, c.text, mediaOf(c.payload), c.docs) : null;
+  },
+  publish: (env, row, text, payload, docs) => publishMeta(env, row, text, mediaOf(payload), docs),
+  tooLong: (text) => metaTooLong(network, text),
+  replyMode,
+  reply: metaReply,
+  replyProblem: async (c) => ((await c.companyId()) ? metaTooLong(network, c.text) : null)
+});
+export const threadsPost = metaPost("threads", () => "chain");
+export const instagramPost = metaPost("instagram");
+export const facebookPost = metaPost("facebook", async (row) => {
+  const r = await row();
+  return r && hasMetaScope(r, "pages_manage_engagement") ? "comment" : null;
+});
 
 /** Delete a post (and its replies: refs, the post's first) on a Meta
  *  network: a Page's post (pages_manage_posts: its comments go with it);
