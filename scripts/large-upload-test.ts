@@ -26,10 +26,10 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
-import { beginDropZone, pruneMcpUploads, receiveUpload } from "../src/mcp/mcp-upload";
+import { beginDropZone, onePathAtATime, pruneMcpUploads, receiveUpload } from "../src/mcp/mcp-upload";
 import { APP_URL_SECONDS, APP_URLS_PER_HOUR, DOC_REASON, MAX_SESSION_FILES, PASS_HEADS, PENDING_LINE, SESSION_MS, SWEEP_AFTER_MS, TAR_MAX_BYTES, asRefusal, confirmAppUpload, doneText, finishLargeUpload, parseFileList, signAppUpload, signLargeUpload, sweepLargeUploads } from "../src/mcp/mcp-upload-large";
 import { AppFiles } from "../src/capabilities/hosting/app-files";
-import { objectUrl, presignUrl, r2S3Origins } from "../src/platform/r2-presign";
+import { R2CopyRefused, R2_COPY_TIMEOUT_MS, objectUrl, presignUrl, r2CopyObject, r2S3Origins } from "../src/platform/r2-presign";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { UPLOAD_FILES_PATH, UPLOAD_META, UPLOAD_URI, uploadFilesCall } from "../src/mcp/mcp-upload-files";
 import { appResources, readAppResource } from "../src/mcp/mcp-apps";
@@ -256,6 +256,11 @@ let copies = 0;
 let copyDelayMs = 0;
 /** CopyObject to these keys fails (R2 not answering), once each */
 const failCopyTo = new Set<string>();
+/** CopyObject to these keys times out here, once each, while R2 still
+ *  makes the copy a little later (the answer lost, not the copy) */
+const timeOutCopyTo = new Set<string>();
+/** Copies R2 finishes after their request was given up */
+const landing: Promise<void>[] = [];
 const realFetch = globalThis.fetch.bind(globalThis);
 // Our own requests to R2 (CopyObject for the trash of a large file), checked the same way
 globalThis.fetch = (async (input: any, init: any = {}) => {
@@ -268,7 +273,13 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     if (copyDelayMs) await new Promise((r) => setTimeout(r, copyDelayMs));
     const o = r2.objects.get(from);
     if (!o) return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+    assert.ok(init.signal instanceof AbortSignal, "every copy has a timeout");
     if (failCopyTo.delete(keyOf(url))) return new Response("<Error><Code>InternalError</Code></Error>", { status: 500 });
+    if (timeOutCopyTo.delete(keyOf(url))) {
+      const to = keyOf(url);
+      landing.push(new Promise((r) => setTimeout(r, 30)).then(() => void r2.objects.set(to, { ...o, etag: etagOf(o), at: Date.now() })));
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    }
     r2.objects.set(keyOf(url), { ...o, etag: etagOf(o), at: Date.now() });
     copies++;
     return new Response("<CopyObjectResult></CopyObjectResult>");
@@ -653,6 +664,63 @@ await test("two links for one path, both /done at once (the CLI and the drop zon
     assert.equal(etagOf(r2.objects.get(kept[0])!), etagA);
   } else assert.equal(kept.length, 0, "the older one never saved: nothing replaced");
   assert.equal(state(b.url), "saved");
+});
+
+await test("a copy over the path that times out (R2 still makes it later): the part is tried again, the old file ends up in the trash, never lost; the copy has a timeout of its own", async () => {
+  fresh();
+  // r2CopyObject gives up a copy that hangs, as an error that isn't R2's refusal
+  const hang = ((_u: any, init: any) => new Promise((_, no) => init.signal.addEventListener("abort", () => no(init.signal.reason)))) as typeof fetch;
+  // (Node's AbortSignal.timeout doesn't keep the process alive: this does)
+  const keep = setTimeout(() => {}, 5000);
+  const err = await r2CopyObject(R2, null, "c2/a", "c2/b", hang, 20).catch((e) => e);
+  clearTimeout(keep);
+  assert.equal(err?.name, "TimeoutError");
+  assert.ok(!(err instanceof R2CopyRefused));
+  assert.ok(R2_COPY_TIMEOUT_MS >= 5 * 60_000, "generous for 5 GB");
+  const size = 2 * MAX_FILE_BYTES;
+  r2.objects.set("c2/files/to/old.bin", { bytes: null, size, type: "application/octet-stream", at: Date.now() });
+  await fileIdx.door("c2").fileIndex("c2", { op: "put", rows: [{ key: "c2/files/to/old.bin", size, ver: "v1" }], at: nowIso });
+  const oldEtag = etagOf(r2.objects.get("c2/files/to/old.bin")!);
+  const a = await uploadLink("c2", { folder: "to" });
+  const s = await sign(a.url, `${size + 1} ./old.bin\n`);
+  assert.equal(await s3Put(s.put[0][3], { size: size + 1 }, "application/octet-stream"), 200);
+  const newEtag = (await r2.head(stagingOf(s.put[0][3])))!.etag;
+  timeOutCopyTo.add("c2/files/to/old.bin");
+  const d0 = await done(a.url);
+  assert.equal(d0.status, 200, d0.text);
+  const part = () => q(`SELECT state, trash_id FROM mcp_upload_part WHERE token_hash = ?`, linkRow(a.url).token_hash)[0];
+  assert.equal(part().state, "signed", "retryable");
+  assert.match(String(part().trash_id), /^!./, "the mark and the old file's trash copy stay");
+  const trashKey = "c2/trash/" + String(part().trash_id).slice(1);
+  assert.equal(etagOf(r2.objects.get(trashKey)!), oldEtag, "the old file kept under its trash key");
+  await Promise.all(landing.splice(0));
+  assert.equal(etagOf(r2.objects.get("c2/files/to/old.bin")!), newEtag, "R2 finished the copy after all");
+  const d1 = await done(a.url);
+  assert.match(d1.text, /What these paths held before is in the trash/, d1.text);
+  assert.equal(part().state, "saved");
+  const trash = ([...companyOf("c2").sql.exec("SELECT data FROM trash WHERE name = 'to/old.bin'")] as any[]).map((t) => JSON.parse(t.data).key as string);
+  assert.equal(trash.length, 1, "one trash entry");
+  assert.equal(etagOf(r2.objects.get(trash[0])!), oldEtag, "it is the old file, restorable");
+});
+
+await test("one path's lock whatever its Unicode form: an NFD name waits for the NFC one's pass", async () => {
+  const nfc = "lock/caf\u00e9.bin";
+  const nfd = nfc.normalize("NFD");
+  assert.notEqual(nfc, nfd);
+  const order: string[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const first = onePathAtATime("c2", nfc, async () => {
+    order.push("nfc start");
+    await gate;
+    order.push("nfc end");
+  });
+  const second = onePathAtATime("c2", nfd, async () => void order.push("nfd"));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(order, ["nfc start"], "the NFD one waits");
+  open();
+  await Promise.all([first, second]);
+  assert.deepEqual(order, ["nfc start", "nfc end", "nfd"]);
 });
 
 await test("a pass that copied over the path and then failed, then the link let go (revoked, discarded): the path as it was, no copy left anywhere; a copy that failed on an empty path leaves no mark, so a file put there later goes to the trash", async () => {

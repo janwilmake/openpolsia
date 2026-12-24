@@ -86,7 +86,7 @@ import { MCP_NOTE_LABEL } from "./mcp-note";
 import { noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../platform/caps";
 import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
-import { objectUrl, presignUrl, r2CopyObject, r2S3Ready } from "../platform/r2-presign";
+import { R2CopyRefused, objectUrl, presignUrl, r2CopyObject, r2S3Ready } from "../platform/r2-presign";
 import { companyDo, companyRegion } from "../platform/company-region";
 import { LARGE_STAGING_FOLDER } from "../platform/region-files";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
@@ -837,8 +837,11 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
       try {
         await r2copy(p.staging_key, p.r2_key);
       } catch (e) {
-        // (not made: the path as it was, so the mark goes again in the catch)
-        const at = await bucket.head(p.r2_key).catch(() => undefined);
+        // (R2 said no and the path is as it was: the mark goes again in the
+        // catch. A timeout or a lost answer: R2 may still finish the copy,
+        // so the mark and the trash copy of the old file stay for the next
+        // pass, which keeps the old file in the trash either way)
+        const at = e instanceof R2CopyRefused ? await bucket.head(p.r2_key).catch(() => undefined) : undefined;
         if (at !== undefined && !(at && at.size === o.size && (!at.etag || !o.etag || at.etag === o.etag))) marked = false;
         throw e;
       }

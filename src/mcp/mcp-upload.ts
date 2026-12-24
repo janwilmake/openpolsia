@@ -606,7 +606,7 @@ export const isMacFile = (rel: string) => /(^|\/)(\._[^/]*|\.DS_Store)$/.test(re
  *  read, kept in the trash and replaced without another upload in between.
  *  The large uploads' /done (mcp-upload-large.ts) takes the same lock */
 const pathLocks = new Map<string, Promise<unknown>>();
-export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>): Promise<T> => oneAtATime(`${companyId}/${title}`, fn);
+export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>): Promise<T> => oneAtATime(`${companyId}/${title.normalize("NFC")}`, fn);
 async function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const before = pathLocks.get(key) ?? Promise.resolve();
   const mine = before.then(fn, fn);
@@ -958,7 +958,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       continue;
     }
     if (p.doc) {
-      await oneAtATime(`${d.companyId}/${p.title}`, async () => {
+      await onePathAtATime(d.companyId, p.title, async () => {
         let replaced = false;
         try {
           const files = docFiles(d.env!, d.companyId, { tier, onSize: (delta) => d.apps?.noteFilesDelta(delta) });
@@ -998,7 +998,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       });
       continue;
     }
-    await oneAtATime(`${d.companyId}/${p.title}`, async () => {
+    await onePathAtATime(d.companyId, p.title, async () => {
       let inTrash: string | null = null;
       try {
         const m = p.title.match(/^apps\/([^/]+)\/(.+)$/);
