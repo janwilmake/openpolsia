@@ -4136,7 +4136,9 @@ await test("updateCompany slug: the 16-character slug we made for a deleted comp
     // A team admin of c1 (u2) for u1's deleted one: refused
     main.prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`).run(now);
     const u2 = await rawConnect(await sessionCookie("u2"));
-    assert.match(body(await callTool(u2.access_token, "updateCompany", { company: "c1", slug: "a-kitchen-t-95b6" })).error, /Invalid slug|already taken/);
+    const asAdmin = await callTool(u2.access_token, "updateCompany", { company: "c1", slug: "a-kitchen-t-95b6" });
+    assert.match(body(asAdmin).error, /Invalid slug/);
+    assert.doesNotMatch(asAdmin.result.content[0].text, /taken|deleted|Old/);
     main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
     assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
     // The owner, their own deleted company's: c1 has it now, the hold goes
