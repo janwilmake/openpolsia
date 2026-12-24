@@ -9297,10 +9297,11 @@ await test("Meta Muse's server check: the MUSE_CHALLENGE line as plain text at /
   delete env.MUSE_CHALLENGE;
   assert.equal((await call(FK + path)).status, 404, "unset");
   env.MUSE_CHALLENGE = ` muse-challenge=${hash}\n`;
-  for (const site of [FK, ORIGIN]) {
+  // firmkit.ai is the host Muse checks (the MCP server URL in its specs)
+  for (const site of ["https://firmkit.ai", FK, ORIGIN]) {
     const res = await call(site + path);
     assert.equal(res.status, 200, site);
-    assert.equal(res.redirected, false);
+    assert.equal(res.headers.get("location"), null, "no redirect");
     assert.match(res.headers.get("content-type") || "", /^text\/plain/);
     assert.equal(await res.text(), "muse-challenge=" + hash, "the exact line, nothing else");
     assert.equal((await call(site + "/.well-known/muse-challenge/" + "ab".repeat(32))).status, 404, "another hash");
