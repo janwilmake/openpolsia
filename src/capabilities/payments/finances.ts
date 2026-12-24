@@ -21,6 +21,7 @@ import { SHOWN_USE_SQL } from "../../platform/pricing";
 import { failedRenewalOpen, nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
 import { MICROS } from "./wallet";
 import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, type UnipileNetwork } from "../social/unipile-price";
+import { X_READS_KIND, X_READS_LABEL } from "../social/x-reads-price";
 import { decimalsOf } from "./money";
 
 export interface FinCompany {
@@ -90,7 +91,7 @@ export interface Finances {
   paidFor?: FinCompany[];
 }
 
-export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", app_domain: "App users' domains", ads_balance: "Ads" };
+export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", social: "Social accounts", app_domain: "App users' domains", [X_READS_KIND]: X_READS_LABEL, ads_balance: "Ads" };
 const PAYMENT_KINDS: Record<string, string> = {
   topup: "Wallet top-up",
   recharge: "Auto-recharge",

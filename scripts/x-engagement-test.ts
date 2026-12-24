@@ -28,6 +28,11 @@
 //   nothing kept of a reservation that didn't fit (nor of the call when the
 //   post read's day is full).
 // - A post X answers 200 without its author (only errors[]): one line, no list.
+// - Money: what X returned (the post, each profile; never the reserved page)
+//   at X's price + 10% from the owner's wallet, one ledger row (kind
+//   x_reads, "X reads" on /billing); a post's reads once a UTC day (a later
+//   call pays only for more); a wallet that can't pay: one line, nothing
+//   read (or only the post), nothing charged past what was read.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -35,7 +40,10 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { SOCIAL_SCOPES, saveAccount, xScopes, type Answer } from "../src/capabilities/social/social";
-import { X_ENGAGEMENT_CALLS_PER_DAY, X_LIKES_RECONNECT, X_PEOPLE_FIELDS, X_PEOPLE_PAGE, X_PEOPLE_PLATFORM_PER_DAY, X_PEOPLE_READS_PER_DAY, peopleLines, plainLine, xEngagementTools, xPeople, xPeopleProblem, xPostRef } from "../src/capabilities/social/x-engagement";
+import { X_ENGAGEMENT_CALLS_PER_DAY, X_LIKES_RECONNECT, X_PEOPLE_FIELDS, X_PEOPLE_PAGE, X_PEOPLE_PLATFORM_PER_DAY, X_PEOPLE_READS_PER_DAY, peopleLines, plainLine, xEngagementTools, xPeople, xPeopleProblem, xPostRef, xReadsMicros } from "../src/capabilities/social/x-engagement";
+import { X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READ_PRICES, X_READS_KIND, X_READS_LABEL } from "../src/capabilities/social/x-reads-price";
+import { USE_KINDS } from "../src/capabilities/payments/finances";
+import { SHOWN_USE_SQL, SPEND_KINDS_SQL } from "../src/platform/pricing";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -72,7 +80,7 @@ const migrate = (m: string) => main.exec(readFileSync(join(ROOT, `migrations/${m
 migrate("0001_auth");
 migrate("0105_session_sign_in");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, brand TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0184_personal_socials"]) migrate(m);
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0184_personal_socials", "0055_wallet"]) migrate(m);
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -125,12 +133,19 @@ const reads = () => seen.filter((s) => /liking_users|retweeted_by/.test(s.url.pa
 const postReads = () => seen.filter((s) => /^\/2\/tweets\/\d+$/.test(s.url.pathname));
 let author = "42";
 let metrics: Record<string, number> = { like_count: 2, retweet_count: 1 };
+/** Credit (USD) in u1's wallet */
+const fund = (usd: number, ref = `seed:${Math.random()}`) =>
+  main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, ?, ?)`).run(Math.round(usd * 1e6), ref, new Date().toISOString());
+/** The X reads charged (rows, oldest first) */
+const xRows = () => q(`SELECT user_id, company_id, kind, amount_micros, day, ref, note FROM wallet_ledger WHERE kind = 'x_reads' ORDER BY id`);
+const charged = () => -xRows().reduce((a, r) => a + Number(r.amount_micros), 0);
 const reset = () => {
   seen.length = 0;
   author = "42";
   metrics = { like_count: 2, retweet_count: 1, reply_count: 0 };
-  // Each test its own day of caps
-  main.exec("DELETE FROM daily_cap");
+  // Each test its own day of caps, and $20 in the owner's wallet
+  main.exec("DELETE FROM daily_cap; DELETE FROM wallet_ledger");
+  fund(20);
   answer = {
     post: () => Response.json({ data: { id: "1869999999999999999", text: "hi", author_id: author, public_metrics: metrics } }),
     liking_users: () => Response.json({ data: [user("small", 5), user("big", 12_500, { verified: true })], meta: { result_count: 2 } }),
@@ -510,6 +525,118 @@ await test("X off (no app keys): not available", async () => {
   env.X_CLIENT_ID = "";
   assert.match((await tool({ post: "1" })).json.error, /Not available yet: X/);
   env.X_CLIENT_ID = keep;
+});
+
+// ---------- Money ----------
+
+await test("money: X's price + 10% ($0.0055 the post, $0.011 a profile), X's pay-per-use list ($0.005 a post, $0.010 a user)", () => {
+  assert.deepEqual(X_READ_PRICES, { postUsd: 0.005, userUsd: 0.01 });
+  assert.equal(X_POST_READ_MICROS, 5500);
+  assert.equal(X_PROFILE_READ_MICROS, 11_000);
+  assert.equal(xReadsMicros({ post: 1, likes: 100, reposts: 100 }), 2_205_500, "the most a call costs: $2.2055");
+  assert.equal(X_READS_KIND, "x_reads");
+  assert.equal(USE_KINDS[X_READS_KIND], X_READS_LABEL);
+  assert.match(SPEND_KINDS_SQL, /'x_reads'/, "counts as spend (the monthly limit, Cost per day)");
+  assert.match(SHOWN_USE_SQL, /'x_reads'/, "on the statement");
+});
+
+await test("money: what X returned (the post + 2 likers + 1 reposter), not the reserved pages, charged once to the owner's wallet: one row, its own kind; the answer says what it cost", async () => {
+  reset();
+  const r = await tool({ post: "https://x.com/acme/status/1869999999999999999" });
+  assert.equal(r.isError, false, r.text);
+  const rows = xRows();
+  assert.equal(rows.length, 1);
+  const want = X_POST_READ_MICROS + 3 * X_PROFILE_READ_MICROS;
+  assert.equal(want, Math.round((0.005 + 3 * 0.01) * 1.1 * 1e6), "returned profiles × price × 1.1");
+  assert.deepEqual(rows[0], {
+    user_id: "u1",
+    company_id: "c1",
+    kind: "x_reads",
+    amount_micros: -want,
+    day,
+    ref: `x_reads:c1:42:1869999999999999999:${day}:1:2:1`,
+    note: `X reads: who liked and reposted a post (3 profiles and the post), ${day}`
+  });
+  assert.equal(r.json.charged, "$0.0385 from the company's wallet (X's price + 10%: the post and 3 profiles)");
+  assert.equal(capN("x_people:c1:42"), 3, "the page reserved, 97 given back each");
+  assert.ok(!/Builds things|small|big|rt_one/.test(rows[0].note), "no profile in the ledger");
+});
+
+await test("money: a page of 100 with 100 back costs 100 profiles; a list that fails after one came costs only what came; nothing returned costs nothing", async () => {
+  reset();
+  metrics = { like_count: 400, retweet_count: 0 };
+  answer.liking_users = () => Response.json({ data: Array.from({ length: 100 }, (_, i) => user(`u_${i}`, i + 1)), meta: { result_count: 100, next_token: "n" } });
+  await tool({ post: "1869999999999999999" });
+  assert.equal(charged(), X_POST_READ_MICROS + 100 * X_PROFILE_READ_MICROS);
+
+  reset();
+  answer.liking_users = () => new Response(JSON.stringify({ title: "Too Many Requests" }), { status: 429, headers: { "retry-after": "60" } });
+  const r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.json.repostedBy.count, 1);
+  assert.equal(charged(), X_POST_READ_MICROS + 1 * X_PROFILE_READ_MICROS, "the reposter and the post, not the refused likes");
+  assert.match(r.json.charged, /^\$0\.0165 from the company's wallet/);
+
+  reset();
+  answer.post = () => new Response(JSON.stringify({ title: "Not Found Error", type: "https://api.twitter.com/2/problems/resource-not-found" }), { status: 404 });
+  const gone = await tool({ post: "1869999999999999999" });
+  assert.match(gone.json.error, /no post with this id/);
+  assert.equal(xRows().length, 0, "X returned nothing: nothing charged");
+  assert.equal(gone.json.charged, undefined);
+});
+
+await test("money: another account's post costs the post read X returned, no list", async () => {
+  reset();
+  author = "777";
+  const r = await tool({ post: "1869999999999999999" });
+  assert.match(r.json.error, /only for this company's own X posts/);
+  assert.equal(charged(), X_POST_READ_MICROS);
+  assert.deepEqual(reads(), []);
+});
+
+await test("money: X counts a post's reads once a UTC day, so do we: the same call again costs nothing; one more liker later that day costs one profile", async () => {
+  reset();
+  await tool({ post: "1869999999999999999" });
+  const first = charged();
+  const again = await tool({ post: "1869999999999999999" });
+  assert.equal(charged(), first, "nothing more");
+  assert.match(again.json.charged, /^nothing more: X counts each read once a day/);
+  metrics = { like_count: 3, retweet_count: 1 };
+  answer.liking_users = () => Response.json({ data: [user("small", 5), user("big", 12_500), user("new_one", 7)] });
+  const more = await tool({ post: "1869999999999999999" });
+  assert.equal(charged() - first, X_PROFILE_READ_MICROS, "only the new profile");
+  assert.equal(more.json.charged, "$0.0110 from the company's wallet (X's price + 10%: 1 profile; the rest was paid today already)");
+  assert.deepEqual(xRows().map((r) => r.ref.split(":").slice(-3).join(":")), ["1:2:1", "1:3:1"], "each row holds the day's most");
+  // Another post: its own
+  await tool({ post: "1869999999999999998" });
+  assert.equal(xRows().length, 3);
+});
+
+await test("money: a wallet that can't pay the post read: the standard line, X not asked, nothing taken or charged", async () => {
+  reset();
+  main.exec("DELETE FROM wallet_ledger");
+  const r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.isError, true);
+  assert.equal(r.json.error, "The company's usage wallet can't pay for these X reads (up to $0.01, X's price + 10%): the founder adds credit (walletSettings topUp) or turns on auto-recharge. Nothing was read.");
+  assert.equal(seen.length, 0, "X not asked");
+  assert.equal(xRows().length, 0);
+  for (const k of ["x_read:c1", "x_engagement:c1:42", "x_read"]) assert.equal(capN(k), 0, `${k} not taken`);
+});
+
+await test("money: a wallet that pays the post but not the lists (the most they can cost, by X's counts): only the post read and charged", async () => {
+  reset();
+  main.exec("DELETE FROM wallet_ledger");
+  fund(0.02);
+  const r = await tool({ post: "1869999999999999999" });
+  assert.equal(r.json.error, "The company's usage wallet can't pay for these X reads (up to $0.04, X's price + 10%): the founder adds credit (walletSettings topUp) or turns on auto-recharge. Only the post was read.");
+  assert.deepEqual(reads(), [], "no list asked");
+  assert.equal(charged(), X_POST_READ_MICROS);
+  // Enough for the 3 people X counts (not two whole pages): both lists read
+  reset();
+  main.exec("DELETE FROM wallet_ledger");
+  fund(0.04);
+  const ok = await tool({ post: "1869999999999999999" });
+  assert.equal(ok.isError, false, ok.text);
+  assert.equal(charged(), X_POST_READ_MICROS + 3 * X_PROFILE_READ_MICROS);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

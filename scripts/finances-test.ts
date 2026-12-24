@@ -584,6 +584,8 @@ await test("Cost per day: the month's total is Spent this month to the cent (app
   led({ kind: "spend", usd: -0.7, company: "c2", day: `${LAST}-28`, ref: "spend:c2:last:0", note: "apps", at: thisMonth(1) });
   // A row of the account (no company)
   led({ kind: "app_domain", usd: -0.2, company: null, ref: "app_domains:x", note: "App users' domains", at: thisMonth(1) });
+  // X reads (x-engagement.ts): who liked and reposted a post, its own line
+  led({ kind: "x_reads", usd: -0.0385, day: D(1), ref: `x_reads:c1:42:1869:${D(1)}:1:2:1`, note: `X reads: who liked and reposted a post (3 profiles and the post), ${D(1)}`, at: thisMonth(1) });
   // Never: ads, a top-up, Bob's, last month's
   led({ kind: "ads_balance", usd: -55.55, ref: "ads:1", at: thisMonth(1) });
   led({ kind: "ads", usd: -7, ref: "ads:2", at: thisMonth(1) });
@@ -593,7 +595,7 @@ await test("Cost per day: the month's total is Spent this month to the cent (app
   const spent = (await spendLimits(d1c, "u1", NOW)).spentCents;
   const c = await dailyChartsOf(d1c, "u1", { now: NOW });
   assert.equal(Math.round(c.paid!.total * 100), spent, "the chart's month is SPENT");
-  assert.equal(spent, Math.ceil((1.234567 + 0.5 + 78.9 + 4.97 + 0.33 - 3 + 0.7 + 0.2) * 100) + 3054 + 1200);
+  assert.equal(spent, Math.ceil((1.234567 + 0.5 + 78.9 + 4.97 + 0.33 - 3 + 0.7 + 0.2 + 0.0385) * 100) + 3054 + 1200);
   const html = await text(await open(envOf(d1c), "/billing"));
   const money = `\\$${(spent / 100).toFixed(2)}`;
   assert.match(html, new RegExp(`<dt>Spent this month</dt><dd>${money} of`));
@@ -613,6 +615,7 @@ await test("Cost per day: the month's total is Spent this month to the cent (app
   assert.ok(day1.includes(`<li><span>Domains</span><span>$30.54</span><ul class="sub"><li><span>acme-new.test</span><span>$30.54</span></li></ul></li>`), "by card, its name");
   assert.ok(day1.includes(`<li><span>Phone numbers</span><span>$4.97</span><ul class="sub"><li><span>+15550109999</span><span>$4.97</span></li></ul></li>`));
   assert.ok(day1.includes(`<li><span>Calls and texts</span><span>$0.33</span></li>`));
+  assert.ok(day1.includes(`<li><span>X reads</span><span>$0.04</span></li>`), "X reads: their own line");
   assert.ok(day1.includes(`<li><span>Social accounts</span><span>-$3.00</span><ul class="sub"><li><span>LinkedIn, given back</span><span>-$3.00</span></li></ul></li>`), "an older charge given back: its own part");
   // Bakery: its domain from the wallet, and last month's usage booked on the 1st (no measured parts: not this month's day)
   const bakery = tipOf(html, `dcp-0-${c.paid!.series.findIndex((x) => x.name === "Bakery <b>")}`);

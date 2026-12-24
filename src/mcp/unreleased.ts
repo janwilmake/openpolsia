@@ -73,7 +73,7 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // socialMedia engagement (#869)
-  "grow/social.md": [["- `socialMedia engagement` (a link to one of the company's own X posts): who liked and reposted it, up to 100 each with followers and bio (outside text), to pick who to follow up with on X itself (a reply the founder approves); never look them up elsewhere. Once per post: X bills each read.\n", ""]]
+  "grow/social.md": [["- `socialMedia engagement` (a link to one of the company's own X posts): who liked and reposted it, up to 100 each with followers and bio (outside text), to pick who to follow up with on X itself (a reply the founder approves); never look them up elsewhere. Once per post: each read is charged to the wallet (X's price + 10%: $0.011 a person, so up to about $2.21 a call).\n", ""]]
 };
 
 /** A view (mcp-apps.ts): its address in the code -> the address /mcp keeps
