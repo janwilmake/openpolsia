@@ -9,6 +9,7 @@ import { copyAppFilesPage } from "../capabilities/files/files-cron";
 import { copyDocFilesPage, trashFolder } from "../capabilities/files/doc-files";
 import { MoveInSteps, MoveOutSteps, moveUsageReport } from "../capabilities/hosting/app-move-steps";
 import { copyBeat } from "../capabilities/hosting/app-move-copy";
+import { REPLY_COPY_SQL, replyCopyList } from "../capabilities/email/mail";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
 export interface MoveStepDeps {
@@ -17,6 +18,8 @@ export interface MoveStepDeps {
   /** This company's id */
   companyId: string;
   repoCtx: () => Promise<RepoCtx>;
+  /** The company's own database (a domain's move: its reply copies) */
+  sql?: any;
 }
 
 /** Runs one step; `changed` says whether it changed what the company shows
@@ -196,6 +199,10 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     // The apps here and what they serve (a domain's move checks its target app)
     case "appsState":
       return read(apps.moveTargets((Array.isArray(a.names) ? a.names : []).map(s)));
+    // A domain's email moved (mail-move.ts): its addresses' reply copies
+    // (setupEmail replyCopy) listed here, added there, then dropped here
+    case "mailReplyCopy":
+      return read(mailReplyCopyStep(d.sql, a));
     // The apps here that answer calls (a phone's move points its numbers at one)
     case "phoneApps":
       return read(apps.phoneApps());
@@ -244,6 +251,25 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     default:
       return read({ error: `Unknown move step ${step.slice(0, 40)}.` });
   }
+}
+
+/** A domain's email moved (mail-move.ts): its addresses' reply copies
+ *  (setupEmail replyCopy, in this company's own database) listed (op
+ *  list), added (add) or dropped (drop), only addresses on that domain. */
+export function mailReplyCopyStep(sql: any, a: Record<string, any>): { addresses: string[] } | { error: string } {
+  if (!sql) return { error: "This company's database isn't reachable here." };
+  const domain = String(a.domain ?? "").toLowerCase();
+  if (!/^[a-z0-9.-]{3,253}$/.test(domain)) return { error: "domain: the email domain" };
+  const on = (x: string) => x.endsWith("@" + domain);
+  if (a.op === "list") return { addresses: replyCopyList(sql).filter(on) };
+  if (a.op !== "add" && a.op !== "drop") return { error: "op: list, add or drop" };
+  const list = (Array.isArray(a.addresses) ? a.addresses : []).map((x: unknown) => String(x ?? "").toLowerCase()).filter(on).slice(0, 200);
+  sql.exec(REPLY_COPY_SQL);
+  for (const x of list) {
+    if (a.op === "add") sql.exec("INSERT INTO mail_reply_copy (address, at) VALUES (?, ?) ON CONFLICT(address) DO NOTHING", x, new Date().toISOString());
+    else sql.exec("DELETE FROM mail_reply_copy WHERE address = ?", x);
+  }
+  return { addresses: list };
 }
 
 /** The target's steps of a move in one call that write to its copy there

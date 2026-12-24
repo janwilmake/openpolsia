@@ -386,6 +386,13 @@ export async function setDefaultMailDomain(db: D1Database, companyId: string, do
 /** SQL: company ?1 may have email on own domains (KEEPS_SQL); checked again inside the INSERT. */
 const ELIGIBLE_SQL = (payers: boolean) => `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${KEEPS_SQL(payers)})`;
 
+/** Whether the company may have email on own domains now (the gate,
+ *  KEEPS_SQL): a domain's move takes its email only to such a company
+ *  (mail-move.ts), else it would be paused there. */
+export async function mayHaveMailDomains(env: Pick<Env, "DB"> & { TEAM_PAYER?: string }, companyId: string): Promise<boolean> {
+  return !!(await env.DB.prepare(`SELECT 1 AS ok WHERE ${ELIGIBLE_SQL(await payersReady(env))}`).bind(companyId).first());
+}
+
 type Fail = { ok: false; error: string; status: number };
 
 type CreateFail = Fail & {

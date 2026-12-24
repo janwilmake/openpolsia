@@ -29,6 +29,7 @@ import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
 import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
+import { mailMoveText, planMailMove } from "../capabilities/email/mail-move";
 import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
 import { lockCompany, type CompanyLock } from "../platform/company-lock";
 import { recordAudit, emailOf } from "../platform/audit";
@@ -48,6 +49,10 @@ import { companyDo } from "../platform/company-region";
 const KINDS = ["domain", "app", "repo", "phone"] as const;
 type Kind = (typeof KINDS)[number];
 
+// The description is frozen while the stores review it. At the next
+// release: a domain takes its email along now (mail-move.ts), so
+// "not while the company's email or "*" runs on it" becomes
+// "its email setup goes along; not while "*" runs on it" (the answers say it already).
 export const MOVE_TOOL: McpToolDef = {
   name: "move",
   description:
@@ -217,6 +222,7 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
 
 async function moveDomainKind(c: Ctx, app: unknown, onlyRegistration = false): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
   const dst = stepsOf(c.env, c.to.id);
+  const src = stepsOf(c.env, c.from.id);
   const what = c.name.toLowerCase();
   const plan = await planDomainMove(c.env.DB, {
     userId: c.state.grant.user_id,
@@ -226,13 +232,16 @@ async function moveDomainKind(c: Ctx, app: unknown, onlyRegistration = false): P
     app: typeof app === "string" && app ? app : null,
     targetApps: (names) => dst("appsState", { names }),
     onlyAddress: c.from.id === c.to.id,
-    onlyRegistration
+    onlyRegistration,
+    // Its email goes along (mail-move.ts)
+    mail: (domains) => planMailMove(c.env, { from: c.from, to: c.to, domains })
   });
   if ("error" in plan) return { ok: false, answer: fail(plan.error), what };
   const summary = domainSummary(plan, c);
   if (c.dryRun) return { ok: true, answer: answer({ dryRun: true, kind: "domain", from: c.from.slug, to: c.to.slug, ...summary, next: "Call again without dryRun to move it." }), what };
   const done = await applyDomainMove(c.env, plan, c.from, c.to, typeof app === "string" ? app : null);
   if (!done.ok) return { ok: false, answer: fail(done.error), what };
+  const replyCopies = plan.mail ? await moveReplyCopies(plan.mail.domains.map((d) => d.domain), src, dst, c) : [];
   return {
     ok: true,
     what: `domain ${plan.name}`,
@@ -244,23 +253,55 @@ async function moveDomainKind(c: Ctx, app: unknown, onlyRegistration = false): P
       ...summary,
       ...(done.connected ? { connecting: `being put on ${done.connected} in ${c.to.slug}: live within minutes (domainStatus there)` } : {}),
       ...(done.connectError ? { notConnected: done.connectError } : {}),
-      note: plan.hostnames.length
-        ? "Each address serves the target's app from the next request on: same certificate, same DNS, no downtime. Tell the founder in one line."
-        : `Nothing ran on it, so nothing served changes. Put an app on it in ${c.to.slug} with setupDomain${plan.registration ? " (or move again with app)" : ""}.`
+      ...(replyCopies.length ? { replyCopy: replyCopies } : {}),
+      note:
+        (plan.hostnames.length
+          ? "Each address serves the target's app from the next request on: same certificate, same DNS, no downtime."
+          : `Nothing ran on it, so nothing served changes. Put an app on it in ${c.to.slug} with setupDomain${plan.registration ? " (or move again with app)" : ""}.`) +
+        (plan.mail ? ` Its email is ${c.to.slug}'s now (emailSetupStatus there), sending and receiving without a gap; its mail history stays in ${c.from.slug}.` : "") +
+        (plan.hostnames.length ? " Tell the founder in one line." : "")
     })
   };
 }
 
 function domainSummary(plan: DomainMovePlan, c: Ctx) {
+  const mail = plan.mail ? mailMoveText(plan.mail, c.from, c.to) : { moves: [], stays: [] };
+  const stays = [...plan.stays, ...mail.stays];
   return {
     domain: plan.name,
     moves: [
       ...(plan.registration ? [`the registration of ${plan.registration.domain} (renewals stay on the founder's card)`] : []),
       ...plan.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""}: ${h.fromApp} in ${c.from.slug} -> ${h.toApp} in ${c.to.slug}${h.live ? "" : " (not live yet: its setup goes on there)"}`),
-      ...plan.aliases.map((x) => `${x} (redirects to its address, moves with it)`)
+      ...plan.aliases.map((x) => `${x} (redirects to its address, moves with it)`),
+      ...mail.moves
     ],
-    ...(plan.stays.length ? { stays: plan.stays } : {})
+    ...(stays.length ? { stays } : {})
   };
+}
+
+/** A domain's email moved: its addresses' reply copies (setupEmail
+ *  replyCopy, in each company's own database) go along, best effort; what
+ *  the answer says when one couldn't. */
+async function moveReplyCopies(domains: string[], src: Step, dst: Step, c: Ctx): Promise<string[]> {
+  const out: string[] = [];
+  for (const domain of domains) {
+    const why = (e: unknown) => ({ error: String((e as Error)?.message || e).slice(0, 120) });
+    const listed = await src("mailReplyCopy", { domain, op: "list" }).catch(why);
+    if (isErr(listed)) {
+      out.push(`Reply copies on ${domain} (setupEmail replyCopy), if any, couldn't be read in ${c.from.slug} (${listed.error}): set them again in ${c.to.slug}.`);
+      continue;
+    }
+    const addresses: string[] = Array.isArray(listed?.addresses) ? listed.addresses : [];
+    if (!addresses.length) continue;
+    const added = await dst("mailReplyCopy", { domain, op: "add", addresses }).catch(why);
+    if (isErr(added)) {
+      out.push(`Reply copies of ${addresses.join(", ")} couldn't be set in ${c.to.slug} (${added.error}): setupEmail replyCopy there.`);
+      continue;
+    }
+    await src("mailReplyCopy", { domain, op: "drop", addresses }).catch(() => null);
+    out.push(`Replies to mail from ${addresses.join(", ")} still also go to that address itself (reply copy, moved).`);
+  }
+  return out;
 }
 
 // ---------- Repo ----------

@@ -351,7 +351,9 @@ export async function handleForwardConfirm(request: Request, env: Pick<Env, "DB"
   const invalid = () => confirmPage(400, "Link not valid", "<p>This link was used already, or it is too old. If your email isn't forwarded yet, ask the sender to set up the forward again for a new link.</p>");
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return invalid();
   const hash = await sha256Hex(token);
-  const find = () => env.DB.prepare(`SELECT * FROM mail_forward_dest WHERE token_hash = ?`).bind(hash).first<ForwardDestRow>();
+  // A domain's move copies a waiting destination with its token (mail-move.ts):
+  // one click confirms every copy of it, a waiting one first
+  const find = () => env.DB.prepare(`SELECT * FROM mail_forward_dest WHERE token_hash = ? ORDER BY status = 'pending' DESC LIMIT 1`).bind(hash).first<ForwardDestRow>();
   // Names no address or domain: a used link has no end date, and the domain may have left since
   const already = () => confirmPage(200, "Already confirmed", "<p>You confirmed this forward before, so there is nothing left to do. You can close this page.</p>");
   const dest = await find();
@@ -361,9 +363,9 @@ export async function handleForwardConfirm(request: Request, env: Pick<Env, "DB"
   const where = dest.domain ? `addresses at ${escapeHtml(dest.domain)}` : "a domain";
   if (request.method === "POST") {
     const done = await env.DB.prepare(
-      `UPDATE mail_forward_dest SET status = 'verified', verified_at = ? WHERE company_id = ? AND address = ? AND token_hash = ? AND status = 'pending' RETURNING address`
+      `UPDATE mail_forward_dest SET status = 'verified', verified_at = ? WHERE address = ? AND token_hash = ? AND status = 'pending' RETURNING address`
     )
-      .bind(new Date().toISOString(), dest.company_id, dest.address, hash)
+      .bind(new Date().toISOString(), dest.address, hash)
       .first();
     if (!done) {
       // Two clicks at once: the other one confirmed it
