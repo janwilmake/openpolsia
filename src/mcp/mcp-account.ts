@@ -111,6 +111,7 @@ import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
 import { closedFor, closedLine } from "../platform/ai-access";
 import { companyDo } from "../platform/company-region";
+import { wrapUntrusted } from "../platform/cards";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 /** New sessions per grant and day (more: answered without a session) */
@@ -829,8 +830,17 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
 
 /** What the founder still has to do after a restore. */
-const restoredText = (r: { company: { slug: string }; slugWas?: string; again: string[] }) =>
-  [r.slugWas ? `Its name ${r.slugWas} was taken meanwhile: it is now ${r.company.slug}, also in its web and email address.` : "", r.again.length ? `Not back: ${r.again.join("; ")}.` : ""].filter(Boolean).join(" ") || "Everything is as it was.";
+const restoredText = (r: { company: { slug: string }; slugWas?: string; slugTo?: string; again: string[] }) =>
+  [
+    r.slugTo
+      ? `Its name ${r.slugWas} went to another company of yours after the delete: it is now ${r.company.slug}, also in its web and email address. The company that has ${r.slugWas}:\n${wrapUntrusted("that company's name", r.slugTo)}\n`
+      : r.slugWas
+        ? `Its name ${r.slugWas} was taken meanwhile: it is now ${r.company.slug}, also in its web and email address.`
+        : "",
+    r.again.length ? `Not back: ${r.again.join("; ")}.` : ""
+  ]
+    .filter(Boolean)
+    .join(" ") || "Everything is as it was.";
 
 /** restoreFromTrash for a deleted company (mcp.ts: without a company, since
  *  it is in none): the owner's own connection only. */
