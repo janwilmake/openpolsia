@@ -49,6 +49,17 @@ import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readConte
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
+import { OUTSIDE_EU_LEAVES, outsideEuLink, outsideEuState } from "../../platform/outside-eu";
+
+/** whoami in an EU company: its services outside the EU, off until the
+ *  founder's yes (outside-eu.ts), and where they say it */
+async function outsideEuLine(db: D1Database, companyId: string): Promise<string> {
+  // Not the founder's own AI (this one): it works on the company as ever
+  const names = `AI models inside apps and our services, ${OUTSIDE_EU_LEAVES.phone.name.toLowerCase()}, ${OUTSIDE_EU_LEAVES.repos.name}`;
+  const s = await outsideEuState(db, companyId).catch(() => null);
+  if (!s) return `${names}: not known just now`;
+  return s.on ? `${names}: on (the founder allowed them on ${String(s.at).slice(0, 10)}); they send data outside the EU` : `${names}: off, as they send data outside the EU; only the founder allows them, signed in: ${outsideEuLink(s, companyId)}`;
+}
 import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
 import { stopOldForms } from "../../platform/old-forms-gate";
 import { switchedOff } from "../../platform/subprocessor-list";
@@ -718,7 +729,7 @@ export function whoamiTool(ctx: ToolContext) {
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
         ...(timeZone ? { timeZone } : {}),
         // An EU company (research/eu-region.md), for the compliance-pack skill
-        ...(apps?.region === "eu" ? { region: "EU: this company's own data, app databases and files are stored only in the EU" } : {}),
+        ...(apps?.region === "eu" ? { region: "EU: this company's own data, app databases and files are stored only in the EU", outsideEu: await outsideEuLine(ctx.db, ctx.companyId) } : {}),
         stage,
         // What it is, its stage, KPIs and this week's momentum (company-context.ts)
         context: contextShown(context.get(ctx.companyId)),

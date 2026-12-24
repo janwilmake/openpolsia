@@ -27,6 +27,7 @@ import { wrapDocument } from "../platform/cards";
 import { apiPath, filesApi } from "./mcp-files";
 import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, shownImage } from "../capabilities/hosting/app-browser-tool";
 import { oneLine, type ToolContext } from "./tools/context";
+import { outsideEuRefusal } from "../platform/outside-eu";
 
 /** Characters of converted text in one answer (about 10,000 tokens) */
 export const READ_CHARS = 40_000;
@@ -118,6 +119,9 @@ async function converted(ctx: ToolContext, key: string, name: string, kind: "con
     keep(key, had.text, had.cut);
     return had;
   }
+  // An image is described by a model: in an EU company, only after the founder's yes (outside-eu.ts)
+  const outside = kind === "image" ? await outsideEuRefusal(ctx.db, ctx.companyId, "ai") : null;
+  if (outside) return { error: `${outside} Or look at it yourself: ${LINK}.` };
   let file: Blob;
   try {
     file = await blob();
