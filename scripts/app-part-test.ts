@@ -124,7 +124,9 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // methods and their documentation in its header; measured
 // 400: the D1 read-only switch (24 Dec 2026, db-read-only.ts): regionEnv puts
 // it in every entry point's env.DB, also an app object's, 3 KB
-const MAX_DOOR_KB = 400;
+// 401: merged with the outside-EU switch (#901) and the EU guards (#904),
+// which each filled the door to 397.4
+const MAX_DOOR_KB = 401;
 
 const options = {
   bundle: true,

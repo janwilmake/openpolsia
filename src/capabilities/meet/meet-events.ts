@@ -39,6 +39,7 @@ import { ScopedFiles, FilesError, maxFileBytes, sizeLabel } from "../files/files
 import { MEET_LIMITS, minutesToday, liveInMeeting, queueSummary, rtkClient, sessionFolder, type MeetingRow, type RtkCall } from "./meet";
 import { NOVA, TranscribeError, fixNames, summarize, transcribeAudio, transcriptCsv, writeFollowUp, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
 import { companyDo } from "../../platform/company-region";
+import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 
 export const MEET_WEBHOOK_PATH = "/webhooks/realtimekit";
 export const MEET_PUBLIC_KEY_URL = "https://api.realtime.cloudflare.com/.well-known/webhooks.json";
@@ -689,6 +690,10 @@ async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
     .bind(meeting.id, String(f.name).split("/").pop())
     .first<RecordingRow>();
   if (!rec) return finish("skipped", "Its recording is gone.");
+  // Written out by a model: in an EU company, only after the founder's yes (outside-eu.ts)
+  const outside = await outsideEuRefusalStrict(db, meeting.company_id, "ai").catch(() => undefined);
+  if (outside === undefined) return retry("The company's settings couldn't be read. Trying again later.");
+  if (outside) return finish("skipped", outside);
   const files = companyFiles(d, meeting.company_id, meeting.tier);
   const u = downloadUrl(f.source_url);
   if (!u) return finish("skipped", "Not a download address we fetch.");
@@ -737,6 +742,9 @@ async function summarizeOne(d: MeetEventDeps, f: any): Promise<unknown> {
   const meeting = await db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(f.meeting_id).first<MeetingRow>();
   if (!meeting) return finish("skipped", "The meeting is gone.");
   const sessionId = String(f.session_id || "");
+  const outside = await outsideEuRefusalStrict(db, meeting.company_id, "ai").catch(() => undefined);
+  if (outside === undefined) return retry("The company's settings couldn't be read. Trying again later.");
+  if (outside) return finish("skipped", outside);
   const files = companyFiles(d, meeting.company_id, meeting.tier);
   if (!files) return retry("Files aren't available right now.");
   const transcript = await sessionTranscript(d, meeting, sessionId);

@@ -26,7 +26,7 @@ import { wasTextBefore } from "../files/image-types";
 import { FILE_CACHE_FRONT, fileTag, notModified } from "./file-tag";
 import { nearFile, nearOn } from "./app-copies";
 import type { AppEnv } from "./app-serve";
-import { companyDo } from "../../platform/company-region";
+import { companyDo, type CompanyRegion } from "../../platform/company-region";
 import { regionEnv } from "../../platform/region-files";
 
 export type NotFoundHandling = "none" | "404-page" | "single-page-application";
@@ -145,6 +145,9 @@ export interface AssetsBinding extends AssetsSetting {
 export interface AppAssetsProps extends AssetsBinding {
   companyId: string;
   env: AppEnv;
+  /** The company's region (HostSpec, the record): copies near visitors
+   *  only for null (app-copies.ts nearOn) */
+  region?: CompanyRegion | null;
 }
 
 /** Files read through env.ASSETS, kept per isolate (a version's files never
@@ -197,7 +200,7 @@ export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
       const control = companyDo(this.env, p.companyId) as unknown as FileSource;
       const path = file;
       const far = () => control.appEdgeFile(p.filesId, path);
-      content = await (nearOn(this.env, p.companyId) ? nearFile(this.env, p.env, p.companyId, p.filesId, path, far, (q) => this.ctx.waitUntil(q)) : far());
+      content = await (nearOn(this.env, p.companyId, p.region) ? nearFile(this.env, p.env, p.companyId, p.filesId, path, far, (q) => this.ctx.waitUntil(q)) : far());
       if (content === null) return new Response(null, { status: 404 });
       remember(key, content);
     }

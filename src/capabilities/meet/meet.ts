@@ -42,6 +42,7 @@ import { capDay, reserveDailyLimit } from "../../platform/caps";
 import { meetPriceText, MEET_MARKUP_BPS } from "../../platform/usage";
 import { ScopedFiles, FilesError } from "../files/files";
 import { regionEnv } from "../../platform/region-files";
+import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 
 declare module "../../platform/types" {
   interface Env {
@@ -952,6 +953,20 @@ export class MeetProxy {
     return data && typeof data === "object" ? { ...data, name } : data;
   }
 
+  /** Live captions (permissions.transcription_enabled) are RealtimeKit's
+   *  speech to text, run by Cloudflare outside the EU: in an EU company only
+   *  after the founder's yes (outside-eu.ts). Unread: refused too. */
+  private async captionsAllowed(preset: unknown) {
+    if ((preset as any)?.permissions?.transcription_enabled !== true) return;
+    let no: string | null;
+    try {
+      no = await outsideEuRefusalStrict(this.d.db, this.c.companyId, "ai");
+    } catch {
+      throw new MeetError(503, "Live captions: the company's settings couldn't be read. Try again in a minute.");
+    }
+    if (no) throw new MeetError(403, `${no} Live captions are speech to text, run by Cloudflare.`);
+  }
+
   async getPreset(name: unknown) {
     const own = await this.ownPreset(name);
     if (own) return this.renameOut(rtkData(await this.rtk()("GET", `/presets/${own.id}`), "The preset"), own.name);
@@ -973,6 +988,7 @@ export class MeetProxy {
     if (why) throw new MeetError(400, why);
     const extra = Object.keys(preset).filter((k) => !["config", "permissions", "ui"].includes(k));
     if (extra.length) throw new MeetError(400, `${extra[0]} isn't allowed in a preset: config, permissions, ui.`);
+    await this.captionsAllowed(preset);
     const n = await this.d.db.prepare("SELECT COUNT(*) AS n FROM meet_preset WHERE company_id = ? AND env = ?").bind(this.c.companyId, this.c.env).first<{ n: number }>();
     if ((Number(n?.n) || 0) >= MEET_LIMITS.ownPresets) throw new MeetError(429, `The company has ${MEET_LIMITS.ownPresets} presets, the most: delete one first.`);
     if (await this.d.db.prepare("SELECT 1 AS x FROM meet_preset WHERE company_id = ? AND env = ? AND name = ?").bind(this.c.companyId, this.c.env, name).first()) throw new MeetError(409, `The preset "${name}" exists: updatePreset changes it.`);
@@ -992,6 +1008,7 @@ export class MeetProxy {
     if (extra.length) throw new MeetError(400, `${extra[0]} isn't allowed in a preset: config, permissions, ui.`);
     const why = presetBlockReason(patch);
     if (why) throw new MeetError(400, why);
+    await this.captionsAllowed(patch);
     const data = rtkData(await this.rtk()("PATCH", `/presets/${own.id}`, patch), "Updating the preset");
     const t = (patch as any).permissions?.transcription_enabled;
     if (typeof t === "boolean") await this.d.db.prepare("UPDATE meet_preset SET captions = ? WHERE preset_id = ?").bind(t ? 1 : 0, own.id).run();

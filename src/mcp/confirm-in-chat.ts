@@ -60,6 +60,12 @@ import { invitePage, transferPage } from "./mcp-members";
 import { socialsInChat } from "../platform/start-flow";
 import type { McpCallAnswer, McpCaller } from "./mcp-tools";
 import { companyDo } from "../platform/company-region";
+import { OUTSIDE_EU_LEAVES, isOutsideEuRefusal, outsideEuPath, outsideEuState } from "../platform/outside-eu";
+import { afterOutsideEuChange, setOutsideEu } from "../platform/outside-eu-page";
+
+/** Our own tools that refuse in an EU company with the link to the founder's
+ *  yes (outside-eu.ts; internal names): a code for it beside the link */
+const OUTSIDE_EU_TOOLS = ["phone", "phoneNumber", "createRepo", "importRepo", "commitFolder", "repoPushLink", "readFile"];
 
 // ---------- The actions ----------
 
@@ -82,7 +88,9 @@ type Act =
   | { k: "topup"; cents: number; session: string }
   | { k: "domain"; company: string; domain: string; years: number; cents: number }
   | { k: "phone"; company: string; args: Record<string, string>; cents: number }
-  | { k: "repo"; company: string; repo: string };
+  | { k: "repo"; company: string; repo: string }
+  // An EU company's services outside the EU (outside-eu.ts): the owner's yes
+  | { k: "outsideEu"; company: string };
 
 interface Who {
   id: string;
@@ -276,6 +284,15 @@ async function look(x: X, a: Act): Promise<Look | null> {
       const c = await companyWithRole<{ id: string; name: string; slug: string }>(env.DB, a.company, who.id, "admin", "c.id, c.name, c.slug");
       return c && { company: c.id, shown: `Make the repo ${a.repo} public: anyone can read and copy all of ${flat(c.name)}'s documents, with their whole history.` };
     }
+    case "outsideEu": {
+      const c = await ownCompany(x, a.company);
+      const s = c ? await outsideEuState(env.DB, c.id) : null;
+      if (!c || !s?.eu || s.on) return null;
+      return {
+        company: c.id,
+        shown: [`Allow services outside the EU for ${flat(c.name)}, which keeps its data in the EU. Then these work, and send data outside the EU:`, ...Object.values(OUTSIDE_EU_LEAVES).map((l) => `- ${l.name}: ${l.leaves}`)].join("\n")
+      };
+    }
   }
   return null;
 }
@@ -372,6 +389,14 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
       const r = fieldsOf(out);
       return r?.bought ? { ok: true, text: `${r.bought} is bought for ${r.charged}. ${r.note}` } : { ok: false, text: String(r?.error || "Nothing was bought.") };
     }
+    case "outsideEu": {
+      const c = await ownCompany(x, a.company);
+      if (!c) return { ok: false, text: "The founder isn't this company's owner any more. Nothing changed." };
+      const out = await setOutsideEu(env.DB, c.id, true, { kind: "user", userId: who.id, label: who.email, via: "chat" });
+      if ("error" in out) return { ok: false, text: out.error };
+      if (out.changed) await afterOutsideEuChange(env, x.ctx, c.id, out.on);
+      return out.on ? { ok: true, text: `Services outside the EU are on for ${flat(c.name)}: try the call again.` } : { ok: false, text: "Nothing changed." };
+    }
     case "repo": {
       const c = await companyWithRole<{ id: string; slug: string }>(env.DB, a.company, who.id, "admin", "c.id, c.slug");
       const out = c ? await makeRepoPublic(env, c, a.repo, { userId: who.id, email: who.email }) : { ok: false, error: "The founder isn't in this company any more." };
@@ -405,7 +430,7 @@ const LINKS: { k: "approve" | "wallet" | "secret"; tools: string[]; token: RegEx
   { k: "wallet", tools: ["setWalletCap", "autoRecharge"], token: /\/mcp\/wallet\/(opwl_[A-Za-z0-9_-]{43})/g, hash: (t) => walletLinkHash(t) },
   { k: "secret", tools: ["uploadSecretLink"], token: /\/mcp\/secret\/(opsl_[A-Za-z0-9_-]{43})/g, hash: (t) => secretLinkHash(t) }
 ];
-const OWN = ["wallet", "topUpLink", "checkDomain", "phoneNumber", "setRepoPublic"];
+const OWN = ["wallet", "topUpLink", "checkDomain", "phoneNumber", "setRepoPublic", ...OUTSIDE_EU_TOOLS];
 
 /** The actions an answer left for the founder. */
 async function actsOf(tool: string, args: Record<string, any>, answer: Extract<McpCallAnswer, { content: unknown }>, company: string | null): Promise<Act[]> {
@@ -432,6 +457,8 @@ async function actsOf(tool: string, args: Record<string, any>, answer: Extract<M
     return over && "domain" in name ? [{ k: "domain", company, domain: name.domain, years: Number(args.years ?? 1), cents: cents(over[1]) }] : [];
   }
   const error = String(v.error || "");
+  // Refused in an EU company: the founder's yes to services outside the EU (outside-eu.ts)
+  if (OUTSIDE_EU_TOOLS.includes(tool) && isOutsideEuRefusal(error) && error.includes(outsideEuPath(company))) return [{ k: "outsideEu", company }];
   if (tool === "phoneNumber") {
     const over = args.action === "buy" ? error.match(OVER_PURCHASE_LIMIT) : null;
     const keep = ["number", "type", "app", "addressSid", "bundleSid"].filter((k) => typeof args[k] === "string" && args[k]);
@@ -511,7 +538,8 @@ const CHECK: Record<Act["k"], string> = {
   transfer: "listCompanies",
   domain: "domains",
   phone: "phone",
-  repo: "listRepos"
+  repo: "listRepos",
+  outsideEu: "the call that was refused (try it again)"
 };
 /** A code used before: by a call whose answer got lost, maybe. */
 const usedUp = (k: Act["k"], at: number) =>

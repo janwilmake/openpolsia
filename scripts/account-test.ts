@@ -26,7 +26,8 @@ import worker from "../src/worker";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
-import { EXPORT_DOWNLOADS, EXPORTS_PER_DAY, accountStripe, buildExport, deleteAccount, deletionPlan, exportPrefix, finishAccountDeletions, refundClosedWallets, walletRefundPlan } from "../src/platform/account";
+import { EXPORT_DOWNLOADS, EXPORTS_PER_DAY, accountStripe, buildExport, deleteAccount, deletionPlan, exportPrefix, finishAccountDeletions, handleExportDownload, pruneAccountLinks, refundClosedWallets, requestExport, walletRefundPlan } from "../src/platform/account";
+import { regionEnv } from "../src/platform/region-files";
 import { WALLET_REFUND_DELAY_MS } from "../src/capabilities/payments/credit-lots";
 import { fileObjects } from "./file-index-fakes";
 
@@ -364,6 +365,31 @@ await test("the download link: a wrong or expired token, and at most a few downl
   run(`UPDATE account_export SET downloads = 0, expires_at = ?`, Date.now() - 1);
   assert.equal((await call(exportLink, mine)).status, 410, "expired");
   run(`UPDATE account_export SET expires_at = ?`, Date.now() + 86400_000);
+});
+
+await test("with an EU bucket: every export is in it (not only an EU company's); one from before in the default is still downloaded, and pruned in both", async () => {
+  const bucketOf = (m: Map<string, string>) => ({
+    put: async (k: string, v: string) => void m.set(k, String(v)),
+    get: async (k: string) => (m.has(k) ? { body: m.get(k)!, size: m.get(k)!.length } : null),
+    delete: async (ks: string | string[]) => void [ks].flat().forEach((k) => m.delete(k))
+  });
+  const def = new Map<string, string>(), eu = new Map<string, string>();
+  const routed = regionEnv({ ...env, FILES: bucketOf(def), FILES_EU: bucketOf(eu) });
+  assert.equal((await requestExport(routed, "u2", ORIGIN)).ok, true);
+  const key = [...eu.keys()][0];
+  assert.ok(key?.startsWith(await exportPrefix("u2")), "in the EU bucket");
+  assert.equal(def.size, 0);
+  const link = linkIn(lastMailTo("dave@example.com").text, "/account/export/")!;
+  const download = () => handleExportDownload(new Request(link), routed, new URL(link), "u2");
+  assert.equal((await download()).status, 200);
+  // One from before: in the default bucket
+  def.set(key, eu.get(key)!);
+  eu.delete(key);
+  assert.equal(await (await download()).text(), def.get(key));
+  eu.set(key, "copy");
+  run(`UPDATE account_export SET expires_at = 0 WHERE user_id = 'u2'`);
+  await pruneAccountLinks(routed);
+  assert.deepEqual([def.size, eu.size, q(`SELECT COUNT(*) AS n FROM account_export WHERE user_id = 'u2'`)[0].n], [0, 0, 0]);
 });
 
 await test("exports a day: limited", async () => {

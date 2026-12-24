@@ -27,7 +27,7 @@ import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
-import { NOT_HELD_BY_OTHER_SQL, SLUG_RENAMES_PER_DAY, dropOwnHold, holdCurrentSlug, slugHeldByOther, slugSuggestions } from "../../platform/slug-hold";
+import { NOT_HELD_BY_OTHER_SQL, SLUG_RENAMES_PER_DAY, dropOwnHold, giveBackHold, holdCurrentSlug, ownDeletedHold, slugHeldByOther, slugSuggestions, takeOverHold, type DeletedHold } from "../../platform/slug-hold";
 import { validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { analyticsSummary, recentTotals } from "../../capabilities/analytics/analytics-summary";
 import { wrapUntrusted } from "../../platform/cards";
@@ -49,6 +49,17 @@ import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readConte
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
+import { OUTSIDE_EU_LEAVES, outsideEuLink, outsideEuState } from "../../platform/outside-eu";
+
+/** whoami in an EU company: its services outside the EU, off until the
+ *  founder's yes (outside-eu.ts), and where they say it */
+async function outsideEuLine(db: D1Database, companyId: string): Promise<string> {
+  // Not the founder's own AI (this one): it works on the company as ever
+  const names = `AI models inside apps and our services, ${OUTSIDE_EU_LEAVES.phone.name.toLowerCase()}, ${OUTSIDE_EU_LEAVES.repos.name}`;
+  const s = await outsideEuState(db, companyId).catch(() => null);
+  if (!s) return `${names}: not known just now`;
+  return s.on ? `${names}: on (the founder allowed them on ${String(s.at).slice(0, 10)}); they send data outside the EU` : `${names}: off, as they send data outside the EU; only the founder allows them, signed in: ${outsideEuLink(s, companyId)}`;
+}
 import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
 import { stopOldForms } from "../../platform/old-forms-gate";
 import { switchedOff } from "../../platform/subprocessor-list";
@@ -523,6 +534,8 @@ export function companyInfoTools(ctx: ToolContext) {
         }
 
         // Validate and check slug uniqueness
+        // (a slug held for a deleted company of the owner's: theirs to give here)
+        let handover: DeletedHold | null = null;
         if (slug) {
           const sanitized = toSlug(slug, MAX_CHOSEN_SLUG_LENGTH);
           if (sanitized !== slug || !isValidSlug(slug)) {
@@ -543,7 +556,16 @@ export function companyInfoTools(ctx: ToolContext) {
           // the year (slug-hold.ts). The answer names no other company's slug:
           // suggestions made from the requested one only
           const existing = await ctx.db.prepare(`SELECT 1 FROM "company" WHERE slug = ? AND id != ?`).bind(slug, ctx.companyId).first();
-          if (existing || (await slugHeldByOther(ctx.db, slug, ctx.companyId))) return slugTaken(slug);
+          if (existing) return slugTaken(slug);
+          if (await slugHeldByOther(ctx.db, slug, ctx.companyId)) {
+            // ... except a deleted company's, to its owner, for a company they
+            // own too (everything moved into a new one): their own connection,
+            // not an app's, not a team admin's (slug-hold.ts ownDeletedHold)
+            const m = ctx.mcp;
+            const owner = m?.userId && (m.role ?? "owner") === "owner" && !m.app && (!m.ownerId || m.ownerId === m.userId) ? m.userId : null;
+            handover = owner ? await ownDeletedHold(ctx.db, slug, ctx.companyId, owner) : null;
+            if (!handover) return slugTaken(slug);
+          }
         }
         if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()), ...(await applyPlacement()), ...(await applyContext()) };
 
@@ -578,6 +600,9 @@ export function companyInfoTools(ctx: ToolContext) {
             return { error: `The slug was changed ${paidCeiling(SLUG_RENAMES_PER_DAY, paid)} times today. Try again tomorrow (UTC).${paid ? "" : payLifts(null, false, true)}` };
           }
           await holdCurrentSlug(ctx.db, ctx.companyId, "rename");
+          // The deleted company's hold becomes this company's, checked again
+          // in the same statement; the rename below then may take it
+          if (handover && !(await takeOverHold(ctx.db, slug, handover.companyId, ctx.companyId, ctx.mcp?.userId ?? ""))) return slugTaken(slug);
         }
         const at = new Date().toISOString();
         const changed = await ctx.db
@@ -588,7 +613,10 @@ export function companyInfoTools(ctx: ToolContext) {
             if (slug && /UNIQUE|constraint/i.test(String(e))) return null;
             throw e;
           });
-        if (slug && !changed?.meta?.changes) return slugTaken(slug);
+        if (slug && !changed?.meta?.changes) {
+          if (handover) await giveBackHold(ctx.db, slug, handover, ctx.companyId);
+          return slugTaken(slug);
+        }
         if (slug) await dropOwnHold(ctx.db, slug, ctx.companyId);
 
         // Update DO-stored metadata and context
@@ -609,6 +637,15 @@ export function companyInfoTools(ctx: ToolContext) {
           companyId: ctx.companyId,
           name: name || ctx.companyName,
           slug: slug || ctx.companySlug,
+          ...(handover
+            ? {
+                slugFrom: {
+                  // (its name could be set by its team: data)
+                  deletedCompany: handover.name ? wrapUntrusted("the deleted company's name", handover.name) : null,
+                  note: `This slug was held for your deleted company (deletedCompany): it is this company's now, with its email and web addresses.${handover.name ? " Restored from the trash, that company gets a new slug." : ""} Mail to ${slug}@ (also ${slug}+social@, where the old company's social accounts get password resets) now reaches this company's team, which may not be the old company's.`
+                }
+              }
+            : {}),
           description: description || undefined,
           ...(postal ? { postalAddress: postal } : {}),
           ...identityOut,
@@ -692,7 +729,7 @@ export function whoamiTool(ctx: ToolContext) {
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
         ...(timeZone ? { timeZone } : {}),
         // An EU company (research/eu-region.md), for the compliance-pack skill
-        ...(apps?.region === "eu" ? { region: "EU: this company's own data, app databases and files are stored only in the EU" } : {}),
+        ...(apps?.region === "eu" ? { region: "EU: this company's own data, app databases and files are stored only in the EU", outsideEu: await outsideEuLine(ctx.db, ctx.companyId) } : {}),
         stage,
         // What it is, its stage, KPIs and this week's momentum (company-context.ts)
         context: contextShown(context.get(ctx.companyId)),

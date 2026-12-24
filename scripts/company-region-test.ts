@@ -44,7 +44,7 @@ import {
   resetCompanyRegions
 } from "../src/platform/company-region";
 import { newCompanyObject, regionForPlace } from "../src/platform/company-place";
-import { companyOfR2Key, filesEverywhere, regionEnv } from "../src/platform/region-files";
+import { companyOfR2Key, exportsBucket, filesEverywhere, regionEnv } from "../src/platform/region-files";
 import { createCompanyRecord } from "../src/platform/companies";
 import { deleteFilesUnder } from "../src/capabilities/files/files";
 import { hostStub } from "../src/capabilities/hosting/app-host";
@@ -876,6 +876,20 @@ await test("env.FILES after regionEnv: each key in its company's bucket, deletes
   await assert.rejects(env.FILES.put("d/files/c.txt", "C"), CompanyMovingError);
   assert.deepEqual(filesEverywhere(env.FILES), [def.b, eu.b]);
   assert.deepEqual(filesEverywhere(def.b), [def.b]);
+});
+
+await test("account exports: the EU bucket for every account (exportsBucket); env.FILES routes them to the default, where those from before are; filesEverywhere sees both", async () => {
+  resetCompanyRegions();
+  const w = world();
+  const def = bucket("default"), eu = bucket("eu");
+  const env = regionEnv({ DB: w.DB, FILES: def.b, FILES_EU: eu.b } as any);
+  assert.equal(exportsBucket(env.FILES), eu.b);
+  assert.equal(exportsBucket(def.b), def.b, "not routed (tests, a Worker without FILES_EU): as it is");
+  await exportsBucket(env.FILES).put("account-exports/h/new.json", "N");
+  def.b.objects.set("account-exports/h/old.json", "O");
+  assert.deepEqual([[...eu.b.objects.keys()], [...def.b.objects.keys()]], [["account-exports/h/new.json"], ["account-exports/h/old.json"]]);
+  assert.equal(await (await env.FILES.get("account-exports/h/old.json"))!.text(), "O");
+  assert.deepEqual(filesEverywhere(env.FILES), [def.b, eu.b]);
 });
 
 await test("a deleted EU company's folder (its row gone) is emptied in both buckets", async () => {
