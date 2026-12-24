@@ -263,7 +263,7 @@ ${hero({
   h1: k.h1,
   bullets: k.bullets,
   ctas: `<a class="btn btn-w" href="/agents">${icon("grid")}Add to your AI</a><a class="btn btn-o" href="/pricing">Pricing${icon("arrow")}</a>`,
-  hint: "Free to start. Works in Claude, ChatGPT, Cursor and every other client on the agents page.",
+  hint: "Free to start. Works in Claude, Grok Bot, ChatGPT and every other client on the agents page.",
   visual: heroMock({ client: "Your AI", logo: { mono: ["AI", "#2f5d46"] }, ui: OUR_UI, ask: k.mock.ask, rows, floats })
 })}
 ${section({
@@ -285,22 +285,39 @@ ${section({ h2: "Everything else a company gets", body: capStrip() })}
   return page({ path: k.path, title: k.title, description: k.description, body, footer: FOOTER, ld: [appLd(k.path, k.description), faqLd(faq)] });
 }
 
-/** /agents: every client as a card and in one table */
+/** /agents' first three: the AIs we optimise for, in /start's order
+ *  (first-run.ts INTERVIEW_AIS, then ChatGPT; pages/first-run-pages.ts
+ *  interviewPageHTML). ChatGPT can't connect yet (first-run.ts CHATGPT_PATH:
+ *  in review), so its card says so and goes to its guide. */
+const TOP_AIS: { ref: string; line: string; tag?: string; cta: (c: ClientGuide) => string }[] = [
+  {
+    ref: "claude",
+    line: "Web, desktop and phone. Its free plan works too.",
+    cta: (c) => `<a class="btn btn-ink" href="${c.add!.href}" target="_blank" rel="noopener">${c.add!.label}</a><a class="gl" href="${c.path}">Steps</a>`
+  },
+  { ref: "grok-bot", line: "Runs on a schedule, also while you're away.", cta: (c) => `<a class="btn btn-ink" href="${c.path}">Add to ${c.name}</a>` },
+  { ref: "chatgpt", tag: "In review", line: "Not in ChatGPT yet. Business, Enterprise or Edu: add it yourself.", cta: (c) => `<a class="btn btn-line" href="${c.path}">Steps${icon("arrow")}</a>` }
+];
+const TOP_CSS = `
+.top3{margin-top:32px}
+.top3.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media (max-width:680px){.top3.g3{grid-template-columns:1fr}}
+.top3 .btn-ink{color:var(--paper)}.top3 .btn-line{color:var(--ink)}
+.top3 .card{display:flex;flex-direction:column;gap:14px;padding:28px}
+.top3 .tile{width:64px;height:64px;border-radius:17px}.top3 .tile .logo{width:34px;height:34px}
+.top3 h2{font-size:28px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.top3 p{font-size:16px;flex:1}
+.top3 .acts{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.top3 .gl{color:var(--forest);font-weight:600}
+`;
+
+/** /agents: the three AIs we optimise for as big cards, every other client
+ *  as a logo and its name below */
 function agentsPage(): string {
   const n = CLIENTS.length;
-  // One tile per logo (Claude, Claude Code and Cowork share one)
-  const seen = new Set<string>();
-  const ring = CLIENTS.filter((c) => {
-    const key = JSON.stringify(c.logo);
-    return !seen.has(key) && !!seen.add(key);
-  })
-    .slice(0, 14)
-    .map((c, i, a) => {
-      const t = (i / a.length) * Math.PI * 2 - Math.PI / 2;
-      const r = i % 2 ? 36 : 46;
-      return `<span class="fl" style="left:${(50 + r * Math.cos(t)).toFixed(1)}%;top:${(50 + r * Math.sin(t)).toFixed(1)}%;--d:${4 + (i % 3)}s;--dl:-${(i * 0.6).toFixed(1)}s" title="${c.name}">${logo(c.logo)}</span>`;
-    })
-    .join("");
+  const top = TOP_AIS.map((t) => ({ ...t, c: CLIENTS.find((c) => c.ref === t.ref)! }));
+  const rest = CLIENTS.filter((c) => !top.some((t) => t.c === c));
+  const names = top.map((t) => t.c.name).join(", ");
   const faq: [string, string][] = [
     ["Do I need an account per AI?", "No. Each client signs in with the same Google account and reaches the same companies."],
     ["Which clients show the views?", `The overview and approvals views (MCP Apps) show in ${CLIENTS.filter((c) => c.apps === "yes").map((c) => c.name).join(", ")}; partly in ${CLIENTS.filter((c) => c.apps === "part").map((c) => c.name).join(", ")}. Elsewhere the same answers come as text.`],
@@ -308,43 +325,33 @@ function agentsPage(): string {
     ["Can I use two clients at once?", "Yes. Claude in the browser and Cursor on your laptop work on the same company."]
   ];
   const body = `
-${hero({
-  colors: ["#9ad3b4", "#2f5d46", "#0b1711"],
-  chip: `<span class="us">${MARK}OpenPolsia for AI agents</span>`,
-  h1: "Add OpenPolsia to the AI you already use",
-  // The answer first: AI search indexes keep the h1 and about 200 characters
-  lead: `OpenPolsia is one connector for Claude, ChatGPT and ${n - 2} other AIs. Your AI builds your website, puts it on your domain, sets up its email and takes payments through Stripe.`,
-  bullets: [`${n} guides: chat apps, coding agents, terminals`, "One URL, OAuth sign-in, no API keys", "The same companies in every client"],
-  ctas: `${copyCta(MCP_URL)}<a class="btn btn-o" href="#clients">Pick your AI${icon("arrow")}</a>`,
-  hint: "Free to start. Streamable HTTP with OAuth.",
-  visual: `<div class="visual cloud" aria-hidden="true"><div class="cloud-core">${MARK}</div>${ring}</div>`
-})}
-${section({ id: "clients", h2: "Pick your AI", body: logoGrid(CLIENTS) })}
-${section({
-  h2: "All clients, side by side",
-  body: `<div class="tbl"><div class="tbl-scroll"><table><tr><th>Client</th><th>Made by</th><th>How it connects</th><th>Sign-in</th><th>Views</th><th>Guide</th></tr>${CLIENTS.map(
-    (c) => `<tr><td><span class="cli">${tile(c.logo, c.name)}${c.name}</span></td><td>${c.maker}</td><td>${c.connects}</td><td>${c.auth}</td><td>${supportBadge(c.apps)}</td><td><a href="${c.path}">${c.name} guide</a></td></tr>`
-  ).join("")}</table></div></div>`
-})}
+  <section class="sec"><div class="wrap">
+    <h1>Add OpenPolsia to your AI</h1>
+    <p class="sec-sub">One connector for ${names} and ${n - top.length} other AIs. Your AI builds your website, puts it on your domain, sets up its email and takes payments.</p>
+    <div class="grid g3 top3">${top
+      .map(
+        ({ c, line, tag, cta }) =>
+          `<div class="card">${tile(c.logo, c.name)}<h2>${c.name}${tag ? ` <span class="tag dim">${tag}</span>` : ""}</h2><p>${line}</p><div class="acts">${cta(c)}</div></div>`
+      )
+      .join("")}</div>
+  </div></section>
+${section({ id: "clients", h2: "Other AIs", body: logoGrid(rest) })}
 ${section({
   h2: "Any other MCP client",
   sub: "Streamable HTTP with OAuth, at one URL.",
-  body: `<div class="howto"><div class="card"><h3>The server URL</h3>${copyBox("MCP server", MCP_URL)}<p class="note">${ONE_LINER}</p></div><div class="card"><h3>What the client needs</h3><ul><li>A remote MCP server by URL (Streamable HTTP)</li><li>OAuth sign-in: dynamic client registration or a Client ID Metadata Document</li><li>A browser for the sign-in</li></ul></div></div>`
+  body: `<div class="howto"><div class="card"><h3>The server URL</h3>${copyBox("MCP server", MCP_URL)}</div><div class="card"><h3>What the client needs</h3><ul><li>A remote MCP server by URL (Streamable HTTP)</li><li>OAuth sign-in: dynamic client registration or a Client ID Metadata Document</li><li>A browser for the sign-in</li></ul></div></div>`
 })}
-${section({ h2: "What every client gets", body: capStrip() })}
 ${section({ h2: "Questions", body: faqBlock(faq) })}
-${section({
-  h2: "Compare",
-  body: `<div class="grid g2"><a class="cap" href="/alternatives/polsia"><span class="cap-ic">${icon("arrow")}</span><span><b>Polsia alternative</b><small>Your AI drives, open source</small></span></a><a class="cap" href="/alternatives"><span class="cap-ic">${icon("arrow")}</span><span><b>All alternatives</b><small>Each one side by side with OpenPolsia</small></span></a></div>`
-})}
   <div class="wrap"><p class="legal">Client names and logos are their owners' trademarks, shown only to say OpenPolsia works with them. OpenPolsia is not affiliated with or endorsed by them.</p></div>`;
+  const listed = [...top.map((t) => t.c), ...rest];
   return page({
     path: "/agents",
-    title: "OpenPolsia in your AI: Claude, ChatGPT, Cursor, Copilot and more",
-    description: `How to add OpenPolsia to ${CLIENTS.slice(0, 6).map((c) => c.name).join(", ")} and ${n - 6} more AI clients. One connector for your website, email, domain and Stripe.`,
+    title: `OpenPolsia in your AI: ${names} and more`,
+    description: `How to add OpenPolsia to ${names} and ${n - top.length} more AI clients. One connector for your website, email, domain and Stripe.`,
     body,
     footer: FOOTER,
-    ld: [appLd("/agents", ONE_LINER), { "@type": "ItemList", itemListElement: CLIENTS.map((c, i) => ({ "@type": "ListItem", position: i + 1, name: `OpenPolsia for ${c.name}`, url: `${SITE}${c.path}` })) }, faqLd(faq)]
+    css: TOP_CSS,
+    ld: [appLd("/agents", ONE_LINER), { "@type": "ItemList", itemListElement: listed.map((c, i) => ({ "@type": "ListItem", position: i + 1, name: `OpenPolsia for ${c.name}`, url: `${SITE}${c.path}` })) }, faqLd(faq)]
   });
 }
 
@@ -361,7 +368,7 @@ function featuresPage(): string {
       <li>Traffic rules: block bots by header, user agent, country, path or IP, before your app runs. <a href="/website">Website</a></li>
       <li>Moves: an app and its data to another company, big ones in the background. <a href="/website">Website</a></li>
     </ul></div>
-    <p class="note">In Claude, ChatGPT, Cursor and more: <a href="/agents">all AI clients</a>. Every tool: <a href="/docs">docs</a>.</p>
+    <p class="note">In Claude, Grok Bot, ChatGPT and more: <a href="/agents">all AI clients</a>. Every tool: <a href="/docs">docs</a>.</p>
   </div></section>`;
   const description = "What OpenPolsia gives your AI: website and apps, email, a newsletter, your own domain, Stripe payments, social posts and booking.";
   return page({ path: "/features", title: "What OpenPolsia gives your AI: website, email, domain, Stripe, social", description, body, footer: FOOTER, ld: [appLd("/features", description)] });
