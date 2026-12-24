@@ -4117,6 +4117,44 @@ await test("updateCompany slug: one held for a deleted company goes to its owner
     main.exec(`UPDATE "company" SET slug = 'acme' WHERE id = 'c1'`);
   }
 });
+await test("updateCompany slug: the 16-character slug we made for a deleted company (name 11 + '-' + 4) goes to its owner's new company too; one that long otherwise stays refused (choose at most 15), also for another user's deleted one (security review)", async () => {
+  freshMinute();
+  const later = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  const year = new Date(Date.now() + 300 * 86_400_000).toISOString();
+  for (const [id, user, slug] of [["d3", "u1", "a-kitchen-t-95b6"], ["d4", "u2", "brunabaudel-d3a4"]]) {
+    main.prepare(`INSERT INTO company_trash (company_id, user_id, name, company, again, deleted_at, purge_at) VALUES (?, ?, 'Old', ?, '[]', ?, ?)`).run(id, user, JSON.stringify({ id, user_id: user, name: "Old", slug }), now, later);
+    main.prepare(`INSERT INTO slug_hold (slug, company_id, reason, held_until, created_at, owner_id) VALUES (?, ?, 'deleted', ?, ?, ?)`).run(slug, id, year, now, user);
+  }
+  const body = (r: any) => JSON.parse(r.result.content[0].text);
+  try {
+    // 16 characters, nobody's: still too long to choose
+    assert.match(body(await callTool(build.access_token, "updateCompany", { slug: "brand-new-name-x" })).error, /Invalid slug.*at most 15 chars/);
+    // Another user's deleted company's 16-character slug: the same refusal, nothing said about it
+    const theirs = await callTool(build.access_token, "updateCompany", { slug: "brunabaudel-d3a4" });
+    assert.match(body(theirs).error, /Invalid slug/);
+    assert.doesNotMatch(theirs.result.content[0].text, /deleted|Old/);
+    // A team admin of c1 (u2) for u1's deleted one: refused
+    main.prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`).run(now);
+    const u2 = await rawConnect(await sessionCookie("u2"));
+    assert.match(body(await callTool(u2.access_token, "updateCompany", { company: "c1", slug: "a-kitchen-t-95b6" })).error, /Invalid slug|already taken/);
+    main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
+    // The owner, their own deleted company's: c1 has it now, the hold goes
+    const took = await callTool(build.access_token, "updateCompany", { slug: "a-kitchen-t-95b6" });
+    assert.equal(took.result.isError, false, took.result.content[0].text);
+    assert.equal(body(took).slug, "a-kitchen-t-95b6");
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "a-kitchen-t-95b6");
+    assert.deepEqual(q(`SELECT slug FROM slug_hold WHERE company_id = 'd3'`), []);
+    // Asking for the slug it has now: no change, no refusal
+    assert.equal(body(await callTool(build.access_token, "updateCompany", { slug: "a-kitchen-t-95b6" })).updated, true);
+  } finally {
+    main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
+    main.exec(`DELETE FROM company_trash WHERE company_id IN ('d3', 'd4')`);
+    main.exec(`DELETE FROM daily_cap WHERE kind = 'slug_rename:c1'`);
+    main.exec(`DELETE FROM slug_hold`);
+    main.exec(`UPDATE "company" SET slug = 'acme' WHERE id = 'c1'`);
+  }
+});
 
 await test("connecting without a company: Allow at once, as for everyone, in English; nothing asked or stored about a first company; a question's step on Allow's form only cancels", async () => {
   const first = await consentPageOf(five);
