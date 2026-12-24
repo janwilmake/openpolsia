@@ -130,7 +130,7 @@ export async function runCompanyMove(env: Env, state: Mover, a: Record<string, a
   if (a.dryRun === true) {
     const plan = await planOf(c, true);
     if (isErr(plan)) return fail(plan.error);
-    return answer({ dryRun: true, kind: "company", from: from.slug, to: to.slug, ...plan, next: plan.blocked ? "Clear the blockers first (each says how), then ask for the plan again." : plan.unchecked ? "Dry-run each step with checked: false first (its args with dryRun: true); then run each step's args in order (an app in the background: the same call again until it says moved), then the last step, again until done: true." : "Run each step's args in order (each app's own dryRun first is fine; an app in the background: the same call again until it says moved). Then the last step, again until done: true." });
+    return answer({ dryRun: true, kind: "company", from: from.slug, to: to.slug, ...plan, next: plan.blocked ? "Clear the blockers first (each says how), then ask for the plan again." : plan.unchecked ? "Run each step's args in order; a step with checked: false: its own dryRun (its args with dryRun: true) right before you run it, once the steps before it are done (an app in the background: the same call again until it says moved). Then the last step, again until done: true." : "Run each step's args in order (each app's own dryRun first is fine; an app in the background: the same call again until it says moved). Then the last step, again until done: true." });
   }
   return runRest(c);
 }
@@ -254,8 +254,11 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     if (notes.length) step.note = notes.join(" ");
     if (blockers.length && dry) step.blockers = blockers;
     if (!blockers.length && r.state === "registered") {
-      // Without addresses on apps: the domain's own dry run (its email included); else its email's own check
-      if (!on.length) {
+      // With email: its email's own check (the domain's own dry run would
+      // want the apps its mail goes to in the target already, which earlier
+      // steps of this plan move); else, without addresses on apps, the
+      // domain's own dry run
+      if (!mailCheck && !on.length) {
         check(step, async () => {
           const d = await dryRun(step.args);
           if (d.error) (step.blockers ??= []).push(d.error);
@@ -299,7 +302,7 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     ...(before ? { left: before } : {}),
     steps,
     ...(blocked ? { blocked: true } : {}),
-    ...(unchecked ? { unchecked: `${unchecked} step${unchecked === 1 ? "" : "s"} (checked: false) not dry-run here: the plan's time ran out. Run each one's own dryRun before it.` } : {}),
+    ...(unchecked ? { unchecked: `${unchecked} step${unchecked === 1 ? "" : "s"} (checked: false) not dry-run here: the plan's time ran out. Run each one's own dryRun right before you run it, after the steps before it.` } : {}),
     carries,
     stays: await staysOf(c, (await settingsOf(c)).confirm, movingMail),
     ...(manual.length ? { manual } : {}),

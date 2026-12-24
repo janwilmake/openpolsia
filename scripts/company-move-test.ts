@@ -3432,6 +3432,28 @@ await test('kind "company" dryRun: the plan, in order (each app withDomains as n
   }
 });
 
+await test('kind "company" dryRun: an email-only domain whose mail goes to an app that an earlier step moves: its email\'s own check, no "isn\'t there" blocker (review of #909)', async () => {
+  const w = world();
+  try {
+    const now = new Date().toISOString();
+    await notesApp(w);
+    w.db.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_2', 'acme-help.example', 'c1', 'u1', 1, 'registered', 1000, 1000, 1300, '{}', ?, ?, ?)`).run(now, now, now);
+    w.db.prepare(`INSERT INTO mail_domain (company_id, domain, status, created_at) VALUES ('c1', 'acme-help.example', 'verified', ?)`).run(now);
+    w.db.prepare(`INSERT INTO mail_route (company_id, domain, local_part, action, app, created_at) VALUES ('c1', 'acme-help.example', 'support', 'app', 'notes', ?)`).run(now);
+    // beta may have email on its own domains (its owner's card, auto top-up on)
+    w.db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, created_at, updated_at) VALUES ('u1', 1, 'pm_test', ?, ?) ON CONFLICT(user_id) DO UPDATE SET auto_on = 1, payment_method_id = 'pm_test'`).run(now, now);
+    const dry = await moveCompany(w, { dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    const kinds = dry.body.steps.map((s: any) => s.args.kind);
+    assert.ok(kinds.indexOf("app") < kinds.indexOf("domain"), kinds.join());
+    const mail = dry.body.steps.find((s: any) => s.args.kind === "domain");
+    assert.match(mail.note, /email setup on acme-help\.example goes along/);
+    assert.doesNotMatch(JSON.stringify(mail.blockers ?? []), /isn't there|deploy it there first|send that mail to the inbox/);
+  } finally {
+    w.cleanup();
+  }
+});
+
 await test('kind "company" dryRun: a domain whose addresses move with their apps and that has email: its email\'s own check, the setup said to go along; many steps: their dry runs a few at a time, those not started in time checked: false', async () => {
   const w = world();
   const limits = { ...PLAN_LIMITS };
@@ -3460,9 +3482,10 @@ await test('kind "company" dryRun: a domain whose addresses move with their apps
     const late = await moveCompany(w, { dryRun: true });
     assert.equal(late.error, false, late.text);
     assert.deepEqual(late.body.steps.map((s: any) => s.checked), [false, false, false, undefined]);
-    assert.match(late.body.unchecked, /3 steps \(checked: false\) not dry-run here.*own dryRun before it/);
+    assert.match(late.body.unchecked, /3 steps \(checked: false\) not dry-run here.*own dryRun right before you run it, after the steps before it/);
     assert.equal(late.body.blocked, undefined);
-    assert.match(late.body.next, /Dry-run each step with checked: false first/);
+    assert.match(late.body.next, /checked: false: its own dryRun .* right before you run it, once the steps before it are done/);
+    assert.doesNotMatch(late.body.next, /first/);
     assert.equal(snapshot(w), before);
   } finally {
     Object.assign(PLAN_LIMITS, limits);
