@@ -2755,7 +2755,7 @@ await test("a user's first passkey: with the session only, emailed first with a 
   assert.equal((await call(`${ORIGIN}/approvals/passkey/auth/options`, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: "{}" })).status, 401);
 });
 
-await test("a key made up by a script on our other site: with a passkey on openpolsia.com none can be added on firmkit.ai with the session, so it approves nothing there; that site sends the founder to where theirs is; two first ones at once: one", async () => {
+await test("a key made up by a script on our other site: with a passkey on openpolsia.com none can be added on firmkit.ai with the session, so it approves nothing there; firmkit.ai asks for theirs (related origins), and says where it works for a browser that can't; two first ones at once: one", async () => {
   main.exec(`DELETE FROM account_passkey`);
   const cookie = await sessionCookie("u1");
   const AI = "https://firmkit.ai";
@@ -2770,9 +2770,13 @@ await test("a key made up by a script on our other site: with a passkey on openp
   assert.equal(r.status, 403);
   assert.equal(r.headers.get("set-cookie"), null);
   assert.deepEqual(q(`SELECT rp_id FROM account_passkey`), [{ rp_id: "openpolsia.com" }]);
-  assert.equal((await api("auth/options")).status, 400);
+  // A check on firmkit.ai asks for their own passkey only (openpolsia.com's rp id), never the made-up one
+  const asked = await (await api("auth/options")).json();
+  assert.equal(asked.options.rpId, "openpolsia.com");
+  assert.deepEqual(asked.options.allowCredentials.map((c: any) => c.id), ["testkey_u1"]);
   const there = await (await call(`${AI}/approvals/${wes}`, { headers: { cookie } })).text();
-  assert.ok(there.includes(`Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${wes}">approve there</a>`));
+  assert.match(there, /Verify it's you<\/a> first/);
+  assert.ok(there.includes(`<div class="box stepup-away" hidden>Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${wes}">approve there</a>.</div>`));
   const went = await call(`${AI}/approvals/${wes}`, { method: "POST", headers: sameSite(cookie), body: `decision=approve&seen=${await seenOf(cfRow(wes) as any)}` });
   assert.equal(went.status, 303);
   assert.equal(cfRow(wes).status, "pending");
@@ -2788,7 +2792,7 @@ await test("a key made up by a script on our other site: with a passkey on openp
   assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey`)[0].n, 1);
 });
 
-await test("one passkey for both sites: made for firmkit.ai on either, checked on both against the page's own origin; /.well-known/webauthn lists both; one from before works on its own host only; a browser without related origins gets this host's own or is told where to go", async () => {
+await test("one passkey for both sites: made for firmkit.ai on either, checked on both against the page's own origin; /.well-known/webauthn on each lists both; one from before works on both too, with its own rp id; a browser without related origins gets this host's own or is told where to go", async () => {
   main.exec(`DELETE FROM account_passkey`);
   main.exec(`DELETE FROM account_passkey_hold`);
   const cookie = await sessionCookie("u1");
@@ -2799,12 +2803,15 @@ await test("one passkey for both sites: made for firmkit.ai on either, checked o
     const o = await (await api("auth/options", body)).json();
     return { o, r: await api("auth/verify", { challengeId: o.challengeId, response: a.get(o.options, true, on) }) };
   };
-  // The file the browser reads: on firmkit.ai only, JSON, both origins
-  const wk = await call(`${AI}/.well-known/webauthn`);
-  assert.equal(wk.status, 200);
-  assert.match(wk.headers.get("content-type") || "", /^application\/json/);
-  assert.deepEqual(await wk.json(), { origins: ["https://openpolsia.com", "https://firmkit.ai"] });
-  assert.doesNotMatch(await (await call(`${ORIGIN}/.well-known/webauthn`)).text(), /origins/, "not the rp id's host: not here");
+  // The file the browser reads, from the rp id's host: on both sites (a passkey from before is openpolsia.com's), JSON, both origins
+  for (const at of [AI, ORIGIN]) {
+    const wk = await call(`${at}/.well-known/webauthn`);
+    assert.equal(wk.status, 200, at);
+    assert.match(wk.headers.get("content-type") || "", /^application\/json/);
+    assert.equal(wk.headers.get("cache-control"), "public, max-age=3600");
+    assert.deepEqual(await wk.json(), { origins: ["https://openpolsia.com", "https://firmkit.ai"] }, at);
+  }
+  assert.doesNotMatch(await (await call(`https://firmkit.cc/.well-known/webauthn`)).text(), /origins/, "not a former site");
   // Made on openpolsia.com: for firmkit.ai
   const a = authenticator();
   const ro = await (await op("register/options")).json();
@@ -2871,21 +2878,30 @@ await test("one passkey for both sites: made for firmkit.ai on either, checked o
   assert.doesNotMatch(onAi.h, /id="own"/, "firmkit.ai can't use openpolsia.com's");
   assert.match(onAi.js, /site=null,/);
 
-  // A passkey from before (made for openpolsia.com): works there, checked with its own rp id; firmkit.ai sends the founder there
+  // A passkey from before (made for openpolsia.com): works there, checked with its own rp id
   main.exec(`DELETE FROM account_passkey WHERE rp_id = 'firmkit.ai'`);
   const before = await check(op, old, "openpolsia.com");
   assert.equal(before.o.options.rpId, "openpolsia.com");
   assert.equal(before.r.status, 200);
-  const elsewhere = await fk("auth/options");
-  assert.equal(elsewhere.status, 400);
-  assert.equal((await elsewhere.json()).error, "Your passkey works on openpolsia.com: approve there.");
-  assert.ok((await (await call(`${AI}/approvals/${wes}`, { headers: { cookie } })).text()).includes(`Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${wes}">approve there</a>`));
+  // ... and on firmkit.ai too (related origins): asked for with its own rp id, checked against firmkit.ai's origin
+  const oldIds = q(`SELECT id FROM account_passkey WHERE rp_id = 'openpolsia.com'`).map((r: any) => r.id);
+  const onAiOld = await (await fk("auth/options")).json();
+  assert.equal(onAiOld.options.rpId, "openpolsia.com");
+  assert.deepEqual(onAiOld.options.allowCredentials.map((c: any) => c.id), oldIds);
+  // ... a browser without related origins: its call throws, it asks again for firmkit.ai's own, and is told where theirs works
+  assert.throws(() => old.get(onAiOld.options, true, "firmkit.ai"), { name: "SecurityError" });
+  const toldAi = await fk("auth/options", { local: true });
+  assert.equal(toldAi.status, 400);
+  assert.deepEqual(await toldAi.json(), { error: "This browser can't use your passkey on firmkit.ai.", site: "https://openpolsia.com" });
+  const thereAi = await (await call(`${AI}/approvals/${wes}`, { headers: { cookie } })).text();
+  assert.match(thereAi, /Verify it's you<\/a> first/);
+  assert.ok(thereAi.includes(`<div class="box stepup-away" hidden>Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${wes}">approve there</a>.</div>`), "only for a browser that can't");
   assert.match(await (await call(`${ORIGIN}/approvals/passkeys`, { headers: { cookie } })).text(), /<b>openpolsia\.com<\/b>, added/);
   // ... with nothing of firmkit.ai's: one kind, no choice, and firmkit.ai can't help
   const legacy = await verify(ORIGIN);
   assert.doesNotMatch(legacy.h, /id="own"/);
   assert.match(legacy.js, /site=null,/);
-  // ... and on firmkit.ai a new one needs a check first, which only openpolsia.com can give
+  // ... and on firmkit.ai a new one needs a check first
   assert.equal((await fk("register/options")).status, 403);
 
   // The page's script: asks the browser first, then again for this host's own on a SecurityError
@@ -2895,6 +2911,65 @@ await test("one passkey for both sites: made for firmkit.ai on either, checked o
   assert.match(script, /getClientCapabilities\(\)[\s\S]*relatedOrigins===false/);
   assert.match(script, /e\.name==='SecurityError'/);
   assert.match(script, /post\('auth\/options',\{purpose:purpose,local:local\}\)/);
+
+  // On firmkit.ai with only a passkey from before, in a browser with related origins: the check works there
+  const rel = authenticator("openpolsia.com");
+  const ro2 = await (await op("register/options", { local: true }, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).json();
+  assert.equal(ro2.options.rp.id, "openpolsia.com");
+  assert.equal((await op("register/verify", { challengeId: ro2.challengeId, response: rel.create(ro2.options) }, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).status, 200);
+  main.exec(`DELETE FROM account_passkey WHERE id LIKE 'testkey_%'`);
+  ready();
+  const onAi2 = await check(fk, rel, "firmkit.ai");
+  assert.equal(onAi2.o.options.rpId, "openpolsia.com");
+  assert.equal(onAi2.r.status, 200, await onAi2.r.clone().text());
+  assert.match(onAi2.r.headers.get("set-cookie") || "", /^op_stepup=u1\./);
+  // ... the same passkey's response made on another page, sent to firmkit.ai: refused
+  for (const on of ["evil.example", "openpolsia.com", "firmkit.cc"]) assert.equal((await check(fk, rel, on)).r.status, 400, `made on ${on}`);
+  // ... and a foreign origin's page never gets another site's passkeys: only its own host's rp id
+  const { rpIdsOf, newRpIdsOf } = await import("../src/platform/stepup");
+  assert.deepEqual([rpIdsOf("firmkit.ai"), rpIdsOf("openpolsia.com"), rpIdsOf("evil.example"), newRpIdsOf("firmkit.ai"), newRpIdsOf("openpolsia.com")], [["firmkit.ai", "openpolsia.com"], ["firmkit.ai", "openpolsia.com"], ["evil.example"], ["firmkit.ai"], ["firmkit.ai", "openpolsia.com"]]);
+  // A registration on firmkit.ai for openpolsia.com's rp id: refused (new ones are firmkit.ai's)
+  const forOp = await (await fk("register/options", { local: true }, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).json();
+  assert.equal(forOp.options.rp.id, "firmkit.ai");
+  assert.equal((await fk("register/verify", { challengeId: forOp.challengeId, response: authenticator("firmkit.ai").create({ ...forOp.options, rp: { id: "openpolsia.com" } }) }, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).status, 400);
+  main.exec(`DELETE FROM account_passkey WHERE id LIKE 'testkey_%'`);
+  // The scripts: where the browser says it can't use another site's passkey, where it works shows (else it stays hidden)
+  const el = () => ({ hidden: true, gone: false, remove() { this.gone = true; }, addEventListener() {} });
+  const run = async (src: string, related: boolean, ids: Record<string, ReturnType<typeof el>>, away: ReturnType<typeof el>[] = []) => {
+    const PKC = { getClientCapabilities: () => Promise.resolve({ relatedOrigins: related }) };
+    function SubmitEvent() {}
+    SubmitEvent.prototype = { submitter: null };
+    const win = { PublicKeyCredential: PKC, SubmitEvent, fetch: () => Promise.reject(new Error("offline")) };
+    const doc = { getElementById: (id: string) => ids[id] ?? null, querySelectorAll: (sel: string) => (sel === ".stepup-away" ? away : []), addEventListener() {} };
+    new Function("window", "navigator", "document", "PublicKeyCredential", "SubmitEvent", "location", src)(win, { credentials: {} }, doc, PKC, SubmitEvent, { hostname: "firmkit.ai", pathname: "/approvals/verify", search: "" });
+    await new Promise((r) => setTimeout(r, 10));
+  };
+  const aiVerify = await verify(AI);
+  assert.ok(aiVerify.h.includes(`<p id="away" hidden>Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals">approve there</a>.</p>`));
+  assert.doesNotMatch(aiVerify.h, /id="own"/);
+  for (const related of [false, true]) {
+    const ids = { go: el(), hint: el(), away: el() };
+    await run(aiVerify.js, related, ids);
+    assert.deepEqual([ids.away.hidden, ids.go.gone], related ? [true, false] : [false, true], `verify page, related origins: ${related}`);
+    const box = el();
+    await run(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(thereAi)![1], related, {}, [box]);
+    assert.equal(box.hidden, related, `approval page, related origins: ${related}`);
+  }
+  assert.doesNotMatch((await verify(ORIGIN)).h, /id="away"/, "openpolsia.com: their passkey is this site's own");
+  // After that check on firmkit.ai: the offer of one for both sites, there too; its page checks with the old one, then makes firmkit.ai's
+  const aiChecked = `${cookie}; ${(onAi2.r.headers.get("set-cookie") || "").split(";")[0]}`;
+  assert.match(await (await call(`${AI}/approvals`, { headers: { cookie: aiChecked } })).text(), /<input type="hidden" name="both" value="1">Your passkey is for openpolsia\.com\. <button type="submit">Use it on both sites<\/button>/);
+  const aiBoth = await (await call(`${AI}/approvals/verify?next=%2Fapprovals%2Fpasskeys&both=1`, { headers: { cookie } })).text();
+  assert.match(aiBoth, /One passkey for openpolsia\.com and firmkit\.ai\. Yours for openpolsia\.com keeps working until the new one is ready \(24 hours\)\./);
+  assert.match(aiBoth, /purpose="passkeys",site=null,mode="both",host="openpolsia\.com"/);
+  const pk = await check(fk, rel, "firmkit.ai", { purpose: "passkeys" });
+  assert.equal(pk.r.status, 200);
+  const aiForKeys = `${cookie}; ${(pk.r.headers.get("set-cookie") || "").split(";")[0]}`;
+  const nro = await (await fk("register/options", { local: false }, aiForKeys)).json();
+  assert.equal(nro.options.rp.id, "firmkit.ai");
+  assert.equal((await fk("register/verify", { challengeId: nro.challengeId, response: authenticator("firmkit.ai").create(nro.options) }, aiForKeys)).status, 200);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey WHERE rp_id = 'firmkit.ai'`)[0].n, 1);
+  assert.doesNotMatch(await (await call(`${AI}/approvals`, { headers: { cookie: aiChecked } })).text(), /Use it on both sites/, "one for both sites now: no offer");
   main.prepare(`UPDATE confirmation SET status = 'declined' WHERE id = ?`).run(wes);
 });
 
@@ -2934,10 +3009,11 @@ await test("Confirm asks for the passkey right there: the page's script checks f
   assert.ok(inbox.includes(`<form method="post" action="/approvals/cf_inplaceinplacein" data-passkey>`));
   // ... and under it what one tap opens: the general window
   assert.ok(inbox.includes(`<p class="foot"><span class="muted">Approves for 10 minutes</span> · <a href="/approvals/cf_inplaceinplacein">Details</a></p>`));
-  // Nothing in place where the passkey can't be used here: firmkit.ai still sends them to openpolsia.com
+  // On firmkit.ai the same, by related origins; where the browser can't, it shows that theirs is on openpolsia.com
   const there = await (await call(`${AI}/approvals/${yan}`, { headers: { cookie } })).text();
-  assert.ok(there.includes(`Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${yan}">approve there</a>`));
-  assert.equal(scriptOf(there), null);
+  assert.ok(there.includes(`<div class="box stepup-away" hidden>Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${yan}">approve there</a>.</div>`));
+  assert.ok(scriptOf(there)![2].includes(`purpose=${JSON.stringify(yan)},verify=${JSON.stringify(toCheck(yan))},marked=false,away=true`));
+  assert.match(scriptOf(there)![2], /relatedOrigins===false\)\{off=true;there\(\)\}/);
   // The "both sites" page with ?for= of a confirmation (an AI that opened it): its check is for the passkeys only, never that one
   const forged = await (await call(`${ORIGIN}/approvals/verify?next=%2Fapprovals%2Fpasskeys&both=1&for=${yan}`, { headers: { cookie } })).text();
   assert.match(scriptOf(forged)![2], /purpose="passkeys",site=null,mode="both"/);
@@ -2982,12 +3058,13 @@ await test("Confirm asks for the passkey right there: the page's script checks f
   assert.equal((await post(checked)).status, 410, "once");
 
   // The offer: after a check with the passkey from before, on its host; a button, gone where the browser can't
-  const offer = /<div class="box both"><form method="get" action="\/approvals\/verify"><input type="hidden" name="next" value="\/approvals\/passkeys"><input type="hidden" name="both" value="1">Your passkey works on openpolsia\.com only\. <button type="submit">Use it on both sites<\/button><\/form><p class="fine">It keeps working until the new one is ready\.<\/p><\/div>/;
+  const offer = /<div class="box both"><form method="get" action="\/approvals\/verify"><input type="hidden" name="next" value="\/approvals\/passkeys"><input type="hidden" name="both" value="1">Your passkey is for openpolsia\.com\. <button type="submit">Use it on both sites<\/button><\/form><p class="fine">It keeps working until the new one is ready\.<\/p><\/div>/;
   const done = await (await call(`${ORIGIN}/approvals?done=${yan}`, { headers: { cookie: checked } })).text();
   assert.match(done, offer);
   assert.match(done, /<script nonce="[^"]+">\(function\(\)\{var gone=[\s\S]*relatedOrigins===false\)gone\(\)/);
   assert.match(readyHtml, offer, "also on the page the verify page goes back to");
-  for (const [c, at, why] of [[cookie, ORIGIN, "no check"], [checked, AI, "firmkit.ai"], [`${cookie}; ${await stepupFor(main, SECRET, "u4")}`, ORIGIN, "another account's"]] as const) assert.doesNotMatch(await (await call(`${at}/approvals`, { headers: { cookie: c } })).text(), /Use it on both sites/, why);
+  assert.match(await (await call(`${AI}/approvals`, { headers: { cookie: checked } })).text(), offer, "on firmkit.ai too");
+  for (const [c, at, why] of [[cookie, ORIGIN, "no check"], [cookie, AI, "no check there"], [`${cookie}; ${await stepupFor(main, SECRET, "u4")}`, ORIGIN, "another account's"]] as const) assert.doesNotMatch(await (await call(`${at}/approvals`, { headers: { cookie: c } })).text(), /Use it on both sites/, why);
   // Its page: a check for the passkeys first (every rule of adding one), then the one for both sites
   const bothRes = await call(`${ORIGIN}/approvals/verify?next=%2Fapprovals%2Fpasskeys&both=1`, { headers: { cookie } });
   const both = await bothRes.text();

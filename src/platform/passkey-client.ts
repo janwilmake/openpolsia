@@ -43,6 +43,8 @@ var msg=function(t,ok,to,browser){var m=document.getElementById('msg');m.textCon
 if(${NO_PASSKEYS}){rm('go');rm('hint');rm('own');msg('This browser can\\'t use passkeys. Approve on a device with a passkey (e.g. your phone).');return}
 ${CEREMONY_JS}
 var cant='This browser can\\'t use one passkey on both sites (Chrome, Safari and Edge can). Yours for '+host+' keeps working.';
+// Only another site's passkey (#away, from the server) and the browser says it can't use that here: where it can
+var aw=document.getElementById('away');if(aw&&mode==='check'&&PublicKeyCredential.getClientCapabilities)PublicKeyCredential.getClientCapabilities().then(function(c){if(c&&c.relatedOrigins===false){aw.hidden=false;rm('go');rm('hint');rm('own')}},function(){});
 if(mode==='both'&&PublicKeyCredential.getClientCapabilities)PublicKeyCredential.getClientCapabilities().then(function(c){if(c&&c.relatedOrigins===false){rm('go');msg(cant)}},function(){});
 var run=function(){msg('');(mode==='both'?check(purpose).then(function(){return create(true)}):mode==='create'?create():check(purpose)).then(function(r){msg(r.readyAt?(mode==='both'?'Added. It works on both sites from '+r.ready+'; until then, the one you have.':r.ready?'Added. It can approve from '+r.ready+'.':'Added.'):'Verified.',true);setTimeout(function(){location.href=next},r.ready?2500:400)},function(e){msg((e&&e.name==='NotAllowedError')?'Cancelled, or no passkey was found. Try again, or approve on a device with a passkey (e.g. your phone).':mode==='both'&&e&&e.name==='SecurityError'?cant:e&&e.site?e.message:'That didn\\'t work: '+(e&&e.message||e),false,mode==='both'?null:(e&&e.site)||site,!!(e&&e.site))})};
 document.getElementById('go').addEventListener('click',run);
@@ -54,19 +56,23 @@ var own=document.getElementById('own');if(own)own.addEventListener('click',funct
 /** Confirm with the check in place, on an approval page without one.
  *  purpose: the confirmation the check is for alone (null: a general one);
  *  verify: the verify page, for when it fails; marked: only forms marked
- *  data-passkey (the inbox, where a post's needs none), else every Confirm. */
-export function checkInPlaceJs(p: { purpose: string | null; verify: string; marked: boolean }): string {
+ *  data-passkey (the inbox, where a post's needs none), else every Confirm;
+ *  away: only another site's passkey (the page's hidden .stepup-away says
+ *  where it works): shown, and Confirm as before, where the browser can't. */
+export function checkInPlaceJs(p: { purpose: string | null; verify: string; marked: boolean; away?: boolean }): string {
   return `(function(){
 if(${NO_PASSKEYS}||!window.SubmitEvent||!('submitter' in SubmitEvent.prototype))return;
-var purpose=${js(p.purpose)},verify=${js(p.verify)},marked=${p.marked ? "true" : "false"},done=false,busy=false;
+var purpose=${js(p.purpose)},verify=${js(p.verify)},marked=${p.marked ? "true" : "false"},away=${p.away ? "true" : "false"},done=false,busy=false,off=false;
 ${CEREMONY_JS}
+var there=function(){var w=document.querySelectorAll('.stepup-away');for(var i=0;i<w.length;i++)w[i].hidden=false};
+if(away&&PublicKeyCredential.getClientCapabilities)PublicKeyCredential.getClientCapabilities().then(function(c){if(c&&c.relatedOrigins===false){off=true;there()}},function(){});
 // Confirm asks for it now: the line that sent the founder to the verify page first goes
 var bs=document.querySelectorAll('.stepup');for(var i=0;i<bs.length;i++)bs[i].remove();
 var say=function(f,t){var m=f.nextElementSibling;if(!m||!m.classList.contains('stepup-say')){m=document.createElement('p');m.className='can stepup-say';m.setAttribute('role','status');f.parentNode.insertBefore(m,f.nextSibling)}m.textContent=t+' ';var a=document.createElement('a');a.href=verify;a.textContent='Use the passkey page';m.appendChild(a);m.appendChild(document.createTextNode('.'))};
 document.addEventListener('submit',function(ev){var f=ev.target,s=ev.submitter;
-if(done||!s||s.name!=='decision'||s.value!=='approve'||(marked&&!f.hasAttribute('data-passkey')))return;
+if(done||off||!s||s.name!=='decision'||s.value!=='approve'||(marked&&!f.hasAttribute('data-passkey')))return;
 ev.preventDefault();if(busy)return;busy=true;s.disabled=true;
-check(purpose).then(function(){done=true;s.disabled=false;if(f.requestSubmit)f.requestSubmit(s);else{var h=document.createElement('input');h.type='hidden';h.name=s.name;h.value=s.value;f.appendChild(h);f.submit()}},function(e){busy=false;s.disabled=false;say(f,e&&e.name==='NotAllowedError'?'Cancelled, or no passkey was found.':e&&e.ours?String(e.message):'That didn\\'t work.')})});
+check(purpose).then(function(){done=true;s.disabled=false;if(f.requestSubmit)f.requestSubmit(s);else{var h=document.createElement('input');h.type='hidden';h.name=s.name;h.value=s.value;f.appendChild(h);f.submit()}},function(e){busy=false;s.disabled=false;if(away&&e&&e.site)there();say(f,e&&e.name==='NotAllowedError'?'Cancelled, or no passkey was found.':e&&e.ours?String(e.message):'That didn\\'t work.')})});
 })();`;
 }
 
