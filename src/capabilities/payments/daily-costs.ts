@@ -27,6 +27,7 @@ import { LIVE_SALES_SQL } from "./finances";
 import { USAGE_METRICS, dayOf, monthOf, type UsageMetric } from "../../platform/usage";
 import { usdPerUnit } from "../ads/ads-fx";
 import { decimalsOf } from "./money";
+import { X_READS_KIND, X_READS_LABEL } from "../social/x-reads-price";
 
 /** Colors in the palette; past them companies are "Other". */
 export const CHART_SERIES = 8;
@@ -118,6 +119,8 @@ function lineOf(r: Row): { label: string; sub: string | null } {
       return { label: "Social accounts", sub: (r.note || "").match(/^(.{1,40}?) account through/)?.[1] ?? null };
     case "app_domain":
       return { label: "App users' domains", sub: null };
+    case X_READS_KIND:
+      return { label: X_READS_LABEL, sub: null };
     default:
       return { label: "Other", sub: null };
   }

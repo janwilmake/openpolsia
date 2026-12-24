@@ -412,6 +412,38 @@ await test("retired runtimes: before a company's rows are moved every way in run
 // from the platform, outside rNN.js: hashed into the loader id
 // (sandboxShape), and recorded per frozen runtime in runtimes/sandboxes.json.
 
+await test("an app stored on r34 (live) or r43 (preview), retired in one go, runs on the current runtime (r44 and on): the same code and loader id as a new deploy; its rows move with one quiet line", async () => {
+  assert.ok(runtimeOrder(["r44", RUNTIMES.current])[0] === "r44" && !("r43" in RUNTIMES.builds) && !("r34" in RUNTIMES.builds));
+  for (const id of ["r34", "r43", "r1"]) assert.deepEqual(pick(runtimeFor(RUNTIMES, id)), { id: RUNTIMES.current, moved: "retired", from: id });
+  assert.equal(runtimeFor(RUNTIMES, null).id, BASELINE_RUNTIME);
+  const t = await company(RUNTIMES);
+  const logs: string[] = [];
+  const loud: string[] = [];
+  const real = { log: console.log, warn: console.warn, error: console.error };
+  try {
+    await t.deploy(SITE, true);
+    const fresh = await t.loaderId("production");
+    const wrapper = await t.wrapper("production");
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r34' WHERE env = 'production'");
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r43' WHERE env = 'preview'");
+    t.apps.runtimesSettled = false; // a new DO instance after the platform deploy
+    t.apps.shapes.clear();
+    t.c.apps.recordsChanged();
+    console.log = (...a: unknown[]) => void logs.push(a.join(" "));
+    console.warn = console.error = (...a: unknown[]) => void loud.push(a.join(" "));
+    assert.equal(await t.loaderId("production"), fresh);
+    assert.equal(await t.wrapper("production"), wrapper);
+    assert.equal((await t.get("production")).text, "v1 /");
+    assert.equal((await t.get("preview")).text, "v1 /");
+    assert.deepEqual([t.stored("preview"), t.stored("production")], [RUNTIMES.current, RUNTIMES.current]);
+    assert.deepEqual(logs.filter((l) => /runtime/.test(l)), [`apps: company c1: versions on retired runtimes moved to ${RUNTIMES.current}: 1 on r34, 1 on r43`]);
+    assert.deepEqual(loud, [], "no warning or error");
+  } finally {
+    Object.assign(console, real);
+    t.c.cleanup();
+  }
+});
+
 await test("the loader id hashes what the platform builds into the sandbox: the same build keeps the id, another build under the same runtime gets another", async () => {
   const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A") }, insecure: {} };
   const t = await company(reg);

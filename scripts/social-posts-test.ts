@@ -36,7 +36,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
-import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
+import { appDataInDo, runAppTool, readAppResource, APPROVALS_URI } from "../src/mcp/mcp-apps";
 import { nextScheduledPostAt, postDueScheduled, postParts } from "../src/platform/cards";
 import { replyModeOf, saveAccount as storeAccount, socialPublisher, tiktokTiming } from "../src/capabilities/social/social";
 import { META_SCOPES } from "../src/capabilities/social/social-meta";
@@ -667,6 +667,43 @@ await test("the view: Schedule calls decideCard once and shows Scheduled with th
   assert.equal(calls, 1);
   assert.equal(card(id).status, "scheduled");
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
+});
+
+await test("the view goes through the cards one at a time: how far along, Later goes on without deciding, and at the end it says all is done", async () => {
+  const ask = (id: string) => ({ id, kind: "question", tag: "Question", title: `Question ${id}`, status: "pending", money: false, details: [], links: [], approve: { label: "Answer", does: "Passes it on." }, reject: { label: "Dismiss", does: "Closes it." } });
+  const decided: string[] = [];
+  const run = await viewInNode(
+    approvalsHTML,
+    { content: [{ type: "text", text: "" }], structuredContent: { cards: [ask("one"), ask("two")] } },
+    {
+      tools: {
+        decideApproval: ({ id, decision }: any) => (decided.push(`${id} ${decision}`), { content: [{ type: "text", text: "{}" }], structuredContent: {} }),
+        listApprovals: () => ({ content: [{ type: "text", text: "{}" }], structuredContent: { cards: [] } })
+      },
+      act: async (page) => {
+        const until = async (re: RegExp) => {
+          for (let t = 0; t < 200 && !re.test(page.text()); t++) await new Promise((r) => setTimeout(r, 10));
+          assert.match(page.text(), re);
+        };
+        assert.match(page.text(), /1 of 2[\s\S]*Question one/);
+        assert.ok(page.click("Later"));
+        await until(/2 of 2[\s\S]*Question two/);
+        assert.deepEqual(decided, []);
+        assert.ok(page.click("Dismiss"));
+        await until(/2 of 2[\s\S]*Question one/);
+        assert.ok(!page.buttons().some((b) => b.label === "Later"), "the last one has no Later");
+        assert.ok(page.click("Answer"));
+        await until(/You're all caught up2 decided just now\./);
+      }
+    }
+  );
+  assert.deepEqual(run.errors, []);
+  assert.deepEqual(decided, ["two reject", "one approve"]);
+  assert.deepEqual(run.buttons, []);
+  // As served: the networks' logos are in it
+  const served = readAppResource(APPROVALS_URI, "https://openpolsia.com")!.contents[0].text as string;
+  assert.match(served, /var ICONS = \{"x":\{"hex":"#?[0-9A-F]{6}","path":"M/);
+  assert.doesNotMatch(served, /ICONS\*\//);
 });
 
 await test("reschedulePost moves it (in a new zone) or unschedules it back to the approvals; a time that passed, or too far, is refused; the alarm follows", async () => {

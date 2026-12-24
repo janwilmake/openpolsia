@@ -61,7 +61,6 @@ import { REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
 import { fanOutEvent, handleConnectWebhook, newApiKey, registerKey, resolveKey, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { seal } from "../src/platform/secrets";
-import { oldRuntimeFtsHint } from "../src/capabilities/hosting/runtime-api";
 import { fileObjects, withFileIndex } from "./file-index-fakes";
 import { COMPANY_MOVE_LIMITS, PLAN_LIMITS } from "../src/mcp/mcp-move-company";
 import { COMPANY_FILES_PAGE } from "../src/capabilities/files/doc-files";
@@ -527,10 +526,6 @@ await test("an app with full-text search (fts5: its text stored, and over an ext
     assert.match(no.text, /the virtual table \\?"boxes\\?" \(rtree\) can't be copied: only full-text tables \(fts5\) can/);
     assert.ok(c1.apps.list("acme").some((a: any) => a.name === "other"), "it stays");
     assert.deepEqual((await w.req("c1", "other", "/search")).json.turtles, [], "and runs as before");
-    // An object on a runtime before r36 still refuses full-text tables: the answer says to deploy again
-    assert.match(oldRuntimeFtsHint("this database has a virtual table (full-text search), which a move can't copy yet."), /can't copy yet\. Deploy the app again \(deployApp\)/);
-    assert.match(oldRuntimeFtsHint("this database has a virtual table (full-text search), which a restore point can't hold."), /Deploy the app again/);
-    assert.equal(oldRuntimeFtsHint("the key \"x\" holds a function"), "the key \"x\" holds a function");
   } finally {
     w.cleanup();
   }

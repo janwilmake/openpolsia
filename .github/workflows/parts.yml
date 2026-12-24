@@ -1,0 +1,61 @@
+# How many parts a pull request adds or takes away (CLAUDE.md, "Fewer parts"):
+# scripts/parts.mjs counts paths, functions, lines, D1 tables and MCP tools in
+# main and in the PR merged into main, and the table goes in the job summary and
+# in one comment on the PR, "Fewer parts", that each new push updates.
+# Informational only: it never fails. No comment from a fork's PR (its token
+# can't write) or when the token may not comment.
+name: Parts
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: parts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The PR merged into main (HEAD) and main (HEAD^1)
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        continue-on-error: true
+      - name: Count
+        id: count
+        continue-on-error: true
+        run: |
+          table=$(node scripts/parts.mjs --base HEAD^1)
+          {
+            echo "<!-- fewer-parts -->"
+            echo "## Fewer parts"
+            echo
+            echo "$table"
+            echo
+            echo "<sub>main → main with this PR ($(git rev-parse --short HEAD^2)). Paths: the cyclomatic complexity of src/ added up. Locally: \`node scripts/parts.mjs --base origin/main\`.</sub>"
+          } > "$RUNNER_TEMP/parts.md"
+          cat "$RUNNER_TEMP/parts.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment
+        if: steps.count.outcome == 'success' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq '.[] | select(.body | startswith("<!-- fewer-parts -->")) | .id' | head -1 || true)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$RUNNER_TEMP/parts.md" > /dev/null || echo "::warning::The Fewer parts comment wasn't updated"
+          else
+            gh pr comment "$PR" --body-file "$RUNNER_TEMP/parts.md" || echo "::warning::The Fewer parts comment wasn't posted"
+          fi

@@ -56,9 +56,6 @@ const classes = [D1_CLASS, KV_CLASS, QUEUE_CLASS, "Room"];
 /** runtime "other": the current build under another id, as a next runtime
  *  next to the one before */
 const REG = RUNTIMES.builds;
-// Every older runtime as it ran before it was marked insecure (their
-// versions now run on the current one), for data each of them wrote
-for (const r of Object.keys(RUNTIMES.insecure)) delete RUNTIMES.insecure[r];
 REG.other = REG[RUNTIMES.current];
 /** runtime "app": one the platform doesn't know, so every object runs in the
  *  app's own sandbox, as before app-stores.ts */
@@ -115,7 +112,7 @@ const mf = new Miniflare({
     }
   ]
 } as any);
-/** A visit on a version ("v1@r33": its content and runtime), maybe writing */
+/** A visit on a version ("v1@r44": its content and runtime), maybe writing */
 const visit = async (version: string, o: { say?: string; send?: string } = {}) => {
   const out = (await (await mf.dispatchFetch("http://x/?" + new URLSearchParams({ version, ...o }))).json()) as any;
   if (out.error) throw new Error(out.error);

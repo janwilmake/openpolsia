@@ -20,6 +20,8 @@
 // behind it, when tool-surface.ts lists it under another name (moveToCompany
 // is move). Top-level input properties only.
 
+import approvals11HTML from "./mcp-apps/approvals-11.html";
+
 export interface Unreleased {
   /** The working tool, when it isn't the listed name (tool-surface.ts) */
   tool?: string;
@@ -29,6 +31,9 @@ export interface Unreleased {
   properties?: readonly string[];
   /** Values of an enum property not released yet (property -> values) */
   values?: Readonly<Record<string, readonly string[]>>;
+  /** The working tools behind such a value (an action's, tool-surface.ts)
+   *  -> the value: hidden by their own name too */
+  tools?: Readonly<Record<string, string>>;
 }
 
 export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
@@ -36,7 +41,10 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   createCompany: { properties: ["region"] },
   // A whole company into another one, by a script (mcp-move-company.ts;
   // skills/start-my-business/move-company.md)
-  moveToCompany: { tool: "move", values: { kind: ["company"] } }
+  moveToCompany: { tool: "move", values: { kind: ["company"] } },
+  // Who liked and reposted an X post (x-engagement.ts; #869). Released: the
+  // /social page says it too (pages/capabilities.ts: X's note, "Numbers per post")
+  socialMedia: { values: { action: ["engagement"] }, tools: { postEngagement: "engagement" } }
 };
 
 /** Skill files not served at /mcp and /claude/mcp yet ("<skill>/<path>"):
@@ -53,18 +61,30 @@ export type TextEdit = readonly [latest: string, released: string];
  *  outputSchema's), by the name tools/list has */
 export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
-  decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]]
+  decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
+  // socialMedia engagement (#869)
+  socialMedia: [[", who liked and reposted a post on X", ""]]
 };
 
 /** The server instructions (mcp.ts mcpInstructions), in every founder state */
-export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [];
+export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
+  // socialMedia engagement (#869)
+  [", and socialMedia engagement who liked and reposted an X post", ""]
+];
 
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
-export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {};
+export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // socialMedia engagement (#869)
+  "grow/social.md": [["- `socialMedia engagement` (a link to one of the company's own X posts): who liked and reposted it, up to 100 each with followers and bio (outside text), to pick who to follow up with on X itself (a reply the founder approves); never look them up elsewhere. Once per post: each read is charged to the wallet from the first one (X's price + 10%: $0.0011 a person, so up to about $0.23 a call).\n", ""]]
+};
 
 /** A view (mcp-apps.ts): its address in the code -> the address /mcp keeps
  *  and that address's HTML (a copy of the file as released, kept next to
  *  the code's). /mcp lists the tool with the old address, serves the old
  *  HTML for it and for every older alias, and doesn't know the new one.
  *  Never bump an address /mcp serves: the stores reviewed it. */
-export const UNRELEASED_VIEWS: Readonly<Record<string, { uri: string; html: string }>> = {};
+export const UNRELEASED_VIEWS: Readonly<Record<string, { uri: string; html: string }>> = {
+  // The approvals view with the look of the website's /approvals (#816).
+  // Released: delete this and mcp-apps/approvals-11.html
+  "ui://openpolsia/approvals-12.html": { uri: "ui://openpolsia/approvals-11.html", html: approvals11HTML }
+};

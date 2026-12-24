@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approvals</title>
+<style>
+  :root {
+    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
+    --forest: #2f5d46; --on-forest: #f7f5ef; --leaf: rgba(47, 93, 70, 0.08); --rust: #9a3b1d; --rust-bg: rgba(154, 59, 29, 0.08);
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    color-scheme: light dark;
+  }
+  :root[data-theme="dark"] { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--sans); }
+  body { padding: 14px; overflow-x: hidden; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+  h1 { font: 400 20px/1.2 var(--serif); margin: 0; }
+  .count { color: var(--muted); font-size: 13px; }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--paper); touch-action: pan-y; user-select: none; transition: transform .2s ease, opacity .2s ease; position: relative; }
+  .card.dragging { transition: none; }
+  .card.money { border-color: var(--rust); }
+  .tag { display: inline-block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--forest); background: var(--leaf); border-radius: 999px; padding: 2px 9px; }
+  .money .tag { color: var(--rust); background: var(--rust-bg); }
+  .from { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  h2 { font: 400 22px/1.25 var(--serif); margin: 10px 0 6px; overflow-wrap: anywhere; }
+  .body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; }
+  .rows { margin: 8px 0; font-size: 13px; }
+  .row { display: flex; gap: 8px; padding: 3px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .k { color: var(--muted); min-width: 64px; flex: none; }
+  .v { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--leaf); border-radius: 8px; padding: 10px 12px; margin: 8px 0; max-height: 260px; overflow-y: auto; user-select: text; }
+  textarea, input[type=text] { width: 100%; font: 14px/1.5 var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; margin: 8px 0; resize: vertical; }
+  .does { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+  .does b { color: var(--ink); font-weight: 600; }
+  .links { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  button { font: 500 14px var(--sans); border-radius: 8px; padding: 10px 14px; min-height: 44px; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--ink); }
+  button.small { min-height: 32px; padding: 5px 10px; font-size: 13px; }
+  button.go { background: var(--forest); color: var(--on-forest); border-color: var(--forest); flex: 1; }
+  .money button.go { background: var(--rust); border-color: var(--rust); }
+  button.go.confirm { outline: 2px solid var(--ink); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .skip { background: none; border: 0; color: var(--muted); font-size: 13px; min-height: 32px; padding: 4px 0; margin-top: 6px; }
+  .err { color: var(--rust); font-size: 13px; margin-top: 8px; white-space: pre-wrap; }
+  .note { font-size: 13px; margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--leaf); overflow-wrap: anywhere; user-select: text; }
+  .hint { position: absolute; top: 14px; font: 600 13px var(--sans); padding: 2px 8px; border-radius: 6px; opacity: 0; }
+  .hint.yes { right: 14px; color: var(--forest); border: 2px solid var(--forest); }
+  .hint.no { left: 14px; color: var(--rust); border: 2px solid var(--rust); }
+  .empty { text-align: center; padding: 28px 8px; }
+  .empty .big { font: 400 22px var(--serif); }
+  .empty .small { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .working { color: var(--muted); font-size: 13px; margin-top: 10px; }
+  button:focus-visible, .chip:focus-visible, video:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
+  .spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* A post card: as the post will look */
+  .nets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; font: 500 12.5px var(--sans); color: var(--ink); background: var(--leaf); border: 1px solid transparent; border-radius: 999px; padding: 2px 9px 2px 2px; min-height: 0; }
+  button.chip { border: 1px dashed var(--line); background: transparent; padding: 2px 9px 2px 2px; min-height: 26px; }
+  button.chip::after { content: "\2197"; color: var(--muted); }
+  .chip.done::after { content: "\2713"; color: var(--forest); font-weight: 700; }
+  .ico { width: 20px; height: 20px; flex: none; border-radius: 50%; color: #fff; font: 700 11px/20px var(--sans); text-align: center; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .15); }
+  .ico::before { content: attr(data-g); }
+  .caption { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.45; margin: 0 0 10px; max-height: 240px; overflow-y: auto; user-select: text; }
+  .media { margin: 0 0 8px; }
+  .media video, .media > img { display: block; max-width: 100%; max-height: 360px; border-radius: 10px; background: #000; }
+  .media video + * { margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 4px; }
+  .grid img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--leaf); }
+  .meta { color: var(--muted); font-size: 12.5px; }
+  .fine { color: var(--muted); font-size: 11.5px; margin-top: 8px; }
+  .fine.hold { color: var(--rust); font-size: 12.5px; }
+  .post .err { margin: 8px 0 0; }
+  .reply { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; line-height: 1.4; margin: 0 0 8px; padding-left: 10px; border-left: 2px solid var(--line); user-select: text; }
+  .when { color: var(--forest); font-size: 12.5px; font-weight: 600; margin-top: 4px; }
+  .ok { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; color: var(--forest); font-weight: 600; }
+  .preview { font-size: 13px; color: var(--muted); border-left: 3px solid var(--line); padding: 2px 0 2px 10px; margin: 8px 0; max-height: 120px; overflow: hidden; user-select: text; }
+</style>
+</head>
+<body>
+<div class="top"><h1>Needs you</h1><span class="count" id="count"></span></div>
+<div id="main"><div class="empty"><div class="small">Loading…</div></div></div>
+<div class="sr" id="live" aria-live="polite"></div>
+<script>
+(function () {
+  "use strict";
+  // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26): JSON-RPC
+  // 2.0 over postMessage with the host (window.parent)
+  var nextId = 1, waiting = {};
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  // Our own calls say so (mcp.ts VIEW_CALL): no hint for the founder's AI in them
+  var VIEW = { "com.openpolsia/view": true };
+  function request(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      waiting[id] = { resolve: resolve, reject: reject };
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && m.id != null && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") gotResult(m.params);
+    else if (m.method === "ui/notifications/tool-input") { var a = m.params && m.params.arguments; if (!companyRef && a && typeof a.company === "string") companyRef = a.company; }
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  // The host's time zone (hostContext.timeZone): a post's time reads in it
+  // when the founder's own zone isn't known to the server
+  var hostZone = null;
+  function applyContext(c) {
+    if (!c) return;
+    if (typeof c.timeZone === "string" && c.timeZone) hostZone = c.timeZone;
+    if (c.theme === "dark" || c.theme === "light") document.documentElement.setAttribute("data-theme", c.theme);
+    var s = c.safeAreaInsets;
+    if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
+  }
+  // Sizes only after ui/notifications/initialized, as the SDK's App does
+  var lastW = 0, lastH = 0, sizeQueued = false, initDone = false;
+  function sendSize() {
+    if (!initDone || sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(function () {
+      sizeQueued = false;
+      var html = document.documentElement, old = html.style.height;
+      html.style.height = "max-content";
+      var h = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = old;
+      var w = Math.ceil(window.innerWidth);
+      if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
+    });
+  }
+  // The company the result was for (its _meta), or that the agent's call
+  // named: every call of the view names it
+  var companyRef = null;
+  // A call that named no company where it must (mcp-account.ts chooseCompany)
+  var ASK_ONE = "You have more than one company: ask for one by name.";
+  function namesNone(text) { try { return Array.isArray(JSON.parse(text).companies); } catch (e) { return false; } }
+  function callTool(name, args) {
+    var a = Object.assign({}, args || {});
+    if (companyRef && a.company == null) a.company = companyRef;
+    return request("tools/call", { name: name, arguments: a, _meta: VIEW }).then(function (r) {
+      var text = r && r.content && r.content[0] && r.content[0].text || "";
+      if (r && r.isError) {
+        var msg = text;
+        try { msg = JSON.parse(text).error || text; } catch (e) {}
+        if (namesNone(text)) msg = ASK_ONE;
+        throw { message: msg };
+      }
+      return r || {};
+    });
+  }
+  function openLink(url) { return request("ui/open-link", { url: url }).catch(function () {}); }
+
+  // ---------- State ----------
+  // busy: null, or the call running ({ what: "go" | "reject" | "save" | "key", label });
+  // posted: a post just posted, shown with its links until Next
+  var cards = null, at = 0, done = [], confirmUntil = 0, rejectUntil = 0, editing = false, busy = null, note = null, error = null, answers = {}, texts = {}, stored = {};
+  var posted = null, mediaCache = {}, refreshed = {};
+  // Text drafted from a customer email arrives between untrusted markers
+  // (for the model): shown without them. The edit box gets the stored text
+  // (the result's _meta), never this cleaned form.
+  function plain(s) {
+    return String(s == null ? "" : s)
+      .replace(/^<<<UNTRUSTED INPUT id=[0-9a-f]+:[^\n]*>>>\n?/gm, "")
+      .replace(/\n?<<<END UNTRUSTED INPUT id=[0-9a-f]+>>>/g, "");
+  }
+  function keepStored(r) {
+    var co = r && r._meta && r._meta["com.openpolsia/company"];
+    if (typeof co === "string" && co) companyRef = co;
+    var m = r && r._meta && r._meta["com.openpolsia/editable"];
+    if (m && typeof m === "object") Object.keys(m).forEach(function (k) { if (typeof m[k] === "string") stored[k] = m[k]; });
+  }
+  function editable(c) { return stored[c.id] != null ? stored[c.id] : c.text ? plain(c.text.value) : ""; }
+  function gotResult(r) {
+    var s = r && r.structuredContent;
+    keepStored(r);
+    if (r && r.isError && namesNone(r.content && r.content[0] && r.content[0].text)) { error = ASK_ONE; cards = []; render(); return; }
+    if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; posted = null; render(); }
+    else load();
+  }
+  function load() {
+    return callTool("listApprovals", {}).then(function (r) {
+      keepStored(r);
+      cards = (r.structuredContent && r.structuredContent.cards) || [];
+      at = 0; render();
+    }).catch(function (e) { error = e && e.message || "Couldn't load the cards."; cards = cards || []; render(); });
+  }
+  function current() { return cards && cards.length ? cards[at % cards.length] : null; }
+  // The model learns which cards were decided (ids and kinds only: no text
+  // from the cards), and a decision's follow-up, which is for it to do
+  function tellModel() {
+    if (!done.length) return;
+    var text = "In the approvals app the founder decided: " + done.map(function (d) {
+      return "card " + d.id + " (" + d.kind + ") " + d.decision + (d.followUp ? ", follow-up for you: " + JSON.stringify(d.followUp) : "");
+    }).join("; ") + ".";
+    request("ui/update-model-context", { content: [{ type: "text", text: text }] }).catch(function () {});
+  }
+
+  // ---------- Rendering (DOM nodes, never HTML from data) ----------
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function button(label, cls, fn) {
+    var b = el("button", cls, label);
+    b.type = "button";
+    b.disabled = !!busy;
+    b.addEventListener("click", fn);
+    return b;
+  }
+  // The button of the call running: a spinner and what it does
+  function busyButton(what, label, cls, fn) {
+    if (!busy || busy.what !== what) return button(label, cls, fn);
+    var b = button("", cls, fn);
+    b.setAttribute("aria-busy", "true");
+    b.appendChild(el("span", "spin"));
+    b.appendChild(document.createTextNode(busy.label || label));
+    return b;
+  }
+  function say(text) { var l = document.getElementById("live"); if (l) l.textContent = text || ""; }
+  var NETS = { tiktok: ["♪", "#000"], x: ["X", "#000"], linkedin: ["in", "#0a66c2"], bluesky: ["b", "#1185fe"], threads: ["@", "#000"], instagram: ["IG", "#d62976"], facebook: ["f", "#1877f2"], reddit: ["r", "#ff4500"], youtube: ["▶", "#ff0000"], pinterest: ["P", "#e60023"], telegram: ["t", "#229ed9"], discord: ["d", "#5865f2"], gbp: ["G", "#4285f4"] };
+  function names(list) { return list.join(", ").replace(/, ([^,]*)$/, " and $1"); }
+  function labelOf(c, id) { var n = (c.post.networks || []).filter(function (x) { return x.id === id; })[0]; return n ? n.label : id; }
+  // A network: posts (approving posts it there), link (the founder posts it: opens the link), posted
+  function chip(n) {
+    var g = NETS[n.id] || [String(n.label || "?").charAt(0), "#6b6a62"];
+    var link = n.state === "link" && n.url;
+    var x = link ? button("", "chip", function () { openLink(n.url); }) : el("span", "chip" + (n.state === "posted" ? " done" : ""));
+    // The glyph by CSS (attr): not part of the chip's name
+    var i = el("span", "ico");
+    i.setAttribute("data-g", g[0]);
+    i.style.background = g[1];
+    i.setAttribute("aria-hidden", "true");
+    x.appendChild(i);
+    x.appendChild(document.createTextNode(n.label));
+    if (link) { x.setAttribute("aria-label", n.label + ": post it yourself (opens " + n.label + ")"); x.setAttribute("title", "Post it yourself"); }
+    else if (n.state === "link") x.setAttribute("title", "Post it yourself");
+    if (n.state === "posted") x.setAttribute("aria-label", n.label + ": posted");
+    return x;
+  }
+  // The video and images, made once per card (a render doesn't restart the video)
+  function mediaNode(c) {
+    var list = (c.post && c.post.media) || [];
+    if (!list.length) return null;
+    var key = list.map(function (m) { return m.url; }).join(" ");
+    var hit = mediaCache[c.id];
+    if (hit && hit.key === key) return hit.node;
+    var box = el("div", "media");
+    function hook(n, ok) {
+      n.addEventListener(ok, sendSize);
+      // An old result's links expire (15 minutes): new ones once, else hidden
+      n.addEventListener("error", function () {
+        if (!refreshed[c.id]) { refreshed[c.id] = true; load(); return; }
+        n.style.display = "none"; sendSize();
+      });
+    }
+    list.filter(function (m) { return m.type === "video"; }).forEach(function (m) {
+      var v = el("video");
+      v.controls = true; v.muted = true; v.playsInline = true; v.preload = "metadata";
+      v.setAttribute("muted", ""); v.setAttribute("playsinline", ""); v.setAttribute("aria-label", "Video: " + m.name);
+      hook(v, "loadedmetadata");
+      // #t: the frame shown before it plays
+      v.src = m.url + "#t=0.1";
+      box.appendChild(v);
+    });
+    var imgs = list.filter(function (m) { return m.type === "image"; });
+    var grid = imgs.length > 1 ? box.appendChild(el("div", "grid")) : box;
+    imgs.forEach(function (m) {
+      var i = el("img");
+      i.alt = m.name;
+      hook(i, "load");
+      i.src = m.url;
+      grid.appendChild(i);
+    });
+    mediaCache[c.id] = { key: key, node: box };
+    return box;
+  }
+  // "Tue 9:00 (Europe/Amsterdam)": the server's label, or in the host's zone when the server's is UTC only
+  function whenLabel(s) {
+    if (!s) return "";
+    if (s.timeZone || !hostZone) return s.label;
+    try {
+      var t = new Date(s.at), parts = {};
+      new Intl.DateTimeFormat("en-GB", { timeZone: hostZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .formatToParts(t).forEach(function (x) { parts[x.type] = x.value; });
+      var time = Number(parts.hour) + ":" + parts.minute;
+      var far = Math.abs(t.getTime() - Date.now()) >= 6 * 86400000;
+      return (far ? parts.weekday + " " + parts.day + " " + parts.month + " " : parts.weekday + " ") + time + " (" + hostZone + ")";
+    } catch (e) { return s.label; }
+  }
+  // The post as it will look: networks, text, media, thread, first comment, TikTok's settings, when
+  function postBody(card, c, networks) {
+    var head = el("div", "nets");
+    (networks || c.post.networks || []).forEach(function (n) { head.appendChild(chip(n)); });
+    if (c.from === "customer email" || c.from === "connected agent" || c.from === "a call") head.appendChild(el("span", "from", "from " + c.from));
+    card.appendChild(head);
+    if (editing && !networks) textBox(card, c);
+    else card.appendChild(el("div", "caption", texts[c.id] != null ? texts[c.id] : editable(c)));
+    var m = mediaNode(c);
+    if (m) card.appendChild(m);
+    (c.post.thread || []).forEach(function (t, i) {
+      var r = el("div", "reply", t);
+      r.setAttribute("aria-label", "Post " + (i + 2));
+      card.appendChild(r);
+    });
+    if (c.post.firstComment) {
+      var fc = el("div", "reply", c.post.firstComment);
+      fc.setAttribute("aria-label", "First comment");
+      card.appendChild(fc);
+    }
+    if (c.post.settings) card.appendChild(el("div", "meta", c.post.settings));
+    if (c.post.schedule && !(networks && posted && posted.scheduled)) card.appendChild(el("div", "when", "Posts " + whenLabel(c.post.schedule)));
+  }
+  function textBox(card, c) {
+    var ta = el("textarea");
+    ta.rows = 8;
+    ta.value = texts[c.id] != null ? texts[c.id] : editable(c);
+    ta.setAttribute("aria-label", "Text");
+    ta.addEventListener("input", function () { texts[c.id] = ta.value; sendSize(); });
+    card.appendChild(ta);
+    setTimeout(function () { ta.focus(); }, 0);
+  }
+  // A card that can't be drawn says so (never an empty view); the size
+  // goes to the host after every render
+  function render() {
+    var main = document.getElementById("main");
+    try { draw(main); } catch (e) {
+      main.textContent = "";
+      main.appendChild(el("div", "err", "This card couldn't be shown: " + (e && e.message || e)));
+    }
+    sendSize();
+  }
+  function draw(main) {
+    main.textContent = "";
+    var c = current();
+    document.getElementById("count").textContent = cards && cards.length && !posted ? (at % cards.length + 1) + " of " + cards.length : "";
+    if (posted) return drawPosted(main);
+    if (!c) {
+      var empty = el("div", "empty");
+      empty.appendChild(el("div", "big", error === ASK_ONE ? error : cards ? "Nothing waits for you." : "Loading…"));
+      if (done.length) empty.appendChild(el("div", "small", done.length + " decided just now."));
+      if (error && error !== ASK_ONE) empty.appendChild(el("div", "err", error));
+      if (note) empty.appendChild(noteNode());
+      main.appendChild(empty);
+      return;
+    }
+    var card = el("div", "card" + (c.money ? " money" : "") + (c.post ? " post" : ""));
+    // The swipe's hints (a post goes out only by its button: no right hint)
+    var yes = card.appendChild(el("span", "hint yes", c.post ? "" : c.approve.label));
+    var no = card.appendChild(el("span", "hint no", c.reject.label));
+    yes.setAttribute("aria-hidden", "true");
+    no.setAttribute("aria-hidden", "true");
+    var canEdit = c.text && !c.answer;
+    if (c.post) postBody(card, c);
+    else {
+      var head = el("div");
+      head.appendChild(el("span", "tag", c.tag));
+      if (c.from === "customer email" || c.from === "connected agent" || c.from === "a call") head.appendChild(el("span", "from", "from " + c.from));
+      card.appendChild(head);
+      card.appendChild(el("h2", null, plain(c.title)));
+      if (c.body) card.appendChild(el("p", "body", plain(c.body)));
+      if (c.details && c.details.length) {
+        var rows = el("div", "rows");
+        c.details.forEach(function (d) {
+          var r = el("div", "row");
+          r.appendChild(el("span", "k", d[0]));
+          r.appendChild(el("span", "v", plain(d[1])));
+          rows.appendChild(r);
+        });
+        card.appendChild(rows);
+      }
+      // A newsletter: its start, as sent (not editable)
+      if (c.preview) card.appendChild(el("div", "preview", c.preview));
+      if (canEdit) {
+        if (editing) textBox(card, c);
+        else card.appendChild(el("div", "text", texts[c.id] != null ? texts[c.id] : editable(c)));
+      }
+      if (c.answer) {
+        var input = el("textarea");
+        input.rows = 2;
+        input.placeholder = "Your answer (optional)";
+        input.setAttribute("aria-label", "Your answer (optional)");
+        input.value = answers[c.id] || "";
+        input.addEventListener("input", function () { answers[c.id] = input.value; });
+        card.appendChild(input);
+      }
+      if (c.links && c.links.length) {
+        var links = el("div", "links");
+        c.links.forEach(function (l) { links.appendChild(button(l.label, "small", function () { openLink(l.url); })); });
+        card.appendChild(links);
+      }
+      var does = el("div", "does");
+      var b1 = el("b", null, c.approve.label + ": "); does.appendChild(b1); does.appendChild(document.createTextNode(c.approve.does + " "));
+      var b2 = el("b", null, c.reject.label + ": "); does.appendChild(b2); does.appendChild(document.createTextNode(c.reject.does));
+      card.appendChild(does);
+      if (c.error) card.appendChild(el("div", "err", "Last try failed: " + c.error));
+    }
+    // A post's failure: said once, above the buttons (Post becomes Retry)
+    var failed = c.post ? error || c.error : null;
+    if (failed) card.appendChild(el("div", "err", failed));
+    if (c.status === "sending") {
+      var w = el("div", "working");
+      w.appendChild(el("span", "spin"));
+      w.appendChild(document.createTextNode(c.post ? "Posting…" : "Being sent or run now…"));
+      card.appendChild(w);
+    } else {
+      var btns = el("div", "btns");
+      var confirming = confirmUntil > Date.now();
+      var rejecting = rejectUntil > Date.now();
+      btns.appendChild(busyButton("reject", rejecting ? "Tap again: " + c.reject.label : c.reject.label, rejecting ? "confirm" : "", function () { reject(); }));
+      if (canEdit && !editing) btns.appendChild(button("Edit", "", function () { editing = true; render(); }));
+      if (editing) {
+        btns.appendChild(button("Cancel", "", function () { editing = false; delete texts[c.id]; render(); }));
+        btns.appendChild(busyButton("save", "Save", "", function () { decide("edit"); }));
+      }
+      var label = failed ? "Retry" : confirming ? "Tap again: " + c.approve.label : c.approve.label;
+      var go = busyButton("go", label, "go" + (confirming ? " confirm" : ""), function () { approve(); });
+      if (c.post && c.post.hold) go.disabled = true;
+      btns.appendChild(go);
+      card.appendChild(btns);
+      // One short line by the Post button: why it waits, or TikTok's consent line
+      if (c.post) {
+        var fine = c.post.hold || c.post.consent || (c.postsTo && c.postsTo.length ? "" : "Post it with the links, then mark it as posted.");
+        if (fine) card.appendChild(el("div", "fine" + (c.post.hold ? " hold" : ""), fine));
+      }
+    }
+    if (!c.post && error) card.appendChild(el("div", "err", error));
+    if (note) card.appendChild(noteNode());
+    if (cards.length > 1 && c.status !== "sending" && !busy) card.appendChild(button("Later", "skip", function () { at++; reset(); render(); }));
+    main.appendChild(card);
+    swipe(card, c);
+  }
+  // A post just posted: where, a link to each, then the next card
+  function drawPosted(main) {
+    var c = posted.card, v = posted.view;
+    var card = el("div", "card post");
+    postBody(card, c, v && v.post ? v.post.networks : null);
+    var ok = el("div", "ok");
+    ok.setAttribute("role", "status");
+    ok.appendChild(document.createTextNode(posted.scheduled ? "✓ Scheduled · " + whenLabel(posted.scheduled) : posted.marked ? "✓ Marked as posted" : "✓ Posted"));
+    posted.links.forEach(function (n) { ok.appendChild(button("View on " + n.label, "small", function () { openLink(n.url); })); });
+    card.appendChild(ok);
+    if (cards && cards.length) {
+      var btns = el("div", "btns");
+      btns.appendChild(button("Next", "go", function () { posted = null; render(); }));
+      card.appendChild(btns);
+    }
+    main.appendChild(card);
+  }
+  function noteNode() {
+    var n = el("div", "note");
+    n.appendChild(document.createTextNode(note.text));
+    if (note.url) { n.appendChild(document.createTextNode(" ")); n.appendChild(button("Open", "small", function () { openLink(note.url); })); }
+    return n;
+  }
+  function reset() { editing = false; confirmUntil = 0; rejectUntil = 0; error = null; }
+
+  // ---------- Deciding ----------
+  // One call at a time (busy): a second click, tap or swipe does nothing
+  function approve() {
+    var c = current();
+    if (!c || busy) return;
+    if (c.secretName) return addKey(c);
+    if (c.post && c.post.hold) return;
+    if (c.confirm && confirmUntil < Date.now()) { confirmUntil = Date.now() + 5000; render(); setTimeout(render, 5100); return; }
+    decide("approve");
+  }
+  // A refused app rule isn't asked again for 7 days: it asks once more
+  function reject() {
+    var c = current();
+    if (!c || busy) return false;
+    if (c.confirmReject && rejectUntil < Date.now()) { rejectUntil = Date.now() + 5000; confirmUntil = 0; render(); setTimeout(render, 5100); return false; }
+    decide("reject");
+    return true;
+  }
+  function addKey(c) {
+    busy = { what: "go", label: null }; error = null; render();
+    callTool("uploadSecretLink", { name: c.secretName }).then(function (r) {
+      var url = "";
+      try { url = JSON.parse(r.content[0].text).url || ""; } catch (e) {}
+      busy = null;
+      note = { text: "A one-time link to paste " + c.secretName + " (15 minutes). The card closes once the key is saved.", url: url };
+      if (url) openLink(url);
+      render();
+    }).catch(function (e) { busy = null; error = e && e.message || "That didn't work."; render(); });
+  }
+  // What the busy button says (null: its own label)
+  function busyLabel(c, decision) {
+    if (decision !== "approve") return null;
+    if (c.post) return c.postsTo && c.postsTo.length ? (c.post.schedule ? "Scheduling…" : "Posting to " + names(c.postsTo.map(function (id) { return labelOf(c, id); })) + "…") : "Saving…";
+    return c.kind === "email_reply" || c.kind === "newsletter" ? "Sending…" : null;
+  }
+  function decide(decision) {
+    var c = current();
+    if (!c || busy) return;
+    var args = { id: c.id, decision: decision };
+    if (decision !== "reject" && texts[c.id] != null && c.text && !c.answer) args.text = texts[c.id];
+    if (c.answer && answers[c.id] && answers[c.id].trim()) args.answer = answers[c.id].trim();
+    busy = { what: decision === "approve" ? "go" : decision === "edit" ? "save" : "reject", label: busyLabel(c, decision) };
+    error = null; note = null; render();
+    say(busy.label || "");
+    callTool("decideApproval", args).then(function (r) {
+      busy = null;
+      var s = r.structuredContent || {};
+      var reply = s.reply || {};
+      keepStored(r);
+      // A live Stripe request: only the founder's click on openpolsia.com sends it; the card stays
+      if (s.approvalUrl) {
+        confirmUntil = 0;
+        note = { text: "Confirm it on openpolsia.com (one use, " + (s.expiresInMinutes >= 120 ? Math.round(s.expiresInMinutes / 60) + " hours" : (s.expiresInMinutes || 15) + " minutes") + "):", url: s.approvalUrl };
+        openLink(s.approvalUrl);
+        render();
+        return;
+      }
+      if (decision === "edit") {
+        if (s.card) cards[at % cards.length] = s.card;
+        delete texts[c.id];
+        editing = false;
+        render();
+        return;
+      }
+      var marked = !(c.postsTo && c.postsTo.length);
+      var sched = s.card && s.card.status === "scheduled" && s.card.post ? s.card.post.schedule : null;
+      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? (sched ? "scheduled" : marked ? "marked as posted" : "posted") : "approved", followUp: s.followUp || null });
+      tellModel();
+      if (reply.url) note = { text: "Open Stripe's verification:", url: reply.url };
+      else if (reply.link && reply.link.url) note = { text: "Clone link for " + (reply.link.customer || "the customer") + " (shown once): " + reply.link.url };
+      cards.splice(at % cards.length, 1);
+      if (cards.length) at = at % cards.length;
+      reset();
+      if (c.post && decision === "approve") {
+        var v = s.card && s.card.post ? s.card : null;
+        posted = { card: c, view: v, marked: marked, scheduled: sched, links: v ? v.post.networks.filter(function (n) { return n.state === "posted" && n.url; }) : [] };
+        say(sched ? "Scheduled" : marked ? "Marked as posted" : "Posted");
+        return render();
+      }
+      say("");
+      if (!cards.length) load(); else render();
+    }).catch(function (e) {
+      busy = null; confirmUntil = 0; error = e && e.message || "That didn't work."; render();
+      say(error);
+    });
+  }
+
+  // ---------- Swipe: right approves, left rejects ----------
+  function swipe(card, c) {
+    if (c.status === "sending") return;
+    var x0 = null, y0 = 0, dx = 0, id = null;
+    var yes = card.querySelector(".hint.yes"), no = card.querySelector(".hint.no");
+    card.addEventListener("pointerdown", function (e) {
+      if (busy || editing || e.button > 0 || /^(BUTTON|TEXTAREA|INPUT|A|VIDEO)$/.test(e.target.tagName)) return;
+      x0 = e.clientX; y0 = e.clientY; dx = 0; id = e.pointerId;
+    });
+    card.addEventListener("pointermove", function (e) {
+      if (x0 === null || e.pointerId !== id) return;
+      dx = e.clientX - x0;
+      if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(e.clientY - y0)) return;
+      if (!card.classList.contains("dragging")) { card.classList.add("dragging"); try { card.setPointerCapture(id); } catch (err) {} }
+      card.style.transform = "translateX(" + dx + "px) rotate(" + dx / 30 + "deg)";
+      yes.style.opacity = c.post ? 0 : Math.max(0, Math.min(1, dx / 100));
+      no.style.opacity = Math.max(0, Math.min(1, -dx / 100));
+    });
+    function end() {
+      if (x0 === null) return;
+      x0 = null;
+      card.classList.remove("dragging");
+      var far = Math.abs(dx) > 110;
+      if (far && dx < 0 && !c.confirmReject) { card.style.transform = "translateX(-120%) rotate(-8deg)"; card.style.opacity = "0"; reject(); return; }
+      card.style.transform = ""; yes.style.opacity = 0; no.style.opacity = 0;
+      // A refusal that holds for 7 days asks once more: the button does
+      if (far && dx < 0) reject();
+      // A card that can't be undone asks once more: the button does. A post
+      // goes out only by its Post button, never by a swipe
+      if (far && dx > 0 && !c.post) approve();
+    }
+    card.addEventListener("pointerup", end);
+    card.addEventListener("pointercancel", end);
+  }
+
+  // ---------- Start ----------
+  // The handshake in the spec's order (the SDK's App.connect): ui/initialize,
+  // the host's answer, then ui/notifications/initialized; never before the
+  // answer
+  function initialized() {
+    if (initDone) return;
+    initDone = true;
+    notify("ui/notifications/initialized", {});
+    var ro = new ResizeObserver(sendSize);
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(sendSize);
+    sendSize();
+  }
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "openpolsia-approvals", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] }
+  }).then(function (r) {
+    applyContext(r && r.hostContext);
+    initialized();
+    // No result from the host soon (opened again later): ask for it
+    setTimeout(function () { if (!cards) load(); }, 2500);
+  }).catch(function () { initialized(); error = "This view needs a host with MCP Apps."; cards = []; render(); });
+})();
+</script>
+</body>
+</html>

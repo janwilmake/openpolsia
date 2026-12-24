@@ -123,6 +123,7 @@ const CALLS: [string, Record<string, unknown>, string, Record<string, unknown>][
   ["walletSettings", { action: "monthlyTopUp", step: "propose", amount: 50 }, "wallet", { monthlyTopUp: "propose", amount: 50 }],
   ["walletSettings", { action: "billing" }, "billing", { action: "portal" }],
   ["socialMedia", { action: "posts" }, "listPosts", {}],
+  ["socialMedia", { action: "engagement", post: "https://x.com/acme/status/1", only: "likes" }, "postEngagement", { post: "https://x.com/acme/status/1", only: "likes" }],
   ["adsStatus", {}, "ads", { action: "status" }],
   ["adsStatus", { action: "balance" }, "adBalance", { action: "status" }],
   ["adCampaign", { action: "stop", campaign: "adc_1" }, "ads", { action: "stop", campaign: "adc_1" }],

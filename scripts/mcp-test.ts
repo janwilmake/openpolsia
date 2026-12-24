@@ -201,7 +201,7 @@ import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect
 import { open as openSealed } from "../src/platform/secrets";
 import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/mcp/routine-triggers";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
-import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp/mcp-apps";
+import { appDataInDo, APPROVALS_URI as LATEST_APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES, readAppResource } from "../src/mcp/mcp-apps";
 import { askApproval, stripeCardActions, appRuleCard } from "../src/capabilities/payments/stripe-tools";
 import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, linkCardDecision } from "../src/capabilities/payments/stripe-approval-link";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
@@ -212,6 +212,9 @@ import { createCard } from "../src/platform/cards";
 import { SKILL_CODE_FILES, SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
 import { UNRELEASED_SKILL_FILES, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
 import { forStable, STABLE_EDITION } from "../src/mcp/mcp-stable";
+// The approvals view as /mcp serves it (these checks connect there): the
+// address it keeps while the code's isn't released (unreleased.ts)
+const APPROVALS_URI = UNRELEASED_VIEWS[LATEST_APPROVALS_URI]?.uri ?? LATEST_APPROVALS_URI;
 import { FIRST_LIVE_SKILLS, NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/signup-template";
 import { linkSite, BRANDS } from "../src/platform/brand";
@@ -777,7 +780,7 @@ await test("the company tools are exactly the one access level: the old Build to
       // The founder's social accounts (social.ts): posts only on their approval
       "connectSocial", "pickSocialAccount", "inviteSocial", "socialLink", "listSocialAccounts", "disconnectSocial",
       // The posts that went out (social-posts.ts)
-      "listPosts", "deletePost", "reschedulePost",
+      "listPosts", "postEngagement", "deletePost", "reschedulePost",
       // Comments, mentions and DMs; an answer is only a card (social/inbox.ts)
       "socialInbox", "replySocial",
       // The newsletter (newsletter.ts): only the founder's approval sends to the list
@@ -6607,6 +6610,18 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     assert.equal(v.sent[1].id, undefined, "a notification");
     assert.ok(after.includes("ui/notifications/size-changed"), `${uri}: then its size`);
   }
+  // The code's approvals view too (/mcp/latest's, while /mcp keeps the old one): self-contained, the same handshake
+  if (LATEST_APPROVALS_URI !== APPROVALS_URI) {
+    const text = readAppResource(LATEST_APPROVALS_URI, ORIGIN)!.contents[0].text as string;
+    assert.ok(text.includes(EDITABLE_META) && /c\.confirmReject/.test(text));
+    assert.doesNotMatch(text, /<script[^>]+src=|<link[^>]+href=|@import|url\(|innerHTML/i);
+    const v = runView(text);
+    await tick();
+    assert.deepEqual(v.sent.map((m) => m.method), ["ui/initialize"]);
+    v.fromHost({ jsonrpc: "2.0", id: v.sent[0].id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "test-host", version: "1" }, hostCapabilities: { serverTools: {} }, hostContext: { theme: "light" } } });
+    await tick();
+    assert.equal(v.sent[1]?.method, "ui/notifications/initialized");
+  }
   assert.deepEqual(forClaude.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] }, "an empty CSP, declared");
   const retired = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "ui://openpolsia/overview.html" } })).json()) as any;
   assert.equal(retired.result.contents[0].uri, "ui://openpolsia/overview.html", "a retired URI still answers, under its own name");
@@ -8338,7 +8353,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md;
     // start-my-business's move-company.md, served only at /mcp/latest)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 102_000 : name === "start-my-business" ? 128_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 161_000 : name === "launch" ? 102_000 : name === "start-my-business" ? 128_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -8987,7 +9002,7 @@ await test("without a session and with more than one company: every call without
     const v = await viewInNode(html, refusal);
     assert.deepEqual(v.errors, [], name);
     assert.match(v.text, /You have more than one company: ask for one by name\./, name);
-    assert.doesNotMatch(v.text, /Secretname|session|Nothing waits/, name);
+    assert.doesNotMatch(v.text, /Secretname|session|Nothing waits|caught up/, name);
     assert.ok(!v.sent.some((m) => m.method === "tools/call"), name);
     const w = runView(html);
     await tick();
@@ -9642,7 +9657,10 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   assert.deepEqual(kinds(d), kinds(m));
   const moveOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "moveToCompany")).replace(',"company"]', "]");
   assert.equal(moveOf(l), moveOf(m), "moveToCompany: only the value differs");
-  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany"));
+  // socialMedia's action "engagement" (an unreleased action: its line too): only there
+  const social = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "socialMedia"));
+  assert.ok(social(l).includes('"engagement"') && !social(m).includes("engagement"), "socialMedia engagement");
+  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany" && t.name !== "socialMedia"));
   assert.equal(others(l.map(forStable)), others(m), "nothing else differs, but the texts and views unreleased.ts puts back");
   // Those: the code's at /mcp/latest, the old ones at /mcp
   for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {
@@ -9675,6 +9693,14 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
     assert.equal(r.isError, true);
     assert.equal(r.content[0].text, `Invalid arguments for moveToCompany: kind "company" is not one of its values. Call moveToCompany again with one tools/list gives.`);
   }
+  // socialMedia engagement at /mcp, as called and by its working tool's own name: as if it weren't there
+  for (const [called, args] of [["socialMedia", { action: "engagement", post: "123" }], ["postEngagement", { post: "123" }]] as const) {
+    const r = await toolAt(FK_MCP, full, called, args);
+    assert.equal(r.isError, true, called);
+    assert.equal(r.content[0].text, `Invalid arguments for socialMedia: action "engagement" is not one of its values. Call socialMedia again with one tools/list gives.`, called);
+  }
+  // At /mcp/latest it reaches the tool (here: no company, so the company's answer)
+  assert.doesNotMatch((await toolAt(FK_LATEST, latest, "socialMedia", { action: "engagement", post: "123" })).content[0].text, /is not one of its values/);
   // At /mcp/latest it is taken (here: no such companies)
   const mv = await toolAt(FK_LATEST, latest, "moveToCompany", { kind: "company", name: "x", from: "x", to: "y", dryRun: true });
   assert.match(mv.content[0].text, /No company of the founder's is/);

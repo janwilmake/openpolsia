@@ -11,7 +11,7 @@
 // start) and the drain. OP_EVERY: seconds between lines (10).
 //
 //   node scripts/check.mjs queue-sim                    (q10, 2,000/s, 60 s, current runtime)
-//   OP_RUNTIME=r34 OP_Q=q10s OP_RATE=500 OP_SECS=120 node scripts/check.mjs queue-sim
+//   OP_RUNTIME=r44 OP_Q=q10s OP_RATE=500 OP_SECS=120 node scripts/check.mjs queue-sim
 import { fakeCompany } from "./app-fakes";
 import { QUEUE_CLASS } from "../src/capabilities/hosting/app-runtime";
 import { RUNTIMES } from "../src/capabilities/hosting/runtimes/index";

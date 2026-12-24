@@ -28,13 +28,6 @@ export const SERVED_MARK_TABLE = "_openpolsia_served";
  *  import's schema check (do-import.ts) and, inside the sandbox, a move's
  *  and a restore point's copy (app-runtime.ts __createOne, __virtuals). */
 export const FTS5_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|`[^`]*`|\[[^\]]*\]|[^\s("'`[]+)\s+USING\s+fts5\s*\(/i;
-/** What an object on a runtime before r36 answers for a full-text table
- *  (a move or a restore point): it copies them once the app is deployed
- *  again (a new deploy gets the current runtime). */
-export const FTS_MIN_RUNTIME = "r36";
-export function oldRuntimeFtsHint(error: string): string {
-  return /virtual table \(full-text search\), which a (move can't copy yet|restore point can't hold)/.test(error) ? `${error} Deploy the app again (deployApp): its new version runs on the current runtime, which copies full-text tables (fts5); then try again.` : error;
-}
 /** Response header of an object's answer: what it used since its last
  *  answer, "rowsRead,rowsWritten,wsMessages,wsMs" (usage.ts). Set by the
  *  wrapper only; never reaches a visitor. */
@@ -59,9 +52,6 @@ export const USERS_DOMAIN_HEADER = "x-openpolsia-users-domain";
  *  {id, kind, paid, balance}, set by the edge only (a visitor's is removed);
  *  the helper's getCaller (since r42) reads it */
 export const CALLER_HEADER = "x-openpolsia-caller";
-/** The first runtime whose helper honours USERS_DOMAIN_HEADER: "domains":
- *  true needs it (apps.ts) */
-export const DOMAINS_MIN_RUNTIME = "r35";
 /** Response header with the app's console lines since its last response
  *  (JSON, URI-encoded; see app-logs.ts). Set by the wrapper only. */
 export const LOG_HEADER = "x-openpolsia-log";
@@ -141,14 +131,6 @@ export const SCHEDULED_OP = "scheduled";
  *  to, headers, timeoutMs), then the message as it came (MIME). With probe in
  *  the JSON: only whether there is a handler. */
 export const EMAIL_OP = "email";
-/** The first runtime that has it: an older one would take the operation for
- *  a visit, so nothing is sent there (apps.ts deliverEmail) */
-export const EMAIL_MIN_RUNTIME = "r40";
-
-/** The first runtime whose env.ASSETS answers a 304 when the request has the
- *  file's ETag (app-assets.ts): an app on an older one may take only ok
- *  answers as files (if (res.ok) return res), so it gets the file */
-export const ASSETS_304_MIN_RUNTIME = "r41";
 
 /** Internal operations of app scripts (OP_HEADER values; see apps.ts
  *  runScript and app-scripts.ts). */

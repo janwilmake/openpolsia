@@ -135,11 +135,11 @@ export const LIFECYCLE = {
 
 /** Ledger kinds that are spend (usage, phone, domains, social accounts
  *  through Unipile: unipile.ts, apps' users' own domains:
- *  app-user-domains.ts). */
-export const SPEND_KINDS_SQL = `('spend', 'phone', 'domain', 'social', 'app_domain')`;
+ *  app-user-domains.ts, X reads: x-engagement.ts). */
+export const SPEND_KINDS_SQL = `('spend', 'phone', 'domain', 'social', 'app_domain', 'x_reads')`;
 /** What a founder reads of their wallet's use (statement, history, CSV): the spend kinds and ads, what came back of
  *  them taken off. Not for the monthly limit: ads have their own. */
-export const SHOWN_USE_SQL = `('spend', 'phone', 'domain', 'social', 'app_domain', 'ads_balance')`;
+export const SHOWN_USE_SQL = `('spend', 'phone', 'domain', 'social', 'app_domain', 'x_reads', 'ads_balance')`;
 /** SQL: wallet_ledger's rows of user ?u that are spend in [?from, ?to):
  *  WALLET_SPEND_SQL sums them, the billing chart lists them (daily-costs.ts). */
 export const WALLET_SPEND_WHERE = (u: string, from: string, to: string) => `user_id = ${u} AND kind IN ${SPEND_KINDS_SQL} AND created_at >= ${from} AND created_at < ${to}`;
