@@ -36,6 +36,7 @@ import { companyDo } from "../platform/company-region";
 import { late } from "../late";
 import { getAccount, platformCall, platformKey } from "../capabilities/payments/stripe-connect";
 import { sizeLabel } from "../capabilities/files/files";
+import { hmac } from "../platform/hmac";
 
 type WaitUntil = (p: Promise<unknown>) => void;
 
@@ -340,8 +341,7 @@ export const spendCodes = (db: D1Database, companyId: string) =>
     .run()
     .catch((e) => console.error("delete codes not spent", companyId, String(e).slice(0, 120)));
 async function codeFor(env: Env, who: DeleteCaller, companyId: string, nonce: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.BETTER_AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`delete-code:${who.grantId}:${who.userId}:${companyId}:${nonce}`)));
+  const sig = await hmac(env.BETTER_AUTH_SECRET, `delete-code:${who.grantId}:${who.userId}:${companyId}:${nonce}`);
   return b64url(sig.slice(0, 6));
 }
 

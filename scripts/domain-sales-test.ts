@@ -18,6 +18,7 @@
 // any other request fails the test. Node's SQLite stands in for D1, with
 // every migration applied.
 // Run: npm run check:domain-sales (scripts/check.mjs bundles it).
+import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -59,7 +60,7 @@ import { walletRenewal,
   type RegRow,
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
-import { ASK_AGAIN_MS, CONFIRM_DAYS, CONFIRM_LIMITS, REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, pruneRegistrantLinks, registrantProof, askRegistrant, whoOf } from "../src/capabilities/domains/registrant-email";
+import { ASK_AGAIN_MS, CONFIRM_DAYS, CONFIRM_LIMITS, REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, registrantProof, askRegistrant, whoOf } from "../src/capabilities/domains/registrant-email";
 import { BRANDS } from "../src/platform/brand";
 import { addressHash } from "../src/capabilities/email/outreach";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
@@ -2912,13 +2913,13 @@ await test("a wrong, expired or never made link confirms nothing; links nobody c
   assert.equal(q(db, `SELECT confirmed_at FROM registrant_email_link`)[0].confirmed_at, null);
   assert.equal((await route(env, "POST", CHECKOUT, OTHER))!.status, 200);
   nothingBought(db);
-  await pruneRegistrantLinks(env.DB, late);
+  await pruneRetention(env.DB, late, ["registrant_email_link"]);
   assert.equal(q(db, `SELECT * FROM registrant_email_link`).length, 1);
   assert.equal((await openLink(env, link, "POST")).status, 200);
-  await pruneRegistrantLinks(env.DB, late + 30 * DAY);
+  await pruneRetention(env.DB, late + 30 * DAY, ["registrant_email_link"]);
   assert.equal(q(db, `SELECT * FROM registrant_email_link`).length, 1, "confirmed: kept");
   db.exec(`UPDATE registrant_email_link SET confirmed_at = NULL`);
-  await pruneRegistrantLinks(env.DB, late + 30 * DAY);
+  await pruneRetention(env.DB, late + 30 * DAY, ["registrant_email_link"]);
   assert.equal(q(db, `SELECT * FROM registrant_email_link`).length, 0);
 });
 

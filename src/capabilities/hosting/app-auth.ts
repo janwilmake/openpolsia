@@ -72,6 +72,7 @@ import { visitorNet } from "./static-signups";
 import { roleByEmail } from "../../platform/members";
 import { companyDo } from "../../platform/company-region";
 import { OPEN_KEY_PATH } from "./app-open-config";
+import { hmac } from "../../platform/hmac";
 
 /** The broker's start, on each brand's site (an app's env.AUTH_URL) */
 export const APP_AUTH_START_PATH = "/app-auth/google";
@@ -253,9 +254,8 @@ export interface AgentProof {
 
 /** A value sealed as the helper's seal() does, with an app environment's AUTH_SECRET. */
 export async function sealForApp(appSecret: string, purpose: string, data: object): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", enc.encode(appSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const body = b64url(enc.encode(JSON.stringify(data)));
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(purpose + "|" + body)));
+  const sig = await hmac(appSecret, purpose + "|" + body);
   return body + "." + b64url(sig);
 }
 
@@ -354,8 +354,7 @@ export function linksPerAppPerDay(tier: Tier): number {
  *  ids, and not tied to the session epoch (signing everyone out keeps it). */
 export async function emailUserId(secret: string, companyId: string, email: string): Promise<string> {
   const key = await derive(secret, "user-id");
-  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(`${companyId}|email:${email.trim().toLowerCase()}`)));
+  const mac = await hmac(key, `${companyId}|email:${email.trim().toLowerCase()}`);
   return "e_" + b64url(mac.slice(0, 18));
 }
 
@@ -366,8 +365,7 @@ export const audienceOf = (companyId: string, app: string, env: AppEnv) => `${co
  *  apps, unlinkable between companies, never the provider's own id. */
 export async function pseudonymousId(secret: string, companyId: string, sub: string, provider: AppAuthProvider = "google"): Promise<string> {
   const key = await derive(secret, "user-id");
-  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(provider === "google" ? `${companyId}|${sub}` : `${companyId}|ms:${sub}`)));
+  const mac = await hmac(key, provider === "google" ? `${companyId}|${sub}` : `${companyId}|ms:${sub}`);
   return (provider === "google" ? "g_" : "m_") + b64url(mac.slice(0, 18));
 }
 

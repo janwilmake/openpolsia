@@ -98,6 +98,7 @@ import { BOTH_SITES_JS, checkInPlaceJs, verifyPageJs } from "./passkey-client";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import type { Auth } from "./auth";
 import { PICTURE_IMG_SRC } from "./picture";
+import { hmac } from "./hmac";
 
 /** How long one passkey check lets the founder approve */
 export const STEPUP_MS = 10 * 60_000;
@@ -154,16 +155,15 @@ export function newRpIdsOf(hostname: string): string[] {
 /** Where a passkey works, for the founder: both sites, or its one host */
 export const passkeyWhere = (rpId: string) => (rpId === PASSKEY_RP_ID ? PASSKEY_HOSTS.join(" and ") : rpId);
 
-async function hmac(secret: string, data: string) {
-  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(data))));
+async function mac(secret: string, data: string) {
+  return b64url(await hmac(secret, data));
 }
 
 /** The cookie's value for a check now with this passkey (the tests make one
  *  the same way). only: the one thing it was made for, and its row's id. */
 export async function stepupValue(secret: string, userId: string, passkeyId: string, now = Date.now(), only: { purpose: string; id: string } | null = null): Promise<string> {
   const body = `${userId}.${passkeyId}.${now + STEPUP_MS}.${only ? `${only.purpose}.${only.id}` : "-.-"}`;
-  return `${body}.${await hmac(secret, `approve-stepup|${body}`)}`;
+  return `${body}.${await mac(secret, `approve-stepup|${body}`)}`;
 }
 
 /** The check this browser carries: this user's, in the last STEPUP_MS, with a
@@ -183,7 +183,7 @@ async function cookieOf(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET">, 
   if (!m || !env.BETTER_AUTH_SECRET) return null;
   const [uid, kid, exp, purpose, id, sig, more] = m[1].split(".");
   if (!uid || uid !== userId || !kid || !purpose || !id || !sig || more !== undefined || !(Number(exp) > now) || Number(exp) > now + STEPUP_MS + 60_000) return null;
-  if (sig !== (await hmac(env.BETTER_AUTH_SECRET, `approve-stepup|${uid}.${kid}.${exp}.${purpose}.${id}`))) return null;
+  if (sig !== (await mac(env.BETTER_AUTH_SECRET, `approve-stepup|${uid}.${kid}.${exp}.${purpose}.${id}`))) return null;
   return { kid, purpose, id };
 }
 

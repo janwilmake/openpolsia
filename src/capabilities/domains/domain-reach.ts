@@ -47,7 +47,8 @@ import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { isActiveDomain } from "../hosting/app-address";
 import { signForward } from "./edge-forward";
 import { getCustomHostname, isPlatformHost, isServable, type CustomDomainRow } from "./domains";
-import { edgeAccount, edgeCall, edgeRoutes, edgeZone, otherWorkerOn, resyncCatchallZone, zoneOwner, type DnsRec, type ZoneOwner } from "./domain-catchall";
+import { edgeAccount, edgeCall, edgeRoutes, edgeZone, edgeZoneCall, otherWorkerOn, resyncCatchallZone, zoneOwner, type DnsRec, type ZoneOwner } from "./domain-catchall";
+import { patchRecord, recordsNamed } from "./zone-records";
 import { dnsReach } from "./domain-dns";
 import { CNAME_TARGET, type Proxied } from "./domain-guide";
 import { getDomain } from "tldts";
@@ -91,7 +92,7 @@ export async function ownRecord(env: Env, row: ReachRow): Promise<{ toUs: boolea
     zoneId = found.result.id;
   }
   const z = `/zones/${encodeURIComponent(zoneId)}`;
-  const list = await edgeCall<DnsRec[]>(owner.account, acct.token, "GET", `${z}/dns_records?name=${encodeURIComponent(host)}&per_page=100`);
+  const list = await recordsNamed(edgeZoneCall<DnsRec[]>(owner.account, acct.token), zoneId, host, 100);
   if (!list.ok) {
     // The zone is gone from our account (its domain left): not ours anymore,
     // so it isn't held for that
@@ -108,7 +109,7 @@ export async function ownRecord(env: Env, row: ReachRow): Promise<{ toUs: boolea
   const routes = await edgeRoutes(owner.account, acct.token, zoneId);
   if (!routes.ok || otherWorkerOn(routes.result || [], host)) return { toUs: null };
   if (await mayTurnOff(env, row)) {
-    const r = await edgeCall(owner.account, acct.token, "PATCH", `${z}/dns_records/${encodeURIComponent(rec.id)}`, { proxied: false });
+    const r = await patchRecord(edgeZoneCall(owner.account, acct.token), zoneId, rec.id, { proxied: false });
     console.log(r.ok ? "own zone: a connected hostname's proxy turned off" : "own zone: proxy not turned off");
     // The catch-all keeps a route for each proxied name
     if (r.ok) await resyncCatchallZone(env, zone);

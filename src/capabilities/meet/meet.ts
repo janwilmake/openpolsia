@@ -43,6 +43,7 @@ import { meetPriceText, MEET_MARKUP_BPS } from "../../platform/usage";
 import { ScopedFiles, FilesError } from "../files/files";
 import { regionEnv } from "../../platform/region-files";
 import { outsideEuRefusalStrict } from "../../platform/outside-eu";
+import { hmac } from "../../platform/hmac";
 
 declare module "../../platform/types" {
   interface Env {
@@ -402,8 +403,7 @@ export function meetDeployNote(s: MeetAppSettings, perRecordedMinute = false) {
 
 /** env.MEET_WEBHOOK_SECRET of an app environment: derived, never stored. */
 export async function meetWebhookSecret(authSecret: string, companyId: string, app: string, appEnv: AppEnv): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(authSecret || "meet"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`meet-webhook|${companyId}|${app}|${appEnv}`)));
+  const sig = await hmac(authSecret || "meet", `meet-webhook|${companyId}|${app}|${appEnv}`);
   return "mwhsec_" + [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -411,8 +411,7 @@ export async function meetWebhookSecret(authSecret: string, companyId: string, a
  *  of "<t>.<body>"> with the app environment's secret. */
 export async function meetSignature(secret: string, body: string, nowMs = Date.now()): Promise<string> {
   const t = Math.floor(nowMs / 1000);
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${t}.${body}`)));
+  const sig = await hmac(secret, `${t}.${body}`);
   return `t=${t},v1=${[...sig].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 

@@ -54,7 +54,8 @@ import type { Env } from "../../platform/types";
 import { getDomain } from "tldts";
 import { isOpenPolsiaHost } from "../../platform/hosts";
 import {
-  ELIGIBLE_SQL,
+  COMPANY_EXISTS_SQL,
+  NO_SUCH_COMPANY,
   FOUNDER_ROW,
   USED_BY_OTHER_SQL,
   WILDCARD_CLAIM_DAYS,
@@ -203,8 +204,6 @@ export const MAX_OPEN_CLAIMS = 5;
 /** New "*" claims a company may make a day (paid: paidCeiling) */
 export const WILDCARD_TICKS_PER_DAY = 10;
 
-const NOT_ELIGIBLE = "No such company.";
-
 /** Tick "*" for a zone: the row (proven at once only when nobody else had
  *  or claims the zone; `proven`: Connect with Cloudflare's zone check), then
  *  a first DNS check. */
@@ -244,11 +243,11 @@ export async function addWildcard(
   try {
     const r = await env.DB.prepare(
       `INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${ELIGIBLE_SQL}`
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${COMPANY_EXISTS_SQL}`
     )
       .bind(zone, companyId, newToken(), proof ? now : null, proof, now)
       .run();
-    if (!r.meta.changes) return { ok: false, error: NOT_ELIGIBLE, status: 403 };
+    if (!r.meta.changes) return { ok: false, error: NO_SUCH_COMPANY, status: 403 };
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     throw e;

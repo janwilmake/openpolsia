@@ -73,6 +73,7 @@ import {
   type SocialNetwork
 } from "./social";
 import { companyDo } from "../../platform/company-region";
+import { hmac } from "../../platform/hmac";
 
 export const INVITE_PATH = "/connect/invite/";
 export const APPROVE_PATH = "/connect/approve/";
@@ -222,21 +223,20 @@ async function emailInvite(env: Env, db: D1Database, companyId: string, companyN
 
 // ---------- Signed links: approving a post, leaving ----------
 
-async function hmac(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data))));
+async function mac(secret: string, data: string): Promise<string> {
+  return b64url(await hmac(secret, data));
 }
 type Purpose = "approve" | "leave";
 /** A link's token: what it is for (purpose, in the signature), its fields, until when. */
 export async function signLink(secret: string, purpose: Purpose, fields: Record<string, string>, ttlMs: number, now = Date.now()): Promise<string> {
   const body = b64url(new TextEncoder().encode(JSON.stringify({ ...fields, e: now + ttlMs })));
-  return `${body}.${await hmac(secret, `social-${purpose}-link:${body}`)}`;
+  return `${body}.${await mac(secret, `social-${purpose}-link:${body}`)}`;
 }
 /** A token's fields, when it is ours, for this purpose, and not expired ("expired": it was ours). */
 export async function readLink(secret: string, purpose: Purpose, token: string, now = Date.now()): Promise<Record<string, string> | "expired" | null> {
   const [body, sig] = token.split(".");
   if (!body || !sig || token.length > 600) return null;
-  if (!timingSafeEqual(await hmac(secret, `social-${purpose}-link:${body}`), sig)) return null;
+  if (!timingSafeEqual(await mac(secret, `social-${purpose}-link:${body}`), sig)) return null;
   try {
     const f = JSON.parse(new TextDecoder().decode(fromB64url(body)));
     if (!f || typeof f !== "object" || typeof f.e !== "number") return null;
@@ -247,7 +247,7 @@ export async function readLink(secret: string, purpose: Purpose, token: string, 
 }
 /** Who a colleague is in a link: an HMAC of their email keyed by our secret
  *  and the company (never the email itself, and not the same across companies) */
-export const personHash = async (secret: string, companyId: string, email: string) => (await hmac(secret, `social-colleague:${companyId}:${email.trim().toLowerCase()}`)).slice(0, 32);
+export const personHash = async (secret: string, companyId: string, email: string) => (await mac(secret, `social-colleague:${companyId}:${email.trim().toLowerCase()}`)).slice(0, 32);
 
 /** The colleague's accounts at the company: those with this person's email. */
 export async function personAccounts(db: D1Database, secret: string, companyId: string, person: string): Promise<AccountRow[]> {

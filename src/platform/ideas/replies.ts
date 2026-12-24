@@ -10,7 +10,7 @@ import { ALL_BRANDS, brandOf } from "../brand";
 import { reserveDailyCap, reserveDailyLimit } from "../caps";
 import { footerStart, wordsFor } from "../email-layout";
 import { isAutomatedEmail } from "../cards";
-import { sendOwnerEmail } from "../owner-alert";
+import { alertOwner } from "../owner-alert";
 import { fill, isLang, LANG_CODES, langTag, stringsOf } from "../strings";
 import { adminEmails, escapeHtml, type Env } from "../types";
 import { fromCloudflare, isFromOwner, strictFromAddress, type InboundMail } from "../../capabilities/email/inbound-mail";
@@ -174,5 +174,5 @@ async function toAdmins(message: ForwardableEmailMessage, env: Env, mail: Inboun
       console.log("ideas mail not forwarded", String(e).slice(0, 120));
     }
   }
-  return sendOwnerEmail(env, `Mail to ideas@: ${mail.subject}`.slice(0, 150), `<p>From ${escapeHtml(mail.from)}</p><pre style="white-space:pre-wrap">${escapeHtml(mail.text.slice(0, 8000))}</pre>`).catch(() => false);
+  return alertOwner(env, null, `Mail to ideas@: ${mail.subject}`.slice(0, 150), `<p>From ${escapeHtml(mail.from)}</p><pre style="white-space:pre-wrap">${escapeHtml(mail.text.slice(0, 8000))}</pre>`).catch(() => false);
 }

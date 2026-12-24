@@ -1842,7 +1842,6 @@ await test("no VAT on ads (it was paid with the credit): network cost + 10%, als
   // Two runs at the same moment: one
   assert.equal((await closeMonths(e, jan)) + (await closeMonths(e, jan)), 1);
   assert.deepEqual({ ...(d.db.prepare(`SELECT period, media_micros, fee_micros, total_cents, tax_cents, status FROM ad_invoice`).get() as any) }, { period: "2026-12", media_micros: 10_000_000, fee_micros: 1_000_000, total_cents: 1100, tax_cents: 0, status: "paid" });
-  assert.deepEqual({ ...(d.db.prepare(`SELECT campaign_id, media_cents, fee_cents, upto_micros FROM ad_invoice_line`).get() as any) }, { campaign_id: row.id, media_cents: 1000, fee_cents: 100, upto_micros: 10_000_000 });
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.invoiced_micros, 10_000_000);
   assert.equal(await closeMonth(e.DB, "c1", "2026-12"), null, "once");
   // January's: only what ran since

@@ -456,7 +456,7 @@ export async function sweepUnused(env: BalanceEnv, now = Date.now()): Promise<nu
 // ---------- The month's end ----------
 
 /** What one company's campaigns ran for in a month, fixed once (ad_invoice,
- *  ad_invoice_line; named so from when Stripe made an invoice of it): per
+ *  named so from when Stripe made an invoice of it): per
  *  campaign its latest month-end snapshot of that month or before, less what
  *  earlier months had, never the overage; and our fee on it. It moves no
  *  money: the limits (ads-risk.ts) and the builder share (builder-share.ts)
@@ -465,12 +465,12 @@ export async function closeMonth(db: D1Database, companyId: string, period: stri
   if (await db.prepare(`SELECT 1 AS x FROM ad_invoice WHERE company_id = ? AND period = ?`).bind(companyId, period).first()) return null;
   const { results } = await db
     .prepare(
-      `SELECT a.id, a.network, a.name, a.invoiced_micros, a.fee_bps, a.user_id,
+      `SELECT a.id, a.invoiced_micros, a.fee_bps,
               (SELECT billable_micros FROM ad_campaign_period s WHERE s.campaign_id = a.id AND s.period <= ?2 ORDER BY s.period DESC LIMIT 1) AS upto
          FROM ad_campaign a WHERE a.company_id = ?1 AND a.funding = 'balance' AND a.user_id IS NOT NULL`
     )
     .bind(companyId, period)
-    .all<{ id: string; network: string; name: string; invoiced_micros: number; fee_bps: number; user_id: string; upto: number | null }>();
+    .all<{ id: string; invoiced_micros: number; fee_bps: number; upto: number | null }>();
   const lines = (results ?? []).map((r) => ({ ...r, media: Math.floor(((Number(r.upto) || 0) - r.invoiced_micros) / CENT) })).filter((r) => r.media >= 1).map((r) => ({ ...r, fee: Math.round((r.media * r.fee_bps) / 10_000) }));
   if (!lines.length) return null;
   const media = lines.reduce((s, l) => s + l.media, 0);
@@ -479,12 +479,7 @@ export async function closeMonth(db: D1Database, companyId: string, period: stri
   const done = await db
     .batch([
       db.prepare(`INSERT INTO ad_invoice (company_id, period, media_micros, fee_micros, total_cents, tax_cents, status, created_at) VALUES (?, ?, ?, ?, ?, 0, 'paid', ?)`).bind(companyId, period, media * CENT, fee * CENT, media + fee, nowIso(now)),
-      ...lines.flatMap((l) => [
-        db
-          .prepare(`INSERT INTO ad_invoice_line (company_id, period, campaign_id, user_id, network, name, media_cents, fee_cents, fee_bps, vat_bps, upto_micros) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`)
-          .bind(companyId, period, l.id, l.user_id, l.network, l.name, l.media, l.fee, l.fee_bps, l.invoiced_micros + l.media * CENT),
-        db.prepare(`UPDATE ad_campaign SET invoiced_micros = MAX(invoiced_micros, ?) WHERE id = ?`).bind(l.invoiced_micros + l.media * CENT, l.id)
-      ])
+      ...lines.map((l) => db.prepare(`UPDATE ad_campaign SET invoiced_micros = MAX(invoiced_micros, ?) WHERE id = ?`).bind(l.invoiced_micros + l.media * CENT, l.id))
     ])
     .catch((e) => {
       if (/UNIQUE/i.test(String((e as Error)?.message || e))) return null;

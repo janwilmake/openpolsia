@@ -577,101 +577,113 @@ export async function sendCompanyEmail(
     return { sent: true, resend_id: "dry-run", email_id: emailId, dryRun: true, ...note };
   }
 
-  const send = (address: string, replyTo: string | string[] | null, idempotencyKey: string | undefined) =>
-    fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${from.resendApiKey}`,
-        "Content-Type": "application/json",
-        // The same key within 24 hours is sent only once by Resend
-        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
-      },
-      body: JSON.stringify({
-        from: `${from.companyName} <${address}>`,
-        to: [to],
-        subject: mail.subject,
-        text: body,
-        ...(replyTo ? { reply_to: replyTo } : {}),
-        ...(headers ? { headers } : {}),
-        ...(tags ? { tags } : {})
-      })
-    });
-  let resendRes: Response;
-  // The refused answer's body, once read (a body can be read only once)
-  let err: string | null = null;
-  try {
-    resendRes = await send(fromAddr, replyTo, opts.idempotencyKey);
-    // A brand address whose mail domain isn't (any more) verified at
-    // Resend: from <slug>@openpolsia.app instead (it receives too, so no
-    // Reply-To)
-    const fallback = companyAddress(from.companySlug);
-    if (!resendRes.ok && fromAddr !== fallback && companyAddresses(from.companySlug).includes(fromAddr)) {
-      err = await resendRes.text();
-      if (isUnverifiedDomainRefusal(resendRes.status, err)) {
-        console.log(`company email: ${fromAddr.slice(fromAddr.lastIndexOf("@") + 1)} not verified at Resend, sent from ${brandMail(DEFAULT_BRAND).companyMailDomain}`);
-        fromAddr = fallback;
-        err = null;
-        resendRes = await send(fromAddr, null, fallbackKey(opts.idempotencyKey));
-      }
-    }
-  } catch (e) {
+  const payload = (address: string, replyTo: string | string[] | null) => ({
+    from: `${from.companyName} <${address}>`,
+    to: [to],
+    subject: mail.subject,
+    text: body,
+    ...(replyTo ? { reply_to: replyTo } : {}),
+    ...(headers ? { headers } : {}),
+    ...(tags ? { tags } : {})
+  });
+  // A brand address whose mail domain isn't (any more) verified at
+  // Resend: from <slug>@openpolsia.app instead (it receives too, so no
+  // Reply-To). The same key within 24 hours is sent only once by Resend
+  const fallback = companyAddress(from.companySlug);
+  const mayFallBack = fromAddr !== fallback && companyAddresses(from.companySlug).includes(fromAddr);
+  const sent = await resendSend(from.resendApiKey, payload(fromAddr, replyTo), opts.idempotencyKey, mayFallBack ? { fallback: payload(fallback, null) } : {});
+  if (sent.fellBack) {
+    console.log(`company email: ${fromAddr.slice(fromAddr.lastIndexOf("@") + 1)} not verified at Resend, sent from ${brandMail(DEFAULT_BRAND).companyMailDomain}`);
+    fromAddr = fallback;
+  }
+  if (!sent.ok && sent.status === 0) {
     giveBack();
-    return { error: "Failed to send email", details: String(e).slice(0, 300) };
+    return { error: "Failed to send email", details: sent.message };
   }
 
   const domain = recordDomain(from.companySlug, fromAddr);
-  if (!resendRes.ok) {
+  if (!sent.ok) {
     giveBack();
     recordRefused(sql, kind, domain);
-    if (err === null) err = await resendRes.text().catch(() => "");
-    return { error: "Failed to send email", details: err.slice(0, 500) };
+    return { error: "Failed to send email", details: sent.message };
   }
 
-  const resendData = (await resendRes.json().catch(() => ({}))) as any;
-  const resendId = String(resendData?.id ?? "");
+  const resendId = sent.id;
   recordSent(sql, { resendId, kind, domain, to });
   const emailId = crypto.randomUUID();
   await store(emailId);
   return { sent: true, resend_id: resendId, email_id: emailId, ...note };
 }
 
-/** What Resend answered to one send (resendSend). */
+/** What Resend answered to one send (resendSend). fellBack: sent (or
+ *  refused) from ResendTries.fallback. */
 export type ResendAnswer =
-  | { ok: true; id: string }
-  | { ok: false; status: number; message: string; retryAfter?: number };
+  | { ok: true; id: string; fellBack?: true }
+  | { ok: false; status: number; message: string; retryAfter?: number; fellBack?: true };
 
-/** One POST /emails to Resend, as it is: the caller built the payload (app
- *  email, app-mail.ts). Never throws: a network error is status 0. */
-export async function resendSend(apiKey: string, payload: Record<string, unknown>, idempotencyKey?: string): Promise<ResendAnswer> {
-  const recipients = Array.isArray(payload.to) ? payload.to : [payload.to];
-  if (recipients.some((r) => typeof r === "string" && undeliverable(r))) return { ok: false, status: 422, message: "This address can't receive email." };
+/** What resendSend tries more than once. retry429: Resend's rate limit is
+ *  the account's (all our mail shares it): once more after its Retry-After,
+ *  at most this many seconds (1 when it gives none). fallback: the same mail
+ *  from another address, sent once when Resend refuses the From's domain
+ *  as not verified (isUnverifiedDomainRefusal), with fallbackKey. */
+export interface ResendTries {
+  retry429?: number;
+  fallback?: Record<string, unknown>;
+}
+
+/** One POST to Resend (/emails, /emails/batch): the only fetch that sends
+ *  our mail (email-layout-test). json: its answer, parsed when it is JSON.
+ *  Never throws: a network error is status 0. */
+export async function resendPost(apiKey: string, path: "/emails" | "/emails/batch", body: unknown, idempotencyKey?: string): Promise<{ ok: boolean; status: number; json: any; message: string; retryAfter?: number }> {
   let res: Response;
   try {
-    res = await fetch("https://api.resend.com/emails", {
+    res = await fetch(`https://api.resend.com${path}`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
         ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(body)
     });
   } catch (e) {
-    return { ok: false, status: 0, message: String((e as Error)?.message || e).slice(0, 300) };
+    return { ok: false, status: 0, json: null, message: String((e as Error)?.message || e).slice(0, 300) };
   }
   const text = await res.text().catch(() => "");
   let j: any = null;
   try {
     j = JSON.parse(text);
   } catch {}
-  if (res.ok) return { ok: true, id: String(j?.id ?? "") };
+  if (res.ok) return { ok: true, status: res.status, json: j, message: "" };
   const retry = Number(res.headers.get("retry-after"));
   return {
     ok: false,
     status: res.status,
+    json: j,
     message: String(j?.message || text || `HTTP ${res.status}`).slice(0, 500),
     ...(Number.isFinite(retry) && retry > 0 ? { retryAfter: Math.min(retry, 60) } : {})
   };
+}
+
+/** One email to Resend's POST /emails, as the caller built it (company
+ *  mail, platform mail, app email, forwards, notices): the 429 retry and
+ *  the unverified-domain fallback (tries) are here, the sender, key and
+ *  what is stored stay with the caller. Never throws. */
+export async function resendSend(apiKey: string, payload: Record<string, unknown>, idempotencyKey?: string, tries: ResendTries = {}): Promise<ResendAnswer> {
+  const recipients = Array.isArray(payload.to) ? payload.to : [payload.to];
+  if (recipients.some((r) => typeof r === "string" && undeliverable(r))) return { ok: false, status: 422, message: "This address can't receive email." };
+  const once = async (body: Record<string, unknown>, key: string | undefined): Promise<ResendAnswer> => {
+    let r = await resendPost(apiKey, "/emails", body, key);
+    if (!r.ok && r.status === 429 && tries.retry429) {
+      await new Promise((ok) => setTimeout(ok, Math.min(r.retryAfter || 1, tries.retry429!) * 1000));
+      r = await resendPost(apiKey, "/emails", body, key);
+    }
+    if (r.ok) return { ok: true, id: String(r.json?.id ?? "") };
+    return { ok: false, status: r.status, message: r.message, ...(r.retryAfter ? { retryAfter: r.retryAfter } : {}) };
+  };
+  const first = await once(payload, idempotencyKey);
+  if (first.ok || !tries.fallback || !isUnverifiedDomainRefusal(first.status, first.message)) return first;
+  return { ...(await once(tries.fallback, fallbackKey(idempotencyKey))), fellBack: true };
 }
 
 /** An email from OpenPolsia itself (noreply@openpolsia.com) to a founder,

@@ -166,11 +166,6 @@ export async function makeApprovalLink(
   return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES, ...(approvals ? { approvals } : {}) };
 }
 
-/** The daily cron: links a day past their end go. */
-export async function pruneApprovalLinks(db: D1Database): Promise<void> {
-  await db.prepare(`DELETE FROM stripe_approval_link WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
-}
-
 /** The company DO's methods the link uses (company-do.ts). */
 export interface ApprovalLinkStub {
   mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }>;

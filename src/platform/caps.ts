@@ -286,13 +286,6 @@ export class DailyCounter {
   }
 }
 
-/** Drop the counters of earlier days (the per-IP ones of the clone proxy add
- *  rows every day); run by the daily cron. */
-export async function pruneDailyCaps(db: D1Database, keepDays = 7): Promise<void> {
-  const before = new Date(Date.now() - keepDays * 86400000).toISOString().slice(0, 10);
-  await db.prepare("DELETE FROM daily_cap WHERE day < ?").bind(before).run();
-}
-
 /** A company's owner (company.user_id), kept per isolate for a few minutes:
  *  the free limits that hold per account (an account can make many free
  *  companies) are keyed by it. Null when D1 doesn't say. */

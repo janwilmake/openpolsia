@@ -23,6 +23,7 @@
 // which card (cardApprover: money and the live Stripe account the owner,
 // the rest an admin; members propose), a colleague's own email
 // (memberSender: internal, no reply needed, no routine).
+import { pruneRetention } from "../src/platform/retention-list";
 import { accountNav } from "../src/platform/pages/account-nav";
 import { APPROVAL_CSS } from "../src/platform/pages/approval-look";
 import assert from "node:assert/strict";
@@ -56,7 +57,7 @@ import { makerCalls, trustedAt, verdict, versionCall } from "../src/capabilities
 import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
 import { OWNER_CARD_ACTIONS, cardApprover, cardView } from "../src/mcp/mcp-apps";
 import { handleInboundMail, memberSender } from "../src/capabilities/email/inbound-mail";
-import { AUDIT_DAYS, pruneAudit, recordAudit } from "../src/platform/audit";
+import { AUDIT_DAYS, recordAudit } from "../src/platform/audit";
 import { setPaid } from "./paid-fixture";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -814,7 +815,7 @@ await test("activity: links and pages record the signed-in person; a year is kep
   const a = await tool(owner.token, "members", { action: "activity", company: "acme" });
   assert.deepEqual([a.data.activity[0].who, a.data.activity[0].did, a.data.activity[0].via], ["Anna (colleague's link)", "card.approve", "link"]);
   main.prepare(`INSERT INTO company_audit (at, company_id, actor_kind, action) VALUES (?, 'c1', 'system', 'old')`).run(new Date(Date.now() - (AUDIT_DAYS + 1) * 86400_000).toISOString());
-  await pruneAudit(DB);
+  await pruneRetention(DB, Date.now(), ["company_audit", "ai_attestation"]);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'old'`)[0].n, 0);
   assert.ok(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c1'`)[0].n > 5, "the rest stays");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c3'`)[0].n, 0);
@@ -2116,10 +2117,9 @@ await test("email link, owner invite: signed in, then the handover's own page (w
 });
 
 await test("the daily cron's prune: verification rows a day past their end go", async () => {
-  const { pruneVerifications } = await import("../src/platform/auth");
   main.prepare(`INSERT INTO "verification" (id, identifier, value, expiresAt, createdAt, updatedAt) VALUES ('v-old', 'magic-link:old', '{}', ?, ?, ?)`).run(new Date(Date.now() - 2 * 86400_000).toISOString(), nowIso, nowIso);
   const before = q(`SELECT COUNT(*) AS n FROM "verification"`)[0].n;
-  assert.equal(await pruneVerifications(DB), 1);
+  assert.equal(await pruneRetention(DB, Date.now(), ["verification"]), 1);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "verification"`)[0].n, before - 1);
 });
 

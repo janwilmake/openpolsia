@@ -104,5 +104,6 @@ for (const h of ["handleAdsAdmin", "handleDomainsAdmin", "handleNoticesAdmin", "
   const allowed = h === "handleAdmin" ? ["src/platform/admin.ts", "src/worker.ts"] : ["src/platform/admin.ts"];
   assert.deepEqual(callers.filter((f) => !allowed.includes(f)), [], `${h} is only called from ${allowed.join(" or ")}`);
 }
-assert.deepEqual(grep("admin_token").filter((f) => f !== "src/platform/admin.ts"), [], "only admin.ts reads admin tokens");
+// (retention-list.ts only names the table: why the daily prune leaves it)
+assert.deepEqual(grep("admin_token").filter((f) => f !== "src/platform/admin.ts" && f !== "src/platform/retention-list.ts"), [], "only admin.ts reads admin tokens");
 console.log("  ok: the other admin handlers only behind admin.ts; only admin.ts reads an admin token");

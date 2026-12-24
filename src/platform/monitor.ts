@@ -1,6 +1,6 @@
 import { escapeHtml, type Env } from "./types";
 import { notEvalCompany, notEvalUser } from "./evals";
-import { sendOwnerEmail } from "./owner-alert";
+import { alertOwner } from "./owner-alert";
 import { FORWARDS_PER_DAY, ideasMailLeft } from "./ideas/mail-limit";
 import { mailDomainCount } from "../capabilities/email/mail-domain";
 import { signupSources } from "./signup-source";
@@ -106,5 +106,5 @@ ${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domain
 <p style="color:#555">Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
 </div>`;
   const subject = `${mailFull ? "⚠️ " : ""}OpenPolsia: ${retention ? `${retention.waf.last7} WAF, ` : ""}${monthly ? `${usd(monthly.usd)} monthly top-ups, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.cost)} cost in 24 h`;
-  await sendOwnerEmail(env, subject, html);
+  await alertOwner(env, null, subject, html);
 }

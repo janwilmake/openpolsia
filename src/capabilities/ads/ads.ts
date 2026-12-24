@@ -48,7 +48,7 @@ import { chargeWallet, MICROS, money } from "../payments/wallet";
 import { balanceCleared, balanceOf, adProfile, payCampaign, releaseToBalance, returnUnused, sweepUnused, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
-import { alertAdmins, alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
 import { AdNotReady, AdRefused, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
 import { googleAds } from "./ads-google";
@@ -1103,7 +1103,7 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   const todayMicros = r.spend_day === dayOf(now) ? r.spent_micros - r.spend_day_start_micros : 0;
   if (todayMicros > AD_OVERSPEND_X * r.daily_budget_cents * CENT_MICROS) {
     await pauseCampaign(env, r, "overspend", now);
-    await alertAdmins(env, "Ads: a campaign spent over 1.5x its daily budget", `<p>Campaign ${esc(r.id)} (${esc(r.name)}, ${esc(r.network)}, company ${esc(r.company_id)}) spent ${money(todayMicros / MICROS)} today against a daily budget of ${money(r.daily_budget_cents / 100)}. It is paused; resume it from the admin once the network's spend is explained.</p>`);
+    await alertOwner(env, null, "Ads: a campaign spent over 1.5x its daily budget", `<p>Campaign ${esc(r.id)} (${esc(r.name)}, ${esc(r.network)}, company ${esc(r.company_id)}) spent ${money(todayMicros / MICROS)} today against a daily budget of ${money(r.daily_budget_cents / 100)}. It is paused; resume it from the admin once the network's spend is explained.</p>`);
     return tell(env, r, "Your ad campaign is paused", [`The campaign "${r.name}" on ${AD_NETWORK_LABEL[r.network]} spent more today (${money(todayMicros / MICROS)}) than ${AD_OVERSPEND_X}x its daily budget (${money(r.daily_budget_cents / 100)}). We paused it and check it with the network; you pay at most the campaign's cap, never more.`]);
   }
   if (r.end_date && r.end_date < dayOf(now)) return void (await stopCampaign(env, r, "end", now));
@@ -1163,7 +1163,7 @@ export async function stopFounderAds(env: AdsEnv, userId: string, reason: string
     } catch (e) {
       // The network refused the pause: the reason is kept, the tick's stale and kill checks go on, and an admin hears of it
       await setRow(env.DB, row.id, { last_error: `Not paused at the network: ${String((e as Error)?.message || e).slice(0, 300)}` }, ["active"], now);
-      await alertAdmins(env, "Ads: a campaign could not be paused", `<p>Campaign ${esc(row.id)} (${esc(row.network)}) of user ${esc(userId)} should be paused (${esc(reason)}) but the network refused: ${esc(String((e as Error)?.message || e).slice(0, 300))}. Pause it at the network by hand.</p>`);
+      await alertOwner(env, null, "Ads: a campaign could not be paused", `<p>Campaign ${esc(row.id)} (${esc(row.network)}) of user ${esc(userId)} should be paused (${esc(reason)}) but the network refused: ${esc(String((e as Error)?.message || e).slice(0, 300))}. Pause it at the network by hand.</p>`);
     }
   }
   return n;
@@ -1175,7 +1175,7 @@ export async function holdAndStop(env: AdsEnv, userId: string, reason: "dispute"
   const isNew = await placeHold(env.DB, userId, detail, now);
   const n = await stopFounderAds(env, userId, reason, now);
   if (isNew) {
-    await alertAdmins(env, `Ads: a founder's ads stopped (${reason})`, `<p>User ${esc(userId)}: ${esc(detail)}. ${n} campaigns paused; they stay at Tier 0 until an admin clears the hold (ads hold-clear).</p>`);
+    await alertOwner(env, null, `Ads: a founder's ads stopped (${reason})`, `<p>User ${esc(userId)}: ${esc(detail)}. ${n} campaigns paused; they stay at Tier 0 until an admin clears the hold (ads hold-clear).</p>`);
     const any = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id IN (SELECT id FROM "company" WHERE user_id = ?) ORDER BY updated_at DESC LIMIT 1`).bind(userId).first<CampaignRow>();
     if (any) await tell(env, any, "Your ads are paused for a review", [`Every ad campaign of yours is paused: ${PAUSE_TEXT[reason] || detail}. We look at it and email you; nothing more is spent meanwhile.`]);
   }
@@ -1383,7 +1383,7 @@ async function landingTick(env: AdsEnv, now: number): Promise<void> {
       console.error("ads: landing pause failed", r.id, String((e as Error)?.message || e).slice(0, 200));
       continue;
     }
-    await alertAdmins(env, "Ads: a landing page changed", `<p>Campaign ${esc(r.id)} (${esc(r.name)}, company ${esc(r.company_id)}): ${esc(land.why || "")}. It is paused; admin landing-accept takes the page as it is now.</p>`);
+    await alertOwner(env, null, "Ads: a landing page changed", `<p>Campaign ${esc(r.id)} (${esc(r.name)}, company ${esc(r.company_id)}): ${esc(land.why || "")}. It is paused; admin landing-accept takes the page as it is now.</p>`);
     await tell(env, r, "Your ad campaign is paused", [`The page the campaign "${r.name}" leads to changed after you approved it: ${land.why}. We paused it (the networks treat a changed landing page as cloaking). Change the page back and ask your AI to resume it, or propose a new campaign for the new page.`]);
   }
 }
@@ -1748,7 +1748,7 @@ export async function reportMonth(env: AdsEnv, now = Date.now()): Promise<number
     const sent = (await sendPlatformEmail(env.RESEND_API_KEY, mail, key).catch(() => false)) || (await sendPlatformEmail(env.RESEND_API_KEY, mail, key).catch(() => false));
     await mark(r.company_id, sent ? "sent" : "failed");
     if (!sent) {
-      await alertAdmins(env, `Ads: the monthly report for ${prev} wasn't sent`, `<p>Company ${esc(r.company_id)} (${esc(u.name)}): the email failed twice. It isn't sent again by itself (it may have gone out); send it by hand if it didn't (adsStatus report with month ${esc(prev)}).</p>`);
+      await alertOwner(env, null, `Ads: the monthly report for ${prev} wasn't sent`, `<p>Company ${esc(r.company_id)} (${esc(u.name)}): the email failed twice. It isn't sent again by itself (it may have gone out); send it by hand if it didn't (adsStatus report with month ${esc(prev)}).</p>`);
       continue;
     }
     n++;
@@ -1789,7 +1789,7 @@ export async function noticeTick(env: AdsEnv, now = Date.now()): Promise<number>
     .all<NoticeRow>();
   for (const notice of unconfirmed ?? []) {
     await env.DB.prepare(`UPDATE dsa_notice SET reminded_at = ? WHERE id = ?`).bind(nowIso(now), notice.id).run();
-    await alertAdmins(env, `DSA notice #${notice.id}: undecided after 24 hours`, `<p>Notice #${notice.id} (${esc(notice.kind)}: ${esc(JSON.parse(notice.urls || "[]").join(", "))}) waits for a decision. Its notifier didn't confirm their address, so nothing was paused by itself: decide now (admin notice-decide {id: ${notice.id}, decision: pause | upheld | rejected, note}).</p>`);
+    await alertOwner(env, null, `DSA notice #${notice.id}: undecided after 24 hours`, `<p>Notice #${notice.id} (${esc(notice.kind)}: ${esc(JSON.parse(notice.urls || "[]").join(", "))}) waits for a decision. Its notifier didn't confirm their address, so nothing was paused by itself: decide now (admin notice-decide {id: ${notice.id}, decision: pause | upheld | rejected, note}).</p>`);
   }
   // Child sexual abuse material (often anonymous: no notifier to confirm): one reminder for all of them
   const { results: csam } = await env.DB.prepare(`SELECT id, urls FROM dsa_notice WHERE status IN ('open', 'paused') AND csam = 1 AND created_at < ? ORDER BY id LIMIT 50`).bind(due).all<{ id: number; urls: string }>();

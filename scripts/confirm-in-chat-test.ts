@@ -5,6 +5,7 @@
 // real MCP tools on a fake company; Stripe, the wallet's Stripe and Resend
 // faked. Buying a domain, a number and ads, with their own fakes, are in
 // domain-sales-test, phone-test and ads-test.
+import { pruneRetention } from "../src/platform/retention-list";
 import { stepupFor } from "./stepup-fake";
 import { sha256Hex } from "../src/platform/encode";
 import { approvalLinkHash } from "../src/capabilities/payments/stripe-approval-link";
@@ -14,7 +15,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { CONFIRM_RISK, pruneConfirmCodes, setConfirmInChat } from "../src/platform/confirm-switch";
+import { CONFIRM_RISK, setConfirmInChat } from "../src/platform/confirm-switch";
 import { accountStripe, buildExport } from "../src/platform/account";
 import { reached } from "./no-network";
 import { mayConfirm, pageForm, pageText } from "../src/mcp/confirm-in-chat";
@@ -1144,7 +1145,7 @@ await test("off takes the unused codes with it, the used ones stay; a code made 
 await test("the account: its export has when it was on and what was asked (no codes); the cron drops old codes", async () => {
   const all = codes();
   run(`UPDATE confirm_chat_code SET expires_at = ? WHERE rowid IN (SELECT rowid FROM confirm_chat_code LIMIT 2)`, Date.now() - 2 * 86400_000);
-  await pruneConfirmCodes(DB);
+  await pruneRetention(DB, Date.now(), ["confirm_chat_code"]);
   assert.equal(codes(), all - 2);
   const out = (await buildExport(env, "u1")) as any;
   assert.equal(out.confirmInChat.on[0].agreed, CONFIRM_RISK);

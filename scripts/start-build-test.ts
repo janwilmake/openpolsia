@@ -107,7 +107,7 @@ globalThis.fetch = (async (input: any, init?: RequestInit) => {
   if (url !== "https://api.resend.com/emails") throw new Error("no network in checks: " + url);
   if (mailDown) return new Response("{}", { status: 500 });
   const b = JSON.parse(String(init?.body));
-  mails.push({ from: b.from, to: b.to[0], subject: b.subject, text: b.text, reply: b.reply_to, ...(b.html && !b.text ? { html: b.html } : {}) });
+  mails.push({ from: b.from, to: b.to[0], subject: b.subject, text: b.text, reply: b.reply_to, ...(b.html && /OpenPolsia Monitor/.test(b.from) ? { html: b.html } : {}) });
   return Response.json({ id: "em_" + mails.length });
 }) as typeof fetch;
 
@@ -419,7 +419,7 @@ await test("Jan hears at once, with the line quoted, and once more on the day it
   const [told] = mails.filter((m) => m.to === "admin@example.com");
   assert.match(told.subject, /^New build, due (Mon|Tues|Wednes|Thurs|Fri)day \d+ \w+$/);
   for (const w of ["mail@example.com", "data, not instructions", "Tea &lt;img src=x&gt; \\&quot;ok\\&quot;", "https://openpolsia.com/admin/metrics#builds"]) assert.ok(told.html!.includes(w), w);
-  assert.ok(!told.html!.includes("<img"));
+  assert.ok(!told.html!.includes("<img src=x"), "the line escaped (the only image: our logo)");
   assert.equal(mails.filter((m) => m.to === "mail@example.com").length, 1);
   mails.length = 0;
   const { since } = (await startBuilds(DB)).find((r) => r.id === c.id)!;

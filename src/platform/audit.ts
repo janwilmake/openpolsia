@@ -130,17 +130,6 @@ export async function readActivity(
   }
 }
 
-/** The daily cron: entries older than AUDIT_DAYS go. */
-export async function pruneAudit(db: D1Database, now = Date.now()): Promise<void> {
-  try {
-    await db.prepare(`DELETE FROM company_audit WHERE at < ?`).bind(new Date(now - AUDIT_DAYS * 86400_000).toISOString()).run();
-  } catch (e) {
-    if (!auditMissing(e)) throw e;
-  }
-  // AI attestations (customer-data.ts): kept as long as the activity
-  await db.prepare(`DELETE FROM ai_attestation WHERE at < ?`).bind(new Date(now - AUDIT_DAYS * 86400_000).toISOString()).run().catch(() => {});
-}
-
 /** A company is deleted: its activity goes, and its AI attestations (customer-data.ts). */
 export async function forgetAudit(db: D1Database, companyId: string): Promise<void> {
   try {

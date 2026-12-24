@@ -49,6 +49,7 @@ import { b64url, fromB64url } from "../platform/encode";
 import { usableGrant } from "../platform/claude-org";
 import { pageOf, type ToolContext } from "./tools/context";
 import type { Env } from "../platform/types";
+import { hmac } from "../platform/hmac";
 
 export const FILE_LINK_PATH = "/mcp/file/";
 export const FILE_LINK_TTL_MS = 15 * 60_000;
@@ -59,9 +60,8 @@ const API = "https://openpolsia.internal/api/files";
  *  path (each segment encoded). */
 export const apiPath = (path: string) => "/" + String(path).replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");
 
-async function hmac(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("mcp-file-link:" + data))));
+async function mac(secret: string, data: string): Promise<string> {
+  return b64url(await hmac(secret, "mcp-file-link:" + data));
 }
 
 /** Equal strings, in time that doesn't depend on where they differ. */
@@ -87,7 +87,7 @@ interface LinkData {
 
 export async function makeFileLink(secret: string, origin: string, data: LinkData): Promise<string> {
   const payload = b64url(new TextEncoder().encode(JSON.stringify(data)));
-  return `${origin}${FILE_LINK_PATH}${payload}.${await hmac(secret, payload)}`;
+  return `${origin}${FILE_LINK_PATH}${payload}.${await mac(secret, payload)}`;
 }
 
 /** The files API in the company DO, for one MCP call (readFile too: file-read.ts). */
@@ -408,7 +408,7 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
     Response.json({ error }, { status, headers: { "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer" } });
   if (request.method !== "GET" && request.method !== "HEAD") return fail(405, "Use GET.");
   const m = url.pathname.slice(FILE_LINK_PATH.length).match(/^([A-Za-z0-9_-]{10,2000})\.([A-Za-z0-9_-]{43})$/);
-  if (!m || !env.BETTER_AUTH_SECRET || !same(await hmac(env.BETTER_AUTH_SECRET, m[1]), m[2])) return fail(404, "This link doesn't work.");
+  if (!m || !env.BETTER_AUTH_SECRET || !same(await mac(env.BETTER_AUTH_SECRET, m[1]), m[2])) return fail(404, "This link doesn't work.");
   let d: LinkData;
   try {
     d = JSON.parse(new TextDecoder().decode(fromB64url(m[1])));

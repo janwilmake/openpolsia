@@ -49,6 +49,7 @@ import { escapeHtml } from "./types";
 import type { Env } from "./types";
 import type { ToolContext } from "../mcp/tools/context";
 import { NEW_DOMAIN_QUIET_MS } from "../capabilities/domains/domain-setup";
+import { hmac } from "./hmac";
 
 /** A weekly update this recent: the weekly review counts as set up. */
 export const FRESH_DAYS = 8;
@@ -195,8 +196,7 @@ export function weeklyUpdateTool(ctx: ToolContext) {
 // ---------- The reminder to connect ----------
 
 async function stopSignature(secret: string, userId: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("weekly-review-stop:" + userId))));
+  return b64url(await hmac(secret, "weekly-review-stop:" + userId));
 }
 
 /** The founder's stop link, on the brand's site. */

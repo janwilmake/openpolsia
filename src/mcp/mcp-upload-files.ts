@@ -371,8 +371,3 @@ async function dropZoneLarge(env: Env, row: Row, caller: McpCaller, stub: LargeU
   const a = await stub.mcpUploadSign(caller, { linkHash: hash, files });
   return { status: a.status, body: { ...a } };
 }
-
-/** The daily cron: tokens a day after they expired. */
-export async function pruneUploadFiles(db: D1Database): Promise<void> {
-  await db.prepare(`DELETE FROM mcp_upload_files WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
-}

@@ -50,7 +50,8 @@ import { APPROVAL_LINK_PATH, approvalLinkHash, approvalPage } from "../capabilit
 import { stripeTaxOn } from "../capabilities/payments/stripe-tax";
 import { WALLET, walletSettings } from "../capabilities/payments/wallet";
 import { CREDIT_TERMS, topUpOnCard, walletStripe } from "../capabilities/payments/wallet-stripe";
-import { WALLET_LINK_PATH, walletLinkHash, walletPage } from "../capabilities/payments/wallet-tools";
+import { WALLET_LINK_PATH, walletLinkHash, walletPage, type WalletLink } from "../capabilities/payments/wallet-tools";
+import { peekToken } from "../platform/one-time";
 import { isTrialGrant } from "./mcp-trial";
 import { isBoundGrant, liveGrant, type Grant } from "./mcp-oauth";
 import { attestationMissing } from "../platform/attest-check";
@@ -203,12 +204,13 @@ function openPage(x: X, a: PageAct, form: string | null): Promise<Response> {
 async function linkRow(x: X, a: PageAct): Promise<{ company: string | null } | null> {
   const { who } = x;
   const now = Date.now();
-  const one = (sql: string, ...args: unknown[]) => x.env.DB.prepare(sql).bind(...args).first<{ company: string | null; kind?: string }>();
+  const one = (sql: string, ...args: unknown[]) => x.env.DB.prepare(sql).bind(...args).first<{ company: string | null }>();
   if (a.k === "approve") return one(`SELECT company_id AS company FROM stripe_approval_link WHERE token_hash = ? AND grant_id = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`, a.hash, who.grant.id, who.id, now);
   if (a.k === "wallet") {
-    const r = await one(`SELECT company_id AS company, kind FROM wallet_confirm_link WHERE token_hash = ? AND grant_id = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`, a.hash, who.grant.id, who.id, now);
+    const r = await peekToken<WalletLink>(x.env.DB, "wallet-link", a.hash, { user: who.id, grant: who.grant.id }, now);
+    if (!r) return null;
     // Auto-recharge on: only with a card saved
-    return r?.kind === "auto_on" && !(await walletSettings(x.env.DB, who.id)).paymentMethod ? null : r;
+    return r.payload.what === "auto_on" && !(await walletSettings(x.env.DB, who.id)).paymentMethod ? null : { company: r.company_id };
   }
   if (a.k === "transfer") return withMembers(() => one(`SELECT company_id AS company FROM company_transfer WHERE token_hash = ? AND to_user = ? AND expires_at > ?`, a.hash, who.id, now), () => null);
   return withMembers(() => one(`SELECT company_id AS company FROM company_invite WHERE token_hash = ? AND lower(email) = lower(?) AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`, a.hash, who.email, now), () => null);

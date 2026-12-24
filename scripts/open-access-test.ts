@@ -1455,7 +1455,7 @@ await test("third review (8): a top-up paid after its app was deleted for good i
 
 // ---------- The focused check of b7ebc5fd: one test each ----------
 
-/** Admin alerts (alertAdmins): captured, next to a Stripe fake */
+/** Admin alerts (alertOwner): captured, next to a Stripe fake */
 function adminMail(w: World) {
   w.env.ADMIN_EMAILS = "admin@example.test";
   w.env.RESEND_API_KEY = "re_fake";

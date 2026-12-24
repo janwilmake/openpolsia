@@ -9,6 +9,7 @@ import { DEFAULT_BRAND, siteBrandOf, brandSiteHost, type Brand } from "./brand";
 import { pictureOf } from "./picture";
 import { b64url, fromB64url, sha256, timingSafeEqual } from "./encode";
 import { recordAccepted } from "./terms-versions";
+import { hmac } from "./hmac";
 
 /** Better Auth's base URL for a request: a brand's own site for that
  *  brand's host, as asked (firmkit.ai, and firmkit.cc for the sign-ins
@@ -293,14 +294,6 @@ export async function providerWords(db: D1Database, email: string, or = "or"): P
   return names.length ? names.join(` ${or} `) : null;
 }
 
-/** Verification rows a day past their end (emailed sign-in links nobody
- *  used, sign-in states): deleted (the daily cron). */
-export async function pruneVerifications(db: D1Database, now = Date.now()): Promise<number> {
-  const cut = new Date(now - 86400_000).toISOString();
-  const r = await db.prepare(`DELETE FROM "verification" WHERE "expiresAt" < ?`).bind(cut).run();
-  return Number(r.meta?.changes ?? 0);
-}
-
 /** A redirect to Google's sign-in that comes back to `callbackURL`, for pages
  *  that start the sign-in on the server. Better Auth checks the OAuth state
  *  against a cookie it sets here, so that cookie must go out with the
@@ -376,8 +369,7 @@ export const MICROSOFT_CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
  *  our secret. Nothing to store: the state is single use and bound to the
  *  browser by Better Auth's cookie, and only we can make its nonce. */
 export async function microsoftNonce(secret: string, state: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("microsoft-nonce:" + state))));
+  return b64url(await hmac(secret, "microsoft-nonce:" + state));
 }
 
 /** The verified email in a Microsoft ID token's claims, or null.
@@ -479,11 +471,3 @@ export async function signOutResponse(auth: Auth, request: Request, to: string):
 /** Days a sign-in session row stays after it expired (better-auth leaves
  *  them; they hold the IP address and browser, privacy page) */
 export const SESSION_KEEP_EXPIRED_DAYS = 7;
-
-/** Expired sign-in sessions past SESSION_KEEP_EXPIRED_DAYS: deleted (the
- *  daily cron). expiresAt is an ISO time (better-auth on D1). */
-export async function pruneSessions(db: D1Database, now = Date.now()): Promise<number> {
-  const cut = new Date(now - SESSION_KEEP_EXPIRED_DAYS * 86400_000).toISOString();
-  const r = await db.prepare(`DELETE FROM "session" WHERE "expiresAt" < ?`).bind(cut).run();
-  return Number(r.meta?.changes ?? 0);
-}

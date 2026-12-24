@@ -8,7 +8,7 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { finishEmail } from "../../platform/email-layout";
 import { sendPlatformMail } from "../../platform/platform-mail";
 import { singleAddress } from "./address";
-import { fallbackKey, isUnverifiedDomainRefusal, undeliverable, type PlatformEmail } from "./mail";
+import { resendSend, undeliverable, type PlatformEmail } from "./mail";
 
 /** The From name of a mail one person sends another through us
  *  (PlatformEmail.sentFor): "Sam Baker via Firmkit", as Google Docs and
@@ -63,43 +63,23 @@ export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmai
       console.error("platform email: no HTML made", String(e).slice(0, 160));
       return given;
     });
-    const post = (address: string, key: string | undefined) =>
-      fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          "Content-Type": "application/json",
-          ...(key ? { "Idempotency-Key": key.slice(0, 256) } : {})
-        },
-        body: JSON.stringify({
-          from: `${person ? `"${fromName(address)}"` : fromName(address)} <${address}>`,
-          to: [to],
-          subject: b(mail.subject),
-          text,
-          ...(html ? { html } : {}),
-          ...(mail.headers ? { headers: mail.headers } : {}),
-          ...(mail.tags ? { tags: mail.tags } : {}),
-          ...(replyTo ? { reply_to: replyTo } : {})
-        })
-      });
-    const postRetried = async (address: string, key: string | undefined) => {
-      let r = await post(address, key);
-      // Resend's rate limit is the account's (app email shares it): once more a second later
-      if (r.status === 429) {
-        await new Promise((ok) => setTimeout(ok, 1000));
-        r = await post(address, key);
-      }
-      return r;
-    };
+    const payload = (address: string) => ({
+      from: `${person ? `"${fromName(address)}"` : fromName(address)} <${address}>`,
+      to: [to],
+      subject: b(mail.subject),
+      text,
+      ...(html ? { html } : {}),
+      ...(mail.headers ? { headers: mail.headers } : {}),
+      ...(mail.tags ? { tags: mail.tags } : {}),
+      ...(replyTo ? { reply_to: replyTo } : {})
+    });
     const own = mail.from || brandMail(brand).platformFrom;
     const fallback = mail.from || brandMail(DEFAULT_BRAND).platformFrom;
     const resend = async () => {
-      let res = await postRetried(own, idempotencyKey);
-      if (!res.ok && own !== fallback && isUnverifiedDomainRefusal(res.status, await res.text().catch(() => ""))) {
-        console.log(`platform email: ${brand.mailDomain} not verified at Resend, sent from ${fallback}`);
-        res = await postRetried(fallback, fallbackKey(idempotencyKey));
-      }
-      status = res.status;
+      // Resend's rate limit is the account's (app email shares it): once more a second later
+      const res = await resendSend(resendApiKey, payload(own), idempotencyKey, { retry429: 1, ...(own !== fallback ? { fallback: payload(fallback) } : {}) });
+      if (res.fellBack) console.log(`platform email: ${brand.mailDomain} not verified at Resend, sent from ${fallback}`);
+      status = res.ok ? 200 : res.status;
       if (!res.ok) console.log("platform email failed", res.status);
       return res.ok;
     };

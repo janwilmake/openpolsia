@@ -3,7 +3,7 @@
 // Behind late() (late-part.ts): what every server starts doesn't need it;
 // the company DO asks for it after each usage mirror (apps.ts
 // mirrorUsageNow), in the background.
-import { CompanyUsage, DAYS_KEEP_MS, RECONCILED_METRICS, dayOf, monthOf, monthStart, usageCost, type UsageAmounts } from "./usage";
+import { CompanyUsage, RECONCILED_METRICS, dayOf, monthOf, monthStart, usageCost, type UsageAmounts } from "./usage";
 
 /**
  * A month per UTC day as the budget counts it (CompanyUsage.costOf,
@@ -104,9 +104,4 @@ export async function mirrorDays(db: D1Database, companyId: string, usage: Compa
   for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   usage.sql.exec("INSERT INTO usage_setting (k, v) VALUES ('days_mirrored', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", JSON.stringify(keep));
   return stmts.length;
-}
-
-/** Days past DAYS_KEEP_MS out of company_usage_day (the daily cron). */
-export async function pruneUsageDays(db: D1Database, now = Date.now()): Promise<void> {
-  await db.prepare("DELETE FROM company_usage_day WHERE day < ?").bind(dayOf(now - DAYS_KEEP_MS)).run();
 }

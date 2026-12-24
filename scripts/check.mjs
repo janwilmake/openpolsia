@@ -40,6 +40,7 @@ const TESTS = {
   "old-forms": ["old-forms-workerd-test", "old-forms-gate-test"], // old sign-up forms that post to their own page (old-forms.ts), in workerd: served pointed at /signup and saved, only forms whose every field and word we know (the rest byte for byte), the honeypot, /signup's limits, Turnstile; old-forms-gate-test: only after the owner was told, never after a no (link, AI), the admin's dry run
   "app-host": ["app-host-test"],
   "app-entry": ["app-entry-test"], // "entry": "default": with class App, the default export answers at the edge and reaches the same App "main" (same data) through env.OBJECTS.App; the platform's checks first, queries, scripts and crons on App "main", isolation, the cache in front and ctx.cache.purge()
+  retention: ["retention-test"], // one-time tokens and the retention list (one-time.ts, retention-list.ts): every table with expires_at accounted for, no new token table outside one_time, each entry's SQL on the real schema and its keep, one use bound to person and connection, the ads sign-in state
   parts: ["parts-test"], // the parts count of a PR (parts.mjs, the "Fewer parts" comment): paths, functions, lines, D1 tables and the before/after table on two small trees; this repo's own numbers, its MCP tools found
   "plugin-skills": ["plugin-skills-test"], // the stores' plugin (firmkit-ai/firmkit-agent) can be made from skills/ (plugin-skills.mjs): every edit finds its text, no file fetches instructions
   "check-release": ["check-release-test"], // the check around a deploy (check-release.mjs) against a pretended Cloudflare: 0% of the traffic, which release answered, the old one back after
@@ -216,7 +217,7 @@ try {
           name: "email-watch",
           setup(b) {
             b.onLoad({ filter: /\/src\/capabilities\/email\/platform-email\.ts$/ }, (a) => {
-              const code = readFileSync(a.path, "utf8"), seen = "    const post = (address: string";
+              const code = readFileSync(a.path, "utf8"), seen = "    const payload = (address: string";
               if (code.split(seen).length !== 2) throw new Error("platform-email.ts changed: email-watch (check.mjs) no longer sees each email");
               return {
                 loader: "ts",
@@ -224,7 +225,8 @@ try {
                   `import { appendFileSync as __add, writeFileSync as __keep } from "node:fs";\nimport { addressProblem as __problem } from ${JSON.stringify(join(root, "scripts/email-addresses.ts"))};\n` +
                   code.replace(
                     seen,
-                    `    { const __p = html ? __problem(b(mail.subject), html) : "\\"" + mail.subject + "\\" has no HTML: making it failed (see the log)"; if (__p) __add(${JSON.stringify(addresses)}, __p + "\\n"); }\n` +
+                    // (an alert to the admins, owner-alert.ts ALERT_FROM, quotes what it is about to the letter: addresses too)
+                    `    { const __p = mail.from === "monitor@openpolsia.com" ? null : html ? __problem(b(mail.subject), html) : "\\"" + mail.subject + "\\" has no HTML: making it failed (see the log)"; if (__p) __add(${JSON.stringify(addresses)}, __p + "\\n"); }\n` +
                       (capture ? `    __keep(${JSON.stringify(capture)} + "/" + crypto.randomUUID() + ".json", JSON.stringify({ test: ${JSON.stringify(test)}, key: idempotencyKey, mail }));\n` : "") +
                       seen
                   )

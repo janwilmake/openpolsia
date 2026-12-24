@@ -77,8 +77,3 @@ export const INVITES_TOOL: McpToolDef = {
   description: `The companies handed over to the founder and the teams they are invited to, waiting for them. With their switch "${CONFIRM_LABEL}" on, each has what accepting does and a code for confirmAction; off: the link in their email. Accepts nothing itself.`,
   inputSchema: { type: "object", properties: {}, additionalProperties: false }
 };
-
-/** The daily cron: codes a day past their end go. */
-export async function pruneConfirmCodes(db: D1Database): Promise<void> {
-  await db.prepare(`DELETE FROM confirm_chat_code WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
-}
