@@ -2742,6 +2742,14 @@ await test("EU: an EU company's new email domain is made in eu-west-1; another c
   assert.equal("region" in sent("/domains").find((c) => c.method === "POST")!.body, false);
 });
 
+await test("EU: the twins that are on count in Resend's domains", async () => {
+  const db = euDb([]);
+  const DB = fakeD1(db);
+  const off = await resendDomainUse({ DB });
+  const on = await resendDomainUse({ DB, RESEND_EU_DOMAINS: TWINS });
+  assert.equal(on.used, off.used + 2);
+});
+
 await test("EU: a region that can't be known is a try-again, nothing made at Resend", async () => {
   reset();
   const db = euDb(["c1"]);

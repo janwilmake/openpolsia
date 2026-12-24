@@ -84,7 +84,7 @@ import { ALL_BRANDS, brandMail, companyBrand } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
 import { alertOwner } from "../../platform/owner-alert";
 import { companyRegion } from "../../platform/company-region";
-import { RESEND_EU_REGION, resendRegionFor } from "./eu-mail";
+import { RESEND_EU_REGION, euTwinsOn, resendRegionFor } from "./eu-mail";
 
 const RESEND = "https://api.resend.com";
 const HOUR = 3600_000;
@@ -807,7 +807,7 @@ export interface ResendDomainUse {
   orphans: number;
 }
 
-export async function resendDomainUse(env: Pick<Env, "DB"> & Partial<Pick<Env, "RESEND_DOMAIN_LIMIT">>): Promise<ResendDomainUse> {
+export async function resendDomainUse(env: Pick<Env, "DB"> & Partial<Pick<Env, "RESEND_DOMAIN_LIMIT" | "RESEND_EU_DOMAINS">>): Promise<ResendDomainUse> {
   const r = await env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM mail_domain WHERE resend_domain_id IS NOT NULL) AS n,
             (SELECT COUNT(*) FROM mail_domain WHERE resend_domain_id IS NOT NULL AND status = 'verified') AS v,
@@ -817,7 +817,8 @@ export async function resendDomainUse(env: Pick<Env, "DB"> & Partial<Pick<Env, "
   const companies = r?.n ?? 0;
   const orphans = r?.o ?? 0;
   return {
-    used: companies + orphans + PLATFORM_RESEND_DOMAINS,
+    // (the EU twins that are on are the platform's too: eu-mail.ts)
+    used: companies + orphans + PLATFORM_RESEND_DOMAINS + euTwinsOn(env).size,
     limit,
     warnAt: Math.max(1, Math.ceil(limit * RESEND_DOMAIN_WARN_SHARE)),
     companies,
@@ -835,7 +836,7 @@ async function limitAlert(
   what: string,
   kind: "mail_domain_limit" | "mail_domain_near_limit" = "mail_domain_limit"
 ): Promise<void> {
-  const numbers = use ? ` In use: ${use.used} of ${use.limit} (${use.companies} company domains, ${use.orphans} deletes queued, ${PLATFORM_RESEND_DOMAINS} of the platform).` : "";
+  const numbers = use ? ` In use: ${use.used} of ${use.limit} (${use.companies} company domains, ${use.orphans} deletes queued, ${PLATFORM_RESEND_DOMAINS} of the platform, and its EU twins when on).` : "";
   await alertOwner(
     env,
     kind,
