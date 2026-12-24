@@ -10,13 +10,15 @@ import { brandOfHost, type Brand } from "../../../platform/brand";
 import { signInRedirect } from "../../../platform/sign-in";
 import type { Auth } from "../../../platform/auth";
 import { BILLING_PAGE_HEADERS, shell } from "./billing";
-import { AGENTS_BUYING_PATH, MANDATE, eurText, grantMandate, mandateOn, mandateRecord, mandateSpent, mandateText, revokeMandate, type Mandate } from "../agent-mandate";
+import { AGENTS_BUYING_PATH, MANDATE, eurText, grantMandate, mandateMissing, mandateOn, mandateRecord, mandateSpent, mandateText, revokeMandate, type Mandate } from "../agent-mandate";
 
 export interface AgentsBuyingPageView {
   email: string;
   mandate: Mandate | null;
   /** The saved card (label), null: none */
   card: string | null;
+  /** Its Stripe id (a mandate for another card pays nothing) */
+  cardId?: string | null;
   spent: { name: string; eurCents: number }[];
   /** From useApp's 402 link */
   viaApp: boolean;
@@ -26,6 +28,8 @@ export interface AgentsBuyingPageView {
 
 export function agentsBuyingPageHTML(v: AgentsBuyingPageView, brand: Brand): string {
   const on = mandateOn(v.mandate);
+  // On, and for the saved card: what pays (agent-mandate.ts agentPayer)
+  const paying = on && !!v.cardId && v.mandate!.paymentMethod === v.cardId;
   const cents = on ? v.mandate!.monthMaxCents : MANDATE.defaultCents;
   // The line as stored, its amount a field (whole euros)
   const [before, after] = mandateText(brand, cents).split(`€${eurText(cents)}`);
@@ -35,9 +39,10 @@ export function agentsBuyingPageHTML(v: AgentsBuyingPageView, brand: Brand): str
     : v.card
       ? `<p class="muted">Off. Card: ${escapeHtml(v.card)}.</p>`
       : `<p class="muted">Off. It needs a saved card: <a href="/billing">add one on Billing</a> (and tick the box there).</p>`;
-  const changedCard = on && v.card && v.mandate!.card && v.mandate!.card !== v.card ? `<p class="msg warn">Your saved card changed (${escapeHtml(v.card)}): allow again to use it.</p>` : "";
+  const changedCard = on && !paying ? `<p class="msg warn">${v.card ? `Your saved card changed (${escapeHtml(v.card)}): allow again to use it.` : "No saved card: nothing is bought until you save one on Billing and allow again."}</p>` : "";
   const spent = v.spent.length ? `<table>${v.spent.map((s) => `<tr><td>${escapeHtml(s.name)}</td><td>€${escapeHtml(eurText(s.eurCents))}</td></tr>`).join("")}</table>` : `<p class="muted">Nothing this month.</p>`;
-  const done = v.done === "on" ? `<p class="msg">Agents buying is on. Your AI can try again.</p>` : v.done === "off" ? `<p class="msg">Agents buying is off.</p>` : "";
+  // (the state as it is now, not as the link says)
+  const done = v.done === "on" && paying ? `<p class="msg">Agents buying is on, up to €${escapeHtml(eurText(v.mandate!.monthMaxCents))} a month. Your AI can try again.</p>` : v.done === "off" && !on ? `<p class="msg">Agents buying is off.</p>` : "";
   const problem = v.problem ? `<p class="msg warn">${escapeHtml(v.problem)}</p>` : "";
   const body = `<div class="head"><h1>Agents buying</h1></div>
 ${done}${problem}${changedCard}
@@ -73,7 +78,7 @@ export async function handleAgentsBuying(request: Request, env: Env, url: URL, a
       .first<{ pm: string | null; label: string | null; customer: string | null }>();
   const view = async (o: { done?: "on" | "off" | null; problem?: string | null; viaApp: boolean }, status = 200) => {
     const [mandate, c, spent] = await Promise.all([mandateRecord(db, userId), card(), mandateSpent(db, userId, now)]);
-    return page(agentsBuyingPageHTML({ email: session.user.email, mandate, card: c?.pm ? c.label || "card" : null, spent, ...o }, brand), status);
+    return page(agentsBuyingPageHTML({ email: session.user.email, mandate, card: c?.pm ? c.label || "card" : null, cardId: c?.pm ?? null, spent, ...o }, brand), status);
   };
   if (request.method !== "POST") {
     const done = url.searchParams.get("done");
@@ -83,8 +88,17 @@ export async function handleAgentsBuying(request: Request, env: Env, url: URL, a
   const via = String(f?.get("via") || "") === "app";
   const back = (done: "on" | "off") => new Response(null, { status: 303, headers: { Location: `${AGENTS_BUYING_PATH}?done=${done}${via ? "&via=app" : ""}`, "Cache-Control": "no-store" } });
   const op = String(f?.getAll("op").pop() || "");
+  // Before migration 0203: a clear answer, nothing changed
+  const notYet = (e: unknown) => {
+    if (!mandateMissing(e)) throw e;
+    return view({ problem: "Agents buying isn't available yet. Nothing changed.", viaApp: via }, 503);
+  };
   if (op === "off") {
-    await revokeMandate(db, userId, now);
+    try {
+      await revokeMandate(db, userId, now);
+    } catch (e) {
+      return notYet(e);
+    }
     // (/account's "turn off": back there)
     if (f?.get("back") === "account") return new Response(null, { status: 303, headers: { Location: "/account#agents-buying", "Cache-Control": "no-store" } });
     return back("off");
@@ -94,7 +108,12 @@ export async function handleAgentsBuying(request: Request, env: Env, url: URL, a
   if (!Number.isInteger(eur) || eur < 1 || eur * 100 > MANDATE.maxCents) return view({ problem: `A whole amount from €1 to €${MANDATE.maxCents / 100}.`, viaApp: via }, 400);
   const c = await card();
   if (!c?.pm || !c.customer) return view({ problem: "Save a card first on Billing: the top-ups are paid with it.", viaApp: via }, 400);
-  const ok = await grantMandate(db, { userId, cents: eur * 100, text: mandateText(brand, eur * 100), page: via ? "link" : "account", at: now, customer: c.customer, paymentMethod: c.pm, card: c.label });
+  let ok: boolean;
+  try {
+    ok = await grantMandate(db, { userId, cents: eur * 100, text: mandateText(brand, eur * 100), page: via ? "link" : "account", at: now, customer: c.customer, paymentMethod: c.pm, card: c.label });
+  } catch (e) {
+    return notYet(e);
+  }
   if (!ok) return view({ problem: "Not saved: try again in a moment.", viaApp: via }, 409);
   return back("on");
 }

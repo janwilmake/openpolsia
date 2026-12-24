@@ -15,7 +15,7 @@
 // transactional batches, as D1's) and the company DO.
 // Run: npm run check:wallet (scripts/check.mjs bundles it).
 // The second part first: its modules load in the order the worker needs
-import { mandateAsk, mandateMetadata, mandateText, revokeMandate } from "../src/capabilities/payments/agent-mandate";
+import { mandateAsk, mandateFromCheckout, mandateMetadata, mandateText, revokeMandate } from "../src/capabilities/payments/agent-mandate";
 import "../src/late-part";
 import { isDbTrouble } from "../src/platform/db-retry";
 import assert from "node:assert/strict";
@@ -958,6 +958,9 @@ await test("webhook: Agents buying, its box ticked at the top-up: the mandate on
   await paid("pi_box2", box);
   assert.ok(row().revoked_at, "another Checkout from before the turn-off: still off");
   assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 4, "the payments credited all the same");
+  // A webhook for an account deleted since: no mandate written for it
+  assert.equal(await mandateFromCheckout(d1, "u_deleted", box, { customer: "cus_gone", paymentMethod: "pm_gone" }), false);
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM agent_mandate WHERE user_id = 'u_deleted'")[0].n, 0);
   // Before migration 0203: the payment is credited, the box is lost (logged)
   db.exec(`DROP TABLE agent_mandate`);
   await paid("pi_late", mandateMetadata(mandateAsk({ name: "Firmkit" }, "billing", true)));

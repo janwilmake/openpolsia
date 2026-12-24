@@ -46,7 +46,7 @@ export const eurText = (cents: number): string => (cents % 100 ? (cents / 100).t
 
 /** The line, as the box and the page show it and as it is stored */
 export function mandateText(brand: Pick<Brand, "name">, monthMaxCents: number): string {
-  return `Let my AI also buy from other apps on ${brand.name} with this card, up to €${eurText(monthMaxCents)} a month. The app charges my card and emails me the receipt; I can turn it off anytime on my account page.`;
+  return `Let the AI of every company I pay for also buy from other apps on ${brand.name} with this card, up to €${eurText(monthMaxCents)} a month in all. The app charges this card and emails me the receipt; I can turn it off anytime on my account page.`;
 }
 
 /** The form field of the box (never checked by default) */
@@ -54,7 +54,7 @@ export const MANDATE_FIELD = "agents";
 /** The box, for a form that goes on to Stripe's Checkout: unticked */
 export function mandateBox(brand: Pick<Brand, "name">): string {
   const text = mandateText(brand, MANDATE.defaultCents).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  return `<label class="check agents"><input type="checkbox" name="${MANDATE_FIELD}" value="1"> ${text}</label>`;
+  return `<label class="check agents"><input type="checkbox" name="${MANDATE_FIELD}" value="1" autocomplete="off"> ${text}</label>`;
 }
 
 /** What a ticked box said: carried in the Checkout's metadata */
@@ -134,7 +134,8 @@ export const MANDATE_ON_SQL = (u: string, pm: string) => `EXISTS (SELECT 1 FROM 
 export const MANDATE_MAX_SQL = (u: string) => `COALESCE((SELECT m.month_max_cents FROM agent_mandate m WHERE m.user_id = ${u} AND m.revoked_at IS NULL), 0)`;
 
 /** Give (or change) the mandate: the text as shown, the card it covers.
- *  Only when nothing newer is on record (a Checkout's webhook that comes
+ *  Only for an account that still exists (a webhook after a deletion
+ *  writes nothing), and only when nothing newer is on record (a Checkout's webhook that comes
  *  after a turn-off, or again, changes nothing). True when written. */
 export async function grantMandate(
   db: D1Database,
@@ -145,7 +146,7 @@ export async function grantMandate(
   const r = await db
     .prepare(
       `INSERT INTO agent_mandate (user_id, month_max_cents, consent_text, consent_version, consent_page, stripe_customer_id, payment_method_id, card_label, consented_at, revoked_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?9)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?9 WHERE EXISTS (SELECT 1 FROM "user" WHERE id = ?1)
        ON CONFLICT(user_id) DO UPDATE SET month_max_cents = excluded.month_max_cents, consent_text = excluded.consent_text, consent_version = excluded.consent_version,
          consent_page = excluded.consent_page, stripe_customer_id = excluded.stripe_customer_id, payment_method_id = excluded.payment_method_id, card_label = excluded.card_label,
          consented_at = excluded.consented_at, revoked_at = NULL, updated_at = excluded.updated_at
@@ -209,14 +210,25 @@ export async function agentsBuyingView(db: D1Database, userId: string, now = Dat
   return { monthMaxCents: mandateOn(m) ? m.monthMaxCents : null, spent: spent.map(({ name, eurCents }) => ({ name, eurCents })) };
 }
 
+/** SQL: the calling company ${c} and the seller ${s} are tied: someone
+ *  who runs or pays for the seller (its owner, an admin, its payer ${sp})
+ *  is in the calling company (its owner, any member) or is its payer ${cp}.
+ *  Then no top-up: it would move the payer's money to people of the
+ *  calling side (the 402 and its buy link instead). */
+export const TIED_SQL = (c: string, s: string, cp: string, sp: string) =>
+  `EXISTS (SELECT 1 FROM (SELECT user_id AS u FROM "company" WHERE id = ${s} UNION SELECT user_id FROM company_member WHERE company_id = ${s} AND role = 'admin' UNION SELECT ${sp}) su
+     WHERE su.u = ${cp} OR su.u IN (SELECT user_id FROM "company" WHERE id = ${c} UNION SELECT user_id FROM company_member WHERE company_id = ${c}))`;
+
 /** Who pays for a calling company's agents at a seller, and whether a
  *  top-up may run (why "ok"): its payer (payer-of.ts) gave their mandate,
  *  it is on, and it covers their saved card of their customer. Never at a
- *  seller the payer owns or pays for ("seller"). Null: no such company, or
- *  the caller is the seller. */
+ *  seller tied to the calling company (TIED_SQL: "seller"). Null: no such
+ *  company, or the caller is the seller. */
 export interface AgentPayer {
   userId: string;
   ownerId: string;
+  /** The seller's payer (the claim checks TIED_SQL again with it) */
+  sellerPayerId: string;
   mandate: Mandate | null;
   email: string | null;
   why: "ok" | "seller" | "none" | "off" | "card";
@@ -225,14 +237,17 @@ export async function agentPayer(env: PayerEnv, payerCompanyId: string, sellerCo
   if (payerCompanyId === sellerCompanyId) return null;
   const [payer, seller] = await Promise.all([payerOf(env, payerCompanyId), payerOf(env, sellerCompanyId)]);
   if (!payer || !seller) return null;
-  const [mandate, card] = await Promise.all([
+  const [mandate, card, tied] = await Promise.all([
     mandateRecord(env.DB, payer.userId),
     env.DB.prepare(`SELECT w.payment_method_id AS pm, b.stripe_customer_id AS customer, u.email AS email FROM "user" u LEFT JOIN wallet w ON w.user_id = u.id LEFT JOIN user_billing b ON b.user_id = u.id WHERE u.id = ?`)
       .bind(payer.userId)
-      .first<{ pm: string | null; customer: string | null; email: string | null }>()
+      .first<{ pm: string | null; customer: string | null; email: string | null }>(),
+    env.DB.prepare(`SELECT ${TIED_SQL("?1", "?2", "?3", "?4")} AS tied`)
+      .bind(payerCompanyId, sellerCompanyId, payer.userId, seller.userId)
+      .first<{ tied: number }>()
   ]);
   const why: AgentPayer["why"] =
-    seller.ownerId === payer.userId || seller.userId === payer.userId
+    seller.ownerId === payer.userId || seller.userId === payer.userId || !!tied?.tied
       ? "seller"
       : !mandate
         ? "none"
@@ -241,5 +256,5 @@ export async function agentPayer(env: PayerEnv, payerCompanyId: string, sellerCo
           : !card?.pm || card.pm !== mandate.paymentMethod || card.customer !== mandate.customer
             ? "card"
             : "ok";
-  return { userId: payer.userId, ownerId: payer.ownerId, mandate, email: card?.email ?? null, why };
+  return { userId: payer.userId, ownerId: payer.ownerId, sellerPayerId: seller.userId, mandate, email: card?.email ?? null, why };
 }

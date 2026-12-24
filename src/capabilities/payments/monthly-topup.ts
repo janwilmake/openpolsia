@@ -288,6 +288,7 @@ export async function syncMonthly(env: MonthlyEnv, subscriptionId: string, now =
     if (s.metadata?.agents_mandate) {
       const walletCard = await db.prepare(`SELECT payment_method_id, card_label FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null; card_label: string | null }>();
       if (walletCard?.payment_method_id === s.card.id) await mandateFromCheckout(db, userId, s.metadata, { customer: s.customer, paymentMethod: s.card.id, label: walletCard.card_label || s.card.label });
+      else console.error("agents buying: not stored, the subscription's card isn't the wallet's", s.id);
     }
   }
   await db
@@ -425,7 +426,10 @@ export const itemPrice = (env: Pick<Env, "STRIPE_TAX">, product: string, cents: 
 });
 
 /** The Checkout that saves the card and starts the subscription. Pure. */
-export function monthlyCheckoutParams(env: Pick<Env, "STRIPE_TAX">, o: { customer: string; cents: number; userId: string; product: string; trialEnd: number | null; returnUrl: string; brand: Brand; now?: number; mandate?: MandateAsk | null }) {
+export function monthlyCheckoutParams(
+  env: Pick<Env, "STRIPE_TAX">,
+  o: { customer: string; cents: number; userId: string; product: string; trialEnd: number | null; returnUrl: string; brand: Brand; now?: number; mandate?: MandateAsk | null; mandateNotHere?: boolean }
+) {
   const metadata = { op_kind: MONTHLY_KIND, user_id: o.userId, ...mandateMetadata(o.mandate) };
   const trialEnd = trialEndOf(o.trialEnd, o.now ?? Date.now());
   const trial = trialEnd ? { trial_end: trialEnd } : {};
@@ -437,7 +441,8 @@ export function monthlyCheckoutParams(env: Pick<Env, "STRIPE_TAX">, o: { custome
     metadata,
     custom_text: { submit: { message: MONTHLY_TERMS(o.brand, o.cents) } },
     ...checkoutTaxParams(env),
-    success_url: `${o.returnUrl}?monthly=started`,
+    // (agents=card: /billing says the ticked box didn't turn it on)
+    success_url: `${o.returnUrl}?monthly=started${o.mandateNotHere ? "&agents=card" : ""}`,
     cancel_url: `${o.returnUrl}?monthly=cancelled`
   };
 }
@@ -542,7 +547,14 @@ async function setMonthlyLocked(env: MonthlyEnv, user: { id: string; email: stri
       return { ok: true, text: `Monthly top-up on: ${money(cents / 100)} a month on your saved card, the first now.` };
     }
   }
-  const url = await monthlyStripe.checkout(env, monthlyCheckoutParams(env, { customer, cents, userId: user.id, product, trialEnd: null, returnUrl, brand: o.brand, now, mandate: o.mandate }));
+  // A ticked box with a card already saved: Stripe's page takes another
+  // card, and Agents buying covers the wallet's card only (agentPayer).
+  // Not carried; /billing says so on the way back
+  const otherCard = !!(o.mandate && w?.payment_method_id);
+  const url = await monthlyStripe.checkout(
+    env,
+    monthlyCheckoutParams(env, { customer, cents, userId: user.id, product, trialEnd: null, returnUrl, brand: o.brand, now, mandate: otherCard ? null : o.mandate, mandateNotHere: otherCard })
+  );
   return { ok: true, text: "On to Stripe.", redirect: url };
 }
 

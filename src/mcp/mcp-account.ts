@@ -68,7 +68,7 @@ import { NO_SLOTS } from "../platform/plan";
 import { CARD_HOW, autoChargeOf } from "../platform/pricing";
 import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
-import { MANDATE_FIELD, mandateAsk } from "../capabilities/payments/agent-mandate";
+import { AGENTS_BUYING_PATH, MANDATE_FIELD, mandateAsk } from "../capabilities/payments/agent-mandate";
 import { MONTHLY } from "../platform/pricing";
 import { createOrGetCustomer, createPortalSession } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
@@ -1057,7 +1057,11 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   ]);
   const ask = Number(url.searchParams.get("monthly"));
   const msg = url.searchParams.get("monthly");
-  if (!done && msg === "started") done = "Monthly top-up on: Stripe confirms it in a moment.";
+  if (!done && msg === "started")
+    done =
+      url.searchParams.get("agents") === "card"
+        ? `Monthly top-up on: Stripe confirms it in a moment. Agents buying is not on: it uses your saved card (${w.card || "saved card"}), not the one you just gave Stripe. Allow it for that card on your account page: ${url.origin}${AGENTS_BUYING_PATH}`
+        : "Monthly top-up on: Stripe confirms it in a moment.";
   const html = billingV3HTML(
     {
       email: user.email,

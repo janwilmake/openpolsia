@@ -476,6 +476,28 @@ await test("Agents buying, its box ticked at the monthly top-up: the mandate on 
   await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada", mandate: mandateAsk(DEFAULT_BRAND, "monthly", true) });
   const made = calls.find((c) => c.op === "create" || c.op === "checkout")!;
   assert.equal((made.params.metadata ?? made.params.subscription_data?.metadata).agents_mandate_page, "monthly");
+  // The saved card refused, so Stripe's page takes another card: the box
+  // can't cover it (the wallet keeps its card). Not carried; the way back says so
+  calls.length = 0;
+  db.exec(`DELETE FROM monthly_topup; DELETE FROM daily_cap`);
+  createFails = Object.assign(new Error("no"), { type: "StripeCardError", code: "card_declined" });
+  try {
+    const out = (await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada", mandate: mandateAsk(DEFAULT_BRAND, "monthly", true) })) as any;
+    assert.ok(out.redirect);
+  } finally {
+    createFails = null;
+  }
+  const page = calls.find((c) => c.op === "checkout")!;
+  assert.equal(page.params.metadata.agents_mandate, undefined);
+  assert.equal(page.params.subscription_data.metadata.agents_mandate, undefined);
+  assert.equal(page.params.success_url, "https://openpolsia.com/billing?monthly=started&agents=card");
+  // No card saved yet: Stripe's page saves the wallet's card, so the box goes along
+  calls.length = 0;
+  db.exec(`DELETE FROM monthly_topup; DELETE FROM daily_cap; UPDATE wallet SET payment_method_id = NULL WHERE user_id = 'u1'`);
+  await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada", mandate: mandateAsk(DEFAULT_BRAND, "monthly", true) });
+  const first = calls.find((c) => c.op === "checkout")!;
+  assert.equal(first.params.metadata.agents_mandate, "2000");
+  assert.equal(first.params.success_url, "https://openpolsia.com/billing?monthly=started");
 });
 
 await test("a card that brought another account its bonus: no bonus, and the first charge at once (the trial ends)", async () => {

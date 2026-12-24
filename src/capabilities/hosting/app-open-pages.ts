@@ -57,7 +57,7 @@ import {
   verifyAppAuthToken
 } from "./app-auth";
 import type { AppRecord, AppTarget, RecordVersion } from "./app-serve";
-import { COUNTS_SQL, MANDATE_MAX_SQL, MANDATE_ON_SQL, agentPayer } from "../payments/agent-mandate";
+import { COUNTS_SQL, MANDATE_MAX_SQL, MANDATE_ON_SQL, TIED_SQL, agentPayer } from "../payments/agent-mandate";
 import { maxPriceOf, OPEN_BUY_PATH, OPEN_KEY_PATH, type CallerKind, type OpenConfig } from "./app-open-config";
 import { callerId, ipHash, KEY_COOKIE, keyOf, moreThan, newOpenName, OPEN_IP_SHARDS, openMac, openName, openStub, registerOpen, type OpenHooks, type OpenRef } from "./app-open-gate";
 
@@ -688,8 +688,8 @@ const UNFINISHED = new Set(["requires_action", "requires_payment_method", "requi
 /** The edge's autoPay hook: one top-up of about €5 (at least one call's
  *  most) when the calling company's payer gave their mandate (Agents
  *  buying, agent-mandate.ts) for their saved card, their month's most
- *  across all the companies they pay for isn't reached, the seller isn't
- *  theirs, the caller owes nothing, its credit is in the seller's currency,
+ *  across all the companies they pay for isn't reached, the seller isn't tied
+ *  to the calling company (TIED_SQL), the caller owes nothing, its credit is in the seller's currency,
  *  no top-up of this caller at this app is in flight and none of theirs was
  *  refused there in the last day. SCA, a decline or the cap: false (an
  *  unfinished payment is cancelled), and the caller gets the 402 with the
@@ -716,13 +716,15 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
   // Claimed in one statement: the mandate still on for this card (a
   // turn-off stops the next top-up), the payer's month's most across all
   // their companies (a refused payment that reached Stripe counts: it may
-  // still be paid), nothing in flight for this caller here, no refusal of
+  // still be paid), the seller not tied to the caller (TIED_SQL: nobody who
+  // runs or pays for it is in the calling company), nothing in flight for this caller here, no refusal of
   // the payer's at this seller in the last day
   const claimed = await db
     .prepare(
       `INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at)
        SELECT ?1, ?2, ?13, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9
        WHERE ${MANDATE_ON_SQL("?13", "?14")}
+         AND NOT ${TIED_SQL("?2", "?3", "?13", "?15")}
          AND (SELECT COALESCE(SUM(c.eur_cents), 0) FROM open_autopay_charge c WHERE c.payer_user_id = ?13 AND c.created_at >= ?10 AND ${COUNTS_SQL("c")}) + ?8 <= ${MANDATE_MAX_SQL("?13")}
          AND NOT EXISTS (SELECT 1 FROM open_autopay_charge WHERE payer_company_id = ?2 AND seller_company_id = ?3 AND app = ?4 AND caller_id = ?5 AND status = 'pending' AND created_at >= ?11)
          AND NOT EXISTS (SELECT 1 FROM open_autopay_charge WHERE payer_user_id = ?13 AND seller_company_id = ?3 AND status IN ('failed', 'unknown') AND created_at >= ?12)`
@@ -741,7 +743,8 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
       new Date(now - OPEN_LIMITS.autoPendingMs).toISOString(),
       new Date(now - OPEN_LIMITS.autoRefusedMs).toISOString(),
       who.userId,
-      mandate.paymentMethod
+      mandate.paymentMethod,
+      who.sellerPayerId
     )
     .run();
   if (!claimed.meta?.changes) return false;

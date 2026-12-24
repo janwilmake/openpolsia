@@ -842,12 +842,12 @@ await test("Agents buying: an unticked box at the card moment (top-up, monthly t
   const { db: adb, d1: ad1 } = freshDb();
   const aenv = { ...envOf(ad1), STRIPE_SECRET_KEY: "sk_test_fake" };
   const page = await text(await open(aenv, "/billing"));
-  const box = `<label class="check agents"><input type="checkbox" name="agents" value="1"> ${mandateText(brandOfHost("openpolsia.com"), 2000).replace(/'/g, "&#39;")}</label>`;
+  const box = `<label class="check agents"><input type="checkbox" name="agents" value="1" autocomplete="off"> ${mandateText(brandOfHost("openpolsia.com"), 2000).replace(/'/g, "&#39;")}</label>`;
   assert.equal(page.split(box).length - 1, 1, "in the top-up's form (Ada's monthly top-up runs: no start form)");
   adb.exec(`DELETE FROM monthly_topup`);
   assert.equal((await text(await open(aenv, "/billing"))).split(box).length - 1, 2, "and in the monthly top-up's start form");
   assert.doesNotMatch(page, /name="agents"[^>]*checked/, "never ticked by default");
-  assert.match(mandateText(brandOfHost("openpolsia.com"), 2000), /^Let my AI also buy from other apps on OpenPolsia with this card, up to €20 a month\. The app charges my card and emails me the receipt; I can turn it off anytime on my account page\.$/);
+  assert.match(mandateText(brandOfHost("openpolsia.com"), 2000), /^Let the AI of every company I pay for also buy from other apps on OpenPolsia with this card, up to €20 a month in all\. The app charges this card and emails me the receipt; I can turn it off anytime on my account page\.$/);
   // The top-up's POST: the box's words go to Stripe only when ticked
   const real = { ...walletStripe };
   const asked: any[] = [];
@@ -881,6 +881,10 @@ await test("Agents buying: an unticked box at the card moment (top-up, monthly t
   // /billing?company=acme: one line to the account page; the company page: no switch, no card
   const bill = await text(await open(aenv, "/billing?company=acme"));
   assert.ok(bill.includes('<p class="muted">Agents buying: <a href="/account#agents-buying">on your account page</a></p>'));
+  // Back from a monthly Checkout whose new card the box couldn't cover: said, with the page that allows it
+  const back = await text(await open(aenv, "/billing?monthly=started&agents=card"));
+  assert.match(back, /Monthly top-up on: Stripe confirms it in a moment\. Agents buying is not on: it uses your saved card \([^)]*\), not the one you just gave Stripe\. Allow it for that card on your account page: https:\/\/openpolsia\.com\/account\/agents-buying/);
+  assert.doesNotMatch(await text(await open(aenv, "/billing?monthly=started")), /Agents buying is not on/);
   const company = (await companyOverview(ad1, "u1", "c1"))!;
   const cp = companyPageHTML({ email: "x@example.com", company, approvals: 0 });
   assert.ok(!cp.includes('id="money"') && !cp.includes("agentpay"), "no Money card");
@@ -916,6 +920,8 @@ await test("Agents buying: its page (the 402's link, /account's change): the lin
   assert.equal(on.status, 303);
   assert.equal(on.headers.get("location"), AGENTS_BUYING_PATH + "?done=on&via=app");
   assert.deepEqual([row().month_max_cents, row().consent_text, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, line, "link", "pm_saved", "cus_ada", "visa 4242", null]);
+  // ?done=on shows the state as it is: on, its most; a link with done=on while it is off says nothing of the kind
+  assert.match(await text(await go("GET", AGENTS_BUYING_PATH + "?done=on&via=app")), /<p class="msg">Agents buying is on, up to €20 a month\. Your AI can try again\.<\/p>/);
   // Change from /account: the new most in the text, its page
   await new Promise((r) => setTimeout(r, 2));
   assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "on", eur: "35", via: "account" })).status, 303);
@@ -946,11 +952,26 @@ await test("Agents buying: its page (the 402's link, /account's change): the lin
   const offView = await agentsBuyingView(ad1, "u1");
   assert.equal(offView.monthMaxCents, null);
   assert.ok(accountPageHTML({ email: "x", approvals: 0, agentsBuying: offView }).includes(`<span>Agents buying: off · <a href="/account/agents-buying">turn on</a></span>`));
-  // A wallet card saved since: the page says so; allowing again covers it
+  const offPage = await text(await go("GET", AGENTS_BUYING_PATH + "?done=on"));
+  assert.doesNotMatch(offPage, /Agents buying is on/, "off: no \"on\" from the link");
+  assert.match(offPage, /<p class="muted">Off\. Card: visa 4242\.<\/p>/);
+  // A wallet card saved since: the page says so (also on ?done=on); allowing again covers it
+  await new Promise((r) => setTimeout(r, 2));
+  assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "on", eur: "20" })).status, 303);
   adb.exec(`UPDATE wallet SET payment_method_id = 'pm_new', card_label = 'mastercard 5555' WHERE user_id = 'u1'`);
+  const moved = await text(await go("GET", AGENTS_BUYING_PATH + "?done=on"));
+  assert.doesNotMatch(moved, /Agents buying is on/);
+  assert.match(moved, /Your saved card changed \(mastercard 5555\): allow again to use it\./);
   await new Promise((r) => setTimeout(r, 2));
   assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "on", eur: "20" })).status, 303);
   assert.deepEqual([row().payment_method_id, row().card_label, row().revoked_at], ["pm_new", "mastercard 5555", null]);
+  // Before migration 0203: a clear answer, not an error
+  adb.exec(`DROP TABLE agent_mandate`);
+  for (const op of ["on", "off"]) {
+    const r = await go("POST", AGENTS_BUYING_PATH, { op, eur: "20" });
+    assert.equal(r.status, 503, op);
+    assert.match(await r.text(), /Agents buying isn(?:&#39;|&#039;|&#x27;|')t available yet\. Nothing changed\./, op);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
