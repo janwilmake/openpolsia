@@ -279,10 +279,12 @@ export function fakePitr() {
   const marks = new Map<string, { host: ReturnType<typeof snapshotStorage>; facet: ReturnType<typeof snapshotStorage> | null }>();
   const calls: { op: "bookmark" | "restore" | "abort"; id: string; bookmark?: string; at: number }[] = [];
   const next = new Map<string, string>();
-  return {
+  const pitr = {
     calls,
     marks,
     broken: false,
+    /** Scheduling a restore takes this long (Cloudflare may be slow) */
+    restoreDelayMs: 0,
     /** The storage methods of one object (`id`): its own and its facet's storage */
     methods(id: string, host: ReturnType<typeof fakeStorage>, facet: () => ReturnType<typeof fakeStorage> | undefined) {
       const take = async () => {
@@ -300,6 +302,7 @@ export function fakePitr() {
           return b;
         },
         onNextSessionRestoreBookmark: async (bookmark: string) => {
+          if (pitr.restoreDelayMs) await new Promise((r) => setTimeout(r, pitr.restoreDelayMs));
           if (!marks.has(bookmark)) throw new Error("Unknown bookmark.");
           calls.push({ op: "restore", id, bookmark, at: Date.now() });
           next.set(id, bookmark);
@@ -308,16 +311,17 @@ export function fakePitr() {
       };
     },
     /** At the object's next start: the restore it waits for, applied */
-    apply(this: { broken: boolean }, id: string, host: ReturnType<typeof fakeStorage>, facet: ReturnType<typeof fakeStorage> | undefined) {
+    apply(id: string, host: ReturnType<typeof fakeStorage>, facet: ReturnType<typeof fakeStorage> | undefined) {
       const b = next.get(id);
       next.delete(id);
-      if (!b || this.broken) return;
+      if (!b || pitr.broken) return;
       const m = marks.get(b)!;
       restoreStorage(host, m.host);
       void (m.host.alarm === null ? host.deleteAlarm() : host.setAlarm(m.host.alarm));
       if (facet && m.facet) restoreStorage(facet, m.facet);
     }
   };
+  return pitr;
 }
 
 const STUB = `export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }

@@ -129,7 +129,7 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // 402: the undo of app scripts by the object's point-in-time history (24 Dec
 // 2026): AppHost's bookmark and undo (app-host.ts: the PITR calls must be on
 // the object itself; the alarm and freeze go back through alarmOp and
-// unfreeze from the company DO), 1 KB; measured 401.97
+// unfreeze from the company DO), 1 KB; measured 402.0 (401.998)
 const MAX_DOOR_KB = 402;
 
 const options = {

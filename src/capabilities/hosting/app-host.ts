@@ -255,8 +255,8 @@ export interface AppHostStub {
   freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }>;
   unfreeze(): Promise<void>;
   // Undo of an app script (app-scripts.ts): the bookmark and object id
-  // now; undo(bookmark) schedules the restore and aborts 100 ms after its
-  // answer (the aborting call would get 1101), with a mark newer than the
+  // now; undo(bookmark) schedules the restore, then arms the abort 100 ms
+  // on, so its answer goes first (the aborting call gets 1101), with a mark newer than the
   // bookmark; undo("") after the restart: ok once the mark is gone
   // (restarting: still the old instance). Errors are codes (UNDO_REFUSED).
   bookmark(): Promise<{ bookmark?: string; object?: string } | { error: string }>;
@@ -537,8 +537,9 @@ export class AppHost extends DurableObject<Env> {
     await st.put("undo", token);
     this.restoring = true;
     this.flushLines();
-    this.waitUntil(scheduler.wait(100).then(() => this.host.abort!("undo")));
-    return { ok: true, redo: await st.onNextSessionRestoreBookmark!(bookmark) };
+    // The abort is armed once scheduled (or failed): the answer goes first
+    const redo = await st.onNextSessionRestoreBookmark!(bookmark).finally(() => this.waitUntil(scheduler.wait(100).then(() => this.host.abort!("undo"))));
+    return { ok: true, redo };
   }
 
   /** A visit (from the edge) or a request through env.OBJECTS: the spec is
