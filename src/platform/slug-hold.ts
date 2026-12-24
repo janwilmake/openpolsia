@@ -34,21 +34,30 @@ const noColumn = (e: unknown) => /no such column/i.test(String(e));
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** The SQL that holds the company's current slug for it (its row in
- *  "company" must still be there): ?1 company id, ?2 reason, ?3 until, ?4 now. */
+ *  "company" must still be there): ?1 company id, ?2 reason, ?3 until, ?4 now.
+ *  A hold another company had becomes this one's with no owner (migration
+ *  0196): a deleted company's owner never follows the slug to the next one. */
 const HOLD_CURRENT_SQL = `INSERT INTO slug_hold (slug, company_id, reason, held_until, created_at)
   SELECT slug, id, ?2, ?3, ?4 FROM "company" WHERE id = ?1
-  ON CONFLICT(slug) DO UPDATE SET company_id = excluded.company_id, reason = excluded.reason, held_until = excluded.held_until, created_at = excluded.created_at`;
+  ON CONFLICT(slug) DO UPDATE SET company_id = excluded.company_id, reason = excluded.reason, held_until = excluded.held_until, created_at = excluded.created_at, owner_id = NULL`;
+/** The same before migration 0196 (no owner_id yet) */
+const HOLD_CURRENT_SQL_0195 = HOLD_CURRENT_SQL.replace(", owner_id = NULL", "");
 
 /** Hold the slug the company has now, for SLUG_HOLD_DAYS (before its row
  *  goes, or before it changes); its holds past the newest SLUG_HOLDS_KEPT go. */
 export async function holdCurrentSlug(db: D1Database, companyId: string, reason: SlugHoldReason, now = Date.now()): Promise<void> {
-  await db
-    .batch([
-      db.prepare(HOLD_CURRENT_SQL).bind(companyId, reason, iso(now + SLUG_HOLD_DAYS * 86_400_000), iso(now)),
+  const hold = (sql: string) =>
+    db.batch([
+      db.prepare(sql).bind(companyId, reason, iso(now + SLUG_HOLD_DAYS * 86_400_000), iso(now)),
       db
         .prepare(`DELETE FROM slug_hold WHERE company_id = ?1 AND slug NOT IN (SELECT slug FROM slug_hold WHERE company_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2)`)
         .bind(companyId, SLUG_HOLDS_KEPT)
-    ])
+    ]);
+  await hold(HOLD_CURRENT_SQL)
+    .catch((e) => {
+      if (noColumn(e)) return hold(HOLD_CURRENT_SQL_0195);
+      throw e;
+    })
     .catch((e) => {
       if (!noTable(e)) throw e;
     });
@@ -94,13 +103,13 @@ const DELETED_OWNER_SQL = (h: string) => `COALESCE((SELECT t.user_id FROM compan
 /** Before migration 0196: the trash's only */
 const DELETED_OWNER_SQL_0195 = (h: string) => `(SELECT t.user_id FROM company_trash t WHERE t.company_id = ${h}.company_id)`;
 
-/** One that runs again without owner_id before migration 0196. */
-async function withOwnerColumn<T>(run: (owner: (h: string) => string) => Promise<T>): Promise<T> {
+/** One that runs again without owner_id before migration 0196 (col: false). */
+async function withOwnerColumn<T>(run: (owner: (h: string) => string, col: boolean) => Promise<T>): Promise<T> {
   try {
-    return await run(DELETED_OWNER_SQL);
+    return await run(DELETED_OWNER_SQL, true);
   } catch (e) {
     if (!noColumn(e)) throw e;
-    return run(DELETED_OWNER_SQL_0195);
+    return run(DELETED_OWNER_SQL_0195, false);
   }
 }
 
@@ -110,6 +119,8 @@ export interface DeletedHold {
   /** Its name while it is in the trash (restorable), else null */
   name: string | null;
   reason: SlugHoldReason;
+  /** Its owner: the caller */
+  ownerId: string;
 }
 
 /** The slug is held now for a deleted company (in the trash or wiped) whose
@@ -132,20 +143,21 @@ export async function ownDeletedHold(db: D1Database, slug: string, companyId: st
     if (noTable(e)) return null;
     throw e;
   });
-  return row ? { companyId: row.company_id, name: row.name ?? null, reason: row.reason } : null;
+  return row ? { companyId: row.company_id, name: row.name ?? null, reason: row.reason, ownerId: userId } : null;
 }
 
 /** The deleted company's hold on the slug becomes companyId's own, in one
  *  statement that checks ownDeletedHold's rule again (a restore, a delete or
  *  a change of owner in between: nothing moves). Its reason is 'deleted'
- *  meanwhile, so no mail bounces with companyId's slug of now (renamedTo).
- *  The rename takes it then, and the hold goes (dropOwnHold). */
+ *  meanwhile, so no mail bounces with companyId's slug of now (renamedTo),
+ *  and no owner: it is a live company's hold now (holdCurrentSlug stamps one
+ *  at a delete). The rename takes it then, and the hold goes (dropOwnHold). */
 export async function takeOverHold(db: D1Database, slug: string, from: string, companyId: string, userId: string, now = Date.now()): Promise<boolean> {
   if (!userId || from === companyId) return false;
-  const r = await withOwnerColumn((owner) =>
+  const r = await withOwnerColumn((owner, col) =>
     db
       .prepare(
-        `UPDATE slug_hold SET company_id = ?3, reason = 'deleted' WHERE slug = ?1 AND company_id = ?2 AND held_until > ?5
+        `UPDATE slug_hold SET company_id = ?3, reason = 'deleted'${col ? ", owner_id = NULL" : ""} WHERE slug = ?1 AND company_id = ?2 AND held_until > ?5
            AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?2)
            AND ${owner("slug_hold")} = ?4
            AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?3 AND c.user_id = ?4)`
@@ -160,15 +172,16 @@ export async function takeOverHold(db: D1Database, slug: string, from: string, c
 }
 
 /** The rename didn't go through after takeOverHold: the hold is the deleted
- *  company's again, as it was. */
+ *  company's again, as it was, with its owner. */
 export async function giveBackHold(db: D1Database, slug: string, to: DeletedHold, companyId: string): Promise<void> {
-  await db
-    .prepare(`UPDATE slug_hold SET company_id = ?3, reason = ?4 WHERE slug = ?1 AND company_id = ?2`)
-    .bind(slug, companyId, to.companyId, to.reason)
-    .run()
-    .catch((e) => {
-      if (!noTable(e)) throw e;
-    });
+  await withOwnerColumn((_, col) =>
+    db
+      .prepare(`UPDATE slug_hold SET company_id = ?3, reason = ?4${col ? ", owner_id = ?5" : ""} WHERE slug = ?1 AND company_id = ?2`)
+      .bind(slug, companyId, to.companyId, to.reason, ...(col ? [to.ownerId] : []))
+      .run()
+  ).catch((e) => {
+    if (!noTable(e)) throw e;
+  });
 }
 
 /** The company uses its held slug again: the hold goes. */

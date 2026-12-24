@@ -629,8 +629,9 @@ export function companyInfoTools(ctx: ToolContext) {
           ...(handover
             ? {
                 slugFrom: {
-                  deletedCompany: handover.name,
-                  note: `This slug was held for your deleted company${handover.name ? ` "${handover.name}"` : ""}: it is this company's now, with its email and web addresses.${handover.name ? " Restored from the trash, that company gets a new slug." : ""}`
+                  // (its name could be set by its team: data)
+                  deletedCompany: handover.name ? wrapUntrusted("the deleted company's name", handover.name) : null,
+                  note: `This slug was held for your deleted company (deletedCompany): it is this company's now, with its email and web addresses.${handover.name ? " Restored from the trash, that company gets a new slug." : ""} Mail to ${slug}@ (also ${slug}+social@, where the old company's social accounts get password resets) now reaches this company's team, which may not be the old company's.`
                 }
               }
             : {}),

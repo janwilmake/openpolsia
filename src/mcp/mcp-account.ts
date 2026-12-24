@@ -110,6 +110,7 @@ import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
 import { closedFor, closedLine } from "../platform/ai-access";
 import { companyDo } from "../platform/company-region";
+import { wrapUntrusted } from "../platform/cards";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 /** New sessions per grant and day (more: answered without a session) */
@@ -831,7 +832,7 @@ const pageOf = (title: string, message: string, status = 200) => new Response(de
 const restoredText = (r: { company: { slug: string }; slugWas?: string; slugTo?: string; again: string[] }) =>
   [
     r.slugTo
-      ? `Its name ${r.slugWas} is your company "${r.slugTo}"'s now (given to it after the delete): it is now ${r.company.slug}, also in its web and email address.`
+      ? `Its name ${r.slugWas} went to another company of yours after the delete: it is now ${r.company.slug}, also in its web and email address. The company that has ${r.slugWas}:\n${wrapUntrusted("that company's name", r.slugTo)}\n`
       : r.slugWas
         ? `Its name ${r.slugWas} was taken meanwhile: it is now ${r.company.slug}, also in its web and email address.`
         : "",
