@@ -2676,13 +2676,15 @@ export class CompanyDO extends DurableObject<Env> {
       kind === "warn" && s.allowance && who && !who.arrangement
         ? `free_used:${who.userId}:${s.month}:${s.wallet ? "wallet" : "none"}`
         : accountStop
-          ? // per day: a wallet empty again after a top-up, or paused again
-            // later, is told again
-            `stopped:${who!.userId}:${new Date().toISOString().slice(0, 10)}:${s.stop || "included"}`
+          ? // per day for the wallet's stops: empty again after a top-up, or
+            // paused again later, is told again; without a wallet once a month
+            `stopped:${who!.userId}:${s.stop && s.stop !== "included" ? new Date().toISOString().slice(0, 10) : s.month}:${s.stop || "included"}`
           : null;
     const to = (await this.ctx.storage.get("userEmail")) as string;
     // Only a company that can send takes the account's claim
-    if (shared && to && this.env.RESEND_API_KEY && !(await claimAccountAlert(this.env.DB, shared))) return;
+    const canSend = !!to && !!this.env.RESEND_API_KEY;
+    const claimed = !!shared && canSend && (await claimAccountAlert(this.env.DB, shared));
+    if (shared && canSend && !claimed) return;
     if (texts && pays && this.env.RESEND_API_KEY && (await reserveDailyCap(this.env.DB, "usage_email"))) {
       const t = texts.payer;
       await sendPlatformEmail(
@@ -2706,7 +2708,8 @@ export class CompanyDO extends DurableObject<Env> {
         `usage-${kind}${s.stop && s.stop !== "included" ? "-" + s.stop : ""}-${companyId}-${s.month}`
       ));
     // (not sent: the account's next company that finds it tells them)
-    if (!sent && shared) await releaseAccountAlert(this.env.DB, shared);
+    // (only a claim this company took: another's stays)
+    if (!sent && claimed) await releaseAccountAlert(this.env.DB, shared!);
   }
 
   /** A company's apps stopped because its usage couldn't be charged: an
