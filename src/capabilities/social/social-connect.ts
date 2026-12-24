@@ -185,14 +185,12 @@ import {
   networkList,
   notAvailable,
   personalAccountGone,
-  profilesToTakeOver,
   revokeUnstored,
   saveAccount,
   connectOpen,
   socialAvailable,
   socialLinkOrigin,
   tiktokWithoutPosting,
-  takeOverProfiles,
   type AccountOwner,
   type AccountRow,
   type LinkedInChoice,
@@ -759,15 +757,9 @@ async function storeAccount(
     return page(403, `Only an admin of ${still.companyName} connects its own accounts.`);
   }
   const scope = mine ? personalScope(still.ownerId) : link.company_id;
-  // A LinkedIn profile companies had as their own from before: theirs takes
-  // the key of one they are in (this one first), so its cards still find it
-  let old: AccountRow[] = [];
-  let inNow: string[] = [];
   let saved: Awaited<ReturnType<typeof saveAccount>>;
   try {
-    if (mine && network === "linkedin") [old, inNow] = await Promise.all([profilesToTakeOver(env.DB, profile.id), companiesOf(env.DB, still.ownerId)]);
-    const same = old.find((r) => r.company_id === link.company_id) ?? old.find((r) => inNow.includes(r.company_id));
-    saved = await saveAccount(env, scope, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account, noReplace: !!link.social_link_id, ...(as.kind !== "colleague" && !link.social_link_id ? { connectedBy: still.ownerId } : {}), ...(same ? { key: same.account_key } : {}) });
+    saved = await saveAccount(env, scope, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account, noReplace: !!link.social_link_id, ...(as.kind !== "colleague" && !link.social_link_id ? { connectedBy: still.ownerId } : {}) });
   } catch (e) {
     console.error("social account save failed", network, String((e as Error)?.name || "error").slice(0, 60));
     await env.DB.prepare(`UPDATE social_connect_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(link.token_hash, now).run().catch(() => {});
@@ -781,7 +773,6 @@ async function storeAccount(
     if (!theirs) await revokeUnstored(env, network, tokens, pds);
     return page(409, saved.error);
   }
-  if (old.length) await takeOverProfiles(env, still.ownerId, old, inNow, saved.key);
   const whoMine = profile.handle ? `@${profile.handle}` : profile.name || "";
   // Connected: the post is the next step of the company's owner (and of whose
   // account it is), now and not at the hourly run

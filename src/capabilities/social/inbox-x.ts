@@ -9,7 +9,7 @@
 // - Answering: X lets an app reply only to a post that mentions the account
 //   on purpose or quotes it (not the @names a reply carries in front by
 //   itself): canReply says so otherwise. A reply is a post in reply
-//   (social.ts xReplyPost), billed (about $0.015): the platform's x_post
+//   (social-x.ts xReplyPost), billed (about $0.015): the platform's x_post
 //   cap and SOCIAL_REPLIES_PER_DAY.
 // - DMs: X Chat, in inbox-x-dm.ts, only once its keys are set. The cursor is
 //   then JSON {n: the newest mention, and XDmCursor's}; before, the plain id.
@@ -19,7 +19,8 @@ import { InboxError, type InboxProvider } from "./inbox-providers";
 import { readXDms, sendXDm, xDmCursor, X_DM_WAITS, type XDmCursor } from "./inbox-x-dm";
 import { xchatConfig } from "./xchat-config";
 import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
-import { X_API, X_HANDLE, accessToken, call, markReconnect, xReplyPost, type AccountRow } from "./social";
+import { X_API, X_HANDLE, accessToken, call, markReconnect, type AccountRow } from "./social";
+import { xReplyPost } from "./social-x";
 
 export const X_PER_POLL = 20;
 export const X_REPLY_RULE = "X lets apps reply only to posts that mention this account on purpose or quote it: answer this one in the X app.";

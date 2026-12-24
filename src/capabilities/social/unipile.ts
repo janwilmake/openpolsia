@@ -815,7 +815,7 @@ export async function unipileComment(env: Env, companyId: string, key: string, p
   if (long) return { error: long };
   const post = idOf(postRef);
   if (!post) return { error: "The post to comment on isn't known." };
-  // LinkedIn's comments: 1,250 characters (social.ts LINKEDIN_COMMENT_MAX)
+  // LinkedIn's comments: 1,250 characters (social-linkedin.ts LINKEDIN_COMMENT_MAX)
   if (row.network === "linkedin" && text.length > 1250) return { error: `Too long for a LinkedIn comment: ${text.length} of 1,250 characters.` };
   const why = await reserveSend(env, row, "reply");
   if (why) return { error: why };

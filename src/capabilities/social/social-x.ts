@@ -1,0 +1,112 @@
+// X posting (social.ts has its sign-in and tokens): a post with images
+// (social-images.ts), a card's thread as replies, the inbox's answers
+// (inbox-x.ts), and how long a post may be (X Premium's own). Each post and
+// reply takes a place of the platform's cap (caps.ts x_post: X bills per
+// post). Its adapter: post-adapters.ts.
+import type { Env } from "../../platform/types";
+import { usedIn } from "./personal";
+import { X_MEDIA_RECONNECT, postImagesOf, readImages, uploadXImage, type PostImages } from "./social-images";
+import { NETWORK_LABEL, X_API, X_HANDLE, accessToken, call, hasScope, markReconnect, reconnectLine, refused, type AccountRow, type Posted } from "./social";
+import { replyRef, textAndImages, tooLongLine, type PostAdapter, type PostCheck } from "./post-adapters";
+
+/** X's length: links count 23, most scripts 1 per character, the rest 2. */
+export function xLength(text: string): number {
+  let n = 0;
+  const rest = text.normalize("NFC").replace(/https?:\/\/[^\s]+/gi, () => {
+    n += 23;
+    return "";
+  });
+  for (const ch of rest) {
+    const c = ch.codePointAt(0)!;
+    n += c <= 4351 || (c >= 8192 && c <= 8205) || (c >= 8208 && c <= 8223) || (c >= 8242 && c <= 8247) ? 1 : 2;
+  }
+  return n;
+}
+/** X's length for everyone, and for an account with X Premium (any paid plan) */
+const X_MAX = 280;
+const X_PREMIUM_MAX = 25_000;
+
+/** X knows the connection may upload media (media.write); a connection
+ *  whose grant wasn't stored: tried */
+export const xMediaAllowed = (row: Pick<AccountRow, "scopes">) => !row.scopes || hasScope(row, "media.write");
+
+/** How long a post this X account may write: asked at X (subscription_type of
+ *  the signed-in account) only for a text over 280, each time, so a plan that
+ *  ended counts at once. No answer: 280. */
+async function xMaxOf(env: Env, row: AccountRow, retried = false): Promise<number> {
+  const token = await accessToken(env, row, retried);
+  if (typeof token !== "string") return X_MAX;
+  const r = await call(`${X_API.me}?user.fields=subscription_type`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (r.status === 401 && !retried) return xMaxOf(env, row, true);
+  const plan = r.status === 200 ? r.json?.data?.subscription_type : null;
+  return typeof plan === "string" && plan && plan.toLowerCase() !== "none" ? X_PREMIUM_MAX : X_MAX;
+}
+
+async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string, media?: PostImages): Promise<Posted> {
+  if (media?.paths.length && !xMediaAllowed(row)) return { error: X_MEDIA_RECONNECT };
+  const imgs = media?.paths.length ? await readImages(env, usedIn(row), "x", media.paths, media.alt, media.docs) : [];
+  if ("error" in imgs) return imgs;
+  const token = await accessToken(env, row, retried);
+  if (typeof token !== "string") return token;
+  const ids: string[] = [];
+  for (const img of imgs) {
+    const u = await uploadXImage(token, img);
+    if ("status" in u) {
+      if (u.status === 401 && !retried) return postX(env, row, text, true, replyTo, media);
+      if (u.status === 401) {
+        await markReconnect(env.DB, row);
+        return { error: reconnectLine("x") };
+      }
+      // No media permission on this token (a connection whose grant wasn't stored, from before media.write)
+      if (u.status === 403 && !hasScope(row, "media.write")) return { error: X_MEDIA_RECONNECT };
+      console.log("x media upload failed", u.what, u.status);
+      return { error: `X didn't take the image ${img.name} (${u.status || "no answer"}): nothing was posted there. Check its format and size, then approve again.` };
+    }
+    ids.push(u.id);
+  }
+  const r = await call(X_API.tweets, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ text, ...(ids.length ? { media: { media_ids: ids } } : {}), ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo } } : {}) })
+  });
+  if (r.status === 401 && !retried) return postX(env, row, text, true, replyTo, media);
+  if (r.status === 401) {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine("x") };
+  }
+  const id = r.json?.data?.id;
+  if (r.status !== 201 || typeof id !== "string" || !/^\d{1,25}$/.test(id)) {
+    console.log("x post failed", r.status);
+    return { error: refused("x", r.status === 201 ? 0 : r.status) };
+  }
+  return { url: row.handle && X_HANDLE.test(row.handle) ? `https://x.com/${row.handle}/status/${id}` : `https://x.com/i/status/${id}`, ref: id };
+}
+
+/** A reply on X from the account (the social inbox: inbox-x.ts). The
+ *  caller took the x_post cap's place. */
+export const xReplyPost = (env: Env, row: AccountRow, text: string, replyTo: string) => postX(env, row, text, false, replyTo);
+
+const xTooLong = (text: string, max = X_MAX) => tooLongLine(NETWORK_LABEL.x, xLength(text), max, "characters (a link counts 23)");
+/** The text, with the account's own limit when it is over 280 */
+async function accountTooLong(c: PostCheck): Promise<string | null> {
+  const long = xTooLong(c.text);
+  if (!long) return long;
+  const id = await c.companyId();
+  const row = id && (await c.account(id));
+  return row ? xTooLong(c.text, await xMaxOf(c.env, row)) : long;
+}
+
+export const xPost: PostAdapter = {
+  network: "x",
+  // X: a connection from before images (no media.write) can't upload them
+  problem: async (c) => textAndImages({ ...c, network: "x" }, await accountTooLong(c), async (id) => {
+    const row = await c.account(id);
+    return row && !xMediaAllowed(row) ? X_MEDIA_RECONNECT : null;
+  }),
+  dailyCap: "x_post",
+  publish: (env, row, text, payload, docs) => postX(env, row, text, false, undefined, postImagesOf(payload, docs)),
+  tooLong: xTooLong,
+  replyMode: () => "chain",
+  reply: async (env, row, chain, text) => replyRef(NETWORK_LABEL.x, await postX(env, row, text, false, chain[chain.length - 1])),
+  replyProblem: accountTooLong
+};
