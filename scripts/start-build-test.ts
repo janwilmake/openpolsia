@@ -22,6 +22,7 @@ import { brandOfHost } from "../src/platform/brand";
 import { startSharing } from "../src/capabilities/payments/stripe-owner";
 import { accountSecretsFor } from "../src/platform/secrets";
 import { sendWeeklyNudges } from "../src/platform/weekly-review";
+import { STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -573,7 +574,9 @@ await test("Claude for one company: an admin's click only; works in that company
   for (const [n, a] of [...refused.map((n): [string, any] => [n, n === "switchCompany" ? { company: sanne.id } : {}]), ...further]) {
     main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
     const said = await tool(n, a);
-    assert.ok(said.includes("it only builds this one company"), `${n} ${JSON.stringify(a)}: ${said.slice(0, 200)}`);
+    // (a tool /mcp doesn't have yet, unreleased.ts: refused as if it weren't there, before the build's own rule)
+    const unreleased = STABLE_HIDDEN_TOOLS.includes(n) && /is not one of its values|Unknown tool/.test(said);
+    assert.ok(said.includes("it only builds this one company") || unreleased, `${n} ${JSON.stringify(a)}: ${said.slice(0, 200)}`);
   }
   assert.equal(reached.length, 0);
   for (const [n, a] of [["deployApp", { app: "site", goLive: false }], ["testAppWrite", { app: "site", path: "/signup" }], ["readFile", { id: "FIRM.md" }], ["readFile", { id: "brand/logo.svg" }], ["writeFile", { title: "apps/site/css/a.css", content: "x" }], ["editFile", { title: "apps/site/index.html", edits: [{ oldText: "x", newText: "y" }] }], ["listFiles", {}], ["listFiles", { folder: "apps/site/" }], ["screenshotPage", { app: "site" }]] as const) assert.match(await tool(n, a), /ok/, `${n} ${JSON.stringify(a)}`);
