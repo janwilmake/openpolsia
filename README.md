@@ -52,7 +52,7 @@ What is left, by owner: TODO.md in the Firmkit company files (OpenPolsia, compan
 
 - Cloudflare Workers, D1 and Durable Objects; how it fits together: [research/mcp-only.md](research/mcp-only.md). `npm run dev` runs it locally.
 - Checks: `npx tsc --noEmit -p .`, `node scripts/check.mjs <suite>`, `node scripts/check-dashboard.mjs`.
-- Deploy: apply each new migration by hand (`npx wrangler d1 execute openpolsia-db --remote --file=migrations/<new>.sql`), then `npm run deploy`. It builds the Worker in two parts ([scripts/build-two-files.mjs](scripts/build-two-files.mjs)): what every server starts, and the dashboard, `/mcp` and the rest, loaded when asked for. `npm run deploy:one-file` deploys the same code as one file. [scripts/check-release.mjs](scripts/check-release.mjs) asks a new release before and after a deploy.
+- Deploy: apply each new migration by hand (`npx wrangler d1 execute openpolsia-db-eu --remote --file=migrations/<new>.sql`), then `npm run deploy`. It builds the Worker in two parts ([scripts/build-two-files.mjs](scripts/build-two-files.mjs)): what every server starts, and the dashboard, `/mcp` and the rest, loaded when asked for. `npm run deploy:one-file` deploys the same code as one file. [scripts/check-release.mjs](scripts/check-release.mjs) asks a new release before and after a deploy.
 - The deployed Worker is minified. Cloudflare maps uncaught errors back to the source; a stack we log ourselves says `<file>.js:1:<column>`. To read one: check out the deployed commit, run `node scripts/build-two-files.mjs`, and look the position up in `dist/<file>.js.map`.
 
 ## Run it yourself

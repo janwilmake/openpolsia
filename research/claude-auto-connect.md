@@ -83,7 +83,7 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 ## Runbook
 
 1. Apply `migrations/0162_claude_org.sql`, then deploy. Nothing is on.
-2. Right after the deploy, once: `npx wrangler d1 execute openpolsia-db --remote --file=scripts/team-block-backfill.sql`. It keeps out who left a team between the two. Running it again at once changes nothing; not later, since it would also keep out again who was let back in and hasn't come back yet.
+2. Right after the deploy, once: `npx wrangler d1 execute openpolsia-db-eu --remote --file=scripts/team-block-backfill.sql`. It keeps out who left a team between the two. Running it again at once changes nothing; not later, since it would also keep out again who was let back in and hasn't come back yet.
 3. Publish the version 2027-02-01 again (`POST /admin/api/terms`, with the texts of `/terms/2027-02-01` and `/privacy/2027-02-01`): its privacy text has one sentence more. That works only while no notice about it was sent (`terms-versions.ts`).
 4. The first test: `EMA_FROM` a past time, `EMA_COMPANIES` that one company's id, deploy.
 5. For everyone: the skills and `llms.txt` first, then `EMA_COMPANIES` `*`. The how-to in the docs shows only then.
