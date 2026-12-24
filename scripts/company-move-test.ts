@@ -64,6 +64,7 @@ import { seal } from "../src/platform/secrets";
 import { oldRuntimeFtsHint } from "../src/capabilities/hosting/runtime-api";
 import { fileObjects, withFileIndex } from "./file-index-fakes";
 import { COMPANY_MOVE_LIMITS } from "../src/mcp/mcp-move-company";
+import { COMPANY_FILES_PAGE } from "../src/capabilities/files/doc-files";
 import { DOCS_PAGE } from "../src/platform/company-move-steps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { regionEnv } from "../src/platform/region-files";
@@ -3482,6 +3483,11 @@ await test('kind "company": documents (revisions, source marks, skills) and stor
     w.db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', 'signup', 'trig_1', ?, ?, ?)`).run(await seal("test-auth-secret", "c1", sealName("signup"), "routine-token-xyz"), now, now);
     w.db.prepare(`UPDATE "company" SET context_stage = 'first customers' WHERE id = 'c1'`).run();
     w.db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', ?)`).run(now);
+    // Two more members: one taken out of beta's team before, one whose invite to beta was revoked
+    w.db.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'Cy', 'cy@other.example', 1, ?, ?), ('u6', 'Di', 'di@other.example', 1, ?, ?)`).run(now, now, now, now);
+    w.db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u5', 'member', ?), ('c1', 'u6', 'admin', ?)`).run(now, now);
+    w.db.prepare(`INSERT INTO team_block (company_id, person, at) VALUES ('c2', 'cy@other.example', ?)`).run(now);
+    w.db.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, revoked_at) VALUES ('inv_old', 'h_old', 'c2', 'di@other.example', 'admin', 'u1', ?, ?, ?)`).run(now, Date.now() + 86400_000, now);
 
     // A call that stops after one page of documents
     DOCS_PAGE.rows = 1;
@@ -3535,8 +3541,15 @@ await test('kind "company": documents (revisions, source marks, skills) and stor
     assert.ok(first.body.settings.carried.includes("the DPA accepted"), JSON.stringify(first.body.settings));
     assert.equal(first.body.settings.carried.length, 5, JSON.stringify(first.body.settings));
     assert.equal(second.body.settings.already.length, 5, "carried before: not the target's own");
-    // The team: invited again with their role, not added
+    // beta is new (made for this move): the DPA came, said in its activity with where from
+    assert.ok(w.q(`SELECT detail FROM company_audit WHERE company_id = 'c2' AND action = 'dpa.accept'`).some((r: any) => /Acme BV \(by move from c1/.test(r.detail)), "a dpa.accept entry in beta");
+    // Said: the cap a month in both until the delete, the routines fire in both
+    assert.match(first.body.settings.walletCapNote, /both can spend up to theirs this month/);
+    assert.match(first.body.settings.routinesNote, /fire in both companies until acme is deleted/);
+    // The team: invited again with their role, not added; not who beta took out or whose invite it revoked
     assert.deepEqual(second.invites.map((x) => [x.company, x.email, x.role]), [["c2", "bob@other.example", "member"]]);
+    assert.match(second.body.team.find((x: any) => x.email === "cy@other.example").result, /taken out of beta's team before/);
+    assert.match(second.body.team.find((x: any) => x.email === "di@other.example").result, /invited to beta before/);
     assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c2'`)[0].n, 0);
     assert.match(second.body.next, /deleteCompany \{company: "acme"\}/);
     assert.ok(w.q(`SELECT action, detail FROM company_audit WHERE company_id = 'c2'`).some((r: any) => /^company acme: acme -> beta/.test(r.detail)), "in both companies' activity");
@@ -3549,7 +3562,12 @@ await test('kind "company": documents (revisions, source marks, skills) and stor
     assert.equal(third.body.files.already, 2);
     assert.deepEqual(third.body.secrets.added, []);
     assert.equal(third.invites.length, 0, "invited already");
-    assert.equal(third.body.team[0].result, "invited already");
+    assert.equal(third.body.team.find((x: any) => x.email === "bob@other.example").result, "invited already");
+    // Bob's invite expired (or beta revoked it): not invited again by a later call
+    w.db.prepare(`UPDATE company_invite SET expires_at = ? WHERE company_id = 'c2' AND email = 'bob@other.example'`).run(Date.now() - 1000);
+    const later = await moveCompany(w, {});
+    assert.equal(later.invites.length, 0, "an expired or revoked invite: the founder's call");
+    assert.match(later.body.team.find((x: any) => x.email === "bob@other.example").result, /invited to beta before/);
     assert.equal(([...c2.sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'FIRM.md'")][0] as any).n, 1);
     assert.equal(third.body.settings.kept, undefined);
     // The target's own setting (another cap there): kept, and said
@@ -3561,10 +3579,56 @@ await test('kind "company": documents (revisions, source marks, skills) and stor
     c1.write("plans/later.md", "later");
     const fourth = await moveCompany(w, {});
     assert.equal(fourth.body.documents.copied, 1);
+    // One changed in the old company after it was copied: a conflict, never overwritten (nor lost silently)
+    c1.sql.exec("UPDATE document SET content = '# Acme v4' WHERE title = 'FIRM.md'");
+    const fifth = await moveCompany(w, {});
+    assert.ok(fifth.body.documents.conflicts.includes("FIRM.md"), JSON.stringify(fifth.body.documents));
+    assert.match(fifth.body.documents.conflictsNote, /changed since an earlier call/);
+    assert.equal(doc(c2, "FIRM.md")[0].content, "# Acme v3", "kept as copied");
   } finally {
     Object.assign(DOCS_PAGE, pages);
     Object.assign(COMPANY_MOVE_LIMITS, limits);
     resetCompanyRegions();
+    w.cleanup();
+  }
+});
+
+await test('kind "company": into an older company of the founder\'s, the identity and the DPA stay (confirm there); files a page at a time by bytes, going on where they stopped', async () => {
+  const w = world();
+  const limits = { ...COMPANY_MOVE_LIMITS };
+  const filesPage = { ...COMPANY_FILES_PAGE };
+  try {
+    const now = new Date().toISOString();
+    w.db.prepare(`UPDATE "company" SET created_at = ? WHERE id = 'c2'`).run(new Date(Date.now() - 30 * 86400_000).toISOString());
+    w.db.prepare(`INSERT INTO company_identity (company_id, name, street, city, postal_code, country, updated_by, updated_at) VALUES ('c1', 'Ada', 'Main 1', 'Utrecht', '3511', 'NL', 'page', ?)`).run(now);
+    w.db.prepare(`INSERT INTO company_dpa (company_id, legal_name, reg_no, address, dpa_version, accepted_by, accepted_at, via) VALUES ('c1', 'Acme BV', '123', 'Main 1', '2026-12-01', 'u1', '2026-12-02T00:00:00Z', 'page')`).run();
+    w.db.prepare(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c1', 'u1', 4200, ?)`).run(now);
+    await w.r2.put("c1/files/a.txt", "aaaa");
+    await w.r2.put("c1/files/b.txt", "bbbb");
+    const dry = await moveCompany(w, { dryRun: true });
+    assert.ok(dry.body.stays.some((x: string) => /^confirm in the target: the DPA accepted: beta is older than this move/.test(x)), JSON.stringify(dry.body.stays));
+    assert.ok(!dry.body.carries.settings.some((x: string) => /identity|DPA/.test(x)), JSON.stringify(dry.body.carries.settings));
+    // One file a page (bytes), and a budget for one page: a call stops after a file
+    COMPANY_FILES_PAGE.bytes = 1;
+    COMPANY_MOVE_LIMITS.steps = 3;
+    const one = await moveCompany(w, {});
+    assert.equal(one.error, false, one.text);
+    assert.equal(one.body.files.copied, 1);
+    assert.equal(one.body.files.more, true);
+    COMPANY_MOVE_LIMITS.steps = 300;
+    const two = await moveCompany(w, {});
+    assert.equal(two.body.done, true, two.text);
+    assert.equal(two.body.files.copied, 1, "the other one, where the last call stopped");
+    assert.deepEqual([...w.r2.objects.keys()].filter((k) => k.startsWith("c2/")).sort(), ["c2/files/a.txt", "c2/files/b.txt"]);
+    // Not copied: beta may be another business
+    assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c2'`)[0].n, 0);
+    assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c2'`)[0].n, 0);
+    assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c2' AND action = 'dpa.accept'`)[0].n, 0);
+    assert.ok(two.body.stays.some((x: string) => /^confirm in the target: the saved identity and postal address/.test(x)), JSON.stringify(two.body.stays));
+    assert.deepEqual(one.body.settings.carried, ["the wallet cap"], "the rest carries");
+  } finally {
+    Object.assign(COMPANY_MOVE_LIMITS, limits);
+    Object.assign(COMPANY_FILES_PAGE, filesPage);
     w.cleanup();
   }
 });

@@ -27,11 +27,15 @@
 //   skills (skills/<name>/) are documents: their index follows.
 // - its company secrets, sealed for the new company by the old company's
 //   object, checked by the new one's: never in an answer, never in the clear here.
-// - settings, where the new company has none of its own: the saved
-//   identity and postal address (company_identity), the DPA accepted (its
-//   last record, as accepted), the wallet cap, routine triggers (their
-//   token sealed again for the new company), the one-liner, stage and KPIs.
-//   Its name, slug and description stay the new company's.
+// - settings, where the new company has none of its own: the wallet cap,
+//   routine triggers (their token sealed again for the new company: they
+//   fire in both until the old one is deleted), the one-liner, stage and
+//   KPIs; the saved identity and postal address (company_identity) and the
+//   DPA accepted (its last record, as accepted, with a dpa.accept entry in
+//   the new company's activity) only when the new company is new (isNewTarget:
+//   another company of the founder's may be another business; then they
+//   are listed to confirm there). Its name, slug and description stay the
+//   new company's.
 // - its team: each member invited again with their role (they accept as
 //   any invite; an admin waits for the founder's confirm link). Never added.
 // Nothing is overwritten in the new company (a document, file, secret or
@@ -54,7 +58,9 @@ import { FILES_REPO } from "../capabilities/git/repos";
 import { open, seal } from "../platform/secrets";
 import { sealName } from "./routine-triggers";
 import { setCompanyCap } from "../capabilities/payments/wallet";
-import { isAutoGrant } from "../platform/claude-org";
+import { isAutoGrant, isBlocked } from "../platform/claude-org";
+import { emailOf, recordAudit } from "../platform/audit";
+import { DPA_ACTION } from "../platform/company-dpa";
 import { recordMove, type Mover } from "./mcp-move";
 
 const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
@@ -253,7 +259,7 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     steps,
     ...(blocked ? { blocked: true } : {}),
     carries,
-    stays: await staysOf(c),
+    stays: await staysOf(c, (await settingsOf(c)).confirm),
     ...(manual.length ? { manual } : {}),
     afterwards: [`deleteCompany {company: "${from.slug}"}: its first call lists what goes, the second (with its code, on the founder's yes) deletes it.`, `Then updateCompany {company: "${to.slug}", slug: "${from.slug}"}: the new company takes the old slug.`],
     recipe: "readSkill start-my-business move-company.md"
@@ -277,8 +283,9 @@ async function carriesOf(c: Ctx, left: Record<string, any>): Promise<Record<stri
 
 const mb = (bytes: number) => `${(Number(bytes || 0) / 1048576).toFixed(1)} MB`;
 
-/** What stays with the old company (and goes with deleteCompany) */
-async function staysOf(c: Ctx): Promise<string[]> {
+/** What stays with the old company (and goes with deleteCompany); first
+ *  the legal entity's settings not copied (confirm in the target) */
+async function staysOf(c: Ctx, confirm: string[] = []): Promise<string[]> {
   const { env, from } = c;
   const n = async (sql: string) => Number((await first<{ n: number }>(env, sql, from.id))?.n) || 0;
   const [social, ads, invites] = await Promise.all([
@@ -287,6 +294,7 @@ async function staysOf(c: Ctx): Promise<string[]> {
     n(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${Date.now()}`)
   ]);
   return [
+    ...confirm.map((x) => `confirm in the target: ${x}`),
     `social accounts${social ? ` (${social})` : ""}: connectSocial again in the new company`,
     `ads${ads ? ` (${ads} account${ads === 1 ? "" : "s"})` : ""} and the ad balance`,
     "the company's own analytics history (each app's moves with it)",
@@ -306,8 +314,33 @@ async function staysOf(c: Ctx): Promise<string[]> {
 const IDENTITY_COLS = ["name", "organization", "email", "phone", "street", "city", "postal_code", "state", "country"] as const;
 const DPA_COLS = ["legal_name", "reg_no", "address", "contact_email", "dpa_version", "dpa_hash", "accepted_by", "accepted_by_email", "accepted_at"] as const;
 
+/** How long before the first move into it a company counts as made for the
+ *  move (the recipe makes it, then starts moving at once) */
+export const NEW_TARGET_DAYS = 7;
+/** The legal entity's settings (who the business is: the saved identity and
+ *  postal address, the DPA): copied only into a new company */
+const ENTITY_SETTINGS = ["the saved identity and postal address", "the DPA accepted"];
+
+/** The new company was made for this move: made at most NEW_TARGET_DAYS
+ *  before the first move into it from the old one (its activity), or before
+ *  now when none came yet. An older company of the founder's may be another
+ *  business (another legal entity): its identity and DPA are the founder's
+ *  to confirm there. */
+async function isNewTarget(c: Ctx): Promise<boolean> {
+  const { env, from, to } = c;
+  const made = await first<{ created_at: string | null }>(env, `SELECT created_at FROM "company" WHERE id = ?`, to.id);
+  const firstMove = await first<{ at: string | null }>(env, `SELECT MIN(at) AS at FROM company_audit WHERE company_id = ? AND action = 'move' AND ok = 1 AND detail LIKE ?`, to.id, `%: ${from.slug} -> ${to.slug}%`);
+  const start = firstMove?.at ? Date.parse(firstMove.at) : Date.now();
+  const at = Date.parse(String(made?.created_at ?? ""));
+  return Number.isFinite(at) && Number.isFinite(start) && at >= start - NEW_TARGET_DAYS * 86_400_000;
+}
+const confirmThere = (c: Ctx, label: string) =>
+  label === "the DPA accepted"
+    ? `the DPA accepted: ${c.to.slug} is older than this move, so maybe another business: accept the DPA there if it is the same one`
+    : `${label}: ${c.to.slug} is older than this move, so maybe another business: save it there if it is the same one`;
+
 /** Which settings the old company has, and whether the new one has its own */
-async function settingsOf(c: Ctx): Promise<{ carry: string[]; kept: string[] }> {
+async function settingsOf(c: Ctx): Promise<{ carry: string[]; kept: string[]; confirm: string[] }> {
   const { env, from, to } = c;
   const has = async (sql: string, id: string) => !!(await first(env, sql, id));
   const pairs: [string, string][] = [
@@ -318,26 +351,32 @@ async function settingsOf(c: Ctx): Promise<{ carry: string[]; kept: string[] }> 
   ];
   const carry: string[] = [];
   const kept: string[] = [];
+  const confirm: string[] = [];
+  const isNew = await isNewTarget(c);
   for (const [label, sql] of pairs) {
     if (!(await has(sql, from.id))) continue;
-    ((await has(sql, to.id)) ? kept : carry).push(label);
+    if (await has(sql, to.id)) kept.push(label);
+    else if (!isNew && ENTITY_SETTINGS.includes(label)) confirm.push(confirmThere(c, label));
+    else carry.push(label);
   }
   const events = await all<{ event: string }>(env, `SELECT event FROM routine_trigger WHERE company_id = ?`, from.id);
   const theirs = new Set((await all<{ event: string }>(env, `SELECT event FROM routine_trigger WHERE company_id = ?`, to.id)).map((r) => r.event));
   const t = events.filter((e) => !theirs.has(e.event)).map((e) => e.event);
-  if (t.length) carry.push(`routine triggers (${t.join(", ")})`);
+  if (t.length) carry.push(`routine triggers (${t.join(", ")}; they fire in both until ${from.slug} is deleted)`);
   const k = events.filter((e) => theirs.has(e.event)).map((e) => e.event);
   if (k.length) kept.push(`routine triggers (${k.join(", ")})`);
-  return { carry, kept };
+  return { carry, kept, confirm };
 }
 
 /** Copy the settings the new company has none of. What was carried, and what stayed its own. */
-async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: string[]; kept: string[]; errors: string[] }> {
+async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: string[]; kept: string[]; confirm: string[]; errors: string[] }> {
   const { env, from, to, state } = c;
   const db = env.DB;
   const carried: string[] = [];
   const already: string[] = [];
   const kept: string[] = [];
+  const confirm: string[] = [];
+  const isNew = await isNewTarget(c);
   const errors: string[] = [];
   const now = new Date().toISOString();
   /** The new company's own: the same as the old one's (an earlier call carried it), or its own */
@@ -357,6 +396,10 @@ async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: stri
     if (!r) return null;
     const there = await db.prepare(`SELECT ${IDENTITY_COLS.join(", ")} FROM company_identity WHERE company_id = ?`).bind(to.id).first<Record<string, unknown>>();
     if (there) return same(there, r, IDENTITY_COLS);
+    if (!isNew) {
+      confirm.push(confirmThere(c, "the saved identity and postal address"));
+      return null;
+    }
     await db
       .prepare(`INSERT INTO company_identity (company_id, ${IDENTITY_COLS.join(", ")}, updated_by, updated_at) VALUES (?, ${IDENTITY_COLS.map(() => "?").join(", ")}, 'move', ?)`)
       .bind(to.id, ...IDENTITY_COLS.map((k) => r[k] ?? null), now)
@@ -368,11 +411,24 @@ async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: stri
     if (!r) return null;
     const there = await db.prepare(`SELECT ${DPA_COLS.join(", ")} FROM company_dpa WHERE company_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1`).bind(to.id).first<Record<string, unknown>>();
     if (there) return same(there, r, DPA_COLS);
-    // As accepted (who, when, which version and text): the same business, moved
+    if (!isNew) {
+      confirm.push(confirmThere(c, "the DPA accepted"));
+      return null;
+    }
+    // As accepted (who, when, which version and text): the same business, moved; said in its activity
     await db
       .prepare(`INSERT INTO company_dpa (company_id, ${DPA_COLS.join(", ")}, via) VALUES (?, ${DPA_COLS.map(() => "?").join(", ")}, 'move')`)
       .bind(to.id, ...DPA_COLS.map((k) => r[k] ?? null))
       .run();
+    await recordAudit(db, {
+      companyId: to.id,
+      kind: "mcp",
+      actorId: state.grant.user_id,
+      label: await emailOf(db, state.grant.user_id),
+      via: state.grant.client_name ?? null,
+      action: DPA_ACTION,
+      detail: `version ${r.dpa_version}: ${r.legal_name} (by move from ${from.id}, as accepted there ${r.accepted_at})`.slice(0, 400)
+    });
     return "carried";
   });
   await tryIt("the wallet cap", async () => {
@@ -397,7 +453,7 @@ async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: stri
   // Routine triggers: the token sealed again for the new company (secrets.ts seal)
   const events = await all<{ event: string; trigger_id: string; token_enc: string; grant_id: string | null }>(env, `SELECT event, trigger_id, token_enc, grant_id FROM routine_trigger WHERE company_id = ?`, from.id);
   for (const e of events) {
-    await tryIt(`the routine trigger ${e.event}`, async () => {
+    await tryIt(`the routine trigger ${e.event} (it fires in both until ${from.slug} is deleted)`, async () => {
       const there = await db.prepare(`SELECT trigger_id FROM routine_trigger WHERE company_id = ? AND event = ?`).bind(to.id, e.event).first<Record<string, unknown>>();
       if (there) return same(there, e as unknown as Record<string, unknown>, ["trigger_id"]);
       const token = await open(env.BETTER_AUTH_SECRET, from.id, sealName(e.event as never), e.token_enc);
@@ -409,7 +465,7 @@ async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: stri
       return "carried";
     });
   }
-  return { carried, already, kept, errors };
+  return { carried, already, kept, confirm, errors };
 }
 
 // ---------- The team ----------
@@ -426,7 +482,9 @@ async function membersOf(c: Ctx): Promise<{ userId: string; email: string; role:
 }
 
 /** Each member of the old company invited again (never added): who is in
- *  the new one already or has an open invite there is left as is. */
+ *  the new one already, blocked there (taken out of its team: claude-org.ts
+ *  isBlocked) or was ever invited there (open, accepted, revoked or expired:
+ *  the new company's own decision, or an earlier call's) is left as is. */
 async function reinvite(c: Ctx): Promise<{ email: string; role: string; result: string; confirmUrl?: string }[]> {
   const out: { email: string; role: string; result: string; confirmUrl?: string }[] = [];
   for (const m of await membersOf(c)) {
@@ -435,9 +493,13 @@ async function reinvite(c: Ctx): Promise<{ email: string; role: string; result: 
       out.push({ email: m.email, role: m.role, result: "in the team already" });
       continue;
     }
-    const open = await first(c.env, `SELECT 1 AS x FROM company_invite WHERE company_id = ? AND lower(email) = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`, c.to.id, m.email, Date.now());
-    if (open) {
-      out.push({ email: m.email, role: m.role, result: "invited already" });
+    if (await isBlocked(c.env.DB, c.to.id, m.email).catch(() => true)) {
+      out.push({ email: m.email, role: m.role, result: `not invited: taken out of ${c.to.slug}'s team before (the founder can invite them there again)` });
+      continue;
+    }
+    const invited = await first<{ open: number }>(c.env, `SELECT MAX(CASE WHEN accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ? THEN 1 ELSE 0 END) AS open FROM company_invite WHERE company_id = ? AND lower(email) = ? HAVING COUNT(*) > 0`, Date.now(), c.to.id, m.email);
+    if (invited) {
+      out.push({ email: m.email, role: m.role, result: invited.open ? "invited already" : `not invited: invited to ${c.to.slug} before (revoked, expired or left); the founder can invite them there again` });
       continue;
     }
     if (!c.o.invite) {
@@ -472,7 +534,7 @@ async function runRest(c: Ctx): Promise<McpCallAnswer> {
   try {
     for (const co of [from, to]) {
       const l = await lockCompany(env.DB, co.id, "move");
-      if ("busy" in l) return fail(`${co.name} is being deleted: nothing moved.`);
+      if ("busy" in l) return fail(l.busy === "delete" ? `${co.name} is being deleted: nothing moved.` : `${co.name} is locked by another operation: nothing moved. Try again in a minute.`);
       locks.push(l);
     }
     const until = Date.now() + COMPANY_MOVE_LIMITS.ms;
@@ -533,12 +595,19 @@ async function runRest(c: Ctx): Promise<McpCallAnswer> {
       kind: "company",
       from: from.slug,
       to: to.slug,
-      documents: { copied: docs.copied, already: docs.already, MB: Math.round(docs.bytes / 104857.6) / 10, ...(docs.conflicts.length ? { conflicts: list(docs.conflicts), conflictsNote: `${to.slug} has its own document at these paths: kept; ${from.slug}'s stays there (copyFile it over if wanted)` } : {}), ...(docsDone ? {} : { more: true }) },
+      documents: { copied: docs.copied, already: docs.already, MB: Math.round(docs.bytes / 104857.6) / 10, ...(docs.conflicts.length ? { conflicts: list(docs.conflicts), conflictsNote: `${to.slug} has a document at these paths with other text (its own, or one of the two changed since an earlier call): kept; ${from.slug}'s stays there until its delete: read both and ask the founder which to keep` } : {}), ...(docsDone ? {} : { more: true }) },
       files: { copied: files.copied, already: files.already, MB: Math.round(files.bytes / 104857.6) / 10, ...(files.conflicts.length ? { conflicts: list(files.conflicts), conflictsNote: `${to.slug} has its own file at these paths: kept` } : {}), ...(filesDone ? {} : { more: true }) },
       secrets,
-      settings: { carried: settings.carried, ...(settings.already.length ? { already: settings.already } : {}), ...(settings.kept.length ? { kept: settings.kept.map((x) => `${x}: ${to.slug}'s own`) } : {}), ...(settings.errors.length ? { errors: settings.errors } : {}) },
+      settings: {
+        carried: settings.carried,
+        ...(settings.already.length ? { already: settings.already } : {}),
+        ...(settings.kept.length ? { kept: settings.kept.map((x) => `${x}: ${to.slug}'s own`) } : {}),
+        ...(settings.errors.length ? { errors: settings.errors } : {}),
+        ...(settings.carried.concat(settings.already).some((x) => x.startsWith("the wallet cap")) ? { walletCapNote: `Each company has its own cap a month: until ${from.slug} is deleted, both can spend up to theirs this month.` } : {}),
+        ...(settings.carried.concat(settings.already).some((x) => x.startsWith("the routine trigger")) ? { routinesNote: `The routine triggers fire in both companies until ${from.slug} is deleted.` } : {})
+      },
       ...(done ? { team } : {}),
-      stays: await staysOf(c),
+      stays: await staysOf(c, settings.confirm),
       next: done
         ? `Check ${to.slug} (listApps, listFiles, listSecrets, team), then deleteCompany {company: "${from.slug}"} (its first call lists what goes; the second, with its code, on the founder's yes), then updateCompany {company: "${to.slug}", slug: "${from.slug}"}. Tell the founder in one line.`
         : "Not all of it yet: the same call again goes on where it stopped."

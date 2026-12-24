@@ -7,10 +7,11 @@
 // a value is never in the clear outside the two DOs); and how far a move into
 // this company got (company_move_in), so the same call again goes on.
 //
-// Never overwritten in the new company: a document there with the same id
-// and title was copied before (skipped), one with the same title and other
-// text is the new company's own (kept; said as a conflict); a secret there of the same
-// name is kept (said, without its value).
+// Never overwritten in the new company: a document there with the same id,
+// title and text was copied before (skipped); the same id and title with
+// other text (changed in one of the two since an earlier call) or the same
+// title with other text (the new company's own) is kept and said as a
+// conflict; a secret there of the same name is kept (said, without its value).
 import { open, seal } from "./secrets";
 import type { MoveSecret } from "../capabilities/hosting/app-move";
 
@@ -84,8 +85,9 @@ export function docsOut(sql: Sql, cursor: string | null): { docs: MovedDoc[]; cu
 }
 
 /** One page saved here: new ones with their id, creation time, revision and
- *  source mark; one here already (its id: an earlier try) skipped; a title
- *  here with other text: this company's own, kept (conflicts). */
+ *  source mark; one here already with the same text skipped; a title here
+ *  with other text (copied before and changed since, or this company's
+ *  own): kept (conflicts). */
 export function docsIn(sql: Sql, docs: MovedDoc[]): { copied: number; already: number; conflicts: string[]; bytes: number } {
   let copied = 0;
   let already = 0;
@@ -95,9 +97,12 @@ export function docsIn(sql: Sql, docs: MovedDoc[]): { copied: number; already: n
   const src = hasTable(sql, "document_source");
   for (const d of docs) {
     if (!d || typeof d.id !== "string" || typeof d.title !== "string" || typeof d.content !== "string") continue;
-    const byId = rows(sql, "SELECT title FROM document WHERE id = ?", d.id)[0];
+    const byId = rows(sql, "SELECT title, content FROM document WHERE id = ?", d.id)[0];
     if (byId && String(byId.title) === d.title) {
-      already++;
+      // Copied by an earlier call; changed since in one of them: said, never overwritten
+      // (the old one's change would go with its delete otherwise)
+      if (String(byId.content) === d.content) already++;
+      else conflicts.push(d.title);
       continue;
     }
     const same = rows(sql, "SELECT content FROM document WHERE title = ?", d.title);
