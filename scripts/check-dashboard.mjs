@@ -1,8 +1,8 @@
 // Page checks (no browser needed): node scripts/check-dashboard.mjs
 // Since the move to Claude (research/mcp-only.md, steps 8 and 9) the
 // signed-in pages (pages/account-pages.ts) are /dashboard (the companies),
-// /dashboard/:id (one company), /mcp in a browser (connected agents),
-// /account, /billing and the domain pages (/dashboard/:id/domain, where
+// /dashboard/:slug (one company), /mcp in a browser (connected agents),
+// /account, /billing and the domain pages (/dashboard/:slug/domain, where
 // Connect with Cloudflare comes back), each with the menu (account-nav.ts).
 // The worker's routes are in scripts/move-test.ts.
 // - The signed-in pages: Add to ▾ (Claude with the landing page's own
@@ -143,7 +143,7 @@ const check = (name, ok, detail) => {
   const pages = [html, agents, m.accountPageHTML({ email }), m.companyPageHTML({ email, company })];
   {
     // Approvals is in the menu of every signed-in page, with how many wait (0 too)
-    const sales = (approvals) => m.domainSalesPageHTML({ company: { id: "c1", name: "Acme" }, regs: [], email, approvals });
+    const sales = (approvals) => m.domainSalesPageHTML({ company: { id: "c1", name: "Acme", slug: "acme" }, regs: [], email, approvals });
     const all = (n) => [m.dashboardHTML({ email, companies: [company], approvals: n }), m.agentsPageHTML({ email, grants, approvals: n }), m.accountPageHTML({ email, approvals: n }), m.companyPageHTML({ email, company, approvals: n }), ...(m.domainSalesPageHTML ? [sales(n)] : [])];
     check(
       "menu: Approvals with its number on every signed-in page, also 0",
@@ -299,11 +299,11 @@ const check = (name, ok, detail) => {
   );
   check(
     "dashboard: parked domains dim (to the domains bought here for the owner, the company's page for a member), with renews or ends, escaped",
-    row.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">acme-old.test</a> <span class="to">renews 2027-03-01</span></span>') &&
+    row.includes('<span><a class="dim" href="/dashboard/acme/domains" title="Parked">acme-old.test</a> <span class="to">renews 2027-03-01</span></span>') &&
       row.includes('title="Parked">acme&lt;x&gt;.test</a> <span class="to">ends 2027-05-02</span>') &&
       row.includes('title="Parked">acme-new.test</a></span>') &&
       !html.includes("acme<x>") &&
-      m.dashboardHTML({ email, companies: [{ ...company, role: "member" }] }).includes('<a class="dim" href="/dashboard/c1" title="Parked">acme-old.test</a>') &&
+      m.dashboardHTML({ email, companies: [{ ...company, role: "member" }] }).includes('<a class="dim" href="/dashboard/acme" title="Parked">acme-old.test</a>') &&
       companyHtml.includes('<li><span class="name">acme-old.test</span><span class="end">parked · renews 2027-03-01</span></li>') &&
       companyHtml.includes('<li><span class="name">acme-new.test</span><span class="end">parked</span></li>')
   );
@@ -411,7 +411,7 @@ const check = (name, ok, detail) => {
     "dashboard: no website deployed: a domain on it dim (No live app), the website's repo its own entry",
     (() => {
       const r = rowOf({ ...bare, domains: [dom("bare.test", "site")], repos: [{ name: "site", url: "https://openpolsia.com/repo/acme/site", app: "site" }] });
-      return r.includes('<a class="dim" href="/dashboard/c1" title="No live app">bare.test</a>') && r.includes(`<span class="rp">`) && r.includes(">site</a>");
+      return r.includes('<a class="dim" href="/dashboard/acme" title="No live app">bare.test</a>') && r.includes(`<span class="rp">`) && r.includes(">site</a>");
     })()
   );
   check(
@@ -446,7 +446,8 @@ const check = (name, ok, detail) => {
   );
   {
     // A tree: depths 0 to 3 (a 4th level shows at 3), names escaped
-    const at = (id, name, depth) => ({ ...company, id, name, depth, people: [] });
+    // (each linked by its slug: company-path.ts)
+    const at = (id, name, depth) => ({ ...company, id, slug: id, name, depth, people: [] });
     const treeHtml = m.dashboardHTML({ email, companies: [at("t0", "Top <i>", 0), at("t1", "Child", 1), at("t2", 'Grand"child', 2), at("t3", "Great", 3), at("t4", "Deeper", 4), at("t5", "Next top", undefined)] });
     const rows = [...treeHtml.matchAll(/<li(?: class="(d\d)")?>(?:<button type="button" class="tg".*?<\/button>)?<span class="co"><a class="name" href="\/dashboard\/(t\d)">([^<]*)<\/a>/g)].map((r) => `${r[2]}:${r[1] || "d0"}:${r[3]}`);
     check(
@@ -677,7 +678,7 @@ check("bare address: www is the other one (Stop using it / Use it too), never ca
 
 // The domain page: light and dark, back link, both sections, script parses
 const pageHtml = m.domainPageHTML({
-  company: { id: "c1", name: "Acme </script><script>alert(1)</script>" },
+  company: { id: "c1", name: "Acme </script><script>alert(1)</script>", slug: "acme" },
   app: "site",
   eligible: true,
   inactive: false,
@@ -700,7 +701,7 @@ check("domain page: its inline script parses", pageOk);
 check("domain page: escapes the company name", !pageHtml.includes("<script>alert(1)"));
 check(
   "domain page: back link, both panels, light and dark",
-  pageHtml.includes('href="/dashboard/c1"') &&
+  pageHtml.includes('href="/dashboard/acme"') &&
     pageHtml.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') &&
     pageHtml.includes('data-env="preview"') &&
     /prefers-color-scheme:\s*dark/.test(pageHtml)
@@ -710,14 +711,14 @@ check(
   // addresses as rows (never a panel the script takes for a form); a
   // domain bought here with when it renews
   const full = m.domainPageHTML({
-    company: { id: "c1", name: "Acme" }, app: "hub", cloudflare: false, production: atCf, preview: null, showPreview: false,
+    company: { id: "c1", name: "Acme", slug: "acme" }, app: "hub", cloudflare: false, production: atCf, preview: null, showPreview: false,
     others: [{ hostname: "hub.example", env: "production", live: true }, { hostname: EVIL + ".example", env: "preview", live: false }],
     catchall: [{ zone: "hub.example", app: null, live: false }],
     registered: [{ domain: "hub.example", ends: "2027-10-02", renews: true }]
   });
   check(
     "domain page: the dashboard's cards and crumb, the AI way in one line, no paragraph of explanation",
-    full.includes('<div class="card"><h2>Address</h2>') && full.includes('<p class="crumb"><a href="/dashboard">Companies</a> / <a href="/dashboard/c1">Acme</a> /</p>') &&
+    full.includes('<div class="card"><h2>Address</h2>') && full.includes('<p class="crumb"><a href="/dashboard">Companies</a> / <a href="/dashboard/acme">Acme</a> /</p>') &&
       full.includes('<p class="hint ai">Or ask your AI:') && (full.match(/<p[ >]/g) || []).length === 2 && !full.includes("Once the domain is live")
   );
   check(
@@ -736,7 +737,7 @@ check(
   /<div class="dp-foot"><button type="button" class="dp-b" data-dp="check">Check now<\/button><button type="button" class="dp-b" data-dp="share">Send the steps to someone<\/button><button type="button" class="dp-b" data-dp="remove">Remove<\/button><\/div>/.test(godaddy) &&
     panels.live.includes('<div class="dp-foot"><button type="button" class="dp-b" data-dp="remove">Remove</button></div>')
 );
-check("domain page without a preview: no preview section", !m.domainPageHTML({ company: { id: "c1", name: "A" }, app: "site", eligible: true, inactive: false, cloudflare: false, production: null, preview: null, showPreview: false }).includes('data-env="preview"'));
+check("domain page without a preview: no preview section", !m.domainPageHTML({ company: { id: "c1", name: "A", slug: "a" }, app: "site", eligible: true, inactive: false, cloudflare: false, production: null, preview: null, showPreview: false }).includes('data-env="preview"'));
 
 // ---------- The privacy page: where sign-ups come from (signup-source.ts) ----------
 {

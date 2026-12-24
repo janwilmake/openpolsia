@@ -61,6 +61,7 @@ async function outsideEuLine(db: D1Database, companyId: string): Promise<string>
   return s.on ? `${names}: on (the founder allowed them on ${String(s.at).slice(0, 10)}); they send data outside the EU` : `${names}: off, as they send data outside the EU; only the founder allows them, signed in: ${outsideEuLink(s, companyId)}`;
 }
 import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
+import { companyPath } from "../../platform/company-path";
 import { stopOldForms } from "../../platform/old-forms-gate";
 import { switchedOff } from "../../platform/subprocessor-list";
 import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
@@ -216,7 +217,7 @@ export function companyInfoTools(ctx: ToolContext) {
           };
         }
         if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
-        const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: `${platformOrigin(ctx)}/dashboard/${ctx.companyId}/domain` });
+        const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: platformOrigin(ctx) + companyPath({ slug: ctx.companySlug || ctx.companyId }, "domain") });
         if (!r.ok) return { error: r.error };
         await ctx.apps.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
@@ -419,7 +420,7 @@ export function companyInfoTools(ctx: ToolContext) {
           if (!ctx.env) return { error: "Not available here. Accept it on the company's page." };
           const out = await acceptDpa(ctx.env, ctx.companyId, input, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
           if ("error" in out) return out;
-          return { updated: true, dpa: { accepted: true, legalName: out.legalName, version: out.version, at: out.acceptedAt, copy: platformOrigin(ctx) + dpaPath(ctx.companyId) }, note: "The copy opens for the company's team, signed in; it prints to PDF." };
+          return { updated: true, dpa: { accepted: true, legalName: out.legalName, version: out.version, at: out.acceptedAt, copy: platformOrigin(ctx) + dpaPath({ slug: ctx.companySlug || ctx.companyId }) }, note: "The copy opens for the company's team, signed in; it prints to PDF." };
         }
         // The switch "This company holds customer data" (customer-data.ts): alone
         if (customerData !== undefined) {

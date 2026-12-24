@@ -72,6 +72,7 @@
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { requireDpa } from "../../platform/subprocessors";
+import { companyPath } from "../../platform/company-path";
 import { escapeHtml, type Env } from "../../platform/types";
 import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
 import { COVERED_SQL, payersReady } from "../payments/payer-of";
@@ -1078,9 +1079,9 @@ export async function checkMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
 
 // --- Emails to the founder ---
 
-function domainPageUrl(env: { BETTER_AUTH_URL?: string }, companyId: string): string {
+function domainPageUrl(env: { BETTER_AUTH_URL?: string }, company: { slug: string }): string {
   const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
-  return `${base}/dashboard/${encodeURIComponent(companyId)}/domain?app=site`;
+  return base + companyPath(company, "domain?app=site");
 }
 
 async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, row: MailDomainRow, what: "verified" | "failed" | "removed"): Promise<void> {
@@ -1132,7 +1133,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
                   `${(await appOnDomain(env.DB, row.company_id, row.domain)) ? `Apps on ${row.domain} send from it; the rest keeps` : `${company(f.company_name)} keeps`} sending from ${mailIdentity(f.slug, await verifiedMailDomain(env.DB, row.company_id), brand).address} until you ask your AI to make ${row.domain} the default.`
                 ]),
             "",
-            `Your domain page: ${domainPageUrl(env, row.company_id)}`,
+            `Your domain page: ${domainPageUrl(env, f)}`,
             "",
             "OpenPolsia"
           ]
@@ -1141,7 +1142,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
             "",
             `We couldn't find the email records for ${row.domain} within 72 hours, so we stopped setting it up. ${company(f.company_name)}'s AI keeps emailing from ${mailIdentity(f.slug, await verifiedMailDomain(env.DB, row.company_id), brand).address}.`,
             "",
-            `You can try again on your domain page: ${domainPageUrl(env, row.company_id)}`,
+            `You can try again on your domain page: ${domainPageUrl(env, f)}`,
             "",
             "OpenPolsia"
           ];
@@ -1152,7 +1153,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         to: f.email,
         subject: what === "verified" ? `${address} is ready` : what === "removed" ? `Email on ${row.domain} was removed` : `Email on ${row.domain} isn't set up`,
         text: text.join("\n"),
-        look: { links: [{ url: domainPageUrl(env, row.company_id), button: "Your domain page" }] }
+        look: { links: [{ url: domainPageUrl(env, f), button: "Your domain page" }] }
       },
       `mail-domain-${what}-${row.domain}-${row.created_at}`
     );

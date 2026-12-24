@@ -60,6 +60,7 @@ import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "./capabilities/hosting/app-auth-broker";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, slugOfCompanyAddress, untagSignup } from "./platform/hosts";
 import { renamedTo } from "./platform/slug-hold";
+import { companyPath, dashboardRef } from "./platform/company-path";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
 import { carryOutRenewals, checkOpenproviderBalance, transferInTick } from "./capabilities/domains/domain-openprovider";
@@ -924,9 +925,14 @@ const worker = {
     });
     if (repoRes) return repoRes;
 
+    // --- /dashboard/<company>[/...]: by its slug; its id or an old slug
+    // answers a GET with a 301 to the slug's (company-path.ts) ---
+    const dash = await dashboardRef(env.DB, request, url);
+    if (dash instanceof Response) return dash;
+
     // --- Domains bought here: the page, the purchase form, renewal, transfer
     // out, DNS (domain-sales-routes.ts; nothing without CF_REGISTRAR_TOKEN) ---
-    const salesRes = await handleDomainSalesRoutes(request, env, url, auth);
+    const salesRes = await handleDomainSalesRoutes(request, env, url, auth, dash?.id);
     if (salesRes) return auditPage(request, env, url, auth, ctx, salesRes);
 
     // --- Own domains: status, connect, Connect with Cloudflare, share page (see domain-routes.ts) ---
@@ -1028,13 +1034,13 @@ const worker = {
     if (dpaMatch && request.method === "POST") {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
-      const company = await companyWithRole(env.DB, dpaMatch[1], session.user.id, "admin", "c.id");
+      const company = await companyWithRole<{ id: string; slug: string }>(env.DB, dpaMatch[1], session.user.id, "admin", "c.id, c.slug");
       if (!company) return Response.json({ error: "Only the company's owner and admins accept this." }, { status: 404 });
       const input = dpaInput((await request.json().catch(() => null)) as Record<string, unknown> | null);
       if ("error" in input) return Response.json(input, { status: 400 });
       const out = await acceptDpa(env, dpaMatch[1], input, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
       if ("error" in out) return Response.json(out, { status: 400 });
-      return Response.json({ ok: true, version: out.version, acceptedAt: out.acceptedAt, copy: dpaPath(dpaMatch[1]) });
+      return Response.json({ ok: true, version: out.version, acceptedAt: out.acceptedAt, copy: dpaPath(company) });
     }
     // --- A company that holds customer data: a connection's person confirms
     // their AI account is covered by a DPA (attest.ts) ---
@@ -1129,9 +1135,9 @@ const worker = {
       // Signed out on a GET (the onboarding reminder's link): sign in, then back here
       if (!session && request.method === "GET") return signInRedirect(request, url.pathname);
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
-      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(onboardMatch[1], session.user.id).first<{ id: string }>();
+      const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ? AND user_id = ?`).bind(onboardMatch[1], session.user.id).first<{ id: string; slug: string }>();
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });
-      const dashboard = `${url.origin}/dashboard/${company.id}`;
+      const dashboard = url.origin + companyPath(company);
       const links = { returnUrl: `${url.origin}/api/company/${company.id}/stripe/onboard`, refreshUrl: `${url.origin}/api/company/${company.id}/stripe/onboard` };
       if (request.method === "GET") {
         const acct = await getAccount(env.DB, company.id, "live");
@@ -1214,10 +1220,10 @@ const worker = {
     }
 
     // --- The dashboard (pages/account-pages.ts): /dashboard lists the
-    // founder's companies with their live domains, /dashboard/:id (and its
+    // founder's companies with their live domains, /dashboard/:slug (and its
     // old /documents, /emails, /tasks) is one company's addresses; also
     // where Stripe's and Cloudflare's return addresses land.
-    // /dashboard/:id/domain is the domain page: Connect with Cloudflare
+    // /dashboard/:slug/domain is the domain page: Connect with Cloudflare
     // comes back there (its result, the question whether to replace a DNS
     // record, email on the domain; domain-routes.ts) ---
     // --- An app's preview from /dashboard (overview.ts appPreviewPath): its
@@ -1235,11 +1241,11 @@ const worker = {
         }
       };
       const companyId = dec(previewMatch[1]);
-      const company = await companyWithRole(env.DB, companyId, session.user.id, "member", "c.id");
+      const company = await companyWithRole<{ id: string; slug: string }>(env.DB, companyId, session.user.id, "member", "c.id, c.slug");
       if (!company) return new Response("Not found", { status: 404 });
       const stub = companyDo(env, companyId) as unknown as { appPreviewUrl(name: string): Promise<string | null> };
       const to = await stub.appPreviewUrl(dec(previewMatch[2])).catch(() => null);
-      if (!to) return Response.redirect(url.origin + "/dashboard/" + encodeURIComponent(companyId), 302);
+      if (!to) return Response.redirect(url.origin + companyPath(company), 302);
       return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
 
@@ -1311,18 +1317,18 @@ const worker = {
       }
       if (dashboardMatch[2] === "domain") {
         // Domains are the company's settings: its admins too (members.ts)
-        const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, dashboardMatch[1] || "", session.user.id, "admin");
+        const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, dash?.id || "", session.user.id, "admin");
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         return domainPage(env, url, session.user, company);
       }
       if (dashboardMatch[2] === "dpa") {
         // The filled-in DPA (company-dpa.ts): anyone in the team
-        const company = await companyWithRole<{ id: string; name: string; owner_email: string | null; owner_created: string | null }>(
+        const company = await companyWithRole<{ id: string; name: string; slug: string; owner_email: string | null; owner_created: string | null }>(
           env.DB,
-          dashboardMatch[1] || "",
+          dash?.id || "",
           session.user.id,
           "member",
-          `c.id, c.name, (SELECT email FROM "user" WHERE id = c.user_id) AS owner_email, (SELECT createdAt FROM "user" WHERE id = c.user_id) AS owner_created`
+          `c.id, c.name, c.slug, (SELECT email FROM "user" WHERE id = c.user_id) AS owner_email, (SELECT createdAt FROM "user" WHERE id = c.user_id) AS owner_created`
         );
         if (!company) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
         const copy = await dpaCopyHTML(env, { company, ownerEmail: company.owner_email, ownerCreatedAt: String(company.owner_created || ""), accepted: await lastDpa(env.DB, company.id), brand: brandOfHost(hostname) });
@@ -1339,7 +1345,7 @@ const worker = {
       const html = (s: string) => new Response(s, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
       // /dashboard/<company>: one company of theirs (any role), else the list
       if (dashboardMatch[1]) {
-        const company = await companyOverview(env.DB, session.user.id, dashboardMatch[1], page.brand.siteDomain);
+        const company = await companyOverview(env.DB, session.user.id, dash?.id || "", page.brand.siteDomain);
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         // Its secrets' names and levels, for admins and the owner (members.ts)
         const secrets =

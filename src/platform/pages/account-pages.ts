@@ -63,6 +63,7 @@ import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
 import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
+import { companyPath } from "../company-path";
 import { DPA_LABEL, dpaPath, type DpaAcceptance } from "../company-dpa-text";
 
 export const ADD_TO_CLAUDE_URL = claudeAddUrl();
@@ -482,8 +483,7 @@ function lines(notice: string | null | undefined, terms: TermsNotice | null | un
 const ext = (host: string, cls = "") => `<a${cls ? ` class="${cls}"` : ""} href="https://${escapeHtml(host)}" target="_blank" rel="noopener">${escapeHtml(host)}</a>`;
 /** A link to a full https address, shown without "https://" */
 const extUrl = (url: string) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(url.replace(/^https:\/\//, ""))}</a>`;
-const companyPath = (id: string) => `/dashboard/${encodeURIComponent(id)}`;
-const domainPagePath = (id: string, app: string) => `${companyPath(id)}/domain?app=${encodeURIComponent(app)}`;
+const domainPagePath = (c: { slug: string }, app: string) => companyPath(c, `domain?app=${encodeURIComponent(app)}`);
 
 /** "renews 2027-03-01" (auto-renew on) or "ends 2027-03-01"; "" without a date */
 const parkedWhen = (p: OverviewParked) => (p.ends ? `${p.renews ? "renews" : "ends"} ${escapeHtml(p.ends)}` : "");
@@ -587,9 +587,9 @@ function companyEntries(c: OverviewCompany): Entry[] {
   // Domains of an app not listed: to the company's page, dim
   for (const app of new Set(prod.map((d) => d.app))) {
     if (entries.has(app)) continue;
-    for (const g of domainGroups(domainsOf(app))) extra.push({ key: g.label, kind: "domain", head: `<a class="dim" href="${companyPath(c.id)}" title="No live app">${escapeHtml(g.label)}</a>`, repos: [] });
+    for (const g of domainGroups(domainsOf(app))) extra.push({ key: g.label, kind: "domain", head: `<a class="dim" href="${companyPath(c)}" title="No live app">${escapeHtml(g.label)}</a>`, repos: [] });
   }
-  const parkedTo = c.role === "owner" ? `${companyPath(c.id)}/domains` : companyPath(c.id);
+  const parkedTo = c.role === "owner" ? companyPath(c, "domains") : companyPath(c);
   for (const p of c.parked) {
     extra.push({ key: p.domain, kind: "domain", head: `<a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}`, repos: [] });
   }
@@ -746,7 +746,7 @@ function companyRow(c: OverviewCompany, i: number, list: OverviewCompany[]): str
   const arrow = under.length
     ? `<button type="button" class="tg" hidden data-id="${escapeHtml(c.id)}" data-n="${under.length}" aria-expanded="true" aria-label="Companies under ${escapeHtml(c.name)}">${ARROW_ICON}</button>`
     : "";
-  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
+  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
     .join("")}${extrasHtml(c)}</span>${under.length ? totalsHtml(c, under) : ""}${bin(c)}</li>`;
 }
@@ -884,10 +884,10 @@ function autoConnectCard(companyId: string, v: AutoConnectView, owner: boolean, 
 
 /** The DPA accepted for the company (company-dpa.ts): its state and the
  *  copy for everyone in the team; the form for the owner and admins. */
-function dpaCard(companyId: string, last: DpaAcceptance | null, old: boolean, admin: boolean, ownerEmail: string | null): string {
+function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | null, old: boolean, admin: boolean, ownerEmail: string | null): string {
   const esc = escapeHtml;
   const state = last
-    ? `<li><span class="name">${esc(last.legalName)}</span><span class="end">${esc(last.acceptedAt.slice(0, 10))}${last.acceptedBy ? `, ${esc(last.acceptedBy)}` : ""}${old ? ` <span class="pill off">New version</span>` : ""} <a href="${dpaPath(companyId)}">Copy</a></span></li>`
+    ? `<li><span class="name">${esc(last.legalName)}</span><span class="end">${esc(last.acceptedAt.slice(0, 10))}${last.acceptedBy ? `, ${esc(last.acceptedBy)}` : ""}${old ? ` <span class="pill off">New version</span>` : ""} <a href="${dpaPath(company)}">Copy</a></span></li>`
     : "";
   if (!admin) return last ? `<div class="card" id="dpa"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul></div>` : "";
   const f = (name: string, label: string, value: string, extra = "") =>
@@ -898,7 +898,7 @@ function dpaCard(companyId: string, last: DpaAcceptance | null, old: boolean, ad
     last?.address ?? "",
     ' required maxlength="300" autocomplete="street-address"'
   )}${f("contactEmail", "Privacy contact", last?.contactEmail ?? "", ` type="email" maxlength="254" placeholder="${esc(ownerEmail || "the owner's email")}"`)}<label class="sw"><input type="checkbox" name="accept" required>I accept the <a href="/dpa" target="_blank">DPA</a> on behalf of&nbsp;<span id="dpa-name">${esc(last?.legalName || "the business")}</span></label><button type="submit">Accept</button></form>`;
-  return `<div class="card" id="dpa" data-company="${esc(companyId)}"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul>${
+  return `<div class="card" id="dpa" data-company="${esc(company.id)}"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul>${
     last && !old ? `<details><summary class="muted">Change</summary>${form}</details>` : form
   }</div>`;
 }
@@ -930,13 +930,13 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     .map(
       (d) =>
         `<li><span class="name">${d.live ? ext(d.hostname) : escapeHtml(d.hostname)}</span>${!d.live && d.runsAt ? `<span class="runs">→ ${extUrl(d.runsAt)}</span>` : ""}<span class="end">${appLabel(d)} <span class="pill${d.live ? "" : " off"}">${d.live ? "Live" : "Pending"}</span>${
-          admin ? `<a href="${domainPagePath(c.id, d.app)}">Settings</a>` : ""
+          admin ? `<a href="${domainPagePath(c, d.app)}">Settings</a>` : ""
         }</span></li>`
     )
     .join("");
   const links = [
-    admin ? `<a href="${domainPagePath(c.id, "site")}">Own domain</a>` : "",
-    c.role === "owner" ? `<a href="${companyPath(c.id)}/domains">Domains bought here</a>` : "",
+    admin ? `<a href="${domainPagePath(c, "site")}">Own domain</a>` : "",
+    c.role === "owner" ? `<a href="${companyPath(c, "domains")}">Domains bought here</a>` : "",
     // Its money on /billing (the owner pays: billing-cycle.ts)
     c.role === "owner" ? `<a href="/billing?company=${encodeURIComponent(c.slug)}">Billing</a>` : "",
     // Someone in the team who may pay for it, or does (/pay: payer-routes.ts)
@@ -960,7 +960,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
