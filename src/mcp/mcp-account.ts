@@ -71,7 +71,8 @@ import { createOrGetCustomer, createPortalSession } from "../capabilities/paymen
 import { CONSENT_HEADERS, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl } from "../platform/billing-urls";
-import { BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
+import { BILLING_CHART_HEADERS, BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
+import { dailyCostsOf } from "../capabilities/payments/daily-costs";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
 import { AUTOPAY_CONSENT, OPEN_LIMITS, setAutoPay } from "../capabilities/hosting/app-open-pages";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
@@ -111,6 +112,7 @@ import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
 import { closedFor, closedLine } from "../platform/ai-access";
 import { companyDo } from "../platform/company-region";
+import { wrapUntrusted } from "../platform/cards";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 /** New sessions per grant and day (more: answered without a session) */
@@ -837,8 +839,17 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
 
 /** What the founder still has to do after a restore. */
-const restoredText = (r: { company: { slug: string }; slugWas?: string; again: string[] }) =>
-  [r.slugWas ? `Its name ${r.slugWas} was taken meanwhile: it is now ${r.company.slug}, also in its web and email address.` : "", r.again.length ? `Not back: ${r.again.join("; ")}.` : ""].filter(Boolean).join(" ") || "Everything is as it was.";
+const restoredText = (r: { company: { slug: string }; slugWas?: string; slugTo?: string; again: string[] }) =>
+  [
+    r.slugTo
+      ? `Its name ${r.slugWas} went to another company of yours after the delete: it is now ${r.company.slug}, also in its web and email address. The company that has ${r.slugWas}:\n${wrapUntrusted("that company's name", r.slugTo)}\n`
+      : r.slugWas
+        ? `Its name ${r.slugWas} was taken meanwhile: it is now ${r.company.slug}, also in its web and email address.`
+        : "",
+    r.again.length ? `Not back: ${r.again.join("; ")}.` : ""
+  ]
+    .filter(Boolean)
+    .join(" ") || "Everything is as it was.";
 
 /** restoreFromTrash for a deleted company (mcp.ts: without a company, since
  *  it is in none): the owner's own connection only. */
@@ -1056,7 +1067,11 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
     } else return billingPage("Billing", "Unknown action.", 400);
   }
-  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin] = await Promise.all([
+  // The daily chart: the companies whose usage this account pays (its own,
+  // but those someone else pays for, and others' it pays for), from D1 only
+  const own = companies ?? (await ownedCompanies(db, user.id));
+  const payersOf = [...own.filter((c) => !paidBy.has(c.id)), ...paidFor];
+  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1068,7 +1083,11 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     db.prepare(`SELECT 1 AS x FROM user_billing WHERE user_id = ? AND COALESCE(subscription_status, 'none') NOT IN ('none', '')`).bind(user.id).first().catch(() => null),
     monthlyOf(db, user.id),
     expiringView(db, user.id, env),
-    financesOf(db, user.id, { companies, paidFor: [...paidFor] })
+    financesOf(db, user.id, { companies: own, paidFor: [...paidFor] }),
+    dailyCostsOf(db, payersOf).catch((e) => {
+      console.error("billing v3: daily costs not read", String((e as Error)?.message || e).slice(0, 200));
+      return null;
+    })
   ]);
   const ask = Number(url.searchParams.get("monthly"));
   const msg = url.searchParams.get("monthly");
@@ -1102,9 +1121,10 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       bonusUsd: MONTHLY.bonusUsd,
       expiring: expiring ? { usd: expiring.usd, firstOn: expiring.firstOn } : null,
       done,
-      fin
+      fin,
+      daily
     },
     brand
   );
-  return new Response(html, { headers: BILLING_PAGE_HEADERS });
+  return new Response(html, { headers: BILLING_CHART_HEADERS });
 }

@@ -439,10 +439,11 @@ export class AppEdge {
   }
 
   /** ... as this request uses it: from near the visitor when APP_NEAR is on
-   *  for the company. */
-  private door(env: Env, ctx: ExecutionContext, { companyId, env: appEnv }: { companyId: string; env: AppEnv }, request: Request): EdgeControl {
+   *  for the company and it isn't in the EU (region: AppTarget's, from D1;
+   *  missing: not known, so the company's object). */
+  private door(env: Env, ctx: ExecutionContext, { companyId, env: appEnv, region }: Pick<AppTarget, "companyId" | "env" | "region">, request: Request): EdgeControl {
     const far = this.control(env, companyId);
-    if (!nearOn(env, companyId)) return far;
+    if (!nearOn(env, companyId, region)) return far;
     return new NearControl(env, companyId, far as NearFar, (p) => ctx.waitUntil(p), regionOf((request as any).cf), appEnv);
   }
 
@@ -651,7 +652,7 @@ export class AppEdge {
     const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, ...(host.region ? { region: host.region } : {}), versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, ...(host.stores ? { stores: host.stores } : {}), mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
     const worker = env.LOADER.get(id, () => {
       if (timing) timing.loaded = true;
-      return withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true, cpu: v }), v);
+      return withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier, region: host ? (host.region ?? null) : undefined }, objects, { tail: true, cpu: v }), v);
     });
     const cpu = await runCpu(env, companyId, cpuPart(v));
     try {
@@ -716,14 +717,15 @@ export class AppEdge {
     const spec = JSON.parse(request.headers.get(FRONT_HEADER) || "null") as FrontSpec | null;
     if (!spec || !p?.companyId) return notStored(unavailable(request));
     if (!(await this.rateOk(env, p.companyId))) return notStored(tooManyAtOnce());
-    const target: AppTarget = { companyId: p.companyId, slug: "", app: p.app, env: p.env, via: "app-host" };
+    // (the region: the record's, which the company's object made)
+    const target: AppTarget = { companyId: p.companyId, slug: "", app: p.app, env: p.env, via: "app-host", ...(spec.v.host ? { region: spec.v.host.region ?? null } : {}) };
     const rec = { tier: spec.tier, full: spec.full, version: spec.v } as AppRecord;
     const req = visitorRequest(request, request.url);
     const lines: CapturedLog[] = [];
     let error: string | undefined;
     let res: Response;
     try {
-      const got = await runCaptured(() => this.run(env, ctx, this.door(env, ctx, p, request), target, rec, req), req, lines);
+      const got = await runCaptured(() => this.run(env, ctx, this.door(env, ctx, target, request), target, rec, req), req, lines);
       res = adjustHeaders(got);
       // One with a cookie isn't stored: adjustHeaders may have taken its
       // cookie off, so it is said here. A 304 is about the stored answer,

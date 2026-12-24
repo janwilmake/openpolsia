@@ -502,8 +502,9 @@ export const AI_HOLD_MS = 20 * 60_000;
 
 /** Report ids are remembered this long (a retried report is counted once). */
 const REPORT_KEEP_MS = 86400_000;
-/** Days kept in usage_day and usage_cloud */
-const DAYS_KEEP_MS = 70 * 86400_000;
+/** Days kept in usage_day and usage_cloud (and in D1's company_usage_day,
+ *  usage-days.ts) */
+export const DAYS_KEEP_MS = 70 * 86400_000;
 
 /** Amounts of one day (usage_day, usage_cloud). */
 export interface DayAmounts {
@@ -561,7 +562,7 @@ export class CompanyUsage {
    *  USAGE_CAPS. Set by CompanyApps. */
   allowanceMode = false;
   /** atomic: its writes all or nothing (the DO's transactionSync) */
-  constructor(private sql: any, private atomic: (write: () => void) => void = (write) => write()) {}
+  constructor(readonly sql: any, private atomic: (write: () => void) => void = (write) => write()) {}
 
   /** What this company drew of the account's allowance in `month` (USD). */
   allowanceDrawn(month: string): number {
@@ -1379,7 +1380,8 @@ export const usageBuffer = new UsageBuffer();
  * cloud_usd the month with Cloudflare's numbers for its complete days (once
  * reconciliation has any), cap_usd the included amount; `extra` this
  * month's counted_usd (what the budget counts) and wallet_usd (the wallet's
- * part), from the company DO.
+ * part), from the company DO. The days of those months: usage-days.ts
+ * (behind late()).
  */
 export async function mirrorUsage(
   db: D1Database,

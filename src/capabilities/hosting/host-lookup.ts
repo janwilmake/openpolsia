@@ -7,13 +7,16 @@ import { isServable } from "../domains/hostname";
 import { ACTIVE_DOMAINS_SQL, activeOwnDomains, ownDomainsOf, type DomainLike, type OwnDomains } from "./app-address";
 import { COMPANY_SEO_COLUMNS } from "./app-seo";
 import type { AppEnv } from "./app-serve";
+import type { CompanyRegion } from "../../platform/company-region";
 
 /** An agent trial nobody claimed yet (agent_trial, migrations/0061);
  *  expired: past its end but not deleted yet (the hourly expiry) */
 type Trial = "open" | "expired" | "none";
 
 export interface HostFacts {
-  company: { id: string; slug: string; brand?: string | null } | null;
+  /** region: company.region (company-region.ts), for copies near visitors
+   *  (app-copies.ts nearOn: never for an EU company) */
+  company: { id: string; slug: string; region?: string | null; brand?: string | null } | null;
   trial: Trial;
   /** Its active own domains */
   own: OwnDomains;
@@ -31,7 +34,7 @@ const COMPANY = {
   slug: `(SELECT id FROM "company" WHERE slug = ?1)`,
   hostname: `(SELECT company_id FROM custom_domain WHERE hostname = ?1)`
 };
-const companySql = (id: string) => `SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ${id}`;
+const companySql = (id: string) => `SELECT id, slug, region, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ${id}`;
 const trialSql = (id: string) => `SELECT expires_at FROM agent_trial WHERE company_id = ${id} AND claimed_at IS NULL AND ended_at IS NULL`;
 /** The address's row, with its twin (x <-> www.x) when that one is a live
  *  address of the same app environment (twin: where to_twin sends
@@ -44,6 +47,12 @@ const DOMAIN_SQL_0145 = DOMAIN_SQL.replace("AND t.added_by IS NULL", "");
 const noColumn = (e: unknown) => /no such column/i.test(String(e));
 
 const trialOf = (row: { expires_at: string } | null | undefined): Trial => (!row ? "none" : Date.parse(row.expires_at) > Date.now() ? "open" : "expired");
+
+/** The company's region as AppTarget.region has it: null the default;
+ *  undefined: not read (then no copies near visitors). */
+export function factsRegion(company: NonNullable<HostFacts["company"]>): CompanyRegion | null | undefined {
+  return company.region === undefined ? undefined : ((company.region as CompanyRegion | null) ?? null);
+}
 
 /** Throws when D1 has trouble: an unclaimed trial's website must not go live
  *  on a guess, and the edge has the last answer (AppEdge.target). */

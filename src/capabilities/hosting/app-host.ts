@@ -796,7 +796,7 @@ export class AppHost extends DurableObject<Env> {
     if (!p) {
       const control = this.control(spec.companyId);
       const { companyId, app, env, versionId } = spec;
-      const id = nearOn(this.bindings, companyId) ? codeId(spec) : null;
+      const id = nearOn(this.bindings, companyId, spec.region ?? null) ? codeId(spec) : null;
       p = (id ? nearCode(this.bindings, { companyId, app, env, id }, () => control.appNearCode(app, env, versionId), (q) => this.waitUntil(q)) : control.appHostCode(app, env, versionId))
         .then((c) => {
           this.codes.set(spec.loaderId, c);
@@ -827,7 +827,7 @@ export class AppHost extends DurableObject<Env> {
       console.error("app host: no code", spec.app, String(e).slice(0, 200));
       return page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
     }
-    const own = sandboxBindings(this.host.exports, !store && !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier }, objectsProps(spec));
+    const own = sandboxBindings(this.host.exports, !store && !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier, region: spec.region ?? null }, objectsProps(spec));
     const bindings = store ? { files: own.files, gateway: null } : own;
     const worker: AppWorker = this.bindings.LOADER.get(loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }, spec) : withBindings(code, bindings, spec)));
     // A running facet keeps the class (and env) it started with: restart it

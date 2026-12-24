@@ -156,6 +156,23 @@ await test("a new server knows each kind of address before D1 answers: the same 
   }
 });
 
+await test("an EU company listed in APP_NEAR: no hint in KV, no region's object; its target says its region, others' the default", async () => {
+  for (const near of ["c1,c2,c3,t1", "on"]) {
+    const t = setup({ near });
+    t.db.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'c1'`);
+    const eu = ["acme.openpolsia.app", "shop--acme.openpolsia.app", "www.acme.example", "api.example"];
+    await t.warm(...eu);
+    for (const a of eu) {
+      assert.equal((await t.visit(a)).region, "eu", a);
+      assert.equal(await t.nearBy(a), null, a + ": known near the visitor");
+    }
+    assert.deepEqual([t.kv.puts, t.kv.data.size, t.regions.size, t.region.asked], [[], 0, 0, 0]);
+    await t.warm("other.openpolsia.app");
+    assert.equal((await t.nearBy("other.openpolsia.app"))?.region, null);
+    assert.deepEqual(t.kv.puts, ["h/slug/other"]);
+  }
+});
+
 await test("D1 is asked for every lookup all the same, and only its answer is kept", async () => {
   const t = setup();
   await t.warm("api.example");
