@@ -1472,11 +1472,9 @@ await test("env.FILES.uploadUrl: a link nobody confirmed is indexed and billed b
   }
 });
 
-await test("the runtime: r43's env.FILES passes uploadUrl and confirm on (counted as file operations), and so does the current one", () => {
-  for (const r of ["r43", RUNTIME_VERSION]) {
-    const src = readFileSync(join(ROOT, `src/capabilities/hosting/runtimes/${r}.js`), "utf8");
-    assert.match(src, /uploadUrl: wrap\("uploadUrl"\), confirm: wrap\("confirm"\)/, r);
-  }
+await test("the runtime: env.FILES passes uploadUrl and confirm on (counted as file operations)", () => {
+  const src = readFileSync(join(ROOT, `src/capabilities/hosting/runtimes/${RUNTIME_VERSION}.js`), "utf8");
+  assert.match(src, /uploadUrl: wrap\("uploadUrl"\), confirm: wrap\("confirm"\)/);
 });
 
 // ---------- The drop zone's view in a real browser ----------

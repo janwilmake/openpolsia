@@ -7,6 +7,8 @@
     "dev": "wrangler dev",
     "check:dashboard": "node scripts/check-dashboard.mjs",
     "check:company-plan": "node scripts/company-plan-check.mjs",
+    "check:parts": "node scripts/check.mjs parts",
+    "parts": "node scripts/parts.mjs",
     "check:company-tree": "node scripts/check.mjs company-tree",
     "check:company-context": "node scripts/check.mjs company-context",
     "eval:next-step": "node scripts/check.mjs next-step-eval",

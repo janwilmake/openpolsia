@@ -75,7 +75,8 @@
 // runtime, unchecked (`scripts/opadmin.sh runtimes` counts them): moved in
 // the table with one log line per company (settleRuntimes). Versions from
 // before runtimes were recorded (NULL) run on the oldest kept one
-// (BASELINE_RUNTIME). r18 to r33 were retired in December 2026.
+// (BASELINE_RUNTIME). r18 to r43 were retired in December 2026 (r34 to r43
+// without a check per app: every app runs on r44).
 
 import type { AppConfig } from "./app-config";
 import { isBase64Path } from "../files/image-types";

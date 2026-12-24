@@ -64,6 +64,7 @@ import { brandOfHost, brandSiteHost } from "../platform/brand";
 import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { ipLimitKey } from "../capabilities/git/repos-host";
 import { alertAdmins, alertOwner } from "../platform/owner-alert";
+import { aiConnectedNote } from "../platform/admin-notes";
 import { escapeHtml } from "../platform/types";
 import { allowPageIsChatGpt } from "./mcp-chatgpt";
 import { MCP_PATH, MCP_PATHS, type McpPath } from "./mcp-paths";
@@ -862,10 +863,12 @@ async function storeConsentTicks(db: D1Database, grantId: string, row: { user_id
 
 /** Claude's auto-connect (auto-connect.ts): an access token for an hour, no
  *  refresh token (Claude brings a new assertion instead). */
-async function autoConnectToken(request: Request, env: Env, p: URLSearchParams, issuer: string): Promise<Response> {
+async function autoConnectToken(request: Request, env: Env, p: URLSearchParams, issuer: string, later: Later): Promise<Response> {
   const resource = resourceOf(issuer);
   const r = await autoConnect(request, env, p, { issuer, resource });
   if ("error" in r) return oauthError(r.error, r.description, r.status);
+  // A new connection: the admins' note (admin-notes.ts)
+  if (r.fresh) later(aiConnectedNote(env, r.grantId));
   const access = randomToken("opat_");
   const now = Date.now();
   await env.DB.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`)
@@ -874,14 +877,17 @@ async function autoConnectToken(request: Request, env: Env, p: URLSearchParams, 
   return json({ access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, scope: MCP_SCOPE });
 }
 
+/** Work after the answer (ctx.waitUntil; in a check without one: awaited first) */
+type Later = (p: Promise<unknown>) => void;
+
 /** POST /oauth/token: authorization_code (with PKCE) and refresh_token, and
  *  jwt-bearer while auto-connect is on. */
-async function token(request: Request, env: Env, issuer: string): Promise<Response> {
+async function token(request: Request, env: Env, issuer: string, later: Later): Promise<Response> {
   const db = env.DB;
   const text = await request.text().catch(() => "");
   if (text.length > 8000) return oauthError("invalid_request", "Too large");
   const p = new URLSearchParams(text);
-  if (p.get("grant_type") === JWT_BEARER && p.getAll("grant_type").length === 1 && autoConnectOn(env)) return autoConnectToken(request, env, p, issuer);
+  if (p.get("grant_type") === JWT_BEARER && p.getAll("grant_type").length === 1 && autoConnectOn(env)) return autoConnectToken(request, env, p, issuer, later);
   const client = await authenticateClient(db, request, p);
   if (!client) return oauthError("invalid_client", "Unknown client or wrong secret", 401);
   const res = resourceParam(p, issuer);
@@ -930,6 +936,8 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
     // The Allow page's ticks (customer-data.ts), now for this grant
     await storeConsentTicks(db, grantId, row).catch((e) => console.error("attestations not stored", String(e).slice(0, 120)));
+    // An AI app connected: the admins' note (admin-notes.ts), after the answer
+    later(aiConnectedNote(env, grantId));
     return issueTokens(db, { id: grantId, client_id: row.client_id }, row.resource);
   }
 
@@ -1155,7 +1163,7 @@ async function authorize(request: Request, env: Env, url: URL, auth: Auth, issue
 }
 
 /** The OAuth routes on the platform host, or null for any other path. */
-export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
+export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth: Auth, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
   const issuer = issuerOf(env, url);
   const m = request.method;
@@ -1174,7 +1182,12 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
   const metadata = metadataFor(path);
   if (metadata && m === "GET") return json(protectedResourceMetadata(issuer, refOf(url), metadata));
   if (path === "/oauth/register" && m === "POST") return register(request, env);
-  if (path === "/oauth/token" && m === "POST") return token(request, env, issuer);
+  if (path === "/oauth/token" && m === "POST") {
+    const after: Promise<unknown>[] = [];
+    const res = await token(request, env, issuer, (p) => (ctx ? ctx.waitUntil(p) : after.push(p)));
+    await Promise.all(after);
+    return res;
+  }
   if (path === "/oauth/revoke" && m === "POST") return revoke(request, env);
   if (path === "/oauth/authorize" && m === "GET") return authorize(request, env, url, auth, issuer);
   if (path === "/oauth/consent" && m === "POST") return consent(request, env, auth, issuer);

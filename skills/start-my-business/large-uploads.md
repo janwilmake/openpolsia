@@ -11,7 +11,6 @@ A request to the app takes up to about 100 MB. For videos, photo sets or recordi
 - The file replaces what the path held. Give each upload its own path. A new link for the same path replaces the old one.
 - Confirm is final: a PUT to the link after it changes nothing. Read or check the file after confirm, not before.
 - Anyone who can open the page can fill your storage: put the upload behind sign-in ("auth": true, customer-login.md) unless it is meant to be public.
-- An app version deployed before these calls existed (runtime r43) says "env.FILES.uploadUrl is not a function": deployApp again.
 
 ## The recipe
 

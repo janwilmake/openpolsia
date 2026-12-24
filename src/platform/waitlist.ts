@@ -68,13 +68,15 @@
 //   there. One mail however often it is tried (an idempotency key, the same
 //   text); only sent ones count in the day's cap; a try that failed or was
 //   cut off is tried again after WELCOME_AGAIN_MS, then the owner hears it.
-//   And at once a note to the
-//   admins (ADMIN_EMAILS) with the address and the links, a second one with
-//   their first phone number (a later change: only in the admins' list),
-//   and one when their first link came after the note (migration 0163:
-//   SETTLE_MS later, with all of them, once). The admins' notes stop at ADMIN_NOTES_PER_DAY
-//   (the list still has everyone). Claimed first, after the page
-//   (ctx.waitUntil).
+//   And a note to the admins (ADMIN_EMAILS; admin-notes.ts signupNote, a
+//   card in our look): by the same cron, SETTLE_MS after that first time
+//   (notified_at) too, so it can say which AI they tapped on the interview
+//   page, the links they added and a number they left (24 Dec 2026, Jan:
+//   at once it could say none of that); once (signup_noted_at, migration
+//   0200). After it: one with their first phone number, and one when their
+//   first link came after it (migration 0163: SETTLE_MS later, with all of
+//   them, once); a number left before it is in it. The admins' notes stop
+//   at admin-card.ts ADMIN_CARDS_PER_DAY (the list still has everyone).
 //
 // In the admins' list: everyone waiting who saw the block or gave a link.
 // The form (pages/join.ts), what it takes besides an address:
@@ -93,13 +95,14 @@
 // carryToBrowser). The address is never logged.
 import { introLink, LINK_MAX, LINKS_MAX } from "./founder-intro";
 import { capDay, releaseDailyAmount, reserveDailyLimit } from "./caps";
-import { alertAdmins, alertOwner } from "./owner-alert";
+import { alertOwner } from "./owner-alert";
+import { signupNote } from "./admin-notes";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { platformEmailOutcome } from "../capabilities/email/mail";
 import type { Brand } from "./brand";
 import type { Look } from "./email-layout";
 import { sha256Hex } from "./encode";
-import { entryOfUser, readFirstTouch, type FirstTouch } from "./signup-source";
+import { readFirstTouch, type FirstTouch } from "./signup-source";
 import { countField, countPressed, fromOurPage, sourceOfNewAccount } from "./start-flow";
 import { EMAIL_TYPED } from "./email-typed";
 import { brandOf, brandOfHost } from "./brand";
@@ -130,8 +133,6 @@ const WELCOME_WITHIN_MS = 2 * WELCOME_NEW_MS;
  *  whatever else is so: they had a mail of their own, or none. Not before
  *  the deploy of this version */
 export const WELCOME_FROM = "2026-12-16T12:00:00Z";
-/** At most this many waiting-list notes to the admins a day (sign-ups and first numbers) */
-export const ADMIN_NOTES_PER_DAY = 200;
 /** At most this many numbers one person leaves a day */
 export const PHONE_CHANGES_PER_DAY = 5;
 
@@ -140,10 +141,9 @@ const WELCOME_CAP = "waitlist_welcome_email";
 /** How long someone gets to add their links before the mail that names them */
 export const SETTLE_MS = 10 * 60_000;
 
-/** A note to the admins, within ADMIN_NOTES_PER_DAY; past it, skipped */
-async function noteAdmins(env: WaitlistEnv, subject: string, html: string): Promise<void> {
-  if (await reserveDailyLimit(env.DB, "waitlist_admin_note", ADMIN_NOTES_PER_DAY).catch(() => false)) await alertAdmins(env, subject, html);
-}
+/** A note to the admins about them (admin-notes.ts: a card, within
+ *  ADMIN_CARDS_PER_DAY; past it, skipped). kind: what it is about */
+const noteAdmins = (env: WaitlistEnv, userId: string, kind?: string) => signupNote(env, userId, kind).catch(() => false);
 /** The hidden field people leave empty (a name no autofill knows) */
 export const WAITLIST_HONEYPOT = "op_hp";
 const COOKIE_DAYS = 1;
@@ -268,9 +268,6 @@ export function janWelcome(brand: Brand, name: string | null | undefined, link: 
 }
 
 const escHtml = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-/** The admins' note: who, their links, their number, their way in (signup-source.ts entry; null: not known) */
-const adminNote = (brand: Brand, email: string, links: string[], phone: string | null, entry: string | null = null) =>
-  `<p>On the ${escHtml(brand.name)} waiting list:</p><ul><li>Email: ${escHtml(email)}</li><li>Links: ${links.map((l) => `<a href="${escHtml(l)}" rel="noopener nofollow ugc">${escHtml(l)}</a>`).join("<br>") || "none"}</li><li>Phone: ${phone ? `${escHtml(phone)} (recording OK)` : "none yet"}</li><li>Way in: ${escHtml(entry ?? "unknown")}</li></ul><p>The whole list: GET /admin/api/waitlist</p>`;
 
 const listOf = (json: string | null | undefined): string[] => {
   try {
@@ -352,7 +349,7 @@ export async function addLinks(db: D1Database, userId: string, links: string[], 
   });
   if (r && r.first) {
     await db
-      .prepare(`UPDATE waitlist_contact SET links_at = ? WHERE user_id = ? AND notified_at IS NOT NULL AND links_at IS NULL AND links_noted_at IS NULL`)
+      .prepare(`UPDATE waitlist_contact SET links_at = ? WHERE user_id = ? AND signup_noted_at IS NOT NULL AND links_at IS NULL AND links_noted_at IS NULL`)
       .bind(new Date().toISOString(), userId)
       .run()
       .catch((e) => console.error("waitlist links note not due", String((e as Error)?.message || e).slice(0, 120)));
@@ -364,7 +361,8 @@ export async function addLinks(db: D1Database, userId: string, links: string[], 
 const linksNoted = (db: D1Database, userId: string, at: string) =>
   db.prepare(`UPDATE waitlist_contact SET links_noted_at = ? WHERE user_id = ? AND links_noted_at IS NULL`).bind(at, userId).run().catch(() => {});
 
-/** Claims the admins' note about them, once; true when this call did */
+/** Claims the admins' note about them, once (its time: the welcome and the
+ *  note wait from it); true when this call did */
 async function claimNote(db: D1Database, userId: string, at: string): Promise<boolean> {
   const r = await db
     .prepare(`INSERT INTO waitlist_contact (user_id, notified_at) VALUES (?1, ?2) ON CONFLICT(user_id) DO UPDATE SET notified_at = excluded.notified_at WHERE waitlist_contact.notified_at IS NULL RETURNING user_id`)
@@ -387,18 +385,39 @@ export async function seenWaiting(env: WaitlistEnv, user: WaitlistUser, brand: B
   await noteNewSignup(env, user, brand, now);
 }
 
-/** A new account's first time there: the admins' note, once per account;
- *  its time (notified_at) is what the welcome waits from (waitlistTick).
- *  Never throws. */
-export async function noteNewSignup(env: WaitlistEnv, user: WaitlistUser, brand: Brand, now = Date.now()): Promise<void> {
+/** A new account's first time there, once per account: its time
+ *  (notified_at) is what the welcome and the admins' note wait from
+ *  (waitlistTick). Never throws. */
+export async function noteNewSignup(env: WaitlistEnv, user: WaitlistUser, _brand: Brand, now = Date.now()): Promise<void> {
   const made = new Date(user.createdAt).getTime();
   if (!(now - made <= WELCOME_NEW_MS) || made < Date.parse(WELCOME_FROM)) return;
+  await claimNote(env.DB, user.id, new Date(now).toISOString());
+}
+
+/** The admins' notes about new sign-ups that are due: SETTLE_MS after their
+ *  first time there, each once (claimed first). Their links are in it, so
+ *  no note about those later. Before migration 0200: none, the rest goes on. */
+async function signupNotes(env: WaitlistEnv, now: number): Promise<number> {
   const at = new Date(now).toISOString();
-  const links = await linksOf(env.DB, user.id);
-  if (await claimNote(env.DB, user.id, at)) {
-    if (links.length) await linksNoted(env.DB, user.id, at);
-    await noteAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, links, null, await entryOfUser(env.DB, user.id)));
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  let n = 0;
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT w.user_id AS id FROM waitlist_contact w JOIN "user" u ON u.id = w.user_id
+        WHERE w.signup_noted_at IS NULL AND w.notified_at <= ?1 AND w.notified_at > ?2 AND u."createdAt" > ?2 AND julianday(u."createdAt") >= julianday('${WELCOME_FROM}') LIMIT 50`
+    )
+      .bind(ago(SETTLE_MS), ago(WELCOME_WITHIN_MS))
+      .all<{ id: string }>();
+    for (const { id } of results ?? []) {
+      const mine = await env.DB.prepare(`UPDATE waitlist_contact SET signup_noted_at = ? WHERE user_id = ? AND signup_noted_at IS NULL RETURNING user_id`).bind(at, id).first();
+      if (!mine) continue;
+      if ((await linksOf(env.DB, id)).length) await linksNoted(env.DB, id, at);
+      if (await noteAdmins(env, id)) n++;
+    }
+  } catch (e) {
+    console.error("waitlist sign-up notes not sent", String((e as Error)?.message || e).slice(0, 120));
   }
+  return n;
 }
 
 type Due = { id: string; email: string; name: string | null; brand: string | null; phone: string | null; claimed: string | null; tries: number; lang: string | null };
@@ -438,9 +457,10 @@ const INVITES_SQL = (u: string) => `company_invite i JOIN "user" iu ON iu.id = $
               WHERE i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${Date.now()}`;
 const WAITING_SQL = (u: string) => `NOT ${IN_SQL(u)} AND NOT EXISTS (SELECT 1 FROM ${INVITES_SQL(u)})`;
 
-/** The 15-minute cron: Jan's welcomes, and the notes about first links that
- *  came after the admins' note. SETTLE_MS after the first time there at the
- *  soonest, with or without a link; each once. */
+/** The 15-minute cron: Jan's welcomes, the admins' notes about new sign-ups,
+ *  and the notes about first links that came after those. SETTLE_MS after
+ *  the first time there at the soonest, with or without a link; each once.
+ *  notes: the admins' notes sent */
 export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<{ welcomes: number; notes: number }> {
   const at = new Date(now).toISOString();
   const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -461,7 +481,7 @@ export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<
       await alertOwner(env, `waitlist-welcome:${u.id}`, `Waiting list: Jan's welcome to ${u.email} didn't go out`, `<p>Tried ${WELCOME_TRIES} times, not again. Write to ${escHtml(u.email)} by hand.</p>`, 400 * 86400_000);
     }
   }
-  let notes = 0;
+  let notes = await signupNotes(env, now);
   for (const u of await list(`w.links_at <= ?1 AND w.links_noted_at IS NULL`, settled)) {
     const links = await linksOf(env.DB, u.id);
     // All removed again: a next first one counts
@@ -470,10 +490,15 @@ export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<
       continue;
     }
     await linksNoted(env.DB, u.id, at);
-    await noteAdmins(env, `Waiting list: ${u.email} added links`, adminNote(brandOf(u.brand), u.email, links, u.phone, await entryOfUser(env.DB, u.id)));
-    notes++;
+    if (await noteAdmins(env, u.id, "Added links")) notes++;
   }
   return { welcomes, notes };
+}
+
+/** The admins' note about their sign-up is still to come (waitlistTick) */
+async function signupNoteDue(db: D1Database, userId: string): Promise<boolean> {
+  const r = await db.prepare(`SELECT notified_at, signup_noted_at FROM waitlist_contact WHERE user_id = ?`).bind(userId).first<{ notified_at: string | null; signup_noted_at: string | null }>().catch(() => null);
+  return !!r?.notified_at && !r.signup_noted_at;
 }
 
 /** The number they left, or null */
@@ -645,12 +670,12 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
       .catch((e) => (console.error("waitlist phone not stored", String((e as Error)?.message || e).slice(0, 120)), false));
     // Not kept (no table yet, the database down): said, never dropped quietly
     if (!stored) return again("failed", 503);
-    if (before === null) {
-      const brand = brandOfHost(url.hostname);
+    // (the admins' note about a new sign-up still to come has the number)
+    if (before === null && !(await signupNoteDue(env.DB, session.user.id))) {
       await later(
         linksOf(env.DB, session.user.id).then(async (links) => {
           if (links.length) await linksNoted(env.DB, session.user.id, at);
-          await noteAdmins(env, `Waiting list: ${session.user.email} left a phone number`, adminNote(brand, session.user.email, links, phone, await entryOfUser(env.DB, session.user.id)));
+          await noteAdmins(env, session.user.id, "Left a phone number");
         })
       );
     }

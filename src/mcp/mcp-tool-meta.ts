@@ -237,6 +237,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   disconnectSocial: destructive("Disconnect Social Account", true, true),
   // The posts that went out (social-posts.ts): reading the numbers asks the networks
   listPosts: read("List Posts", true),
+  // Who liked and reposted one X post (x-engagement.ts): asks X, stores nothing
+  postEngagement: read("Who Liked and Reposted", true),
   deletePost: destructive("Delete Post", true, true),
   reschedulePost: write("Reschedule Post", true),
   // The social inbox (social/inbox.ts): reads what the DO stored; an answer is only a card

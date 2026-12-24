@@ -301,6 +301,8 @@ async function founderConnectsX(add: boolean) {
   assert.equal(r.isError, false, r.text);
   const go = await call(r.json.url, { headers: { cookie: founder } });
   const st = new URL(go.headers.get("location")!).searchParams.get("state")!;
+  // The company's own: who liked its posts can be read (x-engagement.ts)
+  assert.match(new URL(go.headers.get("location")!).searchParams.get("scope")!, /(^| )like\.read( |$)/);
   const cb = await call(`${ORIGIN}/connect/x/callback?state=${st}&code=c`, { headers: { cookie: founder } });
   return { r, cb };
 }
@@ -424,6 +426,9 @@ await test("inviteSocial: TikTok isn't offered; one email is one colleague; revo
   const cookie = (post.headers.get("set-cookie") || "").split(";")[0];
   const go = await call(ORIGIN + post.headers.get("location")!, { headers: { cookie } });
   const st = new URL(go.headers.get("location")!).searchParams.get("state")!;
+  // An invited colleague's X is never read for likes: not asked
+  assert.doesNotMatch(new URL(go.headers.get("location")!).searchParams.get("scope")!, /like\.read/);
+  assert.match(new URL(go.headers.get("location")!).searchParams.get("scope")!, /^tweet\.read /);
   const rv = await tool("inviteSocial", { revoke: all.json.invite });
   assert.equal(rv.isError, false, rv.text);
   assert.equal((await tool("inviteSocial", { revoke: all.json.invite })).isError, true, "once");
