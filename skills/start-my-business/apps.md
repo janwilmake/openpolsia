@@ -33,7 +33,7 @@ An app is a folder, apps/<app>/; the website is "site".
 
 ## Data: queryAppDb, changeAppData, useAppAsFounder
 
-- `queryAppDb` reads a worker app's database (class App), read-only: one SELECT (or WITH ... SELECT), at most 200 rows and 64 KB. On a static site (no database) it lists the sign-ups its forms posted to /signup, whatever the SQL. Another Durable Object class (e.g. "Room") or a D1 binding (e.g. "DB") with its object's name (default "main") reads that one instead.
+- `queryAppDb` reads a worker app's database (class App), read-only: one SELECT (or WITH ... SELECT), at most 200 rows and 64 KB. On a static site: the sign-ups saved before 24 Dec 2026 (forms save nothing now), whatever the SQL. Another Durable Object class (e.g. "Room") or a D1 binding (e.g. "DB") with its object's name (default "main") reads that one instead.
 
 ```sql
 SELECT email, name, created_at FROM signups ORDER BY id DESC LIMIT 50;
@@ -50,7 +50,7 @@ export default async function (db, env) {
 ```
 
 - `changeAppData undoScript` asks the founder (a card) to put the live database back to right before one production run (its id: `appLogs scriptRuns`), within 29 days. That object's data all goes back, visitors' later data too; not other objects or what the script sent out. Only when a run went wrong and no script can fix it.
-- `changeAppData deleteSignups` deletes sign-ups OpenPolsia saved for a site's form (a static site, or one from before it had its own database): by email address (at most 100), or all from before a time. Only when the founder asks (a person asked to be removed, test sign-ups).
+- `changeAppData deleteSignups` deletes sign-ups OpenPolsia saved before 24 Dec 2026 (a static site, or one from before it had its own database): by email address (at most 100), or all from before a time. Only when the founder asks (a person asked to be removed, test sign-ups).
 - `useAppAsFounder` acts as the person this connection belongs to, as someone on the app's team does. The app's allowed() refuses someone not on its team. Routes: the recipe's "For Claude" section (e.g. POST /api/events); read data with `queryAppDb`.
 
 ## Logs and costs: appLogs, appUsage, runAppCron

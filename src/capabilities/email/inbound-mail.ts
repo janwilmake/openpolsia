@@ -8,9 +8,9 @@
 // Both become an InboundMail and go to handleInboundMail:
 // 1. The email is stored in the company's inbox (the AI sees mail from
 //    outside only inside untrusted markers).
-// 2. An email from the founder (isFromOwner) starts the founder's
-//    founder_email routine when one is set (it stays in the inbox like any
-//    other). Strict, and when in doubt it's not the founder:
+// 2. An email from the founder (isFromOwner) is stored as the founder's
+//    (origin "founder"; it stays in the inbox like any other). Strict, and
+//    when in doubt it's not the founder:
 //    exactly one From header that is exactly "addr" or "Name <addr>" (no
 //    address, quote, comment, group or list in the name), the envelope
 //    sender the same address (Resend: its top-level from too), and DMARC
@@ -28,20 +28,17 @@
 //    (worker.ts) shows what it writes. Founders whose domain has no DMARC
 //    record (through Resend also p=none, which it reports as "gray") can't
 //    give instructions by email; their mail is an ordinary inbox email.
-//    A customer's email (not automated) starts the email routine
-//    (routine-triggers.ts: the email id and a customer's address, never
-//    the subject or body).
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
 //    addresses: <slug>@openpolsia.app, <slug>@firmkit.cloud and the
-//    default address of each of its own domains) starts no routine and
-//    never waits for a reply, so nothing can loop.
+//    default address of each of its own domains) never waits for a reply,
+//    so nothing can loop.
 //    What a person from outside wrote also goes to the owner's own mailbox,
 //    unless they turned that off (owner-mail.ts).
 // 4. A copy of someone's own mailbox (copied-mail.ts: the company is not in
 //    To or Cc, a known mailbox is From, To or Cc; a mail admin added the
 //    company as an extra envelope recipient) is
 //    stored with the mailbox it is of (email.copy_of). It is never the
-//    founder's instruction, never waits for a reply and starts no routine.
+//    founder's instruction and never waits for a reply.
 //
 // The webhook: the Svix-style signature (svix-id, svix-timestamp,
 // svix-signature; RESEND_WEBHOOK_SECRET, whsec_...) is checked with
@@ -83,7 +80,6 @@ import { claimAppMail, deliverToApp, emailKept, endAppMail, mailTestArrived } fr
 import { companyAddresses } from "../../platform/hosts";
 import { companyBrand, type Brand } from "../../platform/brand";
 import { mailBody } from "../../platform/ideas/mime";
-import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
 import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
@@ -533,12 +529,12 @@ export async function handleInboundMail(
   const own = await ownAddresses(env.DB, company);
   // A copy of someone's own mailbox (copied-mail.ts): the company isn't in
   // To or Cc. Never the founder's instruction (their mail to a customer is
-  // not to the company), never waiting for a reply, no routine
+  // not to the company), never waiting for a reply
   const copy = await copiedFrom(env.DB, company, mail, own);
   const fromFounder = !copy && !!ownerEmail && isFromOwner(mail, ownerEmail);
   // A colleague in the company (an admin or member: members.ts), by the same
-  // strict check: internal mail. Not an instruction (founder_email is the
-  // owner's), not a customer waiting for a reply, starts no routine
+  // strict check: internal mail. Not an instruction (only the owner's
+  // mail is), not a customer waiting for a reply
   const fromMember = fromFounder || copy ? null : await memberSender(env.DB, company.id, mail);
   // Auto-replies, bounces and the company's own mail are never answered:
   // that would loop (an out-of-office reply to our reply, and so on)
@@ -588,37 +584,14 @@ export async function handleInboundMail(
   const emailId = typeof answer?.id === "string" ? answer.id : "";
   // In the inbox since an earlier try of the same email (its answer was lost,
   // or a sweep comes by again: sweepAppMail). What follows may have happened
-  // then or not, so both are written down (mail_inbound_seen, kept 7 days):
-  // - the routine before it starts, so at most once: a run acts on the
-  //   company, and a second one could do it twice. The other way round it
-  //   can be missed only when the server stops in between; the email waits
-  //   in the inbox for the next run
-  // - the owner's copy after it went, so a try cut short is made again; its
-  //   key is the stored email's id, the same each time, so it can't go out
-  //   twice (owner-mail.ts)
+  // then or not, so the owner's copy is written down after it went
+  // (mail_inbound_seen, kept 7 days): a try cut short is made again; its
+  // key is the stored email's id, the same each time, so it can't go out
+  // twice (owner-mail.ts)
   const before = answer?.before === true;
   const did = (what: string) => `${mail.receivedId}:${company.id}:${what}`;
   const note = (what: string) =>
     env.DB.prepare(`INSERT INTO mail_inbound_seen (email_id, created_at) VALUES (?, ?) ON CONFLICT(email_id) DO NOTHING RETURNING email_id`).bind(did(what), new Date().toISOString()).first();
-
-  // The founder's Claude routine for this kind of mail, when one is set
-  // (routine-triggers.ts): the email's id and, for a customer, the sender's
-  // address apart as untrusted; never the subject or body (the run reads it
-  // with readMail, marked untrusted). founder_email only when the founder
-  // check above passed (DMARC for the founder's domain); otherwise the mail
-  // is an email event. Automated mail starts nothing.
-  // (Not to be told whether it ran: yes on a first try, no on a later one)
-  if (!automated && !fromMember && !copy && env.BETTER_AUTH_SECRET && (!mail.receivedId || (await note("routine").then((r) => !!r, () => !before)))) {
-    const event: RoutineEvent = fromFounder ? "founder_email" : "email";
-    const sender = addressIn(mail.from) || mail.envelopeFrom || "unknown sender";
-    const fired = routineEvent({ DB: env.DB, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET }, company.id, event, {
-      line: fromFounder ? "the founder emailed the company (DMARC passed)" : "a customer emailed the company",
-      ids: emailId ? { emailId } : undefined,
-      ...(fromFounder ? {} : { from: oneLine(sender, 200) })
-    });
-    if (opts.waitUntil) opts.waitUntil(fired);
-    else await fired;
-  }
 
   // Also to the owner's own mailbox (owner-mail.ts), unless they turned that
   // off, or a rule sends this address elsewhere. It is in the inbox already:
@@ -636,7 +609,7 @@ export async function handleInboundMail(
   }
 
   // The founder's email stays in the inbox like any other (listMail shows
-  // it; the routine above fired)
+  // it)
   return { fromFounder, automated, ...(copy ? { copy: true as const } : {}) };
 }
 

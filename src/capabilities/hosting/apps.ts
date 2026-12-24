@@ -382,7 +382,7 @@ import {
 } from "./app-scripts";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { paywall, paywallError, type PaywallFeature } from "../../platform/paywall";
-import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, oldFormsOn, readStaticSignups, staticSignupCount, storeStaticSignup, withSavedForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
+import { STATIC_SIGNUP_READ, deleteSomeStaticSignups, deleteStaticSignups, readStaticSignups } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import type { buildApp } from "./app-build";
@@ -1945,11 +1945,6 @@ export interface AppsHostOptions {
   /** Analytics hits the edge counted (analytics.ts Hit, checked again
    *  when added). */
   onHits?: (hits: unknown[]) => void;
-  /** An app stored a new sign-up (its response carried SIGNUP_HEADER). */
-  onSignup?: (app: string, env: AppEnv) => void;
-  /** An app failed (an exception, a failed cron), at most once a minute per
-   *  app and environment: the founder's app_error routine (routine-triggers.ts). */
-  onAppError?: (app: string, env: AppEnv) => void;
   /** An app was deleted for good (purged from the trash): release what
    *  lives outside this DO (its custom domains, payment keys and rules,
    *  files in R2, analytics). */
@@ -4499,7 +4494,7 @@ export class CompanyApps {
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         ...this.withheldNote(this.version(current.id)!, by, vouched),
         ...sourceFirst,
-        ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files, this.o.env) : {}),
+        ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files) : {}),
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
       if (input.goLive) return { ...out, ...this.promote(name, slug, undefined, by) };
@@ -4587,7 +4582,7 @@ export class CompanyApps {
       database: hasAppClass,
       ...(built ? { build: buildNote(entry!, built) } : {}),
       ...configNote(config, configNotes, deployedVersion ? this.cpuOf(deployedVersion) : {}),
-      ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files, this.o.env) : {}),
+      ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files) : {}),
       ...(kind === "worker" && tier !== "paid" ? (await late()).fetchNote(files) : {}),
       ...scriptsNote(scripts),
       ...payments,
@@ -5940,7 +5935,6 @@ export class CompanyApps {
       this.accountSecrets().catch(() => null),
       // Old versions judged (app-trust.ts) before a sandbox id names them
       this.settleTrust().catch(() => null),
-      asks && this.knowOldForms(this.version(env === "preview" ? asks.preview_version : asks.production_version)),
       asks && this.knowPays(this.version(env === "preview" ? asks.preview_version : asks.production_version)),
       this.usageStatus().catch(() => null), // (kept: read again below)
     ]);
@@ -5960,7 +5954,7 @@ export class CompanyApps {
     } catch (e) {
       console.error("apps: usage not read", String(e).slice(0, 200));
     }
-    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}|${this.objectsFull(tier)}|${budget || ""}|${this.oldForms?.on || ""}`;
+    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}|${this.objectsFull(tier)}|${budget || ""}`;
     const ck = name + "\u0001" + env;
     const hit = this.recordCache.get(ck);
     // Rebuilt at least every RECORD_REBUILD_MS anyway: a change that
@@ -5975,7 +5969,7 @@ export class CompanyApps {
     // Whether its code may run was never read (D1 failed): no "needs a card"
     // page for a company that may well have one; the edge answers 503
     if (a && this.paidCache?.known === false && this.version(env === "preview" ? a.preview_version : a.production_version)?.kind === "worker") throw new Error("the owner's account couldn't be read");
-    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}), ...(budget ? { budget } : {}), ...(this.oldForms?.on ? { oldForms: true as const } : {}) };
+    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}), ...(budget ? { budget } : {}) };
     let rec: Omit<AppRecord, "stamp">;
     if (!a) rec = { ...base, found: false, disabled: false, previewToken: null, version: null };
     else {
@@ -6771,26 +6765,6 @@ export class CompanyApps {
     }
   }
 
-  /** Whether its old sign-up forms save (old-forms.ts), read at most once a
-   *  minute, only for a site that may be served from files. A read that
-   *  failed keeps the last answer; without one it is no. */
-  private oldForms: { on: boolean; at: number } | null = null;
-  private async knowOldForms(v: VersionRow | undefined): Promise<void> {
-    if (!v || !this.o.env?.DB || (v.kind !== "static" && this.paidCache?.value) || (this.oldForms && Date.now() - this.oldForms.at < 60_000)) return;
-    const was = this.oldForms?.on;
-    const on = await oldFormsOn(this.o.env.DB, await this.o.companyId()).catch((e) => {
-      if (!/no such table/i.test(String(e))) console.error("apps: old forms not read", String(e).slice(0, 200));
-      return was ?? false;
-    });
-    this.oldForms = { on, at: Date.now() };
-    if (was !== undefined && was !== on) this.near.changed();
-  }
-  /** The owner was told, or said no: seen at once. */
-  oldFormsChanged(): void {
-    this.oldForms = null;
-    this.recordsChanged();
-  }
-
   /** Its apps sign in by email link only: the switch "This company holds
    *  customer data" is on and neither Google nor Microsoft has a DPA with us
    *  (subprocessors.ts). As last read, for sandboxId (synchronous); the
@@ -7175,16 +7149,6 @@ export class CompanyApps {
         ran = (!v.has_app_class || this.entryDefault(v)) && !tracedCpu(this.state.exports);
         return this.runInSandbox(a, env, v, req);
       },
-      forms: (html, page) => withSavedForms(async (h, p) => (await late()).saveOldForms(h, p), html, page),
-      // A sign-up on a site served from files (static-signups.ts)
-      signup: async (req) =>
-        handleStaticSignup(req, {
-          env: this.o.env,
-          companyId: await this.o.companyId(),
-          app: name,
-          appEnv: env,
-          store: async (s, visitor) => this.staticSignup(name, env, s, visitor)
-        })
     });
     // Metered (usage.ts): the request, and a stateless worker's run by its
     // wall time (an upper bound of its CPU); a class App's on its AppHost
@@ -7267,14 +7231,7 @@ export class CompanyApps {
           throw plainStop(e, run);
         });
     }
-    if (res.headers.get(SIGNUP_HEADER)) {
-      this.invalidateSignups(name);
-      try {
-        this.o.onSignup?.(name, env);
-      } catch (e) {
-        console.error("apps: onSignup failed", String(e).slice(0, 200));
-      }
-    }
+    if (res.headers.get(SIGNUP_HEADER)) this.invalidateSignups(name);
     return res;
   }
 
@@ -7327,11 +7284,6 @@ export class CompanyApps {
     const last = this.failureRecordedAt.get(key) || 0;
     if (Date.now() - last < FAILURE_RECORD_INTERVAL_MS) return;
     this.failureRecordedAt.set(key, Date.now());
-    try {
-      this.o.onAppError?.(name, env);
-    } catch (e) {
-      console.error("apps: onAppError failed", String(e).slice(0, 200));
-    }
     await recordFailure(this.o.env.DB, await this.o.companyId(), "app_failed", `${name} (${env}): ${message}`);
   }
 
@@ -7379,23 +7331,20 @@ export class CompanyApps {
             : `${a.name} has no preview. deployApp {"app": "${a.name}"} first${a.production_version ? `, or read the live database with env "production"` : ""}.`
       };
     }
-    // A site served from files: the sign-ups OpenPolsia saved for it
-    // (static-signups.ts), whatever the SQL; no database of its own
+    // A site served from files: the sign-ups OpenPolsia saved for it until
+    // 24 Dec 2026 (static-signups.ts), whatever the SQL; no database of its own
     const tier = await this.tier();
-    const free = tier !== "paid";
     const paused = !this.codeMayRun(v, tier);
     if (!input.className && !input.objectName && (!v.has_app_class || paused)) {
       const s = readStaticSignups(this.sql, a.name, env);
       if (!v.has_app_class || s.total) {
-        const cap = STATIC_SIGNUP_LIMITS.total[free ? "free" : "paid"];
         const needs = this.freeNeedsOf(v);
         return {
           app: a.name,
           env,
           table: "signups",
-          note: `${a.name} is served as files${v.has_app_class && needs ? ` (it uses ${needs.what}, which needs a saved card with a monthly top-up or auto-recharge; its own database waits for that)` : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; changeAppData deleteSignups deletes some.`,
+          note: `${a.name} is served as files${v.has_app_class && needs ? ` (it uses ${needs.what}, which needs a saved card with a monthly top-up or auto-recharge; its own database waits for that)` : ""}: these are the sign-ups its forms posted to /signup until 24 December 2026 (newest first, at most ${STATIC_SIGNUP_READ}), whatever the SQL. A site served from files saves no form since: a sign-up form needs a worker app (the signup-form recipe). changeAppData deleteSignups deletes some.`,
           total: s.total,
-          ...(staticSignupCount(this.sql) >= cap ? { full: true } : {}),
           rows: s.rows
         };
       }
@@ -7427,24 +7376,6 @@ export class CompanyApps {
     } catch (e) {
       return { error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 300) };
     }
-  }
-
-  /** A sign-up on a site served from files (static-signups.ts: the edge
-   *  through the company DO, or serve here): stored within the plan's
-   *  limits; a new one starts the founder's sign-up routine. */
-  async staticSignup(app: string, env: AppEnv, s: StaticSignup, visitor: string): Promise<StaticSignupAnswer> {
-    const a = this.app(app);
-    if (!a || a.disabled_at) return { ok: false, error: "This site isn't taking sign-ups right now.", status: 404 };
-    const out = storeStaticSignup(this.sql, a.name, env, await this.tier(), s, visitor);
-    if (out.ok && out.added) {
-      this.invalidateSignups(a.name);
-      try {
-        this.o.onSignup?.(a.name, env);
-      } catch (e) {
-        console.error("apps: onSignup failed", String(e).slice(0, 200));
-      }
-    }
-    return out;
   }
 
   /** deleteSignups: some of the sign-ups OpenPolsia saved for an app. */
@@ -8494,7 +8425,7 @@ export class CompanyApps {
         { at: Date.now(), level: ok ? "info" : "error", text: `${tag}${ok ? "ran" : "failed"} in ${ms}ms (${when}, run ${report.run.slice(0, 8)})${error ? ": " + error.split("\n")[0].slice(0, 300) : ""}` }
       ]);
     }
-    // The app's error (and its routine event): when the cron starts
+    // The app's error: when the cron starts
     // failing, then at most once an hour while it keeps failing
     const before = error
       ? ([...this.sql.exec("SELECT ok FROM app_cron_run WHERE app = ? AND env = ? AND name = ? AND id != ? AND finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1", a.name, env, report.name, report.run)][0] as { ok: number } | undefined)

@@ -17,7 +17,7 @@ The form posts to /signup; keep the hidden _gotcha field (it catches bots):
 </form>
 ```
 
-One row per address in the signups table, at most 5 sign-ups per visitor a day. `whoami` counts them; the founder hears of new ones. Another field: add its column to the CREATE TABLE and the INSERT.
+One row per address in the signups table, at most 5 sign-ups per visitor a day. `whoami` counts them; the daily ideas tell the founder. Another field: add its column to the CREATE TABLE and the INSERT.
 
 A newsletter box (grow skill, list.md): `subscribe` hands it to OpenPolsia, which checks Turnstile and emails the confirmation link. The sign-up is always saved.
 
@@ -29,7 +29,7 @@ SELECT email, name, ref, created_at FROM signups ORDER BY id DESC LIMIT 50
 
 ## A site that was static
 
-On a static site (no index.js) OpenPolsia still saves the sign-ups, but that is being phased out (`deployApp` says so). Move it, with the founder's yes:
+On a static site (no index.js) a form saves nothing: since 24 December 2026 a post gets "This form can't be sent" (`deployApp` says so). The sign-ups OpenPolsia saved there before stay until they are moved. Move it, with the founder's yes:
 
 1. `queryAppDb` app "site", env production lists the saved sign-ups (200 at a time).
 2. Add index.js and openpolsia.json above, `deployApp`, test, `promoteApp`.

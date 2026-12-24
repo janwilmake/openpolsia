@@ -31,7 +31,7 @@
 // - admin: also going live (the live site and apps, their checkout links
 //   included), the company's settings and who is in it: members (invite
 //   members, remove members), name and slug, domains and email domains,
-//   secrets deleted, social accounts, routine triggers, deciding cards
+//   secrets deleted, social accounts, deciding cards
 //   (posts and email in the company's name), restoring an app's database,
 //   deleting repos and sign-ups, revoking an app's live Stripe rule,
 //   replacing secrets. Any card on the live Stripe account (a live request,

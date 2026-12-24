@@ -70,7 +70,6 @@ import { RUNTIMES, runtimeOrder } from "../capabilities/hosting/runtimes/index";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
 import { buildPreview, builderScript, markReady, putLive, startBuilds } from "./start-build";
 import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
-import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { backfillSocialData } from "../capabilities/social/social-retention";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
@@ -79,9 +78,6 @@ import { fieldCounts, waitlistForAdmin } from "./waitlist";
 import { connectorClicks, firstRunCounts } from "./first-run";
 import { adminOnboardingResponse, onboardingRows, profileChange, saveProfile, type OnboardingRow } from "./pages/admin-onboarding";
 import { researchChanged, researchNote } from "./admin-notes";
-import { oldFormsDryRun } from "./old-forms-gate";
-import type { SaveOldForms } from "../capabilities/hosting/static-signups";
-import { late } from "../late";
 import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/email/app-mail";
 import { platformListAdmin } from "../capabilities/email/outreach";
 import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "../capabilities/payments/wallet";
@@ -875,18 +871,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const from = Date.parse(String(env.APP_TRUST_FROM || ""));
     return json({ judging: Number.isFinite(from) && from <= Date.now() ? "on" : "off", scanned: rows.length, companies, failed, next: rows.length === limit ? rows[rows.length - 1].id : null });
   }
-  // GET ?after=&limit=: a page of companies (by id; "next" for the next
-  // page) with a page, in any app served from files, that has an old sign-up
-  // form that would save (old-forms.ts), every such page, and who would get
-  // the email about it (old-forms-gate.ts). Sends nothing, changes nothing.
-  if (path === "/admin/api/old-forms/dry-run" && method === "GET") {
-    await audit(env, actor, request);
-    const after = url.searchParams.get("after") || "";
-    const limit = Math.min(Math.max(Math.floor(Number(url.searchParams.get("limit"))) || 50, 1), 200);
-    const save: SaveOldForms = async (html, page) => (await late()).saveOldForms(html, page);
-    const out = await oldFormsDryRun(env, save, { after, limit });
-    return json({ dryRun: true, wouldGet: out.companies.filter((c) => c.wouldGet).length, ...out });
-  }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one
   // page of companies (by id; "next" for the next page), after each moved
@@ -1154,7 +1138,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (!row) return json({ error: "No eval company with this id (customer companies can't be deleted here)" }, 404);
     await revokeEvalGrants(env.DB, row.id).catch((e) => console.log("eval company eval grants revoke failed", String(e).slice(0, 120)));
     await forgetMcpCompany(env.DB, row.id).catch((e) => console.log("eval company mcp forget failed", String(e).slice(0, 120)));
-    await forgetRoutineTriggers(env.DB, row.id).catch((e) => console.log("eval company routine triggers forget failed", String(e).slice(0, 120)));
     await forgetSocialAccounts(env, row.id).catch((e) => console.log("eval company social accounts forget failed", String(e).slice(0, 120)));
     await forgetMeet(env, row.id).catch((e) => console.log("eval company meet forget failed", String(e).slice(0, 120)));
     await forgetAudit(env.DB, row.id).catch((e) => console.log("eval company audit forget failed", String(e).slice(0, 120)));

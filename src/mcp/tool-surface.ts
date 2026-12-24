@@ -87,7 +87,7 @@ const given = (v: unknown): boolean => v !== undefined && v !== null && v !== ""
 
 /** Tools that left the list with nothing in their place. switchCompany:
  *  every tool takes company. */
-export const UNLISTED: readonly string[] = ["switchCompany", "activateCompany", "listTasks", "sendWeeklyUpdate", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"];
+export const UNLISTED: readonly string[] = ["switchCompany", "activateCompany", "listTasks"];
 
 const one = (tool: string): Pick<Listed, "pick" | "acts"> => ({ pick: () => "it", acts: { it: { tool } } });
 const APP = 'App name ("site" is the website)';

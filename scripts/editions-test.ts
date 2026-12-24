@@ -60,7 +60,7 @@ await test("every edition: its hidden tools exist, are out of the list, and a ca
   const known = new Set([...accountTools(), ...company].map((t) => t.name));
   const listed = new Set(SURFACE.map((l) => l.name));
   // Names only an old list still has
-  const gone = ["stripeRequest", "setRoutineTrigger"];
+  const gone = ["stripeRequest"];
   for (const e of ALL_EDITIONS) {
     for (const n of e.hiddenTools) assert.ok(known.has(n) || listed.has(n) || gone.includes(n), `${e.id} hides ${n}, which doesn't exist`);
     const tools = listFor([e.id]);

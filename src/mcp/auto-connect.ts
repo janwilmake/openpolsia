@@ -434,7 +434,7 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
   "domainSteps", "domainProbe", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "postEngagement", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "companyLog", "pendingApprovals",
   // The work
   "testAppWrite", "callApp", "uploadLink", "uploadFiles", "writeFile", "editFile", "bash", "bashWrite", "deployApp", "runAppScript", "runAppCron", "importAppData", "createRepo", "commitFolder", "restoreFromRepo", "importRepo", "deleteApp", "deleteDocuments", "restoreFromTrash", "copyFile", "deleteFile",
-  "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "markNoReply", "sendWeeklyUpdate", "draftNewsletter", "sendToList", "uploadSecretLink",
+  "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "markNoReply", "draftNewsletter", "sendToList", "uploadSecretLink",
   // An admin's
   "promoteApp", "rollbackApp", "decideCard", "deleteSecret", "moveSecret", "assignDomain", "updateCompany", "setAppEnabled", "setupDomain", "removeDomain", "setupMailDomain", "testMailDomain", "removeMailDomain", "setMailRoute", "removeMailRoute", "setReplyCopy", "restoreAppDb", "deleteRepo", "setRepoPublic", "deleteSignups", "stripeBranding",
   "connectSocial", "pickSocialAccount", "connectUnipile", "inviteSocial", "disconnectSocial", "deletePost", "reschedulePost",
@@ -443,9 +443,9 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
 ]);
 /** ... and the ones it doesn't get, decided: they reach the person's other
  *  companies (socialLink, and connectSocial's panel that makes one), leave something that works on without the
- *  connection (a repo's push link, a routine's trigger), or are the owner's
+ *  connection (a repo's push link), or are the owner's
  *  money. */
-export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger", "setupPayments", "adBalance"]);
+export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setupPayments", "adBalance"]);
 /** A company tool, or these arguments of one, that it doesn't get */
 export function autoRefusesCall(name: string, args: Record<string, unknown> = {}): boolean {
   // (the person's own list of companies; their account's secrets)

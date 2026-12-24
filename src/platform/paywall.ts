@@ -54,7 +54,7 @@ export function cardHint(feature: PaywallFeature, o: { origin: string; chatgpt?:
       how: CARD_HOW,
       note: CARD_WHY
     },
-    offer: "Ask the founder once, in two lines: what they want done and their budget a month, then propose the monthly top-up that fits (walletSettings monthlyTopUp with step \"propose\"; $50 when they have no view). If they say no, go on with what works without a card (the static website and its sign-up form)."
+    offer: "Ask the founder once, in two lines: what they want done and their budget a month, then propose the monthly top-up that fits (walletSettings monthlyTopUp with step \"propose\"; $50 when they have no view). If they say no, go on with what works without a card (the website with its sign-up form, a small worker app: the signup-form recipe)."
   };
 }
 

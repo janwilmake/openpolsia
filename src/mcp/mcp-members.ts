@@ -60,13 +60,13 @@
 // - Social accounts: each stays with the person who connected it. The old
 //   owner's stay connected while they stay as an admin, and are disconnected
 //   when they don't (as anyone's who leaves).
-// - Routine triggers and connections: a person's own; the old owner's keep
+// - Connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
 // - The phone: its number and where calls go (its app's code) stay as set;
 //   the page says they may still ring the old owner.
 // - Secrets on the old owner's account (secrets.ts) stop reaching its apps;
 //   the page says so when they have any.
-// - The company's own emails (weekly review, alerts) go to the new owner.
+// - The company's own emails (alerts) go to the new owner.
 import { LINKS_LATER, PASSES_LATER, teamLinksOff, teamShrank } from "../platform/team-shrank";
 import { requireDpa } from "../platform/subprocessors";
 import { attestations, customerDataSince } from "../platform/customer-data";
@@ -974,20 +974,10 @@ export async function confirmedTeamAction(env: Env, waitUntil: (p: Promise<unkno
 // ---------- The pages ----------
 
 /** What stops when this person leaves the team (the old owner, on a
- *  handover's page), in words, or null: their social accounts, and their
- *  own AI's routines that the company's events start (they need an admin) */
+ *  handover's page), in words, or null: their social accounts */
 async function stopsWith(db: D1Database, companyId: string, userId: string): Promise<string | null> {
-  const [accounts, routine] = await Promise.all([
-    theirAccounts(db, companyId, userId),
-    db
-      .prepare(`SELECT 1 AS x FROM routine_trigger r JOIN mcp_grant g ON g.id = r.grant_id WHERE r.company_id = ? AND g.user_id = ? LIMIT 1`)
-      .bind(companyId, userId)
-      .first()
-      .catch(() => null)
-  ]);
-  const networks = [...new Set(accounts.map((a) => a.label))];
-  const parts = [networks.length ? `their social accounts (${networks.join(", ")})` : "", routine ? "their AI's routines for it" : ""].filter(Boolean);
-  return parts.length ? parts.join(" and ") : null;
+  const networks = [...new Set((await theirAccounts(db, companyId, userId)).map((a) => a.label))];
+  return networks.length ? `their social accounts (${networks.join(", ")})` : null;
 }
 
 const pageOf = (title: string, line: string, status = 200, extra: Partial<Parameters<typeof teamPageHTML>[0]> = {}) =>

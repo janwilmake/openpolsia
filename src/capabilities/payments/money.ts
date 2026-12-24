@@ -1,6 +1,6 @@
 // Formatting an amount in Stripe's smallest unit. Kept apart from
 // stripe-connect.ts so pages can use it without pulling in the worker's
-// MCP and routine-trigger code.
+// MCP code.
 // (The Ugandan shilling has no cents, but Stripe's API counts it as if it had:
 // 500 is UGX 5.)
 const ZERO_DECIMAL = ["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf"];

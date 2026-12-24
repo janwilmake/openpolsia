@@ -1,6 +1,5 @@
 // A connection of a founder's agent (mcp_grant): may it be used now, and
-// revoking it. Apart from mcp-oauth.ts: a company's object asks it for the
-// founder's routines (routine-triggers.ts).
+// revoking it. Apart from mcp-oauth.ts.
 import { retryRead } from "../platform/db-retry";
 
 /** The one access level and OAuth scope (mcp_grant.preset). Grants with
@@ -47,13 +46,5 @@ export async function revokeGrant(db: D1Database, grantId: string, userId?: stri
   // (another user's grant: left alone)
   if (userId && !row) return false;
   await db.batch([db.prepare(`DELETE FROM mcp_token WHERE grant_id = ?`).bind(grantId), db.prepare(`DELETE FROM mcp_session WHERE grant_id = ?`).bind(grantId)]);
-  // The Claude routine triggers it set (routine-triggers.ts) go with it;
-  // apart, so a failure here never blocks the revoke (firing checks the
-  // grant too)
-  await db
-    .prepare(`DELETE FROM routine_trigger WHERE grant_id = ?`)
-    .bind(grantId)
-    .run()
-    .catch((e) => console.error("routine triggers of a revoked grant not deleted", String(e).slice(0, 120)));
   return !!row;
 }

@@ -30,9 +30,7 @@
 // - its company secrets, sealed for the new company by the old company's
 //   object, checked by the new one's: never in an answer, never in the clear here.
 // - settings, where the new company has none of its own: the wallet cap,
-//   routine triggers (their token sealed again for the new company: they
-//   fire in both until the old one is deleted), the one-liner, stage and
-//   KPIs; the saved identity and postal address (company_identity) and the
+//   the one-liner, stage and KPIs; the saved identity and postal address (company_identity) and the
 //   DPA accepted (its last record, as accepted, with a dpa.accept entry in
 //   the new company's activity) only when the new company is new (isNewTarget:
 //   another company of the founder's may be another business; then they
@@ -57,8 +55,6 @@ import { lockCompany, type CompanyLock } from "../platform/company-lock";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 import { liveNumbers, phoneAccount } from "../capabilities/phone/phone";
 import { FILES_REPO } from "../capabilities/git/repos";
-import { open, seal } from "../platform/secrets";
-import { sealName } from "./routine-triggers";
 import { setCompanyCap } from "../capabilities/payments/wallet";
 import { isAutoGrant, isBlocked } from "../platform/claude-org";
 import { emailOf, recordAudit } from "../platform/audit";
@@ -429,12 +425,6 @@ async function settingsOf(c: Ctx): Promise<{ carry: string[]; kept: string[]; co
     else if (!isNew && ENTITY_SETTINGS.includes(label)) confirm.push(confirmThere(c, label));
     else carry.push(label);
   }
-  const events = await all<{ event: string }>(env, `SELECT event FROM routine_trigger WHERE company_id = ?`, from.id);
-  const theirs = new Set((await all<{ event: string }>(env, `SELECT event FROM routine_trigger WHERE company_id = ?`, to.id)).map((r) => r.event));
-  const t = events.filter((e) => !theirs.has(e.event)).map((e) => e.event);
-  if (t.length) carry.push(`routine triggers (${t.join(", ")}; they fire in both until ${from.slug} is deleted)`);
-  const k = events.filter((e) => theirs.has(e.event)).map((e) => e.event);
-  if (k.length) kept.push(`routine triggers (${k.join(", ")})`);
   return { carry, kept, confirm };
 }
 
@@ -520,21 +510,6 @@ async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: stri
       .run();
     return "carried";
   });
-  // Routine triggers: the token sealed again for the new company (secrets.ts seal)
-  const events = await all<{ event: string; trigger_id: string; token_enc: string; grant_id: string | null }>(env, `SELECT event, trigger_id, token_enc, grant_id FROM routine_trigger WHERE company_id = ?`, from.id);
-  for (const e of events) {
-    await tryIt(`the routine trigger ${e.event} (it fires in both until ${from.slug} is deleted)`, async () => {
-      const there = await db.prepare(`SELECT trigger_id FROM routine_trigger WHERE company_id = ? AND event = ?`).bind(to.id, e.event).first<Record<string, unknown>>();
-      if (there) return same(there, e as unknown as Record<string, unknown>, ["trigger_id"]);
-      const token = await open(env.BETTER_AUTH_SECRET, from.id, sealName(e.event as never), e.token_enc);
-      if (token === null) throw new Error("its token couldn't be read");
-      await db
-        .prepare(`INSERT OR IGNORE INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)`)
-        .bind(to.id, e.event, e.trigger_id, await seal(env.BETTER_AUTH_SECRET, to.id, sealName(e.event as never), token), e.grant_id, now)
-        .run();
-      return "carried";
-    });
-  }
   return { carried, already, kept, confirm, errors };
 }
 
@@ -673,8 +648,7 @@ async function runRest(c: Ctx): Promise<McpCallAnswer> {
         ...(settings.already.length ? { already: settings.already } : {}),
         ...(settings.kept.length ? { kept: settings.kept.map((x) => `${x}: ${to.slug}'s own`) } : {}),
         ...(settings.errors.length ? { errors: settings.errors } : {}),
-        ...(settings.carried.concat(settings.already).some((x) => x.startsWith("the wallet cap")) ? { walletCapNote: `Each company has its own cap a month: until ${from.slug} is deleted, both can spend up to theirs this month.` } : {}),
-        ...(settings.carried.concat(settings.already).some((x) => x.startsWith("the routine trigger")) ? { routinesNote: `The routine triggers fire in both companies until ${from.slug} is deleted.` } : {})
+        ...(settings.carried.concat(settings.already).some((x) => x.startsWith("the wallet cap")) ? { walletCapNote: `Each company has its own cap a month: until ${from.slug} is deleted, both can spend up to theirs this month.` } : {})
       },
       ...(done ? { team } : {}),
       stays: await staysOf(c, settings.confirm),

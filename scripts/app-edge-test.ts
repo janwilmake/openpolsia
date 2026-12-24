@@ -59,8 +59,7 @@ function setup(
     },
     appEdgeCode: async (app, env, id) => (rpc.code++, inner.appEdgeCode(app, env, id)),
     appEdgeFile: async (id, path) => (rpc.file++, rpc.files.push(path), inner.appEdgeFile(id, path)),
-    appEdgeReport: async (r) => (rpc.reports.push(JSON.parse(JSON.stringify(r))), inner.appEdgeReport(r)),
-    appStaticSignup: (app, env, s, visitor) => inner.appStaticSignup(app, env, s, visitor)
+    appEdgeReport: async (r) => (rpc.reports.push(JSON.parse(JSON.stringify(r))), inner.appEdgeReport(r))
   };
   const control = opts.control ? opts.control(counting) : counting;
   let now = Date.parse("2026-12-01T10:00:00Z");
@@ -332,44 +331,30 @@ await test("previews: only with the token (or on their custom domain), never ind
   }
 });
 
-await test("sign-up forms on a static site, on the free plan: POST /signup saved by OpenPolsia (static-signups.ts), with its limits; also on a worker website served as files", async () => {
+await test("a form on a site served from files saves nothing (24 Dec): POST /signup (a static site, a worker website served as files) and an old form's post are told so, nothing stored", async () => {
   const t = setup({ paid: false });
   try {
-    await t.deploy(MAIN_APP, { "index.html": '<form method="post" action="/signup"><input name="email"></form>' });
-    const form = (body: string, ip = "198.51.100.7", more: Record<string, string> = {}) =>
-      t.visit(MAIN_APP, "/signup", {
-        init: { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip, referer: `https://${SLUG}.openpolsia.app/?ref=linkedin`, ...more } }
-      });
-    let res = await form("email=Ann%40Example.com&name=Ann&company=Kites");
-    assert.equal(res.status, 200);
-    assert.match(await res.text(), /Thanks! You're on the list\./);
-    assert.equal(res.headers.get("x-openpolsia-signup"), null, "the internal header never reaches the visitor");
+    await t.deploy(MAIN_APP, { "index.html": '<form method="post" action="/signup"><input name="email"></form><form method="post"><input name="email"></form>' });
+    const post = (path: string, ip = "198.51.100.7") =>
+      t.visit(MAIN_APP, path, { init: { method: "POST", body: "email=Ann%40Example.com&name=Ann", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip } } });
+    for (const path of ["/signup", "/signup/", "/"]) {
+      const res = await post(path);
+      assert.equal(res.status, 405, path);
+      assert.match(await res.text(), /This form can&#39;t be sent|This form can't be sent/);
+    }
+    // The page is served as it is: its forms aren't pointed anywhere
+    assert.doesNotMatch(await (await t.visit(MAIN_APP, "/")).text(), /signup\?f=old/);
     const rows = (await t.c.apps.queryDb({ name: MAIN_APP, env: "production", sql: "SELECT * FROM signups" })) as any;
-    assert.equal(rows.total, 1);
-    assert.deepEqual(
-      { email: rows.rows[0].email, name: rows.rows[0].name, ref: rows.rows[0].ref, page: rows.rows[0].page, fields: JSON.parse(rows.rows[0].fields) },
-      { email: "ann@example.com", name: "Ann", ref: "linkedin", page: "/", fields: { company: "Kites" } }
-    );
-    assert.equal(rows.paywall, undefined, "a static site's sign-ups are no paywall");
-    // A repeat: thanked, not stored twice; a honeypot: thanked, not stored; a bad address: refused
-    assert.equal((await form("email=ann%40example.com")).status, 200);
-    assert.equal((await form("email=bot%40example.com&website_url=spam")).status, 200);
-    assert.equal((await form("email=not-an-address")).status, 400);
-    const json = await t.visit(MAIN_APP, "/signup", { init: { method: "POST", body: JSON.stringify({ email: "bo@example.com" }), headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.8" } } });
-    assert.deepEqual(await json.json(), { ok: true });
-    assert.equal(((await t.c.apps.queryDb({ name: MAIN_APP, env: "production", sql: "SELECT 1" })) as any).total, 2);
-    // 5 a visitor a day (the honeypot and the bad address weren't counted)
-    for (let i = 0; i < 4; i++) assert.equal((await form(`email=v${i}%40example.com`)).status, 200);
-    assert.equal((await form("email=v9%40example.com")).status, 429, "the sixth from one visitor");
-    assert.equal((await form("email=v9%40example.com", "198.51.100.9")).status, 200, "another visitor");
-    // A worker website that needs the card (app email), without one, is served as files: its form saves too
+    assert.equal(rows.total, 0);
+    // A worker website that needs the card (app email), without one, is served as files: its form saves nothing either
     t.c.write("apps/site/index.js", "export default { fetch() { return new Response('code') } }");
     t.c.write("apps/site/openpolsia.json", '{"email": true}');
     (t.c.apps as any).paidCache = { value: true, at: Date.now() };
     assert.equal((await t.c.apps.deploy({ name: MAIN_APP, goLive: true }, SLUG)).error, undefined);
     (t.c.apps as any).paidCache = { value: false, at: Date.now() };
-    res = await t.afterChange(MAIN_APP, "/signup", { init: { method: "POST", body: "email=w%40example.com", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.10" } } });
-    assert.equal(res.status, 200);
+    const res = await t.afterChange(MAIN_APP, "/signup", { init: { method: "POST", body: "email=w%40example.com", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.10" } } });
+    assert.equal(res.status, 405);
+    assert.match(await res.text(), /This form can(&#39;|')t be sent right now[\s\S]*Nothing was saved\. Please try again later/, "paused: it comes back with the card");
     assert.equal(t.forwarded.length, 0, "nothing went through the company DO's fetch");
     await t.settle();
   } finally {
@@ -377,7 +362,7 @@ await test("sign-up forms on a static site, on the free plan: POST /signup saved
   }
 });
 
-await test("the platform's D1 read-only (DB_READ_ONLY, db-read-only.ts): a static site, its sign-up form, a worker app and the metering after go on; no write reaches D1", async () => {
+await test("the platform's D1 read-only (DB_READ_ONLY, db-read-only.ts): a static site, its sign-up form's refusal, a worker app and the metering after go on; no write reaches D1", async () => {
   const t = setup({ paid: true });
   try {
     await t.deploy(MAIN_APP, { "index.html": '<h1>home</h1><form method="post" action="/signup"><input name="email"></form>' });
@@ -387,8 +372,7 @@ await test("the platform's D1 read-only (DB_READ_ONLY, db-read-only.ts): a stati
     t.c.workerEnv.DB = readOnlyDb({ ...inner, prepare: (q: string) => (reached.push(q), inner.prepare(q)) });
     assert.equal((await t.visit(MAIN_APP, "/")).status, 200);
     const signup = await t.visit(MAIN_APP, "/signup", { init: { method: "POST", body: "email=ro%40example.com", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.20" } } });
-    assert.equal(signup.status, 200);
-    assert.match(await signup.text(), /Thanks! You're on the list\./);
+    assert.equal(signup.status, 405, "a form on a site served from files saves nothing");
     const api = await t.visit("api", "/hello");
     assert.equal(api.status, 200);
     assert.equal(await api.text(), "<h1>api /hello</h1>");

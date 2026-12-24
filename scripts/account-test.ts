@@ -258,7 +258,6 @@ run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invite
 run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by, why, task) VALUES ('inv_2', 'h2', 'c3', 'olive@example.com', 'admin', 'u2', ?, ?, ?, 'u1', 'Cover for her leave', 'Look at it')`, nowIso, Date.now(), Date.now());
 run(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_olive')`);
 run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c3', 'mcp', 'u1', 'olive@example.com', 'Claude', 'writeFile', 'x', 1)`, nowIso);
-run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', 'email', 'trig_1', 'SEALED-ROUTINE-TOKEN', ?, ?)`, nowIso, nowIso);
 run(`INSERT INTO phone_account (company_id, user_id, account_sid, auth_token_sealed, key_secret_sealed, status, created_at, updated_at) VALUES ('c1', 'u1', 'ACx', 'SEALED-AUTH', 'SEALED-KEY', 'closed', ?, ?)`, nowIso, nowIso);
 // The wallet: two top-ups ($20 and $30, the newest with VAT: $36.30 paid), a $5 credit we gave, $12 spent
 run(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 1, 'pm_1', 'visa 4242', ?, ?)`, nowIso, nowIso);
@@ -338,7 +337,6 @@ await test("the file: only signed in as that account; the account, own companies
   assert.equal(acme.emails[0].subject, "Hi");
   assert.equal(acme.emails[0].body, undefined, "no email bodies");
   assert.deepEqual(acme.members.map((m: any) => m.email), ["dave@example.com"]);
-  assert.equal(acme.routines[0].trigger_id, "trig_1");
   assert.equal(acme.phone.account[0].account_sid, "ACx");
   assert.deepEqual(f.memberships.map((m: any) => m.company), ["Dave Co"]);
   assert.equal(f.companies.some((c: any) => c.company.id === "c3"), false, "not others' companies' data");
@@ -352,7 +350,7 @@ await test("the file: only signed in as that account; the account, own companies
   assert.deepEqual(f.account.mailSteps.map((m: any) => [m.choice, m.text, m.lang, m.via]), [["no", "We email you ... [ ] No thanks", "en", "sign-up"]], "the choice about emails, with what they saw");
   assert.deepEqual(f.account.socials.map((s: any) => [s.network, s.handle]), [["x", "olive_x"]]);
   assert.deepEqual(f.account.socialPosts.map((p: any) => [p.network, p.url]), [["x", "https://x.com/i/status/1"]], "from her own account only");
-  for (const s of ["SEALED-SOCIAL", "SEALED-ROUTINE-TOKEN", "SEALED-AUTH", "SEALED-KEY", "token_hash", "token_enc", "opat_", "accessToken"]) assert.ok(!text.includes(s), `no ${s}`);
+  for (const s of ["SEALED-SOCIAL", "SEALED-AUTH", "SEALED-KEY", "token_hash", "token_enc", "opat_", "accessToken"]) assert.ok(!text.includes(s), `no ${s}`);
 });
 
 await test("the download link: a wrong or expired token, and at most a few downloads", async () => {
@@ -410,20 +408,11 @@ await test("the dashboard's buttons: signed in, same-origin only", async () => {
   assert.ok(linkIn(lastMailTo("dave@example.com").text, "/account/export/"));
 });
 
-await test("emails with the next step (mail-steps.ts): the account page's switch, off when never asked; a change stored with its line; signed in, same-origin only", async () => {
+await test("no switch for emails with the next step on /account (nothing sends them, 24 Dec); its old API is gone", async () => {
   const cookie = await sessionCookie("u2");
-  const api = (body: string, headers: Record<string, string> = { cookie, "sec-fetch-site": "same-origin" }) => call(ORIGIN + "/api/account/mail-steps", { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
-  const page = async () => (await (await call(ORIGIN + "/account", { headers: { cookie } })).text()).match(/<input type="checkbox" role="switch" aria-describedby="mail-steps-line"[^>]*>/)![0];
-  assert.ok(!(await page()).includes("checked"), "never asked: off");
-  assert.equal((await api('{"on":true}', { "sec-fetch-site": "same-origin" })).status, 401);
-  assert.equal((await api('{"on":true}', { cookie, "sec-fetch-site": "cross-site" })).status, 403);
-  assert.equal((await api('{"on":"yes"}')).status, 400);
+  assert.doesNotMatch(await (await call(ORIGIN + "/account", { headers: { cookie } })).text(), /mail-steps|Emails with your next step/);
+  assert.notEqual((await call(ORIGIN + "/api/account/mail-steps", { method: "POST", headers: { "content-type": "application/json", cookie, "sec-fetch-site": "same-origin" }, body: '{"on":true}' })).status, 200);
   assert.equal(q(`SELECT COUNT(*) AS n FROM mail_steps WHERE user_id = 'u2'`)[0].n, 0);
-  assert.deepEqual(await (await api('{"on":true}')).json(), { ok: true });
-  assert.deepEqual(q(`SELECT choice, via, lang, text FROM mail_steps WHERE user_id = 'u2'`), [{ choice: "yes", via: "account", lang: "en", text: "[Emails with your next step] Personal help building your business, max once a week." }]);
-  assert.ok((await page()).includes("checked"));
-  await api('{"on":false}');
-  assert.equal(q(`SELECT choice FROM mail_steps WHERE user_id = 'u2'`)[0].choice, "no");
 });
 
 // ---------- The deletion ----------

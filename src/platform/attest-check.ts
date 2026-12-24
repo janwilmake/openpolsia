@@ -1,6 +1,6 @@
 // Whether a connection may work on a company that holds customer data
-// (customer-data.ts has the rest): apart, because routine triggers, which
-// every server loads (scripts/app-part-test.ts), ask it too. The same query
+// (customer-data.ts has the rest): apart, so ai-access.ts, claude-org.ts
+// and confirm-in-chat.ts ask it without loading the rest. The same query
 // asks the switch "Only our organisation's AI" (ai-access.ts): it comes first.
 import { AUTO_CLIENT_ID } from "../mcp/client-ids";
 import { retryRead } from "./db-retry";

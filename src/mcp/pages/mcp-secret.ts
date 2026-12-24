@@ -1,13 +1,12 @@
 // The page of a one-time secret link (/mcp/secret/<token>, mcp-secret.ts):
 // the founder opens the link their agent gave them and pastes the value of
-// one secret, or the API token of a Claude routine (setRoutineTrigger). One
+// one secret. One
 // password field and Save; the form posts to the same URL.
 // No script, nothing from elsewhere; never framed, never cached, no
 // referrer. The value is never put back into the page (also not after an
 // error).
 
 import { escapeHtml } from "../../platform/types";
-import { DEFAULT_BRAND, type Brand } from "../../platform/brand";
 import { instructionsHTML } from "./secret-instructions";
 
 // The consent page's look (pages/mcp-consent.ts), with a text field
@@ -73,8 +72,6 @@ export interface SecretFormView {
   /** The secret exists: saving replaces its value */
   replaces: boolean;
   minutesLeft: number;
-  /** A routine's token link: the events it will start on (name: its trig_ id) */
-  routineEvents?: string[];
   /** The secret's level when not the company's: "account" or "app <name>" */
   level?: string;
   /** Markdown the founder's AI wrote to help get the key (uploadSecretLink instructions) */
@@ -82,22 +79,9 @@ export interface SecretFormView {
   error?: string;
 }
 
-export function secretFormHTML(v: SecretFormView, brand: Brand = DEFAULT_BRAND): string {
+export function secretFormHTML(v: SecretFormView): string {
   const name = escapeHtml(v.name);
   const left = Math.max(1, v.minutesLeft);
-  if (v.routineEvents) {
-    return page(
-      "Claude routine token",
-      `<h1 class="name">${name}</h1>
-<p class="muted">The API token of this Claude routine, for ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). It starts the routine on: ${escapeHtml(v.routineEvents.join(", "))}.</p>
-${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
-<form method="post">
-<input type="password" name="value" aria-label="API token of ${name}" placeholder="sk-ant-oat01-..." autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
-<button type="submit">Save</button>
-</form>
-<p class="can">The token is on the routine's API trigger at claude.ai/code/routines (shown once; Regenerate makes a new one). This link works once, for ${left} more minute${left === 1 ? "" : "s"}. Nobody can read the token back: ${escapeHtml(brand.name)} only uses it to start this routine.</p>`
-    );
-  }
   // The AI's steps, marked as theirs, then our own line on where the value goes
   const steps = v.instructions ? instructionsHTML(v.instructions) : "";
   const where = v.level === "account" ? "your account" : `${v.level ? `${escapeHtml(v.level)} of ` : ""}${escapeHtml(v.companyName)}`;
@@ -127,11 +111,11 @@ ${steps}
 
 /** Not signed in, or not as the owner: no form, a sign-in link that comes
  *  back here (?signin=1 starts Google's sign-in). */
-export function secretSignInHTML(v: { companyName: string; signedInAs?: string; routine?: boolean }): string {
+export function secretSignInHTML(v: { companyName: string; signedInAs?: string }): string {
   return page(
     "Sign in",
     `<h1>Sign in</h1>
-<p class="can">Sign in as the owner of ${escapeHtml(v.companyName)} to add this ${v.routine ? "routine's token" : "secret"}.${v.signedInAs ? ` You're signed in as ${escapeHtml(v.signedInAs)}.` : ""}</p>
+<p class="can">Sign in as the owner of ${escapeHtml(v.companyName)} to add this secret.${v.signedInAs ? ` You're signed in as ${escapeHtml(v.signedInAs)}.` : ""}</p>
 <p class="can"><a href="?signin=1">Sign in</a></p>`
   );
 }

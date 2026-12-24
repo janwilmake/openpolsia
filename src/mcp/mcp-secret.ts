@@ -43,19 +43,12 @@
 // the steps, what to paste), shown on the page above the paste field, as a
 // small safe subset in a box marked as the AI's (pages/secret-instructions.ts),
 // stored per link (migration 0173) and gone with it.
-//
-// The same links carry a Claude routine's API token (setRoutineTrigger,
-// routine-triggers.ts): the row's routine_events is set (migration 0044)
-// and its name is the routine's trig_ id. The page asks for the token, the
-// save checks it as a routine token and makes the triggers in D1
-// (saveRoutineTrigger) instead of a secret in the company DO.
 import { recordGrantAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "../platform/caps";
 import { dailyLimit, isPaidAccount, payLifts } from "../platform/paid-limits";
 import { b64url, sha256Hex } from "../platform/encode";
-import { brandOfHost } from "../platform/brand";
 import { companyWithRole, type Role } from "../platform/members";
 import { chatNote } from "../platform/chat-note";
 import {
@@ -85,7 +78,6 @@ import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML 
 import { MAX_INSTRUCTIONS, cleanInstructions, instructionsError } from "./pages/secret-instructions";
 import type { ToolContext } from "./tools/context";
 import type { Env } from "../platform/types";
-import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
 import { MOVE_COMPANY_HEADER, MOVE_KIT_INSTALL, MOVE_KIT_VERSION_HEADER, moveKitVersionError, moveTokenCommand } from "../capabilities/hosting/move-kit";
 import { companyDo } from "../platform/company-region";
 
@@ -109,12 +101,12 @@ const PAGE_ONLY = "This link replaces a secret that exists, or sets the owner's 
 
 // ---------- The tool ----------
 
-/** A new one-time link for this grant and company: a secret's name, or a
- *  routine (its trig_ id and events). Only the token's hash is stored. */
+/** A new one-time link for this grant and company and a secret's name.
+ *  Only the token's hash is stored. */
 export async function createSecretLink(
   db: D1Database,
   origin: string,
-  l: { grantId: string; companyId: string; name: string; replace?: boolean; routineEvents?: string[]; level?: SecretLevel; instructions?: string }
+  l: { grantId: string; companyId: string; name: string; replace?: boolean; level?: SecretLevel; instructions?: string }
 ): Promise<{ url: string; expiresAt: string; curl: string }> {
   const token = "opsl_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + SECRET_LINK_TTL_MS;
@@ -127,9 +119,9 @@ export async function createSecretLink(
   const level = l.level && l.level !== "company" ? l.level : null;
   await db
     .prepare(
-      `INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, replace, created_at, expires_at, routine_events${level ? ", level" : ""}) VALUES (?, ?, ?, ?, ?, ?, ?, ?${level ? ", ?" : ""})`
+      `INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, replace, created_at, expires_at${level ? ", level" : ""}) VALUES (?, ?, ?, ?, ?, ?, ?${level ? ", ?" : ""})`
     )
-    .bind(await hashOf(token), l.grantId, l.companyId, l.name, l.replace ? 1 : 0, new Date().toISOString(), expires, l.routineEvents ? l.routineEvents.join(",") : null, ...(level ? [level] : []))
+    .bind(await hashOf(token), l.grantId, l.companyId, l.name, l.replace ? 1 : 0, new Date().toISOString(), expires, ...(level ? [level] : []))
     .run();
   const url = `${origin}${SECRET_LINK_PATH}${token}`;
   return { url, expiresAt: new Date(expires).toISOString(), curl: `curl -sS -X PUT --data-binary @- '${url}'` };
@@ -266,8 +258,6 @@ interface LinkRow {
   replace: number;
   expires_at: number;
   used_at: number | null;
-  /** A routine's token link: its events, comma-separated (name: its trig_ id) */
-  routine_events: string | null;
   /** The secret's level when not the company's (migration 0100) */
   level?: string | null;
 }
@@ -358,7 +348,7 @@ export function saveSecretFromChat(env: Env, ctx: Pick<ExecutionContext, "waitUn
  *  connection live and its user still in the company. */
 export async function secretLinkView(env: AutoConnectEnv, hash: string): Promise<{ grantId: string; userId: string; companyId: string; companyName: string; name: string; level: string | null; replaces: boolean } | null> {
   const link = await env.DB.prepare(`SELECT * FROM mcp_secret_link WHERE token_hash = ?`).bind(hash).first<LinkRow>();
-  if (!link || link.routine_events || link.used_at || Number(link.expires_at) <= Date.now()) return null;
+  if (!link || link.used_at || Number(link.expires_at) <= Date.now()) return null;
   const o = await linkOwner(env, link);
   return o && { grantId: o.grant.id, userId: o.ownerId, companyId: link.company_id, companyName: o.companyName, name: link.name, level: link.level ? levelText(link.level as SecretLevel) : null, replaces: link.replace === 1 };
 }
@@ -397,10 +387,8 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
     .bind(hash)
     .first<LinkRow>();
   if (!link) return refuse(404, "Unknown link", "This isn't a secret link. Ask your agent for a new one.");
-  const routineEvents = link.routine_events ? link.routine_events.split(",") : null;
-  const again = routineEvents ? "setRoutineTrigger" : "uploadSecretLink";
-  const used = () => refuse(410, "Link used", `This link was used already: each works once. Ask your agent for a new one (${again}).`);
-  const expired = () => refuse(410, "Link expired", `This link expired (they work ${MINUTES} minutes). Ask your agent for a new one (${again}).`);
+  const used = () => refuse(410, "Link used", "This link was used already: each works once. Ask your agent for a new one (uploadSecretLink).");
+  const expired = () => refuse(410, "Link expired", `This link expired (they work ${MINUTES} minutes). Ask your agent for a new one (uploadSecretLink).`);
   const revoked = () => refuse(403, "Link revoked", "The connection that made this link was revoked, or it lost access to the company.");
   if (link.used_at) return used();
   if (Number(link.expires_at) <= Date.now()) return expired();
@@ -421,7 +409,7 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   // curl's PUT (and the move kit's) carries only the link: new names only,
   // never a replacement nor the owner's account secret (PAGE_ONLY). The
   // chat's save (known) comes from the link's own connection, confirmed
-  if (!page && !known && !routineEvents && (link.replace === 1 || link.level === "account")) return refuse(403, "Not allowed", PAGE_ONLY);
+  if (!page && !known && (link.replace === 1 || link.level === "account")) return refuse(403, "Not allowed", PAGE_ONLY);
   // The page and its form: the owner, signed in
   if (page) {
     const session = (await auth?.api.getSession({ headers: request.headers }).catch(() => null)) ?? null;
@@ -429,11 +417,11 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
     if (!isOwner) {
       drop();
       if (read && url.searchParams.get("signin") === "1") return signInRedirect(request, url.pathname, { switchAccount: !!session });
-      return html(secretSignInHTML({ companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined, routine: !!routineEvents }), session ? 403 : 401);
+      return html(secretSignInHTML({ companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined }), session ? 403 : 401);
     }
   }
   // The AI's steps for this link, if any (none before migration 0173)
-  const instructions = routineEvents || !page
+  const instructions = !page
     ? null
     : ((await env.DB.prepare(`SELECT instructions FROM mcp_secret_link_instructions WHERE token_hash = ?`).bind(hash).first<{ instructions: string }>().catch(() => null))?.instructions ?? null);
   const form = (status: number, error?: string) =>
@@ -444,11 +432,10 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
         ownerEmail: owner.ownerEmail,
         replaces: link.replace === 1,
         minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000),
-        routineEvents: routineEvents ?? undefined,
         level: link.level ? levelText(link.level as SecretLevel) : undefined,
         instructions: instructions ?? undefined,
         error
-      }, brandOfHost(url.hostname)),
+      }),
       status
     );
   if (read) return form(200);
@@ -462,7 +449,7 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
     return page ? form(status, line) : json({ error: line }, status);
   }
   const value = (isForm ? (new URLSearchParams(body.text).get("value") ?? "") : body.text).trim();
-  const bad = routineEvents ? routineTokenError(value) : secretValueError(value);
+  const bad = secretValueError(value);
   if (bad) {
     const hint = !page && !value ? " Send it as the body: printf %s \"$VALUE\" | curl -sS -X PUT --data-binary @- '<this url>'." : "";
     return page ? form(400, bad) : json({ error: bad + hint }, 400);
@@ -483,22 +470,11 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
     return revoked();
   }
   const { grant } = still;
-  const stub = companyDo(env, link.company_id) as unknown as SecretStub & { mcpAccountNote(what: string): Promise<void> };
+  const stub = companyDo(env, link.company_id) as unknown as SecretStub;
   let out: SecretSaveAnswer;
   let threw = false;
   try {
-    if (routineEvents) {
-      // A routine's token: the triggers in D1, and a note (events only)
-      const saved = await saveRoutineTrigger(env, link.company_id, link.name, routineEvents, value, link.grant_id);
-      out = "error" in saved ? { ok: false, error: saved.error } : { ok: true, name: link.name, setAt: new Date(now).toISOString() };
-      if (!("error" in saved)) {
-        const replaced = saved.replaced.length
-          ? ` (replacing the routine another connection had set for ${saved.replaced.map((e) => noteValue(e, 30)).join(", ")})`
-          : "";
-        const what = `set a Claude routine to start on ${routineEvents.map((e) => noteValue(e, 30)).join(", ")} events, through a one-time link${replaced}`;
-        ctx.waitUntil(stub.mcpAccountNote(what).catch((e) => console.error("routine link note failed", String((e as Error)?.name || "error").slice(0, 60))));
-      }
-    } else out = await stub.mcpSecret(link.name, value, still.role === "member" || (!page && !known), link.level || undefined, grant.user_id);
+    out = await stub.mcpSecret(link.name, value, still.role === "member" || (!page && !known), link.level || undefined, grant.user_id);
   } catch (e) {
     // It may have been saved: the link stays used
     threw = true;
@@ -515,8 +491,8 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
         link.company_id,
         grant.id,
         grant.client_name,
-        routineEvents ? "routineLink" : "secretLink",
-        argsSummary(routineEvents ? { routine: link.name, events: routineEvents, via } : { name: link.name, ...(link.level ? { level: link.level } : {}), via }),
+        "secretLink",
+        argsSummary({ name: link.name, ...(link.level ? { level: link.level } : {}), via }),
         out.ok ? 1 : 0,
         Date.now() - now
       )
@@ -528,8 +504,8 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
     recordGrantAudit(env.DB, grant.id, {
       companyId: link.company_id,
       via: known ? "chat" : "link",
-      action: routineEvents ? "routineLink" : "secretLink",
-      detail: argsSummary(routineEvents ? { routine: link.name, events: routineEvents } : { name: link.name }),
+      action: "secretLink",
+      detail: argsSummary({ name: link.name }),
       ok: out.ok
     })
   );
@@ -537,10 +513,6 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
     const status = threw ? 500 : 400;
     if (!page) return json({ error: out.error }, status);
     return threw ? html(secretStateHTML("Not saved", out.error), status) : form(status, out.error);
-  }
-  if (routineEvents) {
-    const line = `The routine starts on ${routineEvents.join(", ")} events now. You can close this tab.`;
-    return page ? html(secretStateHTML("Saved", line)) : json({ ok: true, routine: link.name, events: routineEvents });
   }
   const late = out.visitors;
   return page ? html(secretStateHTML("Saved", `${out.name} is saved.${late ? " " + late : ""} You can close this tab.`)) : json({ ok: true, name: out.name, ...(late ? { visitors: late } : {}) });

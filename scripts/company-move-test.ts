@@ -68,7 +68,6 @@ import { DOCS_PAGE } from "../src/platform/company-move-steps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { regionEnv } from "../src/platform/region-files";
 import { resetCompanyRegions } from "../src/platform/company-region";
-import { sealName } from "../src/mcp/routine-triggers";
 import { open as openSealed } from "../src/platform/secrets";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -3539,7 +3538,6 @@ await test('kind "company": documents (revisions, source marks, skills) and stor
     w.db.prepare(`INSERT INTO company_identity (company_id, name, street, city, postal_code, country, updated_by, updated_at) VALUES ('c1', 'Ada', 'Main 1', 'Utrecht', '3511', 'NL', 'page', ?)`).run(now);
     w.db.prepare(`INSERT INTO company_dpa (company_id, legal_name, reg_no, address, dpa_version, accepted_by, accepted_at, via) VALUES ('c1', 'Acme BV', '123', 'Main 1', '2026-12-01', 'u1', '2026-12-02T00:00:00Z', 'page')`).run();
     w.db.prepare(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c1', 'u1', 4200, ?)`).run(now);
-    w.db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', 'signup', 'trig_1', ?, ?, ?)`).run(await seal("test-auth-secret", "c1", sealName("signup"), "routine-token-xyz"), now, now);
     w.db.prepare(`UPDATE "company" SET context_stage = 'first customers' WHERE id = 'c1'`).run();
     w.db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', ?)`).run(now);
     // Two more members: one taken out of beta's team before, one whose invite to beta was revoked
@@ -3585,7 +3583,7 @@ await test('kind "company": documents (revisions, source marks, skills) and stor
     assert.deepEqual(first.body.secrets.added, ["API_KEY"], "secrets in the first call");
     assert.deepEqual(second.body.secrets.already, ["API_KEY"]);
     assert.deepEqual(second.body.secrets.kept, ["SHARED"]);
-    for (const t of [first.text, second.text]) assert.ok(!t.includes(SECRET_VALUE) && !t.includes("same-value-123") && !t.includes("routine-token-xyz"), "no value in an answer");
+    for (const t of [first.text, second.text]) assert.ok(!t.includes(SECRET_VALUE) && !t.includes("same-value-123"), "no value in an answer");
     const sec = [...c2.sql.exec("SELECT name, value_enc FROM company_secret ORDER BY name")] as any[];
     assert.equal(await openSealed("test-auth-secret", "c2", "API_KEY", sec.find((r) => r.name === "API_KEY").value_enc), SECRET_VALUE, "sealed for beta");
     assert.equal(await openSealed("test-auth-secret", "c2", "SHARED", sec.find((r) => r.name === "SHARED").value_enc), "beta-own-value");
@@ -3593,18 +3591,14 @@ await test('kind "company": documents (revisions, source marks, skills) and stor
     assert.deepEqual(w.q(`SELECT name, city, country, updated_by FROM company_identity WHERE company_id = 'c2'`), [{ name: "Ada", city: "Utrecht", country: "NL", updated_by: "move" }]);
     assert.deepEqual(w.q(`SELECT legal_name, accepted_by, accepted_at, via FROM company_dpa WHERE company_id = 'c2'`), [{ legal_name: "Acme BV", accepted_by: "u1", accepted_at: "2026-12-02T00:00:00Z", via: "move" }]);
     assert.equal(w.q(`SELECT cap_cents FROM wallet_company WHERE company_id = 'c2'`)[0].cap_cents, 4200);
-    const trig = w.q(`SELECT trigger_id, token_enc FROM routine_trigger WHERE company_id = 'c2'`)[0];
-    assert.equal(trig.trigger_id, "trig_1");
-    assert.equal(await openSealed("test-auth-secret", "c2", sealName("signup"), trig.token_enc), "routine-token-xyz", "its token sealed for beta");
     assert.equal(w.q(`SELECT context_stage FROM "company" WHERE id = 'c2'`)[0].context_stage, "first customers");
     assert.ok(first.body.settings.carried.includes("the DPA accepted"), JSON.stringify(first.body.settings));
-    assert.equal(first.body.settings.carried.length, 5, JSON.stringify(first.body.settings));
-    assert.equal(second.body.settings.already.length, 5, "carried before: not the target's own");
+    assert.equal(first.body.settings.carried.length, 4, JSON.stringify(first.body.settings));
+    assert.equal(second.body.settings.already.length, 4, "carried before: not the target's own");
     // beta is new (made for this move): the DPA came, said in its activity with where from
     assert.ok(w.q(`SELECT detail FROM company_audit WHERE company_id = 'c2' AND action = 'dpa.accept'`).some((r: any) => /Acme BV \(by move from c1/.test(r.detail)), "a dpa.accept entry in beta");
-    // Said: the cap a month in both until the delete, the routines fire in both
+    // Said: the cap a month in both until the delete
     assert.match(first.body.settings.walletCapNote, /both can spend up to theirs this month/);
-    assert.match(first.body.settings.routinesNote, /fire in both companies until acme is deleted/);
     // The team: invited again with their role, not added; not who beta took out or whose invite it revoked
     assert.deepEqual(second.invites.map((x) => [x.company, x.email, x.role]), [["c2", "bob@other.example", "member"]]);
     assert.match(second.body.team.find((x: any) => x.email === "cy@other.example").result, /taken out of beta's team before/);

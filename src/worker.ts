@@ -29,7 +29,6 @@ import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, unacceptedTerm
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, sweepAppMail } from "./capabilities/email/inbound-mail";
 import { mailTestId, pruneMailTests, recordMailTest } from "./capabilities/email/mail-test";
-import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
 import { sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
@@ -44,7 +43,7 @@ import { ideasStatus, lastIdeas } from "./platform/ideas/state";
 import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handlePlanMail, planAddressOf } from "./platform/plan-mail";
-import { handleWeeklyReviewStop, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
+import { handleReminderStop, STOP_PATH as FOUNDER_STOP_PATH } from "./platform/reminder-stop";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { mailDnsTick } from "./capabilities/email/mail-dns";
@@ -155,7 +154,6 @@ import { personalSocials } from "./capabilities/social/account-socials";
 import { introOf } from "./platform/founder-intro";
 import { confirmInChatOn } from "./platform/confirm-switch";
 import { pruneRetention } from "./platform/retention-list";
-import { mayEmailSteps } from "./platform/mail-steps";
 import { finishAccountDeletions, pruneAccountLinks } from "./platform/account";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -347,8 +345,7 @@ function siteRobots(request: Request, res: Response): Response {
 }
 
 const worker = {
-  // Monitoring: daily report at 07:00 UTC (also the reminder to connect
-  // an AI, weekly-review.ts); custom domains that aren't live
+  // Monitoring: daily report at 07:00 UTC; custom domains that aren't live
   // yet are checked every 15 minutes. Hourly: the monthly refund of
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
   // companies per run.
@@ -568,8 +565,6 @@ const worker = {
       ctx.waitUntil(pollUnipileInboxes(env).then((n) => n && console.log("unipile inbox", n, "new")).catch((e) => console.log("unipile inbox poll failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
-      // Events that waited out their 15 minutes start the founder's routines
-      ctx.waitUntil(flushRoutineTriggers(env).catch((e) => console.log("routine trigger flush failed", String(e).slice(0, 120))));
       // Agent trials not claimed in time: deleted, hourly, in batches within
       // a time budget (mcp-trial.ts)
       ctx.waitUntil(expireTrials(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("agent trials expired", n)).catch((e) => console.log("agent trial expiry failed", String(e).slice(0, 120))));
@@ -767,8 +762,8 @@ const worker = {
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
     // The connect reminders' stop link (signed; GET shows its button, the
-    // POST stops, also from a mail client's one-click unsubscribe: weekly-review.ts)
-    if (url.pathname.startsWith(WEEKLY_REVIEW_STOP_PATH)) return handleWeeklyReviewStop(request, env, url);
+    // POST stops, also from a mail client's one-click unsubscribe: reminder-stop.ts)
+    if (url.pathname.startsWith(FOUNDER_STOP_PATH)) return handleReminderStop(request, env, url);
     // The daily ideas email's two links (no sign-in: ideas/links.ts): an
     // idea's button, and stop
     if (url.pathname.startsWith(IDEA_PATH)) return handleIdeaLink(request, env, url);
@@ -1446,7 +1441,7 @@ const worker = {
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return firstVisit(request, env, ctx, url, signInRedirect(request, url.pathname));
-      return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id), mailSteps: await mayEmailSteps(env.DB, session.user.id), grants: await listUserGrants(env.DB, session.user.id).catch(() => []),
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id), grants: await listUserGrants(env.DB, session.user.id).catch(() => []),
         // Their own social accounts (account-socials.ts): our database only
         socials: await personalSocials(env, session.user.id).catch((e) => {
           console.error("personal socials not read", String(e).slice(0, 120));

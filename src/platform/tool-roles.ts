@@ -77,7 +77,6 @@ export const TOOL_ROLES: Record<string, Need> = {
   listMailRoutes: "member",
   listFiles: "member",
   fileLink: "member",
-  listRoutineTriggers: "member",
   listSocialAccounts: "member",
   listPosts: "member",
   // Who liked and reposted an X post (x-engagement.ts): the company's own accounts, or the caller's own
@@ -122,7 +121,6 @@ export const TOOL_ROLES: Record<string, Need> = {
   sendMail: "member",
   draftReply: "member",
   markNoReply: "member",
-  sendWeeklyUpdate: "member",
   draftNewsletter: "member",
   sendToList: "member",
   uploadSecretLink: "member",
@@ -155,9 +153,6 @@ export const TOOL_ROLES: Record<string, Need> = {
   setRepoPublic: "admin",
   deleteSignups: "admin",
   stripeBranding: "admin",
-  setRoutineTrigger: "admin",
-  deleteRoutineTrigger: "admin",
-  testRoutineTrigger: "admin",
   connectSocial: "admin",
   // The location after a Google sign-in (social-connect.ts): only the founder whose sign-in it was, the owner
   pickSocialAccount: "admin",

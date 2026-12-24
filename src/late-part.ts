@@ -82,5 +82,3 @@ export { judgeOldVersions, trustDryRun } from "./capabilities/hosting/app-trust"
 export { publishSource, sourceLeakError, sourceFirst, SOURCE_DEPLOY_NOTE, sourceView } from "./capabilities/hosting/app-provenance";
 // ... and the company's rows in its public index (company-do.ts syncRepoIndex)
 export { indexedProvenance, provenanceIndexKey, writeProvenanceIndex } from "./capabilities/hosting/provenance-index";
-// A website's old sign-up forms, pointed at /signup (entry.ts, apps.ts)
-export { saveOldForms } from "./capabilities/hosting/old-forms";

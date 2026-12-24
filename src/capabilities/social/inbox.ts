@@ -11,8 +11,7 @@
 //   Each network's provider (inbox-providers.ts, inbox-<network>.ts) reads
 //   them: by the poll cron (pollSocialInboxes, every 15 minutes, each
 //   network at most every pollEveryMs) or by its webhook (Telegram), both
-//   through ingestSocialMessages, which fires the routine event "social"
-//   (routine-triggers.ts) for what is new.
+//   through ingestSocialMessages.
 // - Per account state is in D1 (social_inbox, migration 0141): the poll's
 //   cursor and time, a note for the founder (a missing permission), a
 //   webhook's id and secret hash, and the company's switch (account_key
@@ -52,7 +51,6 @@ import { siteOf } from "../../mcp/tools/context";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { SOCIAL_READS_PER_DAY, SOCIAL_REPLIES_PER_DAY } from "./inbox-caps";
 import { createCard, formatCard, wrapUntrusted, type CardActionDone, type CardActionFailed, type CardActions, type SiteRef } from "../../platform/cards";
-import { routineEvent } from "../../mcp/routine-triggers";
 import { emailColleagues } from "./social-team";
 import { INBOX_PROVIDERS, InboxError, type InboxMetaContext, type InboxProvider } from "./inbox-providers";
 import { loadInboxProviders } from "./inbox-all";
@@ -372,8 +370,7 @@ export async function ingestSocialMessages(env: Env, companyId: string, msgs: In
 }
 
 /** Messages stored in the company's DO (deduplicated there; one sent again
- *  changed is updated and marked edited), and the routine event "social" for
- *  what is new or edited. How many were new or edited. Tried twice (a deploy
+ *  changed is updated and marked edited). How many were new or edited. Tried twice (a deploy
  *  resets the DO), then throws: a poll must not move its place past messages
  *  that aren't in the inbox. */
 export async function storeSocialMessages(env: Env, companyId: string, msgs: InboxMessage[]): Promise<number> {
@@ -386,16 +383,6 @@ export async function storeSocialMessages(env: Env, companyId: string, msgs: Inb
   } catch {
     added = await store();
   }
-  if (!added.length) return 0;
-  const nets = [...new Set(added.map((a) => netLabel(a.network)))].join(", ");
-  const kinds = [...new Set(added.map((a) => a.kind))].join(", ");
-  const edited = added.filter((a) => a.edited).length;
-  const fresh = added.length - edited;
-  const what = [fresh ? `${fresh} new` : "", edited ? `${edited} edited` : ""].filter(Boolean).join(", ");
-  await routineEvent(env, companyId, "social", {
-    line: `${what} social message${added.length === 1 ? "" : "s"} (${kinds}) on ${nets}`,
-    ids: { messageId: added[added.length - 1].id, count: String(added.length) }
-  }).catch(() => {});
   return added.length;
 }
 

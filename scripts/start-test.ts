@@ -771,7 +771,7 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     const page = (await b.go("/sign-in?next=/waitlist/thanks&lang=" + lang)).html;
     assert.ok(only(win).length > 1000, lang);
     assert.equal(only(win), only(page), lang + ": one source");
-    // One line under the buttons: the terms; nothing about emails (mail-steps.ts)
+    // One line under the buttons: the terms; nothing about emails
     assert.ok(/<p class="agree">[^]*?href="\/privacy"[^]*?<\/p><\/form>/.test(win) && !win.includes("mail_no") && !win.includes("mail-line"), lang + ": the terms line only");
     // The field, in each language, then the interview (first-run.ts); no link past it (Jan, 23 Dec 2026)
     assert.ok(!html.includes('class="nobiz"') && html.includes(`<label for="w-url">${s.landing.url}</label>`) && html.includes(`<p class="snote">${s.landing.startNote.replaceAll("'", "&#39;")}</p>`) && html.includes('id="w-url"') && html.includes('name="to" value="interview"'), lang);

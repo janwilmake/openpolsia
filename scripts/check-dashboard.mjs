@@ -849,7 +849,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     "docs: how to connect, OpenPolsia's URL (the brand layer renames it) and the steps per client on /agents",
     docs.includes('id="connect"') && docs.includes("<code>https://openpolsia.com/mcp</code>") && docs.includes('href="/agents"') && !/firmkit\.cc\/(mcp|docs)/.test(docs)
   );
-  // Anchors that emails and store listings link to (weekly-review.ts docsUrl, store/chatgpt/plugin.json)
+  // Anchors that emails sent before and store listings link to (the older weekly review's emails, store/chatgpt/plugin.json)
   check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
   // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();

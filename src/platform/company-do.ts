@@ -6,7 +6,6 @@ import { forgetOutsideEu } from "./outside-eu";
 import { companyCap } from "../capabilities/payments/wallet";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
-import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
@@ -39,7 +38,6 @@ import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo }
 import type { BuiltCode } from "../capabilities/hosting/app-copies";
 import type { NearRecord, NearUnchanged } from "../capabilities/hosting/app-region";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
-import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
 import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
 import type { CronReport } from "../capabilities/hosting/app-cron-runner";
 import type { AppAuthInfo } from "../capabilities/hosting/app-auth";
@@ -336,17 +334,6 @@ export class CompanyDO extends DurableObject<Env> {
         for (const hit of hits) if (this.analyticsBuffer.add(hit)) n++;
         if (n) this.hitsSoon();
       },
-      // A new sign-up: the founder's signup routine, for live apps
-      // (routine-triggers.ts)
-      onSignup: (app, env) => {
-        if (env !== "production") return;
-        this.routineEvent("signup", { line: `new sign-up in the app ${oneLine(app, 40)}`, ids: { app } });
-      },
-      // A live app failed (apps.ts: at most once a minute per app): the
-      // founder's app_error routine; no error text (it may hold visitors' data)
-      onAppError: (app, env) => {
-        if (env === "production") this.routineEvent("app_error", { line: `the app ${oneLine(app, 40)} failed (production)`, ids: { app } });
-      },
       // A promote's changed pages to IndexNow (app-seo.ts)
       indexNow: (s) => submitIndexNow(s),
       // A live version's statement signed, or its source turned off: the
@@ -426,17 +413,6 @@ export class CompanyDO extends DurableObject<Env> {
         } catch {}
       }
     }));
-  }
-
-  /** An event for the founder's Claude routine (routine-triggers.ts), in
-   *  the background. */
-  private routineEvent(event: RoutineEvent, info: RoutineEventInfo) {
-    this.ctx.waitUntil(
-      (async () => {
-        const companyId = (await this.ctx.storage.get("companyId")) as string;
-        if (companyId) await routineEvent(this.env, companyId, event, info);
-      })().catch((e) => console.error("routine event failed", String(e).slice(0, 200)))
-    );
   }
 
   /** A deleted app's custom domains (Cloudflare hostnames and D1 rows), in
@@ -622,30 +598,6 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return null;
     await this.ensureInit();
     return this.apps.edgeFile(String(filesId), String(path));
-  }
-
-  /** A sign-up on a static site, from the edge (static-signups.ts). */
-  async appStaticSignup(app: string, env: AppEnv, signup: StaticSignup, visitor: string): Promise<StaticSignupAnswer> {
-    await this.regionGate();
-    if (!this.hasApps()) return { ok: false, error: "This site isn't here anymore.", status: 404 };
-    await this.ensureInit();
-    return this.apps.staticSignup(String(app), env === "preview" ? "preview" : "production", signup, String(visitor));
-  }
-
-  /** Its apps' names (old-forms-gate.ts's dry run). */
-  async appNames(): Promise<string[]> {
-    await this.regionGate();
-    if (!this.hasApps()) return [];
-    await this.ensureInit();
-    return this.apps.list(await this.storedSlug()).map((a) => a.name);
-  }
-
-  /** Its old sign-up forms save from now on, or no more (old-forms-gate.ts). */
-  async oldFormsChanged(): Promise<void> {
-    await this.regionGate();
-    if (!this.hasApps()) return;
-    await this.ensureInit();
-    this.apps.oldFormsChanged();
   }
 
   /** A batch of counts, usage, log lines, errors and hits from the edge (or
@@ -1732,7 +1684,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** A new owner (an ownership transfer, mcp-members.ts): the founder's
-   *  address the company's own emails go to (weekly review, alerts). */
+   *  address the company's own emails go to (alerts). */
   async teamOwner(email: string, name: string): Promise<void> {
     await this.regionGate();
     await this.ensureInit();

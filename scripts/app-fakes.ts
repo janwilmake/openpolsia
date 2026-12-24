@@ -558,8 +558,7 @@ export function edgeControlOf(apps: CompanyApps): EdgeControl {
     appEdgeRecord: async (app, env, known) => copy(await apps.edgeRecord(app, env, known)),
     appEdgeCode: async (app, env, versionId) => copy(await apps.edgeCode(app, env, versionId)),
     appEdgeFile: async (filesId, path) => apps.edgeFile(filesId, path),
-    appEdgeReport: async (report) => copy(await apps.edgeReport(copy(report))),
-    appStaticSignup: async (app, env, signup, visitor) => copy(await apps.staticSignup(app, env, copy(signup), visitor))
+    appEdgeReport: async (report) => copy(await apps.edgeReport(copy(report)))
   };
 }
 
@@ -887,7 +886,6 @@ export function fakeCompany(
     paid?: boolean;
     onHits?: (hits: unknown[]) => void;
     companyId?: string;
-    onAppError?: (app: string, env: string) => void;
     brand?: string | null;
     /** A subscriber's company the plan doesn't cover (plan.ts; app-seo.ts reads it) */
     inactive?: boolean;
@@ -960,7 +958,6 @@ export function fakeCompany(
     ...(opts.region ? { region: opts.region } : {}),
     isPaid: async () => opts.paid !== false,
     onHits: opts.onHits,
-    onAppError: opts.onAppError,
     indexNow: opts.indexNow,
     agentTrial: opts.agentTrial,
     runtimes: opts.runtimes,

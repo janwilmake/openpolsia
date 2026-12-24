@@ -2,7 +2,6 @@
 // trash (company-trash.ts: what deleteCompany does), and with the account.
 import { late } from "../late";
 import { retireDpa } from "./company-dpa";
-import { forgetOldForms } from "./old-forms-gate";
 import { endPayer } from "../capabilities/payments/payer";
 import { forgetCompanyParents } from "./company-tree";
 import { endCompanyAds } from "../capabilities/ads/ads";
@@ -16,8 +15,6 @@ import { dailyLimit, isPaidAccount } from "./paid-limits";
 import { holdCurrentSlug, slugHeldFor } from "./slug-hold";
 import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
-import { forgetRoutineTriggers } from "../mcp/routine-triggers";
-import { forgetWeeklyReview } from "./weekly-review";
 import { forgetCompanyIdeas } from "./ideas/forget";
 import { forgetBusinessFit } from "./business-fit";
 import { forgetSocialAccounts } from "../capabilities/social/social";
@@ -145,8 +142,6 @@ export async function createCompanyRecord(
 export async function endConnections(env: Env, companyId: string, toTrash = false): Promise<void> {
   // Outside agents (MCP) stop working on it first
   await forgetMcpCompany(env.DB, companyId).catch((e) => console.log("mcp forget on company delete failed", String(e).slice(0, 120)));
-  // ... and its events no longer start the founder's routines (their tokens go)
-  await forgetRoutineTriggers(env.DB, companyId).catch((e) => console.log("routine triggers forget on company delete failed", String(e).slice(0, 120)));
   // ... and the daily ideas about it: their links and codes stop working
   await forgetCompanyIdeas(env.DB, companyId).catch((e) => console.log("ideas forget on company delete failed", String(e).slice(0, 120)));
   // ... and its social accounts go (tokens revoked at the networks)
@@ -220,8 +215,6 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   const now = new Date().toISOString();
   await env.DB.prepare(`UPDATE company_trash SET purge_at = ?1 WHERE company_id = ?2 AND purge_at > ?1`).bind(now, companyId).run();
   await endConnections(env, companyId);
-  // ... and its weekly review reminders
-  await forgetWeeklyReview(env.DB, companyId).catch((e) => console.log("weekly review forget on company delete failed", String(e).slice(0, 120)));
   // ... and what its agent recorded about its business type and gaps
   await forgetBusinessFit(env.DB, companyId).catch((e) => console.log("business fit forget on company delete failed", String(e).slice(0, 120)));
   await endMoney(env, companyId);
@@ -240,7 +233,10 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await forgetAudit(env.DB, companyId).catch((e) => console.log("audit forget on company delete failed", String(e).slice(0, 120)));
   // ... its DPA acceptances stay 7 years, proof of the contract (company-dpa.ts)
   await retireDpa(env.DB, companyId).catch((e) => console.log("dpa retire on company delete failed", String(e).slice(0, 120)));
-  await forgetOldForms(env.DB, companyId).catch((e) => console.log("old forms forget on company delete failed", String(e).slice(0, 120)));
+  // (who was told about its old sign-up forms, 18 Dec: old_form_company, unused since 24 Dec until it is dropped)
+  await env.DB.prepare(`DELETE FROM old_form_company WHERE company_id = ?`).bind(companyId).run().catch((e) => console.log("old forms forget on company delete failed", String(e).slice(0, 120)));
+  // (the older weekly review's state, ended 24 Dec: weekly_review, until it is dropped)
+  await env.DB.prepare(`DELETE FROM weekly_review WHERE company_id = ?`).bind(companyId).run().catch((e) => console.log("weekly review forget on company delete failed", String(e).slice(0, 120)));
   // ... its apps' Open Access objects, and its agents' top-up switch (app-open-pages.ts)
   // (credit that came after the delete's check: kept, so its refunds still reach it)
   await (await late())

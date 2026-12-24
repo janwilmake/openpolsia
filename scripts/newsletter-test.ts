@@ -247,7 +247,7 @@ await test("the sign-up recipe runs without a card (16 Dec 2026): one row per ad
     // A static form deployed now: the nudge to this recipe
     t.c.write("apps/old/index.html", '<form method="post" action="/signup"><input name="email"></form>');
     const old = await t.c.apps.deploy({ name: "old" }, "acme");
-    assert.match(String((old as any).signupForm || JSON.stringify(old)), /being phased out[\s\S]*signup-form\.md/);
+    assert.match(String((old as any).signupForm || JSON.stringify(old)), /saves no form[\s\S]*signup-form\.md/);
   } finally {
     t.c.cleanup();
   }
@@ -450,7 +450,7 @@ await test("list bombing: at most 3 confirmations a day to one address across al
 
 // ---------- Turnstile ----------
 
-await test("Turnstile with a card: keys on or off, no token is asked or checked (re-review of #704: old forms and handleSignup don't show the widget, so turning it on must not stop their confirmations); the sign-up is always saved", async () => {
+await test("Turnstile with a card: keys on or off, no token is asked or checked (re-review of #704: handleSignup doesn't show the widget, so turning it on must not stop their confirmations); the sign-up is always saved", async () => {
   const t = await withSite();
   try {
     await signup(t, { email: "a@example.com", newsletter: "yes" });
@@ -528,7 +528,7 @@ export class App extends DurableObject {
 
 // ---------- Review of #704: the list's host, the old table, the files ----------
 
-await test("without a card a ticked box needs our Turnstile check, on the company's own address; while the widget has no keys: no-check (nothing sent, the sign-up saved, no word of a robot) and no nudge off a static form with a newsletter box (review and re-review of #704)", async () => {
+await test("without a card a ticked box needs our Turnstile check, on the company's own address; while the widget has no keys: no-check (nothing sent, the sign-up saved, no word of a robot) and the nudge off every static form, a newsletter box too (it saves nothing since 24 Dec) (review and re-review of #704)", async () => {
   const t = await withSite({ paid: false });
   try {
     (t.c.apps as any).paidCache = { value: false, at: Date.now() };
@@ -545,12 +545,12 @@ await test("without a card a ticked box needs our Turnstile check, on the compan
     assert.equal(((await t.c.apps.queryDb({ name: "site", env: "production", sql: "SELECT email FROM signups" })) as any).rows.length, 1, "the sign-up is saved");
     assert.equal(t.rows().length, 0);
     assert.equal(sent.single.length, 0, "nothing sent");
-    // The nudge off the static /signup: held back for a form with a newsletter box (its confirmations would stop)
+    // The nudge off the static /signup: for a form with a newsletter box too (a site served from files saves no form)
     const BOX = '<form method="post" action="/signup"><input name="email"><input type="checkbox" name="newsletter" value="yes"></form>';
     t.c.write("apps/boxed/index.html", BOX);
-    assert.equal((await t.c.apps.deploy({ name: "boxed" }, "acme") as any).signupForm, undefined);
+    assert.match(String((await t.c.apps.deploy({ name: "boxed" }, "acme") as any).signupForm), /saves no form/);
     t.c.write("apps/plain/index.html", '<form method="post" action="/signup"><input name="email"></form>');
-    assert.match(String((await t.c.apps.deploy({ name: "plain" }, "acme") as any).signupForm), /being phased out/);
+    assert.match(String((await t.c.apps.deploy({ name: "plain" }, "acme") as any).signupForm), /saves no form/);
     t.c.workerEnv.TURNSTILE_SITE_KEY = "0x4AAA_site";
     t.c.workerEnv.TURNSTILE_SECRET_KEY = "ts_secret";
     // A host that is no address of ours (no widget there): no way around the check
@@ -566,9 +566,9 @@ await test("without a card a ticked box needs our Turnstile check, on the compan
     assert.deepEqual(await list({ host: "www.acme.example" }), { newsletter: "robot" });
     assert.equal(t.rows().length, 0);
     assert.equal(sent.single.length, 0, "nothing sent");
-    // Keys on: the nudge for the boxed form too
+    // Keys on: the same nudge
     t.c.write("apps/boxed/index.html", BOX + " ");
-    assert.match(String((await t.c.apps.deploy({ name: "boxed" }, "acme") as any).signupForm), /being phased out/);
+    assert.match(String((await t.c.apps.deploy({ name: "boxed" }, "acme") as any).signupForm), /saves no form/);
     // The recipe on its own address with a token that passes: the confirmation
     const ok = await signup(t, { email: "bob@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
     assert.match(ok.text, /Check your inbox/);

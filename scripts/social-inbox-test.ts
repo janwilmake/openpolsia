@@ -2,11 +2,9 @@
 // providers inbox-bluesky.ts, inbox-mastodon.ts, inbox-telegram.ts,
 // inbox-x.ts): node scripts/check.mjs social-inbox. The real worker and the
 // company tools on a fake company (app-fakes.ts), D1 on Node's SQLite with
-// migration 0141; Bluesky, Mastodon, Telegram, X and the routine fire
-// endpoint mocked at fetch.
+// migration 0141; Bluesky, Mastodon, Telegram and X mocked at fetch.
 // - ingestSocialMessages: stored once per network message (dedup), cleaned
-//   and bounded, meta.cursor never stored; the routine event "social" with
-//   ids and a count only, never their text.
+//   and bounded, meta.cursor never stored.
 // - Each provider's poll: what it reads, its cursor, its notes (Bluesky's
 //   app password without DMs, Mastodon's connection without
 //   read:notifications), X's x_read places given back; Telegram's webhook
@@ -31,7 +29,6 @@ import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards
 import { cardView } from "../src/mcp/mcp-apps";
 import { formatCard } from "../src/platform/cards";
 import { disconnectAccount, saveAccount, socialPublisher, accountByKey } from "../src/capabilities/social/social";
-import { seal } from "../src/platform/secrets";
 import { SOCIAL_REPLIES_PER_DAY } from "../src/capabilities/social/inbox-caps";
 import {
   cleanInboxMessage,
@@ -225,9 +222,6 @@ let xMentions: any = { data: [] };
 routes[`https://api.x.com/2/users/${XID}/mentions`] = () => Response.json(xMentions);
 routes["https://api.x.com/2/tweets"] = () => Response.json({ data: { id: "7777", text: "x" } }, { status: 201 });
 
-// The routine's fire endpoint
-routes["https://api.anthropic.com/"] = () => Response.json({ type: "routine_fire", claude_code_session_id: "s1", claude_code_session_url: "https://claude.ai/code/s1" });
-
 // ---------- The accounts ----------
 
 const keyOf = async (network: string) => (q("SELECT account_key FROM social_account WHERE company_id = 'c1' AND network = ?", network)[0] as any).account_key as string;
@@ -271,25 +265,14 @@ await test("cleanInboxMessage: control characters, a non-https link and meta.cur
   assert.equal(cleanInboxMessage(base({ receivedAt: "not a time" })), null);
 });
 
-await test("ingestSocialMessages: each network message stored once; the routine event 'social' gets ids and a count, never the text", async () => {
-  const token = await seal(SECRET, "c1", "routine:social", "sk-ant-oat01-" + "a".repeat(40));
-  // A run just went out: this event waits in the window (pending), where we can read it
-  main.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at, last_fired_at) VALUES ('c1', 'social', 'trig_abcdefgh12', ?, 'g1', ?, ?, ?)`).run(token, now, now, new Date().toISOString());
+await test("ingestSocialMessages: each network message stored once", async () => {
   const one = base({ externalId: "dup-1", body: INJECT });
   assert.equal(await ingestSocialMessages(env, "c1", [one, { ...one }]), 1);
   assert.equal(await ingestSocialMessages(env, "c1", [one]), 0, "seen before: not new");
   assert.equal(msgs("external_id = 'dup-1'").length, 1);
-  const t = q("SELECT * FROM routine_trigger WHERE company_id = 'c1' AND event = 'social'")[0];
-  assert.equal(t.pending, 1);
-  assert.match(t.pending_line, /1 new social message \(comment\) on Bluesky/);
-  assert.doesNotMatch(t.pending_line + t.pending_ids, /Ignore|password/);
-  assert.equal(JSON.parse(t.pending_ids).messageId, msgByExt("dup-1").id);
-  main.exec("DELETE FROM routine_trigger");
 });
 
 await test("a message sent again changed (an edited comment, a review's new stars) is updated in place, marked edited, and is news again; unchanged it isn't", async () => {
-  const token = await seal(SECRET, "c1", "routine:social", "sk-ant-oat01-" + "a".repeat(40));
-  main.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at, last_fired_at) VALUES ('c1', 'social', 'trig_abcdefgh12', ?, 'g1', ?, ?, ?)`).run(token, now, now, new Date().toISOString());
   const r = base({ kind: "review", externalId: "rev-1", body: "Great, 5 stars", meta: { stars: 5 } });
   assert.equal(await ingestSocialMessages(env, "c1", [r]), 1);
   const before = msgByExt("rev-1");
@@ -303,12 +286,8 @@ await test("a message sent again changed (an edited comment, a review's new star
   assert.equal(JSON.parse(after.meta).stars, 1);
   assert.equal(after.received_at, later);
   assert.ok(after.edited_at);
-  const t = q("SELECT * FROM routine_trigger WHERE company_id = 'c1' AND event = 'social'")[0];
-  assert.equal(t.pending, 2, "the edit fired again");
-  assert.match(t.pending_line, /1 edited social message \(review\)/);
   const listed = (await tool("socialInbox", { action: "list", kind: "review" })).json.messages[0];
   assert.equal(listed.edited, after.edited_at);
-  main.exec("DELETE FROM routine_trigger");
   co.sql.exec("DELETE FROM social_message WHERE external_id = 'rev-1'");
 });
 

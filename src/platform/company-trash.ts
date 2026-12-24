@@ -5,7 +5,7 @@
 // cron and member check asks that table and finds nothing. Its object
 // (company-do.ts trashOn) answers as a wiped one, with its data inside.
 // What is outside ends as with a real delete (companies.ts): ads, wallet,
-// own domains, email domain, Stripe, social accounts, triggers, calls. The
+// own domains, email domain, Stripe, social accounts, calls. The
 // phone and bought domains went before (mcp/delete-keeps.ts).
 // - Its own domains are free at once; its slug is held for it for a year
 //   (slug-hold.ts), so nobody else gets its mail or hosts and a restore
@@ -72,13 +72,12 @@ export async function trashedCompanies(db: D1Database, userId: string, now = Dat
 /** What a restore doesn't bring back, as far as this company has it. */
 export async function notBack(db: D1Database, companyId: string): Promise<string[]> {
   const of = async (sql: string) => ((await db.prepare(sql).bind(companyId).all<{ x: string }>()).results ?? []).map((r) => r.x);
-  const [hosts, mail, social, stripe, ads, triggers, repos, payer, users] = await Promise.all([
+  const [hosts, mail, social, stripe, ads, repos, payer, users] = await Promise.all([
     of(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`),
     of(`SELECT domain AS x FROM mail_domain WHERE company_id = ? ORDER BY domain`),
     of(`SELECT network AS x FROM social_account WHERE company_id = ? LIMIT 1`),
     of(`SELECT account_id AS x FROM stripe_account WHERE company_id = ?1 AND mode = 'live' UNION ALL SELECT account_id FROM stripe_shared_company WHERE company_id = ?1 AND ended_at IS NULL`),
     of(`SELECT id AS x FROM ad_campaign WHERE company_id = ? AND status IN ('approved', 'launching', 'active', 'paused') LIMIT 1`),
-    of(`SELECT event AS x FROM routine_trigger WHERE company_id = ? LIMIT 1`),
     of(`SELECT name AS x FROM company_repo WHERE company_id = ? LIMIT 1`),
     of(`SELECT user_id AS x FROM company_payer WHERE company_id = ? AND ended_at IS NULL`),
     // The ones its apps added for their users (app-user-domains.ts)
@@ -91,7 +90,6 @@ export async function notBack(db: D1Database, companyId: string): Promise<string
     stripe.length ? "the Stripe connection: set up payments again (the money and history stay in Stripe)" : "",
     social.length ? "social accounts: connect them again" : "",
     ads.length ? "ads: they end for good" : "",
-    triggers.length ? "triggers for Claude routines: set them again" : "",
     repos.length ? "clone and push links of repos: make new ones" : "",
     payer.length ? "who pays for it: the owner again" : ""
   ].filter(Boolean);

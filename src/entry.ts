@@ -92,8 +92,6 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, seen: {
   }
   return (await late()).worker.fetch(request, env, ctx, began, fresh);
 }
-// A website's old sign-up forms (old-forms.ts): only for pages that may have one
-appEdge.saveOldForms = async (html, page) => (await late()).saveOldForms(html, page);
 // Open Access (app-open-gate.ts): the 402, an agent's top-up and the pages under /.firmkit/
 appEdge.openHooks = { refused: async (env, a) => (await late()).openHooks.refused(env, a), autoPay: async (env, a) => (await late()).openHooks.autoPay(env, a) };
 appEdge.openPages = async (request, env, ctx, target, rec) => (await late()).openPages(request, env, ctx, target, rec);

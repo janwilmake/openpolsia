@@ -13,6 +13,3 @@ export const closedLine = (companyName: string): string => `Only ${companyName}'
 /** Why it can't be turned on: the company sells through its owner's own
  *  Stripe account, which the owner's other companies read too */
 export const SHARING_FIRST = "Move this company to its own Stripe account first (setupPayments with own): its payments run on its owner's account, which their other companies read too.";
-
-/** A routine trigger's status while its events wait for it (routine-triggers.ts) */
-export const ROUTINE_WAIT = "waiting: this company takes only its own organisation's AI";

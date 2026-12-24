@@ -34,8 +34,8 @@ export const CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
  *  (team invites) is listed without those actions. */
 export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest", "wallet", "walletSettings", "topUpLink", "setWalletCap", "autoRecharge", "confirmAction", "listInvites",
   // A key or password the founder pastes, also on our own page (OpenAI's
-  // plugin guidelines 4.2b); setRoutineTrigger's link takes a token
-  "uploadSecretLink", "setRoutineTrigger",
+  // plugin guidelines 4.2b)
+  "uploadSecretLink",
   // A page that shows a token for the whole account
   "connectionToken",
   // Digital goods and services sold, and credit for them (5.1): ads
@@ -130,7 +130,7 @@ const isChatGptDocument = (clientId: string): boolean => /^https:\/\/chatgpt\.co
  *  the page and something else at Allow. */
 export const allowPageIsChatGpt = (client: { client_id: string; client_name: string; kind: "dcr" | "cimd" }): boolean => isChatGptDocument(client.client_id) || (client.kind === "dcr" && isChatGptClient(client));
 
-const KEY_TOOLS = ["uploadSecretLink", "setRoutineTrigger", "connectSocial", "socialLink", "inviteSocial", "connectionToken"];
+const KEY_TOOLS = ["uploadSecretLink", "connectSocial", "socialLink", "inviteSocial", "connectionToken"];
 const BUY_TOOLS = ["checkDomain", "domains", "phoneNumber", "phone", "phoneCompliance", "ads", "adCampaign", "adBalance", "decideCard"];
 
 /** A ChatGPT connection's answer for a call it may not make (chatGptHides). */
