@@ -14,6 +14,7 @@ import { decideCard } from "../src/platform/cards";
 import { saveSecret } from "../src/platform/secrets";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { fakeCompany, deleteForGood } from "./app-fakes";
+import { RUNTIMES, type RuntimeRegistry } from "../src/capabilities/hosting/runtimes/index";
 
 let passed = 0;
 let failed = 0;
@@ -42,8 +43,8 @@ export class App extends DurableObject {
 
 /** A paid company with the app "booking" (class App) live and a preview,
  *  each database with two sign-ups. */
-async function setup(files: Record<string, string> = {}) {
-  const c = fakeCompany();
+async function setup(files: Record<string, string> = {}, runtimes?: RuntimeRegistry) {
+  const c = fakeCompany({ runtimes });
   c.write("apps/booking/index.js", APP);
   for (const [p, content] of Object.entries(files)) c.write(`apps/booking/${p}`, content);
   const out = await c.apps.deploy({ name: "booking", goLive: true }, "acme");
@@ -472,7 +473,8 @@ await test("restore with full-text tables (fts5, and over an external content ta
 });
 
 await test("a restore point with full-text tables, the app rolled back to a version on runtime r35 since: the restore fails and changes nothing (r35 would lose the rowids), saying to deploy again; back on r36 it restores", async () => {
-  const c = await setup();
+  // (r35 as it ran before it was marked insecure: its versions now run on the current one)
+  const c = await setup({}, { ...RUNTIMES, insecure: {} });
   try {
     c.write(
       "apps/booking/scripts/fts.sql",

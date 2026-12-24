@@ -37,6 +37,7 @@ import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { MCP_UPLOAD_BYTES_PER_DAY, capDay } from "../src/platform/caps";
 import { FILE_FREE_BYTES, MAX_FILE_BYTES, R2_PUT_MAX_BYTES, ScopedFiles, forgetBlocked } from "../src/capabilities/files/files";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
+import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -1471,10 +1472,11 @@ await test("env.FILES.uploadUrl: a link nobody confirmed is indexed and billed b
   }
 });
 
-await test("the runtime: r43's env.FILES passes uploadUrl and confirm on (counted as file operations), and is the current one", () => {
-  const r43 = readFileSync(join(ROOT, "src/capabilities/hosting/runtimes/r43.js"), "utf8");
-  assert.match(r43, /uploadUrl: wrap\("uploadUrl"\), confirm: wrap\("confirm"\)/);
-  assert.match(readFileSync(join(ROOT, "src/capabilities/hosting/app-runtime.ts"), "utf8"), /RUNTIME_VERSION = "r43"/);
+await test("the runtime: r43's env.FILES passes uploadUrl and confirm on (counted as file operations), and so does the current one", () => {
+  for (const r of ["r43", RUNTIME_VERSION]) {
+    const src = readFileSync(join(ROOT, `src/capabilities/hosting/runtimes/${r}.js`), "utf8");
+    assert.match(src, /uploadUrl: wrap\("uploadUrl"\), confirm: wrap\("confirm"\)/, r);
+  }
 });
 
 // ---------- The drop zone's view in a real browser ----------
