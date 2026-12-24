@@ -32,6 +32,8 @@ Not in the EU: the old platform D1, a backup since step 3 (Western Europe, delet
 - **Copies of the switch**: 30 s per isolate. The page and the chat wait for `/phone/changed` to the company's object (MCP tools, apps' AI), which forgets its copy, so the retry right after the yes goes through. Other isolates (the phone hook) within 30 s. A missing company id (an object that never stored it) reads as not known: refused.
 - **Stored**: `company.outside_eu_at` and `outside_eu_by` (migration 0197, apply by hand before deploy; until then every EU company reads as off), through the trash, a restore and a move. Each change in the company's activity (`company.outsideEu`). The company page shows it in one row.
 
+The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU company's name on /dashboard, its page's header and the header of /billing?company=<slug>, to `/security#eu`; /billing's company picker says " · EU" in the option.
+
 ## Routing
 
 - **D1** `company.region` (NULL default, `'eu'`) and `company.region_moving_at` (migration 0188). Kept through the trash (the row's JSON) and restore.

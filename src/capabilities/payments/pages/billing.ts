@@ -9,7 +9,9 @@
 // The founder's money (finances.ts) on the same page: every company they
 // own (/billing), or one (/billing?company=<slug>), with ?month= for the
 // charts' month, and
-// the history as CSV (/billing?csv=1, with &company= for one).
+// the history as CSV (/billing?csv=1, with &company= for one). A company
+// stored in the EU has the EU mark (eu-mark.ts): " · EU" in the picker, the
+// mark in its page's header.
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS } from "../../../mcp/pages/mcp-secret";
@@ -25,6 +27,7 @@ import { companyPath } from "../../../platform/company-path";
 import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, type ChartLinks } from "./daily-chart";
 import { PICTURE_IMG_SRC } from "../../../platform/picture";
 import { CHEVRON, PROMPT_MENU_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, promptMenu } from "../../../platform/pages/routines-button";
+import { EU_MARK_CSS, euMark } from "../../../platform/pages/eu-mark";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
  *  Checkout or its billing portal (a 303). */
@@ -174,7 +177,7 @@ footer a{color:var(--muted);text-underline-offset:2px}
   td.w{white-space:normal}
   table.co td:nth-child(2),table.co th:nth-child(2){display:none}
 }
-@media (max-width:380px){.stats,.stats.two,.stats.four{grid-template-columns:1fr}}${DAILY_CHART_CSS}
+@media (max-width:380px){.stats,.stats.two,.stats.four{grid-template-columns:1fr}}${DAILY_CHART_CSS}${EU_MARK_CSS}
 ${PROMPT_MENU_CSS}`;
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
@@ -237,6 +240,8 @@ export interface BillingV3View {
   fin?: Finances;
   /** This month per day and company: paid, sold (daily-costs.ts) */
   daily?: DailyCharts | null;
+  /** The ids of their companies stored in the EU (eu-mark.ts) */
+  eu?: string[];
   now?: number;
 }
 
@@ -293,7 +298,7 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
   return shell(
     `Billing — ${brand.name}`,
     `<div class="head"><h1>Billing</h1></div>
-${v.fin ? companyBar(v.fin) : ""}
+${v.fin ? companyBar(v.fin, v.eu) : ""}
 ${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}${v.fin ? alertsHTML(v.fin) : ""}
 ${summary}
 ${dailyChartsHTML(v.daily, chartLinks(null))}
@@ -359,14 +364,14 @@ const th = (cols: string[]) => `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>
 /** The earliest next charge of recurring items (fees only) */
 const nextOf = (items: Recurring[]) => items.filter((r) => r.counted && r.next).sort((a, b) => (a.next! < b.next! ? -1 : a.next! > b.next! ? 1 : 0))[0] ?? null;
 
-/** All, then each company the founder owns: links (no script). */
-/** The company: on /billing a picker (all companies, or one: its page);
+/** The company: on /billing a picker (all companies, or one: its page),
+ *  " · EU" after a company stored in the EU (eu: their ids);
  *  on a company's page its name, × back to all. */
-function companyBar(f: Finances): string {
+function companyBar(f: Finances, eu?: string[]): string {
   if (f.company) return `<div class="cos"><span class="co"><span>${escapeHtml(f.company.name)}</span><a href="/billing" aria-label="All companies" title="All companies">×</a></span></div>`;
   if (!f.companies.length) return "";
   const sorted = [...f.companies].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || (a.slug < b.slug ? -1 : 1));
-  return `<form class="cos" method="get" action="/billing"><select name="company" aria-label="Company"><option value="" selected>All companies</option>${sorted.map((c) => `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.name)}${c.paidBy ? ` (${escapeHtml(c.paidBy)} pays)` : ""}</option>`).join("")}</select><noscript><button type="submit" class="sec sm">Go</button></noscript></form>
+  return `<form class="cos" method="get" action="/billing"><select name="company" aria-label="Company"><option value="" selected>All companies</option>${sorted.map((c) => `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.name)}${eu?.includes(c.id) ? " · EU" : ""}${c.paidBy ? ` (${escapeHtml(c.paidBy)} pays)` : ""}</option>`).join("")}</select><noscript><button type="submit" class="sec sm">Go</button></noscript></form>
 <script>${COMPANY_PICK_SCRIPT}</script>`;
 }
 
@@ -459,6 +464,8 @@ function historyHTML(f: Finances, now = Date.now()): string {
  *  wallet's controls are the account's: on /billing. */
 export interface BillingCompanyView {
   email: string;
+  /** The ids of their companies stored in the EU (eu-mark.ts) */
+  eu?: string[];
   /** What waits on /approvals (the menu) */
   approvals: number;
   /** the founder's name and Google picture, for the menu */
@@ -491,8 +498,8 @@ export function billingCompanyHTML(v: BillingCompanyView, brand: Brand = DEFAULT
 </section>`;
   return shell(
     `Billing: ${c.name} — ${brand.name}`,
-    `<div class="head"><h1>${escapeHtml(c.name)}</h1><p class="muted"><a href="/billing">All companies</a></p></div>
-${companyBar(f)}
+    `<div class="head"><h1>${escapeHtml(c.name)}${euMark(v.eu?.includes(c.id))}</h1><p class="muted"><a href="/billing">All companies</a></p></div>
+${companyBar(f, v.eu)}
 ${alertsHTML(f)}
 ${summary}
 ${dailyChartsHTML(v.daily, chartLinks(c))}
