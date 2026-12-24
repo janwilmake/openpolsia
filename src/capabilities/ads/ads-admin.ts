@@ -25,7 +25,8 @@
 // settle wait; purge deletes a closed campaign's row (test clean-up).
 import { adminEmails, escapeHtml, type Env } from "../../platform/types";
 import type { Auth } from "../../platform/auth";
-import { sha256Hex, b64url } from "../../platform/encode";
+import { sha256Hex } from "../../platform/encode";
+import { issueToken, oneTimeHash, takeToken } from "../../platform/one-time";
 import { ADS, AD_NETWORKS, type AdNetworkId } from "./ads-const";
 import type { AdsEnv } from "./ad-network";
 import {
@@ -344,11 +345,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     if (!o.ready(e)) return json({ error: `${o.label}: its app keys first` }, 400);
     const origin = o.origins.includes(url.origin) ? url.origin : o.origins[o.origins.length - 1];
     const redirect = origin + o.callback;
-    const state = b64url(crypto.getRandomValues(new Uint8Array(32)));
-    await env.DB.prepare(`DELETE FROM ad_oauth_state WHERE expires_at < ?`).bind(Date.now()).run();
-    await env.DB.prepare(`INSERT INTO ad_oauth_state (state_hash, network, user_id, redirect_uri, expires_at) VALUES (?, ?, ?, ?, ?)`)
-      .bind(await sha256Hex("ads-oauth:" + state), connect[1], actor.userId, redirect, Date.now() + STATE_MS)
-      .run();
+    const state = await issueToken(env.DB, "ads-oauth", { user: actor.userId, payload: { network: connect[1], redirect } }, STATE_MS);
     const to = o.authorize(e, redirect, state);
     if (actor.label.startsWith("token:")) return json({ url: to, note: `Open it in a browser signed in to ${origin} as this admin, within 10 minutes.` });
     return Response.redirect(to, 302);
@@ -371,16 +368,14 @@ export async function handleAdsOAuthCallback(request: Request, env: Env, url: UR
   const o = OAUTH[network];
   if (request.method !== "GET") return page("Not here", "Open it in your browser.", 405);
   if (!o.origins.includes(url.origin)) return page("Not here", "Wrong address.", 404);
-  const state = url.searchParams.get("state") || "";
-  const row = state
-    ? await env.DB.prepare(`DELETE FROM ad_oauth_state WHERE state_hash = ? AND network = ? RETURNING user_id, redirect_uri, expires_at`)
-        .bind(await sha256Hex("ads-oauth:" + state), network)
-        .first<{ user_id: string; redirect_uri: string; expires_at: number }>()
-    : null;
-  if (!row || row.expires_at < Date.now() || row.redirect_uri !== url.origin + o.callback) return page("Link expired", `Start again from the admin (connect ${o.label}).`, 400);
+  // Only the signed-in admin who started it can use (and so burn) the state
   const session = await auth.api.getSession({ headers: request.headers });
   const email = (session?.user?.email || "").toLowerCase();
-  if (!session || session.user.id !== row.user_id || !adminEmails(env).includes(email)) return page("Not allowed", "Sign in as the admin who started this, then start again.", 403);
+  if (!session || !adminEmails(env).includes(email)) return page("Not allowed", "Sign in as the admin who started this, then start again.", 403);
+  const state = url.searchParams.get("state") || "";
+  const taken = state ? await takeToken<{ network: string; redirect: string }>(env.DB, "ads-oauth", await oneTimeHash("ads-oauth", state), { user: session.user.id }) : null;
+  const row = taken && taken.payload.network === network ? { redirect_uri: taken.payload.redirect } : null;
+  if (!row || row.redirect_uri !== url.origin + o.callback) return page("Link expired", `Start again from the admin (connect ${o.label}).`, 400);
   const err = url.searchParams.get("error");
   const code = url.searchParams.get("code") || "";
   if (err || !code) return page("Not connected", `${o.label} said: ${String(err || "no code").slice(0, 100)}`, 400);

@@ -125,8 +125,8 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     return signInRedirect(request, p);
   }
   const now = Date.now();
-  const link = await liveDeleteLink(env.DB, token, now);
-  if (!link || link.user_id !== session.user.id) return pageOf("Link expired", "This link was used, expired, is for another account or doesn't exist. Ask for a new one on your account page (/account).", 410);
+  const link = { user_id: session.user.id };
+  if (!(await liveDeleteLink(env.DB, token, link.user_id, now))) return pageOf("Link expired", "This link was used, expired, is for another account or doesn't exist. Ask for a new one on your account page (/account).", 410);
   const plan = await deletionPlan(env, link.user_id);
   if (!plan) return pageOf("Already gone", "This account was deleted already.", 410);
   const view = (wrongEmail = false) =>

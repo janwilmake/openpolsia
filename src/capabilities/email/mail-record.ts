@@ -533,10 +533,3 @@ export async function mailRecordOf(sql: any, dmarc = hasDmarc, now = Date.now())
     days: sql.exec(`SELECT day, domain, kind, ${COUNTS.join(", ")} FROM mail_day WHERE day >= ? ORDER BY day DESC, domain, kind`, dayOf(now - 13 * DAY_MS)).toArray()
   };
 }
-
-/** D1 rows past their 90 days (the daily cron). */
-export async function pruneMailRecord(db: D1Database, now = Date.now()): Promise<void> {
-  const until = dayOf(now - MAIL_RECORD.keepDays * DAY_MS);
-  await db.prepare(`DELETE FROM mail_record_day WHERE day < ?`).bind(until).run();
-  await db.prepare(`DELETE FROM mail_record_step WHERE updated_at < ?`).bind(until).run();
-}

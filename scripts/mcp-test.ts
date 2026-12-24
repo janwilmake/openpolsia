@@ -129,6 +129,7 @@
 // ref on the grant; a weird ref dropped, other queries and the other brand
 // refused; a grant without one takes the first /mcp?ref=); Glama's
 // /.well-known/glama.json.
+import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -141,7 +142,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import worker from "../src/worker";
-import { pruneSessions } from "../src/platform/auth";
 import { shellLoader } from "./bash-fakes";
 import { setPaid } from "./paid-fixture";
 import { fakeCompany } from "./app-fakes";
@@ -164,7 +164,7 @@ import { UNIPILE_URI } from "../src/capabilities/social/unipile-app";
 import { SIGN_UP, SOCIAL_URI } from "../src/capabilities/social/social-app";
 import { DOMAIN_URI } from "../src/mcp/domain-app";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
-import { receiveSecret, readCapped, pruneMcpSecretLinks, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
+import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { instructionsHTML, safeLink, MAX_INSTRUCTIONS } from "../src/mcp/pages/secret-instructions";
 import { SECRET_PAGE_HEADERS, secretFormHTML } from "../src/mcp/pages/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
@@ -203,7 +203,7 @@ import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRo
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, APPROVALS_URI as LATEST_APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES, readAppResource } from "../src/mcp/mcp-apps";
 import { askApproval, stripeCardActions, appRuleCard } from "../src/capabilities/payments/stripe-tools";
-import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, linkCardDecision } from "../src/capabilities/payments/stripe-approval-link";
+import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, linkCardDecision } from "../src/capabilities/payments/stripe-approval-link";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
 import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -320,6 +320,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"
 main.exec(readFileSync(join(ROOT, "migrations/0173_secret_link_instructions.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0076_mcp_token_link.sql"), "utf8"));
+// One-time links (one-time.ts: connectionToken's link, the wallet's confirm links)
+main.exec(readFileSync(join(ROOT, "migrations/0201_one_time.sql"), "utf8"));
 // The store a connection came from (?ref= on the MCP address)
 main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"));
 // Which clients load the skills (mcp-skill-use.ts)
@@ -3229,7 +3231,7 @@ await test("uploadSecretLink instructions: the AI's steps above the paste field,
 
   // The daily cron takes them with their links
   main.prepare(`UPDATE mcp_secret_link_instructions SET expires_at = 1`).run();
-  await pruneMcpSecretLinks(d1(main));
+  await pruneRetention(d1(main), Date.now(), ["mcp_secret_link", "mcp_secret_link_instructions"]);
   assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_secret_link_instructions`)[0].n, 0);
 });
 
@@ -3885,14 +3887,14 @@ await test("an eval run's token (admin API) stays on its eval company: no switch
   assert.equal((await rpc(token, ping, { "mcp-session-id": s })).status, 401, "revoked with its company");
 });
 
-await test("pruneSessions: sign-in sessions a week past their end are deleted, others stay", async () => {
+await test("retention: sign-in sessions a week past their end are deleted, others stay", async () => {
   const day = 86400_000;
   const add = (id: string, endsIn: number) =>
     main.prepare(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId) VALUES (?, ?, ?, ?, ?, 'u1')`).run(id, new Date(Date.now() + endsIn).toISOString(), "tok_" + id, now, now);
   add("ps_old", -8 * day);
   add("ps_recent", -2 * day);
   add("ps_live", 3 * day);
-  const n = await pruneSessions(DB);
+  const n = await pruneRetention(DB, Date.now(), ["session"]);
   const left = (main.prepare(`SELECT id FROM session WHERE id LIKE 'ps_%' ORDER BY id`).all() as any[]).map((r) => r.id);
   assert.deepEqual(left, ["ps_live", "ps_recent"]);
   assert.ok(n >= 1);
@@ -7102,10 +7104,10 @@ await test("a live Stripe card made by askApproval (the AI's key): decideCard ov
     // The cron drops links a day after they end
     const before = q(`SELECT COUNT(*) AS n FROM stripe_approval_link`)[0].n;
     assert.ok(before > 0);
-    await pruneApprovalLinks(DB);
+    await pruneRetention(DB, Date.now(), ["stripe_approval_link"]);
     assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_approval_link`)[0].n, before, "fresh links stay");
     main.prepare(`UPDATE stripe_approval_link SET expires_at = 1`).run();
-    await pruneApprovalLinks(DB);
+    await pruneRetention(DB, Date.now(), ["stripe_approval_link"]);
     assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_approval_link`)[0].n, 0);
     clearCards();
   });

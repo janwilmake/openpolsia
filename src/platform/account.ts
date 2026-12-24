@@ -54,6 +54,7 @@ import { teamLinksOff, teamShrank } from "./team-shrank";
 import { reserveDailyLimit } from "./caps";
 import { fileIndex } from "../capabilities/files/file-index";
 import { b64url, sha256Hex } from "./encode";
+import { issueToken, oneTimeHash, peekToken, releaseToken, takeToken } from "./one-time";
 import { alertOwner } from "./owner-alert";
 import { brandOf, type Brand } from "./brand";
 import { deleteCompanyEverything } from "./companies";
@@ -472,6 +473,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       on: await rows(db, `SELECT on_at, off_at, agreed FROM confirm_in_chat WHERE user_id = ? ORDER BY id`, userId),
       asked: await rows(db, `SELECT created_at, shown, used_at FROM confirm_chat_code WHERE user_id = ? ORDER BY created_at`, userId)
     },
+    // Their one-time links and sign-in states (one-time.ts): what each was for, never its hash
+    oneTimeLinks: await rows(db, `SELECT kind, company_id, payload, created_at, expires_at, used_at FROM one_time WHERE user_id = ? ORDER BY created_at`, userId),
     companies,
     // Deleted in the last 7 days: restore one to have its data here (company-trash.ts)
     deletedCompanies: await rows(db, `SELECT name, deleted_at, purge_at FROM company_trash WHERE user_id = ? ORDER BY deleted_at`, userId),
@@ -561,7 +564,7 @@ export async function handleExportDownload(request: Request, env: Env, url: URL,
   });
 }
 
-/** Expired exports and delete links: gone (daily). */
+/** Expired exports: gone, their files first (daily). */
 export async function pruneAccountLinks(env: Env, now = Date.now()): Promise<number> {
   const old = await rows<{ token_hash: string; r2_key: string }>(env.DB, `SELECT token_hash, r2_key FROM account_export WHERE expires_at <= ? LIMIT 200`, now);
   for (const r of old) {
@@ -570,7 +573,6 @@ export async function pruneAccountLinks(env: Env, now = Date.now()): Promise<num
     if (env.FILES && !(await Promise.all(filesEverywhere(env.FILES).map((b) => b.delete(r.r2_key))).then(() => true, () => false))) continue;
     await env.DB.prepare(`DELETE FROM account_export WHERE token_hash = ?`).bind(r.token_hash).run();
   }
-  await tryRun(env.DB, `DELETE FROM account_delete_link WHERE expires_at <= ?`, now - 86400_000);
   return old.length;
 }
 
@@ -584,9 +586,7 @@ export async function requestDeleteLink(env: Env, userId: string, origin: string
   if (!env.RESEND_API_KEY) return { ok: false, error: "Email isn't available right now. Try again later." };
   if (!(await reserveDailyLimit(db, `account_delete_link:${userId}`, DELETE_LINKS_PER_DAY))) return { ok: false, error: `Limit: ${DELETE_LINKS_PER_DAY} delete links a day. Try again tomorrow (UTC).` };
   if (!(await reserveDailyLimit(db, "account_email", ACCOUNT_EMAILS_PER_DAY))) return { ok: false, error: "Too many requests today. Try again tomorrow." };
-  const token = randomToken("opad_");
-  const hash = await hashOf("delete", token);
-  await db.prepare(`INSERT INTO account_delete_link (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`).bind(hash, userId, nowIso(now), now + DELETE_LINK_TTL_MS).run();
+  const token = await issueToken(db, "account-delete", { user: userId }, DELETE_LINK_TTL_MS, "opad_", now);
   const brand = brandOf(u.brand);
   const minutes = DELETE_LINK_TTL_MS / 60_000;
   const sent = await sendPlatformEmail(env.RESEND_API_KEY, {
@@ -597,10 +597,8 @@ export async function requestDeleteLink(env: Env, userId: string, origin: string
     brand,
     textIsData: true
   });
-  if (!sent) {
-    await db.prepare(`DELETE FROM account_delete_link WHERE token_hash = ?`).bind(hash).run();
-    return { ok: false, error: "The email didn't go out. Try again in a few minutes." };
-  }
+  // (a link that didn't go out: nobody has it, it ends on its own)
+  if (!sent) return { ok: false, error: "The email didn't go out. Try again in a few minutes." };
   const plan = await deletionPlan(env, userId);
   return {
     ok: true,
@@ -610,29 +608,22 @@ export async function requestDeleteLink(env: Env, userId: string, origin: string
   };
 }
 
-/** The link's row if it is live (not used, not expired). */
-async function liveDeleteLink(db: D1Database, token: string, now: number): Promise<{ user_id: string } | null> {
-  if (!DELETE_TOKEN.test(token)) return null;
-  return db.prepare(`SELECT user_id FROM account_delete_link WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`).bind(await hashOf("delete", token), now).first<{ user_id: string }>();
+/** The link if it is live for this user (theirs, not used, not expired). */
+export async function liveDeleteLink(db: D1Database, token: string, userId: string, now: number): Promise<boolean> {
+  return DELETE_TOKEN.test(token) && !!(await peekToken(db, "account-delete", await oneTimeHash("account-delete", token), { user: userId }, now));
 }
 
 /** Uses the link (once): true when this call took it. */
-async function useDeleteLink(db: D1Database, token: string, userId: string, now: number): Promise<boolean> {
-  const r = await db
-    .prepare(`UPDATE account_delete_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING user_id`)
-    .bind(now, await hashOf("delete", token), userId)
-    .first();
-  return !!r;
+export async function useDeleteLink(db: D1Database, token: string, userId: string, now: number): Promise<boolean> {
+  return !!(await takeToken(db, "account-delete", await oneTimeHash("account-delete", token), { user: userId }, now));
 }
 
 export const sameEmail = (typed: string, email: string) => typed.trim().toLowerCase() === email.trim().toLowerCase();
 
 /** A used link back to usable (the deletion changed nothing: Stripe didn't answer). */
 export async function releaseDeleteLink(db: D1Database, token: string, userId: string): Promise<void> {
-  await db.prepare(`UPDATE account_delete_link SET used_at = NULL WHERE token_hash = ? AND user_id = ?`).bind(await hashOf("delete", token), userId).run();
+  await releaseToken(db, "account-delete", await oneTimeHash("account-delete", token), userId);
 }
-
-export { liveDeleteLink, useDeleteLink };
 
 // ---------- Deleting ----------
 
@@ -778,8 +769,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM mcp_secret_link WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_code WHERE user_id = ?`,
     `DELETE FROM company_delete_code WHERE user_id = ?`,
-    `DELETE FROM mcp_token_link WHERE user_id = ?`,
-    `DELETE FROM wallet_confirm_link WHERE user_id = ?`,
+    // Their one-time links and sign-in states (one-time.ts)
+    `DELETE FROM one_time WHERE user_id = ?`,
     // (that they had the free allowance's email: company-do.ts budgetAlert)
     `DELETE FROM alert_log WHERE kind LIKE 'free_used:' || ? || ':%'`,
     `DELETE FROM stripe_approval_link WHERE user_id = ?`,
@@ -825,11 +816,9 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `UPDATE social_personal_post SET asked_by = NULL WHERE asked_by = ?`,
     `UPDATE social_personal_post SET approved_by = NULL WHERE approved_by = ?`,
     `DELETE FROM domain_oauth_state WHERE user_id = ?`,
-    `DELETE FROM ad_oauth_state WHERE user_id = ?`,
     `DELETE FROM wallet WHERE user_id = ?`,
     `DELETE FROM account_secret WHERE user_id = ?`,
     `DELETE FROM account_secret_retired WHERE user_id = ?`,
-    `DELETE FROM account_delete_link WHERE user_id = ?`,
     // Where they placed companies (company-tree.ts): their own structure
     `DELETE FROM company_parent WHERE user_id = ?`,
     // What they paid for others' companies stays with those (payer.ts), not who

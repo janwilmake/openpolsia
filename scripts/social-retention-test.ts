@@ -25,6 +25,7 @@
 //   secret, another algorithm) deletes nothing; Meta's deletes the user's
 //   accounts, writes the forget down before answering, answers {url,
 //   confirmation_code}, and the status page knows the code.
+import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -45,7 +46,6 @@ import {
   backfillSocialData,
   forgetAllSocialData,
   forgetBackoffMs,
-  pruneExpiredChoices,
   pruneSocialData,
   sweepSocialForgets
 } from "../src/capabilities/social/social-retention";
@@ -263,7 +263,7 @@ await test("account choices (a Page, a board, a location) past their time go; on
   add("fb-old", "facebook", T - 1);
   add("pin-open", "pinterest", T + 600_000);
   add("li-old", "linkedin_page", T - 1);
-  await pruneExpiredChoices(DB, T);
+  await pruneRetention(DB, T, ["social_page_choice"]);
   assert.deepEqual(q("SELECT id FROM social_page_choice ORDER BY id").map((r) => r.id), ["li-old", "pin-open"]);
   main.exec("DELETE FROM social_page_choice");
 });

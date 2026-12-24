@@ -1099,13 +1099,6 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
   await disconnectCompanyUnipile(env, companyId).catch(() => {});
 }
 
-/** The daily cron: links a day after they expired, and sign-ins that expired. */
-export async function pruneSocialLinks(db: D1Database): Promise<void> {
-  await db.prepare(`DELETE FROM social_connect_link WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
-  await db.prepare(`DELETE FROM social_oauth_state WHERE expires_at < ?`).bind(Date.now()).run();
-  await db.prepare(`DELETE FROM social_invite WHERE expires_at < ?`).bind(Date.now() - 86400_000).run().catch(() => {});
-}
-
 /** The sealed name of a LinkedIn sign-in waiting for the founder's Page */
 export const LINKEDIN_CHOICE_NAME = "social:linkedin_page:choice";
 export interface LinkedInChoice {

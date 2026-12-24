@@ -909,7 +909,7 @@ await test("a later sign-in of the same address opens the same account, by Googl
   const signed: any = await auth.api.magicLinkVerify({ query: { token: link }, headers: new Headers(), returnHeaders: true });
   assert.equal(signed.response.user.id, ed);
   // A passkey, a token or another sign-in way can't have been left there
-  for (const t of ["account_passkey", "mcp_token_link", "account_secret", "confirm_in_chat"]) assert.equal(q(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id IN (?, ?)`, gina, ed)[0].n, 0, t);
+  for (const t of ["account_passkey", "one_time", "account_secret", "confirm_in_chat"]) assert.equal(q(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id IN (?, ?)`, gina, ed)[0].n, 0, t);
   // Signed in, their own connection is an ordinary one
   assert.equal((await tool(connect(gina).token, "createCompany", {})).data.error.includes("Not with this connection"), false);
 });

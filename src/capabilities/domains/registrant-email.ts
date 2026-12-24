@@ -42,8 +42,6 @@ export const ASK_AGAIN_MS = 5 * 60_000;
 /** Emails a UTC day: per mailbox (addressKey), per IP (the page only: an AI's
  *  IP isn't the person's), per company, per buyer (companies are free), and in all */
 export const CONFIRM_LIMITS = { address: 5, ip: 20, company: 10, user: 20, all: 500 } as const;
-/** A link nobody clicked is deleted this long after it ended */
-const KEEP_UNUSED_MS = 7 * 86400_000;
 
 const ALL_KEY = "domain_confirm_email";
 
@@ -256,9 +254,4 @@ export async function handleRegistrantConfirm(request: Request, env: Pick<Env, "
     // The client can't open the buyer's page. (confirmed=1: it offers this address, not other details saved before)
     ...(row.client ? {} : { link: { label: `Buy ${row.domain}`, href: companyPath(row, `domains?buy=${encodeURIComponent(row.domain)}&years=${row.years}&confirmed=1`) } })
   });
-}
-
-/** Daily (cron): links nobody clicked, some days after they ended. */
-export async function pruneRegistrantLinks(db: D1Database, now = Date.now()): Promise<void> {
-  await db.prepare(`DELETE FROM registrant_email_link WHERE confirmed_at IS NULL AND expires_at < ?`).bind(now - KEEP_UNUSED_MS).run();
 }

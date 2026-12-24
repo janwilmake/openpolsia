@@ -18,6 +18,7 @@
 // deleted, without the privacy contact, then pruned.
 // The real worker (src/worker.ts) with D1 on Node's SQLite and a fake
 // company DO, as in subprocessors-test.ts.
+import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -25,7 +26,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { companyInfoTools } from "../src/mcp/tools/company";
-import { DPA_ACTION, DPA_KEPT_DAYS, dpaCopyHTML, dpaText, dpaVersionOf, isoOfDay, lastDpa, pruneDpa, retireDpa } from "../src/platform/company-dpa";
+import { DPA_ACTION, DPA_KEPT_DAYS, dpaCopyHTML, dpaText, dpaVersionOf, isoOfDay, lastDpa, retireDpa } from "../src/platform/company-dpa";
 import { forgetAudit } from "../src/platform/audit";
 import { BV, BV_ALL_FROM, W, day } from "../src/platform/entity";
 import { argsSummary } from "../src/mcp/mcp";
@@ -320,9 +321,9 @@ await test("the company deleted: the acceptances stay 7 years (proof of the cont
   assert.equal(kept.length, 2);
   assert.ok(kept.every((r) => r.deleted_at && r.contact_email === null && r.legal_name && r.dpa_version && r.accepted_at));
   assert.equal(await lastDpa(DB, "c1"), null, "no longer the company's");
-  await pruneDpa(DB, Date.now() + 365 * DAY);
+  await pruneRetention(DB, Date.now() + 365 * DAY, ["company_dpa"]);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 2, "a year on: kept");
-  await pruneDpa(DB, Date.now() + (DPA_KEPT_DAYS + 1) * DAY);
+  await pruneRetention(DB, Date.now() + (DPA_KEPT_DAYS + 1) * DAY, ["company_dpa"]);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 0, "after 7 years: gone");
 });
 

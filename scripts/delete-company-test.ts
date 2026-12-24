@@ -20,6 +20,7 @@
 // restore, a taken slug, a cut-off run, the purge, no restore from then on;
 // the email to the owner. The panel (mcp-apps/delete-company.html) on the real
 // tools, in Node and in Chrome.
+import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -56,7 +57,6 @@ import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
 import { completeTransfer } from "../src/platform/handover";
 import { saveSecret, seal } from "../src/platform/secrets";
 import { domainSalesTick, runDomainRenewals } from "../src/capabilities/domains/domain-sales";
-import { pruneDailyCaps } from "../src/platform/caps";
 import { sha256Hex } from "../src/platform/encode";
 import { fileObjects } from "./file-index-fakes";
 import { setPaid } from "./paid-fixture";
@@ -1291,7 +1291,7 @@ await test("two yeses at once: one delete, the other is told; a delete that stop
   assert.deepEqual(locks(w), [], "let go");
   // A row left by one that died: the daily prune leaves it, 5 minutes free it
   w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c3', 'delete x', ?)`, Date.now() - 60_000);
-  await pruneDailyCaps(w.env.DB);
+  await pruneRetention(w.env.DB, Date.now(), ["daily_cap"]);
   assert.equal((await w.click({}, "c3")).status, 409);
   age(w);
   assert.equal((await w.click({}, "c3")).status, 303);

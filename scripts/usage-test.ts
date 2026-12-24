@@ -5,6 +5,7 @@
 // Node's SQLite standing in for D1, and the limits by plan. The edge and
 // the AppHosts are tested in app-edge-test.ts and app-host-test.ts.
 // Run: npm run check:usage (scripts/check.mjs bundles this).
+import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -40,7 +41,7 @@ import { FILE_DAILY_OPS } from "../src/capabilities/files/files";
 import { FILE_OPS_PER_REQUEST } from "../src/capabilities/hosting/app-runtime";
 import { REPORTS, WINDOW_MS, WritePace } from "../src/platform/write-pace";
 import { budgetAlertText } from "../src/platform/budget-alert";
-import { mirrorDays, pruneUsageDays } from "../src/platform/usage-days";
+import { mirrorDays } from "../src/platform/usage-days";
 import { fakeCompany, sqlShim } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
 
@@ -456,7 +457,7 @@ await test("mirrorDays: each day of the month to company_usage_day, its cost as 
   near(days()[2].usd, 0.03 + 10 * USAGE_PRICES.requests, "today again");
   // Old rows go (70 days)
   db.prepare("INSERT INTO company_usage_day (company_id, day, cost_usd, items) VALUES ('c1', '2026-09-01', 1, '{}')").run();
-  await pruneUsageDays(d1, now);
+  await pruneRetention(d1, now, ["company_usage_day"]);
   assert.equal(days()[0].day, "2026-12-08", "September's day pruned, December's kept");
 });
 

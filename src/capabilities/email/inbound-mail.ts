@@ -1047,8 +1047,3 @@ async function resendInbound(request: Request, env: Env, waitUntil?: (p: Promise
   // Resend tries again; the companies that have it already are skipped
   return failed ? json({ error: "failed" }, 500) : json({ ok: true });
 }
-
-/** Daily: forget handled webhook ids after 7 days (Resend retries for about a day and a half). */
-export async function pruneInboundSeen(db: D1Database): Promise<void> {
-  await db.prepare(`DELETE FROM mail_inbound_seen WHERE created_at < ?`).bind(new Date(Date.now() - 7 * 86400000).toISOString()).run();
-}
