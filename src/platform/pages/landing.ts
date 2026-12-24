@@ -13,7 +13,7 @@ import { sitePage } from "../site-seo";
 import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { JOIN_FORM_CSS, JOIN_SCRIPT, PERSON_SCRIPT, SIGN_IN_WINDOW_CSS, homeForm, joinForm, signInWindow, stickyStart } from "./join";
+import { JOIN_FORM_CSS, JOIN_SCRIPT, PERSON_SCRIPT, SIGN_IN_WINDOW_CSS, fieldExamples, homeForm, joinForm, signInWindow, stickyStart } from "./join";
 import { withMicrosoft } from "./sign-in-choices";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
@@ -140,7 +140,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     english: lang === DEFAULT_LANG ? "" : `<span>${text("english")}</span>` };
   // Their website or social, sign in, then the interview by their own AI
   // (first-run.ts). Also back here to fix what a POST to /waitlist sent (form)
-  const phs = [`instagram.com/${s.phName}`, `linkedin.com/in/${s.phName}`, `tiktok.com/@${s.phName}`];
+  const phs = fieldExamples(lang);
   const field = { placeholder: phs[0], examples: phs, value: form?.url, error: form?.error };
   parts.joinForm = form?.door ? joinForm(lang, field) : homeForm(lang, field);
   parts.stickyStart = form ? "" : stickyStart(lang);

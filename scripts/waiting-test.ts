@@ -22,7 +22,7 @@ import { entryCounts, signupSources } from "../src/platform/signup-source";
 import { waitlistBlock } from "../src/platform/pages/landing";
 import { interviewCard } from "../src/platform/pages/interview-card";
 import { BRANDS } from "../src/platform/brand";
-import { LANGS, LANG_CODES } from "../src/platform/strings";
+import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
 
 setClock(true);
@@ -172,6 +172,8 @@ async function signIn(email: string, way: Way, next = "/dashboard", b = new Brow
   return { to: at(await other.post("/sign-in/link", fields)), b: other };
 }
 const idOf = (email: string) => q(`SELECT id FROM "user" WHERE email = ?`, email)[0]?.id as string;
+/** The field before the interview (first-run.ts askLink): this one given */
+const giveLink = (b: Browser, url = "shop.example") => b.post("/start/interview", { lang: "en", was: "", op_hp: "", url });
 const linksOf = (email: string): string[] => JSON.parse(q(`SELECT links FROM founder_intro WHERE user_id = ?`, idOf(email))[0]?.links ?? "[]");
 const contact = (email: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, idOf(email))[0];
 const to = (email: string, from = 0) => mails.slice(from).filter((m) => m.to === email && !/sign in/i.test(m.subject));
@@ -188,6 +190,9 @@ await test("the first sign-in of a new account goes to the interview (first-run.
     const email = `first-${way.replace(" ", "-")}@example.com`;
     const first = await signIn(email, way);
     assert.equal(first.to, "/start/interview", way);
+    // (no website or social yet: the field first, then the interview)
+    assert.ok(!plain(await (await first.b.get("/start/interview")).text()).includes(DASH), way);
+    await giveLink(first.b);
     assert.ok(plain(await (await first.b.get("/start/interview")).text()).includes(DASH), way);
     assert.equal((await signIn(email, way)).to, "/dashboard", way + ", again");
   }
@@ -219,7 +224,8 @@ await test("connecting an AI by an emailed link: the dashboard says to go back t
       assert.ok(html.includes(`<p class="notice">${line}</p>`) && !html.includes(LIST) && !html.includes("Get started") && html.includes("Use another account"), next);
       await waitlistTick(env, later(SETTLE_MS + 1000));
       assert.equal(contact(email), undefined);
-      assert.equal(to(email, m).length + to("admin@example.com", m).length, 0);
+      // (the admins' notes about others: the first test's links, given after their note)
+      assert.equal(to(email, m).length + to("admin@example.com", m).filter((x) => x.subject.includes(email)).length, 0);
       // Back in the AI app, signed in: on to the consent
       if (own === "1") assert.equal(at(await b.get("/sign-in?next=" + encodeURIComponent(next))), next);
       assert.equal((await signIn(email, way, next)).to, "/dashboard?own=" + own, "the second time too");
@@ -804,6 +810,62 @@ await test("the way in (unit) and the admins' 7-day count", async () => {
   assert.equal(entryOf("/dashboard", { way: "door-x".repeat(20) }), "signin-page", "too long: not a word");
   const counts = (await entryCounts(DB, 7))!;
   assert.ok(counts.find((c) => c.entry === "nav-signin")!.signups >= 1 && counts.some((c) => c.entry === "unknown"), "old accounts: unknown");
+});
+
+// ---------- Their website or social before the interview (first-run.ts askLink) ----------
+
+await test("a new account without a link (the nav's Sign in): the home page's field first, in every language; empty or an email address refused; its buttons wait; the link saved, then the interview, and the way in says so", async () => {
+  const { to, b } = await signIn("ask-nav@example.com", "google", "/dashboard", new Browser(), { way: "nav-signin" });
+  assert.equal(to, "/start/interview");
+  for (const lang of LANG_CODES) {
+    const html = plain(await (await b.req("/start/interview", { headers: { "accept-language": lang } })).text());
+    const s = LANGS[lang].landing;
+    assert.ok(html.includes('<form class="join" method="post" action="/start/interview" novalidate>') && html.includes(`<label for="w-url">${plain(s.url)}</label>`) && html.includes(`placeholder="instagram.com/${s.phName}"`), lang);
+    assert.ok(!html.includes(plain(fill(LANGS[lang].interview.title, { brand: "Firmkit" }))) && !html.includes("/start/interview/go/") && !html.includes('class="snote"'), lang + ": one field, nothing else");
+  }
+  assert.equal(at(await b.get("/start/interview/go/claude")), "/start/interview", "the AI's button waits");
+  assert.equal(at(await b.get("/dashboard")) ?? "/dashboard", "/dashboard");
+  const empty = await giveLink(b, "  ");
+  assert.equal(empty.status, 400);
+  assert.ok(plain(await empty.text()).includes(en.landing.badUrl));
+  const mail = await giveLink(b, "me@example.com");
+  assert.equal(mail.status, 400);
+  assert.ok(plain(await mail.text()).includes(en.landing.isEmail));
+  assert.deepEqual(linksOf("ask-nav@example.com"), [], "nothing kept");
+  assert.ok(!plain(await (await b.get("/start/interview")).text()).includes(DASH), "still the field");
+  assert.equal(at(await giveLink(b, "@ask.nav")), "/start/interview");
+  assert.deepEqual(linksOf("ask-nav@example.com"), ["https://instagram.com/ask.nav"]);
+  assert.ok(plain(await (await b.get("/start/interview")).text()).includes(DASH), "then the interview");
+  assert.equal(entryOfEmail("ask-nav@example.com"), "nav-signin+asked-after-signin");
+  // Another link later: the way in stays
+  await giveLink(b, "ask-nav.example");
+  assert.equal(entryOfEmail("ask-nav@example.com"), "nav-signin+asked-after-signin");
+  assert.ok((await entryCounts(DB, 7))!.some((c) => c.entry === "nav-signin+asked-after-signin"));
+  // The emailed link opened in another browser: asked there too
+  const other = await signIn("ask-mail@example.com", "email elsewhere");
+  assert.ok(!plain(await (await other.b.get("/start/interview")).text()).includes(DASH));
+  await giveLink(other.b, "ask-mail.example");
+  assert.equal(entryOfEmail("ask-mail@example.com"), "email-link-other-browser+asked-after-signin");
+});
+
+await test("never asked: the home page's link carried by its cookie, an old account, who has an AI connected; an AI app's consent, an invite and a takeover go where they went", async () => {
+  const home = new Browser();
+  await home.post("/waitlist", { lang: "en", op_hp: "", url: "ask-home.example", to: "interview" });
+  await signIn("ask-home@example.com", "google", "/start/interview", home);
+  assert.ok(plain(await (await home.get("/start/interview")).text()).includes(DASH), "the field was on the home page");
+  assert.equal(entryOfEmail("ask-home@example.com"), "home-field-link");
+  oldUser("u-ask-old", "ask-old@example.com");
+  const old = await signIn("ask-old@example.com", "email");
+  assert.ok(plain(await (await old.b.get("/start/interview")).text()).includes(DASH), "an account from before");
+  const ai = await signIn("ask-ai@example.com", "google");
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-ask', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("ask-ai@example.com"), new Date().toISOString());
+  assert.ok(plain(await (await ai.b.get("/start/interview")).text()).includes(DASH), "an AI connected: it onboards them");
+  assert.ok((await ai.b.get("/start/interview/go/claude")).headers.get("location")!.startsWith("https://claude.ai/"));
+  for (const next of ["/oauth/authorize?client_id=c&state=s", "/invite/opiv_" + "e".repeat(43), "/transfer/opxf_" + "f".repeat(43), "/pay/c1", "/dashboard/c1/domain"]) {
+    const email = `ask-own-${next.split("/")[1]}-${next.length}@example.com`;
+    assert.equal((await signIn(email, "google", next)).to, next, next);
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM signup_source WHERE entry LIKE '%asked%' AND user_id IN (SELECT id FROM "user" WHERE email LIKE 'ask-own-%' OR email IN ('ask-home@example.com', 'ask-ai@example.com'))`)[0].n, 0);
 });
 
 await test("parsing and the block (unit): separators, a comma inside an address, one key per address, escaped in every language", () => {

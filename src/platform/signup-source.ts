@@ -58,8 +58,11 @@ export interface FirstTouch {
   w?: string;
 }
 
-/** A way in: a word, or a word and a name (ai-consent:claude) */
-export const ENTRY = /^[a-z][a-z0-9-]{0,40}(?::[a-z0-9.-]{1,40})?$/;
+/** A way in: a word, or a word and a name (ai-consent:claude); then
+ *  ASKED when they gave their website or social only after signing in */
+export const ENTRY = /^[a-z][a-z0-9-]{0,40}(?::[a-z0-9.-]{1,40})?(?:\+asked-after-signin)?$/;
+/** Behind the way in: the link came from the field before the interview (first-run.ts) */
+export const ASKED = "+asked-after-signin";
 /** A name in a way in (an AI app's), lowercase, or "" */
 export const entryName = (v: string | null | undefined): string =>
   String(v ?? "")
@@ -301,6 +304,17 @@ export async function recordEntry(db: D1Database, userId: string, entry: string)
       db.prepare(`UPDATE signup_source SET entry = ? WHERE user_id = ? AND entry IS NULL`).bind(entry, userId)
     ])
     .catch((e) => console.error("signup entry not stored", String(e).slice(0, 200)));
+}
+
+/** They gave their link on the field after signing in: ASKED behind their
+ *  way in (none known: "unknown"), once. Never throws. */
+export async function markAsked(db: D1Database, userId: string): Promise<void> {
+  await db
+    .batch([
+      db.prepare(`INSERT OR IGNORE INTO signup_source (user_id, created_at) VALUES (?, ?)`).bind(userId, new Date().toISOString()),
+      db.prepare(`UPDATE signup_source SET entry = COALESCE(entry, '${NO_ENTRY}') || '${ASKED}' WHERE user_id = ? AND (entry IS NULL OR entry NOT LIKE '%${ASKED}')`).bind(userId)
+    ])
+    .catch((e) => console.error("signup entry not marked", String(e).slice(0, 200)));
 }
 
 /** A row that knows where they came from (s: the table's alias): not one

@@ -317,9 +317,10 @@ async function changeLinks(db: D1Database, userId: string, change: (links: strin
 /** What was given in the home page's website field, per day sums of the last
  *  `days`: go (a link), handle (of those, "@name"), email (an email address
  *  and GO), then email-link (a link after it) or email-signin (a sign-in
- *  link asked for with it); the rest left */
+ *  link asked for with it); asked: a link given on the same field after
+ *  signing in, before the interview (first-run.ts); the rest left */
 export async function fieldCounts(db: D1Database, days = 30, now = Date.now()): Promise<Record<string, number>> {
-  const out: Record<string, number> = { go: 0, handle: 0, email: 0, "email-link": 0, "email-signin": 0 };
+  const out: Record<string, number> = { go: 0, handle: 0, email: 0, "email-link": 0, "email-signin": 0, asked: 0 };
   const { results } = await db.prepare(`SELECT detail, SUM(n) AS n FROM start_count WHERE step = 'field' AND day > ? GROUP BY detail`).bind(new Date(now - days * 86400_000).toISOString().slice(0, 10)).all<{ detail: string; n: number }>();
   for (const r of results ?? []) if (r.detail in out) out[r.detail] = Number(r.n);
   return out;

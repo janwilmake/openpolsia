@@ -35,6 +35,17 @@
 // list's own pages stay for the door pages' form (for-doors.ts: Jan
 // onboards those by call) and Jan's welcome links (waitlist.ts).
 //
+// A new account (made from WELCOME_FROM on) with no website or social yet
+// (founder_intro: none from the home page's field, an emailed link or a
+// door) gets the home page's field at /start/interview instead of the
+// interview, and its buttons send it back there, until one is saved (POST
+// /start/interview: the field's own checks, addLinks as takeGiven does;
+// signup_source.entry gets ASKED behind its way in). Never asked: who is in
+// (a company, a team, an AI) or invited (elsewhere: the dashboard), and
+// whoever never comes here (an AI app's consent, an invite or a takeover, a
+// payer's or a domain's page go where they went: sign-in.ts firstStop).
+// Jan, 24 Dec 2026: 8 of 10 new accounts gave none.
+//
 // Counted (firstRunCounts, GET /admin/api/first-run): per day, new
 // accounts; of those, who opened an AI from the page (funnel_event
 // interview_ai), who pasted a plan (first_plan), whose AI saved
@@ -48,11 +59,14 @@ import { classifyAgent } from "../capabilities/analytics/analytics";
 import { signInRedirect } from "./sign-in";
 import { inNoCompany } from "./onboarding";
 import { notEvalUser } from "./evals";
-import { linksOf, readStanding, seenWaiting, takeGiven } from "./waitlist";
+import { WAITLIST_HONEYPOT, WELCOME_FROM, addLinks, linksOf, readStanding, seenWaiting, takeGiven, waitlistUrl } from "./waitlist";
+import { EMAIL_TYPED } from "./email-typed";
+import { LINK_MAX } from "./founder-intro";
+import { markAsked } from "./signup-source";
 import { BY_NAME, LINKS } from "./pages/routines-button";
 import { IN_BROWSER, claudeAddUrl } from "./pages/site-kit";
-import { connectChooserHTML, connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
-import { FOR_INTERVIEW, countStart, fromOurPage, humanPage } from "./start-flow";
+import { askLinkPageHTML, connectChooserHTML, connectPageHTML, firstPlanPageHTML, interviewPageHTML, type FirstRunView } from "./pages/first-run-pages";
+import { FOR_INTERVIEW, countField, countStart, fromOurPage, humanPage } from "./start-flow";
 import { DEFAULT_LANG, browserLang, chosenLang, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
 import { planCodeFor } from "./plan-code";
@@ -333,6 +347,25 @@ async function elsewhere(env: Env, userId: string): Promise<"in" | "unread" | fa
   return s === null ? "unread" : s === "invited" && "in";
 }
 
+/** A new account (from WELCOME_FROM) without a website or social yet: the
+ *  field first. Not with an AI connected (it onboards them itself). A
+ *  failed read asks nothing. */
+async function askLink(db: D1Database, user: { id: string; createdAt: Date | string }): Promise<boolean> {
+  if (!(new Date(user.createdAt).getTime() >= Date.parse(WELCOME_FROM))) return false;
+  const row = await db
+    .prepare(`SELECT (SELECT links FROM founder_intro WHERE user_id = ?1) AS links, EXISTS (SELECT 1 FROM mcp_grant WHERE user_id = ?1 AND revoked_at IS NULL) AS ai`)
+    .bind(user.id)
+    .first<{ links: string | null; ai: number }>()
+    .then((r) => ({ links: r?.links ?? "[]", ai: !!r?.ai }), () => null);
+  if (!row || row.ai) return false;
+  try {
+    const links = JSON.parse(row.links || "[]");
+    return !Array.isArray(links) || !links.some((l) => typeof l === "string");
+  } catch {
+    return true;
+  }
+}
+
 /** A person's own GET (no link preview, prefetch or crawler) */
 const counts = (request: Request): boolean =>
   request.method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "") && classifyAgent(request.headers.get("user-agent") || "").agent === "human";
@@ -487,7 +520,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
       headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "public, max-age=300", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" }
     });
   }
-  if (method !== "GET" && method !== "HEAD" && !(method === "POST" && p === FIRST_PLAN_PATH)) return new Response("Method not allowed", { status: 405 });
+  if (method !== "GET" && method !== "HEAD" && !(method === "POST" && (p === FIRST_PLAN_PATH || p === FIRST_RUN_PATH))) return new Response("Method not allowed", { status: 405 });
   const switched = langSwitch(request, url);
   if (switched) return switched;
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
@@ -506,6 +539,8 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
   }
   const mine = async (): Promise<Mine> => ({ links: await linksOf(env.DB, userId), email: String(session.user.email || "") });
   if (go) {
+    // Not before their website or social (askLink)
+    if (!(await elsewhere(env, userId)) && (await askLink(env.DB, session.user))) return see(FIRST_RUN_PATH);
     const ai = go[1] as InterviewAi;
     // (a link preview or a prefetch counts nothing)
     if (method === "GET" && !/prefetch|preview/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "")) ctx.waitUntil(recordFunnel(env.DB, userId, "interview_ai", { feature: ai }));
@@ -521,10 +556,13 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     const taken = away === "unread" ? null : await takeGiven(request, env, url, userId, !away);
     const end = (r: Response) => (taken && r.headers.append("Set-Cookie", taken), r);
     if (away) return end(see("/dashboard"));
+    if (method === "POST") return end(await giveLink(request, env, ctx, session.user, view));
     // In the admins' list, and Jan's welcome for a new account (waitlist.ts)
     ctx.waitUntil(seenWaiting(env, session.user, brand));
     // (keeps the language of their interview, for the emails)
     await planCodeFor(env.DB, userId, lang);
+    // Their website or social first (askLink)
+    if (await askLink(env.DB, session.user)) return end(page(askLinkPageHTML(view), nonce));
     return end(page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await mine()), chatgpt: url.searchParams.get("ai") === "chatgpt" }), nonce));
   }
 
@@ -543,6 +581,27 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
   }
   const had = await firstPlanOf(env.DB, userId);
   return page(firstPlanPageHTML(view, { summary: had?.summary ?? "", plan: had?.plan ?? "", saved: !!had && url.searchParams.get("saved") === "1" }), nonce);
+}
+
+/** POST /start/interview: the field before the interview (askLinkPageHTML),
+ *  checked as the home page's (waitlist.ts), kept as takeGiven keeps it;
+ *  then the interview. What isn't a link: the field again, red */
+async function giveLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: { id: string; createdAt: Date | string }, view: FirstRunView): Promise<Response> {
+  const form = new URLSearchParams((await cappedText(request, 4000).catch(() => null)) ?? "");
+  if (form.get(WAITLIST_HONEYPOT)) return see(FIRST_RUN_PATH);
+  const s = stringsOf(view.lang);
+  const typed = String(form.get("url") || "").trim();
+  const again = (error: string, status = 400) => page(askLinkPageHTML(view, { error, value: typed.slice(0, LINK_MAX) }), view.nonce, status);
+  if (EMAIL_TYPED.test(typed) && typed.length <= 254) return again(s.landing.isEmail);
+  const link = waitlistUrl(typed);
+  if (!link) return again(s.landing.badUrl);
+  const asked = await askLink(env.DB, user);
+  if (!(await addLinks(env.DB, user.id, [link])).ok) return again(s.interview.failed, 503);
+  if (asked) {
+    await markAsked(env.DB, user.id);
+    ctx.waitUntil(countField(env.DB, request, view.brand, view.lang, ["asked"]));
+  }
+  return see(FIRST_RUN_PATH);
 }
 
 // ---------- The numbers (GET /admin/api/first-run) ----------
