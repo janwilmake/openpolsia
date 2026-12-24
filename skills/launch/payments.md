@@ -1,6 +1,6 @@
 # Payments through OpenPolsia
 
-The company's Stripe account lives inside OpenPolsia. You reach Stripe's own API with `stripeRead` (GET) and `stripeWrite` (POST or DELETE): the same paths and parameters as Stripe's docs (https://docs.stripe.com/api), mode "test" or "live". Never ask the founder for a Stripe key and never store one as a secret.
+The company's Stripe account lives inside OpenPolsia. Reach Stripe's own API with `stripeRead` (GET) and `stripeWrite` (POST or DELETE): the same paths and parameters as Stripe's docs (https://docs.stripe.com/api), mode "test" or "live". Never ask the founder for a Stripe key or store one as a secret.
 
 ## A payment link
 
@@ -12,7 +12,7 @@ One call makes the product, its price and the link, so in live mode the founder 
 
 A product or price sold in more than one place: make it on its own (/v1/products, /v1/prices) and use {price: "<price id>", quantity: 1} as the line item.
 
-Checkout and payment links show iDEAL, Bancontact and other local methods by themselves next to cards, where the account has them (`stripeStatus` says why not): leave out payment_method_types. iDEAL and Bancontact show for one-time payments in euros only; a subscription takes cards and wallets. What Stripe wants on the website: for iDEAL the registration number (KvK) and two ways to reach the business; for Przelewy24 also its address, tax number, return policy, privacy policy and terms (legal.md).
+Checkout and payment links show iDEAL, Bancontact and other local methods next to cards where the account has them (`stripeStatus` says why not): leave out payment_method_types. iDEAL and Bancontact show for one-time payments in euros only; a subscription takes cards and wallets. What Stripe wants on the website: for iDEAL the registration number (KvK) and two ways to reach the business; for Przelewy24 also its address, tax number, return policy, privacy policy and terms (legal.md).
 
 Test card: 4242 4242 4242 4242, any future date, any CVC.
 
@@ -46,7 +46,7 @@ Free calls a day for callers without an account (agents), then prepaid credit. W
 
 - `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof). `price`: cents a call. The app may answer `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free.
 - Callers: `/.firmkit/key`, `/.firmkit/buy` (from about €5, to the company's Stripe), `/.firmkit/balance`.
-- Other companies' agents top up alone if their founder allows it (/billing). Never when one call can cost more than about €5.
+- Other companies' agents top up alone if the owner turns on Agents buying. An app whose single call can cost more than one top-up is never paid this way.
 - A refund lowers that caller's credit. Unused credit blocks a delete: take "open" out, refund, delete. Say in legal.md if it is refunded.
 
 ```js

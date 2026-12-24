@@ -244,6 +244,21 @@ const check = (name, ok, detail) => {
         !rev(false, true, "Couldn't be computed.").includes("computed") &&
         !companyHtml.includes('id="revenue"')
     );
+    // Agents buying in other apps (Open Access): the owner's Money card, the consent in full with the field in it; nobody else's
+    const ap = (role, a) => m.companyPageHTML({ email, company: { ...company, role }, agentPay: { monthMaxEur: 0, defaultEur: 20, maxEur: 1000, consentedAt: null, hasCard: true, ...a } });
+    check(
+      "company page: Agents buying in the owner's Money card (#money), posting to /billing; Turn on, or On since with Save first (Enter in the field saves) and Turn off; no card: a link to save one; none for an admin or a member, nor without it",
+      ap("owner").includes('<div class="card money" id="money"><h2>Money</h2><form class="about" method="post" action="/billing"><input type="hidden" name="op" value="agentpay"><input type="hidden" name="company" value="acme">') &&
+        ap("owner").includes("<li>About €5 at a time, at most €<input") &&
+        ap("owner").includes('value="20"> a month</li>') &&
+        ap("owner").includes('<span class="muted">Off</span><button type="submit" name="act" value="on">Turn on</button></div>') &&
+        !ap("owner").includes("single call") &&
+        ap("owner", { monthMaxEur: 35, consentedAt: "2026-12-24T10:00:00.000Z" }).includes('On since 2026-12-24</span><button type="submit" name="act" value="on">Save</button><button type="submit" name="act" value="off" formnovalidate>Turn off</button>') &&
+        ap("owner", { hasCard: false }).includes('Off: needs a <a href="/billing">saved card</a></span><button type="submit" name="act" value="on" disabled>Turn on</button>') &&
+        !ap("admin").includes('id="money"') &&
+        !ap("member").includes('id="money"') &&
+        !companyHtml.includes('id="money"')
+    );
   }
   check(
     "dashboard: the owner's row ends with the bin's menu (Open in Claude, Open in Grok Bot, Copy prompt) asking to delete it by name and slug, escaped; none for an admin or a member; no delete page",
