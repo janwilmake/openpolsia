@@ -3,21 +3,22 @@
 // limits (POSTs to /billing, same-origin only: worker.ts). The site's look (public/pricing.html: paper and ink,
 // the forest green, Georgia headings, rounded cards; light or dark with
 // the system) in a stylesheet of its own; the secret link pages' headers
-// (pages/mcp-secret.ts): no script (but the daily chart's tooltip, by its
-// hash: BILLING_CHART_HEADERS), nothing from elsewhere, never framed or
+// (pages/mcp-secret.ts): no script (but on /billing itself the chart's
+// tooltip and the company picker, by their hashes: BILLING_CHART_HEADERS), nothing from elsewhere, never framed or
 // cached, no referrer; the form may go on to Stripe only.
 // The founder's money (finances.ts) on the same page: every company they
-// own (/billing), or one (/billing?company=<slug>: links, no script), and
+// own (/billing), or one (/billing?company=<slug>), with ?month= for the
+// charts' month, and
 // the history as CSV (/billing?csv=1, with &company= for one).
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS } from "../../../mcp/pages/mcp-secret";
 import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
 import { moneyText } from "../money";
-import { USE_KINDS, recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
+import { recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
 import type { RevenueLine } from "../stripe-connect";
-import type { DailyCosts } from "../daily-costs";
-import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartHTML } from "./daily-chart";
+import type { DailyCharts } from "../daily-costs";
+import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, type ChartLinks } from "./daily-chart";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
  *  Checkout or its billing portal (a 303). */
@@ -29,11 +30,18 @@ export const BILLING_PAGE_HEADERS: Record<string, string> = {
   )
 };
 
-/** /billing itself (all companies): the daily chart's one script, by its
- *  hash (pages/daily-chart.ts); every other billing page runs none. */
+/** The company picker on /billing: a company chosen opens its page (the
+ *  form's GET), "All companies" /billing. Without script: its Go button. */
+export const COMPANY_PICK_SCRIPT = `(function(){var s=document.querySelector(".cos select");if(s)s.addEventListener("change",function(){if(s.value)s.form.submit();else location.href="/billing"})})();`;
+/** CSP's hash of COMPANY_PICK_SCRIPT (finances-test.ts checks it). */
+export const COMPANY_PICK_SCRIPT_HASH = "sha256-Fm2Ua9SlyGbjlwDUeiqJo/DbKjKr8y9mxRmi1oSz0YQ=";
+
+/** /billing and one company's: the charts' tooltip and the company
+ *  picker, by their hashes (pages/daily-chart.ts, above); every other
+ *  billing page runs none. */
 export const BILLING_CHART_HEADERS: Record<string, string> = {
   ...BILLING_PAGE_HEADERS,
-  "Content-Security-Policy": BILLING_PAGE_HEADERS["Content-Security-Policy"].replace("default-src 'none';", `default-src 'none'; script-src '${DAILY_CHART_SCRIPT_HASH}';`)
+  "Content-Security-Policy": BILLING_PAGE_HEADERS["Content-Security-Policy"].replace("default-src 'none';", `default-src 'none'; script-src '${DAILY_CHART_SCRIPT_HASH}' '${COMPANY_PICK_SCRIPT_HASH}';`)
 };
 
 const STYLE = `
@@ -122,11 +130,16 @@ td a{text-decoration:none}
 td a:hover{text-decoration:underline}
 .tight td{padding:6px 0}
 .tw{overflow-x:auto}
-.cos{display:flex;justify-content:flex-start;gap:6px;flex-wrap:wrap;margin:-8px 0 18px;padding:0}
-.cos a{font-size:13px;padding:4px 12px;border:1px solid var(--rule);border-radius:999px;text-decoration:none;color:var(--muted);white-space:nowrap}
-.cos a:hover{color:var(--ink);border-color:var(--muted)}
-.cos a[aria-current]{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.cos{display:flex;align-items:center;gap:8px;margin:-8px 0 18px}
+.cos select{font:14px var(--sans);color:var(--ink);background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:6px 10px;max-width:min(280px,100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cos select:focus{outline:none;border-color:var(--forest)}
+.cos .co{display:inline-flex;align-items:center;gap:6px;max-width:min(320px,100%);font-size:13px;padding:4px 6px 4px 12px;border-radius:999px;background:var(--ink);color:var(--paper)}
+.cos .co span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cos .co a{text-decoration:none;padding:0 6px;opacity:.8}
+.cos .co a:hover{opacity:1}
 .msg ul{list-style:none;display:grid;gap:2px}
+.pays summary{cursor:pointer;font-weight:600}
+.pays table{margin-top:10px}
 h3 small a{color:var(--forest)}
 footer{display:flex;gap:20px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted);padding:8px 0 40px}
 footer form{display:inline}
@@ -196,8 +209,8 @@ export interface BillingV3View {
   done?: string;
   /** The founder's money across their companies (finances.ts) */
   fin?: Finances;
-  /** This month per day and company (daily-costs.ts) */
-  daily?: DailyCosts | null;
+  /** This month per day and company: paid, sold (daily-costs.ts) */
+  daily?: DailyCharts | null;
   now?: number;
 }
 
@@ -243,7 +256,7 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
 <div class="row"><button type="submit" class="sec">Save limits</button></div></form>
 </section>`;
   const companies = v.fin
-    ? overviewHTML(v.fin, v.now)
+    ? paidForHTML(v.fin)
     : v.companies.length
       ? `<section class="card"><h3>This month per company</h3><table>${v.companies.map((c) => row(c.name, m(c.usd))).join("")}</table></section>`
       : "";
@@ -258,7 +271,7 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
 ${v.fin ? companyBar(v.fin) : ""}
 ${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}${v.fin ? alertsHTML(v.fin) : ""}
 ${summary}
-${dailyChartHTML(v.daily)}
+${dailyChartsHTML(v.daily, chartLinks(null))}
 ${v.fin ? companies : ""}
 ${monthlyHTML(v)}
 <div class="grid">${card}${limits}</div>
@@ -321,10 +334,14 @@ const th = (cols: string[]) => `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>
 const nextOf = (items: Recurring[]) => items.filter((r) => r.counted && r.next).sort((a, b) => (a.next! < b.next! ? -1 : a.next! > b.next! ? 1 : 0))[0] ?? null;
 
 /** All, then each company the founder owns: links (no script). */
+/** The company: on /billing a picker (all companies, or one: its page);
+ *  on a company's page its name, × back to all. */
 function companyBar(f: Finances): string {
+  if (f.company) return `<div class="cos"><span class="co"><span>${escapeHtml(f.company.name)}</span><a href="/billing" aria-label="All companies" title="All companies">×</a></span></div>`;
   if (!f.companies.length) return "";
-  const a = (href: string, label: string, on: boolean) => `<a href="${escapeHtml(href)}"${on ? ' aria-current="page"' : ""}>${escapeHtml(label)}</a>`;
-  return `<nav class="cos" aria-label="Companies">${a("/billing", "All", !f.company)}${f.companies.map((c) => a(billingLink(c), c.name, f.company?.id === c.id)).join("")}</nav>`;
+  const sorted = [...f.companies].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || (a.slug < b.slug ? -1 : 1));
+  return `<form class="cos" method="get" action="/billing"><select name="company" aria-label="Company"><option value="" selected>All companies</option>${sorted.map((c) => `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.name)}${c.paidBy ? ` (${escapeHtml(c.paidBy)} pays)` : ""}</option>`).join("")}</select><noscript><button type="submit" class="sec sm">Go</button></noscript></form>
+<script>${COMPANY_PICK_SCRIPT}</script>`;
 }
 
 /** What needs the founder: one box, a line each. */
@@ -335,35 +352,14 @@ function alertsHTML(f: Finances): string {
   return `<div class="msg warn"><ul>${lines.join("")}</ul></div>`;
 }
 
-/** Per company: this month's wallet use, sales, fees, the next charge. */
-function overviewHTML(f: Finances, now = Date.now()): string {
-  if (!f.companies.length && !f.paidFor?.length) return "";
-  const used = usedThisMonth(f.uses, now);
-  const anySales = f.sales.length > 0;
-  const rows = f.companies.map((c) => {
-    const items = f.recurring.filter((r) => r.companyId === c.id);
-    const t = recurringTotals(items);
-    const next = nextOf(items);
-    return `<tr><td><a href="${escapeHtml(billingLink(c))}">${escapeHtml(c.name)}</a>${c.paidBy ? ` <small>${escapeHtml(c.paidBy)} pays</small>` : ""}</td><td>${um(used.get(c.id) || 0)}</td>${anySales ? `<td>${salesText(f.sales.filter((s) => s.companyId === c.id))}</td>` : ""}<td class="w">${feesText(t.monthMicros, t.yearMicros)}</td><td>${next ? escapeHtml(next.next!) : "—"}</td></tr>`;
-  });
-  // Others' companies they pay for: on to that page (payer-routes.ts)
-  for (const c of f.paidFor ?? []) rows.push(`<tr><td><a href="/pay/${encodeURIComponent(c.id)}">${escapeHtml(c.name)}</a> <small>you pay</small></td><td>${um(used.get(c.id) || 0)}</td>${anySales ? "<td></td>" : ""}<td></td><td></td></tr>`);
-  const owned = new Set([...f.companies, ...(f.paidFor ?? [])].map((c) => c.id));
-  const other = [...used.entries()].filter(([id]) => id === null || !owned.has(id)).reduce((a, [, n]) => a + n, 0);
-  if (other > 0) rows.push(`<tr><td>Other</td><td>${um(other)}</td>${anySales ? "<td></td>" : ""}<td></td><td></td></tr>`);
-  if (f.companies.length + (f.paidFor?.length ?? 0) > 1) {
-    const mine = f.recurring.filter((r) => r.companyId !== null);
-    const t = recurringTotals(mine);
-    const all = [...used.values()].reduce((a, n) => a + n, 0);
-    const next = nextOf(mine);
-    const cur = new Map<string, number>();
-    for (const s of f.sales) cur.set(s.currency, (cur.get(s.currency) || 0) + s.amount);
-    rows.push(
-      `<tr class="tot"><td>Total</td><td>${um(all)}</td>${anySales ? `<td>${salesText([...cur].map(([currency, amount]) => ({ currency, amount })))}</td>` : ""}<td class="w">${feesText(t.monthMicros, t.yearMicros)}</td><td>${next ? escapeHtml(next.next!) : "—"}</td></tr>`
-    );
-  }
-  return `<section class="card"><h3>Companies<small>this month</small></h3><div class="tw"><table class="tight">${th(["Company", "Used", ...(anySales ? ["Sales"] : []), "Fees", "Next charge"])}${rows.join("")}</table></div></section>`;
+/** Others' companies the founder pays for: on to that page (payer-routes.ts) */
+function paidForHTML(f: Finances): string {
+  if (!f.paidFor?.length) return "";
+  return `<p class="muted">You pay for ${f.paidFor.map((c) => `<a href="/pay/${encodeURIComponent(c.id)}">${escapeHtml(c.name)}</a>`).join(", ")}.</p>`;
 }
+
+/** The charts' links: a month's page of the account or of one company, its CSV */
+export const chartLinks = (c: FinCompany | null): ChartLinks => ({ month: (m) => billingLink(c, `month=${m}`), csv: billingLink(c, "csv=1") });
 
 const STATE_PILL: Record<Recurring["state"], string> = {
   on: "",
@@ -396,34 +392,20 @@ function recurringHTML(f: Finances): string {
   return `<section class="card"><h3>Recurring</h3><div class="tw"><table class="tight${all ? " co" : ""}">${th(["Item", ...(all ? ["Company"] : []), "Price", "Next charge"])}${rows.join("")}${total}</table></div></section>`;
 }
 
-/** What the founder paid, and what the wallet paid for, per month. */
-function historyHTML(f: Finances): string {
+/** What the founder paid by card: one line, its rows inside (the wallet's
+ *  use per day is the chart's). */
+function historyHTML(f: Finances, now = Date.now()): string {
+  if (!f.payments.length) return "";
   const all = !f.company;
-  const csv = `<small><a href="${escapeHtml(billingLink(f.company, "csv=1"))}">CSV</a></small>`;
-  const pays = f.payments.length
-    ? `<section class="card"><h3>Payments${csv}</h3><table class="tight">${f.payments
-        .map(
-          (p) =>
-            `<tr><td>${escapeHtml(p.at.slice(0, 10))} ${escapeHtml(p.what)}${all && p.companyId ? ` <small>${escapeHtml(nameOf(f, p.companyId))}</small>` : ""}</td><td>${escapeHtml(moneyText(p.amount, p.currency))}</td></tr>`
-        )
-        .join("")}</table></section>`
-    : "";
-  // One row per month (and company, across companies), its kinds in small
-  const groups = new Map<string, { month: string; companyId: string | null; total: number; kinds: string[] }>();
-  for (const u of f.uses) {
-    const key = all ? `${u.month}|${u.companyId}` : u.month;
-    const g = groups.get(key) ?? { month: u.month, companyId: u.companyId, total: 0, kinds: [] };
-    g.total += u.usdMicros;
-    g.kinds.push(`${USE_KINDS[u.kind] || u.kind} ${um(u.usdMicros)}`);
-    groups.set(key, g);
-  }
-  const uses = groups.size
-    ? `<section class="card"><h3>Wallet use${pays ? "" : csv}</h3><table class="tight">${[...groups.values()]
-        .slice(0, 24)
-        .map((g) => `<tr><td>${escapeHtml(g.month)}${all ? ` ${escapeHtml(nameOf(f, g.companyId))}` : ""} <small>${escapeHtml(g.kinds.join(", "))}</small></td><td>${um(g.total)}</td></tr>`)
-        .join("")}</table></section>`
-    : "";
-  return pays && uses ? `<div class="grid">${pays}${uses}</div>` : pays || uses;
+  const month = new Date(now).toISOString().slice(0, 7);
+  const mine = f.payments.filter((p) => p.at.startsWith(month));
+  const cur = new Map<string, number>();
+  for (const p of mine) cur.set(p.currency, (cur.get(p.currency) || 0) + p.amount);
+  const sum = [...cur].map(([c, a]) => moneyText(a, c)).join(" + ");
+  const rows = f.payments
+    .map((p) => `<tr><td>${escapeHtml(p.at.slice(0, 10))} ${escapeHtml(p.what)}${all && p.companyId ? ` <small>${escapeHtml(nameOf(f, p.companyId))}</small>` : ""}</td><td>${escapeHtml(moneyText(p.amount, p.currency))}</td></tr>`)
+    .join("");
+  return `<section class="card"><details class="pays"><summary>Card payments · ${mine.length} this month${sum ? ` · ${escapeHtml(sum)}` : ""}</summary><table class="tight">${rows}</table><p class="note"><a href="${escapeHtml(billingLink(f.company, "csv=1"))}">CSV</a></p></details></section>`;
 }
 
 /** One company's page (/billing?company=<slug>): what it used, its sales
@@ -434,6 +416,8 @@ export interface BillingCompanyView {
   /** What waits on /approvals (the menu) */
   approvals: number;
   fin: Finances;
+  /** Its month per day: paid, sold (daily-costs.ts) */
+  daily?: DailyCharts | null;
   /** Live Stripe (stripe-connect.ts paymentsSummary): this month, all time */
   moneyIn?: { month: RevenueLine[]; all: RevenueLine[] } | null;
   now?: number;
@@ -480,6 +464,7 @@ export function billingCompanyHTML(v: BillingCompanyView, brand: Brand = DEFAULT
 ${companyBar(f)}
 ${alertsHTML(f)}
 ${summary}
+${dailyChartsHTML(v.daily, chartLinks(c))}
 ${moneyInHTML(v.moneyIn)}
 ${agentPayHTML(v)}
 ${recurringHTML(f)}

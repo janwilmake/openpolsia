@@ -140,9 +140,11 @@ export const SPEND_KINDS_SQL = `('spend', 'phone', 'domain', 'social', 'app_doma
 /** What a founder reads of their wallet's use (statement, history, CSV): the spend kinds and ads, what came back of
  *  them taken off. Not for the monthly limit: ads have their own. */
 export const SHOWN_USE_SQL = `('spend', 'phone', 'domain', 'social', 'app_domain', 'ads_balance')`;
+/** SQL: wallet_ledger's rows of user ?u that are spend in [?from, ?to):
+ *  WALLET_SPEND_SQL sums them, the billing chart lists them (daily-costs.ts). */
+export const WALLET_SPEND_WHERE = (u: string, from: string, to: string) => `user_id = ${u} AND kind IN ${SPEND_KINDS_SQL} AND created_at >= ${from} AND created_at < ${to}`;
 /** SQL: what user ?u spent from the wallet in [?from, ?to) (micro-dollars, positive). */
-export const WALLET_SPEND_SQL = (u: string, from: string, to: string) =>
-  `(SELECT COALESCE(-SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ${u} AND kind IN ${SPEND_KINDS_SQL} AND created_at >= ${from} AND created_at < ${to})`;
+export const WALLET_SPEND_SQL = (u: string, from: string, to: string) => `(SELECT COALESCE(-SUM(amount_micros), 0) FROM wallet_ledger WHERE ${WALLET_SPEND_WHERE(u, from, to)})`;
 
 /** SQL (pricing v3 only: it reads migration 0094's column): how far below
  *  zero user ?u's wallet may go now (micro-dollars): during the grace

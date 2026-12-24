@@ -378,12 +378,16 @@ export async function walletUses(db: D1Database, userId: string, o: { companyId?
   return (results ?? []).filter((r) => Number(r.micros) > 0 || (r.kind === "ads_balance" && Number(r.micros) < 0)).map((r) => ({ month: r.month, companyId: r.company_id, kind: r.kind, usdMicros: Number(r.micros) }));
 }
 
+/** SQL: the live sales (charges customers paid) of user ?1's companies
+ *  from ?2 (ISO) on, as `s` (and the company as `c`): salesOf, and the
+ *  billing page's Sales per day (daily-costs.ts). */
+export const LIVE_SALES_SQL = `stripe_charge s JOIN "company" c ON c.id = s.company_id WHERE c.user_id = ?1 AND s.mode = 'live' AND s.captured > 0 AND s.created_at >= ?2`;
+
 /** The founder's companies' live sales since `since` (ISO), per company and currency. */
 export async function salesOf(db: D1Database, userId: string, o: { companyId?: string | null; since: string }): Promise<Sale[]> {
   const { results } = await db
     .prepare(
-      `SELECT s.company_id, s.currency, SUM(s.captured) AS amount FROM stripe_charge s JOIN "company" c ON c.id = s.company_id
-        WHERE c.user_id = ?1 AND s.mode = 'live' AND s.captured > 0 AND s.created_at >= ?2 AND (?3 IS NULL OR s.company_id = ?3)
+      `SELECT s.company_id, s.currency, SUM(s.captured) AS amount FROM ${LIVE_SALES_SQL} AND (?3 IS NULL OR s.company_id = ?3)
         GROUP BY s.company_id, s.currency ORDER BY amount DESC`
     )
     .bind(userId, o.since, o.companyId ?? null)

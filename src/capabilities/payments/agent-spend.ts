@@ -48,7 +48,15 @@ export const MONTH_LIMIT = (u: string) => `COALESCE((SELECT month_limit_cents FR
  *  agent bought on the card or has under way. One limit for all of it:
  *  the monthly spending limit (billing-cycle.ts uses the same). */
 export const SPENT = (u: string, m: string) =>
-  `(CAST((${WALLET_SPEND_SQL(u, m, "'9999'")} + 9999) / 10000 AS INTEGER) + (SELECT COALESCE(SUM(cents), 0) FROM agent_purchase WHERE user_id = ${u} AND created_at >= ${m} AND (status = 'pending' OR (status = 'charged' AND paid_with = 'card'))))`;
+  `(CAST((${WALLET_SPEND_SQL(u, m, SPENT_TO)} + 9999) / 10000 AS INTEGER) + (SELECT COALESCE(SUM(cents), 0) FROM agent_purchase WHERE ${CARD_SPEND_WHERE(u, m)}))`;
+/** SPENT's end of the wallet's month: none (a row booked later counts too) */
+export const SPENT_TO = "'9999'";
+/** SQL: agent_purchase's rows of user ?u from ?m (ISO) on that SPENT counts:
+ *  paid by card, or under way. The billing chart lists them (daily-costs.ts). */
+export const CARD_SPEND_WHERE = (u: string, m: string) => `user_id = ${u} AND created_at >= ${m} AND (status = 'pending' OR (status = 'charged' AND paid_with = 'card'))`;
+/** SPENT in JS: the wallet's micro-dollars to cents as SQLite does it (up,
+ *  integer division toward zero), plus the card's cents. */
+export const spentCentsOf = (walletMicros: number, cardCents: number) => Math.trunc((Math.round(walletMicros) + 9999) / 10000) + Math.round(cardCents);
 
 export interface SpendLimits {
   purchaseCents: number;

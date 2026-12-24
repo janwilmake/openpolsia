@@ -1,5 +1,5 @@
 // The company's usage per UTC day to D1 (company_usage_day, migration
-// 0195), for the billing page's daily chart (payments/daily-costs.ts).
+// 0195), for the billing chart's App usage parts (payments/daily-costs.ts).
 // Behind late() (late-part.ts): what every server starts doesn't need it;
 // the company DO asks for it after each usage mirror (apps.ts
 // mirrorUsageNow), in the background.
@@ -69,7 +69,8 @@ function daysMirrored(usage: CompanyUsage): Record<string, number> {
  * the budget counts it, dayCosts, and its items, USD per metric, at list
  * prices before the mark-up): this month, and the last one in the first two
  * days of a month (as mirrorUsage). One row per day, only the days whose
- * cost changed since the last time (usually today alone), in batches of 50.
+ * cost changed since the last time (usually today alone), in batches of 50;
+ * a day of those months written before that costs nothing now is deleted.
  * A batch that fails throws: nothing is noted, all of it again next time.
  */
 export async function mirrorDays(db: D1Database, companyId: string, usage: CompanyUsage, enforce = false, now = Date.now()): Promise<number> {
@@ -95,6 +96,10 @@ export async function mirrorDays(db: D1Database, companyId: string, usage: Compa
           .bind(companyId, d.day, cost, JSON.stringify(items), at)
       );
     }
+  }
+  for (const day of Object.keys(had)) {
+    if (day in keep || !months.includes(day.slice(0, 7))) continue;
+    stmts.push(db.prepare("DELETE FROM company_usage_day WHERE company_id = ? AND day = ?").bind(companyId, day));
   }
   for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   usage.sql.exec("INSERT INTO usage_setting (k, v) VALUES ('days_mirrored', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", JSON.stringify(keep));
