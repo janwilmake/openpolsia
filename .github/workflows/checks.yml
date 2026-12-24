@@ -85,7 +85,7 @@ jobs:
           - group: two-files
             sets: two-files plugin-skills
           - group: release
-            sets: check-release bash company-region
+            sets: check-release bash company-region parts
           - group: payments-1
             sets: usage stripe payer reconcile
           - group: payments-2

@@ -34,3 +34,5 @@ Before a PR is ready, look at the subsystem it touches as a whole (the folder an
 4. **One thing that can go:** something in the touched subsystem that no requirement needs any more. Small: delete it here. Bigger: one line in the body as a follow-up for `/raptor-review`.
 
 "Nothing" is a fine answer when it's true. Deleting what users use, or data, still needs Jan's yes; frozen surfaces (the store review) wait. The full method: the raptor-review skill (`~/.claude/skills/raptor-review/`).
+
+The numbers: each PR gets a **Fewer parts** comment from CI (`.github/workflows/parts.yml`) with paths (cyclomatic complexity of `src/`), functions, lines, D1 tables and MCP tools before → after, the touched subsystems and the functions that grew most; locally `node scripts/parts.mjs --base origin/main`.
