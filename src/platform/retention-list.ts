@@ -70,8 +70,9 @@ export const PRUNED_ELSEWHERE: Readonly<Record<string, string>> = {
   account_export: "account.ts pruneAccountLinks: its file in R2 first",
   domain_oauth_state: "domain-cloudflare.ts cleanupOAuthStates: its Cloudflare token revoked first",
   mcp_upload: "mcp-upload.ts pruneMcpUploads: its bytes in R2 first",
-  mcp_file_call: "mcp-file-transfer.ts: its files' bytes first",
-  mcp_file_upload: "mcp-file-transfer.ts: its bytes first",
+  // saveFile is gone (#939): empty, nothing writes them; a drop migration follows
+  mcp_file_call: "nothing writes it (saveFile removed)",
+  mcp_file_upload: "nothing writes it (saveFile removed)",
   mcp_code: "mcp-oauth.ts pruneMcpAuth, with the grants and sessions it checks",
   mcp_token: "mcp-oauth.ts pruneMcpAuth, with the grants and sessions it checks",
   company_delete_code: "mcp-oauth.ts pruneMcpAuth (becomes a one_time kind: Raptor #4)",

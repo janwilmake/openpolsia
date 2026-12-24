@@ -29,8 +29,7 @@
 // files. An image larger than MAX_IMAGE_BYTES is refused in an app folder:
 // a deploy keeps it as base64 in the version, so its pages couldn't show
 // it. Every
-// file is stored byte for byte as it was sent (photos from a chat are the
-// exception, and are made ready before they get here: mcp-file-transfer.ts).
+// file is stored byte for byte as it was sent.
 // Refused: absolute paths, "..", links, devices; at most
 // MAX_UPLOAD_ENTRIES entries and MAX_UPLOAD_BYTES sent and unpacked, and
 // MCP_UPLOAD_BYTES_PER_DAY per company per day (caps.ts). Nothing is lost:
@@ -319,8 +318,7 @@ export interface UploadRequest {
    *  was sent is known to be an upload that can be saved */
   linkHash?: string;
 }
-/** One file of an upload. photo: what was done to a photo from a chat
- *  (mcp-file-transfer.ts), for the answer */
+/** One file of an upload */
 export interface UploadEntry {
   path: string;
   bytes: Uint8Array;
@@ -621,8 +619,8 @@ async function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
 
 /** Unpack an upload into the folder (see the top of this file). The worker
  *  checked the link and the grant; this runs in the company DO. body: what
- *  was sent, or the files themselves (mcp-file-transfer.ts, which read and
- *  checked them). */
+ *  was sent, or the files themselves (writeFile's base64, fromUrl and
+ *  screenshotOf: tools/documents.ts). */
 export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array> | UploadEntry[]): Promise<UploadAnswer> {
   const sql = d.sql;
   const folder = cleanFolder(u.folder);

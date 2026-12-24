@@ -86,7 +86,7 @@
   "kv_namespaces": [{ "binding": "APP_COPIES", "id": "c732b0b50e734bef99b61c358d504978" }],
   "cache": { "enabled": false, "cross_version_cache": true },
   "exports": { "AppFront": { "type": "worker", "cache": { "enabled": true } } },
-  "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1002", "simple": { "limit": 5000, "period": 10 } }, { "name": "APP_CPU_RATE", "namespace_id": "1010", "simple": { "limit": 100, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1006", "simple": { "limit": 5, "period": 60 } }, { "name": "FILES_RATE", "namespace_id": "1008", "simple": { "limit": 500, "period": 10 } }, { "name": "PROVENANCE_RATE", "namespace_id": "1012", "simple": { "limit": 60, "period": 60 } }],
+  "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1002", "simple": { "limit": 5000, "period": 10 } }, { "name": "APP_CPU_RATE", "namespace_id": "1010", "simple": { "limit": 100, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1006", "simple": { "limit": 5, "period": 60 } }, { "name": "FILES_RATE", "namespace_id": "1008", "simple": { "limit": 500, "period": 10 } }, { "name": "PROVENANCE_RATE", "namespace_id": "1012", "simple": { "limit": 60, "period": 60 } }, { "name": "MINUTE_RATE_30", "namespace_id": "1014", "simple": { "limit": 30, "period": 60 } }, { "name": "MINUTE_RATE_300", "namespace_id": "1016", "simple": { "limit": 300, "period": 60 } }, { "name": "MINUTE_RATE_60", "namespace_id": "1018", "simple": { "limit": 60, "period": 60 } }, { "name": "MINUTE_RATE_600", "namespace_id": "1020", "simple": { "limit": 600, "period": 60 } }],
 
   "env": {
     "prod": {
@@ -112,7 +112,6 @@
         "EU_REGION_FROM": "2026-12-22T00:00:00Z",
         "EMA_COMPANIES": "5ca2b6bc-3a8b-42d0-ad47-a7cbecdcc9f5",
         "TEAM_PAYER": "true",
-        "MCP_FILES": "",
         "BV_FROM": "2026-12-16T00:00:00Z",
         "STRIPE_TAX": "1",
         "RECONCILE_OK": "true",
@@ -148,7 +147,7 @@
       "kv_namespaces": [{ "binding": "APP_COPIES", "id": "7d095b6b7c264ffeb5869d1d2eb08960" }],
       "analytics_engine_datasets": [{ "binding": "APP_VISITS", "dataset": "openpolsia_app_visits" }],
       "version_metadata": { "binding": "RELEASE" },
-      "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1001", "simple": { "limit": 5000, "period": 10 } }, { "name": "APP_CPU_RATE", "namespace_id": "1009", "simple": { "limit": 100, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1003", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1005", "simple": { "limit": 5, "period": 60 } }, { "name": "FILES_RATE", "namespace_id": "1007", "simple": { "limit": 500, "period": 10 } }, { "name": "PROVENANCE_RATE", "namespace_id": "1011", "simple": { "limit": 60, "period": 60 } }],
+      "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1001", "simple": { "limit": 5000, "period": 10 } }, { "name": "APP_CPU_RATE", "namespace_id": "1009", "simple": { "limit": 100, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1003", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1005", "simple": { "limit": 5, "period": 60 } }, { "name": "FILES_RATE", "namespace_id": "1007", "simple": { "limit": 500, "period": 10 } }, { "name": "PROVENANCE_RATE", "namespace_id": "1011", "simple": { "limit": 60, "period": 60 } }, { "name": "MINUTE_RATE_30", "namespace_id": "1013", "simple": { "limit": 30, "period": 60 } }, { "name": "MINUTE_RATE_300", "namespace_id": "1015", "simple": { "limit": 300, "period": 60 } }, { "name": "MINUTE_RATE_60", "namespace_id": "1017", "simple": { "limit": 60, "period": 60 } }, { "name": "MINUTE_RATE_600", "namespace_id": "1019", "simple": { "limit": 600, "period": 60 } }],
       "d1_databases": [
         {
           "binding": "DB",

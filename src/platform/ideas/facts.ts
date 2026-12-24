@@ -38,7 +38,7 @@ const times = (n: number, one: string, many: string) => (n === 1 ? one : many.re
 /** Tools (and links' uses: "upload") that make one fact together; any other tool makes none */
 const FACTS: { tools: string[]; say: Say }[] = [
   { tools: ["rollbackApp"], say: (_, app) => `rolled ${app} back` },
-  { tools: ["writeFile", "editFile", "upload", "upload-files", "saveFile", "bashWrite", "commitFolder"], say: (n, app) => times(n, "changed 1 file", "changed # files") + (app ? ` in apps/${app}` : " in the documents") },
+  { tools: ["writeFile", "editFile", "upload", "upload-files", "bashWrite", "commitFolder"], say: (n, app) => times(n, "changed 1 file", "changed # files") + (app ? ` in apps/${app}` : " in the documents") },
   { tools: ["deleteApp"], say: (_, app) => `deleted ${app || "an app"}` },
   { tools: ["readMail"], say: (n) => times(n, "read 1 email", "read # emails") },
   { tools: ["draftReply"], say: (n) => times(n, "drafted 1 reply", "drafted # replies") },

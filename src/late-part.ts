@@ -32,7 +32,6 @@ export { skillFileText, syncSkillIndex, writeSkillIndex } from "./platform/skill
 export { runAppCompany, appCompanyAs, mintCompanyPass, signCompanyPass } from "./capabilities/hosting/app-company-run";
 export { beginDropZone, receiveUpload } from "./mcp/mcp-upload";
 export { asRefusal, confirmAppUpload, finishLargeUpload, signAppUpload, signLargeUpload } from "./mcp/mcp-upload-large";
-export { saveStagedFiles } from "./mcp/mcp-file-transfer";
 export { companyTrash } from "./mcp/tools/context";
 export { coldLocal } from "./capabilities/files/file-index-cold";
 export { folderDocFilesBase64, moveDocFilesHere } from "./capabilities/files/doc-files";

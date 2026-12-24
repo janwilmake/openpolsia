@@ -266,7 +266,6 @@ async function call(input: string, init: RequestInit = {}): Promise<Response> {
 }
 let rpcId = 1;
 async function rpc(token: string, method: string, params: any, headers: Record<string, string> = {}): Promise<any> {
-  run(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`);
   const res = await call(ORIGIN + "/mcp", {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18", ...headers },

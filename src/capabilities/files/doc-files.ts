@@ -8,7 +8,7 @@
 // document whose content is its base64. Those are read as before until the
 // move below has taken them (an R2 file at the path wins over a document
 // there), and nothing writes new ones:
-//   uploads, the drop zone, saveFile (mcp-upload.ts planEntry), bash
+//   uploads, the drop zone (mcp-upload.ts planEntry), bash
 //   (shell/plan.ts), copyFile (mcp-files.ts), a repo's restore and merge
 //   (repos.ts) write the file here; a restore from the trash of such a
 //   document moves it here (withDocFiles)

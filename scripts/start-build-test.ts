@@ -572,7 +572,6 @@ await test("Claude for one company: an admin's click only; works in that company
   ];
   reached.length = 0;
   for (const [n, a] of [...refused.map((n): [string, any] => [n, n === "switchCompany" ? { company: sanne.id } : {}]), ...further]) {
-    main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
     const said = await tool(n, a);
     // (a tool /mcp doesn't have yet, unreleased.ts: refused as if it weren't there, before the build's own rule)
     const unreleased = STABLE_HIDDEN_TOOLS.includes(n) && /is not one of its values|Unknown tool/.test(said);

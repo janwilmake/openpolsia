@@ -193,7 +193,6 @@ globalThis.fetch = (async (input: any) => {
 
 let rpcId = 1;
 async function tool(token: string, name: string, args: Record<string, unknown> = {}): Promise<{ isError: boolean; data: any; text: string }> {
-  run(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`);
   const req = new Request(ORIGIN + "/mcp", {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18", "cf-connecting-ip": "203.0.113.7" },

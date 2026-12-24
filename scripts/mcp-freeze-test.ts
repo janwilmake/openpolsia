@@ -14,7 +14,7 @@
 // "Sync from server", mcp-claude-directory.ts).
 //
 // As mcp.ts tools/list makes it, with production's switches (TEAM_PAYER on;
-// UNIPILE_CONNECT, MCP_FILES and Claude's auto-connect off) and the
+// UNIPILE_CONNECT and Claude's auto-connect off) and the
 // company tools as a founder without a company gets them (the same list).
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";

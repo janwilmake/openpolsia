@@ -102,7 +102,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps", "0181_registrant_email", "0184_personal_socials", "0201_one_time"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0202_mcp_call_asked", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps", "0181_registrant_email", "0184_personal_socials", "0201_one_time"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -227,7 +227,6 @@ async function call(input: string, init: RequestInit = {}): Promise<Response> {
 }
 let rpcId = 1;
 async function tool(token: string, name: string, args: Record<string, unknown> = {}) {
-  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
   const res = await call(ORIGIN + "/mcp", {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
@@ -347,6 +346,7 @@ await test("the file: only signed in as that account; the account, own companies
   assert.equal(f.wallet.settings[0].payment_method_id, undefined);
   assert.equal(f.toolCalls[0].tool, "writeFile");
   assert.ok("error" in f.toolCalls[0], "a failed call's error text too");
+  assert.ok("asked" in f.toolCalls[0], "the name the AI sent too (migration 0202)");
   assert.equal(f.invoices[0].number, "INV-1");
   assert.equal(f.account.sessions.length, 0);
   assert.deepEqual(f.account.mailSteps.map((m: any) => [m.choice, m.text, m.lang, m.via]), [["no", "We email you ... [ ] No thanks", "en", "sign-up"]], "the choice about emails, with what they saw");
