@@ -357,6 +357,8 @@ async function carryAttestation(db: D1Database, t: Company, grantId: string): Pr
 export interface Issued {
   grantId: string;
   clientId: string;
+  /** A new connection (not the person's live one again) */
+  fresh?: boolean;
 }
 
 /** The jwt-bearer grant: the connection to give an access token for
@@ -397,7 +399,7 @@ export async function autoConnect(request: Request, env: Env, p: URLSearchParams
       const stub = companyDo(env, t.company_id) as unknown as { teamNote(text: string): Promise<void> };
       await stub.teamNote(`${a.email} joined as a member, through the Claude organisation ${issuerShort(a.issuer)}.`).catch((e) => console.log("team note failed", String(e).slice(0, 120)));
     }
-    return { grantId: grant.id, clientId: CLAUDE_CLIENT_ID };
+    return { grantId: grant.id, clientId: CLAUDE_CLIENT_ID, fresh: grant.fresh };
   } catch (e) {
     if (e instanceof Denied) {
       console.log(JSON.stringify({ autoConnect: "denied", org: who, why: e.message.replace(/\S+@/g, "…@").slice(0, 160) }));

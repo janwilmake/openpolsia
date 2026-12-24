@@ -439,7 +439,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // Email addresses confirmed for buying domains (registrant-email.ts): which address is a registrant contact, left out
       domainConfirms: cleanAll(await rows(db, `SELECT domain, created_at, sent_at, confirmed_at FROM registrant_email_link WHERE user_id = ? ORDER BY created_at`, userId)),
       // The waiting list: the number they left for a call, Jan's welcome (waitlist.ts)
-      waitlist: cleanAll(await rows(db, `SELECT phone, phone_at, consented_at, consent_text, welcome_at, notified_at, links_at, links_noted_at FROM waitlist_contact WHERE user_id = ?`, userId)),
+      waitlist: cleanAll(await rows(db, `SELECT phone, phone_at, consented_at, consent_text, welcome_at, notified_at, links_at, links_noted_at, signup_noted_at FROM waitlist_contact WHERE user_id = ?`, userId)),
       // The daily ideas (ideas/): the days it ran, the emails, the ideas, their answers to them
       dailyIdeas: {
         runs: cleanAll(await rows(db, `SELECT day, asked, at FROM ideas_run WHERE user_id = ? ORDER BY day`, userId)),

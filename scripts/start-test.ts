@@ -372,7 +372,7 @@ await test("landing: one promise, the AIs, the website field (then the interview
 
 const intro = (id: string) => q(`SELECT intro, links FROM founder_intro WHERE user_id = ?`, id)[0];
 main.exec(readFileSync(join(ROOT, "migrations/0127_founder_intro.sql"), "utf8"));
-for (const m of ["0151_waitlist_contact", "0163_waitlist_links_note", "0176_first_plan", "0177_plan_mail", "0179_welcome_lang"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0151_waitlist_contact", "0163_waitlist_links_note", "0176_first_plan", "0177_plan_mail", "0179_welcome_lang", "0200_waitlist_signup_noted"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const contact = (id: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, id)[0];
 const mailsTo = (to: string, from = 0) => mails.slice(from).filter((m) => m.to === to);
 /** The 15-minute cron, once everyone had their ten minutes (waiting-test.ts has its tests) */
@@ -417,8 +417,9 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
     "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up and left rose-bakery.example.com, thanks!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nRather start right away? Let your own AI build your business with you: https://openpolsia.com/start/interview\n\nCheers,\nJan\n"
   );
   const note = mailsTo("admin@example.com", before).at(-1)!;
-  assert.equal(note.subject, "Waiting list: wl-wendy@example.com");
-  assert.ok(note.html!.includes("https://rose-bakery.example.com/") && note.html!.includes("Phone: none yet"));
+  assert.match(note.subject, /^New sign-up: /);
+  assert.ok(note.text!.includes("wl-wendy@example.com") && note.text!.includes("Links: https://rose-bakery.example.com/") && note.text!.includes("Campaign: ref bio") && !note.text!.includes("Phone:"));
+  assert.ok(note.html!.includes('<a href="https://rose-bakery.example.com/" rel="noopener nofollow ugc">rose-bakery.example.com</a>'));
   assert.ok(contact(id).welcome_at && contact(id).notified_at && contact(id).phone === null);
   // The call block: a number for Jan, or a time on /call
   assert.ok(end.html.includes('<form class="call" method="post" action="/waitlist/phone">') && end.html.includes("Want to chat? Leave your number and I'll call you.") && end.html.includes("Only used to call you.") && end.html.includes('<a href="/call">Or pick a time</a>'));
@@ -567,15 +568,19 @@ await test("waiting list: a phone number for Jan, checked loosely, kept, the adm
   assert.equal(contact(id).phone, "0612345678");
   assert.ok(contact(id).consented_at && contact(id).consented_at === contact(id).phone_at);
   assert.equal(contact(id).consent_text, "I'm OK with the call being recorded, so Jan can follow up properly.");
-  const note = mailsTo("admin@example.com", before);
+  // Their sign-up's note is still to come (the cron, ten minutes after the page): the number is in it, no note of its own
+  const notesOf = () => mailsTo("admin@example.com", before).filter((m) => m.text!.includes("wl-phil@example.com"));
+  assert.equal(notesOf().length, 0, "not at once");
+  await welcomes();
+  const note = notesOf();
   assert.equal(note.length, 1);
-  assert.equal(note[0].subject, "Waiting list: wl-phil@example.com left a phone number");
-  assert.ok(note[0].html!.includes("Phone: 0612345678 (recording OK)") && note[0].html!.includes("https://wl-phil.example/"));
+  assert.match(note[0].subject, /^New sign-up: /);
+  assert.ok(note[0].text!.includes("Phone: 0612345678 (recording OK)") && note[0].text!.includes("Links: https://wl-phil.example/"));
   const page = await b.go("/waitlist/thanks");
   assert.ok(page.html.includes("Got it, I'll call you on 0612345678.") && !page.html.includes('action="/waitlist/phone"') && page.html.includes('<a href="/call">Or pick a time</a>'));
   // The same number again: no second note; another site's form: refused; signed out: home
   await b.post("/waitlist/phone", { lang: "en", phone: "0612345678", record: "1" });
-  assert.equal(mailsTo("admin@example.com", before).length, 1);
+  assert.equal(notesOf().length, 1);
   assert.equal((await b.post("/waitlist/phone", { phone: "0699999999", record: "1" }, { "sec-fetch-site": "cross-site" })).status, 403);
   assert.equal((await new Browser().post("/waitlist/phone", { phone: "0699999999", record: "1" })).headers.get("location"), "/");
   // /waitlist/call (the welcome email's link): the same block, signed in first
@@ -632,8 +637,9 @@ await test("waiting list: a phone number for Jan, checked loosely, kept, the adm
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-wl-many', 'Max', 'wl-many@example.com', 1, ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
   const m0 = mails.length;
   await noteNewSignup(env, { id: "u-wl-many", email: "wl-many@example.com", name: "Max", createdAt: new Date() }, BRANDS.openpolsia);
-  assert.deepEqual(mails.slice(m0).map((m) => m.to), [], "no note");
-  assert.ok(contact("u-wl-many").notified_at, "claimed: not noted later either");
+  await waitlistTick(env, Date.now() + SETTLE_MS + 1000);
+  assert.deepEqual(mails.slice(m0).filter((m) => m.to === "admin@example.com").map((m) => m.subject), [], "no note");
+  assert.ok(contact("u-wl-many").notified_at && contact("u-wl-many").signup_noted_at, "claimed: not noted later either");
   assert.ok((await waitlistForAdmin(DB)).some((r) => r.email === "wl-many@example.com"));
   main.prepare(`DELETE FROM daily_cap WHERE kind = 'waitlist_admin_note'`).run();
   assert.ok(janWelcome(BRANDS.openpolsia, "<b>Eve</b>", null).text.startsWith("Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up, cool!"), "only a plain first name; no link: no 'with'");

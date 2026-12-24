@@ -78,6 +78,7 @@ import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { fieldCounts, waitlistForAdmin } from "./waitlist";
 import { connectorClicks, firstRunCounts } from "./first-run";
 import { adminOnboardingResponse, onboardingRows, profileChange, saveProfile, type OnboardingRow } from "./pages/admin-onboarding";
+import { researchChanged, researchNote } from "./admin-notes";
 import { oldFormsDryRun } from "./old-forms-gate";
 import type { SaveOldForms } from "../capabilities/hosting/static-signups";
 import { late } from "../late";
@@ -551,6 +552,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     return adminOnboardingResponse(env.DB, await ourEmails(env), url);
   }
+  // One person's (the admins' emails link it: admin-notes.ts)
+  const onePerson = path.match(/^\/admin\/onboarding\/([A-Za-z0-9_-]{1,64})$/);
+  if (onePerson && method === "GET") {
+    await audit(env, actor, request, null, { user: onePerson[1] });
+    return adminOnboardingResponse(env.DB, [], url, onePerson[1]);
+  }
   if (path === "/admin/api/onboarding" && method === "GET") {
     await audit(env, actor, request);
     const rows = await onboardingRows(env.DB, await ourEmails(env)).catch(() => null);
@@ -566,7 +573,10 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const checked = profileChange(jsonObject(raw));
     if ("error" in checked) return json(checked, 400);
     const out = await saveProfile(env.DB, profileMatch[1], checked.change, actor.label).catch((e) => ({ error: `Not saved (migration 0172 not applied?): ${String((e as Error)?.message || e).slice(0, 120)}`, status: 503 }));
-    return "error" in out ? json({ error: out.error }, out.status) : json({ ok: true, profile: { ...out.profile, photo: out.profile.photo ? `${out.profile.photo.length} characters` : null } });
+    if ("error" in out) return json({ error: out.error }, out.status);
+    // New, or what it found or the next step changed: the admins' card (admin-notes.ts)
+    const emailed = researchChanged(out.before, out.profile) ? await researchNote(env, profileMatch[1], out.profile, !out.before) : false;
+    return json({ ok: true, emailed, profile: { ...out.profile, photo: out.profile.photo ? `${out.profile.photo.length} characters` : null } });
   }
   // Every company's context fields (company-context.ts): what it is, its stage, KPIs, momentum
   if (path === "/admin/context" && method === "GET") {
