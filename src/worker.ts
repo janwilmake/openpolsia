@@ -137,7 +137,7 @@ import { BILLING_PATH } from "./platform/billing-urls";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
 import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
-import { PASSKEY_RP_ID, WEBAUTHN_WELL_KNOWN_PATH, passkeyLine, webauthnWellKnown } from "./platform/stepup";
+import { PASSKEY_HOSTS, WEBAUTHN_WELL_KNOWN_PATH, passkeyLine, webauthnWellKnown } from "./platform/stepup";
 import { REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, pruneRegistrantLinks } from "./capabilities/domains/registrant-email";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
@@ -750,9 +750,10 @@ const worker = {
       (p) => ctx.waitUntil(p)
     );
     if (sourceRes) return sourceRes;
-    // The origins that may use firmkit.ai's passkeys: openpolsia.com too, so
-    // one passkey works on both sites (stepup.ts, Related Origin Requests)
-    if (url.pathname === WEBAUTHN_WELL_KNOWN_PATH && hostname === PASSKEY_RP_ID && (request.method === "GET" || request.method === "HEAD")) return webauthnWellKnown();
+    // The origins that may use our sites' passkeys, on each site: one made for
+    // firmkit.ai works on openpolsia.com, one from before made for
+    // openpolsia.com on firmkit.ai (stepup.ts, Related Origin Requests)
+    if (url.pathname === WEBAUTHN_WELL_KNOWN_PATH && PASSKEY_HOSTS.includes(hostname) && (request.method === "GET" || request.method === "HEAD")) return webauthnWellKnown();
     // A company's public revenue (pages/revenue-page.ts): /revenue/<slug>,
     // .json and .svg, while its owner's switch is on (revenue-public.ts)
     const revenueRes = await handleRevenuePage(request, env, url, (p) => ctx.waitUntil(p));

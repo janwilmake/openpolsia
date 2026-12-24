@@ -44,6 +44,8 @@ export interface DomainPageInput {
   email?: string;
   /** ... and their name, the menu's item */
   name?: string | null;
+  /** the founder's Google picture, for the menu */
+  image?: string | null;
   /** What waits on /approvals (the menu) */
   approvals: number;
 }
@@ -86,7 +88,7 @@ export function domainPageHTML(i: DomainPageInput): string {
   <style>${DASHBOARD_CSS}${PAGE_CSS}${DOMAIN_PANEL_CSS}${i.mail ? MAIL_PANEL_CSS : ""}</style>
 </head>
 <body>
-${accountNav({ current: "companies", email: i.email, me: { name: i.name ?? null, image: null }, brand, approvals: i.approvals })}
+${accountNav({ current: "companies", email: i.email, me: { name: i.name ?? null, image: i.image ?? null }, brand, approvals: i.approvals })}
 <main class="wrap">
 <p class="crumb"><a href="/dashboard">Companies</a> / <a href="${e(dashboard)}">${e(i.company.name)}</a> /</p>
 <div class="head"><h1>${e(main ? "Website" : i.app)}<small>domains</small></h1></div>
