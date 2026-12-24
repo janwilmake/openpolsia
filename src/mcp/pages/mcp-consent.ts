@@ -1,7 +1,8 @@
 // The look of the confirm pages, and those that have no file of their own:
 // the confirm pages of a live Stripe
 // request and of an app's live Stripe rule (stripe-approval-link.ts), the
-// sign-in page, the invite pages. No script. The consent page itself
+// sign-in page, the invite pages. No script (an approval page without a
+// passkey check gets the passkey's, by nonce: stepup.ts withPageScript). The consent page itself
 // (/oauth/authorize) is in connect-pages.ts.
 
 import { escapeHtml } from "../../platform/types";

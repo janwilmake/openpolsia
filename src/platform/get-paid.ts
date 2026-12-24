@@ -31,6 +31,7 @@ import { nextLine, ROUTINES_LINE, ROUTINES_SCRIPT, type RoutinesButton } from ".
 import type { Brand } from "./brand";
 import { escapeHtml, type Env } from "./types";
 import { companyDo } from "./company-region";
+import { PASSKEY_HERE_SCRIPT } from "./passkey-client";
 
 export { GET_PAID_PATH };
 
@@ -171,20 +172,24 @@ function ownerOffer(companyId: string, name: string | null): string {
 <p class="no" id="gpe" hidden></p><button class="cta sec" type="submit">Use it for all my companies</button></form>`;
 }
 
-const OWNER_SCRIPT = `(function () {
+// The passkey in place (passkey-client.ts), once; else the verify page as before
+const OWNER_SCRIPT = `${PASSKEY_HERE_SCRIPT}
+(function () {
   var f = document.getElementById('gpo'), e = document.getElementById('gpe');
   if (!f) return;
   f.addEventListener('submit', function (ev) {
     ev.preventDefault();
     var b = f.querySelector('button'); b.disabled = true;
-    fetch('${GET_PAID_OWNER_API}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ company: f.getAttribute('data-company'), seller: document.getElementById('gps').value }) })
-      .then(function (r) { return r.json(); })
-      .then(function (j) {
-        if (j && j.ok) { location.reload(); return; }
-        if (j && j.verify) { location.href = j.verify; return; }
-        throw new Error(j && j.error || 'Try again.');
-      })
-      .catch(function (err) { e.textContent = String(err && err.message || err); e.hidden = false; b.disabled = false; });
+    var send = function (retried) {
+      return fetch('${GET_PAID_OWNER_API}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ company: f.getAttribute('data-company'), seller: document.getElementById('gps').value }) })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (j && j.ok) { location.reload(); return; }
+          if (j && j.verify) { if (retried) { location.href = j.verify; return; } return passkeyHere(j.purpose).then(function () { return send(true); }, function () { location.href = j.verify; }); }
+          throw new Error(j && j.error || 'Try again.');
+        });
+    };
+    send(false).catch(function (err) { e.textContent = String(err && err.message || err); e.hidden = false; b.disabled = false; });
   });
 })();`;
 
