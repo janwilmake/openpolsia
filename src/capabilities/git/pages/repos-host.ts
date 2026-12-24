@@ -490,7 +490,7 @@ function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOp
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}${brand ? SITE_CHROME_CSS : ""}</style></head>
 <body${o.attrs || ""}>
 ${brand ? siteHeader(brand, { signedIn: !!ctx?.email, light: true }) : ""}
-<div class="top"><div class="container top-row"><nav class="crumbs" aria-label="Breadcrumb">${crumbs}</nav><div class="who">${who}</div></div>${tabs}</div>
+<section class="top" aria-label="Repositories"><div class="container top-row"><nav class="crumbs" aria-label="Breadcrumb">${crumbs}</nav><div class="who">${who}</div></div>${tabs}</section>
 <main class="container">${body}<p class="note">Read-only copies of the company&#39;s documents.</p></main>
 ${brand ? siteFooter(brand, { light: true, script: false }) : ""}
 ${scripts}</body></html>`;
