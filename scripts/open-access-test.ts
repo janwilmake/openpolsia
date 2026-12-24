@@ -1863,7 +1863,8 @@ await test("caller token: EdDSA JWT, kid, iss firmkit.ai, sub opaque per (compan
   assert.match(body.sub, /^fc_[A-Za-z0-9_-]{22}$/);
   assert.notEqual(body.sub, await callerSub(SECRET, "co2", { companyId: "co1", app: "other" }), "another app: another id");
   assert.equal(body.sub, (parts(await firm()) as any[])[1].sub, "stable for the same pair");
-  assert.ok(!t.includes("co2") && !Buffer.from(t.split(".")[1], "base64url").toString().includes("co2"), "the calling company's id is never in clear");
+  assert.ok(!JSON.stringify({ ...head, ...body, sub: undefined, jti: undefined, fkc: undefined }).includes("co2"), "the calling company's id is never in clear (sub, jti and fkc are opaque bytes)");
+  assert.equal(JSON.stringify(Object.keys(body).sort()), JSON.stringify(["aud", "exp", "fkc", "htm", "htp", "iat", "iss", "jti", "sub"]));
   // Checks: good; the wrong aud, method or path; expired; an unknown kid; alg none; a tampered body
   assert.deepEqual(await readCaller(idEnv(), t, ON).then((c) => c && [c.companyId, c.app, c.sub]), ["co2", "agent", body.sub]);
   assert.equal(await readCaller(idEnv(), t, { ...ON, host: "other.example.test" }), null, "wrong aud");

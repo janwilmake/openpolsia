@@ -491,8 +491,10 @@ await test("useApp, another company's open app: as the company (a token for that
   const who = await readCaller(useEnv(), tok, { host: "api--shop.openpolsia.app", method: "GET", path: "/free", target: { companyId: "c2", app: "api" } });
   assert.deepEqual(who && [who.companyId, who.app], ["c1", ""], "this company, by its AI (no app)");
   // No person in it: not the email, not the name, no proof, no cookie
-  // (the token's signature and sealed part are random bytes: only its readable claims)
-  const all = JSON.stringify([...r.headers].filter(([k]) => k !== CALLER_TOKEN_HEADER)) + JSON.stringify({ ...JSON.parse(Buffer.from(tok.split(".")[1], "base64url").toString()), fkc: undefined });
+  // (the token's signature, sealed part, sub and jti are random-looking bytes: the other claims, and sub opaque)
+  const claims = JSON.parse(Buffer.from(tok.split(".")[1], "base64url").toString());
+  assert.match(claims.sub, /^fc_[A-Za-z0-9_-]{22}$/);
+  const all = JSON.stringify([...r.headers].filter(([k]) => k !== CALLER_TOKEN_HEADER)) + JSON.stringify({ ...claims, fkc: undefined, sub: undefined, jti: undefined });
   for (const bad of [FOUNDER, "founder", "Fay", "c1"]) assert.ok(!all.toLowerCase().includes(bad.toLowerCase()), bad + " in " + all);
   assert.equal(r.headers.get(AGENT_HEADER), null);
   assert.equal(r.headers.get("cookie"), null);
