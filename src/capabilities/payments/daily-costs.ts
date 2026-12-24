@@ -197,21 +197,24 @@ function chartOf(entries: Entry[], o: { now: number; currency: string | null; sc
   // Summed per day and series, and per series for the month
   const dayAcc = new Map<string, Map<number, Acc>>();
   const monthAcc = new Map<number, Acc>();
-  const add = (acc: Acc, e: Entry, wholeMonth: boolean) => {
+  const add = (acc: Acc, e: Entry) => {
     const g = acc.get(e.label) ?? { amount: 0, n: 0, subs: new Map(), used: new Map(), seen: new Set() };
     acc.set(e.label, g);
     g.amount += e.amount;
     g.n += e.n ?? 0;
     if (e.sub) g.subs.set(e.sub, (g.subs.get(e.sub) || 0) + (e.subAmount ?? e.amount));
     if (!e.usage) return;
-    // What its apps used: that day's (a booking for it), or the month's
+    // What its apps used on the day this booking was for: only days this
+    // user was booked for (a company that changed hands: never the other
+    // owner's days); the month's sublist sums these days
+    const d = e.usage.day;
     const days = o.used?.get(e.usage.company);
-    const list = wholeMonth ? [...(days?.keys() ?? [])] : e.usage.day ? [e.usage.day] : [];
-    for (const d of list) {
+    if (d) {
       const id = `${e.usage.company}|${d}`;
-      if (g.seen.has(id)) continue;
-      g.seen.add(id);
-      for (const [k, v] of Object.entries(days?.get(d) ?? {})) if (Number(v) > 0) g.used.set(k, (g.used.get(k) || 0) + Number(v));
+      if (!g.seen.has(id)) {
+        g.seen.add(id);
+        for (const [k, v] of Object.entries(days?.get(d) ?? {})) if (Number(v) > 0) g.used.set(k, (g.used.get(k) || 0) + Number(v));
+      }
     }
   };
   for (const e of entries) {
@@ -219,9 +222,9 @@ function chartOf(entries: Entry[], o: { now: number; currency: string | null; sc
     const day = dayAcc.get(e.day) ?? new Map<number, Acc>();
     dayAcc.set(e.day, day);
     if (!day.has(s)) day.set(s, new Map());
-    add(day.get(s)!, e, false);
+    add(day.get(s)!, e);
     if (!monthAcc.has(s)) monthAcc.set(s, new Map());
-    add(monthAcc.get(s)!, e, true);
+    add(monthAcc.get(s)!, e);
   }
   const series: DayChart["series"] = own.map(([k, a, color], i) => ({ id: k, name: names.get(k)!, amount: a / o.scale, color, lines: toLines(monthAcc.get(i) ?? new Map(), o.scale) }));
   if (rest.length) series.push({ id: null, name: "Other", amount: rest.reduce((t, [, a]) => t + a, 0) / o.scale, count: rest.length, color: null, lines: toLines(monthAcc.get(other) ?? new Map(), o.scale) });

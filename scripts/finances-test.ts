@@ -572,7 +572,8 @@ await test("the charts step by month (?month=, with ?company=): back as far as t
   assert.match(now, new RegExp(`<a href="/billing\\?month=${LAST}">‹ \\w{3} \\d{4}</a> · \\w+ \\d{4} · <a href="/billing\\?csv=1">CSV</a>`));
   assert.ok(!now.includes("›</a>"), "nothing after this month");
   const last = await text(await open(envOf(d1c), `/billing?month=${LAST}`));
-  assert.match(last, /<p class="dc-sum"><b>\$2\.00<\/b> this month<\/p>/);
+  const LAST_WORDS = `${new Date(lastMonthStart).toLocaleString("en", { month: "long", timeZone: "UTC" })} ${LAST.slice(0, 4)}`;
+  assert.ok(last.includes(`<p class="dc-sum"><b>$2.00</b> in ${LAST_WORDS}</p>`), "a past month: in that month");
   const lastChart = last.slice(last.indexOf('<section class="card dc">'), last.indexOf("</section>", last.indexOf('<section class="card dc">')));
   assert.ok(!lastChart.includes("charged tomorrow") && !lastChart.includes("today"), "a past month: no today");
   assert.ok(last.includes(`<a href="/billing?month=${MONTH}">`) && !last.includes("‹"), "on to this month; nothing before the ledger");
@@ -586,7 +587,29 @@ await test("the charts step by month (?month=, with ?company=): back as far as t
   assert.ok(!acme.includes("Bakery"), "only Acme's");
   assert.ok(r.headers.get("content-security-policy")!.includes(`'${DAILY_CHART_SCRIPT_HASH}'`));
   const acmeLast = await text(await open(envOf(d1c), `/billing?company=acme&month=${LAST}`));
-  assert.match(acmeLast, /<b>\$2\.00<\/b> this month/);
+  assert.ok(acmeLast.includes(`<b>$2.00</b> in ${LAST_WORDS}`));
+  // A month with only money given back: its total, below zero (not "Nothing paid.")
+  led({ kind: "social", usd: 3, company: "c2", ref: "old:back", note: "LinkedIn account through Unipile not connected: given back", at: lastMonthStart });
+  const bakeryLast = await text(await open(envOf(d1c), `/billing?company=bakery&month=${LAST}`));
+  // (rounded as SPENT rounds the wallet: up, toward zero below it)
+  assert.ok(bakeryLast.includes(`<p class="dc-sum"><b>-$2.99</b> in ${LAST_WORDS}</p>`) && !bakeryLast.includes("Nothing paid."), "credits only");
+});
+
+await test("App usage's measured parts: only the days this user was booked for (a company that changed hands: never the other owner's days), for the day and the month", async () => {
+  const { d1c, led, used } = chartDb();
+  // Ada paid Bakery's 1st; the 2nd and 3rd were someone else's (it moved): mirrored, not booked to her
+  led({ kind: "spend", usd: -1, company: "c2", day: D(1), ref: "m:1", at: thisMonth(2) });
+  used("c2", D(1), { requests: 0.4 });
+  used("c2", D(2), { rows_written: 7.77 });
+  used("c2", D(3), { ai_neurons: 8.88 });
+  const html = await text(await open(envOf(d1c), "/billing"));
+  const c = await dailyChartsOf(d1c, "u1", { now: NOW });
+  const s = c.paid!.series.findIndex((x) => x.name === "Bakery <b>");
+  for (const id of [`dcp-0-${s}`, `dcp-l${s}`]) {
+    const t = tipOf(html, id);
+    assert.ok(t.includes(`<li><span>App usage</span><span>$1.00</span><ul class="sub"><li class="m">measured</li><li><span>Visits to your apps</span><span>$0.40</span></li></ul></li>`), t);
+    assert.ok(!t.includes("$7.77") && !t.includes("$8.88"), `${id}: not the other owner's days`);
+  }
 });
 
 await test("the charts: nothing without spend or sales, or for a founder with none (the page still opens); no day table: the paid lines alone", async () => {

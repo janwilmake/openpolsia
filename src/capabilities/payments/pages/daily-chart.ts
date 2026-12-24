@@ -75,12 +75,17 @@ export const money = (n: number) => (n !== 0 && Math.abs(n) < 0.005 ? "<$0.01" :
 const SUBS_SHOWN = 8;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+/** "this month", or the month shown ("in November 2026") */
+const monthWords = (d: DayChart) => (d.days.includes(d.today) ? "this month" : `in ${MONTHS[Number(d.month.slice(5, 7)) - 1]} ${d.month.slice(0, 4)}`);
+
 /** A chart's card ("" when nothing in it was paid or sold). id: unique on
  *  the page (its tooltips' ids). */
 export function dayChartHTML(d: DayChart | null | undefined, o: { id: string; title: string; note?: string; head?: string; empty?: { text: string } }): string {
   if (!d || !Object.values(d.cells).some((cs) => cs.some((c) => c.amount > 0))) {
     // Nothing that month: the card with its steps, one line
-    return o.empty ? `<section class="card dc"><h3>${escapeHtml(o.title)}${o.head ?? ""}</h3><p class="dc-note">${escapeHtml(o.empty.text)}</p></section>` : "";
+    // (only credits that month: their total, below zero)
+    const line = d && d.total !== 0 ? `<p class="dc-sum"><b>${escapeHtml(d.currency ? moneyText(d.total, d.currency) : money(d.total))}</b> ${monthWords(d)}</p>` : o.empty ? `<p class="dc-note">${escapeHtml(o.empty.text)}</p>` : "";
+    return line && (o.empty || d) ? `<section class="card dc"><h3>${escapeHtml(o.title)}${o.head ?? ""}</h3>${line}</section>` : "";
   }
   const cur = d.currency;
   const fmt = cur ? (n: number) => moneyText(n, cur) : money;
@@ -150,7 +155,7 @@ export function dayChartHTML(d: DayChart | null | undefined, o: { id: string; ti
   return `<section class="card dc"><h3>${escapeHtml(o.title)}${o.head ?? `<small>${month}</small>`}</h3>
 <div class="dc-plot"><svg viewBox="0 0 ${W} 100" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(o.title)} per company in ${month}">${grid}${bars}</svg>${yLabels}</div>
 <div class="dc-x" aria-hidden="true">${xLabels}</div>
-<p class="dc-sum"><b>${escapeHtml(fmt(d.total))}</b> this month</p>${o.note ? `<p class="dc-note">${escapeHtml(o.note)}</p>` : ""}
+<p class="dc-sum"><b>${escapeHtml(fmt(d.total))}</b> ${monthWords(d)}</p>${o.note ? `<p class="dc-note">${escapeHtml(o.note)}</p>` : ""}
 <ul class="dc-legend">${legend}</ul>
 <div class="dc-tip" hidden></div>${tips.join("")}
 </section>`;
