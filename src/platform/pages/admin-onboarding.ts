@@ -127,8 +127,9 @@ const linksOf = (s: string | null | undefined): string[] => {
   }
 };
 
-/** Saves a change to one person's profile. 404: no such account. */
-export async function saveProfile(db: D1Database, userId: string, change: Partial<Profile>, by: string, now = new Date()): Promise<{ ok: true; profile: Profile } | { error: string; status: number }> {
+/** Saves a change to one person's profile. 404: no such account.
+ *  before: the profile as it was (null: there was none) */
+export async function saveProfile(db: D1Database, userId: string, change: Partial<Profile>, by: string, now = new Date()): Promise<{ ok: true; profile: Profile; before: Profile | null } | { error: string; status: number }> {
   const user = await db.prepare(`SELECT id FROM "user" WHERE id = ? AND ${notEvalUser("id")}`).bind(userId).first<{ id: string }>();
   if (!user) return { error: "No such account (or an eval or trial account)", status: 404 };
   const row = await db.prepare(`SELECT * FROM founder_profile WHERE user_id = ?`).bind(userId).first<Record<string, any>>();
@@ -143,7 +144,7 @@ export async function saveProfile(db: D1Database, userId: string, change: Partia
     )
     .bind(userId, p.headline, p.business, p.niche, p.fit, p.finding, p.next, JSON.stringify(p.links), p.photo, p.photoSource, p.updatedAt, by)
     .run();
-  return { ok: true, profile: p };
+  return { ok: true, profile: p, before: row ? profileOf(row) : null };
 }
 
 function profileOf(r: Record<string, any> | null | undefined): Profile {
@@ -161,8 +162,9 @@ function profileOf(r: Record<string, any> | null | undefined): Profile {
   };
 }
 
-/** leaveOut: our own addresses (our-emails.ts), lowercase */
-export async function onboardingRows(db: D1Database, leaveOut: string[] = [], now = Date.now()): Promise<OnboardingRow[]> {
+/** leaveOut: our own addresses (our-emails.ts), lowercase. only: this one
+ *  person (/admin/onboarding/<id>), however long ago they signed up */
+export async function onboardingRows(db: D1Database, leaveOut: string[] = [], now = Date.now(), only?: string): Promise<OnboardingRow[]> {
   const from = new Date(now - 60 * DAY).toISOString();
   const { results } = await db
     .prepare(
@@ -178,10 +180,10 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
          LEFT JOIN waitlist_contact w ON w.user_id = u.id
          LEFT JOIN founder_profile p ON p.user_id = u.id
          LEFT JOIN first_plan fp ON fp.user_id = u.id
-        WHERE ${notEvalUser("u.id")} AND (u."createdAt" >= ? OR p.user_id IS NOT NULL)
+        WHERE ${notEvalUser("u.id")} AND ${only === undefined ? `(u."createdAt" >= ? OR p.user_id IS NOT NULL)` : "u.id = ?"}
         ORDER BY (p.user_id IS NOT NULL) DESC, u."createdAt" DESC LIMIT ${ROWS_MAX}`
     )
-    .bind(from)
+    .bind(only ?? from)
     .all<Record<string, any>>();
   return (results ?? [])
     .sort((a, b) => String(b.joined ?? "").localeCompare(String(a.joined ?? "")))
@@ -218,8 +220,9 @@ const host = (u: string) => {
   }
 };
 
-/** The page. filter: ?niche= and ?fit= (exact; "none": without one) */
-export function adminOnboardingHTML(rows: OnboardingRow[], filter: { niche?: string | null; fit?: string | null } = {}): string {
+/** The page. filter: ?niche= and ?fit= (exact; "none": without one). one:
+ *  the page of one person (/admin/onboarding/<id>: the admins' emails link it) */
+export function adminOnboardingHTML(rows: OnboardingRow[], filter: { niche?: string | null; fit?: string | null } = {}, one = false): string {
   const count = (key: (r: OnboardingRow) => string) => {
     const m = new Map<string, number>();
     for (const r of rows) m.set(key(r), (m.get(key(r)) ?? 0) + 1);
@@ -297,17 +300,18 @@ small{color:#777}
 .fp summary{cursor:pointer;color:#2f5d46;font-weight:600}.fp pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,Menlo,monospace;background:#f6f5f0;padding:8px;border-radius:6px;max-height:320px;overflow:auto}
 </style></head><body><main>
 <h1>Onboarding</h1>
-<p class="note">${rows.length} people: who signed up in the last 60 days, and everyone researched. ${researched} researched.${rows.length >= ROWS_MAX ? ` Cut at ${ROWS_MAX}: the oldest sign-ups without research are left out.` : ""} The founder research adds to this (POST /admin/api/onboarding/&lt;user id&gt;).</p>
+${one ? `<p class="note"><a href="/admin/onboarding">Everyone</a></p><div class="grid">${shown.map(card).join("") || '<p class="note">Nobody with this id (or an eval or trial account).</p>'}</div>` : `<p class="note">${rows.length} people: who signed up in the last 60 days, and everyone researched. ${researched} researched.${rows.length >= ROWS_MAX ? ` Cut at ${ROWS_MAX}: the oldest sign-ups without research are left out.` : ""} The founder research adds to this (POST /admin/api/onboarding/&lt;user id&gt;).</p>
 <div class="chips"><span>Niche</span>${chips(count(nicheOf), filter.niche, (v) => q(v, filter.fit))}</div>
 <div class="chips"><span>Fit</span>${chips(count(fitOf), filter.fit, (v) => q(filter.niche, v))}</div>
-<div class="grid">${shown.map(card).join("") || '<p class="note">Nobody here.</p>'}</div>
+<div class="grid">${shown.map(card).join("") || '<p class="note">Nobody here.</p>'}</div>`}
 </main></body></html>`;
 }
 
-export async function adminOnboardingResponse(db: D1Database, leaveOut: string[], url: URL): Promise<Response> {
-  const rows = await onboardingRows(db, leaveOut).catch((e) => (console.error("onboarding rows failed", String(e).slice(0, 120)), null));
+/** only: the page of this one person (/admin/onboarding/<id>) */
+export async function adminOnboardingResponse(db: D1Database, leaveOut: string[], url: URL, only?: string): Promise<Response> {
+  const rows = await onboardingRows(db, leaveOut, Date.now(), only).catch((e) => (console.error("onboarding rows failed", String(e).slice(0, 120)), null));
   const html = rows
-    ? adminOnboardingHTML(rows, { niche: url.searchParams.get("niche"), fit: url.searchParams.get("fit") })
+    ? adminOnboardingHTML(rows, only === undefined ? { niche: url.searchParams.get("niche"), fit: url.searchParams.get("fit") } : {}, only !== undefined)
     : "<!doctype html><title>Onboarding</title><p>Not available (migration 0172 not applied, or the query failed).</p>";
   return new Response(html, {
     headers: {

@@ -44,6 +44,7 @@
 // tool's settings, createCompany's plan, listCompanies, whoami). Signed in:
 // the card, the monthly top-up, auto-recharge and limits (billingV3).
 // Signed out: Google sign-in, then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
+import { aiConnectedNote } from "../platform/admin-notes";
 import { payersOn } from "../capabilities/payments/payer-of";
 import { paidByOthers, paysFor } from "../capabilities/payments/payer";
 import { withBilling } from "./mcp-members";
@@ -866,7 +867,7 @@ export async function restoreCompanyCall(env: Env, grant: Grant, id: string): Pr
  *  for. POST (same origin, worker.ts): Create; the link is used then and
  *  the token shown once. The connection that made the link must still be
  *  live. */
-export async function handleTokenLink(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+export async function handleTokenLink(request: Request, env: Env, url: URL, auth: Auth, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
   const link = url.pathname.slice(TOKEN_LINK_PATH.length);
   if (!TOKEN_LINK.test(link)) return pageOf("Unknown link", "This link doesn't exist. Ask your agent for a new one.", 404);
@@ -897,6 +898,10 @@ export async function handleTokenLink(request: Request, env: Env, url: URL, auth
     await releaseToken(env.DB, "mcp-token", hash, userId);
     return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, account disconnect), then open this link again.", 409);
   }
+  // A new connection: the admins' note (admin-notes.ts), after the answer
+  const note = aiConnectedNote(env, made.grantId);
+  if (ctx) ctx.waitUntil(note);
+  else await note;
   return new Response(tokenShownPageHTML(used.payload.label, made.token, resourceOf(issuer)), { headers: CONSENT_HEADERS });
 }
 

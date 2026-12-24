@@ -28,6 +28,7 @@ import { sendPlatformEmail, type PlatformEmail } from "../src/capabilities/email
 import { SENT_FOR_PER_DAY, viaName } from "../src/capabilities/email/platform-email";
 import { sampleReminders } from "../src/capabilities/payments/stripe-onboarding-reminder";
 import { ownerEmail, restEmail } from "../src/capabilities/email/owner-mail";
+import { adminCard, onboardingUrl } from "../src/platform/admin-card";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let failed = 0;
@@ -72,7 +73,16 @@ async function samples(brand: Brand): Promise<Sample[]> {
     text: "Hi,\n\nI saw your sourdough on https://sample-bakery.example and would like two loaves on Saturday morning. Do you deliver to Utrecht-Oost?\n\nThanks,\nAnn",
     attachments: ["address.pdf"]
   };
+  // The admins' card about one person (admin-notes.ts): only to the admins
+  const card = adminCard({
+    brand,
+    kind: "New sign-up",
+    person: { id: "u_sample", name: "Sam Baker", email: "sam@example.com", picture: "https://lh3.googleusercontent.com/a/sample" },
+    rows: [{ label: "Links", links: ["https://sample-bakery.example/", "https://instagram.com/samplebakery"] }, { label: "Came from", value: "google.com (Search)" }, { label: "AI tapped", value: "Claude ×2, ChatGPT (can't connect yet)" }],
+    texts: [{ label: "Found", text: "A sourdough bakery in Utrecht; orders by phone only." }]
+  });
   return [
+    { name: "admin-card", from: "src/platform/admin-card.ts", ...card, link: onboardingUrl(brand, "u_sample") },
     { name: "owner-mail", from: "src/capabilities/email/owner-mail.ts", ...ownerEmail({ ...told, mail: customer }), link: told.stop },
     { name: "owner-mail-rest", from: "src/capabilities/email/owner-mail.ts", ...restEmail({ ...told, limit: 20 }), link: told.stop },
     { name: "notice", from: "src/platform/notices.ts", ...notice, link: `${site}/` },

@@ -825,7 +825,7 @@ const worker = {
     }
 
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
-    const mcpAuth = await handleMcpOAuth(request, env, url, auth);
+    const mcpAuth = await handleMcpOAuth(request, env, url, auth, ctx);
     if (mcpAuth) return mcpAuth;
     // ... the founder's own account: the export's download link, the
     // deletion's confirm link (both emailed), the dashboard's two buttons (account-routes.ts)
@@ -834,7 +834,7 @@ const worker = {
     // ... a company's old delete page (in emails sent before 14 Dec 2026): the
     // dashboard, whose bin asks the founder's AI to delete it
     if (/^\/dashboard\/[^/]+\/delete$/.test(url.pathname)) return Response.redirect(url.origin + "/dashboard", 302);
-    if (url.pathname.startsWith(TOKEN_LINK_PATH)) return handleTokenLink(request, env, url, auth);
+    if (url.pathname.startsWith(TOKEN_LINK_PATH)) return handleTokenLink(request, env, url, auth, ctx);
     // ... and an agent trial's claim link (the signed-in founder keeps the
     // company: mcp-trial.ts)
     if (url.pathname.startsWith(CLAIM_PATH)) return handleClaim(request, env, url, auth);
