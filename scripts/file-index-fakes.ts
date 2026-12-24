@@ -79,9 +79,7 @@ export function fileObjects(db: any, opt: { totalEveryMs?: number } = {}) {
   const door = (name: string) => {
     const o = object(name);
     return {
-      fileIndex: (c: string, op: FileIndexOp) => call(o, () => o.door.fileIndex(c, structuredClone(op))),
-      fileTotalSync: (c: string) => call(o, () => o.door.fileTotalSync(c)),
-      fileIndexCheck: (c: string) => call(o, () => o.door.fileIndexCheck(c))
+      fileIndex: (c: string, op: FileIndexOp) => call(o, () => o.door.fileIndex(c, structuredClone(op)))
     };
   };
   const ns = { idFromName: (name: string) => ({ name, toString: () => name }), get: (id: { name: string }) => door(id.name) };
@@ -119,7 +117,7 @@ export function withFileIndex(ns: any, files: FileObjects): any {
       const name = typeof id?.name === "string" ? id.name : String(id);
       return new Proxy(stub, {
         get(t, k, r) {
-          if (k === "fileIndex" || k === "fileTotalSync" || k === "fileIndexCheck") return (files.door(name) as any)[k];
+          if (k === "fileIndex") return (files.door(name) as any)[k];
           return Reflect.get(t, k, r);
         }
       });

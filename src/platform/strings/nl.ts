@@ -250,42 +250,10 @@ export const nl: Strings = {
     works: "De link werkt {minutes} minuten, één keer.",
     ignore: "Niet zelf aangevraagd? Negeer deze e-mail."
   },
-  build: {
-    yes: "Jan bouwt het voor me",
-    note: "Klaar binnen {days} werkdagen. Jan, de maker van {brand}, komt als lid in je bedrijf en kan zien en wijzigen wat erin staat. Je kunt Jan altijd verwijderen.",
-    no: "Ik bouw het met mijn eigen AI",
-    full: "Jans plekken voor vandaag zijn bezet.",
-    own: "Je eigen AI kan het nu bouwen.",
-    agree: "Door verder te gaan accepteer je onze {terms}.",
+  legal: {
     terms: "Voorwaarden",
     privacy: "Privacybeleid",
-    dpa: "verwerkersovereenkomst",
-    joined: "*Jan bouwt je eerste versie.* Je krijgt een e-mail als die klaar is, binnen {days} werkdagen. Je kunt je AI nu al verbinden.",
-    onlyNew: "Jan bouwt alleen het eerste bedrijf van een nieuw account.",
-    missed: "Jan is er niet bij gekomen, en er is geen bedrijf gemaakt. Verbind nu je AI: die bouwt je eerste versie met je.",
-    first: "Gebruik {brand} om naar mijn bedrijf te kijken. Jan bouwt de website, dus bouw er geen. Help me uitzoeken voor wie het is, wat ik verkoop en voor welke prijs.",
-    hi: "Hoi,",
-    hiName: "Hoi {name},",
-    receivedSubject: "Jan bouwt je eerste versie",
-    received: `Je vroeg ons om de eerste versie van "{company}" te bouwen. Wat er nu gebeurt:
-
-- Jan, de maker van {brand}, is lid van je bedrijf en kan zien en wijzigen wat erin staat.
-- Jan bouwt je website. Je krijgt een e-mail als die klaar is, binnen {days} werkdagen. De website gaat pas live als jij dat zegt.
-- Je kunt je eigen AI nu al verbinden: {site}/start
-
-Moet er iets per se in? Beantwoord deze e-mail: Jan leest het.
-
-Toch liever niet? Klik op "Remove Jan": {site}/dashboard`,
-    readySubject: "Je eerste versie is klaar",
-    see: "Bekijk het",
-    ready: `De eerste versie van "{company}" is klaar. Bekijk die hier (log eerst in):
-{preview}
-
-Iets wijzigen, of live zetten:
-- Verbind je eigen AI en vraag het: {site}/start
-- Of beantwoord deze e-mail met wat je wilt, dan doet Jan het.
-
-Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "Remove Jan": {site}/dashboard`
+    dpa: "verwerkersovereenkomst"
   },
   welcome: {
     subject: "hoi van jan",
@@ -306,14 +274,6 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     grokBotHint: "Alleen als je de app van Grok Bot hebt",
     chatgptNot: "{brand} zit nog niet in ChatGPT. We mailen je zodra het zover is. Claude werkt nu al, ook met het gratis abonnement.",
     chatgptOwn: "ChatGPT Business, Enterprise of Edu? Voeg het zelf toe",
-    mailSavedSubject: "Je plan is bewaard",
-    mailSaved: "Binnen, je plan is bewaard. Koppel {brand} aan je AI en die bouwt dag 1 met je: {link}",
-    mailNotSavedSubject: "Je plan is niet bewaard",
-    mailNotSaved: "Ik kon het plan uit je mail niet bewaren (leeg of te lang). Stuur het opnieuw als platte tekst, of koppel je AI en bewaar het daar: {link}",
-    mailKeptSubject: "Je plan is niet vervangen",
-    mailKept: "Je hebt al een bewaard plan, en dit kwam van een ander adres dan waarmee je je aanmeldde, dus ik heb het oude gehouden. Stuur het vanaf dat adres, of koppel je AI en bewaar het daar: {link}",
-    mailSignInSubject: "Eerst inloggen",
-    mailSignIn: "Log eerst in op {link} en stuur je plan dan opnieuw vanaf het adres waarmee je je aanmeldde.",
     addTitle: "Voeg {brand} toe aan {ai}",
     addChoose: "Voeg {brand} toe aan je AI",
     addOther: "Een andere AI",

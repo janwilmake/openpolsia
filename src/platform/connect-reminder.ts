@@ -12,8 +12,7 @@
 // trials and connection tokens), the last of those at least REMIND_AFTER_MS
 // (24 h) and at most REMIND_WINDOW_MS (7 days) ago. As connect-welcome.ts:
 // a verified address, not a placeholder or eval account, no company of their
-// own or a team's (so also not while Jan builds their first version:
-// start-build.ts makes that company theirs), no open invite to one, never after the stop link
+// own or a team's, no open invite to one, never after the stop link
 // (weekly_review_stop). Once per account, ever (connect_reminder, migration
 // 0178). Hourly cron, PER_RUN a run and PER_DAY a day; one idempotency key
 // per account. In the language of their interview (plan_mail_code.lang, else start_flow.lang),
@@ -134,7 +133,7 @@ export async function sendConnectReminders(env: Pick<Env, "DB" | "RESEND_API_KEY
             AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = l.user_id AND g.client_id NOT IN ('agent-trial', 'connection-token'))
             AND NOT EXISTS (SELECT 1 FROM connect_reminder r WHERE r.user_id = l.user_id)
             AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = l.user_id)
-            -- A company of their own (also the one Jan builds for them) or a team's: not this
+            -- A company of their own or a team's: not this
             AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = l.user_id)
             AND NOT EXISTS (SELECT 1 FROM company_member cm WHERE cm.user_id = l.user_id)
             -- Invited to someone's company: they come to work there

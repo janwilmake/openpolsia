@@ -11,8 +11,8 @@
 //   no invite. Brand: as home.
 // - invite: people invited to a company in the period who had no account
 //   before it (a handover is an invite too). Brand: the company's.
-// An account made before an invite stays in the way it came by (Jan builds
-// a waiting-list founder's company, then hands it over).
+// An account made before an invite stays in the way it came by (a company
+// built for a waiting-list founder, then handed over).
 //
 // From signed in on, the steps every way shares: the milestones of
 // founder-step.ts (one source with /admin/stuck), each counted when it was

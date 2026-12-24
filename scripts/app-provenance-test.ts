@@ -313,25 +313,25 @@ await test("a member's version that would publish files (turns \"source\" on, or
   assert.match(String(r.sourceFirst), /You deployed it as a member: promoteApp refuses it until an admin or the owner deploys it\./);
   assert.match(String((c.co.apps.list(SLUG).find((a) => a.name === "blog") as any).preview.sourceFirst), /A member deployed it: an admin or the owner deploys it before promoteApp/);
   for (const by of [member, admin, undefined]) {
-    const no = c.co.apps.promote("blog", SLUG, undefined, by) as Record<string, any>;
+    const no = c.co.apps.promote("blog", SLUG, by) as Record<string, any>;
     assert.match(String(no.error), /^This version would publish 1 file in the app's public source repo \("source": "public"\): index\.html\. member@example\.com deployed it as a member, and a member's deploy can't make files public: an admin or the owner deploys it \(deployApp, the same folder\), then promoteApp\./);
   }
   assert.equal(c.repoRow("blog"), undefined, "nothing published");
   // An admin deploys the same folder: theirs now, it goes live and is published
   const again = await put({}, admin);
   assert.equal(again.unchanged, true);
-  const ok = c.co.apps.promote("blog", SLUG, undefined, member) as Record<string, any>;
+  const ok = c.co.apps.promote("blog", SLUG, member) as Record<string, any>;
   assert.equal(ok.error, undefined, String(ok.error));
   await c.co.apps.sourceSettled("blog");
   assert.equal(c.repoRow("blog").public, 1);
   // Live with it: a member's new file is refused, a member's change to a published file isn't
   const add = await put({ "secret-plan.html": "<p>plan</p>" }, member);
   assert.match(String(add.sourceFirst), /^Promoting this version adds these 1 files to the public repo blog: secret-plan\.html\./);
-  assert.match(String((c.co.apps.promote("blog", SLUG, undefined, admin) as any).error), /would publish 1 file .*: secret-plan\.html\./);
+  assert.match(String((c.co.apps.promote("blog", SLUG, admin) as any).error), /would publish 1 file .*: secret-plan\.html\./);
   c.co.sql.exec("DELETE FROM document WHERE title = 'apps/blog/secret-plan.html'");
   const edit = await put({ "index.html": "<h1>blog 3</h1>" }, member);
   assert.equal(edit.sourceFirst, undefined);
-  assert.equal((c.co.apps.promote("blog", SLUG, undefined, member) as any).error, undefined);
+  assert.equal((c.co.apps.promote("blog", SLUG, member) as any).error, undefined);
 });
 
 await test("a rollback signs the version again: live since now, today's hosts, the same commit; the page shows each version's commit in the repo it was signed with", async () => {

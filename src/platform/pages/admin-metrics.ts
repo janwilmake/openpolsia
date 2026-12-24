@@ -18,7 +18,6 @@ import { SIGNUP_BEFORE, SIGNUP_BRANCHES, SIGNUP_STEPS, signupFunnel, type Signup
 import { WAYS, brandReport, onboarding, type BrandReport, type OnboardingRow, type OnboardingStep, type Way } from "../ways-in";
 import { founders } from "../founder-step";
 import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
-import { startBuilds, type StartBuild } from "../start-build";
 import { retentionReport, type RetentionReport } from "../retention";
 import { mailSearchUrl, recentFounders, type RecentFounder } from "../active-founders";
 import { countryReport, type CountryCounts, type CountryReport } from "../founder-country";
@@ -312,9 +311,8 @@ export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?
     "Of those people: funnel_event interview_connect (the /add/claude button signed in) or start_install (before 18 Dec), or an mcp_grant with ref 'interview' (Grok Bot adds it itself), before the period's end. Clicks signed out are not people: next to it."
   ],
   plan: [
-    "Plan emailed (or pasted, before 18 Dec)",
-    "Of those people: a first_plan row made before the period's end, by email to the plan address (source email or email-unverified) or pasted on /start/plan. A plan their AI only saved in a company is not here.",
-    "Plan emailed"
+    "Plan pasted",
+    "Of those people: a first_plan row made before the period's end, pasted on /start/plan (until 24 Dec 2026 also by email to the plan address: none came). A plan their AI only saved in a company is not here."
   ],
   connected: ["Connected", "Of those people: an mcp_grant made before the period's end, or founder-step's connected milestone (an mcp_grant, agent trials left out). Revoked ones still count."],
   firstCall: ["First message", "Of those people: an mcp_call by one of their grants before the period's end, or founder-step's used milestone. Any tool call counts, also one the AI made unasked."],
@@ -346,8 +344,7 @@ export function signupFunnelSection(r: SignupFunnelReport | null, days = PERIOD)
     signedUp: [`via /start ${r.signUpBy.start} · via the AI sign-in ${r.signUpBy.aiSignIn}`, "Via the AI sign-in: signup_source.mcp_client set, the account made on the sign-in page an AI's connect (OAuth) opened, same exclusions. Not in the steps below: they skip the interview. Missed when the sign-in link opened in another browser (no source cookie)."],
     interview: [by(r.interviewBy, "other (old)") + ` · ChatGPT ${r.chatgpt.tapped} (${r.chatgpt.only} no other AI)`, "ChatGPT: tapped it on the interview page, which says it isn't there yet (from 20 Dec); not in the step's number. People per AI they tapped; someone who tapped both is in both. Other (old): an AI chosen on /start/ai before 18 Dec."],
     read: [by(r.readBy, "other"), "People per AI from the fetch's user agent; one read by two is in both. Other: no AI named (Grok, another AI, or the founder opening the link)."],
-    connect: [`+${r.connectSignedOut} signed out · /add seen ${r.addSeen}`, "Clicks and views, not people: start_count 'connector' claude (the /add/claude button clicked signed out) and page (/add/claude opened by a person), summed per day."],
-    plan: [`emailed ${r.planBy.emailed} · pasted ${r.planBy.pasted}`, "first_plan source: email or email-unverified, else pasted (pasted before the column: pasted)."]
+    connect: [`+${r.connectSignedOut} signed out · /add seen ${r.addSeen}`, "Clicks and views, not people: start_count 'connector' claude (the /add/claude button clicked signed out) and page (/add/claude opened by a person), summed per day."]
   };
   const rows = r.steps
     .map((s) => {
@@ -556,25 +553,6 @@ export function moneySection(rows: MoneyWeek[] | null): string {
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th title="Top-ups, less refunds and disputes">Paid into wallets</th><th title="Usage, phone, domains, ads">Used from wallets</th><th title="Live payments of founders' customers, less what went back">Sales fee</th><th>Old plan</th><th title="Companies' apps as Cloudflare counts them, evals included; the company AI until December 2026">Cost</th></tr></thead><tbody>${trs}</tbody></table></div>`;
 }
 
-/** "Jan builds your first version" (start-build.ts): the companies Jan is in,
- *  the ones waiting first; nothing while there are none. */
-export function startBuildsSection(rows: StartBuild[]): string {
-  if (!rows.length) return "";
-  const trs = rows
-    .map(
-      (r) =>
-        `<tr><td>${esc(r.since.slice(0, 16).replace("T", " "))}</td><td>${esc(r.line || r.name)}</td><td>${esc(r.founder)}</td><td>${esc(r.method)}</td><td>${esc(r.lang)}</td><td>${r.readyAt ? `ready ${esc(r.readyAt.slice(0, 10))} <button onclick="buildSeen(this,'${esc(r.id)}')">Put live: they asked</button>` : `due ${esc(r.due)} <button onclick="buildReady(this,'${esc(r.id)}')">Ready: email them</button>`}</td><td><button onclick="buildClaude(this,'${esc(r.id)}')">Copy for Terminal</button><details><summary>First message</summary><pre style="white-space:pre-wrap">${esc(r.message)}</pre></details></td></tr>`
-    )
-    .join("");
-  return `<h2 id="builds">Jan builds their first version</h2>
-<div class="box"><table><thead><tr><th>Since (UTC)</th><th>Business</th><th>Founder</th><th>Method</th><th>Language</th><th>State</th><th>For Claude</th></tr></thead><tbody>${trs}</tbody></table></div>
-<script>async function buildDo(b,id,what,done,body){b.disabled=true;const r=await fetch('/admin/api/start-builds/'+id+'/'+what,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});const j=await r.json().catch(()=>({}));b.replaceWith(r.ok?done:(j.error||'Failed'))}
-const buildReady=(b,id)=>buildDo(b,id,'ready','ready, emailed')
-async function buildSeen(b,id){b.disabled=true;const r=await fetch('/admin/api/start-builds/'+id+'/preview');const j=await r.json().catch(()=>({}));if(!r.ok)return b.replaceWith(j.error||'Failed');
-const a=document.createElement('a'),l=document.createElement('button');a.href=j.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Preview';l.textContent='Put this live';l.onclick=()=>buildDo(l,id,'live','live',{version:j.version});b.replaceWith(a,' ',l)}
-async function buildClaude(b,id){const r=await fetch('/admin/api/start-builds/'+id+'/claude',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const j=await r.json().catch(()=>({}));try{if(!r.ok)throw 0;await navigator.clipboard.writeText(j.script);b.textContent='Copied. In Terminal: bash <(pbpaste)'}catch{b.textContent=j.error||'Not copied: click again'}}</script>`;
-}
-
 const FUNNEL_HEAD = `<th title="First MCP connection in the period">Connected</th><th title="Has a company">Company</th><th title="An app promoted to live">Live</th><th title="A live app took a form post or POST /signup">Sign-up</th><th title="A live Stripe payment through the company">Sale</th><th title="A tool call 7–14 days after connecting / founders past day 14">Wk 2</th>`;
 
 /** One funnel's cells: counts, the share of connected in small. */
@@ -619,7 +597,7 @@ export function retentionSection(r: RetentionReport | null): string {
 <div class="kpis">
 <div class="kpi">WAF, 7 days<b>${r.waf.last7}</b><small>${delta >= 0 ? "+" : ""}${delta} vs ${r.waf.prior7} · ${r.waf.readOnly7} only read</small></div>
 </div>
-<p class="note">Doing: a call that changed something (deploy, write, send, card, domain, payments). Not us, evals or trials. JSON: /admin/api/retention · backfill: POST /admin/api/retention/backfill${r.rollup ? "" : " · migration 0067 not applied"}${r.dataSince ? ` · data since ${esc(r.dataSince)}` : ""}</p>
+<p class="note">Doing: a call that changed something (deploy, write, send, card, domain, payments). Not us, evals or trials. JSON: /admin/api/retention${r.rollup ? "" : " · migration 0067 not applied"}${r.dataSince ? ` · data since ${esc(r.dataSince)}` : ""}</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Doing</th><th>Only read</th><th>Doing calls</th><th></th></tr></thead><tbody>${weeks}</tbody></table></div>
 <div class="box"><table><thead><tr><th>First doing week</th><th>Founders</th><th>W+1</th><th>W+2</th><th>W+4</th></tr></thead><tbody>${cohorts || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
 }
@@ -716,7 +694,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
   const [flatFrom, ours] = await Promise.all([feeFlatFrom(env), ourEmails(env)]);
   // Everyone's milestones (founder-step.ts), for the sign-up funnel and the onboarding
   const milestonesP = founders(env).then((all) => new Map([...all].map(([id, f]) => [id, f.milestones])));
-  const [signup, steps, brands, campaigns, money, retention, recent, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+  const [signup, steps, brands, campaigns, money, retention, recent, ideas, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
     read("signup funnel", milestonesP.then((milestones) => signupFunnel(db, milestones, PERIOD, Date.now(), ours))),
     read(
       "onboarding",
@@ -730,7 +708,6 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     read("retention report", retentionReport(env)),
     read("active founders", recentFounders(env)),
     read("ideas funnel", ideasFunnel(db)),
-    read("start builds", startBuilds(db)),
     read("signup sources", signupSources(db, PERIOD)),
     read("source funnel", sourceFunnel(env, { days: PERIOD })),
     read("country report", countryReport(env, { days: PERIOD })),
@@ -800,7 +777,6 @@ ${signupFunnelSection(signup)}
 ${onboardingSection(steps?.[0] ?? null, steps?.[1] ?? null)}
 ${brandSection(brands)}
 ${campaignSection(campaigns)}
-${startBuildsSection(builds ?? [])}
 ${moneySection(money)}
 ${retentionSection(retention)}
 ${recentFoundersSection(recent)}

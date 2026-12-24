@@ -797,10 +797,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
-  // plan-mail.ts: the interview's plan by email; only the plan is kept, not the mail
+  // first-run.ts: the interview's plan, pasted on the plan page (by email until 24 Dec 2026); the account's code keeps its language (plan-code.ts)
   for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
-    check(`${f}: the interview plan by email, only the plan kept`, p.includes("by email (to plan@ our domain") && p.includes("Of an email we keep only the plan, not the email itself.") && !p.includes("If you paste it on the plan page"));
+    check(`${f}: the interview plan, pasted on the plan page; no plan by email`, p.includes("If you paste your AI's plan on the plan page") && p.includes("is kept with the language we write to you in") && !p.includes("plan@"));
   }
 }
 

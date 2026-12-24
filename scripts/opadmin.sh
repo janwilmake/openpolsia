@@ -11,13 +11,6 @@
 #   scripts/opadmin.sh post /admin/api/context/company/<id> '{"oneLiner":"...","stage":"...","kpis":[...],"profileMarkdown":"..."}'
 #       the one-time context pass (context-pass.ts): the companies, one's
 #       material, the write (a FIRM.md is never overwritten: 409)
-#   scripts/opadmin.sh post /admin/api/firm-md/backfill '{"limit":200,"after":"<next>"}'
-#       each company's "Business Profile" document becomes FIRM.md (firm-md.ts),
-#       a page of companies at a time; idempotent: run until next is null
-#   scripts/opadmin.sh post /admin/api/social-retention/backfill '{"limit":200,"after":"<next>"}'
-#       data read from social networks that no connected account owns, or 29
-#       days old (social-retention.ts): a dry run with the counts per
-#       company; add "apply":true to delete it. Run until next is null
 #   scripts/opadmin.sh post /admin/api/company/<id>/stripe/fee-returns '{"mode":"live"}'
 #       OpenPolsia's fee on past refunds, 100 charges a call: a dry run that
 #       lists what would go back; add "apply":true to return it, and

@@ -12,7 +12,6 @@ import { argsSummary } from "../src/mcp/mcp";
 import { bashSummary } from "../src/mcp/tools/bash";
 import { forgetRunning, oneAtATime } from "../src/capabilities/shell/queue";
 import { trialArgsProblem } from "../src/mcp/trial-rules";
-import { BUILD_TOOLS } from "../src/mcp/mcp-oauth";
 import { BIN, MCP_DOC_SOURCE, PNG, bytesOf, company, type Company } from "./bash-fakes";
 import { FILE_DAILY_OPS } from "../src/capabilities/files/files";
 
@@ -871,15 +870,10 @@ await test("no network, no secrets, no other languages", async () => {
   assert.doesNotMatch(a.stdout, /SECRET|KEY|TOKEN/);
 });
 
-await test("who may: a trial and a member, not the connection of a build", async () => {
+await test("who may: a trial and a member", async () => {
   const c = company();
   ok(await c.bashWrite("echo 1 > a.md", { trial: true, role: "member" }));
-  for (const name of ["bash", "bashWrite"]) {
-    assert.equal(trialArgsProblem(name, { command: "ls" }), null);
-    // It may read only some folders (mcp-oauth.ts buildRefuses): no shell over all of them
-    assert.ok(!BUILD_TOOLS.includes(name));
-    assert.match((await c.call(name, { command: "cat a.md" }, { build: true })).error, /Not with this connection: .* writeFile and editFile\.$/);
-  }
+  for (const name of ["bash", "bashWrite"]) assert.equal(trialArgsProblem(name, { command: "ls" }), null);
 });
 
 await test("the logs never hold the command or its output, only what changed", async () => {

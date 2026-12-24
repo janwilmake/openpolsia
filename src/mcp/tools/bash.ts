@@ -106,7 +106,6 @@ export function bashTools(ctx: ToolContext) {
       description,
       inputSchema: z.object({ command: z.string().describe(`The command or script, e.g. "${example}"`) }),
       execute: async ({ command }) => {
-        if (ctx.mcp?.build) return { error: "Not with this connection: it works with listFiles, readFile, writeFile and editFile." };
         if (!command.trim()) return { error: "Give a command." };
         if (command.length > MAX_COMMAND) return { error: `A command can be at most ${MAX_COMMAND / 1000} KB: save long text with writeFile.` };
         const done = await oneAtATime(ctx.companyId, () => run(ctx, command, save));

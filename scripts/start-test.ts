@@ -28,14 +28,12 @@ import { classifyAgent } from "../src/capabilities/analytics/analytics";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
-import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
 import { SIGNUP_WORDS, TIP_CSS, brandSection, moneyByWeek, moneySection, onboardingSection, pieHTML, signupFunnelSection, sourceSlices, whoComesSection } from "../src/platform/pages/admin-metrics";
 import { SIGNUP_STEPS, signupFunnel } from "../src/platform/signup-funnel";
 import { WAYS, brandReport, cameIn, onboarding, onboardingRows, type Person } from "../src/platform/ways-in";
 import type { Milestones } from "../src/platform/founder-step";
 import { firstTouchHeader, recordSignupSource, sourceName } from "../src/platform/signup-source";
 import { createHash } from "node:crypto";
-import { pendingOnboarding } from "../src/platform/onboarding";
 import { createCompanyRecord } from "../src/platform/companies";
 import { placeOf } from "../src/platform/company-place";
 import { EMAIL_TYPED } from "../src/platform/email-typed";
@@ -1335,7 +1333,7 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
     for (const t of texts) assert.ok(plain.includes(t), t);
   };
   const page = await b.go("/start");
-  shown(page.html, nl.signIn.google, nl.signIn.send, nl.signIn.or, nl.build.terms);
+  shown(page.html, nl.signIn.google, nl.signIn.send, nl.signIn.or, nl.legal.terms);
   assert.ok(page.html.includes('<p class="agree">Door in te loggen accepteer je onze <a href="/terms"'));
   shown(await (await b.post("/sign-in", { via: "email", email: "nope", next: "/start" })).text(), nl.signIn.badEmail);
   const link = await emailLink(b, "bakker@example.com");
@@ -1364,7 +1362,7 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
 
 await test("Always allow: on the success page for the Claude app and Cowork only, before the first message, in every language, with the browser line on a phone", () => {
   const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, path: "/start/done" };
-  const page = (ref: string, over = {}) => donePageHTML({ ...v, ...over }, { guide: CLIENTS.find((c) => c.ref === ref)!, name: "x", message: null });
+  const page = (ref: string, over = {}) => donePageHTML({ ...v, ...over }, { guide: CLIENTS.find((c) => c.ref === ref)!, name: "x" });
   for (const ref of ["claude", "claude-cowork"]) {
     const html = page(ref);
     assert.ok(html.includes('href="https://claude.ai/customize/connectors/yours"') && html.includes("Open Firmkit there.") && html.includes("<strong>Always allow</strong>"), ref);
@@ -1379,23 +1377,12 @@ await test("Always allow: on the success page for the Claude app and Cowork only
   }
 });
 
-await test("the first week's plan: next to the draft or alone, at most five steps, escaped, each with its message; the sign-in page's line", () => {
+await test("the done page and the sign-in step: no plan or draft panel (the Jan-builds draft went 24 Dec 2026)", () => {
   const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, path: "/start/done" };
-  const o = { guide: null, name: "Claude", message: null };
-  const plan = { title: "Your first week", steps: Array.from({ length: 7 }, (_, i) => ({ title: `<b>Step ${i}</b>`, message: `Do "${i}"` })) };
-  const none = donePageHTML(v, o);
-  assert.ok(!none.includes('class="plan"') && !none.includes('class="pair"'));
-  const alone = donePageHTML(v, { ...o, plan });
-  assert.equal((alone.match(/<li>/g) || []).length, 5);
-  assert.ok(alone.includes("&lt;b&gt;Step 0&lt;/b&gt;") && alone.includes("Do &quot;4&quot;") && !alone.includes("<b>Step"));
-  assert.equal((alone.match(/data-copy>/g) || []).length, 6);
-  assert.ok(donePageHTML(v, { ...o, plan, draft: "<i>draft</i>" }).includes('<div class="pair"><div><i>draft</i></div><section class="plan">'));
+  const none = donePageHTML(v, { guide: null, name: "Claude" });
+  assert.ok(!none.includes('class="plan"') && !none.includes('class="pair"') && !none.includes("undefined"));
   const at = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, path: "/sign-in?next=%2Fstart" };
-  const page = { action: "/sign-in", next: "/start", microsoft: false };
-  assert.ok(signInStepHTML(at, { ...page, note: "We email you." }).includes('<p class="agree">We email you.</p>') && !signInStepHTML(at, page).includes("undefined"));
-  // Both are optional for the hooks
-  const hooks: StartDraftHooks | null = START_DRAFT;
-  assert.ok(hooks === null || typeof hooks.panel === "function");
+  assert.ok(!signInStepHTML(at, { action: "/sign-in", next: "/start", microsoft: false }).includes("undefined"));
 });
 
 await test("the pages' scripts parse and carry the page's nonce; no inline handlers", async () => {
@@ -1684,7 +1671,7 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
       ('ann', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('bob', 'start_fetched', 'other', NULL, '${later}', '${later}', 2), ('dan', 'start_fetched', 'claude', NULL, '2026-12-19T01:00:00.000Z', '2026-12-19T01:00:00.000Z', 1),
       ('eve', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('own', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1),
       ('ann', 'ai_missing', 'chatgpt', NULL, '${later}', '${later}', 3), ('cat', 'ai_missing', 'other', NULL, '${old}', '${old}', 1), ('own', 'ai_missing', 'chatgpt', NULL, '${later}', '${later}', 1);
-    INSERT INTO first_plan VALUES ('bob', 's', 'p', '${later}', '${later}', 'email'), ('dan', 's', 'p', '${later}', '${later}', NULL), ('eve', 's', 'p', '${later}', '${later}', 'email');
+    INSERT INTO first_plan VALUES ('bob', 's', 'p', '${later}', '${later}', 'paste'), ('dan', 's', 'p', '${later}', '${later}', NULL), ('eve', 's', 'p', '${later}', '${later}', 'paste');
     INSERT INTO mcp_grant VALUES ('g1', 'ann', '${later}', 'interview'), ('g2', 'cat', '${old}', NULL), ('g3', 'gil', '${later}', 'interview'), ('g4', 'eve', '${today}', NULL);
     INSERT INTO mcp_call VALUES ('${later}', 'g1', 'whoami', 1), ('${later}', 'g4', 'whoami', 1);`);
   const m = new Map<string, Milestones>([
@@ -1701,27 +1688,27 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
   const by = (s: string) => r.steps.find((x) => x.step === s)!.byBrand;
   assert.deepEqual([by("seen"), by("start"), by("signedUp"), by("connect")], [{ openpolsia: 4, firmkit: 10 }, { openpolsia: 2, firmkit: 5 }, { openpolsia: 2, firmkit: 3 }, { openpolsia: 1, firmkit: 2 }], "page seen per brand; a NULL brand is OpenPolsia");
   assert.deepEqual(r.chatgpt, { tapped: 1, only: 0 }, "ChatGPT tapped: people, each once, not us; ann opened Claude too");
-  assert.deepEqual([r.interviewBy, r.planBy, r.connectSignedOut, r.addSeen], [{ claude: 2, grokBot: 2, other: 1 }, { emailed: 1, pasted: 1 }, 3, 6]);
+  assert.deepEqual([r.interviewBy, r.connectSignedOut, r.addSeen], [{ claude: 2, grokBot: 2, other: 1 }, 3, 6]);
   assert.deepEqual(r.perDay.map((d) => d.day), ["2026-12-18", "2026-12-17", "2026-12-16", "2026-12-15", "2026-12-14", "2026-12-13", "2026-12-12"], "every day, newest first");
   assert.deepEqual([r.perDay[0].signedUp, r.perDay[0].seen, r.perDay[0].connect, r.perDay[0].connectSignedOut, r.perDay[3].signedUp, r.perDay[3].connect, r.perDay[3].firstCall], [4, 14, 2, 3, 1, 1, 1], "by the day of the account");
   assert.deepEqual([r.loads, r.peopleFrom, r.perDay[0].loads], [90, "2026-12-19", 90], "every page load apart, and since when people are told apart");
   assert.ok(!JSON.stringify(r).includes("@"));
   const html = signupFunnelSection(r);
   assert.ok(html.includes("Sign-up funnel (last 7 days)") && !html.includes("@") && signupFunnelSection(null).includes("Not available"));
-  const order = ["Page seen", "Start", "Signed up", "Interview opened", "AI read it", "Connect clicked","Plan emailed (or pasted, before 18 Dec)", "Connected", "First message", "Daily ideas on", "Always allow proven"].map((w) => html.indexOf(w, html.indexOf("</thead>")));
+  const order = ["Page seen", "Start", "Signed up", "Interview opened", "AI read it", "Connect clicked", "Plan pasted", "Connected", "First message", "Daily ideas on", "Always allow proven"].map((w) => html.indexOf(w, html.indexOf("</thead>")));
   assert.ok(order.every((i, k) => i > 0 && (!k || i > order[k - 1])), "the steps in order");
   assert.ok(/Page seen<span class="tipbox"[^]*?<\/span><\/span><\/small><\/td><td><strong>14<\/strong><\/td><td>10<\/td><td>4<\/td>/.test(html), "page seen: Firmkit, then OpenPolsia");
-  assert.ok(html.includes("Claude 2 · Grok Bot 2 · other (old) 1") && html.includes("emailed 1 · pasted 1") && html.includes("+3 signed out · /add seen 6"));
+  assert.ok(html.includes("Claude 2 · Grok Bot 2 · other (old) 1") && !html.includes("emailed") && html.includes("+3 signed out · /add seen 6"));
   assert.ok(html.includes("Claude 1 · Grok Bot 0 · other 1") && html.includes("via /start 5 · via the AI sign-in 1"), "AI read it per AI; sign-ups by way");
   // Every step (and each split under one) says how it is measured, at once on hover or a tap: a CSS tooltip, no title attribute
   for (const step of SIGNUP_STEPS) {
     const [name, how] = SIGNUP_WORDS[step];
     assert.ok(how.length > 40 && html.includes(`${name.replace(/&/g, "&amp;")}<span class="tipbox" role="tooltip">`), `${step}: its hover`);
   }
-  assert.equal((html.match(/<span class="tip(?: end)?" tabindex="0">/g) ?? []).length, SIGNUP_STEPS.length + 6 + 1, "every step, the six splits and the % column");
+  assert.equal((html.match(/<span class="tip(?: end)?" tabindex="0">/g) ?? []).length, SIGNUP_STEPS.length + 5 + 1, "every step, the five splits and the % column");
   assert.ok(!/<tr title=|<th title=|<small title=/.test(html), "no native title delay");
   assert.ok(/\.tip:hover \.tipbox,\.tip:focus \.tipbox/.test(TIP_CSS) && !/transition/.test(TIP_CSS), "shown at once on hover and on focus (a tap)");
-  assert.ok(/↳ <span class="tip" tabindex="0">Connect clicked.*?<td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>60%<\/td>/.test(html) && /↳ <span class="tip" tabindex="0">Plan emailed.*?<td>40%<\/td>/.test(html), "the branches: of Interview opened");
+  assert.ok(/↳ <span class="tip" tabindex="0">Connect clicked.*?<td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>60%<\/td>/.test(html) && /↳ <span class="tip" tabindex="0">Plan pasted.*?<td>40%<\/td>/.test(html), "the branches: of Interview opened");
   assert.ok(/>AI read it<span.*?<td><strong>2<\/strong><\/td><td>1<\/td><td>1<\/td><td>40%<\/td>/.test(html), "AI read it: of Interview opened");
   assert.ok(/>Connected<span class="tipbox"[^>]*>[^<]*<\/span><\/span><\/td><td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>100%<\/td>/.test(html), "connected: of Connect clicked");
 });
@@ -2084,7 +2071,7 @@ await test("the code: 30 minutes, then the start page; a first visit that browse
   const theirs = await inApp(IG_IOS);
   const at = await victim.go(theirs.path);
   assert.equal(at.path, "/start/ai");
-  assert.equal(await pendingOnboarding(DB, userId("val@example.com")), null);
+  assert.equal(q(`SELECT onboarding FROM "user" WHERE id = ?`, userId("val@example.com"))[0].onboarding, null);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = ?`, userId("val@example.com"))[0].n, 0);
 });
 

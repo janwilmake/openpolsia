@@ -1190,7 +1190,7 @@ await test("a live version a member put there gets no live key nor signing secre
   // The member's code (Jan's "Put live" is the one member's promote that runs)
   c1.write("apps/shop/index.js", SHOP_JS + "\n// a member's change\n");
   await c1.apps.deploy({ name: "shop", by: { role: "member", who: "bob@example.com" } }, "acme");
-  assert.equal(c1.apps.promote("shop", "acme", undefined, { role: "member", who: "bob@example.com" }).live, true);
+  assert.equal(c1.apps.promote("shop", "acme", { role: "member", who: "bob@example.com" }).live, true);
   const off = await appEnv(c1, "shop", "production");
   assert.equal(off.key, LIVE_OFF_KEY, "never the live key");
   assert.equal(off.whsec, null);
@@ -1203,7 +1203,7 @@ await test("a live version a member put there gets no live key nor signing secre
   // An admin promotes the same code (the preview is the member's: theirs now once an admin deploys it)
   c1.write("apps/shop/index.js", SHOP_JS + "\n// an admin's look\n");
   await c1.apps.deploy({ name: "shop", by: { role: "admin", who: "olive@example.com" } }, "acme");
-  c1.apps.promote("shop", "acme", undefined, { role: "admin", who: "olive@example.com" });
+  c1.apps.promote("shop", "acme", { role: "admin", who: "olive@example.com" });
   const back = await appEnv(c1, "shop", "production");
   assert.equal(back.key, live.key, "the same live key again");
   assert.equal((await stripeStatus()).liveKeyWithheld, undefined, "nothing to say any more");

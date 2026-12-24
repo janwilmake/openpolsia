@@ -50,10 +50,6 @@ export interface McpCaller {
   /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
    *  what trial-rules.ts allows, also when mcp.ts already checked */
   trial?: boolean;
-  /** Jan's build (mcp-oauth.ts BUILD_TOOLS): no code written or deployed */
-  build?: boolean;
-  /** promoteApp only for this preview version (start-build.ts putLive) */
-  seen?: string;
   /** The founder said yes in the chat to this one purchase, at this price in
    *  cents (confirm-in-chat.ts; never from a call's arguments) */
   yes?: number;
@@ -158,8 +154,6 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       claude: caller.claude,
       editions: caller.editions,
       trial: caller.trial,
-      build: caller.build,
-      seen: caller.seen,
       yes: caller.yes,
       role: caller.role,
       ownerId: caller.ownerId,

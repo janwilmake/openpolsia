@@ -1,4 +1,3 @@
-import type { DryRunVersion } from "../capabilities/hosting/app-trust";
 import { pricingV3BillingOn } from "./pricing";
 import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
@@ -65,7 +64,7 @@ import type { postSeenOf } from "../capabilities/social/post-approval";
 import type { ColleaguePost } from "../capabilities/social/social-team";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
-import { FileIndexObject, type FileIndexCheck, type FileIndexOp, type FileTotals } from "../capabilities/files/file-index";
+import { FileIndexObject, type FileIndexOp } from "../capabilities/files/file-index";
 import type { McpCaller, McpCallAnswer, McpDeps, McpToolDef } from "../mcp/mcp-tools";
 import { mcpNote } from "../mcp/mcp-note";
 import { chatNote } from "./chat-note";
@@ -145,9 +144,8 @@ export class CompanyDO extends DurableObject<Env> {
   private repoIndexRun: Promise<unknown> = Promise.resolve();
 
   /** The company's repo names, live apps and website to D1 when they
-   *  changed (repo-index.ts); force: written even when unchanged (the
-   *  backfill). */
-  private syncRepoIndex(force = false): Promise<{ repos: number; apps: number }> {
+   *  changed (repo-index.ts). */
+  private syncRepoIndex(): Promise<{ repos: number; apps: number }> {
     const run = this.repoIndexRun.then(async () => {
       if (!this.env.DB) return { repos: 0, apps: 0 };
       const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
@@ -165,11 +163,10 @@ export class CompanyDO extends DurableObject<Env> {
       // ids and revisions), so a visit doesn't load the second part
       const gate = String(([...this.ctx.storage.sql.exec(`SELECT group_concat(d.id || ':' || COALESCE(r.rev, 0)) AS g FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.title LIKE 'skills/%'`)][0] as any)?.g ?? "");
       if (this.skillGate === undefined) this.skillGate = ((await this.ctx.storage.get("skillGate")) as string | undefined) ?? null;
-      // (never written and none: nothing to do, as most companies; force
-      // too, so the backfill writes nothing for them)
-      if ((force && gate) || gate !== (this.skillGate ?? ""))
+      // (never written and none: nothing to do, as most companies)
+      if (gate !== (this.skillGate ?? ""))
         await (await late())
-          .syncSkillIndex(this.ctx.storage, this.env.DB, companyId, force)
+          .syncSkillIndex(this.ctx.storage, this.env.DB, companyId)
           .then(() => this.ctx.storage.put("skillGate", (this.skillGate = gate)))
           .catch((e) => console.error("skill index not written", String(e).slice(0, 200)));
       // Its apps in the public index of App Provenance (provenance-index.ts,
@@ -191,7 +188,7 @@ export class CompanyDO extends DurableObject<Env> {
             .then(() => this.ctx.storage.put("provenanceIndex", (this.provenanceWritten = provKey)))
             .catch((e) => console.error("provenance index not written", String(e).slice(0, 200)));
       }
-      if (!force && key === this.repoIndexWritten) return counts;
+      if (key === this.repoIndexWritten) return counts;
       await writeRepoIndex(this.env.DB, companyId, names, apps, site, docs);
       this.repoIndexWritten = key;
       await this.ctx.storage.put("repoIndex", key);
@@ -232,22 +229,6 @@ export class CompanyDO extends DurableObject<Env> {
     await (await late()).clearRevenueStorage(this.ctx.storage);
   }
 
-  /** Admin backfill (admin.ts, POST /admin/api/firm-md/backfill): the
-   *  document "Business Profile" becomes FIRM.md (firm-md.ts), as ensureInit
-   *  does once. Before ensureInit: an object that never ran gets no tables. */
-  async firmMdBackfill(): Promise<{ result: string; olderCopies: number }> {
-    await this.regionGate();
-    return (await late()).firmMdOnce(this.ctx.storage);
-  }
-
-  /** Admin backfill (admin.ts): this company's repo names and live apps to
-   *  D1 now. Before ensureInit: a DO that never ran (or was wiped) gets no
-   *  tables. */
-  async repoIndexBackfill(): Promise<{ repos: number; apps: number }> {
-    await this.regionGate();
-    return this.syncRepoIndex(true);
-  }
-
   // --- The index of the company's files in R2 (file-index.ts): every read
   // and write of its rows comes here, from the worker, the other objects
   // and this one ---
@@ -270,18 +251,6 @@ export class CompanyDO extends DurableObject<Env> {
     return this.fileIndexObject.fileIndex(companyId, op);
   }
 
-  /** Its file count and bytes to D1's file_total now (admin.ts: the backfill). */
-  async fileTotalSync(companyId: string): Promise<FileTotals | null> {
-    await this.regionGate();
-    return this.fileIndexObject.fileTotalSync(companyId);
-  }
-
-  /** Its file totals against D1's (admin.ts: the check). */
-  async fileIndexCheck(companyId: string): Promise<FileIndexCheck | null> {
-    await this.regionGate();
-    return this.fileIndexObject.fileIndexCheck(companyId);
-  }
-
   /** The next base64 documents from before into company files (doc-files.ts moveDocFilesCron). */
   async docFilesMove(companyId: string, o: { max?: number } = {}): Promise<unknown> {
     await this.regionGate();
@@ -296,23 +265,10 @@ export class CompanyDO extends DurableObject<Env> {
    *  such app, no preview, or turned off. */
   async appPreviewUrl(name: string): Promise<string | null> {
     await this.regionGate();
-    return (await this.appPreview(name))?.url ?? null;
-  }
-  /** ... and the version it shows now (start-build.ts putLive) */
-  async appPreview(name: string): Promise<{ url: string; version: string } | null> {
-    await this.regionGate();
     await this.ensureInit();
     await this.apps.ownDomains().catch(() => null);
     const app = this.apps.list(await this.storedSlug()).find((a) => a.name === String(name));
-    return app && !app.disabled && app.previewUrl && app.preview ? { url: app.previewUrl, version: app.preview.id } : null;
-  }
-
-  /** New preview addresses for every app: someone who knew the old ones is
-   *  out (start-build.ts removeBuilder). How many changed. */
-  async renewPreviewAddresses(): Promise<number> {
-    await this.regionGate();
-    await this.ensureInit();
-    return this.hasApps() ? this.apps.rotatePreviewTokens() : 0;
+    return app && !app.disabled && app.previewUrl && app.preview ? app.previewUrl : null;
   }
 
   /** The company's apps (see apps.ts). */
@@ -1259,15 +1215,6 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     return (await late()).forgetInboxAccount(this.ctx.storage.sql, key, network);
   }
-  /** The backfill (social-retention.ts backfillSocialData): only what the
-   *  connected accounts own stays, within 29 days; apply false: counted
-   *  only. null: a wiped or trashed object (nothing made again). */
-  async socialDataBackfill(live: { keys: string[]; channels: string[] }, apply = false) {
-    await this.regionGate();
-    if (!this.hasApps()) return null;
-    await this.ensureInit();
-    return (await late()).keepOnlySocialData(this.ctx.storage.sql, live, apply === true);
-  }
   async socialInboxPrune() {
     await this.regionGate();
     if (!this.hasApps()) return 0;
@@ -1640,16 +1587,6 @@ export class CompanyDO extends DurableObject<Env> {
     if (chatNote(this.ctx.storage.sql, String(text).slice(0, 300), "team")) this.onTaskData("chat");
   }
 
-  /** The admin's dry run (admin.ts /admin/api/app-trust/dry-run): which
-   *  app versions from before roles were recorded, live or a rollback away,
-   *  would run without their secrets, live key or phone key once judged, or
-   *  match nothing in the history (app-trust.ts). Writes nothing. */
-  async appTrustDryRun(): Promise<DryRunVersion[]> {
-    await this.regionGate();
-    await this.ensureInit();
-    return this.apps.trustDryRun();
-  }
-
   /** Someone left the team, was removed or got a lower role
    *  (team-shrank.ts teamLinksOff): every repo clone and push link stops,
    *  and, for someone who left, every preview address gets a new token
@@ -1988,7 +1925,7 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ctx.storage.delete("founderEmailQueue");
     // Once: the document "Business Profile" becomes FIRM.md (firm-md.ts, in
     // the second part: asked for once per company)
-    if (!(await this.ctx.storage.get("firmMd"))) await this.firmMdBackfill().catch((e) => console.error("FIRM.md", e));
+    if (!(await this.ctx.storage.get("firmMd"))) await (await late()).firmMdOnce(this.ctx.storage).catch((e) => console.error("FIRM.md", e));
 
     this.initialized = true;
     await this.scheduleDueAlarm();

@@ -56,7 +56,7 @@ import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
 import { cappedText } from "./capped-body";
 import { reserveDailyLimit } from "./caps";
 import { channelRef, firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceName, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
-import { clientOf } from "./trial-funnel";
+import { clientOf } from "../mcp/mcp-chatgpt";
 import { FIRST_RUN_PATH } from "./first-run";
 import { standing, takesLink, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
 import { notEvalUser } from "./evals";
@@ -65,7 +65,6 @@ import { whyOfMember } from "./invite-why";
 import { ideasStatus, somethingBuilt } from "./ideas/state";
 import { turnOnUrl } from "./pages/routines-button";
 import { CLIENTS, type ClientGuide } from "./pages/clients";
-import { START_DRAFT, type StartStep } from "./start-hooks";
 import { DEFAULT_LANG, browserLang, chosenLang, isLang, landingLangOf, langOf, langSwitch, type Lang } from "./strings";
 import { type StartCompany, aiPageHTML, connectPageHTML, donePageHTML, inAppPageHTML, socialsPageHTML, type StartView } from "./pages/start-pages";
 
@@ -355,14 +354,13 @@ const see = (to: string, cookies: string[] = []) => {
   return res;
 };
 
-function page(html: string, o: { nonce: string; frameSrc?: string[]; formTo?: string[]; status?: number; cookie?: string }): Response {
+function page(html: string, o: { nonce: string; formTo?: string[]; status?: number; cookie?: string }): Response {
   const csp = [
     "default-src 'none'",
     "style-src 'unsafe-inline'",
     `script-src 'nonce-${o.nonce}'`,
     "connect-src 'self'",
     "img-src 'self' data:",
-    ...(o.frameSrc?.length ? [`frame-src ${o.frameSrc.join(" ")}`] : []),
     `form-action ${["'self'", ...(o.formTo ?? [])].join(" ")}`,
     "base-uri 'none'",
     "frame-ancestors 'none'"
@@ -464,27 +462,19 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     // (its buttons lead on to a network's own sign-in: NETWORK_FORM_ACTION)
     return page(socialsPageHTML(view, { company: view.joined!, socials }), { nonce, formTo: ["https:"] });
   }
-  const panel = async (s: StartStep) => (await START_DRAFT?.panel(env, userId, { lang, brand, nonce, step: s }).catch(() => null)) ?? null;
-  if (step === "ai") {
-    const draft = await panel("ai");
-    return page(aiPageHTML(view, { more: url.searchParams.has("more"), draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });
-  }
+  if (step === "ai") return page(aiPageHTML(view, { more: url.searchParams.has("more") }), { nonce });
   if (step === "connect") {
     const guide = guideOf(m![2]);
     if (!guide || guide.unproven) return see("/start/ai");
     if (connectionFor(grants, guide.ref, guide.ref === ai ? (flow?.ai_at ?? null) : null)) return see("/start/done");
-    const draft = await panel("connect");
-    return page(connectPageHTML(view, { guide, draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });
+    return page(connectPageHTML(view, { guide }), { nonce });
   }
   // done
   const live = connectionFor(grants, ai, flow?.ai_at ?? null) ?? grants[0];
   if (!live) return see(START_PATH);
-  const draft = await panel("done");
-  const message = (await START_DRAFT?.firstMessage(env, userId, { lang, brand }).catch(() => null)) ?? null;
-  const plan = (await START_DRAFT?.plan?.(env, userId, { lang, brand }).catch(() => null)) ?? null;
   const guide = guideOfGrant(live) ?? guideOf(ai);
   const ideas = (await offerIdeasHere(env.DB, userId).catch(() => false)) ? turnOnUrl(brand, lang, guide?.ref ?? null) : null;
-  return page(donePageHTML(view, { guide, name: clientOf(live), message, plan, ideas, draft: draft?.html, company: message ? null : await companyOf(env.DB, userId, flow) }), { nonce, frameSrc: draft?.frameSrc });
+  return page(donePageHTML(view, { guide, name: clientOf(live), ideas, company: await companyOf(env.DB, userId, flow) }), { nonce });
 }
 
 // ---------- Out of an app's browser ----------

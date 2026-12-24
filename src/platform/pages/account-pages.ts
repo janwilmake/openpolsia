@@ -44,7 +44,6 @@ import type { DashboardInvite } from "../waitlist";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
-import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
@@ -547,10 +546,6 @@ function people(c: OverviewCompany): string {
   return `<span class="ppl">${c.people.slice(0, MAX_FACES).map((p) => avatar(p)).join("")}${more > 0 ? `<span class="more">+${more}</span>` : ""}</span>`;
 }
 
-/** The owner's button while Jan builds in it (start-build.ts) */
-const removeJan = (c: OverviewCompany): string =>
-  c.role === "owner" && c.people.some((p) => p.email === BUILDER_EMAIL) ? `<form method="post" action="${REMOVE_BUILDER_PATH}"><button name="company" value="${escapeHtml(c.id)}">Remove Jan</button></form>` : "";
-
 /** One entry of a company's list on /dashboard: an app (the website too),
  *  a repo without an app, or a domain without an app (parked). key: what
  *  it shows (its order); repos: the small icons after it. */
@@ -795,7 +790,7 @@ function companyRow(c: OverviewCompany, i: number, list: OverviewCompany[]): str
   const arrow = under.length
     ? `<button type="button" class="tg" hidden data-id="${escapeHtml(c.id)}" data-n="${under.length}" aria-expanded="true" aria-label="Companies under ${escapeHtml(c.name)}">${ARROW_ICON}</button>`
     : "";
-  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c)}">${escapeHtml(c.name)}</a>${euMark(c.eu)}${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
+  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c)}">${escapeHtml(c.name)}</a>${euMark(c.eu)}${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
     .join("")}${extrasHtml(c)}</span>${under.length ? totalsHtml(c, under) : ""}${bin(c)}</li>`;
 }

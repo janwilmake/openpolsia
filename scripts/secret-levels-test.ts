@@ -774,12 +774,12 @@ await test("production: a version a member put live gets no secrets; an admin's 
   try {
     await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
     assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
-    assert.equal(c.apps.promote("shop", "acme", undefined, ADMIN).live, true);
+    assert.equal(c.apps.promote("shop", "acme", ADMIN).live, true);
     same(await whichLive(c, "shop"), "company", "an admin's promote");
     // The member's own code, put live as a member (Jan's "Put live" is the one such path)
     c.write("apps/shop/index.js", WHICH() + "\n// member\n");
     await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
-    const p = c.apps.promote("shop", "acme", undefined, MEMBER);
+    const p = c.apps.promote("shop", "acme", MEMBER);
     assert.equal(p.live, true);
     assert.deepEqual(p.withheld, ["KEY"]);
     same(await whichLive(c, "shop"), "none", "a member's live version gets no secret");
@@ -897,7 +897,7 @@ await test("old versions: a call matches only the version made while it ran; unr
     assert.equal(logged.length, 1);
     assert.match(logged[0].detail, /"app":"shop".*"withheld":\["KEY"\].*re-promotes it to restore them/);
     // An admin promotes shop again (live already): it gets its secrets, and the answer names the member's code
-    const back = c.apps.promote("shop", "acme", undefined, ADMIN);
+    const back = c.apps.promote("shop", "acme", ADMIN);
     assert.equal(back.alreadyLive, true);
     same(await whichLive(c, "shop"), "company", "re-promoted by an admin");
   } finally {
@@ -957,11 +957,8 @@ await test("old versions before APP_TRUST_FROM: they keep their secrets and noth
     h.call("u2", "promoteApp", { app: "site" }, "2026-12-08T12:00:00.000Z");
     same(await whichLive(c, "shop"), "company", "not judged yet: as before");
     assert.equal(roleOfVersion(c, shop), null, "nothing written");
-    const dry = await c.apps.trustDryRun();
-    assert.deepEqual(dry.map((d) => [d.app, d.version, d.where, d.status, d.withheld]).sort(), [["blog", liveId(c, "blog"), "live", "unmatched", ["KEY"]], ["shop", shop, "live", "member", ["KEY"]]], "what would lose something, and what nothing explains (site has no secrets)");
-    assert.equal(roleOfVersion(c, shop), null, "the dry run writes nothing");
     assert.equal((c.main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'app.withheld'`).get() as any).n, 0);
-    // The switch on: judged as the dry run said
+    // The switch on: judged
     c.workerEnv.APP_TRUST_FROM = "2026-12-01T00:00:00Z";
     c.apps.recordsChanged();
     same(await whichLive(c, "shop"), "none", "judged now");
@@ -994,7 +991,7 @@ await test("old versions: an app name sent with a space, and a deploy that ended
   }
 });
 
-await test("old versions: a runtime upgrade's copy is judged by when the original was made, also one copied before copies kept that; nothing in the history: unmatched in the dry run", async () => {
+await test("old versions: a runtime upgrade's copy is judged by when the original was made, also one copied before copies kept that", async () => {
   const c = setup();
   try {
     member(c, "u2", "member");
@@ -1015,12 +1012,6 @@ await test("old versions: a runtime upgrade's copy is judged by when the origina
     apps.makeLive("blog", row(blog), { role: null });
     assert.equal(JSON.parse(row(liveId(c, "shop")).made).at, "2026-12-10T10:00:00.400Z");
     assert.ok(liveId(c, "shop") !== shop && liveId(c, "blog") !== blog);
-    const dry = await c.apps.trustDryRun();
-    const told = dry.map((d) => `${d.app} ${d.where} ${d.status}`).sort();
-    assert.deepEqual(told, ["blog live member", "blog rollback member", "shop live member", "shop rollback member"], "the copies, and what a rollback puts back");
-    // blog's original pruned: nothing says who made it
-    c.sql.exec("DELETE FROM app_version WHERE id = ?", blog);
-    assert.deepEqual((await c.apps.trustDryRun()).filter((d) => d.app === "blog").map((d) => [d.where, d.status]), [["live", "unmatched"]]);
     // Judged: shop's copy loses them, and a rollback says what it runs without
     c.workerEnv.APP_TRUST_FROM = "2026-12-01T00:00:00Z";
     c.apps.recordsChanged();
@@ -1050,12 +1041,11 @@ await test("old versions of an app that moved here later are judged too, by the 
     const live = liveId(c, "shop");
     c.sql.exec("UPDATE app_version SET by_role = NULL, created_at = '2026-12-10T10:00:00.400Z' WHERE id = ?", live);
     c.sql.exec("UPDATE app SET disabled_by = 'move', disabled_at = 'x' WHERE name = 'shop'");
-    assert.equal((await c.apps.trustDryRun()).length, 0, "not while it is being moved");
+    assert.equal((c.apps as any).oldVersions().length, 0, "not while it is being moved");
     const port = (c.apps as any).moveIn.p;
     const done = await new MoveInSteps({ p: port } as any).enable("shop", false, [], { company: "c2", app: "store", incarnation: "i" }, true);
     assert.deepEqual(done, { ok: true });
     assert.equal((c.apps as any).trustSettled, false, "asked again");
-    assert.deepEqual((await c.apps.trustDryRun()).map((d) => [d.app, d.status, d.moved, d.from]), [["shop", "member", true, "c2"]]);
     same(await whichLive(c, "shop"), "none", "Beta's member put it live");
     same(await which(c, "blog"), "company", "the others stay");
   } finally {
@@ -1107,7 +1097,7 @@ await test("an admin's promote or redeploy of a member's preview names whose cod
     c.write("apps/shop/openpolsia.json", JSON.stringify({ secrets: ["KEY"] }));
     c.write("apps/shop/index.js", WHICH());
     await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
-    const p = c.apps.promote("shop", "acme", undefined, ADMIN);
+    const p = c.apps.promote("shop", "acme", ADMIN);
     assert.match(String(p.vouched), /This code was deployed by bob@example\.com \(a member\); put there by an admin, it gets the company's secrets and live key/);
     assert.equal(p.withheld, undefined);
     c.write("apps/shop/index.js", WHICH() + "\n// again\n");

@@ -16,18 +16,13 @@
 //   after 6 hours; a company deleted meanwhile needs nothing more. Also
 //   Unipile's disconnect, WhatsApp turned off, another account replacing
 //   one, and the trash (everything at once).
-// - The backfill after the deploy: in every live company only what a
-//   connected account owns stays (Unipile disconnected or not, WhatsApp).
-//   Through the admin's route: a dry run unless {"apply": true}, the same
-//   counts as what then goes, per company; no card or post goes, no account
-//   is touched, no network asked; nothing deleted when D1 doesn't answer.
 // - Meta's data deletion callback: a forged signed_request (another
 //   secret, another algorithm) deletes nothing; Meta's deletes the user's
 //   accounts, writes the forget down before answering, answers {url,
 //   confirmation_code}, and the status page knows the code.
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -38,12 +33,10 @@ import { accountByKey, disconnectAccount, forgetSocialAccounts, saveAccount } fr
 import { ensureInboxTable, forgetInboxAccount, pruneInboxMessages, pruneSocialInboxes, storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
 import { STATS_TABLE_SQL } from "../src/capabilities/social/social-posts";
 import {
-  keepOnlySocialData,
   ALERT_AFTER_MS,
   PRUNE_AFTER_DAYS,
   SOCIAL_FORGET_WITHIN_MS,
   SOCIAL_KEEP_DAYS,
-  backfillSocialData,
   forgetAllSocialData,
   forgetBackoffMs,
   pruneSocialData,
@@ -152,7 +145,6 @@ const env: any = {
         return forgetInboxAccount(cos[id].sql, key, network);
       },
       socialInboxPrune: async () => pruneInboxMessages(cos[id].sql),
-      socialDataBackfill: async (live: { keys: string[]; channels: string[] }, apply = false) => keepOnlySocialData(cos[id].sql, live, apply === true),
       mcpAccountNote: async () => {}
     })
   }
@@ -459,101 +451,6 @@ await test("with the posting rule (post-rule.ts): who connected an account is wr
   main.exec(`DELETE FROM "company" WHERE id = 'c4'`);
 });
 
-// ---------- The backfill after the deploy ----------
-
-const ADMIN_TOKEN = "opa_testtoken_123";
-main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('admin1', 'Admin', 'admin@example.com', 1, ?, ?)`).run(nowIso, nowIso);
-main.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tk1', ?, 'admin1', ?, '2999-01-01')`).run(createHash("sha256").update(ADMIN_TOKEN).digest("hex"), nowIso);
-/** The admin's call, through the real route */
-async function backfill(body: unknown): Promise<{ status: number; data: any }> {
-  const url = new URL(`${ORIGIN}/admin/api/social-retention/backfill`);
-  const req = new Request(url, { method: "POST", headers: { authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body) });
-  const res = (await handleAdmin(req, { ...env, ADMIN_EMAILS: "admin@example.com" }, { api: { getSession: async () => null } } as any, url))!;
-  return { status: res.status, data: await res.json() };
-}
-
-await test("the backfill: in every live company only what a connected account owns stays (messages, quotes, numbers), within 29 days; a company with nothing connected keeps nothing", async () => {
-  // c2: its X account (connected above) and its WhatsApp sender are live; an old disconnect left messages, numbers and a quote
-  const live = q("SELECT account_key FROM social_account WHERE company_id = 'c2' AND network = 'x'")[0].account_key;
-  main.prepare(`INSERT INTO whatsapp_sender (company_id, number, status, created_at, updated_at) VALUES ('c2', '+31687654321', 'ONLINE', ?, ?)`).run(nowIso, nowIso);
-  main.prepare(
-    `INSERT INTO unipile_account (account_key, company_id, network, status, grant_id, ack_user_id, ack_at, ack_version, created_at, updated_at) VALUES ('0011223344', 'c2', 'linkedin', 'disconnected', 'g1', 'u1', ?, 'v1', ?, ?)`
-  ).run(nowIso, nowIso, nowIso);
-  storeInboxMessages(cos.c2.sql, [
-    msg({ network: "x", accountKey: live, externalId: "live-1" }),
-    msg({ network: "x", accountKey: live, externalId: "live-old", receivedAt: ago(28) }),
-    msg({ network: "whatsapp", accountKey: "wa31687654321", kind: "dm", externalId: "wa-1" }),
-    msg({ network: "x", accountKey: "deadbeef00", externalId: "dead-1" }),
-    msg({ network: "unipile_linkedin", accountKey: "0011223344", externalId: "uni-dead" })
-  ]);
-  cos.c2.sql.exec("UPDATE social_message SET received_at = ? WHERE external_id = 'live-old'", ago(29.5));
-  answerCard("c2", "card-dead", msgs("c2", "external_id = 'dead-1'")[0].id);
-  answerCard("c2", "card-live", msgs("c2", "external_id = 'live-1'")[0].id);
-  stat("c2", "p-live", `x:${live}`, Date.now());
-  stat("c2", "p-bare", "x", Date.now());
-  stat("c2", "p-dead", "x:deadbeef00", Date.now());
-  stat("c2", "p-li", "linkedin", Date.now());
-  // c3: nothing connected any more, data from before the rule
-  storeInboxMessages(cos.c3.sql, [msg({ network: "bluesky", accountKey: "gone000000", externalId: "c3-1" })]);
-  answerCard("c3", "card-c3", msgs("c3")[0].id);
-  stat("c3", "p-c3", "bluesky", Date.now());
-  // ... and a quote whose message went with a disconnect from before the rule (2 days old: no prune would take it)
-  answerCard("c3", "card-orphan", "sm_gone_long_ago", ago(2));
-  cos.c3.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('post-c3', 'post', 'Post', 'b', ?, 'done', 'mcp', ?)", JSON.stringify({ text: "Our launch", _posted: { bluesky: "https://bsky.app/profile/acme/post/1" } }), ago(200));
-  const dump = () => JSON.stringify(["c1", "c2", "c3"].map((c) => ["card", "social_message", "social_post_stats"].map((t) => [...cos[c].sql.exec(`SELECT * FROM ${t} ORDER BY 1, 2`)])));
-  const accounts = () => JSON.stringify(["social_account", "unipile_account", "whatsapp_sender"].map((t) => q(`SELECT * FROM ${t}`)));
-  const before = dump();
-  const connected = accounts();
-  seen.length = 0;
-
-  // The dry run, the default of the admin's call: the counts, nothing changed
-  const dry = await backfill({});
-  assert.equal(dry.status, 200);
-  assert.equal(dry.data.dryRun, true);
-  assert.equal(dry.data.companies, 3);
-  assert.deepEqual(dry.data.failed, []);
-  assert.equal(dry.data.next, null);
-  const of = (d: any, id: string) => d.byCompany.find((x: any) => x.id === id);
-  assert.deepEqual(of(dry.data, "c2"), { id: "c2", slug: "beta", messages: 3, stats: 2, cards: 1 });
-  assert.deepEqual(of(dry.data, "c3"), { id: "c3", slug: "gamma", messages: 1, stats: 1, cards: 2 });
-  for (const k of ["messages", "stats", "cards"]) assert.equal(dry.data[k], dry.data.byCompany.reduce((n: number, c: any) => n + c[k], 0), k);
-  assert.equal(dump(), before, "a dry run changes nothing");
-  for (const body of [{ dryRun: true }, { dryRun: false }, { apply: false }]) {
-    assert.equal((await backfill(body)).data.dryRun, true, JSON.stringify(body));
-    assert.equal(dump(), before, JSON.stringify(body));
-  }
-  for (const body of [{ apply: true, dryRun: true }, { apply: "true" }, { apply: 1 }]) {
-    assert.equal((await backfill(body)).status, 400, JSON.stringify(body));
-    assert.equal(dump(), before, JSON.stringify(body));
-  }
-
-  // apply: exactly what the dry run counted goes
-  const r = await backfill({ apply: true });
-  assert.deepEqual(r.data, { ...dry.data, dryRun: false });
-  assert.deepEqual(msgs("c2").map((m) => m.external_id).sort(), ["live-1", "wa-1"]);
-  assert.equal(payload("c2", "card-dead").original, undefined);
-  assert.equal(payload("c2", "card-live").original, "What they wrote");
-  assert.deepEqual(stats("c2"), ["p-bare@x", `p-live@x:${live}`]);
-  assert.equal(msgs("c3").length, 0);
-  assert.deepEqual(stats("c3"), []);
-  for (const id of ["card-c3", "card-orphan"]) {
-    const row = [...cos.c3.sql.exec("SELECT * FROM card WHERE id = ?", id)][0] as any;
-    assert.deepEqual(JSON.parse(row.payload), { _action: "social_reply", messageId: JSON.parse(row.payload).messageId, mode: "reply", text: "Thanks, Kim!", channels: ["x"] }, "only original, originalUrl and to go");
-    assert.deepEqual([row.title, row.status], ["Reply on X", "done"], "the card stays");
-  }
-  assert.deepEqual(payload("c3", "post-c3"), { text: "Our launch", _posted: { bluesky: "https://bsky.app/profile/acme/post/1" } }, "a post card is never touched");
-  assert.equal(accounts(), connected, "no account is disconnected");
-  assert.equal(seen.length, 0, "nothing is asked of a network: no token revoked");
-  // Again: nothing more
-  const again = await backfill({ apply: true });
-  assert.deepEqual([again.data.messages, again.data.stats, again.data.cards, again.data.byCompany], [0, 0, 0, []]);
-  assert.deepEqual(q("SELECT detail FROM admin_audit ORDER BY id DESC LIMIT 1").map((x) => JSON.parse(x.detail)), [{ apply: true, after: "", limit: 50 }], "in the admin log, with whether it deleted");
-  // A page at a time
-  const page = await backfill({ limit: 2 });
-  assert.deepEqual([page.data.companies, page.data.next], [2, "c2"]);
-  assert.deepEqual([(await backfill({ limit: 2, after: "c2" })).data.companies], [1]);
-});
-
 await test("an answer card's quote goes on disconnect also when its message is gone already (the cap on stored messages)", async () => {
   const k = await connectX("1006", "acme_cap");
   cos.c1.sql.exec(
@@ -564,15 +461,6 @@ await test("an answer card's quote goes on disconnect also when its message is g
   await disconnectAccount(env, DB, "c1", (await accountByKey(DB, "c1", k))!);
   assert.equal(payload("c1", "card-cap").original, undefined);
   assert.equal(payload("c1", "card-cap").text, "Thanks!");
-});
-
-await test("the backfill: when D1 doesn't say what is connected, nothing of that company is deleted", async () => {
-  storeInboxMessages(cos.c3.sql, [msg({ network: "x", accountKey: "maybe00000", externalId: "c3-keep" })]);
-  const broken = { ...env, DB: { prepare: () => ({ bind: () => ({ all: async () => { throw new Error("D1_ERROR: overloaded"); }, first: async () => { throw new Error("D1_ERROR: overloaded"); } }) }) } };
-  const r = await backfillSocialData(broken, [{ id: "c3" }], true);
-  assert.deepEqual(r.failed, ["c3"]);
-  assert.equal(msgs("c3").length, 1);
-  cos.c3.sql.exec("DELETE FROM social_message");
 });
 
 // ---------- Meta's data deletion callback ----------

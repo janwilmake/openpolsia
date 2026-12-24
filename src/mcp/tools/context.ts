@@ -68,10 +68,6 @@ export interface ToolContext {
     /** The connection's editions (editions.ts) */
     editions?: readonly EditionId[];
     trial?: boolean;
-    /** Jan's build (mcp-oauth.ts BUILD_TOOLS): no code written or deployed */
-    build?: boolean;
-    /** promoteApp only for this preview version (start-build.ts putLive) */
-    seen?: string;
     /** The founder's yes in the chat to one purchase, in cents (confirm-in-chat.ts) */
     yes?: number;
     role?: Role;

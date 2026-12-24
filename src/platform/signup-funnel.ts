@@ -4,7 +4,7 @@
 //
 //   Page seen → Start → Signed up → Interview opened (Claude, Grok Bot) → AI read it
 //     ├ Connect clicked → Connected → First message → Daily ideas on → Always allow proven
-//     └ Plan emailed (or pasted)
+//     └ Plan pasted
 //
 // Before sign-up: totals per day and brand (start_count: views and clicks).
 // Page seen: by a person (step 'person', start-flow.ts countPerson; from
@@ -61,8 +61,6 @@ export interface SignupFunnelReport {
   readBy: { claude: number; grokBot: number; other: number };
   /** Signed up by way: on the website (the steps' people) or on the sign-in page their AI opened (not in the steps) */
   signUpBy: { start: number; aiSignIn: number };
-  /** The plan sent back: by email (plan-mail.ts), or pasted on /start/plan */
-  planBy: { emailed: number; pasted: number };
   /** Not people: the /add button clicked signed out, and /add seen */
   connectSignedOut: number;
   addSeen: number;
@@ -103,7 +101,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
                 EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind = 'ai_missing' AND f.feature = 'chatgpt' AND f.first_at < ?2) AS chatgpt,
                 EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind IN ('interview_connect', 'start_install') AND f.first_at < ?2)
                   OR EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id AND g.ref = 'interview' AND g.created_at < ?2) AS connect,
-                (SELECT CASE WHEN p.source IN ('email', 'email-unverified') THEN 'email' ELSE 'paste' END FROM first_plan p WHERE p.user_id = u.id AND p.created_at < ?2) AS plan,
+                EXISTS (SELECT 1 FROM first_plan p WHERE p.user_id = u.id AND p.created_at < ?2) AS plan,
                 EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id AND g.created_at < ?2) AS connected,
                 EXISTS (SELECT 1 FROM mcp_grant g JOIN mcp_call c ON c.grant_id = g.id WHERE g.user_id = u.id AND c.at < ?2) AS called
            FROM "user" u LEFT JOIN signup_source s ON s.user_id = u.id
@@ -111,7 +109,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
             AND NOT EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id AND i.created_at < u.createdAt)${notUs}`
       )
       .bind(since, until, ...leaveOut)
-      .all<{ id: string; brand: string | null; day: string; ais: string | null; reads: string | null; chatgpt: number; connect: number; plan: string | null; connected: number; called: number }>(),
+      .all<{ id: string; brand: string | null; day: string; ais: string | null; reads: string | null; chatgpt: number; connect: number; plan: number; connected: number; called: number }>(),
     // The other way in: the account made on the sign-in page their AI opened (OAuth first), by no invite
     db
       .prepare(
@@ -173,7 +171,6 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
   const interviewBy = { claude: 0, grokBot: 0, other: 0 };
   const chatgpt = { tapped: 0, only: 0 };
   const readBy = { claude: 0, grokBot: 0, other: 0 };
-  const planBy = { emailed: 0, pasted: 0 };
   const reached = (m: Milestones | undefined, k: keyof Milestones) => !!m?.[k] && m[k]! < until;
   for (const p of people.results ?? []) {
     const m = milestones.get(p.id);
@@ -202,8 +199,6 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
     if (p.ais && reads.includes("claude")) readBy.claude++;
     if (p.ais && reads.includes("grok-bot")) readBy.grokBot++;
     if (p.ais && reads.includes("other")) readBy.other++;
-    if (p.plan === "email") planBy.emailed++;
-    else if (p.plan) planBy.pasted++;
   }
   const sum = (b: PerBrand) => Object.values(b).reduce((a, x) => a + x, 0);
   return {
@@ -214,7 +209,6 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
     chatgpt,
     readBy,
     signUpBy: { start: sum(steps.signedUp), aiSignIn: Number(viaAi?.n ?? 0) },
-    planBy,
     connectSignedOut,
     addSeen,
     loads,

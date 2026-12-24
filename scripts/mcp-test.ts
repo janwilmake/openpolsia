@@ -4270,50 +4270,19 @@ await test("no company: whoami and the server instructions say to ask the one qu
   assert.equal(client.isError, false, JSON.stringify(client.json));
   assert.ok(!q(`SELECT links FROM founder_intro WHERE user_id = 'ob6'`)[0].links.includes("florist"));
   main.prepare(`DELETE FROM "company" WHERE user_id = 'ob6'`).run();
-  // A choice stored before 16 December 2026 (at most 7 days old): made now, without asking
+  // A choice stored before 16 December 2026 (user.onboarding): nothing reads it any more, the one question instead
   main.prepare(`UPDATE "user" SET onboarding = ? WHERE id = 'ob5'`).run(JSON.stringify({ method: "idea", text: "Dog treats in Ghent", at: now }));
   const g = await rawConnect(five, stepClient);
-  assert.deepEqual(onboardingOf("ob5"), { method: "idea", text: "Dog treats in Ghent" }, "a consent keeps it");
   const s = await initSession(g.access_token);
-  const said = s.body.result.instructions as string;
-  assert.match(said, /The founder has no company yet\. The founder chose their first company when they connected\. Do this now, without asking again: 1\) createCompany \{"method":"idea","text":"Dog treats in Ghent"\}\./);
-  assert.match(said, /start-my-business skill, step "Live in minutes", at once: updateCompany[^.]*the landing page with a working sign-up form, deployApp, testApp and testAppWrite \(POST \/signup\), promoteApp; give the founder the live address\./);
-  assert.match(said, /createCompany clears this choice\./);
-  assert.doesNotMatch(said, q1);
+  assert.match(s.body.result.instructions, q1);
+  assert.doesNotMatch(s.body.result.instructions, /Dog treats|chose their first company/);
   const who = await sessionTool(g.access_token, s.sid, "whoami");
-  assert.deepEqual([who.json.onboarding.method, who.json.onboarding.text, !!who.json.onboarding.chosenAt], ["idea", "Dog treats in Ghent", true]);
-  assert.match(who.json.doNow, /^The founder chose their first company when they connected\. Do this now, without asking again: 1\) createCompany \{"method":"idea","text":"Dog treats in Ghent"\}/);
-  const disc = (await (await rpc(g.access_token, { jsonrpc: "2.0", id: 3, method: "server/discover" }, { "mcp-session-id": s.sid })).json()) as any;
-  assert.match(disc.result.instructions, /createCompany \{"method":"idea","text":"Dog treats in Ghent"\}/);
-  // ... a surprise stored then still works; text that isn't ours, or 8 days old: the question
-  main.prepare(`UPDATE "user" SET onboarding = ? WHERE id = 'ob6'`).run(JSON.stringify({ method: "surprise", at: now }));
-  assert.match((await sessionTool(g6.access_token, "", "whoami")).json.doNow, /createCompany \{"method":"surprise"\}[\s\S]*Surprise: pick one business that fits the founder/);
-  for (const raw of ['{"method":"evil"}', JSON.stringify({ method: "idea", text: "Old", at: new Date(Date.now() - 8 * 86400_000).toISOString() })]) {
-    main.prepare(`UPDATE "user" SET onboarding = ? WHERE id = 'ob6'`).run(raw);
-    const w = (await sessionTool(g6.access_token, "", "whoami")).json;
-    assert.ok(w.onboarding === undefined && q1.test(w.doNow), raw);
-  }
-  main.prepare(`UPDATE "user" SET onboarding = NULL WHERE id = 'ob6'`).run();
-  // createCompany makes it, and nothing waits any more
+  assert.ok(who.json.onboarding === undefined && q1.test(who.json.doNow), JSON.stringify(who.json));
   const made = await sessionTool(g.access_token, s.sid, "createCompany", { method: "idea", text: "Dog treats in Ghent" });
   assert.equal(made.isError, false, JSON.stringify(made.json));
   assert.match(made.json.next, /Live in minutes/);
-  assert.equal(q(`SELECT onboarding FROM "user" WHERE id = 'ob5'`)[0].onboarding, null);
-  const after = await sessionTool(g.access_token, s.sid, "whoami");
-  assert.equal(after.json.company.id, made.json.company.id);
-  assert.equal(after.json.onboarding, undefined);
-  assert.doesNotMatch((await initSession(g.access_token)).body.result.instructions, /chose their first company|one question/);
-  // A choice stored for someone who has a company is never shown
-  main.prepare(`UPDATE "user" SET onboarding = ? WHERE id = 'u1'`).run(JSON.stringify({ method: "idea", text: "Stale", at: now }));
-  try {
-    const g1 = await rawConnect(founder, stepClient);
-    const s1 = await initSession(g1.access_token);
-    assert.doesNotMatch(s1.body.result.instructions, /chose their first company|Stale/);
-    assert.equal((await sessionTool(g1.access_token, s1.sid, "whoami")).json.onboarding, undefined);
-    await revokeGrant(DB, g1.grant);
-  } finally {
-    main.prepare(`UPDATE "user" SET onboarding = NULL WHERE id = 'u1'`).run();
-  }
+  assert.equal((await sessionTool(g.access_token, s.sid, "whoami")).json.company.id, made.json.company.id);
+  main.prepare(`UPDATE "user" SET onboarding = NULL WHERE id = 'ob5'`).run();
   main.prepare(`DELETE FROM "company" WHERE id = ?`).run(made.json.company.id);
   await revokeGrant(DB, g.grant);
   await revokeGrant(DB, g6.grant);

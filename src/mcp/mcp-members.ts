@@ -84,7 +84,7 @@ import { companyBrand, linkSite } from "../platform/brand";
 import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, emailVerified, inviteMail, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
 import { startForMember } from "../platform/start-flow";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
-import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
+import { isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { disconnectTheirAccounts, theirAccounts } from "../capabilities/social/social";
 import { JOIN_SHARES } from "../capabilities/social/personal";
@@ -105,7 +105,6 @@ import {
   cancelHandover,
   companyPeople,
   companyMembersMax,
-  BUILDER_EMAIL,
   insertTransfer,
   isInviteRole,
   isMemberRole,
@@ -744,8 +743,6 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const linksEnded = await teamLinksOff(env, c.id, true);
       // If they paid for it, that ended (payer.ts)
       await payerGone(env, c.id);
-      // Jan, who built its first version (start-build.ts)
-      if (person.email === BUILDER_EMAIL) await endBuilderAccess(env, c.id);
       const disconnected = await disconnectTheirAccounts(env, c.id, person.user_id).catch(() => 0);
       waitUntil(teamNote(env, c.id, self ? `${email} left the company.` : `${by} removed ${email} (${person.role}).`));
       return answer({
@@ -1467,22 +1464,14 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   const from = await userOf(db, fromUser).catch(() => null);
   // Who is out of the team now: what they held stops, as at any removal (the
   // members tool's remove). The old owner, unless the new one let them stay
-  // (the batch took them out); and Jan, who built the first version
-  // (start-build.ts) for the old owner (Jan himself the old owner: as ticked)
+  // (the batch took them out)
   const out: { id: string; who: string }[] = stays ? [] : [{ id: fromUser, who: "the old owner" }];
-  let jan: string | undefined;
-  await step("finding Jan in the team", async () => (jan = (await withMembers(() => db.prepare(`SELECT u.id FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ? AND u.email = ?`).bind(companyId, BUILDER_EMAIL).first<{ id: string }>(), () => null))?.id));
-  if (jan && jan !== fromUser) {
-    await step("removing Jan", () => removeFromTeam(db, companyId, jan!));
-    out.push({ id: jan, who: "Jan" });
-  }
-  if ((jan && jan !== fromUser) || (!stays && from?.email === BUILDER_EMAIL)) await endBuilderAccess(env, companyId);
   if (out.length) {
     await step(`revoking repo links and preview addresses ${out.map((o) => o.who).join(" and ")} had`, async () => {
       if (!(await teamLinksOff(env, companyId, true))) throw new Error(LINKS_LATER);
     });
   }
-  // The old owner is an admin now or gone (and Jan may be): every env.COMPANY
+  // The old owner is an admin now or gone: every env.COMPANY
   // pass ends (team-shrank.ts); customers stay signed in
   await step("ending the company passes of its apps", async () => {
     if (!(await teamShrank(env, companyId))) throw new Error(PASSES_LATER);

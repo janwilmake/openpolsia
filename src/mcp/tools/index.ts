@@ -150,7 +150,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const all: Record<string, any> = {
     // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
     ...(ctx.apps
-      ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen, {
+      ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, {
           role: () => ctx.mcp?.role,
           who: () => ctx.mcp?.actor,
           ruleBlock: (tool, args) => liveRuleBlock(ctx.db, ctx.companyId, tool, args)

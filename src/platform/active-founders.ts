@@ -11,7 +11,7 @@ import { activeOwnDomains, websiteAddress } from "../capabilities/hosting/app-ad
 import { brandOf } from "./brand";
 import { notEvalUser } from "./evals";
 import { LIVE_DAYS, doingSql } from "./retention";
-import { clientOf } from "./trial-funnel";
+import { clientOf } from "../mcp/mcp-chatgpt";
 import { ourEmails } from "./our-emails";
 import type { Env } from "./types";
 

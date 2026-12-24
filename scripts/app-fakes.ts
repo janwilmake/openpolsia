@@ -589,8 +589,6 @@ export function hostControlOf(apps: CompanyApps) {
   const copy = <T>(x: T): T => (x === undefined || x === null ? x : JSON.parse(JSON.stringify(x)));
   return {
     fileIndex: async (companyId: string, op: any) => copy(await fileDoorOf(apps).fileIndex(companyId, copy(op))),
-    fileTotalSync: async (companyId: string) => copy(await fileDoorOf(apps).fileTotalSync(companyId)),
-    fileIndexCheck: async (companyId: string) => copy(await fileDoorOf(apps).fileIndexCheck(companyId)),
     appHostCode: async (app: string, env: any, versionId: string) => copy(await apps.edgeCode(app, env, versionId)),
     appNearCode: async (app: string, env: any, versionId: string) => copy(await apps.nearCode(app, env, versionId)),
     appHostSpec: async (app: string, env: any, cls: string, name: string, incarnation: string) => copy(await apps.hostSpec(app, env, cls, name, incarnation)),

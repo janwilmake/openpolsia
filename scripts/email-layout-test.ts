@@ -19,7 +19,6 @@ import { escapeHtml } from "../src/platform/types";
 import { ideasEmail } from "../src/platform/ideas/email";
 import { inviteMail, personName } from "../src/platform/invite-why";
 import { renderNotice } from "../src/platform/notices";
-import { readyEmail, receivedEmail } from "../src/platform/start-build";
 import { LANG_CODES } from "../src/platform/strings";
 import { janWelcome } from "../src/platform/waitlist";
 import { addressProblem, SENT_FOR } from "./email-addresses";
@@ -233,10 +232,7 @@ await test("a letter from Jan: the words are links, no logo, button, footer or c
 
 await test("the words before an address in our own texts, in every language", () => {
   assert.equal(wordsFor("Off.\n- Vous pouvez : {site}/start", "{site}/start"), "Vous pouvez");
-  assert.equal(wordsFor('Changed your mind? Click "Remove Jan": {site}/dashboard', "{site}/dashboard"), 'Click "Remove Jan"');
-  for (const lang of LANG_CODES)
-    for (const m of [receivedEmail(ALL_BRANDS[1], lang, { name: "Ann", company: "Kites" }), readyEmail(ALL_BRANDS[1], lang, { name: null, company: "Kites", id: "c1" })])
-      assert.deepEqual(writtenOut(letterLayout(ALL_BRANDS[1], m.text, m.look)), [], `${lang}: ${m.subject}`);
+  assert.equal(wordsFor('Changed your mind? Click "Leave": {site}/dashboard', "{site}/dashboard"), 'Click "Leave"');
 });
 
 await test("sent: the text as it is, the HTML made from it in the mail's brand", async () => {
@@ -309,7 +305,6 @@ await test("every POST to Resend's /emails is resendPost's (mail.ts): one 429 re
 
 /** Letters from a person: no look (PlatformEmail.personal) */
 const LETTERS: Record<string, string> = {
-  "src/platform/plan-mail.ts": "Jan's two lines back when a founder emails the interview's plan, from jan@",
   "src/platform/waitlist.ts": "Jan's welcome to the waiting list, from jan@"
 };
 await test("only a letter from Jan goes without the look", () => {

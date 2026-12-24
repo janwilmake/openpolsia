@@ -30,8 +30,8 @@
 //     visitor (app-auth.ts: they have no account here).
 //   - accepted, how "takeover": Take over on a handover's page, under the
 //     same line (mcp-members.ts handoverPage).
-//   - accepted, how "start": the button of the start flow, above the same
-//     line, when a company is made there (start-build.ts).
+//   - accepted, how "start": the button of the start flow ("Jan builds it
+//     for me"), when a company was made there; none since 24 Dec 2026.
 //   - accepted, how "accept": OK on the dashboard's one line (POST
 //     /api/terms/accept): about new terms, shown after a notice until the
 //     version takes effect; or about the terms in force, for an account

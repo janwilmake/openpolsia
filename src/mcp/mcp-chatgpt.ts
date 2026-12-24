@@ -120,6 +120,14 @@ export function isChatGptClient(grant: Pick<Grant, "client_id" | "client_name">,
   return /^openai-mcp\//i.test(hints.userAgent || "");
 }
 
+/** The client of a founder's grant, for the admin reports (retention.ts,
+ *  active-founders.ts, start-flow.ts): ChatGPT, else its name without a
+ *  "(...)" suffix. */
+export function clientOf(g: { client_id: string; client_name: string | null }): string {
+  if (isChatGptClient({ client_id: g.client_id, client_name: g.client_name || "" })) return "ChatGPT";
+  return (g.client_name || "").replace(/\s*\(.*\)\s*$/, "").replace(/\s+/g, " ").trim().slice(0, 40) || "(unknown)";
+}
+
 /** A metadata document on ChatGPT's own site: client.json, or an app's own
  *  (https://chatgpt.com/oauth/<id>/client.json). */
 const isChatGptDocument = (clientId: string): boolean => /^https:\/\/chatgpt\.com\/oauth\/(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(clientId);

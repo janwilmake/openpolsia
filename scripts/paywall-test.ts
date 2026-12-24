@@ -6,9 +6,7 @@
 //   endpoint's expansion of it: mcp-test.ts, setupDomain and
 //   setupMailDomain): deployApp (code, database, payments, crons), more apps,
 //   queryAppDb, runAppScript, runAppCron, createRepo
-// - the funnel queries (src/platform/trial-funnel.ts): steps per ?ref and
-//   client, rates, median times, paywalls per feature, the old plan's trials
-//   (history: nothing writes those steps any more)
+// - clientOf, the client in the admin reports (mcp-chatgpt.ts)
 // - sign-ups on static sites (static-signups.ts): a form there saves nothing
 //   since 24 Dec; the ones saved before: queryAppDb, deleteSignups, whoami
 //   on a free company's site, and after the upgrade to a worker app
@@ -19,7 +17,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PAYWALL_FEATURES, PAYWALL_WHY, cardHint, expandPaywall, paywall, paywallError, paywallOf, recordFunnel } from "../src/platform/paywall";
 import { CARD_HOW } from "../src/platform/pricing";
-import { median, trialFunnel } from "../src/platform/trial-funnel";
+import { clientOf } from "../src/mcp/mcp-chatgpt";
 import { STATIC_SIGNUP_SQL, visitorNet } from "../src/capabilities/hosting/static-signups";
 import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
 import { REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
@@ -71,7 +69,6 @@ function mainDb() {
 }
 
 const textOf = (a: any) => JSON.parse(a.content[0].text);
-const H = 3600_000;
 
 // ---------- The helper ----------
 
@@ -229,73 +226,10 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
 
 // ---------- The funnel ----------
 
-await test("trialFunnel: steps per ?ref and client, rates of the step before, median hours, paywalls per feature, trials' outcome; eval users and earlier founders left out", async () => {
-  const main = mainDb();
-  const db = d1(main);
-  const now = Date.parse("2026-12-06T12:00:00Z");
-  const at = (h: number) => new Date(now - h * H).toISOString();
-  const grant = (id: string, user: string, created: string, ref: string | null, client: string, clientId = "c-" + client) =>
-    main
-      .prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref) VALUES (?, ?, '', 'full', ?, ?, ?, ?)`)
-      .run(id, user, clientId, client, created, ref);
-  // A step of the old plan, as its code stored it
-  const old = (user: string, kind: string, when: string, feature = "") =>
-    main.prepare(`INSERT INTO funnel_event (user_id, kind, feature, company_id, first_at, last_at, hits) VALUES (?, ?, ?, NULL, ?, ?, 1)`).run(user, kind, feature, when, when);
-  // u1: ?ref=mcp-so, Claude: live after 2 h, paywall (payments) after 4 h, trial after 6 h, paid after 78 h
-  grant("g1", "u1", at(100), "mcp-so", "Claude");
-  grant("g1b", "u1", at(50), null, "Cursor"); // a later grant doesn't change the source
-  await recordFunnel(db, "u1", "site_live", { feature: "site", at: at(98) });
-  await recordFunnel(db, "u1", "paywall", { feature: "payments", at: at(96) });
-  await recordFunnel(db, "u1", "paywall", { feature: "own_domain", at: at(95) });
-  old("u1", "checkout", at(95), "payments");
-  old("u1", "trial_started", at(94));
-  old("u1", "paid", at(22));
-  // u2: no ref, ChatGPT: live after 4 h, paywall (own_domain), trial, cancelled
-  grant("g2", "u2", at(80), null, "ChatGPT", "https://chatgpt.com/oauth/client.json");
-  await recordFunnel(db, "u2", "site_live", { at: at(76) });
-  await recordFunnel(db, "u2", "paywall", { feature: "own_domain", at: at(70) });
-  old("u2", "trial_started", at(60));
-  old("u2", "cancelled", at(1));
-  // u3: ?ref=mcp-so, Claude Code (its server name dropped): connected only
-  grant("g3", "u3", at(10), "mcp-so", "Claude Code (openpolsia)");
-  // u4: connected before the window, a trial in it (counts for the trials, not the cohort)
-  grant("g4", "u4", at(40 * 24), null, "Claude");
-  await recordFunnel(db, "u4", "paywall", { feature: "database", at: at(30) });
-  old("u4", "trial_started", at(20));
-  // An eval user: never counted
-  grant("ge", EVAL_USER_IDS.free, at(5), "mcp-so", "Claude");
-  old(EVAL_USER_IDS.free, "trial_started", at(4));
-
-  const r = await trialFunnel({ DB: db }, { days: 30, now });
-  assert.deepEqual(
-    { ...r.total, rates: undefined },
-    { connected: 3, siteLive: 2, paywall: 2, checkout: 1, trialStarted: 2, paid: 1, trialCancelled: 1, rates: undefined }
-  );
-  assert.deepEqual(r.total.rates, { siteLive: 0.667, paywall: 1, trialStarted: 1, paid: 0.5 });
-  assert.deepEqual(
-    r.byRef.map((x) => [x.ref, x.connected, x.siteLive, x.trialStarted, x.paid]),
-    [
-      ["?ref=mcp-so", 2, 1, 1, 1],
-      ["(no ref)", 1, 1, 1, 0]
-    ]
-  );
-  assert.deepEqual(
-    r.byClient.map((x) => [x.client, x.connected, x.trialCancelled]),
-    [
-      ["ChatGPT", 1, 1],
-      ["Claude", 1, 0],
-      ["Claude Code", 1, 0]
-    ]
-  );
-  assert.deepEqual(r.medianHours, { connectedToSiteLive: 3, siteLiveToPaywall: 4, paywallToTrial: 6, connectedToTrial: 13, trialToPaid: 72 });
-  assert.deepEqual(r.paywalls, [
-    { feature: "own_domain", founders: 2, hits: 2, trialAfter: 2 },
-    { feature: "database", founders: 1, hits: 1, trialAfter: 1 },
-    { feature: "payments", founders: 1, hits: 1, trialAfter: 1 }
-  ]);
-  assert.deepEqual(r.trials, { started: 3, paid: 1, cancelled: 1, endedUnpaid: 1 });
-  assert.equal(median([]), null);
-  assert.equal(median([3, 1, 2, 10]), 2.5);
+await test("clientOf (the admin reports' client): ChatGPT, else the name without its \"(...)\"", () => {
+  assert.equal(clientOf({ client_id: "https://chatgpt.com/oauth/client.json", client_name: "x" }), "ChatGPT");
+  assert.equal(clientOf({ client_id: "c1", client_name: "Claude Code (openpolsia)" }), "Claude Code");
+  assert.equal(clientOf({ client_id: "c1", client_name: null }), "(unknown)");
 });
 
 // ---------- Sign-ups on static sites ----------

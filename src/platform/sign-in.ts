@@ -78,7 +78,6 @@ import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { FROM_FIELD, WAY_FIELD } from "./pages/sign-in-choices";
 import { entryName, readFirstTouch, recordEntry, withEntry } from "./signup-source";
 import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
-import { START_DRAFT } from "./start-hooks";
 import { recordAccepted } from "./terms-versions";
 import { WAITLIST_THANKS_PATH, keepFromLink, rememberForLink, takesLink, waitlistGiven } from "./waitlist";
 import { waitlistOn, type Env } from "./types";
@@ -210,7 +209,7 @@ const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { er
   const v = { action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), brand: brandOfHost(url.hostname), lang, ...o };
   if (!isStartPath(next)) return signInPageHTML(v);
   const path = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}${o.signedInAs ? "&switch=1" : ""}`;
-  return signInStepHTML({ ...v, path }, { ...v, back: startBack(next), note: START_DRAFT?.signInNote?.({ lang, brand: v.brand }) });
+  return signInStepHTML({ ...v, path }, { ...v, back: startBack(next) });
 };
 const minutes = { minutes: String(EMAIL_LINK_MINUTES) };
 const see = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });

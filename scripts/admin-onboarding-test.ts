@@ -172,7 +172,7 @@ async function main() {
     db.exec(`INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at) VALUES ('u2', 'Dave sells secret sauce', 'Day 1: the secret recipe page', '2026-12-18T00:00:00.000Z', '2026-12-18T00:00:00.000Z')`);
     const withPlan = await call("GET", "/admin/api/onboarding");
     const fp = withPlan.data.people.find((p: any) => p.id === "u2").firstPlan;
-    assert.deepEqual(fp, { summaryLength: 23, planLength: 29, at: "2026-12-18T00:00:00.000Z", source: null, text: "on the page" });
+    assert.deepEqual(fp, { summaryLength: 23, planLength: 29, at: "2026-12-18T00:00:00.000Z", text: "on the page" });
     assert.ok(!withPlan.text.includes("secret sauce") && !withPlan.text.includes("secret recipe"), "no plan text in the JSON");
     assert.ok((await call("GET", "/admin/onboarding")).text.includes("Day 1: the secret recipe page"), "the page shows it");
     db.exec(`DELETE FROM first_plan WHERE user_id = 'u2'`);

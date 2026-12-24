@@ -21,7 +21,7 @@ export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/s
 export { postRuleCard, postRuleCardActions } from "./capabilities/social/post-rule";
 export { postSeenOf, postsWaiting } from "./capabilities/social/post-approval";
 export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, socialReplyCardActions, storeInboxMessages } from "./capabilities/social/inbox";
-export { forgetAllSocialData, keepOnlySocialData } from "./capabilities/social/social-retention";
+export { forgetAllSocialData } from "./capabilities/social/social-retention";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";
 export { deleteFactsMore } from "./platform/delete-facts";
@@ -77,7 +77,7 @@ export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
 // One email for an app's email handler (apps.ts deliverEmail)
 export { deliverEmail } from "./capabilities/hosting/app-email-run";
 // Old app versions judged by the company's history (apps.ts readTrust)
-export { judgeOldVersions, trustDryRun } from "./capabilities/hosting/app-trust";
+export { judgeOldVersions } from "./capabilities/hosting/app-trust";
 // App Provenance (app-provenance.ts): a live version's commit and signed statement, deployApp's secrets check, the page's data
 export { publishSource, sourceLeakError, sourceFirst, SOURCE_DEPLOY_NOTE, sourceView } from "./capabilities/hosting/app-provenance";
 // ... and the company's rows in its public index (company-do.ts syncRepoIndex)
