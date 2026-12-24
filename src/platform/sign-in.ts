@@ -55,8 +55,7 @@
 // the line (AGREED). Wherever the page was asked for (the dashboard, the
 // waiting list, an OAuth consent, a payer's or a domain's page), the line is
 // there. Apps' visitors never come here (app-auth.ts).
-// No line or box about emails (Jan, 18 Dec): the emails with someone's next
-// step are part of the product, each with its stop link (mail-steps.ts).
+// No line or box about emails (Jan, 18 Dec).
 // Asking for a link (all counted by IP, an IPv6 address by its /64; the
 // keys hashed): SIGNIN_RATE (a rate limiting binding, 5 a minute) per IP
 // and per address from that IP; a day, per IP and per address from that

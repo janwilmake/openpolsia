@@ -479,7 +479,7 @@ const feeView = (fee: any) => ({ ...pubOf(fee), refunds: { object: "list", data:
 /** Whether the charge list expands application fees (else Stripe's 400, or this status, and each fee is read on its own) */
 let expandFees: boolean | number = true;
 
-const routineFires: { url: string; text: string }[] = [];
+const anthropicCalls: string[] = [];
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const u = new URL(req.url);
@@ -494,10 +494,10 @@ globalThis.fetch = (async (input: any, init?: any) => {
     uploads.push({ purpose: String(form.get("purpose")), account: req.headers.get("stripe-account"), auth: req.headers.get("authorization"), name: file?.name, size: file?.size, type: file?.type });
     return Response.json({ id: `file_${uploads.length}`, object: "file", purpose: form.get("purpose") });
   }
-  // A Claude routine's fire endpoint (routine-triggers.ts)
+  // Anthropic: nothing calls it from here since routine triggers ended (24 Dec)
   if (u.hostname === "api.anthropic.com") {
-    routineFires.push({ url: req.url, text: ((await req.json()) as any).text });
-    return Response.json({ type: "routine_fire", claude_code_session_id: "session_s", claude_code_session_url: "https://claude.ai/code/session_s" });
+    anthropicCalls.push(req.url);
+    return new Response("not expected", { status: 500 });
   }
   if (u.hostname !== "api.stripe.com") throw new Error("no internet in tests: " + u.hostname);
   if (feeNetworkDown && u.pathname.startsWith("/v1/application_fees")) throw new TypeError("fetch failed");
@@ -2333,45 +2333,13 @@ await test("the founder gets an email for every live refund and dispute (not for
   assert.equal(s.revenue.live[0].refunds, 1500);
 });
 
-await test("a live payment, refund or dispute starts the founder's Claude routine (an amount and ids, no customer details); test events don't", async () => {
+await test("a live payment, refund or dispute starts no Claude routine any more (routine triggers ended 24 Dec): nothing to Anthropic", async () => {
   const live = acctOf("c1", "live");
-  // (the founder's connection that set them, mcp-oauth.ts)
-  d1db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
-  // 0050: the grant's ref (this test has no mcp_code table)
-  for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) d1db.exec(st);
-  d1db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
-  for (const [event, id] of [["payment", "trig_01PAYMENTPAYMENT"], ["refund_or_dispute", "trig_01REFUNDREFUND"]]) {
-    d1db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', ?, ?, ?, 'g1', '2026-12-06', '2026-12-06')`).run(
-      event,
-      id,
-      await seal(AUTH, "c1", `routine:${event}`, "sk-ant-oat01-StripeRoutineToken_0123456789")
-    );
-  }
-  routineFires.length = 0;
+  anthropicCalls.length = 0;
   const customer = { receipt_email: "ann@customer.example", billing_details: { name: "Ann Smith", email: "ann@customer.example" }, description: "Order for Ann Smith" };
-  await sendEvent("test", { id: "evt_rt_test", type: "charge.succeeded", account: acctOf("c1", "test"), livemode: false, data: { object: { id: "ch_rt0", object: "charge", amount: 500, currency: "eur", ...customer } } });
-  assert.equal(routineFires.length, 0, "test mode starts nothing");
   await sendEvent("live", { id: "evt_rt_pay", type: "charge.succeeded", account: live, livemode: true, data: { object: { id: "ch_rt1", object: "charge", amount: 1250, amount_captured: 1250, captured: true, paid: true, currency: "eur", ...customer } } });
   await sendEvent("live", { id: "evt_rt_dsp", type: "charge.dispute.created", account: live, livemode: true, data: { object: { id: "dp_rt1", object: "dispute", charge: "ch_rt1", amount: 1250, currency: "eur", reason: "fraudulent", status: "needs_response", evidence: { customer_email_address: "ann@customer.example" } } } });
-  assert.equal(routineFires.length, 2);
-  assert.equal(routineFires[0].url, "https://api.anthropic.com/v1/claude_code/routines/trig_01PAYMENTPAYMENT/fire");
-  const pay = JSON.parse(routineFires[0].text);
-  assert.equal(pay.event, "payment");
-  assert.equal(pay.summary, "payment of €12.50");
-  assert.deepEqual(pay.ids, { chargeId: "ch_rt1", eventId: "evt_rt_pay" });
-  const dsp = JSON.parse(routineFires[1].text);
-  assert.equal(routineFires[1].url, "https://api.anthropic.com/v1/claude_code/routines/trig_01REFUNDREFUND/fire");
-  assert.equal(dsp.event, "refund_or_dispute");
-  assert.equal(dsp.summary, "a customer disputed a €12.50 payment");
-  for (const f of routineFires) assert.ok(!/ann@customer|Ann Smith/.test(f.text), f.text);
-  // Stripe sends an event again: counted once
-  await sendEvent("live", { id: "evt_rt_pay", type: "charge.succeeded", account: live, livemode: true, data: { object: { id: "ch_rt1", object: "charge", amount: 1250, currency: "eur" } } });
-  assert.equal((d1db.prepare("SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'payment'").get() as any).pending, 0);
-  // Another live payment within 15 minutes waits for the next run
-  await sendEvent("live", { id: "evt_rt_pay2", type: "charge.succeeded", account: live, livemode: true, data: { object: { id: "ch_rt2", object: "charge", amount: 900, currency: "eur" } } });
-  assert.equal(routineFires.length, 2);
-  assert.equal((d1db.prepare("SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'payment'").get() as any).pending, 1);
-  d1db.prepare("DELETE FROM routine_trigger").run();
+  assert.equal(anthropicCalls.length, 0);
 });
 
 await test("data scripts have the app's payment env (the app's own requests run in that sandbox while a script runs); their live calls are the app's", async () => {

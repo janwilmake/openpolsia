@@ -27,7 +27,7 @@
 //   forward's proof; otherwise nothing is sent and the owner is told how to
 //   answer (a few a day); an auto-reply is dropped;
 // - a second try of an email the inbox has already (its first answer was
-//   lost): the copy goes out then, once, and the routine starts once.
+//   lost): the copy goes out then, once.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -251,7 +251,7 @@ await test("a customer's email goes to the owner's own address: their subject, o
   assert.equal(stored.length, 1, "in the inbox too");
 });
 
-await test("Resend sends an email again after the inbox stored it and its answer was lost (no rule, no app): nothing stored twice, the owner's copy and the routine once", async () => {
+await test("Resend sends an email again after the inbox stored it and its answer was lost (no rule, no app): nothing stored twice, the owner's copy once", async () => {
   // After this test, what the one above left is needed again
   const kept = { mails, stored };
   mails = [];
@@ -290,8 +290,6 @@ await test("Resend sends an email again after the inbox stored it and its answer
       : real(input, init)) as typeof fetch;
   try {
     run(`INSERT INTO mail_domain (domain, company_id, local_part, status, receiving, created_at) VALUES ('danco.example', 'danco', 'hello', 'verified', 1, ?)`, NOW);
-    // A routine for customer email, in its window: each start is counted as waiting
-    run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at, last_fired_at) VALUES ('danco', 'email', 't', 'x', ?, ?, ?)`, NOW, NOW, new Date().toISOString());
     const send = async () => {
       const body = JSON.stringify({ type: "email.received", data: { email_id: id, from: "ann@shop.example", to: ["hello@danco.example"], cc: [] } });
       const ts = Math.floor(Date.now() / 1000);
@@ -303,12 +301,12 @@ await test("Resend sends an email again after the inbox stored it and its answer
       while (pending.length) await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
       return res;
     };
-    const now = () => ({ stored: st.db.prepare("SELECT COUNT(*) AS n FROM email").get().n, copies: mails.length, routine: q(`SELECT pending FROM routine_trigger WHERE company_id = 'danco'`)[0].pending });
+    const now = () => ({ stored: st.db.prepare("SELECT COUNT(*) AS n FROM email").get().n, copies: mails.length });
     lose = 1;
     assert.equal((await send()).status, 500);
-    assert.deepEqual(now(), { stored: 1, copies: 0, routine: 0 }, "stored, and nobody knows");
+    assert.deepEqual(now(), { stored: 1, copies: 0 }, "stored, and nobody knows");
     assert.equal((await send()).status, 200);
-    assert.deepEqual(now(), { stored: 1, copies: 1, routine: 1 }, "the second try tells them");
+    assert.deepEqual(now(), { stored: 1, copies: 1 }, "the second try tells them");
     const row = st.db.prepare("SELECT id FROM email").get().id as string;
     assert.equal(mails[0].key, `owner-mail-${row}`, "its key is the stored email's id");
     assert.equal(replyTagOf(mails[0].body.reply_to ?? "")?.code, emailCode(row), "and the owner's reply finds it");
@@ -317,17 +315,16 @@ await test("Resend sends an email again after the inbox stored it and its answer
     const again = () => run(`DELETE FROM mail_inbound_seen WHERE email_id = ?`, `${id}:danco`);
     again();
     assert.equal((await send()).status, 200);
-    assert.deepEqual(now(), { stored: 1, copies: 1, routine: 1 });
+    assert.deepEqual(now(), { stored: 1, copies: 1 });
     // Cut short while the copy went out: sent again under the same key, which goes out once
     again();
     run(`DELETE FROM mail_inbound_seen WHERE email_id = ?`, `${id}:danco:owner`);
     assert.equal((await send()).status, 200);
-    assert.deepEqual([now(), new Set(mails.map((m) => m.key)).size], [{ stored: 1, copies: 2, routine: 1 }, 1]);
+    assert.deepEqual([now(), new Set(mails.map((m) => m.key)).size], [{ stored: 1, copies: 2 }, 1]);
   } finally {
     globalThis.fetch = real;
     ({ mails, stored } = kept);
     run(`DELETE FROM mail_domain WHERE domain = 'danco.example'`);
-    run(`DELETE FROM routine_trigger`);
     main.exec(`DELETE FROM daily_cap`);
   }
 });

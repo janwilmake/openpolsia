@@ -38,7 +38,6 @@
 //   row first; a try that fails or never finishes is sent by the 15-minute
 //   cron.
 
-import { routineEvent, type RoutineEvent, type RoutineEventInfo } from "../../mcp/routine-triggers";
 import { alertAdmins } from "../../platform/owner-alert";
 import type { Env } from "../../platform/types";
 import { late } from "../../late";
@@ -1155,9 +1154,6 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, company.company_id).outreachContact(customer.email, customer.source, customer.ref)).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
     const lost = mode === "live" ? stripeLostRefs(event) : [];
     if (lost.length) waitUntil(Promise.resolve().then(() => outreachDoor(env, company.company_id).outreachForgetPayments(lost)).catch((e) => console.log("stripe contact not forgotten", String(e).slice(0, 120))));
-    // ... and the founder's Claude routine for it, when one is set
-    const routine = mode === "live" ? paymentRoutineEvent(event) : null;
-    if (routine) waitUntil(routineEvent(env, company.company_id, routine.event, routine.info));
   }
   // A refund: OpenPolsia's fee on it goes back (also for an event seen
   // before: what went back is read from Stripe first). When Stripe or the
@@ -1809,37 +1805,6 @@ export async function returnPastFees(
 
 /** Live events the founder gets an email about, each one. */
 export const PAYMENT_ALERT_EVENTS = ["charge.refunded", "refund.failed", "charge.dispute.created", "charge.dispute.closed", "charge.dispute.funds_withdrawn"];
-
-/** A live Stripe event as a routine trigger's event (routine-triggers.ts):
- *  an amount and ids, never the customer's details or the description. */
-export function paymentRoutineEvent(event: any): { event: RoutineEvent; info: RoutineEventInfo } | null {
-  const o = event?.data?.object;
-  if (!o || typeof o !== "object") return null;
-  const id = (v: unknown) => (typeof v === "string" && /^[A-Za-z0-9_]{1,100}$/.test(v) ? v : "");
-  const amount = (n: unknown) => moneyText(Number(n) || 0, String(o.currency || ""));
-  if (event.type === "charge.succeeded" && o.object === "charge") {
-    return { event: "payment", info: { line: `payment of ${amount(o.amount)}`, ids: { chargeId: id(o.id), eventId: id(event.id) } } };
-  }
-  if (!PAYMENT_ALERT_EVENTS.includes(event.type)) return null;
-  const before = Number(event.data?.previous_attributes?.amount_refunded) || 0;
-  const line =
-    event.type === "charge.refunded"
-      ? `refund of ${amount((Number(o.amount_refunded) || 0) - before)} on a ${amount(o.amount)} payment`
-      : event.type === "refund.failed"
-        ? `a refund of ${amount(o.amount)} failed: the customer didn't get it`
-        : event.type === "charge.dispute.created"
-        ? `a customer disputed a ${amount(o.amount)} payment`
-        : event.type === "charge.dispute.funds_withdrawn"
-          ? `${amount(o.amount)} held for a dispute`
-          : `a dispute about ${amount(o.amount)} closed: ${String(o.status || "closed").replace(/[^a-z_]/g, "").replace(/_/g, " ")}`;
-  const ids: Record<string, string> = { eventId: id(event.id) };
-  if (o.object === "charge") ids.chargeId = id(o.id);
-  else {
-    ids[o.object === "refund" ? "refundId" : "disputeId"] = id(o.id);
-    if (id(o.charge)) ids.chargeId = id(o.charge);
-  }
-  return { event: "refund_or_dispute", info: { line, ids } };
-}
 
 /** Why a refund failed and what to do (Stripe's failure_reason). With iDEAL
  *  and the like Stripe fails it at once when the balance is too low. */

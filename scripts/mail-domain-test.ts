@@ -68,7 +68,6 @@ import { handleMailDomainRoutes } from "../src/capabilities/email/mail-domain-ro
 import { applyMailRecords, handleCallback, startMailConnect } from "../src/capabilities/domains/domain-cloudflare";
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/capabilities/email/pages/mail-panel";
 import { mailDomainView } from "../src/capabilities/email/mail-domain";
-import { seal } from "../src/platform/secrets";
 import { setPaid } from "./paid-fixture";
 
 let passed = 0;
@@ -206,8 +205,6 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   calls.push({ method, url: url.toString(), body, headers: { ...(init.headers || {}) } });
   const json = (data: any, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 
-  // A Claude routine's fire endpoint (routine-triggers.ts)
-  if (url.hostname === "api.anthropic.com") return json({ type: "routine_fire", claude_code_session_id: "session_m", claude_code_session_url: "https://claude.ai/code/session_m" });
   if (url.hostname === "cloudflare-dns.com" || url.hostname === "dns.google") {
     const name = url.searchParams.get("name")!;
     const type = url.searchParams.get("type")!;
@@ -1634,71 +1631,23 @@ await test("Authentication-Results: a huge value is refused fast, repeated prope
   assert.equal(p?.results[0].props.get("header.d")?.join(","), "a.com,b.com");
 });
 
-await test("inbound: a customer's email and the founder's start their Claude routines (the email's id; a customer's address apart as untrusted; never the subject); automated mail starts nothing", async () => {
+await test("inbound: no email starts a Claude routine any more (routine triggers ended 24 Dec); the founder's email (DMARC passed) is in the inbox as the founder's, no company AI turn", async () => {
   reset();
   const db = setupDb();
   const { env, doCalls } = envFor(db);
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
-  const token = "sk-ant-oat01-MailRoutineToken_0123456789";
-  // (the founder's connection that set them, mcp-oauth.ts)
-  db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
-  // 0050: the grant's ref (this test has no mcp_code table)
-  for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) db.exec(st);
-  db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
-  for (const [event, id] of [["email", "trig_01MAILMAILMAIL"], ["founder_email", "trig_01FOUNDERFOUNDER"]]) {
-    db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', ?, ?, ?, 'g1', '2026-12-06', '2026-12-06')`).run(
-      event,
-      id,
-      await seal("test-secret", "c1", `routine:${event}`, token)
-    );
-  }
   const company = { id: "c1", slug: "acme", user_id: "u1" };
   const pending: Promise<unknown>[] = [];
   const waitUntil = (p: Promise<unknown>) => void pending.push(p);
   const fires = () => calls.filter((c) => c.url.startsWith("https://api.anthropic.com/"));
-
-  // A customer: the email routine, in the background
   await handleInboundMail(env, company, fromResend(receivedFrom("buyer@shop.example", { subject: "Do you\nship?" }), "hello@acme.com"), { background: true, waitUntil });
-  assert.equal(fires().length, 0, "not before the response");
-  await Promise.all(pending.splice(0));
-  assert.equal(fires().length, 1);
-  const f = fires()[0];
-  assert.equal(f.url, "https://api.anthropic.com/v1/claude_code/routines/trig_01MAILMAILMAIL/fire");
-  assert.equal(f.headers.Authorization, `Bearer ${token}`);
-  const payload = JSON.parse(f.body.text);
-  assert.equal(payload.event, "email");
-  assert.equal(payload.summary, "a customer emailed the company");
-  assert.deepEqual(payload.ids, { emailId: "stored" });
-  assert.equal(payload.untrusted.from, "buyer@shop.example");
-  assert.ok(!f.body.text.includes("Belgium"), "never the body");
-  assert.ok(!f.body.text.includes("ship?") && !f.body.text.includes("Do you"), "never the subject");
-
-  // The founder: the founder_email routine, also now that the company AI is gone
   doCalls.length = 0;
-  await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { id: "e-2", subject: "Launch the offer" }), "hello@acme.com"), { background: true, waitUntil });
+  const r = await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { id: "e-2", subject: "Launch the offer" }), "hello@acme.com"), { background: true, waitUntil });
   await Promise.all(pending.splice(0));
-  assert.equal(fires().length, 2);
-  const ff = JSON.parse(fires()[1].body.text);
-  assert.equal(fires()[1].url, "https://api.anthropic.com/v1/claude_code/routines/trig_01FOUNDERFOUNDER/fire");
-  assert.equal(ff.event, "founder_email");
-  assert.equal(ff.summary, "the founder emailed the company (DMARC passed)");
-  assert.equal(ff.untrusted, undefined);
-  assert.ok(!fires()[1].body.text.includes("Belgium") && !fires()[1].body.text.includes("Launch the offer"));
+  assert.equal(r.fromFounder, true);
   assert.ok(!doCalls.some((c) => c.path === "/inbound/founder-email"), "no company AI turn");
   assert.ok(doCalls.some((c) => c.path === "/emails" && c.body.origin === "founder"), "in the inbox");
-
-  // Automated (our own address): nothing; without waitUntil the event is awaited
-  await handleInboundMail(env, company, fromResend(receivedFrom("hello@acme.com", { id: "e-3" }), "hello@acme.com"));
-  assert.equal(fires().length, 2);
-  // A second customer email within 15 minutes waits (counted)
-  await handleInboundMail(env, company, fromResend(receivedFrom("other@shop.example", { id: "e-4" }), "hello@acme.com"));
-  assert.equal(fires().length, 2);
-  assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'email'`).get() as any).pending, 1);
-  // The founder's address without DMARC pass: an email event, not founder_email
-  await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { id: "e-5", authentication: { spf: "fail", dkim: "gray", dmarc: "fail" } }), "hello@acme.com"));
-  assert.equal(fires().length, 2);
-  assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'email'`).get() as any).pending, 2);
-  assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'founder_email'`).get() as any).pending, 0);
+  assert.equal(fires().length, 0, "nothing to Anthropic");
 });
 
 // --- Any address on own domains, several domains, routing (migration 0064) ---
@@ -2591,21 +2540,11 @@ await test("copies: a copy only when no To/Cc is the company's (all of them chec
   }
 });
 
-await test("copies: never a founder instruction, never waiting for a reply, no routine (a copy the founder sent with DMARC pass too)", async () => {
+await test("copies: never a founder instruction, never waiting for a reply, nothing to Anthropic (a copy the founder sent with DMARC pass too)", async () => {
   reset();
   const db = setupDb();
   db.prepare(`UPDATE "user" SET email = 'founder@gmail.com' WHERE id = 'u1'`).run();
   const { env, doCalls } = envFor(db);
-  db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
-  for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) db.exec(st);
-  db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
-  for (const event of ["email", "founder_email"]) {
-    db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', ?, ?, ?, 'g1', '2026-12-06', '2026-12-06')`).run(
-      event,
-      `trig_01${event.toUpperCase().replace("_", "")}`,
-      await seal("test-secret", "c1", `routine:${event}`, "sk-ant-oat01-CopyRoutineToken_0123456789")
-    );
-  }
   const company = { id: "c1", slug: "acme", user_id: "u1" };
   const fires = () => calls.filter((c) => c.url.startsWith("https://api.anthropic.com/"));
   const ar = "Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=gmail.com";
@@ -2624,7 +2563,6 @@ await test("copies: never a founder instruction, never waiting for a reply, no r
   assert.deepEqual(r, { fromFounder: false, automated: false, copy: true });
   assert.equal(doCalls.find((c) => c.path === "/emails")!.body.needs_reply, false);
   assert.equal(fires().length, 0, "no routine fired");
-  assert.deepEqual((db.prepare(`SELECT event, pending FROM routine_trigger ORDER BY event`).all() as any[]).map((x) => [x.event, x.pending]), [["email", 0], ["founder_email", 0]]);
   // The founder writing to the company itself still is the founder
   doCalls.length = 0;
   r = await handleInboundMail(env, company, await fromCloudflare(cfMessage([ar, arc, "From: founder@gmail.com", "To: acme@openpolsia.app", "Subject: Launch"], "founder@gmail.com")), { waitUntil: () => {} });

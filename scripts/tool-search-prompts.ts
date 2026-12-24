@@ -217,8 +217,7 @@ export const PROMPTS: Prompt[] = [
   p("make a git repo for my website", "createRepo"),
   p("delete that repository", "manageRepo delete"),
   p("which scripts ran on my database", "appLogs scriptRuns"),
-  p("do something automatically when a customer emails", ["readSkill", "setRoutineTrigger"]),
-  p("email me a summary every week", ["readSkill", "sendIdeas", "sendWeeklyUpdate"]),
+  p("email me a summary every week", ["readSkill", "sendIdeas"]),
   p("start the idea from my email (K7F2)", "startIdea"),
   // Company context and its log (company-context.ts, company-log.ts)
   p("what did we decide last week", ["companyLog", "companyOverview"]),

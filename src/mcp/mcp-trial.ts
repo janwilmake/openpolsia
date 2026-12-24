@@ -19,7 +19,7 @@
 //   are previews only: their live hosts are 404 (apps.ts trialHostState).
 //   Everything that touches shared reputation or money stays locked until
 //   the founder claims it: live apps, domains, email, newsletter, social,
-//   Stripe, secrets, repos, routine triggers, cards, other companies.
+//   Stripe, secrets, repos, cards, other companies.
 // - GET /claim/<trialId>.<HMAC>: the founder signs in with Google, sees
 //   "Keep <name>?" with what an agent made and a warning to check it, and
 //   clicks (a same-origin POST, worker.ts isCrossSiteWrite). One D1 batch
@@ -84,7 +84,7 @@ export const CLAIM_TOOL: McpToolDef = {
   inputSchema: { type: "object", properties: {}, additionalProperties: false }
 };
 export const TRIAL_LOCKED =
-  "Locked until the founder claims the company: putting apps live and own domains (previews only), email, newsletter and social posts, Stripe and payments, secrets, repos, routine triggers, cards, and creating or deleting companies.";
+  "Locked until the founder claims the company: putting apps live and own domains (previews only), email, newsletter and social posts, Stripe and payments, secrets, repos, cards, and creating or deleting companies.";
 
 export interface TrialRow {
   id: string;

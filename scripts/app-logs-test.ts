@@ -378,14 +378,17 @@ await test("plain app: an uncaught exception keeps the 500 page and lastError, a
   }
 });
 
-await test("a failing app tells the company once a minute per app and environment (the founder's app_error routine)", async () => {
-  const errors: [string, string][] = [];
-  const c = fakeCompany({ onAppError: (app, env) => void errors.push([app, env]) });
+await test("a failing app is recorded for the admin once a minute per app and environment (recordFailure)", async () => {
+  const c = fakeCompany();
+  const errors: string[] = [];
+  const inner = c.workerEnv.DB;
+  c.workerEnv.DB = { prepare: (q: string) => ({ bind: (...a: unknown[]) => (/INSERT INTO usage_event/.test(q) && errors.push(String(a[4])), inner.prepare(q).bind(...a)) }) };
   try {
     c.write("apps/booking/index.js", PLAIN_APP);
     assert.ok(!(await c.apps.deploy({ name: "booking" }, "acme")).error);
     for (let i = 0; i < 3; i++) assert.equal((await c.apps.serve("booking", "preview", req("/boom"))).exception, true);
-    assert.deepEqual(errors, [["booking", "preview"]], "once a minute, not per request");
+    assert.equal(errors.length, 1, "once a minute, not per request");
+    assert.match(errors[0], /^error: booking \(preview\): /);
     assert.equal((await c.apps.serve("booking", "preview", req("/"))).exception, undefined);
     assert.equal(errors.length, 1, "a request that works tells nothing");
   } finally {

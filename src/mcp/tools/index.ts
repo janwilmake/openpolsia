@@ -1,7 +1,7 @@
 // The company tools an outside agent gets over MCP (mcp.ts, mcp-tools.ts),
 // by area: documents.ts, mail.ts, company.ts, and those of apps.ts,
-// repos.ts, trash.ts, stripe-tools.ts, mcp-upload.ts, mcp-secret.ts,
-// routine-triggers.ts, weekly-review.ts and mcp-dashboard.ts. One access level (decision of
+// repos.ts, trash.ts, stripe-tools.ts, mcp-upload.ts, mcp-secret.ts and
+// mcp-dashboard.ts. One access level (decision of
 // 6 December 2026): the founder is driving the agent, so it acts for the
 // founder directly: mail (with the same limits, dry
 // run and untrusted markers), the founder's secrets (uploadSecretLink: the
@@ -22,8 +22,6 @@ import { makeApprovalLink } from "../../capabilities/payments/stripe-approval-li
 import { uploadLinkTool } from "../mcp-upload";
 import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "../mcp-dashboard";
 import { uploadSecretLinkTool } from "../mcp-secret";
-import { routineTriggerTools } from "../routine-trigger-tools";
-import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser-tool";
 import { trashTools } from "../../platform/trash-tools";
 import { trashAppFilesFolder } from "../../capabilities/files/app-files-trash";
@@ -119,11 +117,6 @@ export const MCP_TOOL_NAMES = [
   "repoPushLink",
   "setRepoPublic",
   ...MCP_DASHBOARD_TOOLS,
-  "setRoutineTrigger",
-  "listRoutineTriggers",
-  "deleteRoutineTrigger",
-  "testRoutineTrigger",
-  "sendWeeklyUpdate",
   "connectSocial",
   "pickSocialAccount",
   "inviteSocial",
@@ -224,10 +217,6 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     moveSecret: moveSecretTool(ctx),
     stripeRead: stripeReadTool(stripeApi),
     stripeWrite: stripeWriteTool(stripeApi),
-    // Events start the founder's Claude routines (routine-triggers.ts)
-    ...routineTriggerTools(ctx),
-    // The weekly review's email to the founder (weekly-review.ts)
-    sendWeeklyUpdate: weeklyUpdateTool(ctx),
     ...mcpDashboardTools(ctx),
     // The founder's social accounts: approved post cards post from them (social.ts)
     ...socialTools(ctx),

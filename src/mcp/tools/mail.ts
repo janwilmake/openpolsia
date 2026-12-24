@@ -16,7 +16,6 @@ import { emailColleagues } from "../../capabilities/social/social-team";
 import { nameAccounts, othersTiktok, postImagesAtProposal } from "../../capabilities/social/social";
 import { docImage } from "../../capabilities/social/social-meta";
 import { siteOf, type ToolContext } from "./context";
-import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
 
 export function mailTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -66,11 +65,6 @@ export function mailTools(ctx: ToolContext) {
         const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey, contactedVia });
         if ("error" in out && out.error === COLD_MAIL_REFUSAL) return { error: `${COLD_MAIL_REFUSAL} ${CONTACTED_VIA_HINT}` };
         if ("sent" in out) ctx.onDataChange?.("email");
-        // A weekly review set up before sendWeeklyUpdate emails the founder
-        // this way: it counts as set up too (weekly-review.ts)
-        if ("sent" in out && ctx.mcp && isWeeklyUpdateMail(to, subject, ctx.userEmail)) {
-          await recordWeeklyUpdate(ctx.db, ctx.companyId).catch(() => {});
-        }
         return out;
       }
     }),

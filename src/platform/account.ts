@@ -361,7 +361,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       social: await by("social_account", "", ["owner_email", "owner_id", "connected_by"]),
       socialInbox: await by("social_inbox", "", ["hook_id", "hook_secret_hash"]),
       socialXChats: await by("social_x_chat", "", ["page"]),
-      routines: await by("routine_trigger"),
+      // (the older weekly review, ended 24 Dec 2026: what is still stored)
       weeklyReview: await by("weekly_review"),
       businessFit: await by("business_fit"),
       walletCap: await by("wallet_company"),
@@ -388,7 +388,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       autoConnect: await by("claude_org_trust", "ORDER BY created_at", ["set_by", "off_by"]),
       // The DPA accepted for it (company-dpa.ts)
       dpa: await by("company_dpa", "ORDER BY id"),
-      // Told that its website's old forms save, or said no (old-forms-gate.ts)
+      // Told that its website's old forms save, or said no (18-24 Dec 2026; unused since)
       oldForms: await by("old_form_company", "", ["told_mail"]),
       ...data
     });
@@ -421,7 +421,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       adsIdentity: cleanAll(await rows(db, `SELECT * FROM ad_kyc WHERE user_id = ?`, userId), ["session_id"]),
       // Which terms they accepted, and the notices we emailed them (notices.ts)
       terms: cleanAll(await rows(db, `SELECT * FROM user_terms WHERE user_id = ? ORDER BY at`, userId)),
-      // The emails with their next step: what they chose (at sign-up, 16-18 Dec, or on /account), when, the line as they saw it (mail-steps.ts)
+      // The emails with their next step: what they chose (at sign-up, 16-18 Dec, or on /account), when, the line as they saw it (migration 0167; nothing asks or reads it since 24 Dec)
       mailSteps: cleanAll(await rows(db, `SELECT choice, at, text, lang, via, asked_at FROM mail_steps WHERE user_id = ?`, userId)),
       notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId)),
       // Who they are, as they told us (founder-intro.ts)
@@ -764,7 +764,6 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM mcp_skill_use WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_session WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_token WHERE grant_id IN ${grantsOf}`,
-    `DELETE FROM routine_trigger WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_secret_link_instructions WHERE token_hash IN (SELECT token_hash FROM mcp_secret_link WHERE grant_id IN ${grantsOf})`,
     `DELETE FROM mcp_secret_link WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_code WHERE user_id = ?`,
@@ -829,7 +828,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `UPDATE ai_attestation SET user_id = '' WHERE user_id = ?`,
     // A DPA they accepted for a company stays with it (company-dpa.ts), not who
     `UPDATE company_dpa SET accepted_by = '', accepted_by_email = NULL WHERE accepted_by = ?`,
-    // That a company's old forms may not save stays with it (old-forms-gate.ts), not who
+    // That a company's old forms may not save stays with it (old_form_company), not who
     `UPDATE old_form_company SET no_by = '' WHERE no_by = ?`,
     `UPDATE old_form_company SET told_user = '' WHERE told_user = ?`,
     // Notices we sent stay (proof a contractual notice went out), without the

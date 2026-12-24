@@ -267,7 +267,6 @@ await test("ChatGPT: no adding of keys or passwords, no buying of domains, phone
   };
   for (const [name, args] of [
     ["uploadSecretLink", { name: "OPENAI_API_KEY" }],
-    ["setRoutineTrigger", {}],
     ["connectSocial", { action: "connect", network: "bluesky" }],
     ["connectSocial", { network: "telegram" }],
     ["buyDomain", { action: "buy", domain: "a.com" }],
@@ -373,7 +372,7 @@ function unlistedIn(text: string): string[] {
 const tracked = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 24 }).split("\n");
 /** Where a tool that isn't listed names itself or its neighbours, and code
  *  kept as it was */
-const OWN = [/^src\/mcp\/tool-surface\.ts$/, /^src\/mcp\/routine-trigger(s|-tools)\.ts$/, /^src\/capabilities\/hosting\/(app-runtime\.ts|runtimes\/)/];
+const OWN = [/^src\/mcp\/tool-surface\.ts$/, /^src\/capabilities\/hosting\/(app-runtime\.ts|runtimes\/)/];
 
 await test("no text names a tool that isn't listed: the server's texts, skills, pages, panels, the plugin, the evals", () => {
   const found: string[] = [];

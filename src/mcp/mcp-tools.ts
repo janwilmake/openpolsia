@@ -229,7 +229,6 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   sendMail: (a, out) => `sent an email to ${q(a.to)}: ${q(a.subject)}${out?.dryRun ? " (dry run)" : ""}`,
   draftReply: (a) => `drafted a reply to the email ${q(a.emailId, 40)} (a card for you)`,
   markNoReply: (a) => `marked the email ${q(a.emailId, 40)} as needing no reply`,
-  sendWeeklyUpdate: (_a, out) => `emailed you the weekly update${out?.dryRun ? " (dry run)" : ""}`,
   // Only the name (uploadSecretLink is noted when the value arrives)
   deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}${out.level ? ` (${short(out.level, 40)})` : ""}` : null),
   moveSecret: (_a, out) => (out?.name ? `${out.copied ? "copied" : "moved"} the secret ${q(out.name)} from ${short(out.from, 40)} to ${short(out.to, 40)}` : null),
@@ -246,8 +245,6 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
       ? `asked you to approve a live Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)} (a card and a confirm link)`
       : `sent a ${a.mode === "live" ? "live" : "test"} Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)}`,
   stripeBranding: () => `changed the branding of the Stripe pages`,
-  // setRoutineTrigger is noted when the token arrives (mcp-secret.ts)
-  deleteRoutineTrigger: (a) => `stopped ${q(a.event, 30)} events from starting a Claude routine`,
   // connectSocial is noted when the account connects (social-connect.ts)
   disconnectSocial: (a, out) => (out?.disconnected ? `disconnected the ${out.owner ? `${q(out.owner, 40)}'s` : "company's"} ${q(out.network || a.network, 14)} account` : null),
   inviteSocial: (a, out) => (out?.url ? `made an invite for ${q(out.name || a.name, 40)} to connect their own social accounts` : null),
@@ -293,9 +290,17 @@ export function mcpWriteNote(name: string, args: unknown, out: unknown, failed: 
 
 /** Tools taken out of the MCP, with the answer a call from a cached tool
  *  list gets. generateImage (6 December 2026): Claude's directory takes no
- *  AI image generation. */
+ *  AI image generation. The routine triggers and sendWeeklyUpdate (24
+ *  December 2026, unused): events no longer start Claude routines, and the
+ *  weekly update email has ended (daily ideas took its place). */
+const ROUTINE_TRIGGERS_GONE = "Routine triggers are no longer available: events don't start Claude routines any more. For a daily look at the company, turn on the daily ideas (readSkill setup-routines).";
 export const REMOVED_TOOLS: Record<string, string> = {
-  generateImage: "This tool was removed: upload images with uploadFiles or uploadLink."
+  generateImage: "This tool was removed: upload images with uploadFiles or uploadLink.",
+  setRoutineTrigger: ROUTINE_TRIGGERS_GONE,
+  listRoutineTriggers: ROUTINE_TRIGGERS_GONE,
+  deleteRoutineTrigger: ROUTINE_TRIGGERS_GONE,
+  testRoutineTrigger: ROUTINE_TRIGGERS_GONE,
+  sendWeeklyUpdate: "The weekly update email is no longer available: the daily ideas took its place (readSkill setup-routines). The weekly-review skill still reviews the week in the chat."
 };
 
 /** Arguments renamed, old name to new, still taken from chats with a

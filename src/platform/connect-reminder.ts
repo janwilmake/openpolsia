@@ -25,7 +25,7 @@ import { addPath, connectAiOf, CONNECT_PATH, FIRST_RUN_PATH, type InterviewAi } 
 import { notEvalUser } from "./evals";
 import { noOpenInvite } from "./onboarding";
 import { DEFAULT_LANG, fill, isLang, langTag, stringsOf, type Lang } from "./strings";
-import { stopUrl } from "./weekly-review";
+import { stopUrl } from "./reminder-stop";
 import { wordsFor, type Look } from "./email-layout";
 import type { Env } from "./types";
 import { appOf } from "../mcp/mcp-clients";

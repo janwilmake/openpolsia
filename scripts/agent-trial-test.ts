@@ -360,7 +360,7 @@ await test("tools/list: claimLink and the trial's tools only", async () => {
   const names: string[] = r.body.result.tools.map((t: any) => t.name);
   assert.equal(names[0], "claimLink");
   for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "editFile", "readFile", "listApps", "appLogs", "companyOverview", "listCompanies"]) assert.ok(names.includes(n), n);
-  for (const n of ["promoteApp", "rollbackApp", "sendMail", "stripeWrite", "stripeRead", "setupPayments", "createCompany", "deleteCompany", "billing", "wallet", "uploadSecretLink", "deleteSecret", "connectSocial", "sendToList", "fileLink", "copyFile", "setupDomain", "assignDomain", "decideCard", "proposeCard", "pendingApprovals", "createRepo", "repoCloneLink", "setRoutineTrigger", "sendWeeklyUpdate", "uploadFiles", "listConnections", "revokeConnection", "activateCompany",
+  for (const n of ["promoteApp", "rollbackApp", "sendMail", "stripeWrite", "stripeRead", "setupPayments", "createCompany", "deleteCompany", "billing", "wallet", "uploadSecretLink", "deleteSecret", "connectSocial", "sendToList", "fileLink", "copyFile", "setupDomain", "assignDomain", "decideCard", "proposeCard", "pendingApprovals", "createRepo", "repoCloneLink", "uploadFiles", "listConnections", "revokeConnection", "activateCompany",
     // ... and what they are called now (tool-surface.ts)
     "account", "manageTeam", "team", "wallet", "walletSettings", "manageSecret", "sendNewsletter", "domainStatus", "buyDomain", "setupEmail", "listApprovals", "requestApproval", "decideApproval", "listRepos", "manageRepo", "changeAppData", "setupPhone", "buyPhoneNumber", "adsStatus", "adBalance", "moveToCompany", "saveProfile"]) {
     assert.ok(!names.includes(n), `${n} is locked`);

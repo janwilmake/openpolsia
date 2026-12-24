@@ -45,7 +45,6 @@ import { codeId, dropCode, dropCopies, nearCode, nearFile, nearOn, within, write
 import type { EdgeControl } from "./app-edge";
 import type { AppEnv, AppRecord, EdgeReport, RecordVersion, SandboxCode } from "./app-serve";
 import { companyHosts, listedFacts, type AskHost, type CompanyHosts, type HostFacts } from "./host-lookup";
-import type { StaticSignup } from "./static-signups";
 import { companyDo, type CompanyRegion } from "../../platform/company-region";
 import { regionEnv } from "../../platform/region-files";
 
@@ -196,9 +195,6 @@ export class NearControl implements EdgeControl {
   }
   appEdgeReport(report: EdgeReport) {
     return this.far.appEdgeReport(report);
-  }
-  appStaticSignup(app: string, env: AppEnv, signup: StaticSignup, visitor: string) {
-    return this.far.appStaticSignup(app, env, signup, visitor);
   }
 }
 

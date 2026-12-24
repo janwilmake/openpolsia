@@ -156,7 +156,6 @@ import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
 import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
-import { handleStaticSignup, withSavedForms, type SaveOldForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 import { companyDo } from "../../platform/company-region";
 import { openCall, withoutKeyCookie, type OpenHooks } from "./app-open-gate";
@@ -169,8 +168,6 @@ export interface EdgeControl {
   appEdgeCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
   appEdgeFile(filesId: string, path: string): Promise<string | null>;
   appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
-  /** A sign-up on a static site (static-signups.ts), stored in the company DO */
-  appStaticSignup(app: string, env: AppEnv, signup: StaticSignup, visitor: string): Promise<StaticSignupAnswer>;
 }
 
 /** The answer (or its error), or near's when that comes first and isn't null. */
@@ -751,8 +748,6 @@ export class AppEdge {
     return res;
   }
 
-  /** old-forms.ts, which entry.ts loads behind late() (this file can't) */
-  saveOldForms: SaveOldForms = async (html) => html;
   /** Open Access (app-open-gate.ts): the 402 and an agent's top-up, and the
    *  pages under /.firmkit/ (app-open-pages.ts), which entry.ts loads behind late() */
   openHooks: OpenHooks | null = null;
@@ -864,15 +859,6 @@ export class AppEdge {
             // (without "open", a key cookie it left behind never reaches the app)
             return open ? openCall(env, target, open, request, req, go, this.openHooks, (o) => (timing.open = o)) : go(withoutKeyCookie(req));
           },
-          forms: (html, page) => withSavedForms(this.saveOldForms, html, page),
-          signup: (req) =>
-            handleStaticSignup(req, {
-              env,
-              companyId: target.companyId,
-              app: target.app,
-              appEnv: target.env,
-              store: (s, visitor) => control.appStaticSignup(target.app, target.env, s, visitor)
-            })
         },
         seo
       );

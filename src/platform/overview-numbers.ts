@@ -96,7 +96,7 @@ export const MCP_DAYS = 7;
 /** Rows of mcp_call that are a link's use, not a tool call the AI made
  *  (mcp-upload.ts, mcp-upload-files.ts, mcp-secret.ts, social-connect.ts),
  *  and the steps before saveFile's own row (mcp-file-transfer.ts) */
-export const NOT_TOOL_CALLS = ["upload", "upload-files", "secretLink", "routineLink", "socialConnect", "saveFileStart", "saveFileUpload"];
+export const NOT_TOOL_CALLS = ["upload", "upload-files", "secretLink", "socialConnect", "saveFileStart", "saveFileUpload"];
 
 /** The last `n` UTC days (YYYY-MM-DD), oldest first, ending on `now`'s day */
 export function lastDays(now: number, n = MCP_DAYS): string[] {

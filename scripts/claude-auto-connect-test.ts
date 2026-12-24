@@ -1466,7 +1466,7 @@ await test("review 6: an upload or secret link made by it stops with it, not an 
   assert.ok(![403, 410].includes(await put("/mcp/secret/" + secret)), "it wasn't used up");
   // liveGrant alone only where such a connection never comes, or is asked itself
   const own = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && /\bliveGrant\(/.test(readFileSync(join(ROOT, "src", f), "utf8")));
-  assert.deepEqual(own.sort(), ["capabilities/payments/wallet-tools.ts", "capabilities/social/social-link.ts", "mcp/confirm-in-chat.ts", "mcp/grants.ts", "mcp/mcp-account.ts", "mcp/mcp-oauth.ts", "mcp/routine-triggers.ts", "platform/claude-org.ts"], "a new one: usableGrant (claude-org.ts)");
+  assert.deepEqual(own.sort(), ["capabilities/payments/wallet-tools.ts", "capabilities/social/social-link.ts", "mcp/confirm-in-chat.ts", "mcp/grants.ts", "mcp/mcp-account.ts", "mcp/mcp-oauth.ts", "platform/claude-org.ts"], "a new one: usableGrant (claude-org.ts)");
 });
 
 await test("review 7: every tool is decided: open to such a connection or closed; a new one is closed until it is in a list", async () => {
@@ -1611,7 +1611,6 @@ await test("only our organisation's AI, review: a social link leaves the company
   // On: the repos' links and the preview addresses rotate
   linksOff.length = 0;
   run(`INSERT INTO social_link (id, user_id, grant_id, companies, networks, created_at, expires_at) VALUES ('sl_review', 'u1', ?, '["c1","c2"]', '["bluesky"]', ?, ?)`, owner.grant, nowIso, Date.now() + 86400_000);
-  run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at, last_result, blocked_until) VALUES ('c1', 'email', 't1', 'x', ?, ?, ?, NULL, NULL), ('c1', 'signup', 't2', 'x', ?, ?, ?, 'waiting: this company holds customer data, and so on', ?)`, owner.grant, nowIso, nowIso, owner.grant, nowIso, nowIso, new Date(Date.now() + 3600_000).toISOString());
   run(`INSERT INTO idea (id, user_id, company_id, email_id, code, token_hash, lang, kind, title, pitch, prompt, sent_at) VALUES ('id1', 'u1', 'c1', 'e1', 'K001', 'h-id1', 'en', 'fix', 'Acme idea', 'p', 'p', ?), ('id2', 'u1', 'c2', 'e1', 'K002', 'h-id2', 'en', 'fix', 'Beta idea', 'p', 'p', ?)`, nowIso, nowIso);
   await turnOnManaged();
   assert.deepEqual(linksOff, [{ company: "c1", previews: true }]);
@@ -1629,9 +1628,6 @@ await test("only our organisation's AI, review: a social link leaves the company
   assert.equal(byDefault.error, undefined, JSON.stringify(byDefault));
   assert.deepEqual(JSON.parse(q(`SELECT companies FROM social_link WHERE id != 'sl_review' ORDER BY created_at DESC LIMIT 1`)[0].companies), ["c2"]);
 
-  // A routine trigger waits while it is on; off: it goes at the next run, not in an hour
-  run(`UPDATE routine_trigger SET last_result = 'waiting: this company takes only its own organisation''s AI, and the connection that set this trigger isn''t one', blocked_until = ? WHERE event = 'email'`, new Date(Date.now() + 3600_000).toISOString());
-
   // Earlier ideas about it aren't in the daily ideas of a connection it refuses
   const ideas = await tool(owner.token, "dailyIdeas", {});
   assert.equal(ideas.isError, false, ideas.text);
@@ -1644,10 +1640,8 @@ await test("only our organisation's AI, review: a social link leaves the company
   assert.deepEqual(one.sort(), ["capabilities/payments/stripe-approval-link.ts", "mcp/attest.ts", "mcp/mcp-members.ts", "platform/approvals.ts", "platform/connect-setup.ts"], "a link a connection made for a company: usableGrant(env, grant, company)");
 
   assert.equal((await call(path, post(await sessionCookie("u2"), "managed=off"))).status, 303);
-  assert.deepEqual(q(`SELECT event, blocked_until FROM routine_trigger WHERE company_id = 'c1' ORDER BY event`).map((r) => [r.event, !!r.blocked_until]), [["email", false], ["signup", true]]);
   assert.deepEqual(JSON.parse(((await openSocialLink(DB, "sl_review")) as any).companies), ["c1", "c2"], "off: back on the link");
   assert.deepEqual(await skillsSeen(owner.token), { acme: [true, true, true, true], beta: true }, "off: its skills again");
-  run(`DELETE FROM routine_trigger WHERE company_id = 'c1'`);
   run(`DELETE FROM idea WHERE id IN ('id1', 'id2')`);
 });
 

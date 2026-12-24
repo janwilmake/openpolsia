@@ -34,7 +34,7 @@ export const LIVE_DAYS = 28;
 /** Calls logged as tools that aren't in tools/list: an upload or a link the
  *  founder opened (mcp-upload.ts, social-connect.ts, mcp-secret.ts) and the
  *  views' tools (mcp-apps.ts); saveFile while it is off (mcp-file-transfer.ts) */
-const EXTRA_DOING = ["saveFile", "decideCard", "stripeRule", "postRule", "upload", "socialConnect", "secretLink", "routineLink"];
+const EXTRA_DOING = ["saveFile", "decideCard", "stripeRule", "postRule", "upload", "socialConnect", "secretLink"];
 /** Not read-only, but changes nothing about a company */
 const NOT_DOING = new Set(["switchCompany"]);
 

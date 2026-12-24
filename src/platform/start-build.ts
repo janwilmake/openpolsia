@@ -66,8 +66,7 @@ export function dueDay(since: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** The companies Jan still builds. ?1: BUILDER_EMAIL. (weekly-review.ts has
- *  the same rule) */
+/** The companies Jan still builds. ?1: BUILDER_EMAIL. */
 const WAITING = `"company" c JOIN company_member m ON m.company_id = c.id JOIN "user" b ON b.id = m.user_id
   WHERE b.email = ?1 AND EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = c.id AND a.action = '${START}')
     AND NOT EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = c.id AND a.action = '${READY}')`;

@@ -39,7 +39,7 @@ Show the review with the actions as a list. End with one question: `nextStep` wh
 
 ## In an older scheduled run
 
-Some founders still have a scheduled weekly review. It works as before: pass the company's id to every call, change nothing, check `listApprovals` with decided: true first and put the actions on at most 3 new cards (`requestApproval`), and email the review to the founder's own address only (`whoami` has it): with the tool for the weekly update when your list still has it, else `sendMail`. Don't set up new ones: the one routine is daily ideas (the setup-routines skill).
+Some founders still have a scheduled weekly review. It works as before: pass the company's id to every call, change nothing, check `listApprovals` with decided: true first and put the actions on at most 3 new cards (`requestApproval`), and email the review to the founder's own address only (`whoami` has it) with `sendMail`. Don't set up new ones: the one routine is daily ideas (the setup-routines skill).
 
 ## getAnalytics in detail
 

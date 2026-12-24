@@ -46,7 +46,6 @@ import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
 import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
-import { MAIL_STEPS_HINT, MAIL_STEPS_LABEL } from "../mail-steps";
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, type WaitlistView } from "./landing";
@@ -1106,28 +1105,15 @@ function aboutCard(intro: FounderIntro | null): string {
 /** /account: who the founder is, whether their AI may confirm for them
  *  (confirm-switch.ts), and their data. Export and Delete each
  *  email a link (account.ts): the export's download, the deletion's confirm page. */
-// The emails after sign-up (mail-steps.ts): on when they said yes; off when
-// they said no or were never asked
-const MAIL_STEPS_SCRIPT = `function mailSteps(box) {
-  var on = box.checked;
-  box.disabled = true;
-  var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
-  fetch('/api/account/mail-steps', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
-    .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) box.disabled = false; else back(); })
-    .catch(back);
-}`;
-
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; mailSteps?: boolean; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; approvals: number }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 ${agentsCard(brand, i.grants ?? [])}
 ${i.socials ? personalSocialsHTML(i.socials) : ""}
 ${aboutCard(i.intro ?? null)}
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}</span></div></div>
-<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="mail-steps-line"${i.mailSteps ? " checked" : ""} onchange="mailSteps(this)">${MAIL_STEPS_LABEL}</label><span class="hint" id="mail-steps-line">${escapeHtml(MAIL_STEPS_HINT)}</span></div></div>
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, MAIL_STEPS_SCRIPT, REVOKE_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, REVOKE_SCRIPT] });
 }

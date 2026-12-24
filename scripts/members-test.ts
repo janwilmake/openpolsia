@@ -1733,9 +1733,8 @@ await test("takeover, not ticked: the old owner is out of the team in the same s
   // Told about the version in force by a notice, never accepted it
   main.prepare(`INSERT INTO user_terms (user_id, version_id, status, how, notice_id, at) VALUES ('u131', '2026-12-01', 'notified', 'notice', 'n1', ?)`).run(nowIso);
   main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, connected_at, updated_at, grant_id, owner_kind) VALUES ('c30', 'x', '7', 'h', 'n', 'x', ?, ?, ?, 'founder'), ('c30', 'bluesky', 'did:other', 'h', 'n', 'x', ?, ?, 'someone', 'founder')`).run(nowIso, nowIso, maker.grant, nowIso, nowIso);
-  main.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c30', 'email', 'trig', 'x', ?, ?, ?)`).run(maker.grant, nowIso, nowIso);
   const cookie = await sessionCookie("u131");
-  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /If not, they leave the team: their social accounts \(X\) and their AI(&#39;|')s routines for it stop\./);
+  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /If not, they leave the team: their social accounts \(X\) stop\./);
   mails.length = 0;
   linksOff.length = 0;
   const done = await takeOver(path, cookie, false);

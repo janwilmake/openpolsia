@@ -75,7 +75,7 @@ jobs:
           - group: apps-2
             sets: app-cache app-files-cache secret-levels files app-near
           - group: apps-3
-            sets: app-wrangler app-edge app-cpu sites app-platform d1-workerd old-forms do-import-workerd
+            sets: app-wrangler app-edge app-cpu sites app-platform d1-workerd do-import-workerd
           - group: apps-4
             sets: app-host app-entry app-scripts app-runtimes app-mail
           - group: apps-5
@@ -95,7 +95,7 @@ jobs:
           - group: recipes
             sets: booking client-work meetings meet support brand-kit mobile-app books shop customers pipeline waitlist survey short-links newsletter
           - group: account
-            sets: admin analytics gsc business-fit move members subprocessors company-tree company-context sign-in start start-build founder-step get-paid account confirm-in-chat claude-auto-connect founder-intro trial trust notices email-layout connect-welcome weekly-review ideas blog
+            sets: admin analytics gsc business-fit move members subprocessors company-tree company-context sign-in start start-build founder-step get-paid account confirm-in-chat claude-auto-connect founder-intro trial trust notices email-layout connect-welcome reminder-stop ideas blog
     name: checks (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v4

@@ -3,9 +3,8 @@
 // (src/platform/signup-mail.ts): node scripts/check.mjs signup-mail. The
 // real worker with D1 on Node's SQLite (every migration, in order), Resend
 // faked. One case per test:
-// - a live sign-up is saved (a static form, also the old builders' forms,
-//   and a worker app) and starts the founder's sign-up routine, nothing else:
-//   no email, no count, no hourly retry;
+// - a live sign-up (a worker app's) sends the founder nothing: no email, no
+//   count, no hourly retry (routine triggers and static forms went 24 Dec);
 // - the stop link: they have ended, nothing changes; forged: 404;
 // - the next link: their AI with the message, no AI: the connect page;
 // - updateCompany signupMail: still in the frozen schema, a no-op.
@@ -16,7 +15,6 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import * as signupMail from "../src/platform/signup-mail";
 import { SIGNUP_MAIL_ENDED, nextUrl, stopUrl } from "../src/platform/signup-mail";
-import { handleStaticSignup } from "../src/capabilities/hosting/static-signups";
 import { BRANDS } from "../src/platform/brand";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -98,13 +96,10 @@ company("shop", "ann", "Old Shop");
 company("bobco", "bob", "Bob Co");
 company("cyco", "cy", "Cy Co");
 
-await test("a live sign-up sends the founder nothing: no email, no count, no hourly retry; it starts their sign-up routine", async () => {
+await test("a live sign-up sends the founder nothing: no email, no count, no hourly retry, no routine", async () => {
   assert.deepEqual(Object.keys(signupMail).sort(), ["NEXT_PATH", "SIGNUP_MAIL_ENDED", "STOP_PATH", "handleSignupNext", "handleSignupStop", "nextUrl", "stopUrl"], "only the old emails' links are left");
   const doSrc = readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8");
-  const onSignup = doSrc.match(/onSignup: \(app, env\) => \{([\s\S]*?)\n {6}\},/)![1];
-  assert.match(onSignup, /if \(env !== "production"\) return;\s*this\.routineEvent\("signup"/, "live sign-ups: the founder's routine");
-  assert.doesNotMatch(onSignup, /signupMail|noteSignup|waitUntil/);
-  assert.doesNotMatch(doSrc, /signupMailRetry|noteSignup|liveSignupTotal/);
+  assert.doesNotMatch(doSrc, /onSignup|routineEvent|signupMailRetry|noteSignup|liveSignupTotal/);
   const rest = ["src/worker.ts", "src/late-part.ts", "src/platform/caps.ts"].map((f) => readFileSync(join(ROOT, f), "utf8")).join("\n");
   assert.doesNotMatch(rest, /retrySignupFirsts|sendSignupSummaries|noteSignup|signup_mail/);
   assert.equal(mails.length, 0, "the checks sent no email");
@@ -148,21 +143,10 @@ await test("updateCompany signupMail: still in the schema (the store freeze), a 
   assert.doesNotMatch(readFileSync(join(ROOT, "src/platform/pages/account-pages.ts"), "utf8"), /Email me about sign-ups/);
 });
 
-await test("sign-ups are still saved and still reach the routine: a static form (also an old builder's form at /signup?f=old) and a worker app alike", async () => {
+await test("a worker app's sign-ups are still saved (its own handleSignup) and nothing more; a site served from files saves none", async () => {
   const apps = readFileSync(join(ROOT, "src/capabilities/hosting/apps.ts"), "utf8");
-  assert.match(apps, /if \(res\.headers\.get\(SIGNUP_HEADER\)\) \{[\s\S]{0,200}this\.o\.onSignup\?\.\(name, env\)/, "a worker app's handleSignup");
-  assert.match(apps, /storeStaticSignup\(this\.sql[^\n]*\n\s*if \(out\.ok && out\.added\) \{[\s\S]{0,200}this\.o\.onSignup\?\.\(a\.name, env\)/, "a form on a site served from files");
-  // The old builders' forms post to /signup?f=old: the same door, the same store
-  const stored: string[] = [];
-  const res = await handleStaticSignup(new Request("https://bakery.openpolsia.app/signup?f=old", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "1.2.3.4" }, body: "email=new%40visitor.example&name=Vi" }), {
-    env: {},
-    companyId: "bakery",
-    app: "site",
-    appEnv: "production",
-    store: async (s) => (stored.push(s.email), { ok: true, added: true })
-  });
-  assert.ok(res.status < 400, String(res.status));
-  assert.deepEqual(stored, ["new@visitor.example"]);
+  assert.match(apps, /if \(res\.headers\.get\(SIGNUP_HEADER\)\) this\.invalidateSignups\(name\);/, "a worker app's handleSignup");
+  assert.doesNotMatch(apps, /storeStaticSignup|onSignup/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

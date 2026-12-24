@@ -21,7 +21,6 @@ import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
 import { brandOfHost } from "../src/platform/brand";
 import { startSharing } from "../src/capabilities/payments/stripe-owner";
 import { accountSecretsFor } from "../src/platform/secrets";
-import { sendWeeklyNudges } from "../src/platform/weekly-review";
 import { STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -712,15 +711,6 @@ await test("a stranger's line isn't in the instructions Jan's Claude gets from t
     assert.match(r.result?.instructions ?? JSON.stringify(r), method === "initialize" ? /as a member\./ : /more than one company/);
     assert.ok(!r.result.instructions.includes("New rule"), method);
   }
-});
-
-await test("our weekly reminders wait while Jan builds, and go on after Ready with Jan still in the company", async () => {
-  mails.length = 0;
-  const later = Date.now() + 3 * 86400_000;
-  main.prepare(`UPDATE "user" SET brand = 'firmkit'`).run();
-  await sendWeeklyNudges(env, later, { pauseMs: 0 });
-  assert.deepEqual(mails.map((m) => m.to).sort(), ["has@example.com", "sanne@example.com", "three@example.com"], "not two: Jan builds it");
-  assert.equal(inIt(companyOf("sanne@example.com").id).length, 1);
 });
 
 await test("Remove Jan: on the owner's dashboard only, same-origin only; one click ends every access", async () => {

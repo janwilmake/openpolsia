@@ -102,7 +102,7 @@ const RELEASE_GRACE_MS = 7 * DAY;
 /** "It's live" emails only for domains that went live this recently (not for old ones) */
 const LIVE_EMAIL_WINDOW_MS = 2 * DAY;
 /** A new domain's first day (domain-dns.ts): platform emails name a domain
- *  bought here only after it (maybeEmailLive, the weekly update). */
+ *  bought here only after it (maybeEmailLive). */
 export { NEW_DOMAIN_QUIET_MS };
 const ALIAS_REFRESH_MIN_MS = 30_000;
 const ALIAS_ACTIVE_REFRESH_MS = 10 * 60_000;

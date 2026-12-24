@@ -19,7 +19,6 @@ import { escapeHtml } from "../src/platform/types";
 import { ideasEmail } from "../src/platform/ideas/email";
 import { inviteMail, personName } from "../src/platform/invite-why";
 import { renderNotice } from "../src/platform/notices";
-import { connectEmail } from "../src/platform/weekly-review";
 import { readyEmail, receivedEmail } from "../src/platform/start-build";
 import { LANG_CODES } from "../src/platform/strings";
 import { janWelcome } from "../src/platform/waitlist";
@@ -55,7 +54,6 @@ async function samples(brand: Brand): Promise<Sample[]> {
   const site = `https://${brand.siteDomain}`;
   const notice = renderNotice(NOTICE, { userId: "u", email: "sam@example.com", name: "Sam Baker", brand, companies: 1, plan: "free", planCompanies: 0, planUnitCents: null, moves: true });
   if ("error" in notice) throw new Error(notice.error);
-  const connect = connectEmail({ brand, firstName: "Sam", companyName: "Sample Bakery", n: 1, stopUrl: `${site}/weekly-review/stop/sample` });
   const [founder, client] = await sampleReminders("secret", brand);
   const now = Date.parse("2026-12-15T09:00:00Z");
   const numbers = { visitors: 41, visitorsBefore: 30, signups: 2, signupsBefore: 1, revenue: [{ currency: "eur", amount: 4800 }], revenueBefore: [], measuredBefore: true, quiet: false };
@@ -86,7 +84,6 @@ async function samples(brand: Brand): Promise<Sample[]> {
     { name: "owner-mail", from: "src/capabilities/email/owner-mail.ts", ...ownerEmail({ ...told, mail: customer }), link: told.stop },
     { name: "owner-mail-rest", from: "src/capabilities/email/owner-mail.ts", ...restEmail({ ...told, limit: 20 }), link: told.stop },
     { name: "notice", from: "src/platform/notices.ts", ...notice, link: `${site}/` },
-    { name: "connect-reminder", from: "src/platform/weekly-review.ts", ...connect, link: `${site}/agents` },
     { name: "daily-ideas", from: "src/platform/ideas/email.ts", ...ideas, link: `${site}/ideas/stop/sample` },
     { name: "payments-reminder-founder", from: "src/capabilities/payments/stripe-onboarding-reminder.ts", ...founder, link: `${site}/payments-reminder/stop/` },
     { name: "payments-reminder-client", from: "src/capabilities/payments/stripe-onboarding-reminder.ts", ...client, link: `${site}/payments-reminder/stop/` }

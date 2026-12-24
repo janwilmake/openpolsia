@@ -40,7 +40,6 @@ import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
 import { billingUrl } from "../../platform/billing-urls";
 import { connectionApp } from "../mcp-clients";
-import { weeklyReviewState } from "../../platform/weekly-review";
 import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { mailNumbers, mailNumbersForAi } from "../../capabilities/email/mail-numbers";
@@ -62,7 +61,6 @@ async function outsideEuLine(db: D1Database, companyId: string): Promise<string>
 }
 import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
 import { companyPath } from "../../platform/company-path";
-import { stopOldForms } from "../../platform/old-forms-gate";
 import { switchedOff } from "../../platform/subprocessor-list";
 import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
 import { invitedFor } from "../../platform/invite-why";
@@ -108,6 +106,8 @@ async function searchSection(ctx: ToolContext, app: string): Promise<{ search?: 
   };
 }
 
+/** What updateCompany oldForms answers now (its parameter stays until the store freeze ends) */
+const OLD_FORMS_ENDED = "Nothing to change: no website saves what its old sign-up forms send any more (since 24 December 2026). Sign-ups saved before stay: queryAppDb lists them, changeAppData deleteSignups deletes them. A form that saves needs a worker app (the signup-form recipe in start-my-business).";
 export function companyInfoTools(ctx: ToolContext) {
   const sql = ctx.sql;
   return {
@@ -385,16 +385,12 @@ export function companyInfoTools(ctx: ToolContext) {
         source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
       execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, forwardMail, signupMail, dpa, oldForms, parent, oneLiner, stage, kpis, source }) => {
-        // No to saving what old sign-up forms send (old-forms-gate.ts): alone
+        // Saving what the website's old sign-up forms send ended for every
+        // company on 24 Dec 2026 (static-signups.ts): nothing to switch. The
+        // parameter stays in the schema until the store freeze ends
         if (oldForms !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, forwardMail, signupMail, dpa, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give oldForms alone." };
-          if (oldForms) return { error: "Only false. To save sign-ups, let the website's form post to /signup (the signup-form recipe), then deployApp and promoteApp." };
-          const role = ctx.mcp?.role ?? "owner";
-          if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins change this." };
-          if (!ctx.env) return { error: "Not available here." };
-          const out = await stopOldForms(ctx.env, ctx.companyId, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
-          if ("error" in out) return out;
-          return { updated: true, oldForms: false, note: "Old sign-up forms save nothing, for good. Sign-ups saved before stay: queryAppDb lists them, changeAppData deleteSignups deletes them." };
+          return { updated: false, note: OLD_FORMS_ENDED };
         }
         // The emails to the owner about the company's sign-ups (platform/signup-mail.ts):
         // gone, so nothing to switch (Jan, 24 Dec 2026). The parameter stays
@@ -692,12 +688,11 @@ export function whoamiTool(ctx: ToolContext) {
       const liveWebsite = !!site?.production;
       // A preview that never went live (Firmkit company files: research/drop-off.md): say so
       const previewOnly = !liveWebsite && !!site?.preview;
-      const [usage, own, signups, live, weekly, context] = await Promise.all([
+      const [usage, own, signups, live, context] = await Promise.all([
         apps ? apps.usageStatus().catch(() => null) : null,
         apps ? apps.ownDomains().catch(() => ({})) : {},
         apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
         getAccount(ctx.db, ctx.companyId, "live").catch(() => null),
-        weeklyReviewState(ctx.db, ctx.companyId),
         readContexts(ctx.db, [ctx.companyId])
       ]);
       let forms = 0;
@@ -749,8 +744,6 @@ export function whoamiTool(ctx: ToolContext) {
             }
           : {}),
         nextSkill: nextSkill(stage),
-        // Only for who still has the older weekly review running
-        ...(weekly?.setUp ? { weeklyReview: { setUp: true, lastUpdate: weekly.lastUpdateAt } } : {}),
         plan: "free (companies are free; usage from the wallet above the allowance)",
         ...(account ?? {}),
         // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)

@@ -14,7 +14,7 @@
 // signed in), other companies untouched, 180 days, again after the switch
 // is turned on anew; the Allow page's boxes; who confirmed, for admins.
 // The review of #654: account tools naming such a company (move, delete,
-// activate, switch, restore), daily ideas and startIdea, routine triggers,
+// activate, switch, restore), daily ideas and startIdea,
 // inbound forwarding, the phone key, the sign-in link checked against the
 // app's own secret and hosts, and reads that fail (never a guess).
 // The real worker (src/worker.ts) with D1 on Node's SQLite and a fake
@@ -30,9 +30,7 @@ import { PROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, re
 import { CONTROLLERS_HEADING, SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
 import { ATTEST_DAYS, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
 import { SwitchUnreadable, requireDpaStrict } from "../src/platform/subprocessors";
-import { weeklyUpdateTool } from "../src/platform/weekly-review";
 import { forgetTrouble } from "../src/platform/db-retry";
-import { routineEvent } from "../src/mcp/routine-triggers";
 import { forwardInbound } from "../src/capabilities/email/inbound-mail";
 import { phoneOffForCustomerData } from "../src/capabilities/phone/phone";
 import { renderPricePage } from "../src/platform/pages/price-pages";
@@ -578,17 +576,6 @@ await test("daily ideas: a company that holds customer data stays out (its name 
   assert.ok(!JSON.stringify(start.data).includes("Brief"));
 });
 
-await test("routine triggers: an event of that company waits, unfired, while the trigger's connection isn't confirmed", async () => {
-  main.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', 'email', 'trig_12345678', 'x', ?, ?, ?)`).run(late.grant, nowIso, nowIso);
-  let fired = 0;
-  await routineEvent({ DB, BETTER_AUTH_SECRET: SECRET, fetch: (async () => (fired++, Response.json({}))) as typeof fetch }, "c1", "email", { line: "A new email", from: "ann@example.com" });
-  assert.equal(fired, 0, "nothing to Anthropic");
-  const row = q(`SELECT pending, pending_from, last_result, blocked_until FROM routine_trigger WHERE company_id = 'c1'`)[0];
-  assert.equal(row.pending, 1, "the event waits");
-  assert.match(row.last_result, /holds customer data/);
-  assert.ok(row.blocked_until > nowIso);
-});
-
 await test("inbound mail forwarding: not out again through Resend; it stays in the inbox", async () => {
   const fw = await forwardInbound(env, { id: "c1", slug: "acme" }, { from: "Ann <ann@example.com>", fromHeaders: ["Ann <ann@example.com>"], envelopeFrom: "ann@example.com", to: "acme@openpolsia.app", subject: "Hi", text: "Hello", headers: { get: () => null } } as any, "owner@example.com", "re_1");
   assert.deepEqual(fw, { forwarded: false, why: "no DPA" });
@@ -618,13 +605,8 @@ await test("a switch or a tick that can't be read: never a guess; refused with '
 
 // ---------- The re-review (#654) ----------
 
-await test("sendWeeklyUpdate: not through Resend while the company holds customer data", async () => {
-  await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
-  const out = await (weeklyUpdateTool({ db: DB, companyId: "c1", companyName: "Acme Care", resendApiKey: "re_x" } as any) as any).execute({ text: "Tried X, result Y. You have 2 things waiting for you." });
-  assert.match(out.error, /^Not sent: This company holds customer data.*Resend has none yet/);
-});
-
 await test("an invite from such a company goes out without the inviter's own words", async () => {
+  await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
   const mails: any[] = [];
   const before = globalThis.fetch;
   globalThis.fetch = (async (input: any, init?: RequestInit) => {

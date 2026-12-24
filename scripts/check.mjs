@@ -37,7 +37,6 @@ const TESTS = {
   "do-import": ["do-import-test"], // the move kit (packages/firmkit-move) run as the old worker; importAppData from "durable-object" (do-import.ts): names, ids, pages, the delta, the checks, the token, the freeze, the secrets' handoff, Cloudflare's listing; also in app-wrangler
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test", "seo-reach-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check; seo-reach-test: missing pages, redirects, llms.txt, AI crawlers
-  "old-forms": ["old-forms-workerd-test", "old-forms-gate-test"], // old sign-up forms that post to their own page (old-forms.ts), in workerd: served pointed at /signup and saved, only forms whose every field and word we know (the rest byte for byte), the honeypot, /signup's limits, Turnstile; old-forms-gate-test: only after the owner was told, never after a no (link, AI), the admin's dry run
   "app-host": ["app-host-test"],
   "app-entry": ["app-entry-test"], // "entry": "default": with class App, the default export answers at the edge and reaches the same App "main" (same data) through env.OBJECTS.App; the platform's checks first, queries, scripts and crons on App "main", isolation, the cache in front and ctx.cache.purge()
   retention: ["retention-test"], // one-time tokens and the retention list (one-time.ts, retention-list.ts): every table with expires_at accounted for, no new token table outside one_time, each entry's SQL on the real schema and its keep, one use bound to person and connection, the ads sign-in state
@@ -145,7 +144,7 @@ const TESTS = {
   "connect-welcome": ["connect-welcome-test"], // the welcome email after a first connection with no call (connect-welcome.ts; with a saved plan: the plan's first message, in their language), the one reminder after an interview with no connection and addLinkFor (connect-reminder.ts)
   "get-paid": ["get-paid-test"], // the dashboard's Get paid: the company, the country said before Stripe's form, back into it, then something to buy (get-paid.ts, stripe-countries.ts)
   "founder-step": ["founder-step-test"], // where a founder stands: milestones, the one step, /admin/stuck, the dashboard line (founder-step.ts)
-  "weekly-review": ["weekly-review-test"], // the older weekly review: detection, sendWeeklyUpdate; the reminder to connect an AI, its stop link
+  "reminder-stop": ["reminder-stop-test"], // the founder's stop link for our reminders (reminder-stop.ts): GET asks, POST stops, bad links refused, both brands
   "signup-mail": ["signup-mail-test"], // no sign-up emails to founders (signup-mail.ts, 24 Dec): a live sign-up is saved and sends nothing; the links in the emails sent before (stop: they have ended; next: their AI); updateCompany signupMail a no-op
   "owner-mail": ["owner-mail-test"], // a company's email sent on to its owner's own mailbox (owner-mail.ts): what is sent and how it looks, every case not sent on, the limits, off by link, page, AI and bounce, the follow link
   ideas: ["ideas-test"], // daily ideas: dailyIdeas, sendIdeas and startIdea, the email, its links, the answers to ideas@, stop, handover, deletion, export

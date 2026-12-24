@@ -953,7 +953,7 @@ await test("the terms: not stored (the database down): the sign-in goes on, the 
   assert.deepEqual(termsRows("later@example.com"), []);
 });
 
-// ---------- No line or box about emails at sign-in (Jan, 18 Dec; mail-steps.ts) ----------
+// ---------- No line or box about emails at sign-in (Jan, 18 Dec) ----------
 
 const mailSteps = (email: string) => q(`SELECT m.choice FROM mail_steps m JOIN "user" u ON u.id = m.user_id WHERE lower(u.email) = ?`, email);
 

@@ -12,7 +12,7 @@
 //   is written here, never by Stripe;
 // - email: the AI's sendMail and approved reply cards in an eval company are
 //   stored but never sent (mail dry run, see mail.ts and company-do.ts);
-// - no setup tasks, weekly update, email or growth routine are made for them.
+// - no setup tasks, email or growth routine are made for them.
 // No imports, so the checks can run it without the Workers runtime.
 
 export type EvalTier = "free" | "paid";

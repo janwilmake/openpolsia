@@ -7,7 +7,7 @@
 // API token) is refused for it, with who to ask, and gets nothing of it:
 // - the check is attestationMissing (attest-check.ts), the one every call on
 //   a company already asks (mcp.ts for company tools, members and the account
-//   tools that name a company; domains, daily ideas, routine triggers), one
+//   tools that name a company; domains, daily ideas), one
 //   query per call, so a change counts at once;
 // - the links a connection left (upload links and drop zones, secret links,
 //   file links, files sent by saveFile) ask it too: claude-org.ts usableGrant
@@ -37,7 +37,7 @@ import { addConfirmation, type ConfirmationRow } from "./confirmations";
 import { accessSql, companyWithRole } from "./members";
 import { teamLinksOff } from "./team-shrank";
 import type { Env } from "./types";
-import { AI_ACCESS_LABEL, ROUTINE_WAIT, SHARING_FIRST } from "./ai-access-text";
+import { AI_ACCESS_LABEL, SHARING_FIRST } from "./ai-access-text";
 import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { companyDo } from "./company-region";
 
@@ -104,12 +104,6 @@ export async function setAiAccess(env: Env, companyId: string, on: boolean, by: 
   // stop too (they aren't per person: anyone in the team makes new ones, by
   // the allowed route)
   if (on && !(await teamLinksOff(env, companyId, true))) text += " The repos' clone and push links made before couldn't be revoked right now: revoke them on each repo's page.";
-  // Off: the routine events that waited for it go at the next run, not in an hour (routine-triggers.ts)
-  if (!on)
-    await env.DB.prepare(`UPDATE routine_trigger SET blocked_until = NULL WHERE company_id = ? AND last_result LIKE ?`)
-      .bind(companyId, `${ROUTINE_WAIT}%`)
-      .run()
-      .catch((e) => console.log("ai access: routine triggers not freed", String(e).slice(0, 120)));
   await recordAudit(env.DB, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, action: AI_ACCESS_ACTION, detail: on ? "on" : "off" });
   const stub = companyDo(env, companyId) as unknown as { teamNote(text: string): Promise<void> };
   await stub
