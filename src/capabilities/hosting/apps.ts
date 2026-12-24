@@ -2518,7 +2518,7 @@ export class CompanyApps {
   async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
     if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
     // An EU company: every model (Workers AI's run worldwide too) only after
-    // the founder's yes (outside-eu.ts; app-ai.ts holdRefusal). Unread: throws
+    // the founder's yes (outside-eu.ts; app-ai.ts reserveAi). Unread: throws
     // (the call: "try again")
     const outside = this.o.env?.DB ? await outsideEuRefusalStrict(this.o.env.DB, await this.o.companyId(), "ai") : null;
     if (outside) return outside;

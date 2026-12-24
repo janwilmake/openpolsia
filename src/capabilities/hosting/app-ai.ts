@@ -23,7 +23,7 @@
 // customer data, a maker without a DPA with us (aiDpaCheck), and in an EU
 // company every model until the founder's yes (outside-eu.ts: Workers AI's
 // run worldwide too; asked by the company's object with the hold below,
-// CompanyApps.aiHold, holdRefusal).
+// CompanyApps.aiHold, reserveAi).
 //
 // Before a call, the most it can cost is taken from the company's daily AI
 // allowance (AI_DAILY_NEURONS, D1 daily_cap) and held in its monthly budget
@@ -208,13 +208,6 @@ export async function usableModel(deps: AiDeps, companyId: string, model: string
   return m;
 }
 
-/** The company's hold refused it: an EU company without the founder's yes
- *  (CompanyApps.aiHold asks outside-eu.ts; its refusal has the founder's
- *  link) or the budget. The check is in the company's object, so an app's
- *  door doesn't carry it. */
-const OUTSIDE_EU_LINK = /\/outside-eu\//;
-export const holdRefusal = (no: string): AiError => (OUTSIDE_EU_LINK.test(no) ? new AiError(no, 403, "outside_eu") : new AiError(no, 402, "budget"));
-
 /** The models apps can use with what they cost (env.AI.models()):
  *  Cloudflare's prices, USD per unit, before the wallet's 10%. */
 export async function aiModelList(deps: AiDeps): Promise<{ id: string; kind: AiKind; price?: Record<string, number> }[]> {
@@ -304,7 +297,11 @@ export async function reserveAi(deps: AiDeps, caller: { companyId: string; tier:
     }
     if (no) {
       await releaseDailyAmount(deps.db, key, reserved, day);
-      throw holdRefusal(no);
+      // An EU company without the founder's yes (CompanyApps.aiHold asks
+      // outside-eu.ts; its refusal has the founder's link), else the budget.
+      // The check is in the company's object, so this door doesn't carry it
+      const eu = no.includes("/outside-eu/");
+      throw new AiError(no, eu ? 403 : 402, eu ? "outside_eu" : "budget");
     }
   }
   return {

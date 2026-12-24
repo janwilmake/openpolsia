@@ -21,7 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { OUTSIDE_EU_RULE, forgetOutsideEu, isOutsideEuRefusal, outsideEuRefusal, outsideEuState } from "../src/platform/outside-eu";
 import { handleOutsideEu, setOutsideEu } from "../src/platform/outside-eu-page";
-import { AiError, holdRefusal } from "../src/capabilities/hosting/app-ai";
+import { AiError, reserveAi } from "../src/capabilities/hosting/app-ai";
 import { fakeCompany } from "./app-fakes";
 import { buyNumber, enablePhone } from "../src/capabilities/phone/phone";
 import { startSignup } from "../src/capabilities/phone/whatsapp";
@@ -204,10 +204,14 @@ await test("apps' AI: the company's hold refuses every model in an EU company wi
     assert.ok(no && isOutsideEuRefusal(no), String(no));
     assert.match(no!, /\(AI models\): .*Cloudflare Workers AI, which runs worldwide/);
     // The app's side: a 403 with the link, not the budget's 402
-    const e = holdRefusal(no!);
-    assert.ok(e instanceof AiError);
-    assert.deepEqual([e.status, e.code], [403, "outside_eu"]);
-    assert.deepEqual([holdRefusal("The monthly budget is used up.").status, holdRefusal("x").code], [402, "budget"]);
+    const refusedBy = async (text: string) => {
+      const budget = { hold: async () => text, settle: async () => {} };
+      const e: any = await reserveAi({ db: DB, budget } as any, { companyId: "ceu", tier: "paid" }, 10).catch((x) => x);
+      assert.ok(e instanceof AiError, String(e));
+      return [e.status, e.code];
+    };
+    assert.deepEqual(await refusedBy(no!), [403, "outside_eu"]);
+    assert.deepEqual(await refusedBy("The monthly budget is used up."), [402, "budget"]);
     // Another company: the hold as before (here: no such app)
     const other = await us.apps.aiHold("chat", "production", "h2", 10);
     assert.ok(other && !isOutsideEuRefusal(other) && /turned off or no longer here/.test(other), String(other));
@@ -490,7 +494,7 @@ await test("the gates: readFile's images, meetings, the apps' phone key, an app'
   const repos = read("src/capabilities/git/repos.ts");
   assert.match(repos, /export function commitSourceFiles\([\s\S]{0,800}const outside = await outsideEu\(ctx\);/);
   assert.match(repos, /if \(input\.empty\) \{\s*const made = await makeRepo\(/);
-  assert.match(read("src/capabilities/hosting/app-ai.ts"), /if \(no\) \{\s*await releaseDailyAmount\(deps\.db, key, reserved, day\);\s*throw holdRefusal\(no\);/);
+  assert.match(read("src/capabilities/hosting/app-ai.ts"), /const eu = no\.includes\("\/outside-eu\/"\);\s*throw new AiError\(no, eu \? 403 : 402, eu \? "outside_eu" : "budget"\);/);
   // A phone app's env: an unread switch leaves the key out, never stops the build
   assert.match(read("src/capabilities/hosting/apps.ts"), /trusted \? await this\.phoneKey\(\)\.catch\(\(\) => null\) : null/);
   // An app's live source refused for it: not a try (published the moment they allow it)

@@ -6,7 +6,7 @@
 // says yes, once for the three (one switch: fewer knobs):
 // - "ai": AI models. Apps' env.AI (the libraries' calls too), asked by
 //   the company's object with each call's hold (apps.ts aiHold; app-ai.ts
-//   holdRefusal), so an app's door doesn't carry this file; and our own
+//   reserveAi), so an app's door doesn't carry this file; and our own
 //   model calls on the company's content: an image described for readFile
 //   (file-read.ts), a meeting written out and summarized (meet-events.ts). Workers AI too: Cloudflare runs its models
 //   on GPUs worldwide and offers no EU pin for them; it keeps nothing, but
