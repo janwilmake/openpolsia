@@ -741,7 +741,23 @@ await test("run: a few companies that can't be told (at most 2, or 2%) are named
     assert.equal(t.asked.c3.at(-1).days[0], "2026-12-13");
     assert.deepEqual((await reconcileReport(t.d1, NOW))!.failing.map((f: any) => [f.company_id, f.failed_runs]), [["c3", 6]]);
     // More than the tolerance: partial
-    for (const id of ["c4", "c5"]) t.db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES (?, '2026-12', 'app', 'rows_written', 10)").run(id);
+    // Deleted companies (usage rows kept, no company row) are not told, so
+    // they never make a run partial (24 Dec 2026: 29 deleted companies
+    // kept every run partial for 3 days, and every wallet paused)
+    for (const id of ["gone1", "gone2", "gone3"]) {
+      t.db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES (?, '2026-12', 'app', 'rows_written', 10)").run(id);
+      t.failing.add(id);
+    }
+    t.db.exec("DELETE FROM usage_reconcile_run");
+    t.db.exec("DELETE FROM usage_reconcile_company");
+    const rGone = await go();
+    assert.equal(rGone.ok, true, rGone.error);
+    assert.deepEqual(rGone.failedCompanies, ["c3"], "the deleted ones aren't asked");
+    assert.equal(t.asked.gone1, undefined);
+    for (const id of ["c4", "c5"]) {
+      t.db.prepare("INSERT INTO company (id, name) VALUES (?, ?)").run(id, id);
+      t.db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES (?, '2026-12', 'app', 'rows_written', 10)").run(id);
+    }
     t.failing.add("c4");
     t.failing.add("c5");
     t.db.exec("DELETE FROM usage_reconcile_run");

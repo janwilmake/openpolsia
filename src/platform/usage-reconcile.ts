@@ -521,7 +521,11 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     const { companies: byCompany, objects, sampleInterval } = ns
       ? await fetchCompanyDays(gql, acct, ns, days, lookup, o.pageSize)
       : { companies: new Map<string, Map<string, CloudAmounts>>(), objects: new Map<string, string>(), sampleInterval: 1 };
-    const existing = new Set((await rowsIn<{ id: string }>(db, (m) => `SELECT id FROM company WHERE id IN (${m})`, [...new Set(objects.values())].filter(Boolean))).map((r) => r.id));
+    // (also those with usage rows or a catch-up window: a company deleted
+    // for good throws when told, and must not make every run partial; a
+    // trashed one only answers null, so skipping it changes nothing.
+    // 24 Dec 2026)
+    const existing = new Set((await rowsIn<{ id: string }>(db, (m) => `SELECT id FROM company WHERE id IN (${m})`, [...new Set([...objects.values(), ...withUsage, ...startOf.keys()])].filter(Boolean))).map((r) => r.id));
 
     // What can't be tied to a company apart
     const unmapped: Record<string, number> = {};
@@ -533,8 +537,9 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     let unmappedObjects = 0;
     for (const c of objects.values()) if (!c || !existing.has(c)) unmappedObjects++;
 
-    // Companies to tell: those Cloudflare measured, and those with usage
-    const companies = [...new Set([...byCompany.keys(), ...withUsage, ...startOf.keys()])];
+    // Companies to tell: those Cloudflare measured, and those with usage,
+    // that still exist (a deleted company's usage rows stay for the books)
+    const companies = [...new Set([...byCompany.keys(), ...withUsage, ...startOf.keys()])].filter((c) => existing.has(c));
     const sink = o.sink ?? ((cid: string) => companyDo(env, cid) as unknown as CloudSink);
     const at = new Date(now).toISOString();
     const errors = new Map<string, string>();
