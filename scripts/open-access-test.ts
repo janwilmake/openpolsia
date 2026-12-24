@@ -769,7 +769,8 @@ await test("agents: off by default (no mandate: no Stripe call); the mandate kee
     // Metadata nobody wrote (no time, no page, too much): nothing
     for (const bad of [{ agents_mandate: "2000" }, { agents_mandate: "999999999", agents_mandate_page: "billing", agents_mandate_at: String(Date.now()), agents_mandate_text: "x" }, { agents_mandate: "2000", agents_mandate_page: "elsewhere", agents_mandate_at: String(Date.now()), agents_mandate_text: "x" }])
       assert.equal(await mandateFromCheckout(t.w.env.DB, "u_payer", bad, { customer: "cus_payer", paymentMethod: "pm_saved" }), false);
-    // On again (a newer yes): on
+    // On again (a newer yes, a later millisecond than the turn-off): on
+    await new Promise((r) => setTimeout(r, 2));
     assert.equal(await t.allow(3500), true);
     assert.equal((await mandateRecord(t.w.env.DB, "u_payer"))!.revokedAt, null);
     assert.equal(await openAutoPay(t.w.env, t.a), true);
