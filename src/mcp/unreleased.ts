@@ -20,6 +20,8 @@
 // behind it, when tool-surface.ts lists it under another name (moveToCompany
 // is move). Top-level input properties only.
 
+import approvals11HTML from "./mcp-apps/approvals-11.html";
+
 export interface Unreleased {
   /** The working tool, when it isn't the listed name (tool-surface.ts) */
   tool?: string;
@@ -67,4 +69,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
  *  the code's). /mcp lists the tool with the old address, serves the old
  *  HTML for it and for every older alias, and doesn't know the new one.
  *  Never bump an address /mcp serves: the stores reviewed it. */
-export const UNRELEASED_VIEWS: Readonly<Record<string, { uri: string; html: string }>> = {};
+export const UNRELEASED_VIEWS: Readonly<Record<string, { uri: string; html: string }>> = {
+  // The approvals view with the look of the website's /approvals (#816).
+  // Released: delete this and mcp-apps/approvals-11.html
+  "ui://openpolsia/approvals-12.html": { uri: "ui://openpolsia/approvals-11.html", html: approvals11HTML }
+};
