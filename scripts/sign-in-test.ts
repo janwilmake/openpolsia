@@ -86,6 +86,8 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT)`);
+// A company page signed out: on to sign-in by its slug (an unknown one is a 404, company-path.ts)
+main.exec(`INSERT INTO "company" (id, user_id, name, slug) VALUES ('c1', 'u0', 'Acme', 'acme')`);
 for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0087_notices", "0167_mail_steps"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -232,7 +234,7 @@ await test("IPs are counted by address, an IPv6 address by its /64", () => {
 // ---------- The page ----------
 
 await test("founder pages signed out: on to the sign-in page, back after; the page: Google, Microsoft, an email field; signed in: straight on", async () => {
-  for (const path of ["/dashboard", "/dashboard/c1?payments=connected", "/account", "/billing", "/transfer/opxf_" + "a".repeat(43)]) {
+  for (const path of ["/dashboard", "/dashboard/acme?payments=connected", "/account", "/billing", "/transfer/opxf_" + "a".repeat(43)]) {
     const res = await call(ORIGIN + path);
     assert.equal(res.status, 302, path);
     const to = new URL(res.headers.get("location")!);

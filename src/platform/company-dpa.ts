@@ -30,6 +30,7 @@
 import dpaPageHTML from "../../public/dpa.html";
 import { DPA_LABEL, dpaVersionOf, type DpaAcceptance, type DpaDetails } from "./company-dpa-text";
 import { recordAudit, type AuditActorKind } from "./audit";
+import { companyPath } from "./company-path";
 import { brandText, type Brand } from "./brand";
 import { sha256Hex } from "./encode";
 import { BV, BV_ALL_FROM, bvSignsUp, day as dayOf, partyOf } from "./entity";
@@ -189,7 +190,7 @@ function processorText(env: Env, ownerCreatedAt: string, now: number): string {
  *  customer's fields, escaped (a legal name is never re-branded). */
 export async function dpaCopyHTML(
   env: Env,
-  o: { company: { id: string; name: string }; ownerEmail: string | null; ownerCreatedAt: string; accepted: DpaAcceptance | null; brand: Brand },
+  o: { company: { id: string; name: string; slug: string }; ownerEmail: string | null; ownerCreatedAt: string; accepted: DpaAcceptance | null; brand: Brand },
   now = Date.now()
 ): Promise<string> {
   const esc = escapeHtml;
@@ -216,7 +217,7 @@ ${row("Version", a ? `${esc(a.version)}, SHA-256 ${esc(a.hash || "unknown")}` : 
     : "";
   const template = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>${esc(DPA_LABEL)}: ${a ? f(a.legalName) : f(o.company.name)}</title><style>${CSS}</style></head><body><div class="wrap">
-<div class="bar"><button type="button" onclick="print()">Print or save as PDF</button><a href="/dashboard/${encodeURIComponent(o.company.id)}">Back</a></div>
+<div class="bar"><button type="button" onclick="print()">Print or save as PDF</button><a href="${companyPath(o.company)}">Back</a></div>
 <h1>${esc(DPA_LABEL)}</h1><p class="muted">Between the parties below, under GDPR article 28. Printed ${esc(today)}.</p>
 ${parties}${note}
 <div class="doc">${t.html}</div>

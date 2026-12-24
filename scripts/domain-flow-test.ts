@@ -443,9 +443,9 @@ async function main() {
   const company = sqlite.prepare(`SELECT * FROM "company" WHERE id = 'c1'`).get() as any;
   const pageRes = await domainPage(env, new URL("https://openpolsia.com/dashboard/c1/domain?app=site"), { id: "u1", email: "founder@example.org" }, company);
   const pageText = await pageRes.text();
-  ok(pageRes.status === 200 && pageText.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') && pageText.includes('href="/dashboard/c1"'), "domain page for the website: the panel and a back link");
+  ok(pageRes.status === 200 && pageText.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') && pageText.includes('href="/dashboard/secretbakery"'), "domain page for the website: the panel and a back link");
   const unknown = await domainPage(env, new URL("https://openpolsia.com/dashboard/c1/domain?app=nope"), { id: "u1", email: "founder@example.org" }, company);
-  ok(unknown.status === 302 && (unknown.headers.get("location") || "").endsWith("/dashboard/c1"), "domain page for an app that doesn't exist: back to the dashboard");
+  ok(unknown.status === 302 && (unknown.headers.get("location") || "").endsWith("/dashboard/secretbakery"), "domain page for an app that doesn't exist: back to the dashboard");
   const sums: any[] = await storedDomainSummaries(DB, "c1");
   ok(sums.length >= 1 && Object.keys(sums[0]).sort().join(",") === "app,badge,env,hostname,live,problem", "dashboard gets one small summary per domain (no guide, no diagnosis)");
 
@@ -541,7 +541,7 @@ async function main() {
   const state2 = new URL(startAgain.headers.get("location")!).searchParams.get("state")!;
   r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${state2}`);
   const back = new URL(r.headers.get("location") || "https://x/");
-  ok(back.searchParams.get("domain_cf") === "replace" && back.pathname === "/dashboard/c1/domain" && back.searchParams.get("app") === "site", "existing records: asks before replacing (on the domain page)");
+  ok(back.searchParams.get("domain_cf") === "replace" && back.pathname === "/dashboard/secretbakery/domain" && back.searchParams.get("app") === "site", "existing records: asks before replacing (on the domain page)");
   const rstate = back.searchParams.get("state")!;
   const stored = sqlite.prepare(`SELECT token_enc FROM domain_oauth_state WHERE purpose = 'replace'`).get() as any;
   ok(stored && stored.token_enc && !String(stored.token_enc).includes("cf_tok_SECRET"), "token kept only encrypted");

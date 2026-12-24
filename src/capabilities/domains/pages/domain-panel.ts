@@ -1,4 +1,4 @@
-// The own-domain panels of the domain page (/dashboard/:id/domain?app=, see
+// The own-domain panels of the domain page (/dashboard/:slug/domain?app=, see
 // domain-page.ts): "Your address" (production: www with the bare domain,
 // or for a domain bought here the bare domain with www) and "Preview address (optional)" (e.g. preview.example.com, the
 // latest preview version). The dashboard's app card only shows one line per

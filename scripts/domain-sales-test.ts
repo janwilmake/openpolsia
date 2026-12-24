@@ -63,6 +63,7 @@ import { ASK_AGAIN_MS, CONFIRM_DAYS, CONFIRM_LIMITS, REGISTRANT_CONFIRM_PATH, ha
 import { BRANDS } from "../src/platform/brand";
 import { addressHash } from "../src/capabilities/email/outreach";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
+import { dashboardRef } from "../src/platform/company-path";
 import { boughtHere, checkDomainForAi, maybeEmailLive, setupDomain } from "../src/capabilities/domains/domain-setup";
 import { connectDomain, releaseDomain, type CustomDomainRow } from "../src/capabilities/domains/domains";
 import { addWildcard } from "../src/capabilities/domains/domain-wildcard";
@@ -452,7 +453,13 @@ const ORIGIN = "https://openpolsia.com";
 async function route(env: any, method: string, path: string, form?: Record<string, string>, user: string | null = "u1", ip = "203.0.113.7") {
   const url = new URL(ORIGIN + path);
   const req = new Request(url, { method, ...(form ? { body: new URLSearchParams(form).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip } } : {}) });
-  return handleDomainSalesRoutes(req, env, url, authAs(user));
+  // As the worker does (company-path.ts): /dashboard/<slug>/domains, an id's GET on to it
+  const dash = await dashboardRef(env.DB, req, url);
+  if (dash instanceof Response) {
+    assert.equal(dash.status, 301, path);
+    return route(env, method, dash.headers.get("location")!, form, user, ip);
+  }
+  return handleDomainSalesRoutes(req, env, url, authAs(user), dash?.id);
 }
 /** The founder's confirm on /approvals of what this answer sent them to, with a passkey check */
 async function confirmOff(env: any, res: Response, stepped = true): Promise<{ ok: boolean; location: string | null }> {
@@ -577,7 +584,7 @@ await test("checkDomain name: free with our price and the purchase link; taken w
   assert.equal(free.available, true);
   assert.equal(free.priceUsd, 22.98);
   assert.equal(free.renewalPerYearUsd, 11.49);
-  assert.equal(free.buyUrl, `${ORIGIN}/dashboard/c1/domains?buy=mybakery.com&years=2`);
+  assert.equal(free.buyUrl, `${ORIGIN}/dashboard/acme/domains?buy=mybakery.com&years=2`);
   assert.match(free.note, /Nothing is bought until they pay/);
   const taken = await tool.execute({ name: "taken.com" });
   assert.equal(taken.available, false);
@@ -589,11 +596,11 @@ await test("checkDomain name: free with our price and the purchase link; taken w
   const brand = await tool.execute({ name: "firmkit.io" });
   assert.equal(brand.available, true);
   assert.equal(brand.priceUsd, 77);
-  assert.equal(brand.buyUrl, `${ORIGIN}/dashboard/c1/domains?buy=firmkit.io&years=1`);
+  assert.equal(brand.buyUrl, `${ORIGIN}/dashboard/acme/domains?buy=firmkit.io&years=1`);
   // Without a subscription (pricing v3): the price and the link as well
   const freeCo = await checkNameForAi(env, { companyId: "c2", name: "mybakery.com", origin: ORIGIN });
   assert.notEqual((freeCo as any).canBuy, false, JSON.stringify(freeCo));
-  assert.equal((freeCo as any).buyUrl, `${ORIGIN}/dashboard/c2/domains?buy=mybakery.com&years=1`);
+  assert.equal((freeCo as any).buyUrl, `${ORIGIN}/dashboard/free/domains?buy=mybakery.com&years=1`);
   const gpt = await checkNameForAi(env, { companyId: "c1", name: "mybakery.com", origin: ORIGIN, chatgpt: true });
   assert.equal((gpt as any).buyUrl, undefined);
   // Without a name: the old check
@@ -1203,7 +1210,7 @@ await test("renewal fails: auto-renew off at Cloudflare at once, the founder ema
   assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, false);
   assert.ok(cf.calls.some((c) => c.method === "PATCH" && c.body?.auto_renew === false));
   const mail = emails.find((m) => m.to === "ada@acme.example" && /wasn't renewed/.test(m.subject))!;
-  assert.match(mail.text, /dashboard\/c1\/domains\?renew=mybakery\.com/);
+  assert.match(mail.text, /dashboard\/acme\/domains\?renew=mybakery\.com/);
   assert.ok(emails.some((m) => m.to === "owner@op.example" && /renewal charge failed/.test(m.subject)));
   await runDomainRenewals(env);
   assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 1, "no second try");
@@ -1726,7 +1733,7 @@ await test("renewal cap: above the confirmed price + 10% nothing is charged (nei
   const m = mails.find((x) => /mybakery\.com/.test(x.subject))!;
   assert.equal(m.to, "ada@acme.example");
   assert.match(m.text, /\$27\.50 a year, up from the \$12\.10 you agreed to/);
-  assert.match(m.text, /dashboard\/c1\/domains\?renew=mybakery\.com/);
+  assert.match(m.text, /dashboard\/acme\/domains\?renew=mybakery\.com/);
   assert.match(m.text, /we turn auto-renew off/);
   assert.match(String(regView(reg(db, "mybakery.com")!).renewal), /up from \$12\.10: not charged until renewed by hand/);
   await checkRenewalPrices(env);
@@ -2192,7 +2199,7 @@ await test("sandbox: registrar-sandbox paths, no Stripe at all, no zone; registe
   assert.match(page, /Register \(sandbox, no charge\)/);
   const res = await route(env, "POST", "/api/company/c1/registrations/checkout", FORM);
   assert.equal(res!.status, 303);
-  assert.match(res!.headers.get("location")!, /\/dashboard\/c1\/domains\?done=bought&purchase=dr_[0-9a-f-]{36}$/);
+  assert.match(res!.headers.get("location")!, /\/dashboard\/acme\/domains\?done=bought&purchase=dr_[0-9a-f-]{36}$/);
   assert.equal(stripeCalls.length, 0);
   assert.ok(cf.calls.filter((c) => c.path.startsWith("/accounts/")).every((c) => c.path.startsWith(`/accounts/${REG_ACCOUNT}/registrar-sandbox/`)));
   const row = reg(db, "mybakery.com")!;
@@ -2279,7 +2286,7 @@ await test("the banner after a purchase says what really happened: refused (sand
   assert.doesNotMatch(html, /Registered \(sandbox\)/);
   assert.match(html, /nope\.com couldn&#39;t be registered \(sandbox\): contacts\.registrant\.phone is invalid\. Fix it below and try again\.|nope\.com couldn't be registered \(sandbox\): contacts\.registrant\.phone is invalid\. Fix it below and try again\./);
   assert.match(html, /class="box bad"/);
-  assert.match(html, /href="\/dashboard\/c1\/domains\?buy=nope\.com&amp;years=1">Try again</);
+  assert.match(html, /href="\/dashboard\/acme\/domains\?buy=nope\.com&amp;years=1">Try again</);
   // The founder tries again: a new purchase of the same name works
   cf.register = "201";
   const again = await route(box, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "nope.com" });
@@ -2680,7 +2687,7 @@ await test("a purchase that timed out without a payment: the banner says nothing
   // 31 minutes later, no webhook came: nothing was paid
   db.prepare(`UPDATE domain_registration SET oneclick_at = ? WHERE id = ?`).run(new Date(Date.now() - 31 * 60_000).toISOString(), form.purchase);
   const banner = await (await route(env, "GET", `/dashboard/c1/domains?done=pending&purchase=${form.purchase}`))!.text();
-  assert.match(banner, /Nothing was paid for late\.com: the purchase timed out\. <a href="\/dashboard\/c1\/domains\?buy=late\.com&amp;years=1">Try again<\/a>/);
+  assert.match(banner, /Nothing was paid for late\.com: the purchase timed out\. <a href="\/dashboard\/acme\/domains\?buy=late\.com&amp;years=1">Try again<\/a>/);
   assert.doesNotMatch(banner, /being confirmed/);
   // The page offers the purchase again (same window as startPurchase), and it goes through
   const again = await oneButton(env, "late.com");
@@ -2874,7 +2881,7 @@ await test("another address: no row, no Stripe, a link; opening it (GET) confirm
   assert.equal(emails.length, 1);
   const post = await openLink(env, link, "POST");
   assert.equal(post.status, 200);
-  assert.match(await post.text(), /href="\/dashboard\/c1\/domains\?buy=mybakery\.com&amp;years=2&amp;confirmed=1"/);
+  assert.match(await post.text(), /href="\/dashboard\/acme\/domains\?buy=mybakery\.com&amp;years=2&amp;confirmed=1"/);
   for (const m of ["GET", "POST"]) assert.equal((await openLink(env, link, m)).status, 410, "used: " + m);
   // The saved details: one button now; before it they said "not confirmed yet"
   assert.doesNotMatch(await (await route(env, "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.text(), /not confirmed yet/);
