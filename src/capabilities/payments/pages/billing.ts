@@ -8,7 +8,8 @@
 // cached, no referrer; the form may go on to Stripe only.
 // The founder's money (finances.ts) on the same page: every company they
 // own (/billing), or one (/billing?company=<slug>: links, no script), and
-// the history as CSV (/billing?csv=1, with &company= for one).
+// the history as CSV (/billing?csv=1, with &company= for one). A company
+// stored in the EU has the EU mark (eu-mark.ts) on its chip and header.
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS } from "../../../mcp/pages/mcp-secret";
@@ -18,6 +19,7 @@ import { USE_KINDS, recurringTotals, usedThisMonth, type FinCompany, type Financ
 import type { RevenueLine } from "../stripe-connect";
 import type { DailyCosts } from "../daily-costs";
 import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartHTML } from "./daily-chart";
+import { EU_MARK_CSS, euMark } from "../../../platform/pages/eu-mark";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
  *  Checkout or its billing portal (a 303). */
@@ -140,7 +142,7 @@ footer a{color:var(--muted);text-underline-offset:2px}
   td.w{white-space:normal}
   table.co td:nth-child(2),table.co th:nth-child(2){display:none}
 }
-@media (max-width:380px){.stats,.stats.four{grid-template-columns:1fr}}${DAILY_CHART_CSS}`;
+@media (max-width:380px){.stats,.stats.four{grid-template-columns:1fr}}${DAILY_CHART_CSS}${EU_MARK_CSS}`;
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
  *  alone, email none: no Sign out), the body, a footer row. */
@@ -198,6 +200,8 @@ export interface BillingV3View {
   fin?: Finances;
   /** This month per day and company (daily-costs.ts) */
   daily?: DailyCosts | null;
+  /** The ids of their companies stored in the EU (eu-mark.ts) */
+  eu?: string[];
   now?: number;
 }
 
@@ -255,7 +259,7 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
   return shell(
     `Billing — ${brand.name}`,
     `<div class="head"><h1>Billing</h1><p class="muted">${escapeHtml(v.email)}</p></div>
-${v.fin ? companyBar(v.fin) : ""}
+${v.fin ? companyBar(v.fin, v.eu) : ""}
 ${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}${v.fin ? alertsHTML(v.fin) : ""}
 ${summary}
 ${dailyChartHTML(v.daily)}
@@ -320,11 +324,12 @@ const th = (cols: string[]) => `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>
 /** The earliest next charge of recurring items (fees only) */
 const nextOf = (items: Recurring[]) => items.filter((r) => r.counted && r.next).sort((a, b) => (a.next! < b.next! ? -1 : a.next! > b.next! ? 1 : 0))[0] ?? null;
 
-/** All, then each company the founder owns: links (no script). */
-function companyBar(f: Finances): string {
+/** All, then each company the founder owns: links (no script); one
+ *  stored in the EU (eu: their ids) with the EU mark, inside its link. */
+function companyBar(f: Finances, eu?: string[]): string {
   if (!f.companies.length) return "";
-  const a = (href: string, label: string, on: boolean) => `<a href="${escapeHtml(href)}"${on ? ' aria-current="page"' : ""}>${escapeHtml(label)}</a>`;
-  return `<nav class="cos" aria-label="Companies">${a("/billing", "All", !f.company)}${f.companies.map((c) => a(billingLink(c), c.name, f.company?.id === c.id)).join("")}</nav>`;
+  const a = (href: string, label: string, on: boolean, mark = "") => `<a href="${escapeHtml(href)}"${on ? ' aria-current="page"' : ""}>${escapeHtml(label)}${mark}</a>`;
+  return `<nav class="cos" aria-label="Companies">${a("/billing", "All", !f.company)}${f.companies.map((c) => a(billingLink(c), c.name, f.company?.id === c.id, euMark(eu?.includes(c.id), { link: false }))).join("")}</nav>`;
 }
 
 /** What needs the founder: one box, a line each. */
@@ -431,6 +436,8 @@ function historyHTML(f: Finances): string {
  *  wallet's controls are the account's: on /billing. */
 export interface BillingCompanyView {
   email: string;
+  /** The ids of their companies stored in the EU (eu-mark.ts) */
+  eu?: string[];
   /** What waits on /approvals (the menu) */
   approvals: number;
   fin: Finances;
@@ -476,8 +483,8 @@ export function billingCompanyHTML(v: BillingCompanyView, brand: Brand = DEFAULT
 </section>`;
   return shell(
     `Billing: ${c.name} — ${brand.name}`,
-    `<div class="head"><h1>${escapeHtml(c.name)}</h1><p class="muted"><a href="/billing">All companies</a></p></div>
-${companyBar(f)}
+    `<div class="head"><h1>${escapeHtml(c.name)}${euMark(v.eu?.includes(c.id))}</h1><p class="muted"><a href="/billing">All companies</a></p></div>
+${companyBar(f, v.eu)}
 ${alertsHTML(f)}
 ${summary}
 ${moneyInHTML(v.moneyIn)}

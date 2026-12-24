@@ -13,6 +13,8 @@
 
 Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_REGION` copies near visitors (worldwide, as for every company), Git repos (Artifacts), account exports (`account-exports/`, default bucket: account-level like D1), providers outside the EU. Requests are processed wherever Cloudflare receives them.
 
+The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU company's name on /dashboard, its page's header and /billing (chips and header), to `/security#eu`.
+
 ## Routing
 
 - **D1** `company.region` (NULL default, `'eu'`) and `company.region_moving_at` (migration 0188). Kept through the trash (the row's JSON) and restore.

@@ -19,6 +19,7 @@ import { statementOf, walletSpendCents } from "../src/capabilities/payments/bill
 import { createHash } from "node:crypto";
 import { CHART_SERIES, dailyCostsOf } from "../src/capabilities/payments/daily-costs";
 import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartHTML } from "../src/capabilities/payments/pages/daily-chart";
+import { EU_MARK_TEXT } from "../src/platform/pages/eu-mark";
 
 let passed = 0;
 let failed = 0;
@@ -490,6 +491,26 @@ await test("the daily chart: nothing when there is no usage, no company, or no d
     console.error = err;
   }
   assert.equal(dailyChartHTML(null), "");
+});
+
+await test("the EU mark (eu-mark.ts): on the chip of a company stored in the EU, inside its link, not on the others; on its own page's header, to /security#eu", async () => {
+  db.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'c2'`);
+  try {
+    const mark = `<span class="eu" title="${EU_MARK_TEXT}" aria-label="Stored in the EU" role="img"><svg `;
+    for (const path of ["/billing", "/billing?company=acme"]) {
+      const html = await text(await open(env, path));
+      const chip = (slug: string) => html.match(new RegExp(`<a href="/billing\\?company=${slug}"[^>]*>[\\s\\S]*?</a>`))?.[0] || "";
+      assert.ok(chip("bakery").startsWith(`<a href="/billing?company=bakery">Bakery &lt;b&gt;${mark}`), `${path}: ${chip("bakery").slice(0, 120)}`);
+      for (const slug of ["acme", "sum"]) assert.ok(chip(slug) && !chip(slug).includes('class="eu"'), `${path}: ${slug} has none`);
+      assert.equal(html.split('class="eu"').length - 1, 1, `${path}: one mark`);
+      assert.ok(html.includes(".eu svg{display:block;width:14px;height:14px"), "its CSS");
+    }
+    const bakery = await text(await open(env, "/billing?company=bakery"));
+    assert.ok(bakery.includes(`<h1>Bakery &lt;b&gt;<a class="eu" title="${EU_MARK_TEXT}" aria-label="Stored in the EU" href="/security#eu"><svg `), "its own page's header: the mark, a link there");
+  } finally {
+    db.exec(`UPDATE "company" SET region = NULL WHERE id = 'c2'`);
+  }
+  assert.ok(!(await text(await open(env, "/billing"))).includes('class="eu"'), "none in the EU: no mark");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

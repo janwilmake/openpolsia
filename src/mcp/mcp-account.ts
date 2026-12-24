@@ -73,6 +73,7 @@ import { BILLING_PATH, billingUrl } from "../platform/billing-urls";
 import { BILLING_CHART_HEADERS, BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
 import { dailyCostsOf } from "../capabilities/payments/daily-costs";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
+import { euCompanyIds } from "../platform/pages/eu-mark";
 import { AUTOPAY_CONSENT, OPEN_LIMITS, setAutoPay } from "../capabilities/hosting/app-open-pages";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
@@ -954,14 +955,15 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     }
     if (company) {
       const since = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
-      const [fin, month, all] = await Promise.all([
+      const [fin, month, all, eu] = await Promise.all([
         financesOf(db, user.id, { companies, company }),
         paymentsSummary(env, company.id, { since }).catch(() => null),
-        paymentsSummary(env, company.id).catch(() => null)
+        paymentsSummary(env, company.id).catch(() => null),
+        euCompanyIds(db, companies.map((c) => c.id))
       ]);
       const moneyIn = all ? { month: month?.revenue.live ?? [], all: all.revenue.live } : null;
       const agentPay = await agentPayView(db, company.id, user.id).catch(() => undefined);
-      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, moneyIn, agentPay }, brand), { headers: BILLING_PAGE_HEADERS });
+      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, moneyIn, agentPay, eu: [...eu] }, brand), { headers: BILLING_PAGE_HEADERS });
     }
   }
   // The monthly top-up's link (the agent's propose, /pricing's Start):
@@ -1052,7 +1054,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   // but those someone else pays for, and others' it pays for), from D1 only
   const own = companies ?? (await ownedCompanies(db, user.id));
   const payersOf = [...own.filter((c) => !paidBy.has(c.id)), ...paidFor];
-  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily, eu] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1068,7 +1070,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     dailyCostsOf(db, payersOf).catch((e) => {
       console.error("billing v3: daily costs not read", String((e as Error)?.message || e).slice(0, 200));
       return null;
-    })
+    }),
+    euCompanyIds(db, own.map((c) => c.id))
   ]);
   const ask = Number(url.searchParams.get("monthly"));
   const msg = url.searchParams.get("monthly");
@@ -1103,7 +1106,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       expiring: expiring ? { usd: expiring.usd, firstOn: expiring.firstOn } : null,
       done,
       fin,
-      daily
+      daily,
+      eu: [...eu]
     },
     brand
   );
