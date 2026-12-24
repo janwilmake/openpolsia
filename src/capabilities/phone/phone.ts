@@ -31,6 +31,7 @@
 //   (Twilio releases its numbers). A company that left the plan: the same
 //   as an empty wallet; a deleted company: closed at once.
 import { requireDpa, subprocessor } from "../../platform/subprocessors";
+import { outsideEuRefusal } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { getPlan, passesGate } from "../../platform/plan";
 import { CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
@@ -295,6 +296,9 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   // A company that holds customer data: Twilio only with a DPA (subprocessors.ts)
   const noDpa = await requireDpa(env.DB, companyId, "twilio");
   if (noDpa) return { ok: false, error: noDpa };
+  // An EU company: Twilio only after the founder's yes (outside-eu.ts)
+  const outside = await outsideEuRefusal(env.DB, companyId, "phone");
+  if (outside) return { ok: false, error: outside };
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
@@ -908,6 +912,9 @@ export async function buyNumber(
 ): Promise<{ ok: true; number: PhoneNumberRow } | { ok: false; error: string }> {
   const noDpa = await requireDpa(env.DB, companyId, "twilio");
   if (noDpa) return { ok: false, error: noDpa };
+  // An EU company: Twilio only after the founder's yes (outside-eu.ts)
+  const outside = await outsideEuRefusal(env.DB, companyId, "phone");
+  if (outside) return { ok: false, error: outside };
   const a = await activeAccount(env, companyId);
   if ("error" in a) return { ok: false, error: a.error };
   const number = cleanNumber(o.number);

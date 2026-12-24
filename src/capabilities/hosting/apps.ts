@@ -116,6 +116,7 @@
 // daily cap per company.
 
 import { holdsCustomerData, requireDpa, subprocessor } from "../../platform/subprocessors";
+import { outsideEuRefusalStrict, outsideEuState } from "../../platform/outside-eu";
 import { isDbTrouble } from "../../platform/db-retry";
 import { CARD_GATE, FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-state";
@@ -2514,6 +2515,11 @@ export class CompanyApps {
    *  off. */
   async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
     if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
+    // An EU company: every model (Workers AI's run worldwide too) only after
+    // the founder's yes (outside-eu.ts; app-ai.ts holdRefusal). Unread: throws
+    // (the call: "try again")
+    const outside = this.o.env?.DB ? await outsideEuRefusalStrict(this.o.env.DB, await this.o.companyId(), "ai") : null;
+    if (outside) return outside;
     const refused = (): string | null => {
       const v = this.onVersion(name, env);
       return !v ? "AI isn't available: this app is turned off or no longer here." : !this.usesOf(v).ai ? 'AI isn\'t on for this app: add "ai": true to its openpolsia.json and deploy.' : null;
@@ -6793,7 +6799,9 @@ export class CompanyApps {
     // A switch that can't be read throws (SwitchUnreadable): the env isn't
     // built, rather than built without the key or with it
     const companyId = await this.o.companyId();
-    if (this.o.env?.DB && !subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) {
+    // An EU company: Twilio only after the founder's yes (outside-eu.ts; its
+    // state unread throws too)
+    if (this.o.env?.DB && ((!subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) || !(await outsideEuState(this.o.env.DB, companyId)).on)) {
       this.phoneKeyCache = { key: null, at: Date.now() };
       return null;
     }

@@ -11,7 +11,22 @@
 | Cron and import runners (`APP_CRON`, `APP_IMPORT`) | the same jurisdiction (transient run state) |
 | Files, apps' R2 buckets, the trash, staged uploads | R2 bucket `openpolsia-files-eu` (jurisdiction `eu`), bound as `FILES_EU` |
 
-Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_REGION` copies near visitors (worldwide, as for every company), Git repos (Artifacts), account exports (`account-exports/`, default bucket: account-level like D1), providers outside the EU. Requests are processed wherever Cloudflare receives them.
+Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_REGION` copies near visitors (worldwide, as for every company), Git repos (Artifacts), account exports (`account-exports/`, default bucket: account-level like D1), providers outside the EU. Requests are processed wherever Cloudflare receives them. AI models outside the EU, phone and Git repos work only after the founder's yes (below).
+
+## Services outside the EU: only after the founder's yes
+
+24 Dec 2026, the founder's decision. In an EU company, AI models outside the EU, phone and Git repos work only after the founder's yes. One switch for the three (`outside-eu.ts`), off by default; other companies don't read it (their region comes from the list, no D1 read).
+
+| Service | What leaves, to whom | Where it is refused |
+|---|---|---|
+| AI models | what a model is sent: to Workers AI (worldwide, no EU pin; it stores nothing) or the maker (Anthropic, OpenAI, Google) | apps' `env.AI` and the libraries (the company's hold before each call: `apps.ts aiHold`, `app-ai.ts holdRefusal`; not in an app's door), readFile's image descriptions (`file-read.ts`), meeting transcripts and summaries (`meet-events.ts`). Turning a PDF or a page into text uses no model and stays |
+| Phone | calls, texts, recordings, voicemail: Twilio, US | `enablePhone`, `buyNumber` (`phone.ts`), WhatsApp (`whatsapp.ts`), the apps' phone key (`apps.ts phoneKey`) |
+| Git repos | files and history: Cloudflare Artifacts, no EU pin | `createRepo`, `importRepo`, `commitFolder`, `pushLink`, an app's live source (`repos.ts`). Existing repos stay readable; a move's copy (`copyRepoFrom`) isn't refused |
+
+- **The refusal** says in one line what leaves and to whom, and gives `https://<site>/outside-eu/<company id>`. A state that can't be read: "try again", never a guess.
+- **The yes**: that page, signed in as the owner (a POST, same origin), or the owner's yes in the chat with "Confirm in the chat" on (`confirm-in-chat.ts`, act `outsideEu`: the refused answer of phone, phoneNumber, createRepo, importRepo, commitFolder, repoPushLink or readFile gets a code). No MCP tool, description or schema changed (store-review freeze): only answers (the refusals, whoami's `outsideEu`).
+- **Off again**: the same page, the owner or an admin. Numbers already bought stay (close phone to stop them); the apps lose the phone key within a minute.
+- **Stored**: `company.outside_eu_at` and `outside_eu_by` (migration 0196, apply by hand before deploy; until then every EU company reads as off), through the trash, a restore and a move. Each change in the company's activity (`company.outsideEu`). The company page shows it in one row.
 
 ## Routing
 
