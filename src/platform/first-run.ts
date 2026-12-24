@@ -59,7 +59,7 @@ import { classifyAgent } from "../capabilities/analytics/analytics";
 import { signInRedirect } from "./sign-in";
 import { inNoCompany } from "./onboarding";
 import { notEvalUser } from "./evals";
-import { WAITLIST_HONEYPOT, WELCOME_FROM, addLinks, linksOf, readStanding, seenWaiting, takeGiven, waitlistUrl } from "./waitlist";
+import { WELCOME_FROM, addLinks, linksOf, readStanding, seenWaiting, takeGiven, typedLink, waitlistUrl } from "./waitlist";
 import { EMAIL_TYPED } from "./email-typed";
 import { LINK_MAX } from "./founder-intro";
 import { markAsked } from "./signup-source";
@@ -562,7 +562,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     // (keeps the language of their interview, for the emails)
     await planCodeFor(env.DB, userId, lang);
     // Their website or social first (askLink)
-    if (await askLink(env.DB, session.user)) return end(page(askLinkPageHTML(view), nonce));
+    if (await askLink(env.DB, session.user)) return end(page(askLinkPageHTML(view, { email: String(session.user.email || "") }), nonce));
     return end(page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await mine()), chatgpt: url.searchParams.get("ai") === "chatgpt" }), nonce));
   }
 
@@ -586,12 +586,13 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
 /** POST /start/interview: the field before the interview (askLinkPageHTML),
  *  checked as the home page's (waitlist.ts), kept as takeGiven keeps it;
  *  then the interview. What isn't a link: the field again, red */
-async function giveLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: { id: string; createdAt: Date | string }, view: FirstRunView): Promise<Response> {
+async function giveLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: { id: string; createdAt: Date | string; email?: string | null }, view: FirstRunView): Promise<Response> {
+  // (no honeypot here: signed in already, and an autofilled one would send
+  // them round without a word)
   const form = new URLSearchParams((await cappedText(request, 4000).catch(() => null)) ?? "");
-  if (form.get(WAITLIST_HONEYPOT)) return see(FIRST_RUN_PATH);
   const s = stringsOf(view.lang);
-  const typed = String(form.get("url") || "").trim();
-  const again = (error: string, status = 400) => page(askLinkPageHTML(view, { error, value: typed.slice(0, LINK_MAX) }), view.nonce, status);
+  const typed = typedLink(form.get("url"));
+  const again = (error: string, status = 400) => page(askLinkPageHTML(view, { error, value: typed.slice(0, LINK_MAX), email: String(user.email || "") }), view.nonce, status);
   if (EMAIL_TYPED.test(typed) && typed.length <= 254) return again(s.landing.isEmail);
   const link = waitlistUrl(typed);
   if (!link) return again(s.landing.badUrl);

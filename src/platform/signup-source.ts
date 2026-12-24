@@ -58,9 +58,11 @@ export interface FirstTouch {
   w?: string;
 }
 
-/** A way in: a word, or a word and a name (ai-consent:claude); then
- *  ASKED when they gave their website or social only after signing in */
-export const ENTRY = /^[a-z][a-z0-9-]{0,40}(?::[a-z0-9.-]{1,40})?(?:\+asked-after-signin)?$/;
+/** A way in: one of sign-in.ts entryOf's words (some with a page's or an
+ *  AI app's name); then ASKED when they gave their website or social only
+ *  after signing in. Nothing else, whatever a cookie says */
+export const ENTRY =
+  /^(?:home-field-(?:link|email)|nav-signin|signin-page|door(?:-[a-z0-9-]{1,40})?|interview|start|in-app|ai-consent(?::[a-z0-9.-]{1,40})?|invite|takeover|page-[a-z0-9.-]{1,40}|email-link-other-browser)(?:\+asked-after-signin)?$/;
 /** Behind the way in: the link came from the field before the interview (first-run.ts) */
 export const ASKED = "+asked-after-signin";
 /** A name in a way in (an AI app's), lowercase, or "" */

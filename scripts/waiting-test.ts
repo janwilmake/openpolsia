@@ -16,9 +16,9 @@ import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
 import { LINKS_MAX } from "../src/platform/founder-intro";
-import { SETTLE_MS, WELCOME_FROM, janWelcome, linkKey, parseLinks, waitlistForAdmin, waitlistTick } from "../src/platform/waitlist";
+import { SETTLE_MS, WELCOME_FROM, janWelcome, linkKey, parseLinks, waitlistForAdmin, waitlistTick, waitlistUrl } from "../src/platform/waitlist";
 import { entryOf } from "../src/platform/sign-in";
-import { entryCounts, signupSources } from "../src/platform/signup-source";
+import { ENTRY, entryCounts, firstTouchHeader, readFirstTouch, signupSources } from "../src/platform/signup-source";
 import { waitlistBlock } from "../src/platform/pages/landing";
 import { interviewCard } from "../src/platform/pages/interview-card";
 import { BRANDS } from "../src/platform/brand";
@@ -810,6 +810,15 @@ await test("the way in (unit) and the admins' 7-day count", async () => {
   assert.equal(entryOf("/dashboard", { way: "door-x".repeat(20) }), "signin-page", "too long: not a word");
   const counts = (await entryCounts(DB, 7))!;
   assert.ok(counts.find((c) => c.entry === "nav-signin")!.signups >= 1 && counts.some((c) => c.entry === "unknown"), "old accounts: unknown");
+  // Only entryOf's words, whatever a cookie says
+  for (const ok of ["home-field-link", "nav-signin", "signin-page", "door", "door-smb", "interview", "start", "in-app", "ai-consent", "ai-consent:claude.ai", "invite", "takeover", "page-pay", "email-link-other-browser", "door-smb+asked-after-signin"]) assert.ok(ENTRY.test(ok), ok);
+  for (const bad of ["made-up", "home-field-x", "nav-signin-2", "ai-consent:", "page-", "unknown", "invite+asked", "start+asked-after-signin+asked-after-signin"]) assert.ok(!ENTRY.test(bad), bad);
+  assert.equal(readFirstTouch(firstTouchHeader({ p: "/", w: "made-up" } as any))!.w, undefined);
+  assert.equal(readFirstTouch(firstTouchHeader({ p: "/", w: "door-smb" }))!.w, "door-smb");
+  // The field, as meant: no dot at the end, no zero-width characters, a full-width ＠
+  assert.equal(waitlistUrl("example.com."), "https://example.com/");
+  assert.equal(waitlistUrl("\u200Bexample.com\uFEFF"), "https://example.com/");
+  assert.equal(waitlistUrl("\uFF20rose.bakery"), "https://instagram.com/rose.bakery");
 });
 
 // ---------- Their website or social before the interview (first-run.ts askLink) ----------
@@ -822,7 +831,15 @@ await test("a new account without a link (the nav's Sign in): the home page's fi
     const s = LANGS[lang].landing;
     assert.ok(html.includes('<form class="join" method="post" action="/start/interview" novalidate>') && html.includes(`<label for="w-url">${plain(s.url)}</label>`) && html.includes(`placeholder="instagram.com/${s.phName}"`), lang);
     assert.ok(!html.includes(plain(fill(LANGS[lang].interview.title, { brand: "Firmkit" }))) && !html.includes("/start/interview/go/") && !html.includes('class="snote"'), lang + ": one field, nothing else");
+    // Small, under it: who, and a way out
+    const i = LANGS[lang].interview;
+    assert.ok(html.includes(`<form class="out" method="post" action="/sign-out"><input type="hidden" name="then" value="sign-in">ask-nav@example.com · ${plain(i.notYou)} <button type="submit">${plain(i.signOut)}</button></form>`), lang + ": not you");
   }
+  // Sign out: on to the sign-in page (another account)
+  const gone = new Browser();
+  gone.jar = new Map(b.jar);
+  assert.match(at(await gone.post("/sign-out", { then: "sign-in" }))!, /^\/sign-in/);
+  assert.equal(at(await gone.get("/start/interview")), "/sign-in?next=%2Fstart%2Finterview", "signed out");
   assert.equal(at(await b.get("/start/interview/go/claude")), "/start/interview", "the AI's button waits");
   assert.equal(at(await b.get("/dashboard")) ?? "/dashboard", "/dashboard");
   const empty = await giveLink(b, "  ");
@@ -831,9 +848,12 @@ await test("a new account without a link (the nav's Sign in): the home page's fi
   const mail = await giveLink(b, "me@example.com");
   assert.equal(mail.status, 400);
   assert.ok(plain(await mail.text()).includes(en.landing.isEmail));
+  // A full-width ＠ is an @: an email address all the same
+  assert.ok(plain(await (await giveLink(b, "me\uFF20example.com")).text()).includes(en.landing.isEmail));
   assert.deepEqual(linksOf("ask-nav@example.com"), [], "nothing kept");
   assert.ok(!plain(await (await b.get("/start/interview")).text()).includes(DASH), "still the field");
-  assert.equal(at(await giveLink(b, "@ask.nav")), "/start/interview");
+  // Signed in: the honeypot (autofill) doesn't send them round; a pasted zero-width space and a full-width ＠ are what they meant
+  assert.equal(at(await b.post("/start/interview", { lang: "en", was: "", op_hp: "filled by autofill", url: "\u200B\uFF20ask.nav" })), "/start/interview");
   assert.deepEqual(linksOf("ask-nav@example.com"), ["https://instagram.com/ask.nav"]);
   assert.ok(plain(await (await b.get("/start/interview")).text()).includes(DASH), "then the interview");
   assert.equal(entryOfEmail("ask-nav@example.com"), "nav-signin+asked-after-signin");

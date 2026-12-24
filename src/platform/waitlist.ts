@@ -153,11 +153,17 @@ const cookieName = (url: URL) => (url.protocol === "https:" ? "__Host-op_waitlis
 const CARRIED = "~";
 const cookie = (url: URL, value: string, maxAge: number) => `${cookieName(url)}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
 
+/** What was typed in the field, as meant: without zero-width characters
+ *  (pasted from apps), a full-width ＠ as @, and no dot at the end
+ *  ("example.com.") */
+export const typedLink = (raw: unknown): string =>
+  typeof raw === "string" ? raw.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\uFF20/g, "@").trim().replace(/\.+$/, "") : "";
+
 /** A website or a social profile as https://, or null. A bare domain
  *  (example.com), x.com/name, instagram.com/name, linkedin.com/in/name,
  *  tiktok.com/@name; http:// becomes https://; @name is instagram.com/name. */
 export function waitlistUrl(raw: unknown): string | null {
-  const s = typeof raw === "string" ? raw.trim().replace(/^http:\/\//i, "https://") : "";
+  const s = typedLink(raw).replace(/^http:\/\//i, "https://");
   return s && s.length <= LINK_MAX ? introLink(instagramOf(s) ?? s) : null;
 }
 
@@ -714,7 +720,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   if (form.get("seen") === "email") return await count("email"), new Response(null, { status: 204 });
   // Checked as sent; only the copy shown back is cut
   const raw = String(form.get("url") || "");
-  const typed = raw.trim();
+  const typed = typedLink(raw);
   if (EMAIL_TYPED.test(typed) && typed.length <= 254) {
     await count("email");
     const error = stringsOf(lang).landing.isEmail;

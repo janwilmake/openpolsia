@@ -357,6 +357,8 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     send: "It opens with the first message filled in. Press send.",
     other: "Another AI? Copy this message",
     person: "Rather talk to a person?",
+    notYou: "Not you?",
+    signOut: "Sign out",
     call: "Book a call",
     number: "Leave your number",
     planTitle: "Save your plan",

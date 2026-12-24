@@ -331,6 +331,8 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     send: "Se abre con el primer mensaje ya escrito. Pulsa enviar.",
     other: "¿Otra IA? Copia este mensaje",
     person: "¿Prefieres hablar con una persona?",
+    notYou: "¿No eres tú?",
+    signOut: "Cerrar sesión",
     call: "Reservar una llamada",
     number: "Dejar tu número",
     planTitle: "Guarda tu plan",

@@ -331,6 +331,8 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     send: "Hij opent met het eerste bericht al ingevuld. Druk op verzenden.",
     other: "Een andere AI? Kopieer dit bericht",
     person: "Liever iemand spreken?",
+    notYou: "Niet jij?",
+    signOut: "Uitloggen",
     call: "Plan een gesprek",
     number: "Laat je nummer achter",
     planTitle: "Bewaar je plan",
