@@ -231,10 +231,8 @@ export const nl: Strings = {
   },
   signupMail: {
     next: "Bekijk met {brand} de nieuwe aanmeldingen van mijn bedrijf {company} en schrijf ze.",
-    stopAsk: "Geen mails meer over de aanmeldingen van {company}?",
-    stopNow: "Stop deze mails",
-    stopped: "Gestopt",
-    stoppedLine: "De aanmeldingen worden nog steeds bewaard, en je AI ziet ze nog. Toch weer deze mails? Zet ze aan op de pagina van het bedrijf, of vraag het je AI."
+    ended: "Deze mails zijn gestopt",
+    endedLine: "We mailen je nu alleen nog over de eerste aanmelding van een bedrijf, dus over {company} komt niets meer. Je dagelijkse ideeën vertellen je over nieuwe aanmeldingen, en je AI ziet ze allemaal."
   },
   ownerMail: {
     follow: "Help me met {brand} verder met e-mail {code}, gestuurd aan mijn bedrijf {company}.",

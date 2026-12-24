@@ -36,7 +36,7 @@ import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/s
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
-import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, retrySignupFirsts, sendSignupSummaries, setSignupMail, signupMailSwitch } from "./platform/signup-mail";
+import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, retrySignupFirsts } from "./platform/signup-mail";
 import { REVENUE_SWITCH_LABEL, clearRevenue, refreshInObject, refreshPublicRevenue, revenueConfirmText, revenueStateOf, revenueStatusLine, revenueSwitch, revenueUrl, setRevenuePublic } from "./platform/revenue-public";
 import { handleRevenuePage } from "./platform/pages/revenue-page";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
@@ -604,9 +604,7 @@ const worker = {
       ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));
       // Where every founder stands, for /admin/stuck (founder-step.ts)
       ctx.waitUntil(founderStepTick(env).then((r) => (r.written || r.dropped) && console.log("founder steps", JSON.stringify(r))).catch((e) => console.log("founder steps failed", String(e).slice(0, 120))));
-      // Sign-ups since the last email about them, 24 hours on: one summary per company (signup-mail.ts)
-      ctx.waitUntil(sendSignupSummaries(env).then((n) => n && console.log("signup summaries sent", n)).catch((e) => console.log("signup summaries failed", String(e).slice(0, 120))));
-      // ... and the counts that failed, the first emails that didn't go: asked again
+      // "You got your first sign-up" (signup-mail.ts): the counts that failed, the first emails that didn't go, asked again
       ctx.waitUntil(retrySignupFirsts(env).then((n) => n && console.log("signup firsts asked again", n)).catch((e) => console.log("signup first retry failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
@@ -997,18 +995,6 @@ const worker = {
       const out = await setOwnerMail(env.DB, ownerMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
       return "error" in out ? Response.json(out, { status: 400 }) : Response.json({ ok: true, ...out });
     }
-    // --- ... and "Email me about sign-ups" (signup-mail.ts), the same way ---
-    const signupMailMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/signup-mail$/);
-    if (signupMailMatch && request.method === "POST") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
-      const company = await companyWithRole(env.DB, signupMailMatch[1], session.user.id, "owner", "c.id");
-      if (!company) return Response.json({ error: "Only the company's owner changes this." }, { status: 404 });
-      const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
-      if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
-      const out = await setSignupMail(env.DB, signupMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
-      return "error" in out ? Response.json(out, { status: 400 }) : Response.json({ ok: true, ...out });
-    }
     // --- ... and "Show revenue publicly" (revenue-public.ts): its owner only,
     // after the text they saw (agreed: true); on: the numbers at once in the
     // company's object; off: gone at once (every view checks the switch) ---
@@ -1389,8 +1375,6 @@ const worker = {
           .catch(() => null);
         // Its email, also to the owner's own mailbox (email/owner-mail.ts)
         const forward = company.role === "owner" ? await ownerMail(env.DB, company.id).catch(() => null) : null;
-        // ... and the emails about its sign-ups (signup-mail.ts)
-        const signups = company.role === "owner" ? await signupMailSwitch(env.DB, company.id).catch(() => null) : null;
         // "Show revenue publicly": the owner's switch; the others see the page's link while it is on
         const revenueOn = await revenueSwitch(env.DB, company.id).catch(() => null);
         const revenueAt = revenueUrl(page.brand, company.slug);
@@ -1411,7 +1395,7 @@ const worker = {
         const [step, clients] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => [])]) : [null, []];
         // Agents buying in other apps (Open Access): the owner's, with their card (the Money card)
         const agentPay = company.role === "owner" ? await agentPayView(env.DB, company.id, session.user.id).catch(() => null) : null;
-        return html(companyPageHTML({ ...page, notice: companyNotice(url.searchParams, agentPay ? agentPay.monthMaxEur > 0 : null), company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, signups, revenue, dpa, agentPay, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, notice: companyNotice(url.searchParams, agentPay ? agentPay.monthMaxEur > 0 : null), company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, revenue, dpa, agentPay, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, founder, country] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),

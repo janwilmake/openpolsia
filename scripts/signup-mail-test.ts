@@ -2,11 +2,11 @@
 // node scripts/check.mjs signup-mail. The real worker with D1 on Node's
 // SQLite (every migration, in order), Resend faked. One case per test:
 // - the first live sign-up: one email to the owner's confirmed address, no
-//   visitor's data in it, one next step (a link that opens their AI), a
-//   stop link and the one-click header;
-// - later ones: no email, then at most one summary a day with how many;
-// - a company that had sign-ups before: no "first", the summary;
-// - stop: GET only asks, POST stops it, forged links, a next owner;
+//   visitor's data in it, one next step (a link that opens their AI);
+// - later ones: never an email (the daily ideas report them);
+// - a company that had sign-ups before: no email;
+// - the stop link of older emails: they have ended; updateCompany
+//   signupMail: a no-op; no switch on the company's page;
 // - the next link: their AI with the message, no AI: the connect page;
 // - where sign-ups come from: only live ones, static forms (also the old
 //   builders' forms pointed at /signup?f=old) and worker apps alike.
@@ -15,8 +15,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { NEXT_PATH, STOP_PATH, SUMMARY_GAP_MS, liveSignupTotal, nextUrl, noteSignup, retrySignupFirsts, sendSignupSummaries, setSignupMail, signupMailSwitch, stopUrl } from "../src/platform/signup-mail";
-import { toolRole } from "../src/platform/tool-roles";
+import { NEXT_PATH, SIGNUP_MAIL_ENDED, liveSignupTotal, nextUrl, noteSignup, retrySignupFirsts, stopUrl } from "../src/platform/signup-mail";
 import { handleStaticSignup } from "../src/capabilities/hosting/static-signups";
 import { BRANDS } from "../src/platform/brand";
 
@@ -109,59 +108,52 @@ company("shop", "ann", "Old Shop");
 company("bobco", "bob", "Bob Co");
 company("cyco", "cy", "Cy Co");
 
-await test("the first live sign-up: one email to the owner, no visitor's data, one next step, stop and the one-click header", async () => {
+await test("the first live sign-up: one email to the owner, no visitor's data, one next step, no stop link", async () => {
   mails = [];
   assert.equal(await noteSignup(env, "bakery", one), "first: sent");
   assert.equal(mails.length, 1);
   const m = mails[0].body;
   assert.deepEqual(m.to, ["ann@owner.example"]);
   assert.equal(m.subject, "You got your first sign-up");
-  const [line, , next, , stop] = m.text.split("\n");
+  const [line, , next, ...rest] = m.text.split("\n");
   assert.equal(line, "Someone signed up on Sample Bakery's website: your first sign-up. Write to them today, while they still remember you.");
   assert.match(next, new RegExp(`^Write to them with OpenPolsia: ${ORIGIN}${NEXT_PATH}bakery\\.[A-Za-z0-9_-]{43}$`));
-  assert.match(stop, new RegExp(`^Stop these emails: ${ORIGIN}${STOP_PATH}bakery\\.[A-Za-z0-9_-]{43}$`));
-  assert.match(m.headers["List-Unsubscribe"], new RegExp(`^<${ORIGIN}${STOP_PATH}bakery\\.`));
-  assert.equal(m.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
+  assert.deepEqual(rest, [], "nothing after the next step: there is no next email to stop");
+  assert.equal(m.headers?.["List-Unsubscribe"], undefined);
   assert.match(m.html, />Write to them with OpenPolsia</, "the button");
-  assert.match(m.html, />Stop these emails<\/a>/);
+  assert.doesNotMatch(m.html, /Stop these emails/);
   assert.equal(mails[0].key, "signup-first-bakery", "once per company, however often it is tried");
   assert.deepEqual(q(`SELECT pending, first_at IS NOT NULL AS first FROM signup_mail WHERE company_id = 'bakery'`)[0], { pending: 0, first: 1 });
 });
 
-await test("later sign-ups: no email; once 24 hours passed, one summary with how many; then nothing until the next", async () => {
+await test("later sign-ups: never an email, nothing counted up, no summary in the code or the cron", async () => {
   mails = [];
-  for (let i = 0; i < 3; i++) assert.equal(await noteSignup(env, "bakery", () => Promise.reject(new Error("not asked"))), "counted");
+  for (let i = 0; i < 3; i++) assert.equal(await noteSignup(env, "bakery", () => Promise.reject(new Error("not asked"))), "not the first: no email");
   assert.equal(mails.length, 0);
-  assert.equal(await sendSignupSummaries(env, T0 + 3600_000), 0, "not within 24 hours");
-  assert.equal(await sendSignupSummaries(env, T0 + SUMMARY_GAP_MS + 60_000), 1);
-  const m = mails[0].body;
-  assert.equal(m.subject, "3 new sign-ups in Sample Bakery");
-  assert.match(m.text, /^3 more people signed up on Sample Bakery's website since our last email\.\n/);
-  assert.match(m.text, /Write to them with OpenPolsia: /);
-  assert.equal(await sendSignupSummaries(env, T0 + 2 * SUMMARY_GAP_MS + 60_000), 0, "nothing new");
-  await noteSignup(env, "bakery", one);
-  assert.equal(await sendSignupSummaries(env, T0 + 2 * SUMMARY_GAP_MS + 120_000), 1);
-  assert.equal(mails.at(-1)!.body.subject, "1 new sign-up in Sample Bakery");
+  assert.equal(q(`SELECT pending FROM signup_mail WHERE company_id = 'bakery'`)[0].pending, 0);
+  assert.equal(await retrySignupFirsts(env), 0);
+  assert.equal(mails.length, 0);
+  const src = readFileSync(join(ROOT, "src/platform/signup-mail.ts"), "utf8") + readFileSync(join(ROOT, "src/worker.ts"), "utf8");
+  assert.doesNotMatch(src, /sendSignupSummaries|new sign-ups? in /, "no daily summary left");
 });
 
-await test("a company that had sign-ups before these emails: no \"first\", the next summary instead", async () => {
+await test("a company that had sign-ups before these emails: no email, now or later", async () => {
   mails = [];
-  assert.equal(await noteSignup(env, "shop", () => Promise.resolve(12)), "had sign-ups before: in the next summary");
+  assert.equal(await noteSignup(env, "shop", () => Promise.resolve(12)), "had sign-ups before: no email");
+  assert.equal(await noteSignup(env, "shop", one), "not the first: no email");
+  assert.equal(await retrySignupFirsts(env), 0);
   assert.equal(mails.length, 0);
-  assert.equal(await sendSignupSummaries(env, T0), 1);
-  assert.equal(mails[0].body.subject, "1 new sign-up in Old Shop");
-  assert.match(mails[0].body.text, /^One person signed up on Old Shop's website\.\n/, "no \"since our last email\" in the first email it gets");
+  assert.deepEqual(q(`SELECT pending, recount, first_at FROM signup_mail WHERE company_id = 'shop'`)[0], { pending: 0, recount: 0, first_at: null });
 });
 
 company("retry", "ann", "Retry Co");
 company("flaky", "ann", "Flaky Co");
 
-await test("counting fails: no \"first\" on a guess; the next hour asks the company again and then it goes", async () => {
+await test("counting fails: no \"first\" on a guess; the next hour asks the company again and then it goes, with the ones meanwhile", async () => {
   mails = [];
   assert.equal(await noteSignup(env, "retry", () => Promise.reject(new Error("D1 down"))), "not counted: again next hour");
-  assert.equal(await noteSignup(env, "retry", () => Promise.reject(new Error("not asked"))), "counted", "a second one meanwhile is counted");
+  assert.equal(await noteSignup(env, "retry", () => Promise.reject(new Error("not asked"))), "counted: for the first email", "a second one meanwhile is counted");
   assert.equal(mails.length, 0);
-  assert.equal(await sendSignupSummaries(env, T0 + 3 * SUMMARY_GAP_MS), 0, "no summary before its first");
   recount = () => Promise.reject(new Error("still down"));
   assert.equal(await retrySignupFirsts(env), 1);
   assert.equal(mails.length, 0, "still not counted: still nothing");
@@ -171,9 +163,11 @@ await test("counting fails: no \"first\" on a guess; the next hour asks the comp
   assert.equal(mails[0].body.subject, "You got your first sign-ups");
   assert.match(mails[0].body.text, /^2 people signed up on Retry Co's website: your first sign-ups\./);
   assert.equal(await retrySignupFirsts(env), 0, "done");
+  assert.equal(await noteSignup(env, "retry", one), "not the first: no email");
+  assert.equal(mails.length, 1);
 });
 
-await test("a send that fails keeps what waits: the first is tried again the next hour, a summary's count stays", async () => {
+await test("a send that fails: the first is tried again the next hour, once", async () => {
   mails = [];
   failing = 1;
   assert.match(await noteSignup(env, "flaky", one), /^first: failed/);
@@ -183,25 +177,20 @@ await test("a send that fails keeps what waits: the first is tried again the nex
   assert.equal(mails.length, 1);
   assert.equal(mails[0].body.subject, "You got your first sign-up");
   await noteSignup(env, "flaky", one);
-  await noteSignup(env, "flaky", one);
-  failing = 1;
-  assert.equal(await sendSignupSummaries(env, T0 + 30 * SUMMARY_GAP_MS), 0);
-  assert.equal(q(`SELECT pending FROM signup_mail WHERE company_id = 'flaky'`)[0].pending, 2, "the count waits");
-  assert.equal(await sendSignupSummaries(env, T0 + 30 * SUMMARY_GAP_MS + 3600_000), 1);
-  assert.equal(mails.at(-1)!.body.subject, "2 new sign-ups in Flaky Co");
+  assert.equal(await retrySignupFirsts(env), 0);
+  assert.equal(mails.length, 1);
 });
 
 company("waits", "ann", "Waits Co");
 
-await test("the owner turns them off while a retry waits: the hourly retry sends nothing", async () => {
+await test("an owner who stopped them before 24 Dec while a retry waited: the hourly retry sends nothing", async () => {
   mails = [];
   assert.equal(await noteSignup(env, "waits", () => Promise.reject(new Error("D1 down"))), "not counted: again next hour");
-  assert.deepEqual(await setSignupMail(DB, "waits", false, { kind: "user", userId: "ann", via: "page" }), { on: false });
+  run(`UPDATE signup_mail SET off_by = 'ann' WHERE company_id = 'waits'`);
   recount = () => Promise.resolve(1);
   await retrySignupFirsts(env);
   assert.equal(mails.length, 0);
   assert.equal(await retrySignupFirsts(env), 0, "and it isn't tried again");
-  assert.equal(await sendSignupSummaries(env, T0 + 40 * SUMMARY_GAP_MS), 0);
 });
 
 await test("an owner without a confirmed address gets nothing", async () => {
@@ -221,47 +210,31 @@ await test("the next link: the owner's own AI with the message (the company, no 
   assert.equal(bob.headers.get("location"), `${ORIGIN}/start/ai`);
 });
 
-await test("stop: GET only asks, POST (also a mail app's one-click) stops the summaries, in the company's activity; a next owner gets them again", async () => {
-  mails = [];
+await test("the stop link of older emails: GET, HEAD and a mail app's one-click POST say they have ended and change nothing; forged: 404", async () => {
   const stop = await stopUrl(SECRET, { id: "bakery", user_id: "ann" }, BRANDS.openpolsia);
-  const ask = await open(stop);
-  assert.match(await ask.text(), /<form method="post"><button>Stop these emails<\/button><\/form>/);
-  assert.equal(q(`SELECT off_by FROM signup_mail WHERE company_id = 'bakery'`)[0].off_by, null);
+  const before = q(`SELECT * FROM signup_mail WHERE company_id = 'bakery'`);
+  const page = await (await open(stop)).text();
+  assert.match(page, /These emails have ended/);
+  assert.match(page, /only about a company&#39;s first sign-up|only about a company's first sign-up/);
+  assert.match(page, /Sample Bakery/);
+  assert.doesNotMatch(page, /<form/);
+  assert.equal((await open(stop, { method: "HEAD" })).status, 200);
+  const post = await open(stop, { method: "POST", body: "List-Unsubscribe=One-Click", headers: { "content-type": "application/x-www-form-urlencoded" } });
+  assert.equal(post.status, 200);
+  assert.match(await post.text(), /These emails have ended/);
   assert.equal((await open(stop.replace(/.$/, (c) => (c === "A" ? "B" : "A")), { method: "POST" })).status, 404);
-  assert.equal((await open(stop, { method: "POST", body: "List-Unsubscribe=One-Click", headers: { "content-type": "application/x-www-form-urlencoded" } })).status, 200);
-  assert.equal(q(`SELECT off_by FROM signup_mail WHERE company_id = 'bakery'`)[0].off_by, "ann");
-  assert.equal(q(`SELECT detail FROM company_audit WHERE company_id = 'bakery' AND action = 'company.signupMail'`)[0].detail, "off");
-  await noteSignup(env, "bakery", one);
-  assert.equal(await sendSignupSummaries(env, T0 + 10 * SUMMARY_GAP_MS), 0);
-  run(`UPDATE "company" SET user_id = 'bob' WHERE id = 'bakery'`);
-  try {
-    assert.equal(await sendSignupSummaries(env, T0 + 10 * SUMMARY_GAP_MS), 1, "the next owner");
-    assert.deepEqual(mails.at(-1)!.body.to, ["bob@owner.example"]);
-  } finally {
-    run(`UPDATE "company" SET user_id = 'ann' WHERE id = 'bakery'`);
-  }
+  assert.deepEqual(q(`SELECT * FROM signup_mail WHERE company_id = 'bakery'`), before);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'company.signupMail'`)[0].n, 0);
 });
 
-await test("on again: on the company's page or through their AI (updateCompany signupMail, the owner's alone), as forwarding; summaries go again", async () => {
-  mails = [];
-  assert.deepEqual(await signupMailSwitch(DB, "bakery"), { on: false }, "stopped above");
-  assert.equal(toolRole("updateCompany", { signupMail: true }), "owner");
-  assert.match(readFileSync(join(ROOT, "src/mcp/tools/company.ts"), "utf8"), /signupMail: z\s*\.boolean\(\)/, "one more field on updateCompany, no new tool");
+await test("updateCompany signupMail: still in the schema (the store freeze), a no-op that says so; no switch, no route on the page", async () => {
+  const tool = readFileSync(join(ROOT, "src/mcp/tools/company.ts"), "utf8");
+  assert.match(tool, /signupMail: z\s*\.boolean\(\)/, "the parameter stays until the freeze ends");
+  assert.match(tool, /if \(signupMail !== undefined\) \{[\s\S]{0,300}return \{ updated: false, note: SIGNUP_MAIL_ENDED \}/);
+  assert.match(SIGNUP_MAIL_ENDED, /only about the company's first sign-up; their daily ideas report/);
   const r = await open(`${ORIGIN}/api/company/bakery/signup-mail`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify({ on: true }) });
-  assert.equal(r.status, 401, "the page's switch needs the owner signed in");
-  assert.deepEqual(await setSignupMail(DB, "bakery", true, { kind: "mcp", userId: "ann", via: "mcp" }), { on: true });
-  assert.equal(q(`SELECT detail FROM company_audit WHERE company_id = 'bakery' AND action = 'company.signupMail' ORDER BY rowid DESC LIMIT 1`)[0].detail, "on");
-  await noteSignup(env, "bakery", one);
-  assert.equal(await sendSignupSummaries(env, T0 + 20 * SUMMARY_GAP_MS), 1);
-  assert.deepEqual(mails.at(-1)!.body.to, ["ann@owner.example"]);
-  // Off before any sign-up, on again: no row stays behind, so the first still gets its "first"
-  assert.deepEqual(await setSignupMail(DB, "bobco", false, { kind: "user", userId: "bob", via: "page" }), { on: false });
-  assert.deepEqual(await setSignupMail(DB, "bobco", true, { kind: "user", userId: "bob", via: "page" }), { on: true });
-  assert.deepEqual(await signupMailSwitch(DB, "bobco"), { on: true });
-  assert.equal(q(`SELECT COUNT(*) AS n FROM signup_mail WHERE company_id = 'bobco'`)[0].n, 0);
-  mails = [];
-  assert.equal(await noteSignup(env, "bobco", one), "first: sent");
-  assert.equal(await signupMailSwitch(DB, "nope"), null);
+  assert.notEqual(r.status, 200, "the page's switch is gone");
+  assert.doesNotMatch(readFileSync(join(ROOT, "src/platform/pages/account-pages.ts"), "utf8"), /Email me about sign-ups/);
 });
 
 await test("the first counts every live app's sign-ups", async () => {

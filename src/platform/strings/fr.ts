@@ -231,10 +231,8 @@ export const fr: Strings = {
   },
   signupMail: {
     next: "Regarde avec {brand} les nouvelles inscriptions de mon entreprise {company} et écris-leur.",
-    stopAsk: "Ne plus recevoir d'e-mails sur les inscriptions de {company} ?",
-    stopNow: "Arrêter ces e-mails",
-    stopped: "Arrêté",
-    stoppedLine: "Les inscriptions sont toujours enregistrées, et votre IA les voit toujours. Pour reprendre ces e-mails, activez-les sur la page de l'entreprise ou demandez à votre IA."
+    ended: "Ces e-mails sont terminés",
+    endedLine: "Nous ne vous écrivons plus que pour la première inscription d'une entreprise : rien de plus n'arrivera sur {company}. Vos idées du jour vous parlent des nouvelles inscriptions, et votre IA les voit toutes."
   },
   ownerMail: {
     follow: "Aide-moi avec {brand} à traiter l'e-mail {code}, envoyé à mon entreprise {company}.",

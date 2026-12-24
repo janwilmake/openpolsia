@@ -342,7 +342,7 @@ export class CompanyDO extends DurableObject<Env> {
       onSignup: (app, env) => {
         if (env !== "production") return;
         this.routineEvent("signup", { line: `new sign-up in the app ${oneLine(app, 40)}`, ids: { app } });
-        // The owner hears of the first, then once a day (signup-mail.ts)
+        // The owner hears of the company's first (signup-mail.ts); the daily ideas report the rest
         this.ctx.waitUntil(this.signupMail().catch((e) => console.error("signup mail failed", String(e).slice(0, 200))));
       },
       // A live app failed (apps.ts: at most once a minute per app): the

@@ -250,13 +250,11 @@ export const en = {
   },
   // An email to a company, sent on to its owner (email/owner-mail.ts).
   // follow, followAll: what its link hands to the founder's AI
-  // A company's sign-ups, told to its owner (signup-mail.ts). next: what its link hands to the founder's AI
+  // A company's first sign-up, told to its owner (signup-mail.ts). next: what its link hands to the founder's AI; ended: the page of the stop link in older emails
   signupMail: {
     next: "Use {brand} to look at the new sign-ups of my company {company} and write to them.",
-    stopAsk: "Stop the emails about {company}'s sign-ups?",
-    stopNow: "Stop these emails",
-    stopped: "Stopped",
-    stoppedLine: "The sign-ups are still saved, and your AI still sees them. Want these emails back? Turn them on on the company's page, or ask your AI."
+    ended: "These emails have ended",
+    endedLine: "We now email you only about a company's first sign-up, so nothing more comes about {company}. Your daily ideas tell you about new sign-ups, and your AI sees them all."
   },
   ownerMail: {
     follow: "Use {brand} to follow up on email {code}, sent to my company {company}.",

@@ -21,7 +21,7 @@ import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
 import { setCatchall } from "../../capabilities/domains/domain-catchall";
 import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domain-sales";
 import { setOwnerMail } from "../../capabilities/email/owner-mail";
-import { setSignupMail } from "../../platform/signup-mail";
+import { SIGNUP_MAIL_ENDED } from "../../platform/signup-mail";
 import { companyBrand } from "../../platform/brand";
 import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
@@ -396,12 +396,12 @@ export function companyInfoTools(ctx: ToolContext) {
           if ("error" in out) return out;
           return { updated: true, oldForms: false, note: "Old sign-up forms save nothing, for good. Sign-ups saved before stay: queryAppDb lists them, changeAppData deleteSignups deletes them." };
         }
-        // The emails to the owner about the company's sign-ups (platform/signup-mail.ts): alone
+        // The emails to the owner about the company's sign-ups (platform/signup-mail.ts):
+        // only the first is left, so nothing to switch (Jan, 24 Dec 2026). The
+        // parameter stays in the schema until the store freeze ends
         if (signupMail !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, forwardMail, dpa, oldForms, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give signupMail alone." };
-          if ((ctx.mcp?.role ?? "owner") !== "owner") return { error: "Only the company's owner changes this: they are their emails." };
-          const out = await setSignupMail(ctx.db, ctx.companyId, signupMail, { kind: "mcp", userId: ctx.mcp?.userId ?? null, label: ctx.mcp?.actor ?? null, via: "mcp" });
-          return "error" in out ? out : { updated: true, signupMail: out.on };
+          return { updated: false, note: SIGNUP_MAIL_ENDED };
         }
         // The company's email, also to the owner's own mailbox (email/owner-mail.ts): alone
         if (forwardMail !== undefined) {
