@@ -90,7 +90,7 @@ import { SECRET_REQUEST_ACTION } from "../platform/secrets";
 import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
-import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
+import { linkLasts, LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
 import { sellsOnly } from "../capabilities/payments/stripe-sell";
 import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inboxLine, settleConfirmation } from "../platform/confirmations";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
@@ -193,23 +193,32 @@ const viewMeta = (r: ViewReach, origin: string, domain?: string, r2: string[] = 
   };
 };
 
+/** A view as a connection's editions serve it (editions.ts view: the
+ *  stable edition keeps the address and HTML /mcp had, unreleased.ts) */
+type ServedView = (uri: string) => { uri: string; html: string } | null;
+
 /** origin: the platform host (issuerOf); unipile: whether connectUnipile is
  *  offered (unipile.ts unipileConnectOn), else its view isn't listed; r2:
- *  the origins of R2's signed links (r2-presign.ts r2S3Origins) */
-export function appResources(origin: string, unipile: boolean, r2: string[] = []) {
+ *  the origins of R2's signed links (r2-presign.ts r2S3Origins); view: the
+ *  editions' (an address /mcp keeps) */
+export function appResources(origin: string, unipile: boolean, r2: string[] = [], view?: ServedView) {
   // _meta.ui on the list entry too: claude.ai looks the view up in its stored
   // resources list and reads the view's settings from there
-  return RESOURCES.filter((r) => unipile || r.uri !== UNIPILE_URI).map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin, undefined, r2) }));
+  return RESOURCES.filter((r) => unipile || r.uri !== UNIPILE_URI).map((r) => ({ uri: view?.(r.uri)?.uri ?? r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin, undefined, r2) }));
 }
 
 /** resources/read: the view's HTML, or null for an unknown URI. origin: the
  *  platform host (issuerOf); domain: the sandbox origin the host wants
- *  (claudeAppDomain), if any; unipile: as appResources. */
-export function readAppResource(uri: unknown, origin: string, domain?: string, unipile = false, r2: string[] = []) {
+ *  (claudeAppDomain), if any; unipile: as appResources; view: the
+ *  editions' (an address /mcp keeps, with its HTML: also for each older
+ *  alias; the code's new address isn't there) */
+export function readAppResource(uri: unknown, origin: string, domain?: string, unipile = false, r2: string[] = [], view?: ServedView) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
-  const r = RESOURCES.find((x) => x.uri === current);
+  const r = RESOURCES.find((x) => x.uri === current) ?? RESOURCES.find((x) => view?.(x.uri)?.uri === uri);
   if (!r || (r.uri === UNIPILE_URI && !unipile)) return null;
-  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r, origin, domain, r2) }] };
+  const kept = view?.(r.uri) ?? null;
+  if (kept && uri === r.uri) return null;
+  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: kept?.html ?? r.html, _meta: viewMeta(r, origin, domain, r2) }] };
 }
 
 /** The tool a view is for, also by an address it had before */
@@ -377,7 +386,7 @@ const TOOLS: McpToolDef[] = [
     title: "Decide a card",
     description:
       "One card from the founder's approvals.\n" +
-      "[approve] Does what the card says, as the founder's own click would: sends the email, restores the database. A post: posts it only when the founder's posting rule covers it (decideApproval postingRule); otherwise it gets the post's confirm link for the founder (one use, 15 minutes): their click posts it. A live Stripe request or an ad campaign only gets a confirm link for the founder: it runs once they confirm it. A live Stripe rule, a posting rule, and a handover, admin or delete waiting for the founder (an id cf_...) get one too: only their click, with their passkey, runs those.\n" +
+      "[approve] Does what the card says, as the founder's own click would: sends the email, restores the database. A post: posts it only when the founder's posting rule covers it (decideApproval postingRule); otherwise it gets the post's confirm link for the founder (one use, 24 hours): their click posts it. A live Stripe request or an ad campaign only gets a confirm link for the founder: it runs once they confirm it. A live Stripe rule, a posting rule, and a handover, admin or delete waiting for the founder (an id cf_...) get one too: only their click, with their passkey, runs those.\n" +
       "[reject] Closes the card.\n" +
       "[edit] Saves text without deciding.\n" +
       "[rules] Approving can email customers, post publicly or move real money: only on the founder's clear word for this card. A post: show the founder the text and where it goes and ask first; approve it without asking only when their posting rule covers it. tiktok, youtube, reddit: the founder's own choices, asked, never assumed.",
@@ -1344,7 +1353,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
       if ("error" in link) return fail(`Not posted: ${why}. ${link.error} The founder can approve it in the approvals view meanwhile.`);
       const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId, x.chatgpt);
       return answer(
-        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${!postsTo.length ? "Mark as posted" : view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The post also waits on ${inbox.inbox} until they decide: ${view.title} (id ${id}).`,
+        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${linkLasts(link.expiresInMinutes)}): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${!postsTo.length ? "Mark as posted" : view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The post also waits on ${inbox.inbox} until they decide: ${view.title} (id ${id}).`,
         { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
       );
     }

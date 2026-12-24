@@ -3,7 +3,8 @@
 // title, description, inputSchema, annotations, _meta) and their server
 // instructions, per client (ChatGPT, Claude, any other) and per founder
 // state, are compared with scripts/fixtures/mcp-frozen.json, byte for byte.
-// Then /mcp/latest: the same as /mcp plus exactly what unreleased.ts lists.
+// Then /mcp/latest: the same as /mcp plus exactly what unreleased.ts lists
+// (its parts, and its texts and views as the code has them).
 //
 // When this fails, a change reached /mcp or /claude/mcp. Not meant: put it in
 // unreleased.ts (it is then only on /mcp/latest). Meant (a release): update
@@ -19,16 +20,16 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountTools } from "../src/mcp/mcp-account";
-import { appTools } from "../src/mcp/mcp-apps";
+import { appTools, readAppResource } from "../src/mcp/mcp-apps";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpInstructions, withCompanyArg } from "../src/mcp/mcp";
 import { editionIds, editionsOf, type EditionTool } from "../src/mcp/editions";
 import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS, type McpPath } from "../src/mcp/mcp-paths";
 import { listedTools, resolveCall } from "../src/mcp/tool-surface";
-import { UNRELEASED, UNRELEASED_SKILL_FILES } from "../src/mcp/unreleased";
-import { servedSkills } from "../src/mcp/mcp-skills";
-import { forStable, stableEdition, stableHides, stableRefusal, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
+import { UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { servedSkills, SKILL_SOURCES } from "../src/mcp/mcp-skills";
+import { forStable, stableEdition, stableHides, stableRefusal, STABLE_EDITION, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
 
 let passed = 0;
 const test = async (name: string, f: () => unknown) => {
@@ -120,7 +121,7 @@ await test("/mcp and /claude/mcp: tools/list and the instructions as frozen, per
   assert.equal(JSON.stringify(snapshot()), JSON.stringify({ addresses: fixture.addresses, tools: fixture.tools, instructions: fixture.instructions }));
 });
 
-await test("/mcp/latest: /mcp and exactly what unreleased.ts lists; the instructions the same", () => {
+await test("/mcp/latest: /mcp and exactly what unreleased.ts lists; the instructions /mcp's but for its texts", () => {
   assert.ok(MCP_PATHS.includes(MCP_LATEST_PATH));
   for (const c of Object.keys(CLIENTS) as Client[]) {
     const latest = listAt(MCP_LATEST_PATH, c);
@@ -129,7 +130,8 @@ await test("/mcp/latest: /mcp and exactly what unreleased.ts lists; the instruct
     // Without the unreleased parts, /mcp/latest is /mcp
     assert.deepEqual(JSON.parse(JSON.stringify(latest.filter((t) => !whole.includes(t.name)).map(forStable))), stable, c);
     for (const n of whole) assert.ok(latest.some((t) => t.name === n), `${c}: ${n} on /mcp/latest`);
-    assert.deepEqual(instructionsAt(MCP_LATEST_PATH, c), served[MCP_PATH][c].instructions, `${c}: the instructions`);
+    const back = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, STABLE_EDITION.instructions?.(v) ?? v]));
+    assert.deepEqual(back(instructionsAt(MCP_LATEST_PATH, c)), served[MCP_PATH][c].instructions, `${c}: the instructions`);
   }
 });
 
@@ -162,6 +164,66 @@ await test("unreleased.ts: each entry names a tool, property and value the code 
         assert.ok(stableHides(u.tool ?? name, { [k]: v }));
       }
     }
+  }
+});
+
+await test("unreleased.ts's texts and views: each is in what /mcp/latest serves and in nothing /mcp or /claude/mcp serves, which has the old one", async () => {
+  const json = (v: unknown) => JSON.stringify(v);
+  const inJson = (t: string) => JSON.stringify(t).slice(1, -1);
+  const clients = Object.keys(CLIENTS) as Client[];
+  for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {
+    for (const c of clients) {
+      const latest = listAt(MCP_LATEST_PATH, c).find((t) => t.name === name);
+      if (c === "other") assert.ok(latest, `${name}: no such tool on /mcp/latest`);
+      for (const p of FROZEN) {
+        const mine = served[p][c].tools.find((t) => t.name === name);
+        for (const [from, to] of edits) {
+          if (c === "other" && p === MCP_PATH) assert.ok(json(latest).includes(inJson(from)), `${name}: "${from}" isn't in its texts (changed in the code? change unreleased.ts too)`);
+          if (mine) assert.ok(!json(mine).includes(inJson(from)), `${p} ${c} ${name}: "${from}"`);
+          if (mine && to && p === MCP_PATH) assert.ok(json(mine).includes(inJson(to)), `${p} ${c} ${name}: "${to}"`);
+        }
+      }
+    }
+  }
+  for (const [from, to] of UNRELEASED_INSTRUCTIONS) {
+    assert.ok(clients.some((c) => Object.values(instructionsAt(MCP_LATEST_PATH, c)).some((t) => t.includes(from))), `the instructions: "${from}" isn't in them (changed in the code? change unreleased.ts too)`);
+    for (const p of FROZEN) for (const c of clients) for (const t of Object.values(served[p][c].instructions)) assert.ok(!t.includes(from), `${p} ${c}: "${from}" in the instructions`);
+    if (to) assert.ok(clients.some((c) => Object.values(served[MCP_PATH][c].instructions).some((t) => t.includes(to))), `/mcp: "${to}"`);
+  }
+  for (const [file, edits] of Object.entries(UNRELEASED_SKILL_TEXTS)) {
+    const [skill, path] = [file.slice(0, file.indexOf("/")), file.slice(file.indexOf("/") + 1)];
+    const source = (SKILL_SOURCES as Record<string, Record<string, string>>)[skill]?.[path];
+    assert.ok(source, `${file}: no such skill file`);
+    const at = async (p: McpPath) => (await servedSkills(undefined, editionsOf(editionIds(p, CLIENTS.other)))).find((s) => s.name === skill)?.files.find((f) => f.path === path)?.text ?? "";
+    const [latest, released] = [await at(MCP_LATEST_PATH), await at(MCP_PATH)];
+    for (const [from, to] of edits) {
+      assert.ok(source.includes(from) && latest.includes(from), `${file}: "${from}" isn't in it (changed in skills/? change unreleased.ts too)`);
+      assert.ok(!released.includes(from), `/mcp ${file}: "${from}"`);
+      if (to) assert.ok(released.includes(to), `/mcp ${file}: "${to}"`);
+    }
+  }
+  for (const [uri, kept] of Object.entries(UNRELEASED_VIEWS)) {
+    assert.notEqual(uri, kept.uri);
+    for (const c of clients) {
+      const latest = listAt(MCP_LATEST_PATH, c).filter((t) => (t as any)._meta?.ui?.resourceUri === uri);
+      if (c === "other") assert.ok(latest.length, `${uri}: no tool on /mcp/latest has this view`);
+      for (const p of FROZEN) {
+        assert.ok(!json(served[p][c].tools).includes(uri), `${p} ${c}: ${uri} in tools/list`);
+        for (const t of latest) {
+          const mine = served[p][c].tools.find((x) => x.name === t.name) as any;
+          if (mine) assert.deepEqual([mine._meta.ui.resourceUri, mine._meta["ui/resourceUri"]], [kept.uri, kept.uri], `${p} ${c} ${t.name}: the view /mcp had`);
+        }
+      }
+    }
+    for (const p of FROZEN) {
+      const e = editionsOf(editionIds(p, CLIENTS.claude));
+      assert.equal(readAppResource(uri, ORIGIN, undefined, false, [], e.view), null, `${p}: ${uri} isn't there yet`);
+      assert.equal(readAppResource(kept.uri, ORIGIN, undefined, false, [], e.view)?.contents[0].text, kept.html, `${p}: ${kept.uri} as it was`);
+    }
+    // /mcp/latest: the new one, also by the address /mcp keeps (a chat that named it)
+    const code = readAppResource(uri, ORIGIN)?.contents[0].text;
+    assert.ok(code && code !== kept.html, `${uri}: the code's view`);
+    assert.equal(readAppResource(kept.uri, ORIGIN)?.contents[0].text, code, `${kept.uri}: an alias of ${uri} in mcp-apps.ts RETIRED_URIS`);
   }
 });
 

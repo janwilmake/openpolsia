@@ -19,6 +19,8 @@ import { consentPage } from "../../mcp/pages/mcp-consent";
 import { NETWORK_LOGOS, tile } from "../../platform/pages/site-kit";
 
 export interface PostApprovalView {
+  /** Why nobody can approve it as it is (its planned time passed): no Post button */
+  hold: string | null;
   companyName: string;
   /** Where approving posts it, as each account reads ("LinkedIn (Anna)") */
   postsOn: string[];
@@ -139,6 +141,14 @@ export async function postTargets(env: Env, companyId: string, card: Pick<Card, 
   return { postsTo, posted, labels, markOnly, to };
 }
 
+/** Its planned time passed while it waited (a link works a day, /approvals
+ *  longer): approving is refused (cards.ts approvePost), so the page says so
+ *  before the click. null: it can go out, or it is only marked as posted. */
+export function timePassed(payload: unknown, postsTo: string[], now = Date.now()): string | null {
+  const when = postsTo.length ? postSchedule(payload) : null;
+  return when && Date.parse(when.at) <= now + 30_000 ? `Its time (${when.label}${when.zoneKnown ? "" : " UTC"}) has passed. Tell your agent a new time, or to post it now.` : null;
+}
+
 export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload"> & { proposed_by?: string | null; result?: string | null }, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
@@ -156,6 +166,7 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
   );
   return {
     companyName: company.name,
+    hold: timePassed(p, postsTo),
     postsOn: postsTo.map((ch) => label(ch, conn.labels)),
     markOnly,
     notFromHere: channels.filter((ch) => !postsTo.includes(ch)).map((ch) => `${label(ch, conn.labels)}${posted.includes(ch) ? " (posted already)" : " (no account connected: by hand)"}`),
@@ -215,9 +226,10 @@ const NO = `<button type="submit" name="decision" value="reject" class="no" titl
 
 /** The post exactly as it goes out, Post (or Schedule) and Reject: on its
  *  confirm page and in the list on /approvals. seen goes back with the
- *  click. hold: why it can't be approved by this person (no Post then).
+ *  click. notTheirs: why this person can't approve it (no Post then).
  *  extra: what the list adds to the form (approvals.ts). */
-export function postPartHTML(v: PostApprovalView, action: string, hold: string | null = null, extra: { fields?: string; later?: string } = {}): string {
+export function postPartHTML(v: PostApprovalView, action: string, notTheirs: string | null = null, extra: { fields?: string; later?: string } = {}): string {
+  const hold = notTheirs ?? v.hold;
   const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
   const verb = verbOf(v);
   const lines = [

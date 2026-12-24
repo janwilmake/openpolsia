@@ -210,7 +210,8 @@ import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/platform/secrets";
 import { createCard } from "../src/platform/cards";
 import { SKILL_CODE_FILES, SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
-import { UNRELEASED_SKILL_FILES } from "../src/mcp/unreleased";
+import { UNRELEASED_SKILL_FILES, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { forStable, STABLE_EDITION } from "../src/mcp/mcp-stable";
 import { FIRST_LIVE_SKILLS, NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/signup-template";
 import { linkSite, BRANDS } from "../src/platform/brand";
@@ -7299,6 +7300,16 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     const link: string = byModel.data.approvalUrl;
     assert.match(link, /^https:\/\/openpolsia\.com\/mcp\/approve\/opap_/);
     assert.equal(tweets.length, 0, "nothing posted");
+    // A post's link works a day (money and rules: 15 minutes, above), and stops then
+    assert.match(byModel.text, /give them this link \(one use, 24 hours\)/);
+    assert.equal(byModel.data.expiresInMinutes, 24 * 60);
+    const ends = Number(q(`SELECT expires_at FROM stripe_approval_link WHERE card_id = ?`, id)[0].expires_at);
+    assert.ok(Math.abs(ends - Date.now() - 24 * 3600_000) < 60_000);
+    main.prepare(`UPDATE stripe_approval_link SET expires_at = ? WHERE card_id = ?`).run(Date.now() - 1, id);
+    const ranOut = await openLink(link, founder);
+    assert.equal(ranOut.status, 410);
+    assert.match(await ranOut.text(), /they work 15 minutes, a post(&#39;|')s 24 hours/);
+    main.prepare(`UPDATE stripe_approval_link SET expires_at = ? WHERE card_id = ?`).run(ends, id);
     assert.equal(c1Card(id).status, "pending");
     assert.equal(JSON.parse(c1Card(id).payload).text, "We launched today");
     // The company DO's MCP path posts nothing either way for the model: only this link's click does
@@ -7346,6 +7357,19 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     const bare = (path: string, body?: string) => call(path, body === undefined ? { headers: { cookie: founder } } : { method: "POST", headers: sameSite(founder, { "content-type": "application/x-www-form-urlencoded" }), body });
     assert.doesNotMatch(await (await bare(link)).text(), /passkey/);
     assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = ?`, id)[0].n, 0);
+    // Planned for a time that passed while it waited: the page says so without Post; a click from before uses nothing up
+    const plan = (at: string | null) => companies.c1.sql.exec(at ? "UPDATE card SET payload = json_set(payload, '$.scheduledAt', ?) WHERE id = ?" : "UPDATE card SET payload = json_remove(payload, '$.scheduledAt') WHERE id = ?", ...(at ? [at, id] : [id]));
+    plan(new Date(Date.now() - 3600_000).toISOString());
+    const latePage = await (await openLink(link, founder)).text();
+    assert.match(latePage, /Its time \([^)]+\) has passed\. Tell your agent a new time, or to post it now/);
+    assert.doesNotMatch(latePage, /value="approve"/);
+    assert.match(latePage, /value="reject"/);
+    const lateClick = await clickPost(link, seenOf(latePage));
+    assert.equal(lateClick.status, 409);
+    assert.match(await lateClick.text(), /has passed[^]*Nothing was posted/);
+    assert.equal(tweets.length, 0);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_approval_link WHERE card_id = ? AND used_at IS NOT NULL`, id)[0].n, 0, "the link still works");
+    plan(null);
     const done = await clickPost(link, seenOf(again));
     const doneText = await done.text();
     assert.equal(done.status, 200, doneText.match(/<main>([^]*)<\/main>/)?.[1]);
@@ -9601,7 +9625,7 @@ await test("the freeze, served: /mcp's and /claude/mcp's real tools/list, per cl
   }
 });
 
-await test("/mcp/latest: /mcp's tools, createCompany's region and moveToCompany's kind \"company\"; /mcp and /claude/mcp neither list nor take them", async () => {
+await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's kind \"company\" and the texts and views unreleased.ts lists; /mcp and /claude/mcp neither list nor take them", async () => {
   const latest = (await connectWithResource(FK, nine, FK_LATEST)).access_token!;
   const full = (await connectWithResource(FK, nine, FK_MCP)).access_token!;
   const dir = (await connectWithResource(FK, nine, FK_DIR)).access_token!;
@@ -9619,9 +9643,24 @@ await test("/mcp/latest: /mcp's tools, createCompany's region and moveToCompany'
   const moveOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "moveToCompany")).replace(',"company"]', "]");
   assert.equal(moveOf(l), moveOf(m), "moveToCompany: only the value differs");
   const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany"));
-  assert.equal(others(l), others(m), "nothing else differs");
+  assert.equal(others(l.map(forStable)), others(m), "nothing else differs, but the texts and views unreleased.ts puts back");
+  // Those: the code's at /mcp/latest, the old ones at /mcp
+  for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {
+    const [at, was] = [JSON.stringify(l.find((t) => t.name === name)), JSON.stringify(m.find((t) => t.name === name))];
+    for (const [from, to] of edits) assert.ok(at.includes(JSON.stringify(from).slice(1, -1)) && !was.includes(JSON.stringify(from).slice(1, -1)) && was.includes(JSON.stringify(to).slice(1, -1)), `${name}: "${from}"`);
+  }
+  const readAt = async (url: string, token: string, uri: string) => await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri } });
+  const listedAt = async (url: string, token: string) => ((await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "resources/list" })).result.resources as { uri: string }[]).map((r) => r.uri);
+  for (const [uri, kept] of Object.entries(UNRELEASED_VIEWS)) {
+    assert.ok((await listedAt(FK_LATEST, latest)).includes(uri) && !(await listedAt(FK_MCP, full)).includes(uri) && (await listedAt(FK_MCP, full)).includes(kept.uri), uri);
+    const [now, before] = [(await readAt(FK_LATEST, latest, uri)).result.contents[0].text, (await readAt(FK_MCP, full, kept.uri)).result.contents[0].text];
+    assert.notEqual(now, before, `${kept.uri} at /mcp: the old view`);
+    assert.ok((await readAt(FK_MCP, full, uri)).error, `${uri} isn't at /mcp yet`);
+    assert.equal((await readAt(FK_LATEST, latest, kept.uri)).result.contents[0].text, now, `${kept.uri} at /mcp/latest: the new one`);
+  }
   const instructions = async (url: string, token: string) => (await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Cursor", version: "1" } } })).result.instructions;
-  assert.equal(await instructions(FK_LATEST, latest), await instructions(FK_MCP, full));
+  const latestText = await instructions(FK_LATEST, latest);
+  assert.equal(STABLE_EDITION.instructions?.(latestText) ?? latestText, await instructions(FK_MCP, full), "/mcp's: the code's, with the old texts (unreleased.ts)");
   // A call with it at /mcp: as if it weren't there; nothing is made
   const companiesNow = () => q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'fku1'`)[0].n;
   const n = companiesNow();
