@@ -493,6 +493,25 @@ await test("mirrorDays: with Cloudflare's numbers counting, a day only Cloudflar
   near(rowsOf.reduce((a, r) => a + r[1], 0), s.cost - s.markup, "what the budget counts");
 });
 
+await test("mirrorDays: a day written before that costs nothing now is deleted (no stale day); last month's days are left to the prune", async () => {
+  const { d1, db } = fakeD1();
+  const u = usage();
+  u.add("shop", { requests: 10 }, at("2026-12-01T10:00:00Z"));
+  u.add("shop", { rows_written: 1e6 }, at("2026-12-03T10:00:00Z"));
+  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 2e6 } }]);
+  const now = at("2026-12-03T12:00:00Z");
+  const dayList = () => (db.prepare("SELECT day FROM company_usage_day ORDER BY day").all() as any[]).map((r) => r.day);
+  await mirrorBoth(d1, u, now, true);
+  assert.deepEqual(dayList(), ["2026-12-01", "2026-12-02", "2026-12-03"], "the 2nd by Cloudflare");
+  // Cloudflare's numbers no longer count: the 2nd costs nothing now
+  await mirrorBoth(d1, u, now + 60_000, false);
+  assert.deepEqual(dayList(), ["2026-12-01", "2026-12-03"], "the 2nd deleted");
+  assert.equal(await mirrorDays(d1, "c1", u, false, now + 120_000), 0, "then nothing to write or delete");
+  // A month later (past its first two days): December's days stay for the prune
+  await mirrorDays(d1, "c1", u, false, at("2027-01-05T10:00:00Z"));
+  assert.deepEqual(dayList(), ["2026-12-01", "2026-12-03"], "an earlier month's days not deleted");
+});
+
 await test("mirrorDays: without the day table (migration 0195 not applied yet) it throws and notes nothing, so the days come once it is", async () => {
   const { d1, db } = fakeD1({ noDays: true });
   const u = usage();

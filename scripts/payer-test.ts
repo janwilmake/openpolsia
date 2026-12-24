@@ -1303,7 +1303,8 @@ await test("nothing of the payer's money in what the owner sees, nothing of the 
   for (const [k, v] of Object.entries(payer)) none(v, [...OWNER_SECRETS, "pm_olive", "cus_olive"], `the payer's ${k}`);
   assert.match(payer.pay, /You pay for Acme/);
   assert.match(payer.pay, /\$3\.00|\$5\.00/);
-  assert.match(payer.billing, /href="\/pay\/c1">Acme<\/a> <small>you pay/);
+  assert.match(payer.billing, /You pay for <a href="\/pay\/c1">Acme<\/a>\./);
+  assert.match(payer.billing, /<\/i>Acme<b>\$\d+\.\d\d<\/b>/, "what they paid for it: in their chart, by its name");
   assert.deepEqual([JSON.parse(payer.wallet).paysFor[0].company, JSON.parse(payer.wallet).paysFor[0].name], ["acme", "Acme"]);
   assert.equal((await w.get("pete", "/billing?company=acme")).status, 404, "the owner's page of the company");
   assert.equal(JSON.parse(payer.export).paidForOthers.length, 1);
