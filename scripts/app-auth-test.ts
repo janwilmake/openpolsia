@@ -191,7 +191,7 @@ async function setup(opts: { settings?: string; brand?: string; name?: string; c
   const token = (c.sql.exec("SELECT preview_token FROM app WHERE name = 'portal'").toArray()[0] as any).preview_token as string;
   // The platform's D1 (company names, daily limits) and env for the broker
   const db = new DatabaseSync(":memory:");
-  db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, name TEXT, slug TEXT, brand TEXT, user_id TEXT);
+  db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, name TEXT, slug TEXT, brand TEXT, user_id TEXT, region TEXT);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
     CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, emailVerified INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (company_id, user_id));`);

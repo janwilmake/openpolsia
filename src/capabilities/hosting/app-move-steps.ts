@@ -17,6 +17,7 @@ import { STATIC_SIGNUP_SQL } from "./static-signups";
 import { b64url } from "../../platform/encode";
 import { MOVE_LIMITS, err, type Err, type MoveAppRow, type MoveAs, type MoveIn, type MoveObject, type MoveOut, type MoveOutPlan, type MovePort, type MoveSecret, type MoveVersionRow } from "./app-move";
 import { copyBeat, copyState } from "./app-move-copy";
+import { errorKind } from "../../platform/log-text";
 
 /** A short hash of a text (the plan's fingerprint). */
 function hashText(t: string): string {
@@ -461,7 +462,8 @@ export async function objectRequest(
       // The exception itself: its first lines (where it was), not the page
       const real = decodeHeaderText(exc).split("\n").slice(0, 3).join(" | ");
       why = `${opts.import ? "in the new company" : "in the old company"}, ${op === MOVE_IMPORT_OP ? `the import's ${String((body as { phase?: unknown })?.phase ?? "")}` : op}: ${real}`;
-      console.error("move: an object stopped", o.cls, o.name, o.env, why.slice(0, 300));
+      // (its kind only: the exception's text is the app's, in the answer)
+      console.error("move: an object stopped", o.cls, o.name, o.env, errorKind(real));
     }
     return err(`${o.cls} "${o.name}" (${o.env}): ${oldRuntimeFtsHint(why.replace(/^NO_MOVE: /, "").slice(0, 600))}`);
   }

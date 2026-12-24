@@ -24,7 +24,7 @@ export class CompanyDO extends DurableObject {
     this.sql.exec(APP_REGION_SQL);
     this.sql.exec("CREATE TABLE IF NOT EXISTS live (v TEXT)");
     this.near = new RegionPush({
-      sql: this.sql, env, companyId: async () => "c1",
+      sql: this.sql, env, companyId: async () => "c1", region: null,
       record: (app, e) => this.record(app, e),
       code: async (app, e, id) => this.appNearCode(app, e, id),
       file: (id, path) => id + path, filesIds: () => [],
@@ -172,12 +172,12 @@ try {
 
   const sql = async (...q: string[]) => (await mf.dispatchFetch("http://x/sql", { method: "POST", body: JSON.stringify(q) })).json();
   await sql(
-    "CREATE TABLE company (id TEXT, slug TEXT, brand TEXT)",
+    "CREATE TABLE company (id TEXT, slug TEXT, region TEXT, brand TEXT)",
     "CREATE TABLE agent_trial (company_id TEXT, expires_at TEXT, claimed_at TEXT, ended_at TEXT)",
     "CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, created_at TEXT, updated_at TEXT, is_primary INTEGER, added_by TEXT)",
     "CREATE TABLE domain_alias (hostname TEXT, primary_hostname TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, company_id TEXT)",
     "CREATE TABLE domain_catchall (zone TEXT, company_id TEXT, app_name TEXT, env TEXT, state TEXT)",
-    "INSERT INTO company VALUES ('c1', 'acme', NULL)",
+    "INSERT INTO company VALUES ('c1', 'acme', NULL, NULL)",
     `INSERT INTO custom_domain VALUES ('api.example', 'c1', 'api', 'production', 'x', 'cf', 'active', 'active', 'x', '${new Date(Date.now() - 3_600_000).toISOString()}', 1, NULL)`
   );
   const host = (name: string) => call("/host?name=" + name);
