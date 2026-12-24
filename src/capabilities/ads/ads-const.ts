@@ -28,13 +28,11 @@ export const ADS_SELLER = {
   support: "support@firmkit.ai"
 } as const;
 
-/** The separate ad balance's numbers, from before ads were paid from the
- *  founder's balance (#830): only named in the description of the adBalance
- *  tool, which stays as it is while Claude and OpenAI review our tools (20
- *  Dec 2026); they go with that text. capPerFounderUsd is also the terms'
- *  "at most US$5,000 set aside at once": no check needs it, the limits keep
- *  it lower (AD_TIERS openEur, the tier-3 €2,000 open, plus AD_CARD_CAP, at
- *  most €1,000 per 120 days, ads-balance.ts payCampaign). */
+/** Ad money (ads-balance.ts), paid from the founder's balance: the most
+ *  their campaigns may hold of it together (USD). topUpMinUsd, topUpMaxUsd
+ *  and refundDays are only named in the description of the adBalance tool,
+ *  which stays as it is while Claude and OpenAI review our tools (20 Dec
+ *  2026); they go with that text. */
 export const AD_BALANCE = {
   topUpMinUsd: 10,
   topUpMaxUsd: 2000,
