@@ -15,7 +15,7 @@
 import { canBeEu, inRegion, type CompanyRegion } from "./company-region";
 
 /** Cloudflare's hint per country, for Europe, the Middle East and Africa: near
- *  the founder and near D1 (Western Europe), which the object reads. Other
+ *  the founder and near D1 (in the EU), which the object reads. Other
  *  countries get none: an object in Asia or Oceania is far from D1, and "US"
  *  doesn't say east or west. No objects run in afr and me yet: Cloudflare
  *  picks the nearest place that has them. */
