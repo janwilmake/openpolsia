@@ -1038,6 +1038,30 @@ await test("every entry point routes env.FILES (regionEnv), and FILES_EU is read
   assert.deepEqual(bad, []);
 });
 
+await test("the platform's D1 in the EU (research/eu-region.md step 3): both DB bindings on openpolsia-db-eu, and every text says the accounts database is in the EU, none still Western Europe", () => {
+  const w = JSON.parse(read("wrangler.json"));
+  const EU_DB = { binding: "DB", database_name: "openpolsia-db-eu", database_id: "cbdbb5df-dd06-45c4-bbe7-1fea9a537252" };
+  for (const [where, list] of [["top level", w.d1_databases], ["env.prod", w.env.prod.d1_databases]] as const) assert.deepEqual(list.find((d: any) => d.binding === "DB"), EU_DB, where);
+  const security = read("public/security.html");
+  const dpa = read("public/dpa.html");
+  const cloudflare = read("src/platform/subprocessor-list.ts").match(/id: "cloudflare"[^\n]*region: "([^"]*)"/)![1];
+  const skill = read("skills/compliance-pack/SKILL.md");
+  // In the EU, not "only in the EU": the old database is a backup in Western Europe until 24 January 2027
+  const BACKUP = /a backup copy of the old database (in Western Europe is deleted by|stays in Western Europe until|in Western Europe until) 24 January 2027/;
+  assert.match(security, /<td>Accounts, companies, billing<\/td><td>Cloudflare D1, in the EU \(Cloudflare's EU jurisdiction\), no read copies elsewhere; a backup copy of the old database in Western Europe is deleted by 24 January 2027</, "/security's accounts row");
+  assert.match(security, /Not EU-only: the backup copy of the old accounts database \(above, until 24 January 2027\)/, "/security's EU companies row");
+  assert.doesNotMatch(security, /not yet EU-only|Not EU-only: the accounts database|D1, stored only in the EU/, "/security");
+  assert.match(dpa, /The platform database is stored in the EU \(Cloudflare's EU jurisdiction\); a backup copy of the old database in Western Europe is deleted by 24 January 2027\./, "the DPA §9");
+  assert.match(dpa, /Not EU-only: that backup copy,/, "the DPA §9's not EU-only");
+  assert.match(dpa, /payment descriptions\): Cloudflare D1, in Cloudflare's EU jurisdiction, no read copies; a backup copy of the old database in Western Europe until 24 January 2027/, "the DPA's Annex 2 (Where)");
+  assert.doesNotMatch(dpa, /D1: a location, not an EU-only guarantee|Not EU-only: the\s+platform database|Cloudflare D1, Western Europe|database is stored only in the EU/, "the DPA");
+  assert.match(cloudflare, /D1 in the EU/, "the sub-processor list");
+  assert.match(skill, /accounts \([^)]*\) are in Cloudflare's EU jurisdiction/i, "the compliance-pack skill");
+  for (const [name, text] of [["/security", security], ["the DPA", dpa], ["the compliance-pack skill", skill]] as const) assert.match(text, BACKUP, `${name}: the backup copy and its date`);
+  // Commands that name the database: the EU one
+  for (const f of ["README.md", "package.json", "scripts/team-block-backfill.sql", "research/claude-auto-connect.md"]) assert.doesNotMatch(read(f), /d1 execute openpolsia-db /, f);
+});
+
 await test("EU_REGION_FROM in prod's vars, and the public texts say what it says: /security, the DPA, the sub-processor list; once on, each text names its date", () => {
   const prod = JSON.parse(read("wrangler.json")).env.prod.vars;
   assert.ok("EU_REGION_FROM" in prod, "set in prod's vars (empty: off)");
