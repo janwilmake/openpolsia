@@ -193,23 +193,32 @@ const viewMeta = (r: ViewReach, origin: string, domain?: string, r2: string[] = 
   };
 };
 
+/** A view as a connection's editions serve it (editions.ts view: the
+ *  stable edition keeps the address and HTML /mcp had, unreleased.ts) */
+type ServedView = (uri: string) => { uri: string; html: string } | null;
+
 /** origin: the platform host (issuerOf); unipile: whether connectUnipile is
  *  offered (unipile.ts unipileConnectOn), else its view isn't listed; r2:
- *  the origins of R2's signed links (r2-presign.ts r2S3Origins) */
-export function appResources(origin: string, unipile: boolean, r2: string[] = []) {
+ *  the origins of R2's signed links (r2-presign.ts r2S3Origins); view: the
+ *  editions' (an address /mcp keeps) */
+export function appResources(origin: string, unipile: boolean, r2: string[] = [], view?: ServedView) {
   // _meta.ui on the list entry too: claude.ai looks the view up in its stored
   // resources list and reads the view's settings from there
-  return RESOURCES.filter((r) => unipile || r.uri !== UNIPILE_URI).map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin, undefined, r2) }));
+  return RESOURCES.filter((r) => unipile || r.uri !== UNIPILE_URI).map((r) => ({ uri: view?.(r.uri)?.uri ?? r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin, undefined, r2) }));
 }
 
 /** resources/read: the view's HTML, or null for an unknown URI. origin: the
  *  platform host (issuerOf); domain: the sandbox origin the host wants
- *  (claudeAppDomain), if any; unipile: as appResources. */
-export function readAppResource(uri: unknown, origin: string, domain?: string, unipile = false, r2: string[] = []) {
+ *  (claudeAppDomain), if any; unipile: as appResources; view: the
+ *  editions' (an address /mcp keeps, with its HTML: also for each older
+ *  alias; the code's new address isn't there) */
+export function readAppResource(uri: unknown, origin: string, domain?: string, unipile = false, r2: string[] = [], view?: ServedView) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
-  const r = RESOURCES.find((x) => x.uri === current);
+  const r = RESOURCES.find((x) => x.uri === current) ?? RESOURCES.find((x) => view?.(x.uri)?.uri === uri);
   if (!r || (r.uri === UNIPILE_URI && !unipile)) return null;
-  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r, origin, domain, r2) }] };
+  const kept = view?.(r.uri) ?? null;
+  if (kept && uri === r.uri) return null;
+  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: kept?.html ?? r.html, _meta: viewMeta(r, origin, domain, r2) }] };
 }
 
 /** The tool a view is for, also by an address it had before */

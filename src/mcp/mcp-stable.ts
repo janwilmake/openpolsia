@@ -3,9 +3,21 @@
 // unreleased.ts lists: a whole tool (hiddenTools), an input property or an
 // enum value (forTool), and refuses a call that uses one, as if it weren't
 // there (hides, refusal), and the skill files that are their recipes
-// (UNRELEASED_SKILL_FILES: not served). Nothing else: with empty lists, /mcp is the code.
+// (UNRELEASED_SKILL_FILES: not served). It puts back the texts /mcp had: a
+// tool's (forTool), the instructions' (instructions), a skill file's
+// (skillFile), and a view's address and HTML (forTool's _meta, view).
+// Nothing else: with empty lists, /mcp is the code.
 import type { Edition, EditionTool } from "./editions";
-import { UNRELEASED, UNRELEASED_SKILL_FILES, type Unreleased } from "./unreleased";
+import { UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS, type TextEdit, type Unreleased } from "./unreleased";
+
+/** The texts unreleased.ts puts back (another only in a check) */
+export interface UnreleasedTexts {
+  texts?: Readonly<Record<string, readonly TextEdit[]>>;
+  instructions?: readonly TextEdit[];
+  skillTexts?: Readonly<Record<string, readonly TextEdit[]>>;
+  views?: Readonly<Record<string, { uri: string; html: string }>>;
+}
+const RELEASED_TEXTS: Required<UnreleasedTexts> = { texts: UNRELEASED_TEXTS, instructions: UNRELEASED_INSTRUCTIONS, skillTexts: UNRELEASED_SKILL_TEXTS, views: UNRELEASED_VIEWS };
 
 type Entries = [string, Unreleased][];
 const entriesOf = (list: Readonly<Record<string, Unreleased>>): Entries => Object.entries(list) as Entries;
@@ -69,17 +81,43 @@ function stableTool<T extends EditionTool>(list: Readonly<Record<string, Unrelea
   return { ...tool, inputSchema };
 }
 
+/** Each text as /mcp had it: every place the code's is in (as: how it is
+ *  written there, JSON for a tool's texts) */
+const textsBack = (text: string, edits: readonly TextEdit[], as = (s: string) => s): string => edits.reduce((t, [latest, released]) => (latest ? t.split(as(latest)).join(as(released)) : t), text);
+const inJson = (s: string) => JSON.stringify(s).slice(1, -1);
+
+/** A listed tool's texts as /mcp had them. The same object when none is in it */
+function toolTextsBack<T extends EditionTool>(edits: readonly TextEdit[] | undefined, tool: T): T {
+  if (!edits?.length) return tool;
+  // Over all its texts at once, as JSON (a text edit never adds a quote): its keys stay where they are
+  const before = JSON.stringify({ description: tool.description, inputSchema: tool.inputSchema, outputSchema: tool.outputSchema });
+  const after = textsBack(before, edits, inJson);
+  return after === before ? tool : { ...tool, ...JSON.parse(after) };
+}
+
+/** A listed tool's view at the address /mcp keeps. The same object when it has none of them */
+function viewBack<T extends EditionTool>(views: Readonly<Record<string, { uri: string }>>, tool: T): T {
+  const meta = tool._meta;
+  const kept = (u: unknown) => (typeof u === "string" && Object.hasOwn(views, u) ? views[u].uri : u);
+  if (!meta || (kept(meta.ui?.resourceUri) === meta.ui?.resourceUri && kept(meta["ui/resourceUri"]) === meta["ui/resourceUri"])) return tool;
+  return { ...tool, _meta: { ...meta, ...(meta.ui ? { ui: { ...meta.ui, resourceUri: kept(meta.ui.resourceUri) } } : {}), ...(Object.hasOwn(meta, "ui/resourceUri") ? { "ui/resourceUri": kept(meta["ui/resourceUri"]) } : {}) } };
+}
+
 /** The stable edition of a list (unreleased.ts; another only in a check) */
-export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNRELEASED, skillFiles: readonly string[] = UNRELEASED_SKILL_FILES): Edition {
+export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNRELEASED, skillFiles: readonly string[] = UNRELEASED_SKILL_FILES, released: UnreleasedTexts = RELEASED_TEXTS): Edition {
   const entries = entriesOf(list);
+  const { texts = {}, instructions = [], skillTexts = {}, views = {} } = released;
+  const skillTextsOf = (skill: string, path: string) => (Object.hasOwn(skillTexts, `${skill}/${path}`) ? skillTexts[`${skill}/${path}`] : []);
   return {
-    ...(skillFiles.length ? { skillFile: (skill: string, path: string, text: string) => (skillFiles.includes(`${skill}/${path}`) ? null : text) } : {}),
+    ...(skillFiles.length || Object.keys(skillTexts).length ? { skillFile: (skill: string, path: string, text: string) => (skillFiles.includes(`${skill}/${path}`) ? null : textsBack(text, skillTextsOf(skill, path))) } : {}),
+    ...(instructions.length ? { instructions: (text: string) => textsBack(text, instructions) } : {}),
+    ...(Object.keys(views).length ? { view: (uri: string) => (Object.hasOwn(views, uri) ? views[uri] : null) } : {}),
     id: "stable",
     hiddenTools: [...new Set(entries.filter(([, u]) => u.whole).flatMap((e) => [e[0], workingOf(e)]))],
     hides: (tool, args = {}) => unreleasedIn(entries, tool, args) !== null,
     hidesListed: (listed, args = {}) => unreleasedIn(entries, listed, args, true) !== null,
     refusal: (_origin, tool, args = {}) => refusalOf(unreleasedIn(entries, tool, args) ?? unreleasedIn(entries, tool, args, true), tool),
-    forTool: (tool) => stableTool(list, tool)
+    forTool: (tool) => viewBack(views, toolTextsBack(Object.hasOwn(texts, tool.name) ? texts[tool.name] : undefined, stableTool(list, tool)))
   };
 }
 
