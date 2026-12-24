@@ -57,6 +57,7 @@ import { connectLinkHash, postTooLong, type Posted } from "./social";
 import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, UNIPILE_NETWORKS, UNIPILE_PRICE, type UnipileNetwork } from "./unipile-price";
 import { forgetSocialAccountData } from "./social-retention";
 import { companyDo } from "../../platform/company-region";
+import { hmac } from "../../platform/hmac";
 export { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, UNIPILE_NETWORKS, type UnipileNetwork };
 export const isUnipileNetwork = (v: unknown): v is UnipileNetwork => UNIPILE_NETWORKS.includes(v as UnipileNetwork);
 /** Unipile's name for each (its account type and hosted sign-in provider) */
@@ -353,8 +354,7 @@ export async function acceptUnipile(
 
 /** The notify URL's signature for one account key (HMAC with UNIPILE_WEBHOOK_SECRET) */
 export async function notifySignature(env: Pick<Env, "UNIPILE_WEBHOOK_SECRET">, key: string): Promise<string> {
-  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(env.UNIPILE_WEBHOOK_SECRET || "")), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`unipile-notify:${key}`))));
+  return b64url(await hmac(String(env.UNIPILE_WEBHOOK_SECRET || ""), `unipile-notify:${key}`));
 }
 export const UNIPILE_HOOK_PATH = "/webhooks/unipile";
 export const UNIPILE_NOTIFY_PATH = "/webhooks/unipile/notify/";

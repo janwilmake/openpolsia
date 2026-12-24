@@ -45,7 +45,7 @@ import { daysToEmail, ideasForAnswer, ideasStatus, lastIdeas, nextMorning } from
 import { ideasFunnelSection } from "../src/platform/pages/admin-metrics";
 import { newText } from "../src/platform/ideas/replies";
 import { isStop } from "../src/platform/ideas/stop-words";
-import { htmlToText } from "../src/capabilities/email/inbound-mail";
+import { htmlToText } from "../src/capabilities/email/html-text";
 import { BV_ALL_FROM } from "../src/platform/entity";
 import { fileObjects } from "./file-index-fakes";
 

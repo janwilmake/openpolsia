@@ -33,7 +33,7 @@
 // or the zone itself. Another company (of another account) can't connect
 // an address in a zone with a catch-all (connectDomain, catchallBlocks).
 // Owners and admins only (assignDomain, the domain page's admin routes);
-// an own domain's plan rule (ELIGIBLE_SQL); catch-all traffic is metered
+// the company must exist (COMPANY_EXISTS_SQL); catch-all traffic is metered
 // like any app request (app-edge.ts).
 //
 // Token permissions per account: Zone Read, DNS Edit, Workers Routes Edit
@@ -44,10 +44,12 @@ import { getDomain } from "tldts";
 import type { Env } from "../../platform/types";
 import { reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
-import { ELIGIBLE_SQL, normalizeHostname, wildcardOwner } from "./domains";
+import { COMPANY_EXISTS_SQL, NO_SUCH_COMPANY, normalizeHostname, wildcardOwner } from "./domains";
 import { CNAME_TARGET } from "./domain-guide";
 import { OWNED_SQL, beforeMigration } from "./host-routes";
 import { EDGE_SCRIPT, EDGE_WORKER_SOURCE } from "./edge-forward";
+import { cfRequest, loggedPath } from "./cf-api";
+import { addRecord, deleteRecord, getRecord, listAllRecords, patchRecord, type ZoneCall } from "./zone-records";
 
 export type EdgeAccount = "registrar" | "platform";
 export const EDGE_ACCOUNTS: EdgeAccount[] = ["registrar", "platform"];
@@ -59,7 +61,6 @@ const RESYNC_MS = 60 * 60_000;
 /** The "*" record we make: no origin, the Worker answers (Cloudflare's documented "originless" address) */
 const ORIGINLESS = "100::";
 const COMMENT = "Firmkit catch-all";
-const API = "https://api.cloudflare.com/client/v4";
 
 export interface CatchallRow {
   zone: string;
@@ -105,33 +106,28 @@ export function permissionFor(method: string, path: string): string {
  *  logged or put in an error. A 403 (or Cloudflare's auth error codes)
  *  says which permission is missing. */
 async function cf<T>(which: EdgeAccount, token: string, method: string, path: string, body?: unknown | FormData): Promise<Cf<T>> {
-  try {
-    const form = typeof FormData !== "undefined" && body instanceof FormData;
-    const res = await fetch(API + path, {
-      method,
-      headers: form ? { Authorization: `Bearer ${token}` } : { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : form ? (body as FormData) : JSON.stringify(body)
-    });
-    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; result_info?: { total_pages?: number }; errors?: { code?: number; message?: string }[] } | null;
-    if (res.ok && data?.success) return { ok: true, result: data.result as T, info: data.result_info ?? null };
-    const err = data?.errors?.[0];
-    const denied = res.status === 403 || err?.code === 10000 || err?.code === 9109;
-    console.log("catch-all cloudflare error", which, method, path.split("?")[0].replace(/[0-9a-f]{32}/g, ":id"), res.status, err?.code);
-    return {
-      ok: false,
-      status: res.status,
-      denied,
-      error: denied
-        ? `The ${which} account's Cloudflare token lacks "${permissionFor(method, path)}" (Cloudflare answered ${res.status}${err?.code ? `, code ${err.code}` : ""}).`
-        : `Cloudflare: ${String(err?.message || res.status).slice(0, 200)}`
-    };
-  } catch (e) {
-    console.log("catch-all cloudflare request failed", which, method, String(e).slice(0, 120));
+  const r = await cfRequest<T>(token, method, path, body);
+  if (!r.reached) {
+    console.log("catch-all cloudflare request failed", which, method, String(r.thrown).slice(0, 120));
     return { ok: false, status: 0, denied: false, error: "Couldn't reach Cloudflare." };
   }
+  if (r.ok) return { ok: true, result: r.data!.result as T, info: r.data!.result_info ?? null };
+  const err = r.data?.errors?.[0];
+  const denied = r.status === 403 || err?.code === 10000 || err?.code === 9109;
+  console.log("catch-all cloudflare error", which, method, loggedPath(path), r.status, err?.code);
+  return {
+    ok: false,
+    status: r.status,
+    denied,
+    error: denied
+      ? `The ${which} account's Cloudflare token lacks "${permissionFor(method, path)}" (Cloudflare answered ${r.status}${err?.code ? `, code ${err.code}` : ""}).`
+      : `Cloudflare: ${String(err?.message || r.status).slice(0, 200)}`
+  };
 }
+/** One account's call, for zone-records.ts */
+const edge = <T>(which: EdgeAccount, token: string): ZoneCall<Cf<T>> => (method, path, body) => cf<T>(which, token, method, path, body);
 /** For the records of connected hostnames in our zones (domain-reach.ts) */
-export { cf as edgeCall, findZone as edgeZone, listRoutes as edgeRoutes };
+export { cf as edgeCall, edge as edgeZoneCall, findZone as edgeZone, listRoutes as edgeRoutes };
 
 export interface DnsRec {
   id: string;
@@ -147,14 +143,8 @@ interface RouteRec {
 }
 
 async function listRecords(which: EdgeAccount, token: string, zoneId: string): Promise<Cf<DnsRec[]>> {
-  const all: DnsRec[] = [];
-  for (let page = 1; page <= 50; page++) {
-    const r = await cf<DnsRec[]>(which, token, "GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?per_page=100&page=${page}`);
-    if (!r.ok) return r;
-    all.push(...(r.result || []));
-    if (!r.info?.total_pages || page >= r.info.total_pages || !(r.result || []).length) break;
-  }
-  return { ok: true, result: all };
+  const r = await listAllRecords<DnsRec, Cf<DnsRec[]>>(edge<DnsRec[]>(which, token), zoneId);
+  return r.ok ? { ok: true, result: r.records } : r.refused;
 }
 
 async function listRoutes(which: EdgeAccount, token: string, zoneId: string): Promise<Cf<RouteRec[]>> {
@@ -325,11 +315,11 @@ export async function setCatchall(env: Env, companyId: string, input: unknown, a
   try {
     const r = await env.DB.prepare(
       `INSERT INTO domain_catchall (zone, company_id, app_name, env, account, zone_id, state, created_by, created_at, updated_at)
-       SELECT ?1, ?2, ?3, 'production', ?4, ?5, 'pending', ?6, ?7, ?7 WHERE ${ELIGIBLE_SQL}`
+       SELECT ?1, ?2, ?3, 'production', ?4, ?5, 'pending', ?6, ?7, ?7 WHERE ${COMPANY_EXISTS_SQL}`
     )
       .bind(zone, companyId, app, owner.account, zoneId, opts.actor || null, now)
       .run();
-    if (!r.meta.changes) return { ok: false, error: "No such company.", status: 403 };
+    if (!r.meta.changes) return { ok: false, error: NO_SUCH_COMPANY, status: 403 };
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     throw e;
@@ -454,15 +444,15 @@ export async function syncCatchall(env: Env, row: CatchallRow): Promise<Sync> {
   // The "*" record
   if (!ours && !proxiedStar) {
     if (toUs) {
-      const p = await cf(which, acct.token, "PATCH", `/zones/${encodeURIComponent(row.zone_id)}/dns_records/${encodeURIComponent(toUs.id)}`, { proxied: true });
+      const p = await patchRecord(edge(which, acct.token), row.zone_id, toUs.id, { proxied: true });
       if (!p.ok) return fail(p.error, true);
-      undo.push(() => cf(which, acct.token, "PATCH", `/zones/${encodeURIComponent(row.zone_id)}/dns_records/${encodeURIComponent(toUs.id)}`, { proxied: false }));
+      undo.push(() => patchRecord(edge(which, acct.token), row.zone_id, toUs.id, { proxied: false }));
       const k = await keep("dns_proxied_id", toUs.id);
       if (k) return k;
     } else {
-      const made = await cf<{ id: string }>(which, acct.token, "POST", `/zones/${encodeURIComponent(row.zone_id)}/dns_records`, { type: "AAAA", name: star, content: ORIGINLESS, proxied: true, ttl: 1, comment: COMMENT });
+      const made = await addRecord(edge<{ id: string }>(which, acct.token), row.zone_id, { type: "AAAA", name: star, content: ORIGINLESS, proxied: true, ttl: 1, comment: COMMENT });
       if (!made.ok) return fail(made.error, true);
-      undo.push(() => cf(which, acct.token, "DELETE", `/zones/${encodeURIComponent(row.zone_id)}/dns_records/${encodeURIComponent(made.result.id)}`));
+      undo.push(() => deleteRecord(edge(which, acct.token), row.zone_id, made.result.id));
       const k = await keep("dns_record_id", made.result.id);
       if (k) return k;
     }
@@ -511,16 +501,16 @@ export async function cleanupCatchall(env: Env, given: CatchallRow): Promise<{ o
   }
   await env.DB.prepare(`UPDATE domain_catchall SET skip_routes = ? WHERE zone = ?`).bind(JSON.stringify(skip), row.zone).run();
   if (row.dns_record_id) {
-    const r = await cf(which, acct.token, "DELETE", `/zones/${z}/dns_records/${encodeURIComponent(row.dns_record_id)}`);
+    const r = await deleteRecord(edge(which, acct.token), row.zone_id, row.dns_record_id);
     if (gone(r)) await env.DB.prepare(`UPDATE domain_catchall SET dns_record_id = NULL WHERE zone = ?`).bind(row.zone).run();
     else errors.push((r as { error: string }).error);
   }
   if (row.dns_proxied_id) {
     // Back to DNS only, if it is still the CNAME to us we made proxied
-    const rec = await cf<DnsRec>(which, acct.token, "GET", `/zones/${z}/dns_records/${encodeURIComponent(row.dns_proxied_id)}`);
+    const rec = await getRecord(edge<DnsRec>(which, acct.token), row.zone_id, row.dns_proxied_id);
     const same =
       rec.ok && rec.result.type === "CNAME" && rec.result.proxied && rec.result.name.toLowerCase() === catchallName(row.zone) && rec.result.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET;
-    const r = same ? await cf(which, acct.token, "PATCH", `/zones/${z}/dns_records/${encodeURIComponent(row.dns_proxied_id)}`, { proxied: false }) : rec;
+    const r = same ? await patchRecord(edge(which, acct.token), row.zone_id, row.dns_proxied_id, { proxied: false }) : rec;
     if (gone(r)) await env.DB.prepare(`UPDATE domain_catchall SET dns_proxied_id = NULL WHERE zone = ?`).bind(row.zone).run();
     else errors.push((r as { error: string }).error);
   }

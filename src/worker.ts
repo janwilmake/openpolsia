@@ -1,6 +1,6 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { sendConnectReminders } from "./platform/connect-reminder";
-import { refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
+import { CatalogShrunk, refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
 import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
@@ -98,7 +98,7 @@ import { renderPricePage } from "./platform/pages/price-pages";
 import { feeOverRateAlert } from "./capabilities/payments/fee";
 import { missingFees } from "./capabilities/payments/fee-missing";
 import { reconcileUsage } from "./platform/usage-reconcile";
-import { alertAdmins } from "./platform/owner-alert";
+import { alertOwner } from "./platform/owner-alert";
 import { escapeHtml } from "./platform/types";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
 import { recordAudit } from "./platform/audit";
@@ -364,7 +364,14 @@ const worker = {
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
       // The models apps' env.AI can call, with their prices: Cloudflare's catalog (app-ai-catalog.ts)
-      ctx.waitUntil(refreshAiCatalog(env).then((m) => console.log("ai catalog", m.length)).catch((e) => console.log("ai catalog failed", String(e).slice(0, 120))));
+      ctx.waitUntil(
+        refreshAiCatalog(env)
+          .then((m) => console.log("ai catalog", m.length))
+          .catch((e) => {
+            console.log("ai catalog failed", String(e).slice(0, 120));
+            if (e instanceof CatalogShrunk) return alertOwner(env, null, e.subject, e.html);
+          })
+      );
       // Data read from social networks past its 30 days (social-retention.ts: messages, numbers, quotes in answer cards): also where nothing new came
       ctx.waitUntil(pruneSocialInboxes(env).catch((e) => console.log("social inbox prune failed", String(e).slice(0, 120))));
       // The public pages that changed: their <lastmod>, and IndexNow hears
@@ -397,7 +404,7 @@ const worker = {
             if (r.ok) return;
             console.log("usage reconcile failed", String(r.error).slice(0, 200));
             const ids = (r.failedCompanies || []).slice(0, 10).map((id) => escapeHtml(id)).join(", ");
-            await alertAdmins(env, `Usage check ${r.partial ? "partial" : "failed"}: wallets pause after 3 days of this`, `<p>${escapeHtml(String(r.error || "no error given").slice(0, 300))}</p>${ids ? `<p>Not told: ${ids}</p>` : ""}<p>Runs and drift: /admin/metrics. Rerun: POST /admin/api/usage/reconcile.</p>`);
+            await alertOwner(env, null, `Usage check ${r.partial ? "partial" : "failed"}: wallets pause after 3 days of this`, `<p>${escapeHtml(String(r.error || "no error given").slice(0, 300))}</p>${ids ? `<p>Not told: ${ids}</p>` : ""}<p>Runs and drift: /admin/metrics. Rerun: POST /admin/api/usage/reconcile.</p>`);
           })
           .catch((e) => console.log("usage reconcile alert failed", String(e).slice(0, 120)))
       );

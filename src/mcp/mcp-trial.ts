@@ -47,6 +47,7 @@ import { TRIAL_CLIENT_ID, TRIAL_EMAIL_DOMAIN } from "./trial-rules";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
 import { companyDo } from "../platform/company-region";
+import { hmac } from "../platform/hmac";
 
 export { TRIAL_CLIENT_ID, TRIAL_EMAIL_DOMAIN, TRIAL_TOOLS, TRIAL_UPDATE_COMPANY_ARGS, trialArgsProblem } from "./trial-rules";
 
@@ -116,16 +117,15 @@ export async function trialGrantUsable(env: Pick<Env, "DB">, grant: { id: string
 
 // ---------- The claim link ----------
 
-async function hmac(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data))));
+async function mac(secret: string, data: string): Promise<string> {
+  return b64url(await hmac(secret, data));
 }
 const CLAIM_TOKEN = /^([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
 
 /** The claim token of a trial: its id and an HMAC of it, so the link can be
  *  shown again (claimLink, whoami) without storing it. */
 export async function claimToken(env: Pick<Env, "BETTER_AUTH_SECRET">, trialId: string): Promise<string> {
-  return `${trialId}.${await hmac(env.BETTER_AUTH_SECRET, "agent-trial-claim\n" + trialId)}`;
+  return `${trialId}.${await mac(env.BETTER_AUTH_SECRET, "agent-trial-claim\n" + trialId)}`;
 }
 export const claimUrlOf = async (env: Pick<Env, "BETTER_AUTH_SECRET">, origin: string, trialId: string) => origin + CLAIM_PATH + (await claimToken(env, trialId));
 

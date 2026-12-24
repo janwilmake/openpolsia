@@ -4,7 +4,8 @@
 // website's records): those say what was true once, and go along when a new
 // owner copies the old DNS. A code asked for after the domain changed hands
 // can only be put there by who has it now.
-import { edgeAccount, edgeCall, zoneOwner } from "../capabilities/domains/domain-catchall";
+import { edgeAccount, edgeZoneCall, zoneOwner } from "../capabilities/domains/domain-catchall";
+import { addRecord, deleteRecord } from "../capabilities/domains/zone-records";
 import type { Env } from "./types";
 
 export interface DomainCode {
@@ -73,7 +74,7 @@ export async function putCode(env: Env, companyId: string, domain: string, c: Do
     const acct = owner && owner.companyId === companyId && owner.zoneId ? edgeAccount(env, owner.account) : null;
     if (!owner || !acct) return null;
     const rec = codeRecord(domain, c);
-    const r = await edgeCall<{ id: string }>(owner.account, acct.token, "POST", `/zones/${encodeURIComponent(owner.zoneId!)}/dns_records`, { type: "TXT", name: rec.name, content: `"${rec.value}"`, ttl: 60, comment: "Claude team" });
+    const r = await addRecord(edgeZoneCall<{ id: string }>(owner.account, acct.token), owner.zoneId!, { type: "TXT", name: rec.name, content: `"${rec.value}"`, ttl: 60, comment: "Claude team" });
     return r.ok && r.result?.id ? { account: owner.account, zone: owner.zoneId!, id: r.result.id } : null;
   } catch (e) {
     console.error("domain code not put in our DNS", String((e as Error)?.message || e).slice(0, 120));
@@ -84,5 +85,5 @@ export async function putCode(env: Env, companyId: string, domain: string, c: Do
 /** A code we put there that isn't needed any more (best effort) */
 export async function dropCode(env: Env, ours: DomainCode["ours"]): Promise<void> {
   const acct = ours ? edgeAccount(env, ours.account) : null;
-  if (ours && acct) await edgeCall(ours.account, acct.token, "DELETE", `/zones/${encodeURIComponent(ours.zone)}/dns_records/${encodeURIComponent(ours.id)}`).catch(() => null);
+  if (ours && acct) await deleteRecord(edgeZoneCall(ours.account, acct.token), ours.zone, ours.id).catch(() => null);
 }

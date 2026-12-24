@@ -31,7 +31,9 @@ import type { Env } from "../../platform/types";
 import { hostBlockReason } from "../../platform/net-guard";
 import { CNAME_TARGET, isCloudflareIp } from "./domain-guide";
 import { getCustomHostname } from "./domains";
-import { edgeAccount, edgeCall, edgeZone, zoneOwner, type DnsRec } from "./domain-catchall";
+import { doh } from "./domain-dns";
+import { edgeAccount, edgeZone, edgeZoneCall, zoneOwner, type DnsRec } from "./domain-catchall";
+import { recordsNamed } from "./zone-records";
 import type { AddressState } from "./domain-progress";
 
 export interface DnsAnswer {
@@ -164,27 +166,17 @@ const TIMEOUT_MS = 5000;
 const BUDGET_MS = 15_000;
 const CACHE_MS = 30_000;
 const TYPES = { A: 1, CNAME: 5, AAAA: 28 } as const;
-const RESOLVERS = { cloudflare: "https://cloudflare-dns.com/dns-query", google: "https://dns.google/resolve" } as const;
 const clean = (s: string) => String(s || "").trim().toLowerCase().replace(/\.$/, "");
 
-async function ask(name: string, type: "A" | "AAAA", resolver: keyof typeof RESOLVERS) {
-  const res = await fetch(`${RESOLVERS[resolver]}?name=${encodeURIComponent(name)}&type=${type}`, { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!res.ok) return null;
-  return (await res.json()) as { Status?: number; Answer?: { name?: string; type?: number; data?: string; TTL?: number }[] };
-}
-
-async function lookup(name: string, resolver: keyof typeof RESOLVERS): Promise<DnsAnswer | null> {
-  try {
-    const [a, aaaa] = await Promise.all([ask(name, "A", resolver), ask(name, "AAAA", resolver)]);
-    if (!a && !aaaa) return null;
-    const all = [...(a?.Answer || []), ...(aaaa?.Answer || [])].filter((x) => typeof x.data === "string" && typeof x.type === "number").slice(0, 50);
-    const cname = all.find((x) => x.type === TYPES.CNAME && clean(x.name || "") === name);
-    const ips = (t: number) => [...new Set(all.filter((x) => x.type === t).map((x) => clean(x.data!)))].filter((x) => /^[0-9a-f:.]{2,45}$/.test(x)).slice(0, 8);
-    const ttls = all.map((x) => x.TTL).filter((x): x is number => typeof x === "number");
-    return { cname: cname ? clean(cname.data!).slice(0, 253) : null, a: ips(TYPES.A), aaaa: ips(TYPES.AAAA), ttl: ttls.length ? Math.max(...ttls) : null, servfail: a?.Status === 2 && aaaa?.Status === 2 };
-  } catch {
-    return null;
-  }
+async function lookup(name: string, resolver: "cloudflare" | "google"): Promise<DnsAnswer | null> {
+  const ask = (type: "A" | "AAAA") => doh(name, type, resolver === "cloudflare" ? "cf" : "google", { timeoutMs: TIMEOUT_MS });
+  const [a, aaaa] = await Promise.all([ask("A"), ask("AAAA")]);
+  if (!a && !aaaa) return null;
+  const all = [...(a?.answers || []), ...(aaaa?.answers || [])].slice(0, 50);
+  const cname = all.find((x) => x.type === TYPES.CNAME && x.name === name);
+  const ips = (t: number) => [...new Set(all.filter((x) => x.type === t).map((x) => clean(x.data)))].filter((x) => /^[0-9a-f:.]{2,45}$/.test(x)).slice(0, 8);
+  const ttls = all.map((x) => x.ttl).filter((x): x is number => typeof x === "number");
+  return { cname: cname ? clean(cname.data).slice(0, 253) : null, a: ips(TYPES.A), aaaa: ips(TYPES.AAAA), ttl: ttls.length ? Math.max(...ttls) : null, servfail: a?.status === 2 && aaaa?.status === 2 };
 }
 
 /** GET https://host/ without following, up to 5 hops. */
@@ -239,7 +231,7 @@ async function zoneRecords(env: Env, companyId: string, zone: string, names: str
   const out = new Map<string, string[]>();
   await Promise.all(
     names.map(async (n) => {
-      const r = await edgeCall<DnsRec[]>(owner.account, acct.token, "GET", `/zones/${encodeURIComponent(zoneId!)}/dns_records?name=${encodeURIComponent(n)}&per_page=20`);
+      const r = await recordsNamed(edgeZoneCall<DnsRec[]>(owner.account, acct.token), zoneId!, n, 20);
       if (r.ok) out.set(n, (r.result || []).filter((x) => ["A", "AAAA", "CNAME"].includes(x.type)).map((x) => `${x.type} ${clean(x.content)}`));
     })
   );

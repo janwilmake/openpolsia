@@ -30,6 +30,7 @@ import { payLifts } from "../../platform/paid-limits";
 import { findAsset, inDir, notFoundAsset, isNavigation, workerFirst, type AssetsBinding, type AppAssetsProps, type AssetsSetting } from "./app-assets";
 import type { BlockRule } from "./app-traffic";
 import type { CompanyRegion } from "../../platform/company-region";
+import { hmac } from "../../platform/hmac";
 
 export type AppEnv = "preview" | "production";
 export type Tier = "free" | "paid";
@@ -293,8 +294,7 @@ export const TRIAL_NONCE_MS = 60 * 60_000;
 const TRIAL_CONTINUE_BODY_MAX = 4000;
 
 async function trialHmac(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data))));
+  return b64url(await hmac(secret, data));
 }
 
 /** The interstitial's nonce for this preview host: the time it was made and

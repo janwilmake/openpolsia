@@ -37,6 +37,7 @@ import { readCapped } from "../../platform/net-guard";
 import { timingSafeEqual } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { accountByKey, type AccountRow } from "./social";
+import { hmac } from "../../platform/hmac";
 
 export const META_WEBHOOK_PATH = META_PATH + "webhook";
 /** Meta's standard messaging window: a DM only this long after their last message */
@@ -76,8 +77,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 type Secret = "meta" | "threads";
 
 async function hmacHex(secret: string, raw: Uint8Array<ArrayBuffer>): Promise<string> {
-  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, raw));
+  const sig = await hmac(secret, raw);
   return [...sig].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 

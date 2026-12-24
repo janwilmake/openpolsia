@@ -23,7 +23,7 @@
 //   whenever it is loaded, launches never wait for it, and an admin gets a
 //   daily "OFAC list stale" email while it is older than OFAC_FRESH_DAYS.
 import type { Env } from "../../platform/types";
-import { alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 import { getIdentity } from "../../platform/company-identity";
 import { bvStripe, type BalanceEnv } from "./ads-balance";
 import { bannedReason, recordKey } from "./ads-risk";
@@ -123,7 +123,7 @@ export async function kycEvent(env: BalanceEnv & Partial<Pick<Env, "ADMIN_EMAILS
   if (review) {
     // A person looks at the document and selfie at Stripe (kept until they decide: admin kyc-decide redacts then)
     if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
-      await sendOwnerEmail(env as any, "Ads: an identity check to review", `<p>An identity check for ads needs a person: ${escape(review)} (user ${escape(userId)}, Stripe Identity session ${escape(session.id)}). Decide in the admin (kyc-decide).</p>`).catch(() => {});
+      await alertOwner(env as any, null, "Ads: an identity check to review", `<p>An identity check for ads needs a person: ${escape(review)} (user ${escape(userId)}, Stripe Identity session ${escape(session.id)}). Decide in the admin (kyc-decide).</p>`).catch(() => {});
     return;
   }
   await redactKyc(env, session.id);
@@ -564,7 +564,7 @@ export async function screenFounder(env: Pick<Env, "DB"> & Partial<Pick<Env, "AD
         .bind(nowIso(now), userId)
         .run();
       if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
-        await sendOwnerEmail(env as any, "Ads: a possible sanctions match to review", `<p>A screening found a possible match: <b>${escape(n)}</b> against <b>${escape(matched)}</b> (user ${escape(userId)}). The founder's ads are paused and their money frozen. Decide in the admin (ads sanctions).</p>`).catch(() => {});
+        await alertOwner(env as any, null, "Ads: a possible sanctions match to review", `<p>A screening found a possible match: <b>${escape(n)}</b> against <b>${escape(matched)}</b> (user ${escape(userId)}). The founder's ads are paused and their money frozen. Decide in the admin (ads sanctions).</p>`).catch(() => {});
       return { ok: false, why: "A sanctions check needs a person's review: the ads are paused meanwhile.", hit: true };
     }
   }

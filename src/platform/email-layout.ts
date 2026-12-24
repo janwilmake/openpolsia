@@ -133,7 +133,7 @@ export function emailLayout(o: EmailLayout): LaidOutHtml {
 }
 
 /** True for HTML made by emailLayout (for the checks). */
-export const isLaidOut = (html: unknown): boolean => typeof html === "string" && html.startsWith("<!doctype html>") && html.includes(`${LAYOUT_MARK}="1"`);
+export const isLaidOut = (html: unknown): html is LaidOutHtml => typeof html === "string" && html.startsWith("<!doctype html>") && html.includes(`${LAYOUT_MARK}="1"`);
 
 /** An address in an email's text and what the HTML shows instead: the words
  *  are the link. Only our code writes these: an address that isn't in the

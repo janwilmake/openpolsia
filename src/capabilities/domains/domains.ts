@@ -38,6 +38,7 @@ import { ADDED_BY_APP, ADDED_BY_APP_OFF, FOUNDER_ROW, normalizeHostname, targetO
 import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
 import { beforeMigration } from "./host-routes";
+import { cfRequest } from "./cf-api";
 
 export { FOUNDER_ROW, MAX_HOSTNAME_LENGTH, isPlatformHost, isServable, normalizeHostname, targetOf } from "./hostname";
 
@@ -187,26 +188,17 @@ type CfResult<T> = { ok: true; result: T } | { ok: false; error: string; httpSta
 
 async function cf<T>(env: Env, method: string, path: string, body?: unknown): Promise<CfResult<T>> {
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", httpStatus: 0 };
-  try {
-    const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${env.CF_ZONE_ID}/custom_hostnames${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${env.CF_SAAS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string }[] } | null;
-    if (!res.ok || !data?.success) {
-      const err = data?.errors?.[0];
-      console.log("cloudflare custom hostname error", method, res.status, err?.code);
-      return { ok: false, error: err?.message || `Cloudflare returned ${res.status}`, httpStatus: res.status };
-    }
-    return { ok: true, result: data.result as T };
-  } catch (e) {
-    console.log("cloudflare custom hostname request failed", method, String(e).slice(0, 120));
+  const r = await cfRequest<T>(env.CF_SAAS_TOKEN!, method, `/zones/${env.CF_ZONE_ID}/custom_hostnames${path}`, body);
+  if (!r.reached) {
+    console.log("cloudflare custom hostname request failed", method, String(r.thrown).slice(0, 120));
     return { ok: false, error: "Couldn't reach Cloudflare, please try again.", httpStatus: 0 };
   }
+  if (!r.ok) {
+    const err = r.data?.errors?.[0];
+    console.log("cloudflare custom hostname error", method, r.status, err?.code);
+    return { ok: false, error: err?.message || `Cloudflare returned ${r.status}`, httpStatus: r.status };
+  }
+  return { ok: true, result: r.data!.result as T };
 }
 
 export function isNotFound(r: { ok: false; error: string; httpStatus: number }): boolean {
@@ -654,11 +646,11 @@ export async function removeCompanyDomains(env: Env, companyId: string, force = 
  *  addresses: www and preview) */
 export const DOMAIN_CONNECTS_PER_DAY = 20;
 
-/** SQL: company ?2 may have an own domain (pricing v3, pricing.ts: every
- *  company), checked again inside the INSERT. */
-export const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?2)`;
-
-const NOT_ELIGIBLE = "No such company.";
+/** SQL: company ?2 exists, checked inside the INSERT of a domain, catch-all,
+ *  "*" or DNS move row (every company may have them: pricing v3). */
+export const COMPANY_EXISTS_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?2)`;
+/** The answer when it doesn't (403) */
+export const NO_SUCH_COMPANY = "No such company.";
 
 /**
  * Connect a hostname to one app environment of the company, next to the
@@ -782,7 +774,7 @@ export async function connectDomain(
       `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at, move, is_primary)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8,
          CASE WHEN EXISTS (SELECT 1 FROM custom_domain WHERE company_id = ?2 AND app_name = ?3 AND env = ?4 AND is_primary = 1) THEN NULL ELSE 1 END
-       WHERE ${ELIGIBLE_SQL}`
+       WHERE ${COMPANY_EXISTS_SQL}`
     ).bind(hostname, companyId, target.app, target.env, old?.token || newToken(), verifiedAt, now, opts.move ? MOVE_WAITING : null);
     const results = await env.DB.batch([
       ...(primary
@@ -792,7 +784,7 @@ export async function connectDomain(
     ]);
     if (!results[results.length - 1].meta.changes) {
       if (primary) await promotePrimary(env.DB, companyId, target);
-      return { ok: false, error: NOT_ELIGIBLE, status: 403 };
+      return { ok: false, error: NO_SUCH_COMPANY, status: 403 };
     }
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) {

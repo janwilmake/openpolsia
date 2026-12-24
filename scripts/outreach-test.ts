@@ -57,7 +57,8 @@ import { handleOutboundEvent, parseAppEmail } from "../src/capabilities/email/ap
 import { CARD_TABLE_SQL, decideCard, draftReply, editCard, isAutomatedEmail, tellOutreachCards } from "../src/platform/cards";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { companyAddress } from "../src/platform/hosts";
-import { fromAuthenticated, handleInboundMail, htmlToText, type InboundMail } from "../src/capabilities/email/inbound-mail";
+import { fromAuthenticated, handleInboundMail, type InboundMail } from "../src/capabilities/email/inbound-mail";
+import { htmlToText } from "../src/capabilities/email/html-text";
 
 let passed = 0;
 let failed = 0;
