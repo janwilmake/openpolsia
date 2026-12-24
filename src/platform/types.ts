@@ -139,9 +139,6 @@ export interface Env {
   /** "on": iDEAL, Bancontact and the like are requested for live accounts
    *  too (stripe-local-methods.ts); else only in test mode */
   LOCAL_METHODS_LIVE?: string;
-  /** How many new sign-ups a day may choose "Jan builds it for me"
-   *  (start-build.ts; Jan: 3); "0" or unset: off, it isn't offered */
-  JAN_BUILDS_PER_DAY?: string;
   /** The waiting list (waitlist.ts): someone without a company or a
    *  connected AI is on it, and the marketing pages don't offer to start
    *  alone. "off": over, they go through /start again */
@@ -158,9 +155,8 @@ export interface Env {
   /** Pricing v3's billing part (pricing.ts): the combined notice's date */
   PRICING_V3_BILLING_FROM?: string;
   /** From when (ISO time, UTC) app versions from before roles were recorded
-   *  are judged by the company's history (app-trust.ts; the admin's dry
-   *  run first: /admin/api/app-trust/dry-run); unset or empty: they keep
-   *  their secrets as before */
+   *  are judged by the company's history (app-trust.ts); unset or empty:
+   *  they keep their secrets as before */
   APP_TRUST_FROM?: string;
   /** From when (ISO time, UTC) a company's owner may let their Claude
    *  organisation's people in without a sign-in here (Claude's auto-connect:

@@ -29,22 +29,19 @@ export interface AppCaller {
 }
 
 /** `who`: the run that uses the tools (the chat, or a task), recorded with
- *  app script runs. filesOnly: deployApp takes no code (Jan's build). seen:
- *  promoteApp only puts this preview version live (start-build.ts putLive) */
-export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined, filesOnly?: boolean, seen?: string, caller?: AppCaller) {
+ *  app script runs. */
+export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined, caller?: AppCaller) {
   const changed = () => onDataChange?.("app");
   const by = (): PutBy => {
     const role = caller?.role() ?? "owner";
     return { role, who: role === "owner" ? null : (caller?.who() ?? null) };
   };
   // Going live and live data: an admin or the owner (tool-roles.ts), and an
-  // app with a live Stripe rule only the owner. Jan's "Put live" (seen,
-  // start-build.ts) is the one member's promote: the founder asked by
-  // email, and what a member puts live gets no secrets (apps.ts trusted)
+  // app with a live Stripe rule only the owner
   const refused = async (name: string, args: Record<string, unknown>): Promise<string | null> => {
     const role = by().role;
     const need = toolRole(name, args);
-    if (need !== "self" && !atLeast(role, need) && !(name === "promoteApp" && seen !== undefined)) {
+    if (need !== "self" && !atLeast(role, need)) {
       return `${name} puts live code or data in place: that needs ${need === "owner" ? "the owner" : "an admin or the owner"}. You work as ${role === "admin" ? "an admin" : "a member"}: deploy to the preview (deployApp), test it, and ask an admin or the owner to put it live.`;
     }
     return role !== "owner" && caller ? caller.ruleBlock(name, args) : null;
@@ -65,7 +62,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         const no = goLive ? await refused("deployApp", { app: name, goLive }) : null;
         if (no) return { error: no };
         await apps.settleTrust();
-        const out = await apps.deploy({ name, folder, goLive, filesOnly, by: by() }, slug());
+        const out = await apps.deploy({ name, folder, goLive, by: by() }, slug());
         if (!out.error) changed();
         // "source": "public": the live version's commit and signed statement (app-provenance.ts)
         return goLive && out.live ? { ...out, ...(await apps.sourceSettled(name)) } : out;
@@ -109,7 +106,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.settleTrust();
         // The owner's account secrets read now: promote checks the version's secrets
         await apps.accountSecrets();
-        const out = apps.promote(name, slug(), seen, by());
+        const out = apps.promote(name, slug(), by());
         if (!out.error) changed();
         // "source": "public": the live version's commit and signed statement (app-provenance.ts)
         return out.live ? { ...out, ...(await apps.sourceSettled(name)) } : out;

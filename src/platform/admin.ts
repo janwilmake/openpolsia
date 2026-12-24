@@ -21,7 +21,6 @@
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import { cappedText } from "./capped-body";
 import { forgetAudit, recordAudit } from "./audit";
-import { fileTotalsBackfill, fileTotalsCheck } from "../capabilities/files/file-index-cold";
 import { reconcileFilesPages } from "../capabilities/files/files-cron";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
@@ -51,8 +50,7 @@ import { entryCounts, signupSources } from "./signup-source";
 import { sourceFunnel } from "./source-funnel";
 import { startFunnel } from "./start-flow";
 import { signupFunnel } from "./signup-funnel";
-import { trialFunnel } from "./trial-funnel";
-import { retentionReport, rollupFounderActivity } from "./retention";
+import { retentionReport } from "./retention";
 import { countryReport } from "./founder-country";
 import { gapReport } from "./business-fit";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilities/payments/stripe-connect";
@@ -68,10 +66,8 @@ import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { RUNTIMES, runtimeOrder } from "../capabilities/hosting/runtimes/index";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
-import { buildPreview, builderScript, markReady, putLive, startBuilds } from "./start-build";
 import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
 import { forgetSocialAccounts } from "../capabilities/social/social";
-import { backfillSocialData } from "../capabilities/social/social-retention";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { fieldCounts, waitlistForAdmin } from "./waitlist";
@@ -558,7 +554,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const rows = await onboardingRows(env.DB, await ourEmails(env)).catch(() => null);
     // The interview's pasted plan: on the page only; here whether there is one, its size and date
-    const lean = (r: OnboardingRow) => ({ ...r, firstPlan: r.firstPlan ? { summaryLength: r.firstPlan.summary.length, planLength: r.firstPlan.plan.length, at: r.firstPlan.at, source: r.firstPlan.source ?? null, text: "on the page" } : null });
+    const lean = (r: OnboardingRow) => ({ ...r, firstPlan: r.firstPlan ? { summaryLength: r.firstPlan.summary.length, planLength: r.firstPlan.plan.length, at: r.firstPlan.at, text: "on the page" } : null });
     return rows ? json({ people: rows.map((r) => lean(r.profile ? { ...r, profile: { ...r.profile, photo: r.profile.photo ? `${r.profile.photo.length} characters (on the page)` : null } } : r)) }) : json({ error: "Not available (migration 0172 not applied, or the query failed)." }, 503);
   }
   const profileMatch = path.match(/^\/admin\/api\/onboarding\/([A-Za-z0-9_-]{1,64})$/);
@@ -663,49 +659,11 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const all = await founders(env);
     return json(await signupFunnel(env.DB, new Map([...all].map(([id, f]) => [id, f.milestones])), days, Date.now(), await ourEmails(env)));
   }
-  // "Jan builds your first version": the companies Jan is in, each with its
-  // first message; POST <company id>/ready emails the founder, GET .../preview its address and version, POST .../live {version} puts that live, .../claude
-  // answers with the script that starts Claude on it (start-build.ts). It
-  // holds a token: shown once, not logged
-  if (path === "/admin/api/start-builds" && method === "GET") {
-    await audit(env, actor, request);
-    return json(await startBuilds(env.DB));
-  }
-  const buildReady = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/ready$/);
-  if (buildReady && method === "POST") {
-    await audit(env, actor, request, buildReady[1]);
-    const r = await markReady(env, buildReady[1]);
-    return "error" in r ? json({ error: r.error }, 409) : json(r);
-  }
-  const buildSeen = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/preview$/);
-  if (buildSeen && method === "GET") {
-    await audit(env, actor, request, buildSeen[1]);
-    const r = await buildPreview(env, buildSeen[1]);
-    return "error" in r ? json({ error: r.error }, 409) : json(r);
-  }
-  const buildLive = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/live$/);
-  if (buildLive && method === "POST") {
-    await audit(env, actor, request, buildLive[1]);
-    const r = await putLive(env, buildLive[1], String(jsonObject(await request.text())?.version || ""));
-    return "error" in r ? json({ error: r.error }, 409) : json(r);
-  }
-  const buildClaude = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/claude$/);
-  if (buildClaude && method === "POST") {
-    await audit(env, actor, request, buildClaude[1]);
-    const r = await builderScript(env, buildClaude[1], issuerOf(env, url));
-    return "error" in r ? json({ error: r.error }, 409) : json(r);
-  }
   // The funnel per acquisition source, last 30 days (?days=1..90; source-funnel.ts)
   if (path === "/admin/api/source-funnel" && method === "GET") {
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
     return json(await sourceFunnel(env, { days }));
-  }
-  // The free -> trial -> paid funnel, last 30 days (?days=1..3650; trial-funnel.ts)
-  if (path === "/admin/api/trial-funnel" && method === "GET") {
-    await audit(env, actor, request);
-    const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 3650);
-    return json(await trialFunnel(env, { days }));
   }
   // Weekly active founders, cohorts and this week's founders (retention.ts)
   if (path === "/admin/api/retention" && method === "GET") {
@@ -724,107 +682,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 3650);
     return json(await gapReport(env.DB, { days }));
   }
-  // POST: roll the call log's complete days up into founder_activity_day
-  // (what the daily cron does; a day written again is replaced)
-  if (path === "/admin/api/retention/backfill" && method === "POST") {
-    await audit(env, actor, request);
-    return json(await rollupFounderActivity(env.DB));
-  }
-  // POST {after?, limit?}: each company's repo names and live apps to D1
-  // (company_repo, company_app: repo-index.ts) from its DO, for the DOs
-  // that haven't written theirs since (they do after any request). By id;
-  // "next" for the next page.
-  if (path === "/admin/api/repo-index/backfill" && method === "POST") {
-    await audit(env, actor, request);
-    const b = jsonObject(await request.text());
-    const after = typeof b?.after === "string" ? b.after : "";
-    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 200);
-    const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
-    const ids = (results || []).map((r) => r.id);
-    let repos = 0;
-    let apps = 0;
-    const failed: string[] = [];
-    for (const id of ids) {
-      try {
-        const stub = companyDo(env, id) as unknown as { repoIndexBackfill(): Promise<{ repos: number; apps?: number }> };
-        const out = await stub.repoIndexBackfill();
-        repos += out.repos;
-        apps += out.apps || 0;
-      } catch (e) {
-        failed.push(id);
-        console.error("repo index backfill failed", id, String(e).slice(0, 200));
-      }
-    }
-    return json({ companies: ids.length, repos, apps, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
-  }
-  // POST {apply?, after?, limit?}: data read from social networks, once
-  // after the deploy of the one rule (social-retention.ts): in each live
-  // company's object only what its connected accounts own stays (messages,
-  // numbers, quotes in answer cards), within 29 days. A dry run unless
-  // {"apply": true}: the same selection, counted per company, nothing
-  // changed. The daily cron reaches only companies with an account or inbox
-  // row; this reaches the rest. Idempotent. By id; "next" for the next page.
-  if (path === "/admin/api/social-retention/backfill" && method === "POST") {
-    const b = jsonObject(await request.text());
-    if (b?.apply !== undefined && typeof b.apply !== "boolean") return json({ error: "apply: true or false." }, 400);
-    if (b?.apply === true && b.dryRun !== undefined && b.dryRun !== false) return json({ error: "Either dryRun or apply, not both." }, 400);
-    const apply = b?.apply === true;
-    const after = typeof b?.after === "string" ? b.after : "";
-    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 200);
-    await audit(env, actor, request, null, { apply, after, limit });
-    const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string; slug: string | null }>();
-    const page = results || [];
-    return json({ dryRun: !apply, companies: page.length, ...(await backfillSocialData(env, page, apply)), next: page.length === limit ? page[page.length - 1].id : null });
-  }
-  // POST {after?, limit?}: each company's document "Business Profile"
-  // becomes FIRM.md (firm-md.ts), as its object does once on its own; for
-  // the companies nobody opened since. Idempotent. By id; "next" for the
-  // next page. both: a FIRM.md existed too (both kept as they are);
-  // olderCopies: companies with more documents titled "Business Profile"
-  // than the one renamed or kept (left as they are), and how many.
-  if (path === "/admin/api/firm-md/backfill" && method === "POST") {
-    await audit(env, actor, request);
-    const b = jsonObject(await request.text());
-    const after = typeof b?.after === "string" ? b.after : "";
-    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 200);
-    const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
-    const ids = (results || []).map((r) => r.id);
-    let renamed = 0;
-    const both: string[] = [];
-    const olderCopies: { id: string; count: number }[] = [];
-    const failed: string[] = [];
-    for (const id of ids) {
-      try {
-        const stub = companyDo(env, id) as unknown as { firmMdBackfill(): Promise<{ result: string; olderCopies: number }> };
-        const out = await stub.firmMdBackfill();
-        if (out.result === "renamed") renamed++;
-        else if (out.result === "both") both.push(id);
-        if (out.olderCopies > 0) olderCopies.push({ id, count: out.olderCopies });
-      } catch (e) {
-        failed.push(id);
-        console.error("FIRM.md backfill failed", id, String(e).slice(0, 200));
-      }
-    }
-    return json({ companies: ids.length, renamed, both, olderCopies, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
-  }
-  // The files' totals in D1 (file_total, file-total.ts), from each
-  // company's object (file-index.ts). POST {after?, limit?}, by company id,
-  // "next" for the next page. backfill: each object writes its totals now.
-  // check: each object's totals against D1's row, nothing written:
-  // mismatches (a missing row counts as 0 files), objects whose kept count
-  // isn't their rows' (countOff), objects the move left in another mode
-  // than "do" (notMoved), companies whose object has no index (noObject).
-  if ((path === "/admin/api/file-total/backfill" || path === "/admin/api/file-total/check") && method === "POST") {
-    await audit(env, actor, request);
-    const b = jsonObject(await request.text());
-    const after = typeof b?.after === "string" ? b.after : "";
-    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 90);
-    const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
-    const ids = (results || []).map((r) => r.id);
-    const next = ids.length === limit ? ids[ids.length - 1] : null;
-    if (path.endsWith("/backfill")) return json({ companies: ids.length, ...(await fileTotalsBackfill(env, ids)), next });
-    return json({ companies: ids.length, ...(await fileTotalsCheck(env, ids)), next });
-  }
   // POST {company, after?, pages?}: one company's file index checked
   // against R2 and fixed (files-cron.ts reconcileFilesPages), whatever its
   // size: pages of 1000 keys (at most 50 a call), "next" to go on; when
@@ -839,37 +696,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const row = await env.DB.prepare(`SELECT id, brand FROM "company" WHERE id = ?`).bind(company).first<{ id: string; brand: string | null }>().catch(() => null);
     if (row) await companyAdminAudit(env, actor, row, request, "its file index checked against storage and fixed");
     return res;
-  }
-  // GET ?after=&limit=: a page of companies (by id; "next" for the next
-  // page) and, per company, the app versions from before roles were
-  // recorded, live or a rollback away, that judging by the company's
-  // history (app-trust.ts) would leave without their secrets, live Stripe
-  // key or phone key ("member"), or that match nothing in it since members
-  // exist ("unmatched": they keep them; check by hand). moved: the app came
-  // from another company. Read-only: run it before APP_TRUST_FROM is set
-  // (judging: "on" once it is).
-  if (path === "/admin/api/app-trust/dry-run" && method === "GET") {
-    await audit(env, actor, request);
-    const after = url.searchParams.get("after") || "";
-    const limit = Math.min(Math.max(Math.floor(Number(url.searchParams.get("limit"))) || 50, 1), 200);
-    const { results } = await env.DB.prepare(`SELECT c.id, c.slug, u.email AS owner FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id > ? ORDER BY c.id LIMIT ?`)
-      .bind(after, limit)
-      .all<{ id: string; slug: string | null; owner: string | null }>();
-    const rows = results || [];
-    const companies: { id: string; slug: string | null; owner: string | null; versions: unknown[] }[] = [];
-    const failed: string[] = [];
-    for (const c of rows) {
-      try {
-        const stub = companyDo(env, c.id) as unknown as { appTrustDryRun(): Promise<unknown[]> };
-        const versions = await stub.appTrustDryRun();
-        if (versions.length) companies.push({ ...c, versions });
-      } catch (e) {
-        failed.push(c.id);
-        console.error("app trust dry run failed", c.id, String(e).slice(0, 200));
-      }
-    }
-    const from = Date.parse(String(env.APP_TRUST_FROM || ""));
-    return json({ judging: Number.isFinite(from) && from <= Date.now() ? "on" : "off", scanned: rows.length, companies, failed, next: rows.length === limit ? rows[rows.length - 1].id : null });
   }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one

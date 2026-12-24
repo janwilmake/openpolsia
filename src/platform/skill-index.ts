@@ -130,12 +130,12 @@ export async function writeSkillIndex(db: D1Database, companyId: string, skills:
 }
 
 /** The index to D1 when it changed since the DO last wrote it (its key in
- *  the DO's storage); force: written anyway. The number of skills. */
-export async function syncSkillIndex(storage: DurableObjectStorage, db: D1Database, companyId: string, force = false): Promise<number> {
+ *  the DO's storage). The number of skills. */
+export async function syncSkillIndex(storage: DurableObjectStorage, db: D1Database, companyId: string): Promise<number> {
   const key = skillIndexKey(storage.sql);
   const written = (await storage.get("skillIndex")) as string | undefined;
   // Never written and nothing to write: nothing to do (most companies)
-  if (!force && (key === written || (written === undefined && !key))) return key ? key.split("\n\n").length : 0;
+  if (key === written || (written === undefined && !key)) return key ? key.split("\n\n").length : 0;
   const skills = await indexedSkills(storage.sql);
   await writeSkillIndex(db, companyId, skills);
   await storage.put("skillIndex", key);

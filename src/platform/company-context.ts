@@ -159,10 +159,10 @@ export function mergeKpis(saved: Kpi[], updates: KpiUpdate[], now = Date.now()):
 }
 
 /** Who a call is: a person in a chat (the owner, or someone in the team),
- *  or an unattended run. routine and pass only from the owner's own
- *  connection (ownConnection); from anyone else they are ignored. */
-export const sourceOf = (run: RunSource | undefined, owner: boolean, ownConnection = owner): ContextSource =>
-  ownConnection && run === "routine" ? "routine" : owner ? "founder" : "teammate";
+ *  or an unattended run. routine and pass only from the owner; from anyone
+ *  else they are ignored. */
+export const sourceOf = (run: RunSource | undefined, owner: boolean): ContextSource =>
+  owner && run === "routine" ? "routine" : owner ? "founder" : "teammate";
 
 /** Save a change: only the fields it names. When and who (updated-at and
  *  source) are for the one line and the stage (and a profile the pass

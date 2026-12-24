@@ -11,8 +11,8 @@
 // Data: mcp_call (kept 30 days, mcp.ts) through mcp_grant to "user". So the
 // history outlives the call log, the daily cron rolls the complete days of
 // the last LIVE_DAYS + 1 days up into founder_activity_day (migration 0067),
-// one row per founder and UTC day; POST /admin/api/retention/backfill does
-// the same at once. Writing a day again replaces its rows: safe to repeat.
+// one row per founder and UTC day. Writing a day again replaces its rows:
+// safe to repeat.
 // Reports read the last LIVE_DAYS days from mcp_call itself, older days
 // from the rollup.
 //
@@ -24,7 +24,7 @@ import { notEvalUser } from "./evals";
 import { ourEmails } from "./our-emails";
 import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import { weekOf } from "./source-funnel";
-import { clientOf } from "./trial-funnel";
+import { clientOf } from "../mcp/mcp-chatgpt";
 import { TOOL_META } from "../mcp/mcp-tool-meta";
 
 const DAY = 86400_000;

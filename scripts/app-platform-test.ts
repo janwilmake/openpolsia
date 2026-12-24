@@ -34,7 +34,6 @@ import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-s
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { mcpRunTool } from "../src/mcp/mcp-tools";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
-import { BUILD_CLIENT_ID, buildRefuses } from "../src/mcp/mcp-oauth";
 import { trialArgsProblem } from "../src/mcp/trial-rules";
 import { fakeCompany } from "./app-fakes";
 
@@ -804,9 +803,7 @@ await test("writeFile screenshotOf: an app's live page at 1200 x 630 saved as a 
     assert.equal(asked.length, n, "a refused screenshotOf renders nothing");
     // screenshotPage stays a read: no question before each screenshot
     assert.equal(TOOL_META.screenshotPage.annotations.readOnlyHint, true);
-    // A Build connection (Jan builds v1): only the site's own page; trials not at all
-    const build = (a: object) => buildRefuses({ client_id: BUILD_CLIENT_ID }, "writeFile", { title: "apps/site/og.png", ...a });
-    assert.deepEqual([build({ screenshotOf: "site" }), build({ screenshotOf: "https://example.com/" })], [false, true]);
+    // Trials not at all
     assert.equal(trialArgsProblem("writeFile", { title: "apps/site/og.png", screenshotOf: "site" }), "Saving a screenshot (screenshotOf)");
   } finally {
     globalThis.fetch = realFetch;

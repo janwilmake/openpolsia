@@ -39,6 +39,7 @@ import { repoUrlPath, rawFileResponse, RAW_LIMITS, SVG_IMAGE_CSP } from "../src/
 import { SVG_IMAGE_MAX } from "../src/capabilities/git/pages/repo-markdown";
 import { adminWriteRefusal } from "../src/platform/admin-guard";
 import { fileObjects, withFileIndex } from "./file-index-fakes";
+import { writeFileTotal } from "../src/platform/file-total";
 
 let passed = 0;
 let failed = 0;
@@ -1815,7 +1816,7 @@ await test("files repo: stored files past the tree's 10,000 are counted, not dro
   const rows = files.rows("c1");
   for (let i = 0; i < 10_003; i++) rows.set({ key: `c1/files/bulk/f${String(i).padStart(5, "0")}.bin`, size: 1, ver: "v", updated_at: "2026-12-01" });
   // (its totals to D1, as the object writes them)
-  await files.door("c1").fileTotalSync("c1");
+  await writeFileTotal(env.DB, "c1", rows.sum());
   const html = await page(env, "/repo/acme/files", "member");
   // 6 stored files before, 10,003 more: 10,000 listed, 9 counted
   assert.ok(html.includes("and 9 more files, not listed here"), "the note");

@@ -45,7 +45,7 @@ import { accountTools } from "../src/mcp/mcp-account";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { DEFAULT_BRAND } from "../src/platform/brand";
 import { inviteMail } from "../src/platform/invite-why";
-import { BUILDER_EMAIL, MEMBERS_MAX, MEMBERS_MAX_PAID, acceptInvite, atLeast, forgetMembers, insertInvite, insertTransfer, liveCodeApp } from "../src/platform/members";
+import { MEMBERS_MAX, MEMBERS_MAX_PAID, acceptInvite, atLeast, forgetMembers, insertInvite, insertTransfer, liveCodeApp } from "../src/platform/members";
 import { completeOwnerInvite, completeTransfer, transferBlockers } from "../src/platform/handover";
 import { TOOL_ROLES, toolRole } from "../src/platform/tool-roles";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
@@ -622,7 +622,7 @@ await test("a member's agent doesn't put anything live: promote, roll back, goLi
   assert.deepEqual(doCalls.map((c) => c.name), ["deployApp", "runAppCron"]);
 });
 
-await test("inside the company's object too: a member's promote, rollback, goLive and production script are refused; their deploy is recorded as a member's; Jan's Put live (seen) goes through as a member's", async () => {
+await test("inside the company's object too: a member's promote, rollback, goLive and production script are refused; their deploy is recorded as a member's", async () => {
   const calls: string[] = [];
   const fake: any = {
     ownDomains: async () => {},
@@ -630,7 +630,7 @@ await test("inside the company's object too: a member's promote, rollback, goLiv
     accountSecrets: async () => ({}),
     settleTrust: async () => {},
     sourceSettled: async () => ({}),
-    promote: (name: string, _slug: string, seen: string | undefined, by: any) => (calls.push(`promote ${name} ${seen ?? "-"} ${by.role} ${by.who ?? "-"}`), { live: true }),
+    promote: (name: string, _slug: string, by: any) => (calls.push(`promote ${name} ${by.role} ${by.who ?? "-"}`), { live: true }),
     rollback: (name: string) => (calls.push(`rollback ${name}`), { live: true }),
     deploy: async (input: any) => (calls.push(`deploy ${input.name} ${input.goLive ? "live" : "preview"} ${input.by.role}`), { ok: true }),
     runScript: async (input: any, _who: string, _slug: string, by: any) => (calls.push(`script ${input.env} ${by.role}`), { ok: true })
@@ -638,7 +638,7 @@ await test("inside the company's object too: a member's promote, rollback, goLiv
   const blocked: string[] = [];
   const caller = (role: any) => ({ role: () => role, who: () => "bob@example.com", ruleBlock: async (t: string, a: any) => (blocked.push(`${t} ${a.app}`), a.app === "shop" ? "shop may move live money on its own" : null) });
   const run = async (tools: any, name: string, args: any) => tools[name].execute(args, { toolCallId: "t", messages: [] });
-  const m = appTools(fake, () => "acme", undefined, () => "chat", undefined, false, undefined, caller("member"));
+  const m = appTools(fake, () => "acme", undefined, () => "chat", undefined, caller("member"));
   for (const [name, args] of [["promoteApp", { app: "site" }], ["rollbackApp", { app: "site" }], ["deployApp", { app: "site", goLive: true }], ["runAppScript", { app: "site", script: "s.sql", env: "production" }]] as [string, any][]) {
     assert.match((await run(m, name, args)).error, /puts live code or data in place: that needs an admin or the owner\. You work as a member/, name);
   }
@@ -646,20 +646,16 @@ await test("inside the company's object too: a member's promote, rollback, goLiv
   await run(m, "deployApp", { app: "site" });
   await run(m, "runAppScript", { app: "site", script: "s.sql", env: "preview" });
   assert.deepEqual(calls, ["deploy site preview member", "script preview member"]);
-  // Jan's Put live: the version he looked at, as a member (what it puts live gets no secrets)
-  const jan = appTools(fake, () => "acme", undefined, () => "chat", undefined, false, "v1", caller("member"));
-  await run(jan, "promoteApp", { app: "site" });
-  assert.equal(calls.at(-1), "promote site v1 member bob@example.com");
   // An admin goes live; an app with a live Stripe rule stays the owner's
-  const a = appTools(fake, () => "acme", undefined, () => "chat", undefined, false, undefined, caller("admin"));
+  const a = appTools(fake, () => "acme", undefined, () => "chat", undefined, caller("admin"));
   assert.equal((await run(a, "promoteApp", { app: "site" })).live, true);
-  assert.equal(calls.at(-1), "promote site - admin bob@example.com");
+  assert.equal(calls.at(-1), "promote site admin bob@example.com");
   assert.match((await run(a, "promoteApp", { app: "shop" })).error, /shop may move live money/);
   // The owner: no rule check, nobody named
-  const o = appTools(fake, () => "acme", undefined, () => "chat", undefined, false, undefined, caller("owner"));
+  const o = appTools(fake, () => "acme", undefined, () => "chat", undefined, caller("owner"));
   blocked.length = 0;
   await run(o, "promoteApp", { app: "shop" });
-  assert.equal(calls.at(-1), "promote shop - owner -");
+  assert.equal(calls.at(-1), "promote shop owner -");
   assert.deepEqual(blocked, []);
 });
 
@@ -1830,16 +1826,6 @@ await test("after a takeover: the old owner's access ends before anything slow, 
   assert.equal(mails.filter((m) => m.to === "ops@example.com").length, 1);
 });
 
-await test("takeover from Jan (who builds first versions) as the old owner: he stays when ticked, and is out when not", async () => {
-  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u132', 'Jan', ?, 1, ?, ?)`).run(BUILDER_EMAIL, nowIso, nowIso);
-  const jan = connect("u132");
-  const cookie = await sessionCookie("u131");
-  assert.equal((await takeOver(await handedOver("c33", "juliet", "invite", jan), cookie, true)).status, 200);
-  assert.deepEqual(teamOf("c33"), [{ user_id: "u132", role: "admin" }]);
-  assert.equal((await takeOver(await handedOver("c34", "kilo", "invite", jan), cookie, false)).status, 200);
-  assert.deepEqual(teamOf("c34"), []);
-});
-
 // ---------- No Google account: a sign-in link emailed to the invited address ----------
 
 main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u20', 'Ed Founder', 'founder2@example.org', 1, ?, ?)`).run(nowIso, nowIso);
@@ -2241,37 +2227,15 @@ await test("connecting an AI: no question about a first company for anyone; a ch
   assert.equal(inv.isError, false, JSON.stringify(inv.data));
   assert.equal(await asked(), false, "an open invite");
   const set = (sql: string, ...a: any[]) => main.prepare(sql).run(...a);
-  // With an idea stored before 16 December 2026 and before the invite: their AI isn't told it while the invite is open
-  const { onboardingForAgent, pendingOnboarding } = await import("../src/platform/onboarding");
-  const told = async () => (await onboardingForAgent(DB, "u55"))?.text ?? null;
-  const own = JSON.stringify({ method: "idea", text: "Own bakery", at: new Date().toISOString() });
-  set(`UPDATE "user" SET onboarding = ? WHERE id = 'u55'`, own);
-  assert.equal(await told(), null);
-  set(`UPDATE company_invite SET revoked_at = 1 WHERE email = 'nia@example.org'`);
-  assert.equal(await told(), "Own bakery", "withdrawn");
-  set(`UPDATE company_invite SET revoked_at = NULL WHERE email = 'nia@example.org'`);
-  set(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u55'`);
-  assert.equal(await told(), "Own bakery", "not their address for sure");
-  set(`UPDATE "user" SET emailVerified = 1 WHERE id = 'u55'`);
-  const { expires_at } = q(`SELECT expires_at FROM company_invite WHERE email = 'nia@example.org'`)[0];
-  set(`UPDATE company_invite SET expires_at = 1 WHERE email = 'nia@example.org'`);
-  assert.equal(await told(), "Own bakery", "expired");
-  set(`UPDATE company_invite SET expires_at = ? WHERE email = 'nia@example.org'`, expires_at);
-  assert.equal(await told(), null);
-  set(`UPDATE "user" SET onboarding = NULL WHERE id = 'u55'`);
   // Joined: on to which AI, as everyone who joins
   const join = await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(cookie) });
   assert.equal(join.headers.get("location"), "/start/ai");
   assert.equal(await asked(), false, "a member");
-  set(`UPDATE "user" SET onboarding = ? WHERE id = 'u55'`, own);
   const nia = connect("u55");
   const who = await tool(nia.token, "whoami");
   assert.match(who.data.company, /\(whyco\)/);
-  assert.ok(!/Own bakery|createCompany \{|one question/.test(JSON.stringify(who.data) + JSON.stringify(await rpc(nia.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } }))));
-  assert.equal(await told(), null);
-  assert.equal((await pendingOnboarding(DB, "u55"))?.text, "Own bakery", "kept until it runs out");
+  assert.ok(!/createCompany \{|one question/.test(JSON.stringify(who.data) + JSON.stringify(await rpc(nia.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } }))));
   // A form that has a choice in it anyway (an Allow page from before) stores none
-  set(`UPDATE "user" SET onboarding = NULL WHERE id = 'u55'`);
   const fields = Object.fromEntries([...(await (await call(String(u), { headers: { cookie } })).text()).matchAll(/type="hidden" name="([^"]*)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
   const allow = await call(ORIGIN + "/oauth/consent", { method: "POST", headers: sameSite(cookie), body: new URLSearchParams({ ...fields, onboarding: "idea", onboarding_text: "Own bakery", decision: "allow" }).toString() });
   assert.match(allow.headers.get("location") ?? "", /^http:\/\/localhost:3000\/cb\?code=/);

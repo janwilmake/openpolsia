@@ -42,7 +42,6 @@ import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/idea
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
 import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
-import { handlePlanMail, planAddressOf } from "./platform/plan-mail";
 import { handleReminderStop, STOP_PATH as FOUNDER_STOP_PATH } from "./platform/reminder-stop";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
@@ -108,7 +107,7 @@ import { handleUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { connectOrigin, handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { connectPage, connectPost, SETUP_PATH } from "./platform/connect-setup";
-import { disconnectTheirAccounts, pruneLinkedInPageChoices } from "./capabilities/social/social";
+import { pruneLinkedInPageChoices } from "./capabilities/social/social";
 import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
 import { unipileTick } from "./capabilities/social/unipile";
 import { gscConfigured, gscTick } from "./capabilities/analytics/gsc";
@@ -127,7 +126,7 @@ import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa
 import { agentPayView, handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
-import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
+import { companyPeople, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./platform/billing-urls";
 import { handleApprovalLink, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
@@ -183,7 +182,6 @@ import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { handleHelpStuck } from "./platform/help-count";
 import { connectVideoAsset, handleFirstRun } from "./platform/first-run";
 import { START_PATH, countLanding, dropStartAnswer, firstVisit, handleStart, isPhone, landingLang } from "./platform/start-flow";
-import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook, withSiteFooter } from "./platform/pages/info-pages";
 /** The landing page with its shared parts, per language (pages/landing.ts) */
 const landingPage = landingServer(mcpPageHTML);
@@ -374,8 +372,6 @@ const worker = {
       // (site-pages.ts); none changed, nothing sent
       const get = selfFetch(env, ctx);
       if (get && env.LOCAL_DEV !== "1") ctx.waitUntil(refreshSitePages(env, get).then((sent) => sent.length && console.log("site pages to IndexNow", sent.length)).catch((e) => console.log("site pages failed", String(e).slice(0, 120))));
-      // "Jan builds it for me": a reminder on the day one is due (start-build.ts)
-      ctx.waitUntil(remindJan(env).catch((e) => console.log("start build reminders failed", String(e).slice(0, 120))));
       // Old rows, one list (retention-list.ts): one-time links, counters, sessions, codes, logs past their time
       ctx.waitUntil(pruneRetention(env.DB).then((n) => n && console.log("retention pruned", n)).catch((e) => console.log("retention prune failed", String(e).slice(0, 120))));
       // Account exports past their time, their files first (account.ts)
@@ -1158,16 +1154,6 @@ const worker = {
       return "error" in out ? Response.json({ error: out.error }, { status: out.status }) : Response.json(out);
     }
 
-    // --- "Remove Jan" on the dashboard (start-build.ts): the owner, same-origin ---
-    if (url.pathname === REMOVE_BUILDER_PATH && request.method === "POST") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session) return signInRedirect(request, "/dashboard");
-      const company = String((await request.formData().catch(() => null))?.get("company") || "");
-      const jan = await removeBuilder(env, session.user, company);
-      if (jan) ctx.waitUntil(disconnectTheirAccounts(env, company, jan).catch(() => 0));
-      return new Response(null, { status: 303, headers: { Location: "/dashboard" } });
-    }
-
     // --- Billing: Stripe's portal (the old dashboard's Billing link;
     // subscribing goes through the billing tool over MCP) ---
     if (url.pathname.startsWith("/api/billing")) {
@@ -1552,12 +1538,6 @@ const worker = {
     // mailtest.<id>@: a company's email test (mail-test.ts): what our MX saw, then dropped
     if (mailTestId(message.to)) {
       console.log("mail test", await recordMailTest(env, message));
-      return;
-    }
-    // plan@ / plan+<code>@ a brand's site: the interview's plan by email (plan-mail.ts)
-    if (planAddressOf(message.to)) {
-      // (a database error never makes the mail bounce back with our error)
-      console.log("plan mail", await handlePlanMail(message, env).catch((e) => `failed: ${String(e).slice(0, 120)}`));
       return;
     }
     // ideas@ a brand's site: answers to the daily ideas (ideas/replies.ts)

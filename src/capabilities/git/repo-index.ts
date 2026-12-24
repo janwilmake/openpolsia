@@ -9,8 +9,8 @@
 // repos and apps stay in the DO (repos.ts, apps.ts); the DO writes both
 // lists here after any request that may have changed them (company-do.ts:
 // fetch, mcpCall, the alarm), only when they differ from the lists it
-// wrote last. A DO that hasn't run since is filled in by the admin's
-// backfill (admin.ts, POST /admin/api/repo-index/backfill). With them, its
+// wrote last (every company's object has run since the lists came, 2026).
+// With them, its
 // number of documents (company_documents, migrations/0150; doc-store.ts
 // document_count), for /dashboard's files icon.
 

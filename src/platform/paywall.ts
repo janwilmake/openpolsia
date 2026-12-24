@@ -4,7 +4,7 @@
 // answer: { error, paywall: "payments" }. The MCP endpoint (mcp.ts) turns
 // that marker into the hint the agent relays (expandPaywall: cardHint), for
 // this founder and connection, and records the hit for the funnel
-// (funnel_event, trial-funnel.ts). Pricing v3 (pricing.ts): no plan and no
+// (funnel_event). Pricing v3 (pricing.ts): no plan and no
 // trial; what a free account without a card can't do waits for a saved
 // card with a monthly top-up or auto-recharge (the abuse gate). Who sees what:
 // - the owner: how to add the card (CARD_HOW) and an offer to ask once;

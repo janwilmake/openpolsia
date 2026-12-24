@@ -3244,12 +3244,6 @@ export class CompanyApps {
     return out;
   }
 
-  /** The admin's dry run (app-trust.ts dryRun). Writes nothing. */
-  async trustDryRun() {
-    const open = this.oldVersions();
-    return open.length && this.o.env?.DB ? (await late()).trustDryRun(this.o.env.DB, await this.o.companyId(), open) : [];
-  }
-
   private async readTrust(): Promise<void> {
     const gen = this.trustGen;
     const open = this.oldVersions();
@@ -4093,7 +4087,7 @@ export class CompanyApps {
   }
 
   async deploy(
-    input: { name: string; folder?: string; goLive?: boolean; /** No code (Jan's build, mcp-oauth.ts): it could read the company's secrets */ filesOnly?: boolean; /** Who deploys (a member's preview gets no secrets) */ by?: PutBy },
+    input: { name: string; folder?: string; goLive?: boolean; /** Who deploys (a member's preview gets no secrets) */ by?: PutBy },
     slug: string
   ): Promise<Record<string, unknown>> {
     const by = input.by ?? OWNER_PUT;
@@ -4208,7 +4202,6 @@ export class CompanyApps {
     if ("error" in cfg) return { error: `${prefix}${cfg.error}` };
     const config = cfg.config;
     const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") || config.assets || config.redirect || config.redirects ? "static" : null;
-    if (kind === "worker" && input.filesOnly) return { error: `Not with this connection: ${prefix} has code (${entry}), and it deploys files only. Use index.html; a form that posts to /signup saves sign-ups.` };
     if (kind === "worker" && config.redirect) return { error: `${prefix}${settingsName} has "redirect", which sends every request elsewhere: an app with code never runs it. Remove "redirect", or the code (a redirect needs only ${settingsName}).` };
     if (!kind) {
       return {
@@ -4494,10 +4487,10 @@ export class CompanyApps {
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         ...this.withheldNote(this.version(current.id)!, by, vouched),
         ...sourceFirst,
-        ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files) : {}),
+        ...(kind === "static" ? (await late()).signupNudge(files) : {}),
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
-      if (input.goLive) return { ...out, ...this.promote(name, slug, undefined, by) };
+      if (input.goLive) return { ...out, ...this.promote(name, slug, by) };
       return out;
     }
 
@@ -4582,7 +4575,7 @@ export class CompanyApps {
       database: hasAppClass,
       ...(built ? { build: buildNote(entry!, built) } : {}),
       ...configNote(config, configNotes, deployedVersion ? this.cpuOf(deployedVersion) : {}),
-      ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files) : {}),
+      ...(kind === "static" ? (await late()).signupNudge(files) : {}),
       ...(kind === "worker" && tier !== "paid" ? (await late()).fetchNote(files) : {}),
       ...scriptsNote(scripts),
       ...payments,
@@ -4615,7 +4608,7 @@ export class CompanyApps {
     // AI model in the visitor's browser, a key in the page)
     const plan = (await this.tier()) === "free" ? { plan: (await late()).FREE_PLAN_NOTE } : {};
     const withheld = this.withheldNote(this.version(id)!, by);
-    if (input.goLive) return { ...out, ...plan, ...withheld, ...this.promote(name, slug, undefined, by) };
+    if (input.goLive) return { ...out, ...plan, ...withheld, ...this.promote(name, slug, by) };
     const live = this.app(name)?.production_version;
     return {
       ...out,
@@ -4749,14 +4742,13 @@ export class CompanyApps {
 
   /** Put the current preview live, right away (the AI decides; it asks the
    *  founder first for big changes). */
-  promote(name: string, slug: string, seen?: string, by: PutBy = OWNER_PUT): Record<string, unknown> {
+  promote(name: string, slug: string, by: PutBy = OWNER_PUT): Record<string, unknown> {
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
     if (a.disabled_at) return { error: `${offLine(a)}, so it can't go live.` };
     const v = this.version(a.preview_version);
     if (!v) return { error: "This app has no preview. Deploy it first with deployApp." };
-    if (seen !== undefined && v.id !== seen) return { error: "The preview changed since you opened it. Look at it again." };
     const liveUrl = this.address(name, slug, "production");
     const live = this.version(a.production_version);
     if (live && (live.source_version || live.id) === v.id) {

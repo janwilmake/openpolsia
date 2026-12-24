@@ -10,7 +10,6 @@ import { AGREED_FIELD, SIGN_IN_CHOICES_CSS, signInChoices } from "./sign-in-choi
 import { DEFAULT_LANG, LANG_MENU_CSS, agreeHTML, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
 import { SOCIAL_ICONS_CSS, socialIcons } from "./personal-socials";
-import { PLAN_STEPS, type StartPlan } from "../start-hooks";
 import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
 import { IN_BROWSER, LOGOS_CSS, MARK, claudeAddUrl, esc, icon, logo } from "./site-kit";
 
@@ -69,7 +68,6 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;pa
 .brand{display:inline-flex;align-items:center;gap:10px;font:700 21px var(--serif);letter-spacing:-.3px;text-decoration:none}
 .brand .mark{width:26px;height:26px;flex:none}
 main{flex:1;width:100%;max-width:560px;margin:0 auto;padding:clamp(32px,9vh,96px) 20px 40px;position:relative;z-index:1}
-main.wide{max-width:860px}
 h1{font:700 clamp(32px,6vw,46px)/1.12 var(--serif);letter-spacing:-1px;margin-bottom:28px;text-wrap:balance;overflow-wrap:break-word}
 .opts{display:grid;gap:12px;list-style:none;padding:0}
 .opt{display:flex;align-items:center;gap:14px;width:100%;min-height:72px;padding:14px 20px;border:1px solid var(--rule);border-radius:16px;background:var(--card);color:inherit;font:600 19px/1.25 var(--sans);text-align:left;text-decoration:none;cursor:pointer;transition:border-color .15s,background-color .15s}
@@ -127,12 +125,6 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 .allow h2{font:700 18px/1.3 var(--sans);margin-bottom:12px}
 .allow .btn{padding-inline:18px;text-align:center}
 .allow p:last-child{margin-bottom:0}
-.plan h2{font:700 22px/1.25 var(--serif);margin-bottom:12px}
-.plan ol{padding-left:20px}
-.plan li{margin-bottom:14px;font-weight:600}
-.plan .copy{font-weight:400;margin:6px 0 0}
-.plan .copy.say code{font-size:15px}
-@media (min-width:960px){main.both{max-width:1120px}.both .pair{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:32px;align-items:start}}
 .foot{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:18px;font-size:15px;color:var(--muted)}
 .foot a{color:var(--muted)}
 .ok{display:inline-grid;place-items:center;width:52px;height:52px;border-radius:50%;background:var(--forest);color:var(--paper);margin-bottom:16px}
@@ -144,14 +136,14 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 `;
 
 /** Also the pages of /oauth/authorize (connect-pages.ts; css and cls: theirs) */
-export function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean; both?: boolean; /** No language menu: the page isn't at an address of its own */ still?: boolean; css?: string; cls?: string } = {}): string {
+export function shell(v: StartView, title: string, body: string, o: { script?: string; /** No language menu: the page isn't at an address of its own */ still?: boolean; css?: string; cls?: string } = {}): string {
   return `<!doctype html>
 <html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light dark"><title>${esc(title)} · ${esc(v.brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${LOGOS_CSS}${STYLE}${LANG_MENU_CSS}${o.css ?? ""}</style></head><body${o.cls ? ` class="${o.cls}"` : ""}>
 <header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a>${o.still ? "" : langMenu(v.lang, (l) => langHref(v.path, l))}</header>
-<main${o.wide ? ` class="wide${o.both ? " both" : ""}"` : ""}>
+<main>
 ${body}
 </main>
 ${o.script ? `<script nonce="${v.nonce}">${o.script}</script>` : ""}
@@ -163,13 +155,13 @@ const back = (s: Strings, href: string) => `<p class="foot"><a href="${href}">${
 /** The sign-in page as a step (sign-in.ts): the same ways in as the one for
  *  everyone (sign-in-choices.ts), in this flow's look. No script: it has
  *  the sign-in pages' headers. */
-export function signInStepHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { next: string; action: string; microsoft: boolean; error?: string; email?: string; fromField?: boolean; signedInAs?: string; back?: string; note?: string }): string {
+export function signInStepHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { next: string; action: string; microsoft: boolean; error?: string; email?: string; fromField?: boolean; signedInAs?: string; back?: string }): string {
   const s = stringsOf(v.lang).signIn;
   return shell(
     { nonce: "", phone: false, ...v },
     s.title,
     `<h1>${esc(s.title)}</h1>${o.signedInAs ? `<p class="who">${esc(fill(s.signedInAs, { email: o.signedInAs }))}</p>` : ""}
-${o.error && o.email === undefined ? `<p class="err" role="alert">${esc(o.error)}</p>` : ""}${signInChoices({ lang: v.lang, action: o.action, next: o.next, microsoft: o.microsoft, email: o.email, fromField: o.fromField, emailError: o.email === undefined ? undefined : o.error, open: !!o.error })}${o.note ? `<p class="agree">${o.note}</p>` : ""}${o.back ? `
+${o.error && o.email === undefined ? `<p class="err" role="alert">${esc(o.error)}</p>` : ""}${signInChoices({ lang: v.lang, action: o.action, next: o.next, microsoft: o.microsoft, email: o.email, fromField: o.fromField, emailError: o.email === undefined ? undefined : o.error, open: !!o.error })}${o.back ? `
 <p class="foot"><a href="${esc(o.back)}">${esc(s.back)}</a></p>` : ""}`,
     { css: SIGN_IN_CHOICES_CSS + ".idp button{min-height:56px;font-size:17px}.other .idp button{min-height:52px;font-size:16px}.agree,.other summary{text-align:left;margin-left:0}.other summary{padding-left:0}" }
   );
@@ -240,7 +232,7 @@ export function socialsPageHTML(v: StartView, o: { company: string; socials: Per
 }
 
 /** /start/ai: which AI. more: the ones under Other */
-export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }): string {
+export function aiPageHTML(v: StartView, o: { more?: boolean }): string {
   const s = stringsOf(v.lang);
   const hints: Record<string, string> = { claude: s.ai.claude, "gemini-app": s.ai.gemini, "grok-bot": s.ai.grokBot, poke: s.ai.text, pally: s.ai.text };
   const opt = (c: ClientGuide, hint = "", off = false) =>
@@ -254,7 +246,7 @@ export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }):
         v.phone ? `<p class="note">${rich(s.ai.onComputer, { url: `${v.brand.siteDomain}/start` })}</p>` : ""
       }`
     : `<ul class="opts">${first.map((ref) => opt(CLIENTS.find((x) => x.ref === ref)!, hints[ref])).join("")}<li><a class="opt" href="/start/ai?more=1">${esc(s.ai.other)}${icon("arrow")}</a></li></ul>`;
-  return shell(v, s.ai.title, `${o.draft ?? ""}${joined(v, s)}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
+  return shell(v, s.ai.title, `${joined(v, s)}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
 }
 
 export const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean; /** On one line, cut off: a long link */ one?: boolean } = {}) =>
@@ -314,23 +306,20 @@ const help = (s: Strings, ai: string | undefined, stop: string) =>
   `<a href="/help?ai=${ai === "claude-cowork" ? "claude" : ai === "claude" || ai === "chatgpt" || ai === "grok-bot" ? ai : "other"}#${stop}" target="_blank" rel="noopener">${esc(s.connect.stuck)}</a>`;
 
 /** /start/connect/<ai>: its steps, then "Connected" by itself */
-export function connectPageHTML(v: StartView, o: { guide: ClientGuide; draft?: string }): string {
+export function connectPageHTML(v: StartView, o: { guide: ClientGuide }): string {
   const s = stringsOf(v.lang);
   const title = fill(s.connect.title, { brand: v.brand.name, ai: o.guide.name });
   return shell(
     v,
     title,
-    `${o.draft ?? ""}${joined(v, s)}<h1>${esc(title)}</h1>
+    `${joined(v, s)}<h1>${esc(title)}</h1>
 ${realBrowser(v, s, o.guide)}${steps(v, s, o.guide)}
 <p class="wait" id="wait" role="status" data-ai="${o.guide.ref}" data-connected="${esc(s.connect.connected)}" data-stopped="${esc(s.connect.stopped)}"><i></i><span>${esc(s.connect.waiting)}</span><a href="/start/connect/${o.guide.ref}" id="check" hidden>${esc(s.connect.check)}</a><noscript><a href="/start/connect/${o.guide.ref}">${esc(s.connect.check)}</a></noscript></p>
 <p class="foot"><a href="/start/ai">${esc(s.connect.another)}</a>${help(s, o.guide.ref, "connect")}</p>`,
-    { script: copyScript(s) + WAIT_SCRIPT, wide: !!o.draft }
+    { script: copyScript(s) + WAIT_SCRIPT }
   );
 }
 
-/** The first week: short steps, each with a message to copy */
-const planHTML = (s: Strings, plan: StartPlan | null) =>
-  plan?.steps.length ? `<section class="plan"><h2>${esc(plan.title)}</h2><ol>${plan.steps.slice(0, PLAN_STEPS).map((x) => `<li>${esc(x.title)}${copyBox(s, x.message, { say: true })}</li>`).join("")}</ol></section>` : "";
 
 /** Claude asks before each tool call until its founder sets the connector's
  *  tools to Always allow. Shown here: after Allow the browser goes straight
@@ -344,34 +333,32 @@ const allowHTML = (v: StartView, s: Strings, vars: Record<string, string>) =>
 <p class="note">${esc(s.done.allowSafe)}</p></section>`;
 
 /** /start/done: connected; the first message, in the AI where a link can
- *  carry it. message: the draft's own (it can hold the company's name, so
- *  it is only copied, never put in a link). */
-export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; message: string | null; plan?: StartPlan | null; draft?: string; /** The company they came in by an invite */ company?: StartCompany | null; /** Something of theirs is live and daily ideas are off: the link that turns them on */ ideas?: string | null }): string {
+ *  carry it. A company's message holds its name, so it is only copied,
+ *  never put in a link. */
+export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; /** The company they came in by an invite */ company?: StartCompany | null; /** Something of theirs is live and daily ideas are off: the link that turns them on */ ideas?: string | null }): string {
   const s = stringsOf(v.lang);
   const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
   // Their AI asks about their first company in the chat (onboarding.ts)
   const own = fill(s.done.firstNew, vars);
   const c = o.company ?? null;
   // Theirs by an invite: the first message its inviter left, else a look around
-  const theirs = c?.how === "join" && !o.message;
-  if (c && theirs) o = { ...o, message: `${fill(s.done.joinUse, { ...vars, company: `"${c.name}" (${c.slug})` })} ${c.task || s.done.joinLook}` };
+  const theirs = c?.how === "join";
   // The company by name and slug: its name can be their own line, so this is
   // copied too, never in a link
-  if (c && !o.message) o = { ...o, message: fill(s.done.growThis, { ...vars, company: `"${c.name}" (${c.slug})` }) };
+  const message = !c ? null : theirs ? `${fill(s.done.joinUse, { ...vars, company: `"${c.name}" (${c.slug})` })} ${c.task || s.done.joinLook}` : fill(s.done.growThis, { ...vars, company: `"${c.name}" (${c.slug})` });
   const title = fill(s.done.title, vars);
-  const open = o.guide?.ref === "claude" ? `https://claude.ai/new${o.message ? "" : `?q=${encodeURIComponent(own)}`}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
+  const open = o.guide?.ref === "claude" ? `https://claude.ai/new${message ? "" : `?q=${encodeURIComponent(own)}`}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
   const note = o.guide?.ref === "claude" ? s.done.claudeNote : o.guide?.ref === "chatgpt" || o.guide?.ref === "gemini-app" ? s.done.chatgptNote : "";
-  const plan = planHTML(s, o.plan ?? null);
   return shell(
     v,
     title,
     `<span class="ok">${icon("check")}</span><h1>${esc(title)}</h1>${c ? `<p class="who">${esc(c.name)}</p>` : ""}
 ${c?.task && theirs ? `<p class="note">${esc(fill(s.done.joinBy, { by: c.by || c.name }))}</p>` : ""}
-${o.guide?.ref === "claude" || o.guide?.ref === "claude-cowork" ? allowHTML(v, s, vars) : ""}<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
+${o.guide?.ref === "claude" || o.guide?.ref === "claude-cowork" ? allowHTML(v, s, vars) : ""}<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
-${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.ideas ? `<p><a class="btn plain less" href="${esc(o.ideas)}" target="_blank" rel="noopener">${esc(s.ideas.turnOn)}</a></p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
+${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.ideas ? `<p><a class="btn plain less" href="${esc(o.ideas)}" target="_blank" rel="noopener">${esc(s.ideas.turnOn)}</a></p>` : ""}
 <p class="foot"><a href="${c ? esc(companyPath(c)) : "/dashboard"}">${esc(s.done.dashboard)}</a><a href="/start/ai">${esc(s.connect.another)}</a>${help(s, o.guide?.ref, "nothing")}</p>`,
-    { script: copyScript(s), wide: !!o.draft, both: !!plan }
+    { script: copyScript(s) }
   );
 }
 

@@ -12,8 +12,7 @@
 // trials and connection tokens), the last of those at least REMIND_AFTER_MS
 // (24 h) and at most REMIND_WINDOW_MS (7 days) ago. As connect-welcome.ts:
 // a verified address, not a placeholder or eval account, no company of their
-// own or a team's (so also not while Jan builds their first version:
-// start-build.ts makes that company theirs), no open invite to one, never after the stop link
+// own or a team's, no open invite to one, never after the stop link
 // (weekly_review_stop). Once per account, ever (connect_reminder, migration
 // 0178). Hourly cron, PER_RUN a run and PER_DAY a day; one idempotency key
 // per account. In the language of their interview (plan_mail_code.lang, else start_flow.lang),

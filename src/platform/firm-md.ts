@@ -1,8 +1,7 @@
 // The company's own description is the document FIRM.md (a top-level
 // markdown file, like README.md; Jan, 15 Dec 2026). It was titled
 // "Business Profile" before. Each company object retitles that document
-// once (firmMdRename: on its first ensureInit after this release, or the
-// admin backfill, POST /admin/api/firm-md/backfill; and again after a
+// once (firmMdRename: on its first ensureInit after this release; and again after a
 // restore from the trash, or a writeFile to the old title, finds one): same
 // id, content, revision and source mark, no copy; when a FIRM.md already
 // exists both stay as they are. Content is never deleted. In the second part

@@ -51,7 +51,7 @@ import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
 import { burstLimit, isPaidAccount, paidCeiling, payLifts, withinMinute, withoutPayLines } from "../platform/paid-limits";
 import { microsoftOn } from "../platform/types";
-import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { EVAL_CLIENT_ID, grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere, sharedLine, socialsShared } from "./auto-connect";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
@@ -89,7 +89,7 @@ import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
 import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { FIRST_PLAN_FILE } from "../platform/first-run";
-import { firstCompanyStep, onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
+import { firstCompanyStep } from "../platform/onboarding";
 import { editionIds, editionsOf, type EditionId } from "./editions";
 import { isMcpPath, MCP_PATH, type McpPath } from "./mcp-paths";
 import { pricingUrl } from "../platform/billing-urls";
@@ -260,8 +260,7 @@ const NO_POSTS_LINE = " This version has no social accounts and no ads: for a po
  *  A ChatGPT connection's (mcp-chatgpt.ts) names no hidden tool and points
  *  to the pricing page (origin: the platform origin). Without a company,
  *  what to do first: the one question in the chat (onboarding.ts
- *  firstCompanyStep), or a choice stored before 16 December 2026
- *  (onboarding). Without a session (sessionless:
+ *  firstCompanyStep). Without a session (sessionless:
  *  2026-07-28, server/discover) the company is the founder's only one; with
  *  more (choose) none is named: every call passes company. */
 export function mcpInstructions(
@@ -270,7 +269,6 @@ export function mcpInstructions(
   {
     chatgpt = false,
     origin = "https://openpolsia.com",
-    onboarding = null as Onboarding | null,
     trial = null as { claimUrl: string; expiresAt: string } | null,
     trialMadeAt = null as string | null,
     sessionless = false,
@@ -287,7 +285,7 @@ export function mcpInstructions(
   // with one, whoami's (null when it couldn't be read: whoami says it)
   const stage = company ? next : nextSkill(null);
   // These are instructions to the agent. The name of someone else's company
-  // is their text (a stranger's line, start-build.ts): its slug instead,
+  // is their text: its slug instead,
   // which has only letters, digits and hyphens. Tool answers name it
   const name = company && (company.role && company.role !== "owner" ? company.slug || company.id : company.name);
   const several = `The founder has more than one company, and this client has no MCP session: pass company (slug or id) to every company tool call, whoami and members too. A call without it is refused and lists them. Use the one the founder or the task names; if none is named, ask; a scheduled run stops and says so. listCompanies shows them all; createCompany makes a new one.`;
@@ -299,9 +297,7 @@ export function mcpInstructions(
       : sessionless
         ? `Calls without a company argument work on the company "${name}". Once the founder has more than one (createCompany, or a team they join: listCompanies), pass company (slug or id) to every company tool call: this client has no MCP session, so a call without it is then refused.`
         : `This session works on the company "${name}". listCompanies shows all of the founder's companies: to work on another one, pass its company (slug or id) to every company tool call. createCompany makes a new one (this session then works on it; other chats don't move).`
-    : onboarding
-      ? `The founder has no company yet. ${onboardingStep(onboarding)}`
-      : `${firstCompanyStep()} Until then the company tools answer that a company is needed.`;
+    : `${firstCompanyStep()} Until then the company tools answer that a company is needed.`;
   const text = [
     // An agent trial (mcp-trial.ts): what it is and the claim link first
     ...(trial ? [trialInstructions(trial)] : []),
@@ -717,7 +713,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // Which clients load the skills (mcp-skill-use.ts), off the request's path
   const skillUse = (kind: SkillUse, declared?: boolean) => ctx.waitUntil(noteSkillUse(env.DB, grant, kind, { declared }));
   const stubOf = (companyId: string) => companyDo(env, companyId) as unknown as McpStub;
-  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, claude, editions: editions.ids, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
+  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, claude, editions: editions.ids, ...(trial ? { trial: true } : {}) });
   // Without a session: whether a call must name its company (companyChoices)
   const choicesFor = async (inSession: boolean) => (inSession || trial ? null : companyChoices(env.DB, grant));
   const mustChoose = async (inSession: boolean) => !!(await choicesFor(inSession));
@@ -734,11 +730,11 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // What the company still needs set up (founder-step.ts setupOf), in the
   // instructions of the founder's own AI: the session's company if it is
   // theirs, with several (choose) the one used last; not a trial's, a
-  // colleague's by their Claude organisation, an eval's or a build connection's.
+  // colleague's by their Claude organisation, an eval's.
   // Nor ChatGPT's: the setup page connects with pasted passwords too (mcp-chatgpt.ts); nor an edition without social accounts: it connects those
   const setupFor = async (company: { id: string; role?: string } | null, choose: boolean, waitMs: number): Promise<Setup | null> => {
     const setup =
-      trial || auto || chatgpt || editions.lacks("posts") || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
+      trial || auto || chatgpt || editions.lacks("posts") || isBoundGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
         ? null
         : await setupOf(env, grant.user_id, { company: choose ? null : company!.id, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt, waitMs });
     return setup && !(await closedHere(setup.company)) ? setup : null;
@@ -780,7 +776,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, editions: editions.ids, origin: issuer, onboarding: started.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(started.company, choose, 800) }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, editions: editions.ids, origin: issuer, trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(started.company, choose, 800) }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -859,7 +855,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const choose = await mustChoose(!!session);
       const next = state.company && !choose && !(await closedHere(state.company)) ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, editions: editions.ids, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(state.company, choose, 800) }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, editions: editions.ids, origin: issuer, trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(state.company, choose, 800) }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -870,7 +866,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // host's brand; a ChatGPT connection's without the hidden ones
       const all = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => editions.hasTool(t.name) && (t.name !== "connectUnipile" || unipileConnectOn(env)));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
-      const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name) && !(auto && autoNot(t.name)));
+      const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
       const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args, listed) => (!trial || trialArgsProblem(tool, args) === null) && !editions.hides(tool, args) && !editions.hidesListed(listed.name, listed.args))];
       return done(inBrand({ tools: tools.map(withToolMeta).map((t) => editions.forTool(t)) }), PRIVATE_CACHE);
@@ -966,11 +962,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         }
         // The action or its arguments are wrong (tool-surface.ts): nothing
         // runs (a tool this connection doesn't get says that instead, below)
-        const closed = buildRefuses(grant, name, callArgs) || (!!trial && !TRIAL_TOOLS.includes(name)) || (auto && autoNot(name, callArgs));
+        const closed = (!!trial && !TRIAL_TOOLS.includes(name)) || (auto && autoNot(name, callArgs));
         if (!refused && auto && autoNot(name, callArgs)) refused = { content: [{ type: "text", text: JSON.stringify({ error: autoRefusal(state.company?.name ?? "this company", issuer) }) }], isError: true };
         if (!refused && wrong && !closed) refused = { content: [{ type: "text", text: JSON.stringify({ error: wrong }, null, 1) }], isError: true };
         if (!named && !badRef && (companyTool || name === "members")) choices = await choicesFor(!!session);
-        if (!refused && buildRefuses(grant, name, callArgs)) refused = { content: [{ type: "text", text: JSON.stringify({ error: "Not with this connection: it only builds this one company's website (the app site, files only, no code) and its preview. Going live is for its owner or Jan." }) }], isError: true };
         // The company this chat worked on is gone (deleted, handed over, or
         // the founder left it): a change without a company argument isn't
         // made on another company unasked, in any chat that meant it, until

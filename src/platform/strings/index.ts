@@ -102,7 +102,7 @@ export const rich = (s: string, vars: Record<string, string> = {}, tag = "strong
  *  links: sign-in, the start flow, the consent page, a takeover, the
  *  dashboard. */
 export function agreeHTML(lang: Lang, sentence: string): string {
-  const words = stringsOf(lang).build;
+  const words = stringsOf(lang).legal;
   const link = (path: string, word: string) => `<a href="/${path}" target="_blank" rel="noopener">${esc(word)}</a>`;
   const privacy = sentence.includes("{privacy}") ? "" : ` · ${link("privacy", words.privacy)}`;
   return rich(sentence).replace("{terms}", link("terms", words.terms)).replace("{privacy}", link("privacy", words.privacy)).replace("{dpa}", link("dpa", words.dpa)) + privacy;

@@ -586,8 +586,6 @@ await test("every way into CompanyDO checks its region first: a stray default ob
     }) as CompanyDO;
   const op = { op: "list", prefix: "e/" } as any;
   await assert.rejects(stray("e").fileIndex("e", op), /is in the default region, but the company is in the eu one: refused/);
-  await assert.rejects(stray("e").fileTotalSync("e"), /refused/);
-  await assert.rejects(stray("e").fileIndexCheck("e"), /refused/);
   await assert.rejects(stray("e").companyMailEvent({ resendId: "r", what: "delivered", at: 1 }), /refused/);
   w.seen.fail = /./;
   resetCompanyRegions();
@@ -685,7 +683,7 @@ await test("the source: regionGate is the first statement of each public method 
     if (!ok) bad.push(m[2]);
   }
   assert.deepEqual(bad, [], "public methods whose first statement isn't the region check");
-  for (const h of ["fetch", "alarm", "fileIndex", "fileTotalSync", "fileIndexCheck", "companyMailEvent", "trashOff"]) assert.ok(heads.some((m) => m[2] === h), h);
+  for (const h of ["fetch", "alarm", "fileIndex", "companyMailEvent", "trashOff"]) assert.ok(heads.some((m) => m[2] === h), h);
   assert.match(cls, /async trashOff\(slug: string\): Promise<void> \{\n    await this\.regionGate\(\);\n(?:(?!storage\.put\("companySlug").*\n)*?    if \(!this\.inTrash\(\)\) return void \(await this\.ctx\.storage\.put\("companySlug", slug\)\);\n(?:.*\n)*?    await this\.ensureInit\(true\);\n    await this\.ctx\.storage\.put\("companySlug", slug\);/, "trashOff writes the slug after the gate and ensureInit");
 });
 

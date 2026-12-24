@@ -450,7 +450,7 @@ export function companyInfoTools(ctx: ToolContext) {
         const applyContext = async (): Promise<Record<string, unknown>> => {
           if (!context) return {};
           const owner = (ctx.mcp?.role ?? "owner") === "owner";
-          const saved = await saveContext(ctx.db, ctx.companyId, context, sourceOf(source, owner, owner && !ctx.mcp?.build));
+          const saved = await saveContext(ctx.db, ctx.companyId, context, sourceOf(source, owner));
           if ("error" in saved) return { contextError: saved.error };
           return { context: contextShown((await readContexts(ctx.db, [ctx.companyId])).get(ctx.companyId)) };
         };

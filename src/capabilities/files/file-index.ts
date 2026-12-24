@@ -119,29 +119,12 @@ export type RecountAnswer = { skipped: true } | { skipped?: false; off: { files:
 /** The company DO's door for this (CompanyDO.fileIndex). */
 export interface FileIndexDoor {
   fileIndex(companyId: string, op: FileIndexOp): Promise<unknown>;
-  fileTotalSync(companyId: string): Promise<FileTotals | null>;
-  fileIndexCheck(companyId: string): Promise<FileIndexCheck | null>;
 }
 export interface FileIndexEnv {
   DB: D1Database;
   COMPANY_DO?: DurableObjectNamespace;
 }
 export type FileTotals = { files: number; bytes: number };
-/** What the admin's check reads of one object (admin.ts); reading it
- *  writes nothing to D1 */
-export interface FileIndexCheck extends FileTotals {
-  /** COUNT and SUM over its rows now (files and bytes: the kept ones) */
-  real: FileTotals;
-  /** What it last wrote to D1's file_total */
-  sent: FileTotals | null;
-  /** When this code last saw its totals change (null: not since it runs) */
-  changedAt: string | null;
-  /** The move's mode it is in (d1, copy, do), and the keys it still noted
-   *  then; null: no state */
-  mode: string | null;
-  redo: number;
-}
-
 const noDoor: FileIndexRun = async () => {
   throw new Error("file index: no company object (COMPANY_DO)");
 };
@@ -171,15 +154,13 @@ export type Sql = { exec: (q: string, ...a: unknown[]) => Iterable<Record<string
 //   file_sum        their count and bytes, kept in step; counted_at: the
 //                   last recount
 //   file_total_sent what D1's file_total last got from here
-//   file_changed    when the totals last changed (the admin's check: was it
-//                   since the deploy that stopped D1's file_object?)
 //   file_index_state  the move's mode, "do" for an object made now: the
 //                   code from before this (a revert) then lets it decide,
 //                   instead of reading D1, which never had its rows
 // (file_index_redo*: the move's, left in the objects that took part in it.)
 export const ROW_COLS = "key, size, ver, updated_at";
 export const asRow = (r: Record<string, unknown>): FileRow => ({ key: String(r.key), size: Number(r.size) || 0, ver: String(r.ver), updated_at: String(r.updated_at) });
-export const FILE_INDEX_SQL = `CREATE TABLE IF NOT EXISTS file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_sum (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, counted_at TEXT); INSERT OR IGNORE INTO file_sum (id, files, bytes) VALUES (1, 0, 0); CREATE TABLE IF NOT EXISTS file_total_sent (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_changed (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_index_state (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL, cursor TEXT, copied INTEGER NOT NULL DEFAULT 0, d1_behind INTEGER NOT NULL DEFAULT 0, changed_at TEXT NOT NULL); INSERT OR IGNORE INTO file_index_state (id, mode, cursor, copied, changed_at) VALUES (1, 'do', NULL, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
+export const FILE_INDEX_SQL = `CREATE TABLE IF NOT EXISTS file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_sum (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, counted_at TEXT); INSERT OR IGNORE INTO file_sum (id, files, bytes) VALUES (1, 0, 0); CREATE TABLE IF NOT EXISTS file_total_sent (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_index_state (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL, cursor TEXT, copied INTEGER NOT NULL DEFAULT 0, d1_behind INTEGER NOT NULL DEFAULT 0, changed_at TEXT NOT NULL); INSERT OR IGNORE INTO file_index_state (id, mode, cursor, copied, changed_at) VALUES (1, 'do', NULL, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
 
 export const one = (sql: Sql, q: string, ...a: unknown[]) => ([...sql.exec(q, ...a)][0] as Record<string, unknown> | undefined) ?? null;
 
@@ -319,7 +300,6 @@ export class FileIndexHost {
   readonly rows: LocalFileRows;
   private sending: Promise<void> | null = null;
   private again = false;
-  private force = false;
   constructor(readonly o: FileIndexHostOptions) {
     this.rows = new LocalFileRows(o.sql, o.companyId);
     // Woken with totals D1 hasn't got (a write that failed, an eviction
@@ -334,13 +314,7 @@ export class FileIndexHost {
   async run(op: FileIndexOp): Promise<unknown> {
     if (READS.has(op.op)) return HOT.has(op.op) ? this.rows.run(op) : (await this.o.cold()).coldLocal(this.rows, op);
     const cold = HOT.has(op.op) ? null : await this.o.cold();
-    // (the op, and the note that the totals changed: one synchronous step)
-    const before = this.rows.sum();
     const out = cold ? cold.coldLocal(this.rows, op) : this.rows.run(op);
-    const after = this.rows.sum();
-    if (after.files !== before.files || after.bytes !== before.bytes) {
-      this.o.sql.exec("INSERT INTO file_changed (id, at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET at = excluded.at", new Date().toISOString());
-    }
     // (a write on its way: one more after it, whatever D1 had before)
     if (this.sending || !this.sentIsCurrent()) this.background();
     return out;
@@ -363,11 +337,9 @@ export class FileIndexHost {
   }
 
   /** The totals to D1: one write at a time, always what the rows hold when
-   *  it goes (a change meanwhile: one more write after it). force: written
-   *  even when D1 has them already (the admin's backfill). Rejects when
+   *  it goes (a change meanwhile: one more write after it). Rejects when
    *  D1's write fails. */
-  sendTotals(force = false): Promise<void> {
-    if (force) this.force = true;
+  sendTotals(): Promise<void> {
     this.again = true;
     if (this.sending) return this.sending;
     // (set before the body starts: a throw in it can't leave it set)
@@ -375,12 +347,10 @@ export class FileIndexHost {
       try {
         while (this.again) {
           this.again = false;
-          const forced = this.force;
-          this.force = false;
-          if (!forced && this.sentIsCurrent()) continue;
-          // (not forced: at most once per FILE_TOTAL_EVERY_MS; what changes
+          if (this.sentIsCurrent()) continue;
+          // (at most once per FILE_TOTAL_EVERY_MS; what changes
           // while it waits goes with this write)
-          const wait = forced ? 0 : this.sentAt() + (this.o.totalEveryMs ?? FILE_TOTAL_EVERY_MS) - Date.now();
+          const wait = this.sentAt() + (this.o.totalEveryMs ?? FILE_TOTAL_EVERY_MS) - Date.now();
           if (wait > 0) {
             await new Promise((r) => setTimeout(r, wait));
             this.again = true;
@@ -409,24 +379,6 @@ export class FileIndexHost {
   }
 }
 
-/** The admin's check of an object (admin.ts): the kept totals, a full count,
- *  what D1 got, when they changed, what the move left. Reads only: no host
- *  (which would write file_total when it wakes), no tables made. */
-export function checkIndex(sql: Sql): FileIndexCheck {
-  const tables = new Set([...sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('file_object', 'file_sum', 'file_total_sent', 'file_changed', 'file_index_state', 'file_index_redo', 'file_index_redo_prefix')")].map((t) => String(t.name)));
-  const totals = (q: string, a = "files", b = "bytes"): FileTotals | null => {
-    const r = one(sql, q);
-    return r ? { files: Number(r[a]) || 0, bytes: Number(r[b]) || 0 } : null;
-  };
-  const kept = tables.has("file_sum") ? totals("SELECT files, bytes FROM file_sum WHERE id = 1") : null;
-  const real = tables.has("file_object") ? totals("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object", "n", "b") : null;
-  const sent = tables.has("file_total_sent") ? totals("SELECT files, bytes FROM file_total_sent WHERE id = 1") : null;
-  const changedAt = tables.has("file_changed") ? ((one(sql, "SELECT at FROM file_changed WHERE id = 1")?.at as string | undefined) ?? null) : null;
-  const mode = tables.has("file_index_state") ? ((one(sql, "SELECT mode FROM file_index_state WHERE id = 1")?.mode as string | undefined) ?? null) : null;
-  let redo = 0;
-  for (const t of ["file_index_redo", "file_index_redo_prefix"]) if (tables.has(t)) redo += Number(one(sql, `SELECT COUNT(*) AS n FROM ${t}`)?.n) || 0;
-  return { ...(kept ?? { files: 0, bytes: 0 }), real: real ?? { files: 0, bytes: 0 }, sent, changedAt, mode, redo };
-}
 
 // ---------- The company DO's door (CompanyDO.fileIndex) ----------
 
@@ -496,17 +448,5 @@ export class FileIndexObject implements FileIndexDoor {
   async fileIndex(companyId: string, op: FileIndexOp): Promise<unknown> {
     const host = await this.hostFor(String(companyId));
     return host ? host.run(op) : goneRun(op);
-  }
-  /** Its totals to D1's file_total now (the admin's backfill); null: no
-   *  such company here. */
-  async fileTotalSync(companyId: string): Promise<FileTotals | null> {
-    const host = await this.hostFor(String(companyId));
-    if (!host) return null;
-    await host.sendTotals(true);
-    return host.rows.sum();
-  }
-  /** Reads only: no host made (it would write file_total), no tables. */
-  async fileIndexCheck(companyId: string): Promise<FileIndexCheck | null> {
-    return (await this.isCompany(String(companyId))) ? checkIndex(this.o.sql) : null;
   }
 }

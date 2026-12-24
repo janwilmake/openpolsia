@@ -250,42 +250,10 @@ export const fr: Strings = {
     works: "Le lien fonctionne {minutes} minutes, une seule fois.",
     ignore: "Vous n'avez rien demandé ? Ignorez cet e-mail."
   },
-  build: {
-    yes: "Jan le crée pour moi",
-    note: "Prêt sous {days} jours ouvrés. Jan, qui développe {brand}, rejoint votre entreprise comme membre et peut voir et modifier ce qu'elle contient. Vous pouvez retirer Jan à tout moment.",
-    no: "Je le crée avec ma propre IA",
-    full: "Les places de Jan pour aujourd'hui sont prises.",
-    own: "Votre propre IA peut le créer maintenant.",
-    agree: "En continuant, vous acceptez nos {terms}.",
+  legal: {
     terms: "Conditions",
     privacy: "Politique de confidentialité",
-    dpa: "accord de traitement des données",
-    joined: "*Jan crée votre première version.* Vous recevrez un e-mail quand elle sera prête, sous {days} jours ouvrés. Vous pouvez déjà connecter votre IA.",
-    onlyNew: "Jan crée seulement la première entreprise d'un nouveau compte.",
-    missed: "Jan n'a pas rejoint votre entreprise, et aucune entreprise n'a été créée. Connectez votre IA maintenant : elle crée votre première version avec vous.",
-    first: "Utilise {brand} pour regarder mon entreprise. Jan crée le site, donc n'en crée pas. Aide-moi à définir à qui elle s'adresse, ce que je vends et à quel prix.",
-    hi: "Bonjour,",
-    hiName: "Bonjour {name},",
-    receivedSubject: "Jan crée votre première version",
-    received: `Vous nous avez demandé de créer la première version de "{company}". Voici la suite :
-
-- Jan, qui développe {brand}, est membre de votre entreprise et peut voir et modifier ce qu'elle contient.
-- Jan crée votre site. Vous recevrez un e-mail quand il sera prêt, sous {days} jours ouvrés. Il n'est mis en ligne que quand vous le dites.
-- Vous pouvez déjà connecter votre propre IA : {site}/start
-
-Quelque chose d'indispensable ? Répondez à cet e-mail : Jan le lit.
-
-Vous avez changé d'avis ? Cliquez sur "Remove Jan" : {site}/dashboard`,
-    readySubject: "Votre première version est prête",
-    see: "Voir le site",
-    ready: `La première version de "{company}" est prête. La voici (connectez-vous d'abord) :
-{preview}
-
-Pour la modifier ou la mettre en ligne :
-- Connectez votre propre IA et demandez-lui : {site}/start
-- Ou répondez à cet e-mail avec ce que vous voulez, et Jan le fait.
-
-Jan est toujours membre de votre entreprise, pour vous aider. Pour y mettre fin, cliquez sur "Remove Jan" : {site}/dashboard`
+    dpa: "accord de traitement des données"
   },
   welcome: {
     subject: "bonjour de jan",
@@ -306,14 +274,6 @@ Jan est toujours membre de votre entreprise, pour vous aider. Pour y mettre fin,
     grokBotHint: "Seulement si vous avez l'application Grok Bot",
     chatgptNot: "{brand} n'est pas encore dans ChatGPT. Nous vous écrirons dès que ce sera le cas. Claude fonctionne déjà, même avec l'offre gratuite.",
     chatgptOwn: "ChatGPT Business, Enterprise ou Edu ? Ajoutez-le vous-même",
-    mailSavedSubject: "Ton plan est enregistré",
-    mailSaved: "Bien reçu, ton plan est enregistré. Connecte {brand} à ton IA et elle construit le jour 1 avec toi : {link}",
-    mailNotSavedSubject: "Ton plan n'est pas enregistré",
-    mailNotSaved: "Je n'ai pas pu enregistrer le plan de ton e-mail (vide ou trop long). Renvoie-le en texte brut, ou connecte ton IA et enregistre-le là : {link}",
-    mailKeptSubject: "Ton plan n'a pas été remplacé",
-    mailKept: "Tu as déjà un plan enregistré, et celui-ci vient d'une autre adresse que celle de ton inscription, donc j'ai gardé l'ancien. Envoie-le depuis cette adresse, ou connecte ton IA et enregistre-le là : {link}",
-    mailSignInSubject: "Connecte-toi d'abord",
-    mailSignIn: "Connecte-toi d'abord sur {link}, puis renvoie ton plan depuis l'adresse de ton inscription.",
     addTitle: "Ajouter {brand} à {ai}",
     addChoose: "Ajouter {brand} à ton IA",
     addOther: "Une autre IA",

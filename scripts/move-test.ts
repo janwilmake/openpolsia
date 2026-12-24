@@ -1366,9 +1366,6 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
     await doReq(older.d, "/nothing-here", "GET");
     while (older.waits.length) await Promise.all(older.waits.splice(0));
     assert.equal(batches, 6, "an index from before the website's row: written again");
-    // The admin's backfill writes it anyway
-    assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1, apps: 3 });
-    assert.equal(batches, 7);
     // Its number of documents, for /dashboard's files icon: kept by triggers, written when it changes
     const docs = () => q(`SELECT n FROM company_documents WHERE company_id = 'r1'`).map((r) => r.n);
     const n = Number(sqlRows(st, "SELECT COUNT(*) AS n FROM document")[0].n);
@@ -1378,7 +1375,7 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
     await doReq(d, "/nothing-here", "GET");
     await settle();
     assert.deepEqual(docs(), [n + 2]);
-    assert.equal(batches, 8);
+    assert.equal(batches, 7);
     st.sql.exec("DELETE FROM document WHERE id = 'dx'");
     await doReq(d, "/nothing-here", "GET");
     await settle();

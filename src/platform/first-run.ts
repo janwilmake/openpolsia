@@ -22,9 +22,9 @@
 //      /start/<code>.md stay for messages already sent: the same interview;
 //      their fetch is still counted (start_fetched);
 //   4. not connecting: nothing to mail or paste any more (Jan, 20 Dec 2026);
-//      the one reminder (connect-reminder.ts). A plan mailed to plan@
-//      (plan-mail.ts) or pasted on /start/plan is still kept, for chats and
-//      links from before (first_plan, migration 0176), shown to the admins
+//      the one reminder (connect-reminder.ts). A plan pasted on /start/plan
+//      is still kept, for chats and links from before (first_plan,
+//      migration 0176; by email to plan@ until 24 Dec 2026), shown to the admins
 //      (/admin/onboarding), given to their AI once it connects (whoami
 //      firstPlan, mcp-account.ts). Never in a link.
 //
@@ -74,8 +74,8 @@ import { planCodeFor } from "./plan-code";
 export const FIRST_RUN_PATH = "/start/interview";
 export const FIRST_PLAN_PATH = "/start/plan";
 export const START_SKILL_PATH = "/start.md";
-/** A founder's own start.md: /start/<code>.md, the code of their plan
- *  address (plan-code.ts planCodeFor: random, no personal data). Never
+/** A founder's own start.md: /start/<code>.md, the account's code
+ *  (plan-code.ts planCodeFor: random, no personal data). Never
  *  404: an unknown code gets the generic text (an AI mid-interview) */
 const START_CODE = /^\/start\/([a-z0-9]{1,32})(?:-[0-9a-f]{8})?\.md$/;
 /** The public start.md with a version in its name (/start-<v>.md), or without */
@@ -248,15 +248,9 @@ ${interviewMessage(brand, DEFAULT_LANG)}
 
 // ---------- The pasted plan ----------
 
-/** Where a first plan came from: pasted on /start/plan, emailed from their
- *  own proven address, or emailed with only their code (plan-mail.ts) */
-export type FirstPlanSource = "paste" | "email" | "email-unverified";
-
 export interface FirstPlan {
   summary: string;
   plan: string;
-  /** null: pasted before the column (migration 0177) */
-  source: FirstPlanSource | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -264,12 +258,11 @@ export interface FirstPlan {
 /** Theirs, or null (none, or not read) */
 export async function firstPlanOf(db: D1Database, userId: string): Promise<FirstPlan | null> {
   const r = await db
-    .prepare(`SELECT summary, plan, source, created_at, updated_at FROM first_plan WHERE user_id = ?`)
+    .prepare(`SELECT summary, plan, created_at, updated_at FROM first_plan WHERE user_id = ?`)
     .bind(userId)
-    .first<{ summary: string; plan: string; source: string | null; created_at: string; updated_at: string }>()
+    .first<{ summary: string; plan: string; created_at: string; updated_at: string }>()
     .catch(() => null);
-  const source = r?.source === "paste" || r?.source === "email" || r?.source === "email-unverified" ? r.source : null;
-  return r ? { summary: r.summary, plan: r.plan, source, createdAt: r.created_at, updatedAt: r.updated_at } : null;
+  return r ? { summary: r.summary, plan: r.plan, createdAt: r.created_at, updatedAt: r.updated_at } : null;
 }
 
 /** Their text as typed, with control characters (but new lines and tabs) out */
@@ -289,7 +282,7 @@ export function checkPlan(summary: unknown, plan: unknown): { summary: string; p
 }
 
 /** Kept for the account; the last one wins. false: not saved */
-export async function saveFirstPlan(db: D1Database, userId: string, summary: string, plan: string, source: "paste" | "email" = "paste"): Promise<boolean> {
+export async function saveFirstPlan(db: D1Database, userId: string, summary: string, plan: string): Promise<boolean> {
   const now = new Date().toISOString();
   try {
     await db
@@ -297,29 +290,12 @@ export async function saveFirstPlan(db: D1Database, userId: string, summary: str
         `INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at, source) VALUES (?1, ?2, ?3, ?4, ?4, ?5)
          ON CONFLICT(user_id) DO UPDATE SET summary = excluded.summary, plan = excluded.plan, updated_at = excluded.updated_at, source = excluded.source`
       )
-      .bind(userId, summary, plan, now, source)
+      .bind(userId, summary, plan, now, "paste")
       .run();
     return true;
   } catch (e) {
     console.error("first plan not stored", String((e as Error)?.message || e).slice(0, 120));
     return false;
-  }
-}
-
-/** A plan by email (plan-mail.ts): from their own proven address it wins
- *  like a paste; with only their code it is kept only when they have none yet */
-export async function addFirstPlan(db: D1Database, userId: string, summary: string, plan: string, source: "email" | "email-unverified"): Promise<"saved" | "kept" | "failed"> {
-  if (source === "email") return (await saveFirstPlan(db, userId, summary, plan, "email")) ? "saved" : "failed";
-  const now = new Date().toISOString();
-  try {
-    const row = await db
-      .prepare(`INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at, source) VALUES (?1, ?2, ?3, ?4, ?4, ?5) ON CONFLICT(user_id) DO NOTHING RETURNING user_id`)
-      .bind(userId, summary, plan, now, source)
-      .first<{ user_id: string }>();
-    return row ? "saved" : "kept";
-  } catch (e) {
-    console.error("first plan not stored", String((e as Error)?.message || e).slice(0, 120));
-    return "failed";
   }
 }
 

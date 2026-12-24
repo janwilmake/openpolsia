@@ -28,7 +28,7 @@ import { registerKey } from "../src/capabilities/payments/stripe-connect";
 import { walletStripe } from "../src/capabilities/payments/wallet-stripe";
 import { monthlyStripe } from "../src/capabilities/payments/monthly-topup";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
-import { BUILD_CLIENT_ID, EVAL_CLIENT_ID } from "../src/mcp/mcp-oauth";
+import { EVAL_CLIENT_ID } from "../src/mcp/mcp-oauth";
 import { TRIAL_CLIENT_ID } from "../src/mcp/trial-rules";
 import { receiveSecret } from "../src/mcp/mcp-secret";
 import { fakeCompany } from "./app-fakes";
@@ -1089,7 +1089,6 @@ await test("ChatGPT, on or off: not in its list, no code in any answer, a call r
   assert.equal(mayConfirm(g), true);
   assert.equal(mayConfirm({ ...g, client_id: TRIAL_CLIENT_ID }), false);
   assert.equal(mayConfirm({ ...g, client_id: EVAL_CLIENT_ID }), false);
-  assert.equal(mayConfirm({ ...g, client_id: BUILD_CLIENT_ID }), false);
 });
 
 // ---------- The log, the page's text, the account ----------

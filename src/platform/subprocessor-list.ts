@@ -57,7 +57,7 @@ const DETAILS: readonly Detail[] = [
   { id: "resend", row: "resend", uses: "Sending email; email to your own domain", region: "US", listedFrom: LISTED, off: "Email from the company and its apps (only sign-in links still go out)" },
   { id: "twilio", row: "twilio", uses: "Phone numbers, calls and texts, when a company turns phone on", region: "US", listedFrom: LISTED, off: "Phone: numbers, calls and texts" },
   // Wilmake's own Claude isn't here (Jan, 20 Dec 2026): we don't use it on what is in a customer's company. Before that
-  // changes ("Jan builds", start-build.ts, or support): a row here, the lines in /dpa, /privacy and /security, 30 days' notice
+  // changes (building a founder's first version, or support): a row here, the lines in /dpa, /privacy and /security, 30 days' notice
   // On the public page from 16 January 2027 (NOTICED)
   // Unipile: off since 18 Dec 2026 (UNIPILE_CONNECT) and no account uses it, so not listed, though the notice named it.
   // Before it is on again: the DPA signed, a day here, 30 days' notice. It connects through proxy providers, also outside the EU

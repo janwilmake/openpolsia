@@ -250,42 +250,10 @@ export const de: Strings = {
     works: "Der Link gilt {minutes} Minuten, einmal.",
     ignore: "Nicht von dir? Ignorier diese E-Mail."
   },
-  build: {
-    yes: "Jan baut es für mich",
-    note: "Fertig in höchstens {days} Werktagen. Jan macht {brand}, kommt als Mitglied in deine Firma und kann sehen und ändern, was darin ist. Du kannst Jan jederzeit entfernen.",
-    no: "Ich baue es mit meiner eigenen KI",
-    full: "Jans Plätze für heute sind vergeben.",
-    own: "Deine eigene KI kann es jetzt bauen.",
-    agree: "Wenn du weitermachst, akzeptierst du unsere {terms}.",
+  legal: {
     terms: "AGB",
     privacy: "Datenschutzerklärung",
-    dpa: "Auftragsverarbeitungsvertrag",
-    joined: "*Jan baut deine erste Version.* Du bekommst eine E-Mail, wenn sie fertig ist, in höchstens {days} Werktagen. Du kannst deine KI jetzt schon verbinden.",
-    onlyNew: "Jan baut nur die erste Firma eines neuen Kontos.",
-    missed: "Jan ist nicht dabei, und es wurde keine Firma angelegt. Verbinde jetzt deine KI: Sie baut deine erste Version mit dir.",
-    first: "Nutze {brand}, um dir meine Firma anzusehen. Jan baut die Website, also bau keine. Hilf mir herauszufinden, für wen sie ist, was ich verkaufe und zu welchem Preis.",
-    hi: "Hallo,",
-    hiName: "Hallo {name},",
-    receivedSubject: "Jan baut deine erste Version",
-    received: `Du hast uns gebeten, die erste Version von "{company}" zu bauen. So geht es weiter:
-
-- Jan macht {brand}, ist als Mitglied in deiner Firma und kann sehen und ändern, was darin ist.
-- Jan baut deine Website. Du bekommst eine E-Mail, wenn sie fertig ist, in höchstens {days} Werktagen. Sie geht erst live, wenn du es sagst.
-- Du kannst deine eigene KI jetzt schon verbinden: {site}/start
-
-Darf etwas nicht fehlen? Antworte auf diese E-Mail: Jan liest sie.
-
-Anders überlegt? Klick auf "Remove Jan": {site}/dashboard`,
-    readySubject: "Deine erste Version ist fertig",
-    see: "Ansehen",
-    ready: `Die erste Version von "{company}" ist fertig. Sieh sie dir hier an (melde dich zuerst an):
-{preview}
-
-Ändern oder live schalten:
-- Verbinde deine eigene KI und bitte sie darum: {site}/start
-- Oder antworte auf diese E-Mail mit dem, was du möchtest, und Jan macht es.
-
-Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchtest, klick auf "Remove Jan": {site}/dashboard`
+    dpa: "Auftragsverarbeitungsvertrag"
   },
   welcome: {
     subject: "hallo von jan",
@@ -306,14 +274,6 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     grokBotHint: "Nur mit der App von Grok Bot",
     chatgptNot: "{brand} gibt es in ChatGPT noch nicht. Wir schreiben dir eine E-Mail, sobald es so weit ist. Claude geht jetzt schon, auch kostenlos.",
     chatgptOwn: "ChatGPT Business, Enterprise oder Edu? Füge es selbst hinzu",
-    mailSavedSubject: "Dein Plan ist gespeichert",
-    mailSaved: "Angekommen, dein Plan ist gespeichert. Verbinde {brand} mit deiner KI, dann baut sie Tag 1 mit dir: {link}",
-    mailNotSavedSubject: "Dein Plan wurde nicht gespeichert",
-    mailNotSaved: "Ich konnte den Plan aus deiner Mail nicht speichern (leer oder zu lang). Schick ihn noch einmal als reinen Text, oder verbinde deine KI und speichere ihn dort: {link}",
-    mailKeptSubject: "Dein Plan wurde nicht ersetzt",
-    mailKept: "Du hast schon einen gespeicherten Plan, und dieser kam von einer anderen Adresse als der, mit der du dich angemeldet hast, also habe ich den alten behalten. Schick ihn von dieser Adresse oder verbinde deine KI und speichere ihn dort: {link}",
-    mailSignInSubject: "Erst anmelden",
-    mailSignIn: "Melde dich zuerst auf {link} an und schick deinen Plan dann noch einmal von der Adresse, mit der du dich angemeldet hast.",
     addTitle: "{brand} zu {ai} hinzufügen",
     addChoose: "{brand} zu deiner KI hinzufügen",
     addOther: "Eine andere KI",

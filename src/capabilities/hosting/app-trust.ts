@@ -16,8 +16,7 @@
 // - else the calls that ended in an error, the same way: a deploy can fail
 //   after it made its version;
 // - none: a copy upgradeRuntime made before copies kept their first time is
-//   judged as the earlier live version of the same code; else "legacy",
-//   and the admin's dry run lists it as "unmatched" to check by hand.
+//   judged as the earlier live version of the same code; else "legacy".
 // So a member's promote of v1 doesn't touch the owner's v5 later. A call
 // whose arguments can't be read counts for whichever app's version it
 // matches. A copy (app_version.made), and an app moved here, is judged by
@@ -31,7 +30,7 @@
 // versions run without secrets.
 //
 // Behind late() (late-part.ts): apps.ts readTrust calls it once per
-// company; the admin's dry run (admin.ts) without writing anything.
+// company.
 import { recordAudit } from "../../platform/audit";
 
 /** Roles a version can carry; "legacy": before roles, judged trusted */
@@ -43,8 +42,6 @@ export const MATCH_MS = 3_000;
 /** A row of the activity has no duration (a call's start, or a page's
  *  record after it is done): this much after or before its time */
 export const AUDIT_MATCH_MS = 60_000;
-/** Members exist since this day (migration 0072): older versions are the owner's */
-export const MEMBERS_SINCE = Date.parse("2026-12-07T00:00:00Z");
 
 const VERSION_TOOLS = ["deployApp", "promoteApp"];
 
@@ -188,7 +185,7 @@ export async function makerCalls(db: D1Database, companyId: string, also?: Peopl
     if (r.actor_kind === "mcp" && logged.has(`${r.action} ${r.at} ${r.actor_id}`)) continue;
     const at = Date.parse(r.at);
     const by = { trusted: trusted(r.actor_id, at), ok: !!r.ok };
-    // A page records after the work (start-build.ts putLive), a connection
+    // A page records after the work, a connection
     // at its start (by actor_kind: via is a name the client chose)
     if (r.actor_kind === "user") add(r.action, r.detail, at - AUDIT_MATCH_MS, at + MATCH_MS, by);
     else add(r.action, r.detail, at - MATCH_MS, at + AUDIT_MATCH_MS, by);
@@ -223,18 +220,10 @@ export interface OldVersion {
   needs?: string[];
 }
 
-interface Judged {
-  role: VersionRole;
-  /** No call of the history ran when it was made */
-  unmatched: boolean;
-  at: number;
-  from?: string;
-}
-
-async function judge(db: D1Database, companyId: string, versions: OldVersion[]): Promise<Judged[]> {
+async function judge(db: D1Database, companyId: string, versions: OldVersion[]): Promise<VersionRole[]> {
   const here = await people(db, companyId);
   const logs = new Map<string, MakerCall[]>();
-  const found: { at: number; from?: string; is: "member" | "legacy" | null }[] = [];
+  const found: { at: number; is: "member" | "legacy" | null }[] = [];
   for (const v of versions) {
     let made: { at?: string; in?: string; app?: string } = {};
     try {
@@ -244,7 +233,7 @@ async function judge(db: D1Database, companyId: string, versions: OldVersion[]):
     const from = made.in || companyId;
     let calls = logs.get(from);
     if (!calls) logs.set(from, (calls = await makerCalls(db, from, from === companyId ? undefined : here)));
-    found.push({ at, ...(from === companyId ? {} : { from }), is: Number.isFinite(at) ? verdict(calls, { app: made.app || v.app, env: v.env, at }) : "member" });
+    found.push({ at, is: Number.isFinite(at) ? verdict(calls, { app: made.app || v.app, env: v.env, at }) : "member" });
   }
   return versions.map((v, i) => {
     const f = found[i];
@@ -257,7 +246,7 @@ async function judge(db: D1Database, companyId: string, versions: OldVersion[]):
         if (j !== i && g.is && o.app === v.app && o.env === v.env && o.source_version === v.source_version && g.at < f.at && g.at > at) (at = g.at), (is = g.is);
       }
     }
-    return { role: is ?? "legacy", unmatched: !is, at: f.at, from: f.from };
+    return is ?? "legacy";
   });
 }
 
@@ -266,7 +255,7 @@ async function judge(db: D1Database, companyId: string, versions: OldVersion[]):
  *  in the company's activity, so the owner learns it (never silent; the
  *  next listApps, promoteApp and stripeStatus say it too). */
 export async function judgeOldVersions(db: D1Database, companyId: string, versions: OldVersion[], o: { record?: boolean } = {}): Promise<VersionRole[]> {
-  const roles = (await judge(db, companyId, versions)).map((j) => j.role);
+  const roles = await judge(db, companyId, versions);
   if (o.record) {
     for (const [i, v] of versions.entries()) {
       if (roles[i] !== "member" || v.where !== "live" || !v.needs?.length) continue;
@@ -279,34 +268,4 @@ export async function judgeOldVersions(db: D1Database, companyId: string, versio
     }
   }
   return roles;
-}
-
-/** One version of the admin's dry run */
-export interface DryRunVersion {
-  app: string;
-  version: string;
-  /** "live", or "rollback": what a rollback (or more of them) puts back */
-  where: string;
-  /** "member": would run without `withheld`; "unmatched": keeps them, but
-   *  nothing in the history says who made it: to check by hand */
-  status: "member" | "unmatched";
-  created_at: string;
-  withheld: string[];
-  /** The app came from another company (from: which, when it is known) */
-  moved?: true;
-  from?: string;
-}
-
-/** What judging would do to the versions that are live or a rollback away
- *  and have something to lose. Nothing is written. */
-export async function trustDryRun(db: D1Database, companyId: string, versions: OldVersion[]): Promise<DryRunVersion[]> {
-  const judged = await judge(db, companyId, versions);
-  return versions.flatMap((v, i) => {
-    const j = judged[i];
-    const status = j.role === "member" ? "member" : j.unmatched && j.at >= MEMBERS_SINCE ? "unmatched" : null;
-    if (!status || !v.where || !v.needs?.length) return [];
-    // (a moved version's id is its old one with the move's tag: app-move-steps.ts)
-    const moved = !!j.from || v.id.length > 36;
-    return [{ app: v.app, version: v.id, where: v.where, status, created_at: v.created_at, withheld: v.needs, ...(moved ? { moved: true as const } : {}), ...(j.from ? { from: j.from } : {}) }];
-  });
 }

@@ -12,16 +12,13 @@ import type { ToolContext } from "./context";
 export const LOG_TOOL = "companyLog";
 
 const isOwner = (ctx: ToolContext) => (ctx.mcp?.role ?? "owner") === "owner";
-/** The owner's own connection: the only one whose calls may say they are
- *  a routine (no build connection, no one else in the team) */
-export const ownConnection = (ctx: ToolContext) => isOwner(ctx) && !ctx.mcp?.build;
 
 /** Who calls: the owner (the founder), someone in the team, or a run with
  *  no person in it (source routine), from the owner's own connection only;
  *  anyone else's source is ignored. (Mode pass: the admin API's one-time
  *  pass, context-pass.ts, never over MCP.) */
 export function logModeOf(ctx: ToolContext, source: string | undefined): LogMode {
-  if (ownConnection(ctx) && source === "routine") return "engine";
+  if (isOwner(ctx) && source === "routine") return "engine";
   return isOwner(ctx) ? "founder" : "teammate";
 }
 /** The account behind the call: the caller's email, the owner's when it is them */

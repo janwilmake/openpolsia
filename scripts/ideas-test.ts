@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { BUILD_CLIENT_ID } from "../src/mcp/mcp-oauth";
+import { EVAL_CLIENT_ID } from "../src/mcp/mcp-oauth";
 import { buildExport, deleteAccount, accountStripe } from "../src/platform/account";
 import { deleteCompanyEverything } from "../src/platform/companies";
 import { accessSql, insertTransfer } from "../src/platform/members";
@@ -318,7 +318,7 @@ await test("dailyIdeas: only companies the founder owns (a shared one is its own
   assert.deepEqual(none.companies, []);
   assert.match(none.means, /no company yet/);
   for (const name of IDEAS_TOOLS.map((t) => t.name)) {
-    const bound = (await runIdeasTool(env, { ...who("ann"), grant: { id: "g", client_id: BUILD_CLIENT_ID } }, name, { code: "K7F2" }))!;
+    const bound = (await runIdeasTool(env, { ...who("ann"), grant: { id: "g", client_id: EVAL_CLIENT_ID } }, name, { code: "K7F2" }))!;
     assert.ok(bound.isError && /one company only/.test((bound.content[0] as any).text), name);
   }
 });

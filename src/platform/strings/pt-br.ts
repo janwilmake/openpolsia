@@ -250,42 +250,10 @@ export const ptBr: Strings = {
     works: "O link vale {minutes} minutos, uma vez.",
     ignore: "Não foi você que pediu? Ignore este e-mail."
   },
-  build: {
-    yes: "Jan cria para mim",
-    note: "Pronto em até {days} dias úteis. Jan, que faz o {brand}, entra na sua empresa como membro e pode ver e alterar o que há nela. Você pode remover Jan quando quiser.",
-    no: "Vou criar com a minha própria IA",
-    full: "As vagas de Jan para hoje acabaram.",
-    own: "Sua própria IA pode criar agora.",
-    agree: "Ao continuar, você aceita nossos {terms}.",
+  legal: {
     terms: "Termos",
     privacy: "Política de privacidade",
-    dpa: "acordo de tratamento de dados",
-    joined: "*Jan está criando sua primeira versão.* Você recebe um e-mail quando estiver pronta, em até {days} dias úteis. Você já pode conectar sua IA.",
-    onlyNew: "Jan só cria a primeira empresa de uma conta nova.",
-    missed: "Jan não entrou, e nenhuma empresa foi criada. Conecte sua IA agora: ela cria a primeira versão com você.",
-    first: "Use {brand} para ver minha empresa. Jan está criando o site, então não crie outro. Me ajude a definir para quem ela é, o que eu vendo e a que preço.",
-    hi: "Olá,",
-    hiName: "Olá, {name},",
-    receivedSubject: "Jan está criando sua primeira versão",
-    received: `Você pediu que criássemos a primeira versão de "{company}". O que acontece agora:
-
-- Jan, que faz o {brand}, está na sua empresa como membro e pode ver e alterar o que há nela.
-- Jan cria seu site. Você recebe um e-mail quando estiver pronto, em até {days} dias úteis. Ele só vai ao ar quando você disser.
-- Você já pode conectar sua própria IA: {site}/start
-
-Algo não pode faltar? Responda a este e-mail: Jan lê.
-
-Mudou de ideia? Clique em "Remove Jan": {site}/dashboard`,
-    readySubject: "Sua primeira versão está pronta",
-    see: "Ver o site",
-    ready: `A primeira versão de "{company}" está pronta. Veja aqui (entre na sua conta primeiro):
-{preview}
-
-Para alterar ou colocar no ar:
-- Conecte sua própria IA e peça a ela: {site}/start
-- Ou responda a este e-mail com o que você quer, e Jan faz.
-
-Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique em "Remove Jan": {site}/dashboard`
+    dpa: "acordo de tratamento de dados"
   },
   welcome: {
     subject: "oi do jan",
@@ -306,14 +274,6 @@ Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique
     grokBotHint: "Só se você tiver o app do Grok Bot",
     chatgptNot: "{brand} ainda não está no ChatGPT. Avisaremos por email quando estiver. O Claude já funciona, também no plano grátis.",
     chatgptOwn: "ChatGPT Business, Enterprise ou Edu? Adicione você mesmo",
-    mailSavedSubject: "Seu plano está salvo",
-    mailSaved: "Recebido, seu plano está salvo. Conecte o {brand} à sua IA e ela constrói o dia 1 com você: {link}",
-    mailNotSavedSubject: "Seu plano não foi salvo",
-    mailNotSaved: "Não consegui salvar o plano do seu e-mail (vazio ou longo demais). Mande de novo como texto simples, ou conecte sua IA e salve lá: {link}",
-    mailKeptSubject: "Seu plano não foi substituído",
-    mailKept: "Você já tem um plano salvo, e este veio de outro endereço que não o do seu cadastro, então mantive o que você tinha. Mande do endereço do cadastro ou conecte sua IA e salve lá: {link}",
-    mailSignInSubject: "Entre primeiro",
-    mailSignIn: "Entre primeiro em {link} e depois mande seu plano de novo do endereço com que você se cadastrou.",
     addTitle: "Adicione o {brand} ao {ai}",
     addChoose: "Adicione o {brand} à sua IA",
     addOther: "Outra IA",
