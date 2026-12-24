@@ -90,7 +90,7 @@ import { objectUrl, presignUrl, r2CopyObject, r2S3Ready } from "../platform/r2-p
 import { companyDo, companyRegion } from "../platform/company-region";
 import { LARGE_STAGING_FOLDER } from "../platform/region-files";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
-import { REVOKED, cleanFolder, deleteLinkStaging, hashOf, isMacFile, linkCaller, relPath, sizeText } from "./mcp-upload";
+import { REVOKED, cleanFolder, deleteLinkStaging, hashOf, isMacFile, linkCaller, onePathAtATime, relPath, sizeText } from "./mcp-upload";
 import { argsSummary, logMcpCall, redactError } from "./mcp";
 import { emailOf, recordAudit } from "../platform/audit";
 import { readCapped } from "../platform/net-guard";
@@ -727,29 +727,21 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
   // A path signed again later, by another link (an app's next hour, the
   // founder's next upload), and that one saved or being saved: it is the
   // path's, this one goes. A newer link not used (yet): this one is saved
-  // (and the newer one, if it lands, replaces it)
-  const later = new Set(
-    todo.length
-      ? ((
-          await d.db
-            .prepare(
-              `SELECT p.title FROM mcp_upload_part p WHERE p.token_hash = ?1 AND p.state IN ('signed', 'adopting') AND EXISTS (SELECT 1 FROM mcp_upload_part n JOIN mcp_upload u ON u.token_hash = n.token_hash WHERE n.r2_key = p.r2_key AND n.signed_at > p.signed_at AND n.token_hash != ?1 AND n.state IN ('saved', 'adopting') AND u.company_id = ?2)`
-            )
-            .bind(x.linkHash, d.companyId)
-            .all<{ title: string }>()
-        ).results || []).map((r) => r.title)
-      : []
-  );
+  // (and the newer one, if it lands, replaces it). Asked with the path's
+  // lock held, so another link's pass for it is over
+  const newerSaved = async (p: PartRow) =>
+    !!(await d.db
+      .prepare(
+        `SELECT 1 AS x FROM mcp_upload_part n JOIN mcp_upload u ON u.token_hash = n.token_hash WHERE n.r2_key = ?1 AND n.signed_at > ?2 AND n.token_hash != ?3 AND n.state IN ('saved', 'adopting') AND u.company_id = ?4 LIMIT 1`
+      )
+      .bind(p.r2_key, Number(p.signed_at), x.linkHash, d.companyId)
+      .first());
   // An app that was deleted or moved to another company keeps nothing here
   const discard = x.discard || (app && d.apps && !d.apps.hasApp(app.app) ? "the app is no longer in this company: not saved" : "");
-  for (const [i, p] of todo.entries()) {
-    // The time this /done may take (a copy of 5 GB takes a while): the rest next time
-    if (i >= PASS_HEADS || (i > 0 && Date.now() - started >= (x.budgetMs ?? DONE_BUDGET_MS))) {
-      for (const q of todo.slice(i)) pending.add(q.title);
-      retry = true;
-      break;
-    }
-    if (!(await claim(p))) continue;
+  /** One part: claimed, the path's file to the trash, the new one copied
+   *  over it, counted, saved (see the top). Holds the path's lock */
+  const adoptPart = async (p: PartRow): Promise<void> => {
+    if (!(await claim(p))) return;
     /** The path's file as copied to the trash (not counted yet); madeHere:
      *  by this pass, so it may go if the path never changed. An app's
      *  files have no trash: the copy only keeps the path's file until the
@@ -760,20 +752,20 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
     let earlier = false;
     let marked = false;
     try {
-      if (discard || later.has(p.title)) {
+      if (discard || (await newerSaved(p))) {
         await letGo(p, "missing", discard || "a newer upload link was made for this path: not saved");
-        continue;
+        return;
       }
       const o = await bucket.head(p.staging_key);
       if (!o) {
         if (x.final) await letGo(p, "missing", NOT_SENT);
         else await move(p, "adopting", "signed", { reason: p.reason });
-        continue;
+        return;
       }
       // (R2 keeps a signed length exact: this can't be the link's PUT)
       if (o.size !== Number(p.declared)) {
         await letGo(p, "refused", `${sizeText(o.size)} arrived, not the ${sizeText(Number(p.declared))} signed for`);
-        continue;
+        return;
       }
       // Room for it (put's limits): checked before anything moves
       const blocked = await storageBlocked(d.db, d.companyId);
@@ -782,14 +774,14 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
         // and another /done can still save it
         if (tier === "paid" && !x.final) await move(p, "adopting", "signed", { reason: blockedText(blocked) });
         else await letGo(p, "refused", blockedText(blocked) + ": deleted");
-        continue;
+        return;
       }
       const quota = fileQuotaBytes(tier);
       // (what the path holds stays counted, in the trash; an app's is replaced)
       const held = quota !== null && app ? Number((await index.rows([p.r2_key]))[0]?.size || 0) : 0;
       if (quota !== null && (await index.total()) + o.size - held > quota) {
         await letGo(p, "refused", `the files of this company would be over ${sizeLabel(quota)}: deleted`);
-        continue;
+        return;
       }
       // 1. What the path holds: a copy in the trash, the path untouched.
       //    "~<id>" while it isn't counted (a pass that died: that copy is
@@ -819,7 +811,7 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
         if (there) {
           if (!app && !(await reserveDailyAmount(d.db, `mcp_versions:${link.grant_id}`, 1, MCP_VERSIONS_PER_DAY))) {
             await refuse(p, "refused", `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day`);
-            continue;
+            return;
           }
           const id = crypto.randomUUID();
           await setTrash(p, "~" + id);
@@ -867,7 +859,7 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
         } else await bucket.delete(p.r2_key);
         await setTrash(p, null);
         await refuse(p, "refused", `${e.message.replace(/\.$/, "")}: deleted`);
-        continue;
+        return;
       }
       if (copied && app) {
         // (an app's: no trash, the copy goes)
@@ -899,6 +891,27 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
       }
       await move(p, "adopting", "signed", { reason: p.reason }).catch(() => {});
       console.error("large upload: not adopted", String((e as Error)?.message || e).slice(0, 200));
+    }
+  };
+  for (const [i, p] of todo.entries()) {
+    // The time this /done may take (a copy of 5 GB takes a while): the rest next time
+    if (i >= PASS_HEADS || (i > 0 && Date.now() - started >= (x.budgetMs ?? DONE_BUDGET_MS))) {
+      for (const q of todo.slice(i)) pending.add(q.title);
+      retry = true;
+      break;
+    }
+    // One pass at a path at a time (another link's /done, the normal
+    // upload): two links for one path that each found it empty would both
+    // copy over it, and the first file would be gone without a trash entry
+    const outOfTime = await onePathAtATime(d.companyId, p.title, async () => {
+      if (i > 0 && Date.now() - started >= (x.budgetMs ?? DONE_BUDGET_MS)) return true;
+      await adoptPart(p);
+      return false;
+    });
+    if (outOfTime) {
+      for (const q of todo.slice(i)) pending.add(q.title);
+      retry = true;
+      break;
     }
   }
   if (addedTrash) d.onDataChange?.("trash");

@@ -603,8 +603,10 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLengt
 /** Finder's own files: never what someone means to upload */
 export const isMacFile = (rel: string) => /(^|\/)(\._[^/]*|\.DS_Store)$/.test(rel);
 /** One after the other per file (company and path): what a path holds is
- *  read, kept in the trash and replaced without another upload in between */
+ *  read, kept in the trash and replaced without another upload in between.
+ *  The large uploads' /done (mcp-upload-large.ts) takes the same lock */
 const pathLocks = new Map<string, Promise<unknown>>();
+export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>): Promise<T> => oneAtATime(`${companyId}/${title}`, fn);
 async function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const before = pathLocks.get(key) ?? Promise.resolve();
   const mine = before.then(fn, fn);

@@ -252,6 +252,8 @@ async function s3Put(url: string, bytes: Uint8Array | { size: number }, type: st
   return 200;
 }
 let copies = 0;
+/** CopyObject's time (a 5 GB copy takes a while): the object is at its key only after it */
+let copyDelayMs = 0;
 /** CopyObject to these keys fails (R2 not answering), once each */
 const failCopyTo = new Set<string>();
 const realFetch = globalThis.fetch.bind(globalThis);
@@ -263,6 +265,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     const no = await s3Refusal("PUT", url, h);
     if (no) return new Response(`<Error><Code>${no}</Code></Error>`, { status: 403 });
     const from = decodeURIComponent(h.get("x-amz-copy-source")!).split("/").slice(2).join("/");
+    if (copyDelayMs) await new Promise((r) => setTimeout(r, copyDelayMs));
     const o = r2.objects.get(from);
     if (!o) return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
     if (failCopyTo.delete(keyOf(url))) return new Response("<Error><Code>InternalError</Code></Error>", { status: 500 });
@@ -620,6 +623,36 @@ await test("what the path holds goes to the trash only when its new file is save
   main.prepare(`UPDATE mcp_upload SET closed_at = 1 WHERE closed_at IS NULL AND token_hash != ?`).run(linkRow(a.url).token_hash);
   await later(SESSION_MS + SWEEP_AFTER_MS + 60_000, () => sweepLargeUploads(env));
   assert.ok(Buffer.from(r2.objects.get("c2/files/tr/small.mp4")!.bytes!).equals(small));
+});
+
+await test("two links for one path, both /done at once (the CLI and the drop zone, R2's copies slow): never two saved without the first in the trash; the path's file is never lost", async () => {
+  fresh();
+  const trashOf = () => ([...companyOf("c2").sql.exec("SELECT data FROM trash WHERE name = 'race/max.bin'")] as any[]).map((t) => JSON.parse(t.data).key as string);
+  const size = 2 * MAX_FILE_BYTES;
+  const a = await uploadLink("c2", { folder: "race" });
+  const sa = await sign(a.url, `${size} ./max.bin\n`);
+  const b = await uploadLink("c2", { folder: "race" });
+  const sb = await sign(b.url, `${size} ./max.bin\n`);
+  assert.equal(await s3Put(sa.put[0][3], { size }, "application/octet-stream"), 200);
+  assert.equal(await s3Put(sb.put[0][3], { size }, "application/octet-stream"), 200);
+  const etagA = (await r2.head(stagingOf(sa.put[0][3])))!.etag;
+  const etagB = (await r2.head(stagingOf(sb.put[0][3])))!.etag;
+  copyDelayMs = 50;
+  try {
+    await Promise.all([done(a.url), done(b.url)]);
+  } finally {
+    copyDelayMs = 0;
+  }
+  const state = (url: string) => q(`SELECT state FROM mcp_upload_part WHERE token_hash = ?`, linkRow(url).token_hash)[0].state;
+  const at = r2.objects.get("c2/files/race/max.bin");
+  assert.equal(etagOf(at!), etagB, "the newer upload is the path's");
+  const kept = trashOf();
+  if (state(a.url) === "saved") {
+    // (the older one saved first: it is in the trash, restorable)
+    assert.equal(kept.length, 1, "the replaced file is in the trash");
+    assert.equal(etagOf(r2.objects.get(kept[0])!), etagA);
+  } else assert.equal(kept.length, 0, "the older one never saved: nothing replaced");
+  assert.equal(state(b.url), "saved");
 });
 
 await test("a pass that copied over the path and then failed, then the link let go (revoked, discarded): the path as it was, no copy left anywhere; a copy that failed on an empty path leaves no mark, so a file put there later goes to the trash", async () => {
