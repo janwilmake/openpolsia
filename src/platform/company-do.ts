@@ -2656,17 +2656,27 @@ export class CompanyDO extends DurableObject<Env> {
     const texts = pays && l ? l.payerAlertText(kind, s, { company: pays.name || slug, payer: pays.email, limitUsd: who!.limitCents! / 100, page: payerPageUrl(await companyBrand(this.env.DB, companyId), companyId) }) : null;
     // (the owner's own limit, without what a payer before them spent: wallet.ts skip)
     const cap = who && !pays && s.wallet && (await payersReady(this.env).catch(() => false)) ? await companyCap(this.env.DB, companyId).catch(() => s.wallet!.cap) : null;
+    // A stop under the account's free allowance holds for all its companies
+    // at once (the allowance and the wallet are the account's, a paused
+    // wallet is our fault): one email, not one per company (24 Dec 2026: 33).
+    // A company's own wallet cap stays per company.
+    const accountStop = kind === "reached" && !!s.allowance && s.stop !== "cap" && !!who && !who.arrangement;
     const { title, line, next } =
       texts?.owner ??
       (l
-        ? l.budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } })
+        ? l.budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } }, { account: accountStop })
         : kind === "reached"
           ? { title: "Your apps paused: this month's budget is reached", line: "Your apps used what this month allows, so their code is paused.", next: "In Claude, ask Open Polsia what costs most (appUsage) and how to start them again." }
           : { title: "Your apps used most of this month's budget", line: "Your apps used most of what this month allows.", next: "In Claude, ask Open Polsia what costs most (appUsage)." });
     // The free allowance is the account's: all its companies find it used up
     // within minutes. One email and card, not one per company (two when the
     // wallet pays for some and not for others: each text is told once).
-    const shared = kind === "warn" && s.allowance && who && !who.arrangement ? `free_used:${who.userId}:${s.month}:${s.wallet ? "wallet" : "none"}` : null;
+    const shared =
+      kind === "warn" && s.allowance && who && !who.arrangement
+        ? `free_used:${who.userId}:${s.month}:${s.wallet ? "wallet" : "none"}`
+        : accountStop
+          ? `stopped:${who!.userId}:${s.month}:${s.stop || "included"}`
+          : null;
     if (shared && !(await claimAccountAlert(this.env.DB, shared))) return;
     if (texts && pays && this.env.RESEND_API_KEY && (await reserveDailyCap(this.env.DB, "usage_email"))) {
       const t = texts.payer;

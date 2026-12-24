@@ -622,6 +622,21 @@ await test("the budget's email: no \"plan\"; the account's free $2 for all compa
   assert.match(ours.line, /and your wallet couldn't be charged: a fault on our side\./);
   assert.match(ours.next, /^You don't have to do anything/);
   texts.push(ours);
+  // Wallet spending paused (the daily check behind): our fault leads, not
+  // the free $2, and the credit isn't touched (24 Dec 2026)
+  const paused = budgetAlertText("reached", { ...u.status("paid", now, true, false, { ...w, empty: false }), stop: "paused" });
+  assert.equal(paused.title, "Your apps are paused: a fault on our side");
+  assert.match(paused.line, /^Your apps are paused for now: OpenPolsia's daily check of app usage is behind, and until it runs again no wallet pays for usage \(your credit isn't touched\)\./);
+  assert.doesNotMatch(paused.line, /free usage|isn't running|Cloudflare's own measurement/);
+  assert.match(paused.next, /^You don't have to do anything/);
+  // One email for all the account's companies: no one company's numbers
+  const acct = budgetAlertText("reached", { ...u.status("paid", now, true, false, { ...w, empty: false }), stop: "paused" }, { account: true });
+  assert.match(acct.line, /^Apps in your companies that need more than their free usage are paused for now/);
+  const acctEmpty = budgetAlertText("reached", u.status("paid", now, true, false, w), { account: true });
+  assert.equal(acctEmpty.title, "Your apps are paused: your wallet is empty");
+  assert.match(acctEmpty.line, /^Used up: your account's \$2\.00 of free usage a month \(all your companies together\), and your wallet has no credit left\./);
+  for (const t of [acct, acctEmpty]) assert.doesNotMatch(t.line, /Your apps cost|Most of it|\$1\.79/, "the account's, not one company's numbers");
+  texts.push(paused, acct, acctEmpty);
   for (const t of texts) assert.doesNotMatch(Object.values(t).join(" "), /\bplan\b|undefined|NaN/i);
 });
 

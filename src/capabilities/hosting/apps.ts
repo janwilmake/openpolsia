@@ -470,7 +470,7 @@ const STORAGE_FULL_TEXT =
 /** Why the apps stopped (usage.ts BudgetStop), in words for the AI. */
 const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
   included: "the included amount is used",
-  paused: "the included amount is used, and wallet spending is paused (OpenPolsia's check against Cloudflare's numbers isn't running)",
+  paused: "the included amount is used, and wallet spending is paused while OpenPolsia's daily check of app usage is behind: a fault of the platform, its team was told; the founder's credit isn't touched",
   empty: "the included amount is used and the founder's wallet is empty",
   cap: "the included amount and this company's monthly wallet cap are used",
   unchecked: "the included amount is used and the founder's wallet couldn't be charged: a fault of the platform, its team was told"
@@ -3660,7 +3660,7 @@ export class CompanyApps {
         `Once a day OpenPolsia compares its count of the apps' Durable Objects with Cloudflare's own numbers for the complete days; ${cloudEnforced(this.o.env) ? "the cost is the higher of the two" : "the cost stays OpenPolsia's count"}. ` +
         (s.wallet
           ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (team says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
-            (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
+            (s.wallet.allowed ? "" : "Wallet spending is paused for now: OpenPolsia's daily check of app usage is behind, a fault on our side (its team was told). The apps stop at the included amount; the founder's credit isn't touched.")
           : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (walletSettings).`).trim(),
     };
   }
