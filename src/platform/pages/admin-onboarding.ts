@@ -311,7 +311,7 @@ ${one ? `<p class="note"><a href="/admin/onboarding">Everyone</a></p><div class=
 export async function adminOnboardingResponse(db: D1Database, leaveOut: string[], url: URL, only?: string): Promise<Response> {
   const rows = await onboardingRows(db, leaveOut, Date.now(), only).catch((e) => (console.error("onboarding rows failed", String(e).slice(0, 120)), null));
   const html = rows
-    ? adminOnboardingHTML(rows, { niche: url.searchParams.get("niche"), fit: url.searchParams.get("fit") }, only !== undefined)
+    ? adminOnboardingHTML(rows, only === undefined ? { niche: url.searchParams.get("niche"), fit: url.searchParams.get("fit") } : {}, only !== undefined)
     : "<!doctype html><title>Onboarding</title><p>Not available (migration 0172 not applied, or the query failed).</p>";
   return new Response(html, {
     headers: {

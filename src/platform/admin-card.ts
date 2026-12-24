@@ -45,11 +45,23 @@ export const hostOf = (link: string): string => {
   }
 };
 const httpsOnly = (links: string[] | undefined) => (links ?? []).filter((l) => /^https:\/\//.test(l));
-const who = (p: AdminCard["person"]) => p.name?.trim() || p.email || p.id;
+/** Text typed by others (a name, an AI app's name) as one plain line: no
+ *  control or invisible formatting characters, spaces collapsed, at most
+ *  max characters. For subjects and both parts. */
+export function plainLine(v: unknown, max = 80): string {
+  const s = String(v ?? "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim();
+  return s.length > max ? s.slice(0, max - 1).trimEnd() + "…" : s;
+}
+/** A longer text of ours or the research's: control characters out, its own length */
+const plainText = (v: unknown, max = 1000) => plainLine(v, max);
+/** Who the card is about: their name, else their address, else the id */
+export const who = (p: AdminCard["person"]): string => plainLine(p.name) || plainLine(p.email, 120) || p.id;
 
 /** The card's HTML (laid out) and text */
 export function adminCard(c: AdminCard): { subject: string; html: LaidOutHtml; text: string } {
   const name = who(c.person);
+  const email = plainLine(c.person.email, 120);
+  const rowValue = (r: CardRow) => plainText(r.value, 400);
   const pic = pictureOf(c.person.picture);
   const initials = name.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
   const url = onboardingUrl(c.brand, c.person.id);
@@ -61,27 +73,27 @@ export function adminCard(c: AdminCard): { subject: string; html: LaidOutHtml; t
     `<td style="padding:0 14px 0 0;vertical-align:middle">${face}</td>` +
     `<td style="vertical-align:middle"><div class="el-muted" style="${MUTED_STYLE};text-transform:uppercase;letter-spacing:.04em">${e(c.kind)}</div>` +
     `<div style="font-size:18px;font-weight:700;line-height:1.3">${e(name)}</div>` +
-    (c.person.email && c.person.email !== name ? `<div class="el-muted" style="${MUTED_STYLE}">${e(c.person.email)}</div>` : "") +
+    (email && email !== name ? `<div class="el-muted" style="${MUTED_STYLE}">${e(email)}</div>` : "") +
     `</td></tr></table>`;
   const value = (r: CardRow) => {
     const links = httpsOnly(r.links);
-    const parts = [r.value ? e(r.value) : "", links.map((l) => `<a href="${e(l)}" rel="noopener nofollow ugc">${e(hostOf(l))}</a>`).join(", ")].filter(Boolean);
+    const parts = [rowValue(r) ? e(rowValue(r)) : "", links.map((l) => `<a href="${e(l)}" rel="noopener nofollow ugc">${e(hostOf(l))}</a>`).join(", ")].filter(Boolean);
     return parts.join(" · ") || "–";
   };
   const rows =
     `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 16px;font-size:14px;line-height:1.45">` +
     c.rows.map((r) => `<tr><td class="el-muted el-rule" style="${MUTED_STYLE};padding:6px 12px 6px 0;vertical-align:top;white-space:nowrap;border-top:1px solid #e6e4de">${e(r.label)}</td><td class="el-rule" style="padding:6px 0;vertical-align:top;border-top:1px solid #e6e4de">${value(r)}</td></tr>`).join("") +
     `</table>`;
-  const texts = (c.texts ?? []).filter((t) => t.text.trim()).map((t) => `<p style="font-size:14px"><strong>${e(t.label)}:</strong> ${e(t.text)}</p>`).join("");
+  const texts = (c.texts ?? []).filter((t) => plainText(t.text)).map((t) => `<p style="font-size:14px"><strong>${e(t.label)}:</strong> ${e(plainText(t.text))}</p>`).join("");
   const html = emailLayout({ brand: c.brand, bodyHtml: head + rows + texts + emailButton(c.brand, "Open in onboarding", url), preheader: `${c.kind}: ${name}`, why: "To the admins only.", bv: false });
   const line = (r: CardRow) => {
     const links = httpsOnly(r.links);
-    return `${r.label}: ${[r.value, links.join(" ")].filter(Boolean).join(" · ") || "-"}`;
+    return `${r.label}: ${[rowValue(r), links.join(" ")].filter(Boolean).join(" · ") || "-"}`;
   };
   const text = [
-    `${c.kind}: ${name}${c.person.email && c.person.email !== name ? ` (${c.person.email})` : ""}`,
+    `${c.kind}: ${name}${email && email !== name ? ` (${email})` : ""}`,
     c.rows.map(line).join("\n"),
-    ...(c.texts ?? []).filter((t) => t.text.trim()).map((t) => `${t.label}: ${t.text}`),
+    ...(c.texts ?? []).filter((t) => plainText(t.text)).map((t) => `${t.label}: ${plainText(t.text)}`),
     `Open in onboarding: ${url}`
   ].join("\n\n");
   return { subject: `${c.kind}: ${name}`, html, text };

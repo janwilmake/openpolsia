@@ -6,7 +6,8 @@
 // they gave, where they came from, the way in, the AI buttons they tapped and
 // whether an AI is connected; a first number after it gets a card of its
 // own; an AI that connects: one card per new connection (the first, then
-// another one), never for our own accounts; a founder researched: a card when
+// another one; at most three a day about one person), never for our own
+// accounts, names typed by others as one plain line; a founder researched: a card when
 // the research is new or its finding or next step changed, none for the same
 // again or other fields only; every card in our look with a text part, to
 // the admins only, nobody else's data, nothing in a link but the id.
@@ -236,7 +237,7 @@ await test("a first number after the sign-up's card: a card of its own with it; 
 
 // ---------- An AI connected ----------
 
-await test("an AI connects: one card per new connection, with which AI, the first one or another, their companies; never our own account's", async () => {
+await test("an AI connects: one card per new connection, with which AI, the first one or another, their companies; at most three a day about one person; names as one plain line; never our own account's", async () => {
   const b = await signIn(ROSE, "Rose Baker");
   const m = mails.length;
   const g1 = await connect(b, "Claude");
@@ -255,6 +256,22 @@ await test("an AI connects: one card per new connection, with which AI, the firs
   assert.ok(second[0].text.includes("\nConnection: another one (they had 1 before: Claude)") && second[0].text.includes("\nCompanies: Rose Bakery"));
   assert.notEqual(g1, q(`SELECT id FROM mcp_grant WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, idOf(ROSE))[0].id);
   assert.ok(toAdmins(m).every((x) => !x.text.includes("phil@example.com")), "nobody else's data");
+  // At most three a day about one person (connect, revoke, connect again), before the kind's own limit
+  const t = mails.length;
+  for (const app of ["Cursor", "Grok", "Le Chat"]) await connect(b, app);
+  assert.deepEqual(about(ROSE, t).map((x) => x.subject), ["Cursor connected: Rose Baker"], "the third of the day, then none");
+  assert.equal(q(`SELECT n FROM daily_cap WHERE kind = ?`, `admin_note_ai:${idOf(ROSE)}`)[0].n, 3);
+  // A name and an app's name typed by others: one plain line, cut, in the subject and both parts
+  const odd = await signIn("odd@example.com", "Odd");
+  run(`UPDATE "user" SET name = ? WHERE email = 'odd@example.com'`, "Eve\r\nBcc: x@evil.example\u202e\u0007 " + "y".repeat(200));
+  const o = mails.length;
+  await connect(odd, "Bad\tApp\u200b");
+  const [card] = about("odd@example.com", o);
+  assert.ok(card, "sent");
+  const shown = card.subject.split(" connected: ")[1];
+  assert.ok(shown.startsWith("Eve Bcc: x@evil.example ") && shown.endsWith("…") && shown.length <= 80, shown);
+  for (const part of [card.subject, card.text.split("\n\n")[0], card.html]) assert.doesNotMatch(part, /[\r\u0007\u202e\u200b\t]/, "no control characters");
+  assert.ok(!card.text.includes("\nBcc:"), "no line of its own");
   // An admin's own: none
   const a = await signIn(ADMIN, "Jan Admin");
   const k = mails.length;

@@ -21,9 +21,12 @@
 //   next step changed; a re-post of the same, or of other fields only, sends
 //   nothing. The photo, headline, business, niche, fit, finding, next, links.
 //
-// Each kind at most ADMIN_CARDS_PER_DAY a day (daily_cap). Nobody else's
+// Each kind at most ADMIN_CARDS_PER_DAY a day (daily_cap); "AI connected"
+// also at most AI_NOTES_PER_PERSON a day about one person. Names typed by
+// others go in as one plain line (admin-card.ts plainLine). Nobody else's
 // data: each card reads only its one person. Never throws.
-import { sendAdminCard, type AdminCard, type CardRow } from "./admin-card";
+import { plainLine, sendAdminCard, who, type AdminCard, type CardRow } from "./admin-card";
+import { reserveDailyLimit } from "./caps";
 import { BRANDS, brandOf } from "./brand";
 import { notEvalUser } from "./evals";
 import { ourEmails } from "./our-emails";
@@ -36,6 +39,9 @@ type NoteEnv = Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY">;
 const LOOK = BRANDS.firmkit;
 /** The day's limits (daily_cap kinds): the sign-up notes keep the waiting list's */
 export const NOTE_CAPS = { signup: "waitlist_admin_note", ai: "admin_note_ai", research: "admin_note_research" } as const;
+/** At most this many "AI connected" cards about one person a day, before
+ *  the kind's own limit (connect, revoke, connect again: not 200 a day) */
+export const AI_NOTES_PER_PERSON = 3;
 
 interface Person {
   id: string;
@@ -183,7 +189,8 @@ export async function aiConnectedNote(env: NoteEnv, grantId: string): Promise<bo
         links.length ? { label: "Links", links } : { label: "Links", value: "none" }
       ]
     };
-    return sendAdminCard(env, NOTE_CAPS.ai, card, `${g.client_name} connected: ${p.name?.trim() || p.email || p.id}`);
+    if (!(await reserveDailyLimit(env.DB, `${NOTE_CAPS.ai}:${g.user_id}`, AI_NOTES_PER_PERSON).catch(() => false))) return false;
+    return sendAdminCard(env, NOTE_CAPS.ai, card, `${plainLine(g.client_name, 60) || "An AI"} connected: ${who(card.person)}`);
   } catch (e) {
     console.error("ai connected note failed", String((e as Error)?.message || e).slice(0, 120));
     return false;
