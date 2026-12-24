@@ -286,11 +286,14 @@ export function prepareImport(sql, tag) {
       const key = table ? keys.get(tableKey(table)) ?? null : null;
       const parts = splitBigInsert(s, tag && `${tag}${notes.split.length}`, key);
       notes.split.push({ bytes: bytes(s), into: parts.length, what: head.slice(0, 60), byKey: !!key });
-      keep.push(...parts);
+      for (const p of parts) keep.push(p);
     } else keep.push(s);
   }
   const all = [...keep, ...triggers];
-  notes.longest = Math.max(0, ...all.map(bytes), ...sequence.map(bytes));
+  // A loop, not Math.max(...list): a real export has more statements than
+  // a function call takes arguments (found in the remote rehearsal).
+  notes.longest = 0;
+  for (const s of [...all, ...sequence]) notes.longest = Math.max(notes.longest, bytes(s));
   return { importSql: all.map((s) => s + ";").join("\n") + "\n", sequenceSql: sequence.length ? sequence.map((s) => s + ";").join("\n") + "\n" : "", notes };
 }
 
