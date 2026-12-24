@@ -31,6 +31,7 @@ import { TRASH_SQL } from "../src/platform/trash";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { offerConfirm, runConfirmTool } from "../src/mcp/confirm-in-chat";
 import { companyPageHTML } from "../src/platform/pages/account-pages";
+import { MeetProxy } from "../src/capabilities/meet/meet";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
@@ -429,6 +430,56 @@ await test("the company page: one row for an EU company, Allow for the owner, Tu
   assert.doesNotMatch(pageOf("owner", null), /outside-eu/);
 });
 
+// ---------- After the yes: every copy forgets ----------
+
+await test("the yes reaches the company's object at once: its copy of the switch (kept 30 s) is forgotten by /phone/changed, which the page and the chat wait for", async () => {
+  fresh();
+  // This isolate (the company's object) read it off and keeps that
+  assert.equal((await outsideEuState(DB, "ceu")).on, false);
+  // The yes, written by another isolate (the page's)
+  main.prepare(`UPDATE "company" SET outside_eu_at = ?, outside_eu_by = 'u1' WHERE id = 'ceu'`).run(new Date().toISOString());
+  assert.equal((await outsideEuState(DB, "ceu")).on, false, "still its own copy");
+  // What /phone/changed does in the object: forgotten, read again
+  const handler = read("src/platform/company-do.ts").match(/url\.pathname === "\/phone\/changed"[\s\S]{0,600}?return Response\.json\(\{ ok: true \}\);/)?.[0] ?? "";
+  assert.match(handler, /forgetSwitch\(\);\s*forgetOutsideEu\(\);/);
+  forgetOutsideEu();
+  assert.equal((await outsideEuState(DB, "ceu")).on, true);
+  // The page and the chat wait for it before they answer
+  assert.match(read("src/platform/outside-eu-page.ts"), /if \(out\.changed\) await afterOutsideEuChange\(env, ctx, company\.id, out\.on\);/);
+  assert.match(read("src/mcp/confirm-in-chat.ts"), /if \(out\.changed\) await afterOutsideEuChange\(env, x\.ctx, c\.id, out\.on\);/);
+  assert.match(read("src/platform/outside-eu-page.ts"), /await Promise\.resolve\(\)\s*\.then\(\(\) => companyDo\(env, companyId\)\.fetch\(new Request\("https:\/\/do\/phone\/changed"/);
+  await allow(false);
+});
+
+await test("no company id (an object that never stored its own: its 64-hex id, or \"unknown\"): never open", async () => {
+  fresh();
+  for (const id of ["", "unknown", "a".repeat(64)]) {
+    const t = await outsideEuRefusal(DB, id, "repos");
+    assert.ok(t && /couldn't be read/.test(t), `${id}: ${t}`);
+  }
+});
+
+// ---------- Live captions in meetings ----------
+
+await test("meetings: live captions (RealtimeKit's speech to text) refused in an EU company without the yes, in a new preset and a change; other presets and companies as before", async () => {
+  fresh();
+  const sent: string[] = [];
+  let n = 0;
+  const rtk = async (method: string, path: string) => (sent.push(`${method} ${path}`), { status: 200, json: { success: true, data: { id: `00000000-0000-4000-8000-00000000000${n++}` } } });
+  const meet = (companyId: string) => new MeetProxy({ rtk, db: DB, files: {} as any, now: Date.now } as any, { companyId, app: "meet", env: "production", tier: "paid" } as any);
+  const captions = { permissions: { transcription_enabled: true } };
+  await assert.rejects(meet("ceu").createPreset("coach", captions), (e: any) => e.status === 403 && isOutsideEuRefusal(e.message) && /Live captions are speech to text, run by Cloudflare/.test(e.message));
+  assert.equal(sent.length, 0, "RealtimeKit isn't asked");
+  await meet("ceu").createPreset("plain", { permissions: { can_record: false } });
+  await assert.rejects(meet("ceu").updatePreset("plain", captions), (e: any) => e.status === 403 && isOutsideEuRefusal(e.message));
+  assert.ok(!sent.some((c) => c.startsWith("PATCH")), "not changed at RealtimeKit");
+  await meet("ceu").updatePreset("plain", { permissions: { transcription_enabled: false } });
+  await meet("cus").createPreset("coach", captions);
+  await allow(true);
+  await meet("ceu").createPreset("coach", captions);
+  await allow(false);
+});
+
 // ---------- The other gates, in the source ----------
 
 await test("the gates: readFile's images, meetings, the apps' phone key, an app's live source; a move's copy isn't refused", () => {
@@ -440,6 +491,14 @@ await test("the gates: readFile's images, meetings, the apps' phone key, an app'
   assert.match(repos, /export function commitSourceFiles\([\s\S]{0,800}const outside = await outsideEu\(ctx\);/);
   assert.match(repos, /if \(input\.empty\) \{\s*const made = await makeRepo\(/);
   assert.match(read("src/capabilities/hosting/app-ai.ts"), /if \(no\) \{\s*await releaseDailyAmount\(deps\.db, key, reserved, day\);\s*throw holdRefusal\(no\);/);
+  // A phone app's env: an unread switch leaves the key out, never stops the build
+  assert.match(read("src/capabilities/hosting/apps.ts"), /trusted \? await this\.phoneKey\(\)\.catch\(\(\) => null\) : null/);
+  // An app's live source refused for it: not a try (published the moment they allow it)
+  assert.match(read("src/capabilities/hosting/app-provenance.ts"), /if \(error && isOutsideEuRefusal\(error\)\) p\.sql\.exec\("UPDATE app_source SET tries = MAX\(tries - 1, 0\)/);
+  // whoami: what is off is inside apps and our services, not the founder's own AI
+  assert.match(read("src/mcp/tools/company.ts"), /const names = `AI models inside apps and our services, \$\{OUTSIDE_EU_LEAVES\.phone\.name\.toLowerCase\(\)\}, \$\{OUTSIDE_EU_LEAVES\.repos\.name\}`;/);
+  // Incoming calls, texts and WhatsApp: refused at the hook, unread: Twilio tries again
+  assert.match(read("src/capabilities/phone/phone-hook.ts"), /noDpa = \(await requireDpaStrict\(env\.DB, companyId, "twilio"\)\) \|\| \(await outsideEuRefusalStrict\(env\.DB, companyId, "phone"\)\);/);
 });
 
 await test("/security and research/eu-region.md say it", () => {

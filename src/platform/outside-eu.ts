@@ -72,11 +72,17 @@ export class OutsideEuUnreadable extends Error {
   }
 }
 
+/** A company's id, not a stand-in for a missing one (an object's 64-hex id, "unknown") */
+const knownId = (id: string): boolean => !!id && id !== "unknown" && !/^[0-9a-f]{64}$/.test(id);
+
 const noColumn = (e: unknown) => /no such column|has no column/i.test(String((e as Error)?.message ?? e));
 
 /** The company's state; throws OutsideEuUnreadable when it can't be known
  *  (a move under way: CompanyMovingError, as every call then). */
 export async function outsideEuState(db: D1Database, companyId: string, now = Date.now()): Promise<OutsideEuState> {
+  // No company id (an object that never stored its own, read as its object
+  // id or "unknown"): not known, so never open
+  if (!knownId(companyId)) throw new OutsideEuUnreadable();
   const region = await companyRegion({ DB: db }, companyId).catch((e) => {
     if ((e as Error)?.name === "CompanyMovingError") throw e;
     throw new OutsideEuUnreadable();
@@ -120,7 +126,7 @@ export const isOutsideEuRefusal = (text: string): boolean => text.startsWith("No
  *  may (not an EU company, or the founder said yes), else what to answer.
  *  No database (a test's context): null, as before. */
 export async function outsideEuRefusal(db: D1Database | undefined | null, companyId: string, service: OutsideEuService): Promise<string | null> {
-  if (!db || !companyId) return null;
+  if (!db) return null;
   try {
     const s = await outsideEuState(db, companyId);
     return s.on ? null : outsideEuRefusalText(s, companyId, service);

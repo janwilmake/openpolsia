@@ -23,6 +23,7 @@ import { open, seal } from "../../platform/secrets";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "./phone-keys";
 import { DAY_MS, PHONE, chargeDay, liveNumbers, nameSubaccount, notifyPhoneChanged, phoneAccount, pointAtCompany, subCreds, type PhoneEnv } from "./phone";
 import type { PhoneAppSettings } from "./phone-settings";
+import { outsideEuRefusal } from "../../platform/outside-eu";
 
 interface Co {
   id: string;
@@ -48,7 +49,7 @@ export async function phoneStuck(env: PhoneEnv, companyId: string): Promise<stri
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status === "active") return null;
   if (row.status === "suspended") {
-    const why = { cap: "today's spend cap is reached", month: "the month's wallet cap is reached", wallet: "the wallet is empty", plan: "there is no saved card", admin: "by support" }[row.suspend_reason || ""];
+    const why = { cap: "today's spend cap is reached", month: "the month's wallet cap is reached", wallet: "the wallet is empty", plan: "there is no saved card", eu: "services outside the EU are off for this EU company", admin: "by support" }[row.suspend_reason || ""];
     return `phone is paused${why ? ` (${why})` : ""}: it moves once it runs again`;
   }
   return row.status === "setup" ? "phone isn't set up yet" : "phone is closed";
@@ -72,6 +73,9 @@ export async function planPhoneMove(env: PhoneEnv, from: Co, to: Co, name: strin
   }
   const stuck = await phoneStuck(env, from.id);
   if (stuck) return { error: `${from.slug}'s ${stuck}.` };
+  // Into an EU company: only after the founder's yes to services outside the EU (outside-eu.ts)
+  const outside = await outsideEuRefusal(env.DB, to.id, "phone");
+  if (outside) return { error: outside };
   if (there && (there.status !== "closed" || there.suspend_reason === "admin")) {
     return {
       error:

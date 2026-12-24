@@ -5852,7 +5852,7 @@ export class CompanyApps {
     const uses = this.usesOf(v);
     // Phone: the subaccount's restricted key, PHONE_URL and PHONE_SECRET
     // (phone-keys.ts; a secret of those names can't be listed with "phone")
-    const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, trusted ? await this.phoneKey() : null) : {};
+    const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, trusted ? await this.phoneKey().catch(() => null) : null) : {};
     // vars (app-config.ts) first: a secret or a key of the same name wins
     // (deployApp refuses such a clash)
     const config = this.configOf(v);
@@ -6796,8 +6796,9 @@ export class CompanyApps {
     // (subprocessors.ts): no key in its apps. That changes the sandbox id
     // (phoneTag), so warm sandboxes with the old key aren't used again (and
     // turning the switch on rotates the key at Twilio: phoneOffForCustomerData).
-    // A switch that can't be read throws (SwitchUnreadable): the env isn't
-    // built, rather than built without the key or with it
+    // A switch that can't be read throws (SwitchUnreadable), not kept: the
+    // env is built without the key (its sandbox id too: phoneTag), and the
+    // next build asks again
     const companyId = await this.o.companyId();
     // An EU company: Twilio only after the founder's yes (outside-eu.ts; its
     // state unread throws too)

@@ -394,7 +394,7 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
       if (!c) return { ok: false, text: "The founder isn't this company's owner any more. Nothing changed." };
       const out = await setOutsideEu(env.DB, c.id, true, { kind: "user", userId: who.id, label: who.email, via: "chat" });
       if ("error" in out) return { ok: false, text: out.error };
-      if (out.changed) afterOutsideEuChange(env, x.ctx, c.id);
+      if (out.changed) await afterOutsideEuChange(env, x.ctx, c.id, out.on);
       return out.on ? { ok: true, text: `Services outside the EU are on for ${flat(c.name)}: try the call again.` } : { ok: false, text: "Nothing changed." };
     }
     case "repo": {

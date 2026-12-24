@@ -54,7 +54,8 @@ import { OUTSIDE_EU_LEAVES, outsideEuLink, outsideEuState } from "../../platform
 /** whoami in an EU company: its services outside the EU, off until the
  *  founder's yes (outside-eu.ts), and where they say it */
 async function outsideEuLine(db: D1Database, companyId: string): Promise<string> {
-  const names = Object.values(OUTSIDE_EU_LEAVES).map((l) => l.name).join(", ");
+  // Not the founder's own AI (this one): it works on the company as ever
+  const names = `AI models inside apps and our services, ${OUTSIDE_EU_LEAVES.phone.name.toLowerCase()}, ${OUTSIDE_EU_LEAVES.repos.name}`;
   const s = await outsideEuState(db, companyId).catch(() => null);
   if (!s) return `${names}: not known just now`;
   return s.on ? `${names}: on (the founder allowed them on ${String(s.at).slice(0, 10)}); they send data outside the EU` : `${names}: off, as they send data outside the EU; only the founder allows them, signed in: ${outsideEuLink(s, companyId)}`;

@@ -42,6 +42,7 @@ import { RUNTIMES, runtimeFor } from "./runtimes/index";
 import { companyBrand } from "../../platform/brand";
 import { fromB64url } from "../../platform/encode";
 import { inTrash } from "../../platform/trash";
+import { isOutsideEuRefusal } from "../../platform/outside-eu";
 
 /** The operator's keys (a JWK Set), on every brand site */
 export const KEYS_PATH = "/.well-known/provenance-keys.json";
@@ -504,6 +505,8 @@ export async function publishSource(p: SourcePort): Promise<SourceAnswer & { sig
     if (rowOf().tries < SOURCE_TRIES) {
       p.sql.exec("UPDATE app_source SET tries = tries + 1, tried_key = ?, tried_at = ? WHERE version_id = ?", tag, new Date().toISOString(), live.id);
       const error = await publishOne(p, a.folder, rowOf(), key).catch((e) => "The statement couldn't be made: " + String((e as Error)?.message || e).slice(0, 200));
+      // An EU company without the founder's yes to Git repos (outside-eu.ts): not a try, so it goes the moment they allow it
+      if (error && isOutsideEuRefusal(error)) p.sql.exec("UPDATE app_source SET tries = MAX(tries - 1, 0) WHERE version_id = ?", live.id);
       if (error === SUPERSEDED) p.sql.exec("UPDATE app_source SET status = 'cancelled' WHERE version_id = ? AND status != 'signed'", live.id);
       else if (!error) p.sql.exec("UPDATE app_source SET status = 'signed', error = NULL, stale = 0 WHERE version_id = ?", live.id);
       else p.sql.exec("UPDATE app_source SET status = ?, error = ? WHERE version_id = ?", again ? "signed" : "failed", error, live.id);

@@ -13,6 +13,7 @@ import { companyDo } from "./company-region";
 import { companyWithRole } from "./members";
 import { signInRedirect } from "./sign-in";
 import { OUTSIDE_EU_ACTION, OUTSIDE_EU_LEAVES, OUTSIDE_EU_PATH, forgetOutsideEu, outsideEuState, type OutsideEuState } from "./outside-eu";
+import { resumeForEu, suspendPhone } from "../capabilities/phone/phone";
 import { CONSENT_HEADERS, deleteMessagePageHTML, outsideEuPageHTML } from "../mcp/pages/mcp-consent";
 
 const noColumn = (e: unknown) => /no such column|has no column/i.test(String((e as Error)?.message ?? e));
@@ -46,13 +47,22 @@ export async function setOutsideEu(
   return { on: s ? s.on : on, at: s?.at ?? (on ? at : null), changed: !!changed };
 }
 
-/** After a change: the company's object forgets its copy of the apps'
- *  phone key and builds its apps' env again (apps.ts phoneKey). */
-export function afterOutsideEuChange(env: Env, ctx: ExecutionContext, companyId: string): void {
+/** After a change: the company's object forgets the switch and its copy of
+ *  the apps' phone key and builds its apps' env again (apps.ts phoneKey,
+ *  company-do.ts /phone/changed). Off: a live phone is suspended at Twilio
+ *  (calls running are ended; the numbers stay, phone.ts suspendPhone "eu");
+ *  on: one suspended for it runs again. The 15-minute check (phoneTick)
+ *  does the same for any change this misses. Waited for: the object
+ *  forgets before the answer (the retry right after the yes goes through);
+ *  Twilio after it. */
+export async function afterOutsideEuChange(env: Env, ctx: ExecutionContext, companyId: string, on: boolean): Promise<void> {
+  await Promise.resolve()
+    .then(() => companyDo(env, companyId).fetch(new Request("https://do/phone/changed", { method: "POST" })))
+    .catch(() => {});
   ctx.waitUntil(
     Promise.resolve()
-      .then(() => companyDo(env, companyId).fetch(new Request("https://do/phone/changed", { method: "POST" })))
-      .catch(() => {})
+      .then(() => (on ? resumeForEu(env, companyId) : suspendPhone(env, companyId, "eu")))
+      .catch((e) => console.error("outside-eu: phone not changed", companyId, String((e as Error)?.message || e).slice(0, 200)))
   );
 }
 
@@ -93,6 +103,6 @@ export async function handleOutsideEu(request: Request, env: Env, url: URL, auth
   if (on ? !owner : !(owner || company.role === "admin")) return message("Not allowed", on ? "Only the company's owner allows this." : "Only the company's owner or an admin turns this off.", 403);
   const out = await setOutsideEu(env.DB, company.id, on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
   if ("error" in out) return message("Not changed", out.error, 400);
-  if (out.changed) afterOutsideEuChange(env, ctx, company.id);
+  if (out.changed) await afterOutsideEuChange(env, ctx, company.id, out.on);
   return html(await view({ ...s, on: out.on, at: out.at }, out.on ? "on" : "off"));
 }
