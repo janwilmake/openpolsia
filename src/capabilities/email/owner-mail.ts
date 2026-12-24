@@ -71,6 +71,7 @@ import { headerAddresses } from "./copied-mail";
 import { forwardable, forwardFrom, fromAuthenticated, viaName, type InboundMail } from "./inbound-mail";
 import { countCompanyMailSent } from "./outreach";
 import { addressIn, addressKey, decodeMimeWords, isSharedMailDomain, recordSentFrom, sendPlatformEmail, singleAddress, undeliverable } from "./mail";
+import { hmac } from "../../platform/hmac";
 
 export const FOLLOW_PATH = "/mail/follow/";
 export const STOP_PATH = "/mail/stop/";
@@ -94,9 +95,7 @@ export const emailCode = (id: string): string => id.slice(0, 8);
  *  and proof that this forward said so (hex: a mail server may lower the case) */
 const REPLY_TAG = "+re-";
 const replyProof = async (secret: string, companyId: string, emailId: string): Promise<string> => {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(`owner-reply:${companyId}:${emailId}`)));
+  const mac = await hmac(secret, `owner-reply:${companyId}:${emailId}`);
   return [...mac.slice(0, 10)].map((b) => b.toString(16).padStart(2, "0")).join("");
 };
 export const replyAddress = async (secret: string, c: Pick<Owned, "id" | "slug">, emailId: string, brand: Brand): Promise<string> =>

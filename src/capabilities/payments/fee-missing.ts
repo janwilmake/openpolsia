@@ -7,7 +7,7 @@
 // what the dashboard shows from then on instead of an estimate. The owner
 // gets an email about live ones: each payment once, a few emails a day.
 import { reserveDailyLimit } from "../../platform/caps";
-import { sendOwnerEmail } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 import type { Env } from "../../platform/types";
 import { feeCurrencyKnown, feeDueSql, flatStartOf } from "./fee";
 import { moneyText } from "./money";
@@ -77,8 +77,9 @@ export async function missingFees(env: Env, nowMs = Date.now()): Promise<number>
   if (!rows.length || !(await reserveDailyLimit(env.DB, "fee_short_alert", ALERTS_PER_DAY))) return 0;
   console.error("stripe took less than the fee", rows.map((r) => r.charge_id).join(" ").slice(0, 1000));
   const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  const sent = await sendOwnerEmail(
+  const sent = await alertOwner(
     env,
+    null,
     `Stripe took ${rows.every((r) => r.fee === 0) ? "no fee" : "less than the fee"} on ${rows.length} payment${rows.length === 1 ? "" : "s"}`,
     `<p>Live payments where Stripe's Platform pricing rule took less than our fee. Stripe's own costs on them are ours. Check the rule, and which payment method it was.</p><ul>${rows
       .map((r) => `<li>company ${esc(r.company_id)} · ${esc(r.charge_id)} · ${esc(moneyText(r.captured, r.currency))} · fee ${esc(moneyText(r.fee, r.currency))}, not ${esc(moneyText(r.due, r.currency))}</li>`)

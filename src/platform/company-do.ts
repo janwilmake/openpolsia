@@ -81,7 +81,7 @@ import type { CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list-door";
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachSuppress, readStop, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
-import { alertAdmins, alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
+import { alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
 import { canBeEu, ObjectRegionCheck, type CompanyRegion } from "./company-region";
@@ -2707,7 +2707,7 @@ export class CompanyDO extends DurableObject<Env> {
     const id = ((await this.ctx.storage.get("companyId")) as string) || "";
     const why = dbTrouble ? "D1 gave no answer for too long" : "the draw itself fails (see the logs: wallet: draw failed, apps: allowance not drawn)";
     console.error(JSON.stringify({ budget_unchecked: id, db_trouble: dbTrouble, cost: s.cost, cap: s.cap }));
-    await alertAdmins(this.env, "Budget: a company's apps stopped, its usage couldn't be charged", `<p>Company ${id.replace(/[^\w-]/g, "")}: ${usd(s.cost)} used this month, ${usd(s.cap)} covered; ${why}. They start again with the first draw that works.</p>`);
+    await alertOwner(this.env, null, "Budget: a company's apps stopped, its usage couldn't be charged", `<p>Company ${id.replace(/[^\w-]/g, "")}: ${usd(s.cost)} used this month, ${usd(s.cap)} covered; ${why}. They start again with the first draw that works.</p>`);
   }
 
   /** An agent trial nobody claimed yet and that hasn't ended (agent_trial,

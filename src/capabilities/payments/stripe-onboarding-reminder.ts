@@ -46,6 +46,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { platformCall, saveAccountStatus, StripeApiError } from "./stripe-connect";
 import { dueInWords } from "./stripe-due";
 import { PAYMENTS_SETUP_PATH, SETUP_LINK_DAYS } from "./stripe-client-setup";
+import { hmac } from "../../platform/hmac";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -71,8 +72,7 @@ const dueOf = (a: any): string[] => (Array.isArray(a?.requirements?.currently_du
 // ---------- The stop link ----------
 
 async function stopSignature(secret: string, accountId: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("stripe-onboarding-stop:" + accountId))));
+  return b64url(await hmac(secret, "stripe-onboarding-stop:" + accountId));
 }
 
 /** The stop link of one account's reminders, on the brand's site. */

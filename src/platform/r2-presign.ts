@@ -15,6 +15,7 @@
 // wrangler.json (R2_BUCKET, R2_BUCKET_EU). Never logged.
 
 import type { CompanyRegion } from "./company-region";
+import { hmac } from "./hmac";
 
 /** R2's longest: 7 days (Cloudflare's presigned URL docs) */
 export const PRESIGN_MAX_SECONDS = 7 * 86400;
@@ -36,10 +37,6 @@ export interface Presign {
 
 const enc = new TextEncoder();
 const hex = (b: ArrayBuffer | Uint8Array) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
-async function hmac(key: Uint8Array | ArrayBuffer, data: string): Promise<ArrayBuffer> {
-  const k = await crypto.subtle.importKey("raw", key as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return crypto.subtle.sign("HMAC", k, enc.encode(data));
-}
 /** RFC 3986: everything but A-Z a-z 0-9 - _ . ~ encoded (UTF-8); "/" kept in a path */
 export function uriEncode(s: string, keepSlash = false): string {
   let out = "";
@@ -74,7 +71,7 @@ export async function presignUrl(p: Presign): Promise<string> {
   const path = uriEncode(decodeURIComponent(u.pathname), true);
   const canonical = [p.method, path, canonicalQuery, names.map((n) => `${n}:${headers.get(n)}\n`).join(""), signedHeaders, "UNSIGNED-PAYLOAD"].join("\n");
   const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, hex(await crypto.subtle.digest("SHA-256", enc.encode(canonical)))].join("\n");
-  let key: ArrayBuffer = await hmac(enc.encode("AWS4" + p.secretAccessKey), day);
+  let key = await hmac("AWS4" + p.secretAccessKey, day);
   for (const part of [region, service, "aws4_request"]) key = await hmac(key, part);
   const signature = hex(await hmac(key, toSign));
   return `${u.protocol}//${u.host}${path}?${canonicalQuery}&X-Amz-Signature=${signature}`;

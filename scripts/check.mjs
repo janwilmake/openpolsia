@@ -214,7 +214,7 @@ try {
           name: "email-watch",
           setup(b) {
             b.onLoad({ filter: /\/src\/capabilities\/email\/platform-email\.ts$/ }, (a) => {
-              const code = readFileSync(a.path, "utf8"), seen = "    const post = (address: string";
+              const code = readFileSync(a.path, "utf8"), seen = "    const payload = (address: string";
               if (code.split(seen).length !== 2) throw new Error("platform-email.ts changed: email-watch (check.mjs) no longer sees each email");
               return {
                 loader: "ts",
@@ -222,7 +222,8 @@ try {
                   `import { appendFileSync as __add, writeFileSync as __keep } from "node:fs";\nimport { addressProblem as __problem } from ${JSON.stringify(join(root, "scripts/email-addresses.ts"))};\n` +
                   code.replace(
                     seen,
-                    `    { const __p = html ? __problem(b(mail.subject), html) : "\\"" + mail.subject + "\\" has no HTML: making it failed (see the log)"; if (__p) __add(${JSON.stringify(addresses)}, __p + "\\n"); }\n` +
+                    // (an alert to the admins, owner-alert.ts ALERT_FROM, quotes what it is about to the letter: addresses too)
+                    `    { const __p = mail.from === "monitor@openpolsia.com" ? null : html ? __problem(b(mail.subject), html) : "\\"" + mail.subject + "\\" has no HTML: making it failed (see the log)"; if (__p) __add(${JSON.stringify(addresses)}, __p + "\\n"); }\n` +
                       (capture ? `    __keep(${JSON.stringify(capture)} + "/" + crypto.randomUUID() + ".json", JSON.stringify({ test: ${JSON.stringify(test)}, key: idempotencyKey, mail }));\n` : "") +
                       seen
                   )

@@ -25,7 +25,7 @@
 import type { Env } from "../../platform/types";
 import { gatewayConfig } from "./app-ai-gateway";
 import { tokenPrices } from "./app-ai-price";
-import { alertAdmins } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 
 /** What a call is, for what it holds before it runs (app-ai.ts AI_HOLD_USD)
  *  and what its answer is. speech: speech to text; audio: speech, sound or
@@ -156,7 +156,7 @@ export async function refreshAiCatalog(env: CatalogEnv, doFetch: typeof fetch = 
   const before = await storedCatalog(env).catch(() => null);
   if (before && priced(models) < CATALOG_MIN_SHARE * priced(before)) {
     console.error(JSON.stringify({ ai_catalog_shrunk: priced(models), before: priced(before) }));
-    await alertAdmins(env, "env.AI: Cloudflare's model catalog came back short", `<p>The daily read found ${priced(models)} priced models; the stored catalog has ${priced(before)}. The stored one stays, so new models and prices wait until a read looks whole again. Check Cloudflare's /ai/models/search and /ai/models answers (app-ai-catalog.ts).</p>`);
+    await alertOwner(env, null, "env.AI: Cloudflare's model catalog came back short", `<p>The daily read found ${priced(models)} priced models; the stored catalog has ${priced(before)}. The stored one stays, so new models and prices wait until a read looks whole again. Check Cloudflare's /ai/models/search and /ai/models answers (app-ai-catalog.ts).</p>`);
     throw new Error(`the catalog came back with ${priced(models)} priced models, the stored one has ${priced(before)}: kept the stored one`);
   }
   await env.DB.prepare("INSERT OR REPLACE INTO ai_catalog (id, models, at) VALUES (1, ?, ?)").bind(JSON.stringify(models), now).run();

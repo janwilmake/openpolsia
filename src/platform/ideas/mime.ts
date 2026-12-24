@@ -4,7 +4,7 @@
 // answers to ideas@ (replies.ts, mailText: short) and for mail to a company
 // (inbound-mail.ts fromCloudflare, mailBody: all of it). Anyone can write,
 // so each step is one pass over the text.
-import { cutTags, htmlToText } from "../../capabilities/email/inbound-mail";
+import { cutTags, htmlToText } from "../../capabilities/email/html-text";
 import { decodeMimeWords } from "../../capabilities/email/mail";
 
 /** The text is in front, attachments behind it */

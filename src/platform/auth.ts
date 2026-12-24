@@ -9,6 +9,7 @@ import { DEFAULT_BRAND, siteBrandOf, brandSiteHost, type Brand } from "./brand";
 import { pictureOf } from "./picture";
 import { b64url, fromB64url, sha256, timingSafeEqual } from "./encode";
 import { recordAccepted } from "./terms-versions";
+import { hmac } from "./hmac";
 
 /** Better Auth's base URL for a request: a brand's own site for that
  *  brand's host, as asked (firmkit.ai, and firmkit.cc for the sign-ins
@@ -376,8 +377,7 @@ export const MICROSOFT_CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
  *  our secret. Nothing to store: the state is single use and bound to the
  *  browser by Better Auth's cookie, and only we can make its nonce. */
 export async function microsoftNonce(secret: string, state: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("microsoft-nonce:" + state))));
+  return b64url(await hmac(secret, "microsoft-nonce:" + state));
 }
 
 /** The verified email in a Microsoft ID token's claims, or null.

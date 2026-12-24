@@ -1,50 +1,61 @@
-// Emails to the platform owner (ADMIN_EMAILS, sent by platform-mail.ts): the daily
-// report and alerts (monitor.ts), and alerts from features such as email on
-// own domains (mail-domain.ts). An alert of one kind goes out at most once
-// per interval (alert_log, migration 0010).
-import { adminEmails, type Env } from "./types";
-import { sendPlatformMail } from "./platform-mail";
+// Emails to the platform owner (ADMIN_EMAILS): the daily report and alerts
+// (monitor.ts), and alerts from features such as email on own domains
+// (mail-domain.ts). From monitor@openpolsia.com in our look, through
+// sendPlatformEmail like every email of ours. An alert of one kind goes out
+// at most once per interval (alert_log, migration 0010).
+import { adminEmails } from "./types";
+import { DEFAULT_BRAND, type Brand } from "./brand";
+import { emailLayout, type LaidOutHtml } from "./email-layout";
+import { sendPlatformEmail } from "../capabilities/email/mail";
+import { htmlToText } from "../capabilities/email/html-text";
 
-/** True when it went out. */
-export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<boolean> {
-  const to = adminEmails(env);
-  if (!to.length || !env.RESEND_API_KEY) return false;
-  const from = { email: "monitor@openpolsia.com", name: "OpenPolsia Monitor" };
-  return sendPlatformMail({ from, to, subject, html }, undefined, async () => {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: `${from.name} <${from.email}>`, to, subject, html })
-    });
-    if (!res.ok) console.error("monitor email failed", res.status, (await res.text()).slice(0, 300));
-    return res.ok;
-  });
+/** The sender of every alert (check.mjs: an alert may quote an address to the letter) */
+export const ALERT_FROM = "monitor@openpolsia.com";
+
+/** An alert as it is sent: the body in our look, and as text (a link's
+ *  address after its words). */
+export function alertMail(subject: string, html: string, brand: Brand = DEFAULT_BRAND): { subject: string; text: string; html: LaidOutHtml } {
+  const text = htmlToText(html.replace(/<a\s[^>]*?href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, "$2 ($1)")).trim();
+  return { subject, text, html: emailLayout({ brand, bodyHtml: html }) };
 }
 
-/** An alert of `kind`, unless one went out less than `everyMs` ago. The
- *  time is claimed first, so two at once send one email. */
+/** An email to each admin (ADMIN_EMAILS); nothing when no admin or no
+ *  Resend key is set. Never throws. kind: unless one of that kind went out
+ *  less than `everyMs` ago; the time is claimed first, so two at once send
+ *  one email, and the answer is whether it was claimed. Without a kind:
+ *  whether it went out. html: the body, escaped by the caller. */
 export async function alertOwner(
-  env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY">,
-  kind: string,
+  env: { DB?: D1Database; ADMIN_EMAILS?: string; RESEND_API_KEY?: string },
+  kind: string | null,
   subject: string,
   html: string,
   everyMs = 6 * 3600 * 1000
 ): Promise<boolean> {
-  const now = new Date();
-  const claimed = await env.DB.prepare(
-    `INSERT INTO alert_log (kind, last_sent) VALUES (?1, ?2)
-     ON CONFLICT(kind) DO UPDATE SET last_sent = excluded.last_sent WHERE alert_log.last_sent < ?3
-     RETURNING kind`
-  )
-    .bind(kind, now.toISOString(), new Date(now.getTime() - everyMs).toISOString())
-    .first()
-    .catch((e) => {
-      console.error("alert_log failed", String(e).slice(0, 200));
-      return null;
-    });
-  if (!claimed) return false;
-  await sendOwnerEmail(env, subject, html);
-  return true;
+  const to = adminEmails(env);
+  if (kind) {
+    const now = new Date();
+    const claimed = await Promise.resolve()
+      .then(() =>
+        env
+          .DB!.prepare(
+            `INSERT INTO alert_log (kind, last_sent) VALUES (?1, ?2)
+             ON CONFLICT(kind) DO UPDATE SET last_sent = excluded.last_sent WHERE alert_log.last_sent < ?3
+             RETURNING kind`
+          )
+          .bind(kind, now.toISOString(), new Date(now.getTime() - everyMs).toISOString())
+          .first()
+      )
+      .catch((e) => {
+        console.error("alert_log failed", String(e).slice(0, 200));
+        return null;
+      });
+    if (!claimed) return false;
+  }
+  if (!to.length || !env.RESEND_API_KEY) return !!kind;
+  const mail = { ...alertMail(subject, html), from: ALERT_FROM, fromName: "OpenPolsia Monitor", textIsData: true };
+  const sent = await Promise.all(to.map((a) => sendPlatformEmail(env.RESEND_API_KEY!, { ...mail, to: a }).catch(() => false)));
+  if (!sent.every(Boolean)) console.error("monitor email failed", subject.slice(0, 80));
+  return kind ? true : sent.some(Boolean);
 }
 
 /** Claim an email to a founder that all their companies would send (`kind`
@@ -62,10 +73,4 @@ export async function claimAccountAlert(db: D1Database, kind: string): Promise<b
 export async function releaseAccountAlert(db: D1Database, kind: string): Promise<void> {
   const drop = () => db.prepare(`DELETE FROM alert_log WHERE kind = ?`).bind(kind).run();
   await drop().catch(drop).catch((e) => console.error("account alert not released", String(e).slice(0, 200)));
-}
-
-/** An email to the admins (ADMIN_EMAILS) when the platform needs a person;
- *  nothing when no admin or no Resend key is set, never throws */
-export async function alertAdmins(env: { ADMIN_EMAILS?: string; RESEND_API_KEY?: string }, subject: string, html: string): Promise<void> {
-  if (env.ADMIN_EMAILS && env.RESEND_API_KEY) await sendOwnerEmail({ ADMIN_EMAILS: env.ADMIN_EMAILS, RESEND_API_KEY: env.RESEND_API_KEY }, subject, html).catch(() => {});
 }

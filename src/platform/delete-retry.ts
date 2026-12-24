@@ -8,7 +8,7 @@
 // one email with the list. Nothing is ever dropped. /dpa §7: "within 37
 // days; failures are retried until done".
 import { hostStub } from "../capabilities/hosting/app-host";
-import { alertAdmins } from "./owner-alert";
+import { alertOwner } from "./owner-alert";
 import { escapeHtml, type Env } from "./types";
 
 export type DeleteRetryKind = "app-object" | "repo";
@@ -84,8 +84,9 @@ export async function runDeleteRetries(env: RetryEnv, now = Date.now()): Promise
     }
   }
   if (alert.length) {
-    await alertAdmins(
+    await alertOwner(
       env,
+      null,
       `${alert.length} delete${alert.length === 1 ? "" : "s"} of deleted data keep failing`,
       `<p>Retried every day until done (delete-retry.ts); /dpa promises deleted data gone within 37 days.</p><ul>${alert
         .map((r) => `<li>${escapeHtml(r.kind)} of company ${escapeHtml(r.company_id)}: ${r.tries} tries, ${escapeHtml(r.last_error || "")}</li>`)

@@ -28,6 +28,7 @@ import { sendPlatformEmail, type PlatformEmail } from "../src/capabilities/email
 import { SENT_FOR_PER_DAY, viaName } from "../src/capabilities/email/platform-email";
 import { sampleReminders } from "../src/capabilities/payments/stripe-onboarding-reminder";
 import { ownerEmail, restEmail } from "../src/capabilities/email/owner-mail";
+import { alertMail } from "../src/platform/owner-alert";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let failed = 0;
@@ -79,7 +80,9 @@ async function samples(brand: Brand): Promise<Sample[]> {
     { name: "connect-reminder", from: "src/platform/weekly-review.ts", ...connect, link: `${site}/agents` },
     { name: "daily-ideas", from: "src/platform/ideas/email.ts", ...ideas, link: `${site}/ideas/stop/sample` },
     { name: "payments-reminder-founder", from: "src/capabilities/payments/stripe-onboarding-reminder.ts", ...founder, link: `${site}/payments-reminder/stop/` },
-    { name: "payments-reminder-client", from: "src/capabilities/payments/stripe-onboarding-reminder.ts", ...client, link: `${site}/payments-reminder/stop/` }
+    { name: "payments-reminder-client", from: "src/capabilities/payments/stripe-onboarding-reminder.ts", ...client, link: `${site}/payments-reminder/stop/` },
+    // (sent in OpenPolsia's look only: to the admins)
+    { name: "owner-alert", from: "src/platform/owner-alert.ts", ...alertMail("Openprovider balance is low", `<p>12.00 left. Renewals and purchases there fail without it: <a href="${site}/admin/domains">top it up</a>.</p>`, brand), link: `${site}/admin/domains` }
   ];
 }
 const all = new Map<Brand, Sample[]>();
@@ -260,9 +263,8 @@ const OTHER_DOORS: Record<string, string> = {
   "src/capabilities/email/newsletter.ts": "a founder's newsletter to their subscribers, in the company's name",
   "src/capabilities/hosting/apps.ts": "no send: the how-to for an app's own mail",
   "src/capabilities/hosting/app-runtime.ts": "an app's sign-in emails, in the app's name",
-  "src/platform/owner-alert.ts": "alerts and reports to the admins only",
   "src/capabilities/email/platform-email.ts": "sendPlatformEmail's work",
-  "src/platform/platform-mail.ts": "the door to Cloudflare, behind sendPlatformEmail and owner-alert.ts",
+  "src/platform/platform-mail.ts": "the door to Cloudflare, behind sendPlatformEmail",
   "src/platform/notices.ts": "the notice mailer: its own batches, laid out (Rendered.html)"
 };
 const files = readdirSync(join(ROOT, "src"), { recursive: true, encoding: "utf8" })
@@ -287,6 +289,15 @@ await test("no file sends email by another door, unless it is listed here with t
   assert.equal(test.match(/\bsendPlatformMail\(|api\.resend\.com/g), null, "mail-test.ts: no other door");
   const send = test.slice(test.indexOf("resendSend("), test.indexOf("resendSend(") + 600);
   assert.match(send, /\bto: \[`mailtest\.\$\{id\}@\$\{brandMail\(brand\)\.companyMailDomain\}`\]/, "mail-test.ts: its one send goes to our mailtest. inbox only");
+});
+
+await test("every POST to Resend's /emails is resendPost's (mail.ts): one 429 retry and one unverified-domain fallback", () => {
+  // (app-runtime.ts: an app's own sign-in mail, sent from the app through the gateway)
+  const raw = files.filter((f) => /^(?!\s*(?:\/\/|\*)).*(?<!['"`])\bfetch\(\s*[`"]https:\/\/api\.resend\.com(?:\/emails(?:\/batch)?[`"]|\$\{)/m.test(f.code)).map((f) => f.path);
+  assert.deepEqual(raw.sort(), ["src/capabilities/email/mail.ts", "src/capabilities/hosting/app-runtime.ts"]);
+  const mail = files.find((f) => f.path === "src/capabilities/email/mail.ts")!.code;
+  assert.equal(times(mail, /\bfetch\(/), 1, "mail.ts: one fetch, resendPost's");
+  for (const f of files) if (f.path !== "src/capabilities/email/mail.ts" && /\bresendSend\(/.test(f.code)) assert.doesNotMatch(f.code, /status === 429\) \{\s*await new Promise/, `${f.path}: Resend's 429 retry is resendSend's (retry429)`);
 });
 
 /** Letters from a person: no look (PlatformEmail.personal) */

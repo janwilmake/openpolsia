@@ -56,6 +56,7 @@ import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import { companyDo } from "../../platform/company-region";
+import { hmac } from "../../platform/hmac";
 
 export const META_NETWORKS = ["threads", "instagram", "facebook"] as const;
 export type MetaNetwork = (typeof META_NETWORKS)[number];
@@ -189,10 +190,6 @@ export const get = (url: string, params: Record<string, string>) => call(`${url}
 export const post = (url: string, params: Record<string, string>) =>
   call(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams(params) });
 
-export async function hmac(key: string, data: string): Promise<Uint8Array> {
-  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(data)));
-}
 export const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 /** Facebook's appsecret_proof: every Graph call with a token proves it comes from us */
 export const proof = async (secret: string, token: string) => hex(await hmac(secret, token));

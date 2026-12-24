@@ -39,7 +39,7 @@
 //   cron.
 
 import { routineEvent, type RoutineEvent, type RoutineEventInfo } from "../../mcp/routine-triggers";
-import { alertAdmins } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 import type { Env } from "../../platform/types";
 import { late } from "../../late";
 import { sha256Hex, timingSafeEqual } from "../../platform/encode";
@@ -56,6 +56,7 @@ import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersF
 import { requestLocalMethods } from "./stripe-local-methods";
 import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
 import { stripeCountryRefusal } from "./stripe-countries";
+import { hmac } from "../../platform/hmac";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -739,8 +740,7 @@ export async function resolveKey(db: D1Database, key: string): Promise<ResolvedK
 // ---------- Webhook signatures (Stripe's scheme) ----------
 
 async function hmacHex(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  const sig = await hmac(secret, data);
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -1062,7 +1062,7 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     const o = event.data.object;
     const what = `${event.type} ${String(o.id || "")} (payment ${String(o.payment_intent || o.id || "")}, ${Number(o.amount_total ?? o.amount_received) || 0} ${String(o.currency || "")}) on ${event.account}, for the app ${String(o.metadata.fk_app || "")} of company ${String(o.metadata.fk_company || "")}`;
     console.error("stripe open access top-up for a company that is gone", what);
-    waitUntil(alertAdmins(env, "Open Access: a top-up for a deleted company", `<p>${what.replace(/[<>&"]/g, "")}. The company is gone, so nothing was credited: refund it on that Stripe account.</p>`));
+    waitUntil(alertOwner(env, null, "Open Access: a top-up for a deleted company", `<p>${what.replace(/[<>&"]/g, "")}. The company is gone, so nothing was credited: refund it on that Stripe account.</p>`));
   }
   // Another product's account on the same Stripe account, or a company that is gone
   if (!acct) return Response.json({ received: true });

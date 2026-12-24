@@ -101,7 +101,7 @@ import { renderPricePage } from "./platform/pages/price-pages";
 import { feeOverRateAlert } from "./capabilities/payments/fee";
 import { missingFees } from "./capabilities/payments/fee-missing";
 import { reconcileUsage } from "./platform/usage-reconcile";
-import { alertAdmins } from "./platform/owner-alert";
+import { alertOwner } from "./platform/owner-alert";
 import { escapeHtml } from "./platform/types";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
 import { pruneAudit, recordAudit } from "./platform/audit";
@@ -413,7 +413,7 @@ const worker = {
             if (r.ok) return;
             console.log("usage reconcile failed", String(r.error).slice(0, 200));
             const ids = (r.failedCompanies || []).slice(0, 10).map((id) => escapeHtml(id)).join(", ");
-            await alertAdmins(env, `Usage check ${r.partial ? "partial" : "failed"}: wallets pause after 3 days of this`, `<p>${escapeHtml(String(r.error || "no error given").slice(0, 300))}</p>${ids ? `<p>Not told: ${ids}</p>` : ""}<p>Runs and drift: /admin/metrics. Rerun: POST /admin/api/usage/reconcile.</p>`);
+            await alertOwner(env, null, `Usage check ${r.partial ? "partial" : "failed"}: wallets pause after 3 days of this`, `<p>${escapeHtml(String(r.error || "no error given").slice(0, 300))}</p>${ids ? `<p>Not told: ${ids}</p>` : ""}<p>Runs and drift: /admin/metrics. Rerun: POST /admin/api/usage/reconcile.</p>`);
           })
           .catch((e) => console.log("usage reconcile alert failed", String(e).slice(0, 120)))
       );

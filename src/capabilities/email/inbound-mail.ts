@@ -72,6 +72,7 @@ import { requireDpaStrict } from "../../platform/subprocessors";
 import { withMembers } from "../../platform/members";
 import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
+import { htmlToText } from "./html-text";
 import { isAutomatedEmail } from "../../platform/cards";
 import { reserveDailyLimit } from "../../platform/caps";
 import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
@@ -89,6 +90,7 @@ import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
 import { FORWARD_HEADER, forwardToOwner } from "./owner-mail";
 import { addressKey } from "./mail";
 import { companyDo } from "../../platform/company-region";
+import { hmac } from "../../platform/hmac";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -382,47 +384,6 @@ export function authSummary(mail: Pick<InboundMail, "cloudflareAuth" | "authenti
   const p = mail.cloudflareAuth?.ar ? parseAuthResults(mail.cloudflareAuth.ar) : null;
   if (!p || p.id !== CLOUDFLARE_AUTHSERV_ID) return "none";
   return p.results.map((r) => `${r.method}=${r.result}`).join(" ").slice(0, 200) || "none";
-}
-
-/** Without these tags and what is in them, `put` in their place: the first
- *  one that opens, up to its own close. One without a close stays. One pass,
- *  also for a mail made to be slow: each tag is found to have no close once */
-export function cutTags(html: string, tags: string[], put = ""): string {
-  const open = new RegExp(`<(${tags.join("|")})\\b`, "gi");
-  const unclosed = new Set<string>();
-  let out = "";
-  let at = 0;
-  for (let m = open.exec(html); m; m = open.exec(html)) {
-    const tag = m[1].toLowerCase();
-    if (unclosed.has(tag)) continue;
-    const close = new RegExp(`</${tag}\\s*>`, "gi");
-    close.lastIndex = open.lastIndex;
-    if (!close.exec(html)) {
-      unclosed.add(tag);
-      continue;
-    }
-    out += html.slice(at, m.index) + put;
-    at = open.lastIndex = close.lastIndex;
-  }
-  return out + html.slice(at);
-}
-
-/** Plain text from an email's HTML: lines kept at block ends and <br>,
- *  quoted parts (<blockquote>) left out, the common entities decoded. */
-export function htmlToText(html: string): string {
-  const s = cutTags(cutTags(String(html || "").slice(0, 400_000), ["script", "style", "head"]), ["blockquote"], "\n")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|tr|h[1-6])\s*>/gi, "\n");
-  // (after the last ">" there is no tag to look for: each "<" there would search to the end)
-  const tagged = s.lastIndexOf(">") + 1;
-  return (s.slice(0, tagged).replace(/<[^>]+>/g, "") + s.slice(tagged))
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&amp;/gi, "&")
-    .replace(/\n{3,}/g, "\n\n");
 }
 
 /** The company's own addresses: <slug>@openpolsia.app and
@@ -755,8 +716,6 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
 
 // --- Resend's inbound webhook ---
 
-const enc = new TextEncoder();
-
 function b64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
 }
@@ -779,8 +738,7 @@ export async function verifyWebhookSignature(secret: string, headers: HeaderGett
     return false;
   }
   if (!key.length) return false;
-  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const expected = b64(new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(`${id}.${ts}.${body}`))));
+  const expected = b64(await hmac(key, `${id}.${ts}.${body}`));
   return sig
     .split(" ")
     .map((p) => p.split(","))

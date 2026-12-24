@@ -93,7 +93,7 @@ import { FORWARD_KIND, forwardBounced } from "./mail-forward";
 import { COMPANY_MAIL_KIND, OUTREACH_KIND, companyPerson, outreachDoor, platformSuppress } from "./outreach";
 import { reserveDailyLimit } from "../../platform/caps";
 import { knownPaidCompany, payLifts } from "../../platform/paid-limits";
-import { alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 import { wrapUntrusted } from "../../platform/cards";
 import { MAIL_RECORD, recordDomain, recordEvent, recordRefused, recordSent } from "./mail-record";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
@@ -101,6 +101,7 @@ import { PLATFORM_DOMAIN, SITES_DOMAINS } from "../../platform/hosts";
 import { platformAppUrl } from "../hosting/app-address";
 import { late } from "../../late";
 import { companyDo } from "../../platform/company-region";
+import { hmac } from "../../platform/hmac";
 
 /** env.RESEND_KEY of an app with "email": true. Only AppGateway takes it. */
 export const APP_MAIL_KEY = "re_openpolsia";
@@ -799,7 +800,7 @@ export async function checkBreaker(env: Pick<Env, "DB" | "COMPANY_DO" | "ADMIN_E
   if (!reason) {
     if (paused.length) {
       // (Once each: only who wasn't paused yet is in the list)
-      await sendOwnerEmail(env, `Email paused for ${paused.length === 1 ? "a company" : `${paused.length} companies`} that bounced too much`, `${list}<p>All companies together were over (${escapeHtml(first)}); the rest goes on. Unpause: POST /admin/api/company/&lt;id&gt;/app-mail {"paused": false}</p>`).catch((e) => console.error("owner not told", String(e).slice(0, 200)));
+      await alertOwner(env, null, `Email paused for ${paused.length === 1 ? "a company" : `${paused.length} companies`} that bounced too much`, `${list}<p>All companies together were over (${escapeHtml(first)}); the rest goes on. Unpause: POST /admin/api/company/&lt;id&gt;/app-mail {"paused": false}</p>`).catch((e) => console.error("owner not told", String(e).slice(0, 200)));
     }
     return null;
   }
@@ -1076,8 +1077,7 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
 // ---------- Unsubscribe (List-Unsubscribe, RFC 8058 one-click) ----------
 
 async function unsubscribeToken(secret: string, companyId: string, address: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`app-mail-unsubscribe\n${companyId}\n${address}`));
+  const sig = await hmac(secret, `app-mail-unsubscribe\n${companyId}\n${address}`);
   return b64url(new Uint8Array(sig)).slice(0, 32);
 }
 
@@ -1639,12 +1639,8 @@ export class CompanyAppMail {
       ]
     };
     const resendIdem = idem ? `op-${companyId}-${idem}` : undefined;
-    let r: ResendAnswer = await resendSend(this.h.env.RESEND_API_KEY, payload, resendIdem);
     // Resend's rate limit is the account's: one more try a second later
-    if (!r.ok && r.status === 429) {
-      await new Promise((res) => setTimeout(res, 1000));
-      r = await resendSend(this.h.env.RESEND_API_KEY, payload, resendIdem);
-    }
+    const r: ResendAnswer = await resendSend(this.h.env.RESEND_API_KEY, payload, resendIdem, { retry429: 1 });
     if (!r.ok) {
       giveBack();
       const answer =

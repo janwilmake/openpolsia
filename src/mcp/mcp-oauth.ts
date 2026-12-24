@@ -63,7 +63,7 @@ import { PLATFORM_DOMAIN } from "../platform/hosts";
 import { brandOfHost, brandSiteHost } from "../platform/brand";
 import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { ipLimitKey } from "../capabilities/git/repos-host";
-import { alertAdmins, alertOwner } from "../platform/owner-alert";
+import { alertOwner } from "../platform/owner-alert";
 import { escapeHtml } from "../platform/types";
 import { allowPageIsChatGpt } from "./mcp-chatgpt";
 import { MCP_PATH, MCP_PATHS, type McpPath } from "./mcp-paths";
@@ -75,6 +75,7 @@ import type { Env } from "../platform/types";
 import { withOAuthTouch } from "../platform/signup-source";
 import { recordCountry } from "../platform/founder-country";
 import { companyDo } from "../platform/company-region";
+import { hmac } from "../platform/hmac";
 
 export const ACCESS_TTL_MS = 3600_000;
 /** A refresh token lives 90 days without use (texting assistants like Pally
@@ -250,9 +251,8 @@ function openaiAppsChallenge(env: Env): Response {
 const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
 const hashOf = (s: string) => sha256Hex("mcp:" + s);
 
-async function hmac(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data))));
+async function mac(secret: string, data: string): Promise<string> {
+  return b64url(await hmac(secret, data));
 }
 
 // ---------- Clients ----------
@@ -797,7 +797,7 @@ export async function endBuilderAccess(env: Pick<Env, "DB" | "COMPANY_DO" | "ADM
   const failed = [];
   if (!(await twice(() => revokeBuildGrants(env.DB, companyId)))) failed.push("ending the connection of Jan's Claude (it no longer reaches the company)");
   if (!(await twice(() => stub().renewPreviewAddresses()))) failed.push("new preview addresses: Jan still knows the old ones (CompanyDO renewPreviewAddresses)");
-  if (failed.length) await alertAdmins(env, `Remove Jan: not finished for company ${companyId}`, `<p>Jan is out of company <code>${companyId}</code>, but this failed twice:</p><ul>${failed.map((f) => `<li>${f}</li>`).join("")}</ul>`);
+  if (failed.length) await alertOwner(env, null, `Remove Jan: not finished for company ${companyId}`, `<p>Jan is out of company <code>${companyId}</code>, but this failed twice:</p><ul>${failed.map((f) => `<li>${f}</li>`).join("")}</ul>`);
 }
 
 /** The eval grants that work on this company, and with `userId` also that
@@ -1049,7 +1049,7 @@ const errorPage = (message: string, status = 400) => new Response(oauthErrorPage
  *  ("full": the questions before Allow had forms of their own, "ask",
  *  until 16 December 2026) */
 const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
-  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
+  mac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
 
 /** The request as the form's hidden fields, signed now (CONSENT_TTL_MS) */
 async function signedFields(env: Env, userId: string, r: AuthRequest): Promise<Record<string, string>> {

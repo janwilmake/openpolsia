@@ -33,7 +33,7 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { b64url, sha256, sha256Hex } from "../../platform/encode";
 import { reserveDailyLimit } from "../../platform/caps";
-import { alertAdmins } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 import { appsBrandOf, companyBrand } from "../../platform/brand";
 import { companyDo } from "../../platform/company-region";
 import { sendPlatformEmail } from "../email/mail";
@@ -643,7 +643,7 @@ async function goneTopUp(env: Env, ref: OpenRef, g: GoneTopUp, seenByObject: boo
   let did: string;
   if (credited) {
     did = `Not refunded by itself: ${money} (Stripe ${g.pi.id}) for credit in the app ${app}, which was deleted for good, had been credited, and may have been spent. A person decides whether to refund it.`;
-    await alertAdmins(env, "Open Access: a top-up for a deleted app needs a person", `<p>${escapeHtml(did)} Company ${escapeHtml(ref.companyId)}.</p>`);
+    await alertOwner(env, null, "Open Access: a top-up for a deleted app needs a person", `<p>${escapeHtml(did)} Company ${escapeHtml(ref.companyId)}.</p>`);
   } else {
     try {
       const r = await platformCall(env, g.mode, "POST", "/v1/refunds", { payment_intent: g.pi.id, metadata: { fk_open: "1", fk_gone: "1" } }, { account: g.account, idempotencyKey: `fk_gone:${g.pi.id}` });

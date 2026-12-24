@@ -93,7 +93,7 @@
 // carryToBrowser). The address is never logged.
 import { introLink, LINK_MAX, LINKS_MAX } from "./founder-intro";
 import { capDay, releaseDailyAmount, reserveDailyLimit } from "./caps";
-import { alertAdmins, alertOwner } from "./owner-alert";
+import { alertOwner } from "./owner-alert";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { platformEmailOutcome } from "../capabilities/email/mail";
 import type { Brand } from "./brand";
@@ -142,7 +142,7 @@ export const SETTLE_MS = 10 * 60_000;
 
 /** A note to the admins, within ADMIN_NOTES_PER_DAY; past it, skipped */
 async function noteAdmins(env: WaitlistEnv, subject: string, html: string): Promise<void> {
-  if (await reserveDailyLimit(env.DB, "waitlist_admin_note", ADMIN_NOTES_PER_DAY).catch(() => false)) await alertAdmins(env, subject, html);
+  if (await reserveDailyLimit(env.DB, "waitlist_admin_note", ADMIN_NOTES_PER_DAY).catch(() => false)) await alertOwner(env, null, subject, html);
 }
 /** The hidden field people leave empty (a name no autofill knows) */
 export const WAITLIST_HONEYPOT = "op_hp";
