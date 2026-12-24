@@ -6,7 +6,7 @@
 // opens no page that asks for it: connectSocial, the social link, a
 // colleague's invite, the panel, and, when the person's connection used last
 // is Claude's, the setup page (connect-setup.ts) and the icons of their own
-// accounts (account-socials.ts: the dashboard, the step after an invite). An account connected before
+// accounts (account-socials.ts: /account, the step after an invite). An account connected before
 // keeps working: posts, inbox, disconnect. Links made before keep their
 // networks until they expire. Telegram's bot token and Discord's webhook are
 // not a person's session: they stay. ChatGPT's own rules: mcp-chatgpt.ts.

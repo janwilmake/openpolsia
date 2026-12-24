@@ -285,7 +285,7 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open it in your browser.", 405);
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return request.method === "GET" ? signInRedirect(request, /\/cloudflare$/.test(path) ? path + url.search : path) : pageOf("Signed out", "Sign in, then try again.", 401);
-  const user = { id: session.user.id, email: session.user.email as string };
+  const user = { id: session.user.id, email: session.user.email as string, name: session.user.name ?? null };
   if (path === INBOX_PATH) {
     if (request.method !== "GET") return pageOf("Not here", "Use the buttons on the list.", 405);
     const doneId = url.searchParams.get("done");
