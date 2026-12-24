@@ -5,16 +5,18 @@
 import { adminEmails, type Env } from "./types";
 import { sendPlatformMail } from "./platform-mail";
 
-/** True when it went out. */
-export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<boolean> {
+/** True when it went out. o.text: a plain-text part (the admin cards,
+ *  admin-card.ts); o.fromName: the name on the monitor's address */
+export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string, o: { text?: string; fromName?: string } = {}): Promise<boolean> {
   const to = adminEmails(env);
   if (!to.length || !env.RESEND_API_KEY) return false;
-  const from = { email: "monitor@openpolsia.com", name: "OpenPolsia Monitor" };
-  return sendPlatformMail({ from, to, subject, html }, undefined, async () => {
+  const from = { email: "monitor@openpolsia.com", name: o.fromName || "OpenPolsia Monitor" };
+  const text = o.text ? { text: o.text } : {};
+  return sendPlatformMail({ from, to, subject, html, ...text }, undefined, async () => {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: `${from.name} <${from.email}>`, to, subject, html })
+      body: JSON.stringify({ from: `${from.name} <${from.email}>`, to, subject, html, ...text })
     });
     if (!res.ok) console.error("monitor email failed", res.status, (await res.text()).slice(0, 300));
     return res.ok;
