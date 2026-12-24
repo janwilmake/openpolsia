@@ -46,6 +46,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"
 // (for /domain-confirm: the link's table, the company's name)
 main.exec(readFileSync(join(ROOT, "migrations/0181_registrant_email.sql"), "utf8").split("-- The proof kept")[0]);
 main.exec(`CREATE TABLE IF NOT EXISTS "company" (id TEXT PRIMARY KEY, name TEXT); INSERT INTO "company" (id, name) VALUES ('c1', 'Acme')`);
+// Its slug (the domain-confirm page's Buy link, company-path.ts): the real migration
+main.exec(readFileSync(join(ROOT, "migrations/0004_company_slug.sql"), "utf8"));
 let queries = 0;
 let dbDown = false;
 const stmt = (q: string, args: unknown[] = []): any => ({

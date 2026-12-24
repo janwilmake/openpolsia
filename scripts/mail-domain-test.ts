@@ -2437,7 +2437,7 @@ await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmk
   assert.equal(fail[0].body.from, "Firmkit <noreply@firmkit.ai>");
   assert.equal(fail[0].body.to[0], "u2@founder.example");
   assert.match(fail[0].body.text, /keeps emailing from beta@firmkit\.cloud\./);
-  assert.match(fail[0].body.text, /https:\/\/firmkit\.ai\/dashboard\/c2\/domain/);
+  assert.match(fail[0].body.text, /https:\/\/firmkit\.ai\/dashboard\/beta\/domain/);
   assert.doesNotMatch(fail[0].body.text, /Open ?Polsia|openpolsia\./);
 });
 

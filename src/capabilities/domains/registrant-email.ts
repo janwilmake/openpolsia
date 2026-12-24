@@ -21,6 +21,7 @@
 //   the registration, 15 days: that one stays, and our texts name both.
 import { atOpenprovider } from "./openprovider";
 import { b64url, sha256Hex } from "../../platform/encode";
+import { companyPath } from "../../platform/company-path";
 import { releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { mailName, personName } from "../../platform/invite-why";
 import { alertOwner } from "../../platform/owner-alert";
@@ -231,10 +232,10 @@ export async function handleRegistrantConfirm(request: Request, env: Pick<Env, "
   const unknown = () => pageOf("Unknown link", "This link doesn't exist.", 404);
   if (!TOKEN.test(token)) return unknown();
   const hash = await hashOf(token);
-  type Row = { email: string; domain: string; years: number; client: number; company_id: string; expires_at: number; confirmed_at: string | null; name: string };
+  type Row = { email: string; domain: string; years: number; client: number; company_id: string; expires_at: number; confirmed_at: string | null; name: string; slug: string };
   let row: Row | null;
   try {
-    row = await env.DB.prepare(`SELECT l.email, l.domain, l.years, l.client, l.company_id, l.expires_at, l.confirmed_at, c.name FROM registrant_email_link l JOIN "company" c ON c.id = l.company_id WHERE l.token_hash = ?`).bind(hash).first<Row>();
+    row = await env.DB.prepare(`SELECT l.email, l.domain, l.years, l.client, l.company_id, l.expires_at, l.confirmed_at, c.name, c.slug FROM registrant_email_link l JOIN "company" c ON c.id = l.company_id WHERE l.token_hash = ?`).bind(hash).first<Row>();
   } catch (e) {
     console.error("registrant link not read", told(e));
     return pageOf("Try again in a minute", "This link couldn't be opened just now.", 503);
@@ -253,7 +254,7 @@ export async function handleRegistrantConfirm(request: Request, env: Pick<Env, "
   if (!done) return used();
   return pageOf("Confirmed", `${row.domain} can now be bought with ${row.email}.${atOpenprovider(row.domain) ? "" : " Cloudflare, the registrar, emails you a link of its own after that: click it within 15 days."}`, 200, {
     // The client can't open the buyer's page. (confirmed=1: it offers this address, not other details saved before)
-    ...(row.client ? {} : { link: { label: `Buy ${row.domain}`, href: `/dashboard/${encodeURIComponent(row.company_id)}/domains?buy=${encodeURIComponent(row.domain)}&years=${row.years}&confirmed=1` } })
+    ...(row.client ? {} : { link: { label: `Buy ${row.domain}`, href: companyPath(row, `domains?buy=${encodeURIComponent(row.domain)}&years=${row.years}&confirmed=1`) } })
   });
 }
 

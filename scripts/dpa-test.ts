@@ -179,7 +179,7 @@ await test("before migration 0156: not available, nothing written; the company p
   assert.equal(r.status, 400);
   assert.match(((await r.json()) as any).error, /isn't available yet/);
   assert.equal(await lastDpa(DB, "c1"), null);
-  const page = await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } });
+  const page = await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u1") } });
   assert.equal(page.status, 200);
   assert.ok((await page.text()).includes('id="dpa"'), "the form shows (accepting says it isn't available)");
 });
@@ -205,7 +205,7 @@ await test("an admin accepts: the row, the company's activity (version and legal
   const out: any = await r.json();
   assert.equal(out.ok, true);
   assert.equal(out.version, VERSION);
-  assert.equal(out.copy, "/dashboard/c1/dpa");
+  assert.equal(out.copy, "/dashboard/acme/dpa");
   const row = q(`SELECT * FROM company_dpa WHERE company_id = 'c1'`)[0];
   assert.equal(row.dpa_hash, (await dpaText(env)).hash, "the hash of the text accepted");
   assert.deepEqual(
@@ -214,22 +214,22 @@ await test("an admin accepts: the row, the company's activity (version and legal
   );
   const audit = q(`SELECT actor_id, action, detail, via FROM company_audit WHERE company_id = 'c1' AND action = ?`, DPA_ACTION);
   assert.deepEqual(audit.at(-1), { actor_id: "u2", action: DPA_ACTION, detail: `version ${VERSION}: Acme Care B.V.`, via: "page" });
-  const ownerPage = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text();
-  assert.ok(ownerPage.includes('id="dpa"') && ownerPage.includes("Acme Care B.V.") && ownerPage.includes('href="/dashboard/c1/dpa"') && ownerPage.includes("dpaAccept(this)"), "the owner: the state and the form to change it");
-  const memberPage = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u3") } })).text();
-  assert.ok(memberPage.includes('id="dpa"') && memberPage.includes('href="/dashboard/c1/dpa"') && !memberPage.includes("dpaAccept"), "a member: the state and the copy, no form");
+  const ownerPage = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u1") } })).text();
+  assert.ok(ownerPage.includes('id="dpa"') && ownerPage.includes("Acme Care B.V.") && ownerPage.includes('href="/dashboard/acme/dpa"') && ownerPage.includes("dpaAccept(this)"), "the owner: the state and the form to change it");
+  const memberPage = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u3") } })).text();
+  assert.ok(memberPage.includes('id="dpa"') && memberPage.includes('href="/dashboard/acme/dpa"') && !memberPage.includes("dpaAccept"), "a member: the state and the copy, no form");
 });
 
 await test("the filled-in copy: the team only; both parties, who and when, the version, /dpa's text, the sub-processors; prints on A4", async () => {
-  assert.equal((await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie("u4") } })).status, 404, "a stranger");
-  const out = await call(`${ORIGIN}/dashboard/c1/dpa`);
+  assert.equal((await call(`${ORIGIN}/dashboard/acme/dpa`, { headers: { cookie: await sessionCookie("u4") } })).status, 404, "a stranger");
+  const out = await call(`${ORIGIN}/dashboard/acme/dpa`);
   assert.ok(out.status === 302 || out.status === 303, "signed out: to sign-in");
   for (const who of ["u1", "u2", "u3"]) {
-    const r = await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie(who) } });
+    const r = await call(`${ORIGIN}/dashboard/acme/dpa`, { headers: { cookie: await sessionCookie(who) } });
     assert.equal(r.status, 200, who);
     assert.equal(r.headers.get("cache-control"), "no-store");
   }
-  const html = await (await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie("u3") } })).text();
+  const html = await (await call(`${ORIGIN}/dashboard/acme/dpa`, { headers: { cookie: await sessionCookie("u3") } })).text();
   const t = await dpaText(env);
   for (const s of ["Acme Care B.V.", "KvK 12345678", details.address, "privacy@acme.example", "admin@example.com", VERSION, t.hash, "on behalf of Acme Care B.V.", "<h3>1. Who</h3>", "Annex 3. Sub-processors", "Cloudflare", "@page{size:A4", 'name="robots" content="noindex"']) {
     assert.ok(html.includes(s), `the copy has ${s}`);
@@ -243,19 +243,19 @@ await test("the filled-in copy: the team only; both parties, who and when, the v
   // BV_FROM unset: every account is W's, as /dpa says
   assert.match(html, /<td>Processor<\/td><td>W, a sole proprietorship in Groningen, the Netherlands\. KvK 64843769/);
   assert.ok(!html.includes(BV.name) || html.indexOf(BV.name) > html.indexOf("</table>"), "no Wilmake B.V. in the parties before the sale");
-  const unknown = await call(`${ORIGIN}/dashboard/c2/dpa`, { headers: { cookie: await sessionCookie("u1") } });
+  const unknown = await call(`${ORIGIN}/dashboard/beta/dpa`, { headers: { cookie: await sessionCookie("u1") } });
   assert.match(await unknown.text(), /Not accepted yet/, "a company without one: says so");
 });
 
 await test("updateCompany dpa: alone, the owner or an admin, the copy's link", async () => {
   const t = (role: string, userId: string) =>
-    (companyInfoTools({ db: DB, env, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN, grantId: "g9", role, userId, actor: `${userId}@example.com` } } as any).updateCompany as any).execute;
+    (companyInfoTools({ db: DB, env, companyId: "c1", companySlug: "acme", sql: { exec: () => [] }, mcp: { origin: ORIGIN, grantId: "g9", role, userId, actor: `${userId}@example.com` } } as any).updateCompany as any).execute;
   assert.match((await t("member", "u3")({ dpa: details })).error, /owner and admins/);
   assert.match((await t("owner", "u1")({ dpa: details, name: "X" })).error, /alone/);
   assert.match((await t("owner", "u1")({ dpa: { ...details, accept: false } })).error, /accept: true/);
   const r = await t("owner", "u1")({ dpa: { ...details, legalName: "Acme Care Holding B.V." } });
   assert.equal(r.updated, true);
-  assert.equal(r.dpa.copy, `${ORIGIN}/dashboard/c1/dpa`);
+  assert.equal(r.dpa.copy, `${ORIGIN}/dashboard/acme/dpa`);
   assert.equal(r.dpa.version, VERSION);
   assert.equal((await lastDpa(DB, "c1"))?.legalName, "Acme Care Holding B.V.", "the last one counts");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 2, "the earlier one kept");
@@ -270,7 +270,7 @@ await test("updateCompany dpa: alone, the owner or an admin, the copy's link", a
 await test("the processor in the copy is whose the owner's account is (partyOf), with no impossible dates", async () => {
   const accepted = (await lastDpa(DB, "c1"))!;
   const copy = (BV_FROM: string, ownerCreatedAt: string, now: number) =>
-    dpaCopyHTML({ ...env, BV_FROM }, { company: { id: "c1", name: "Acme Care" }, ownerEmail: "owner@example.com", ownerCreatedAt, accepted, brand: BRANDS.openpolsia }, now);
+    dpaCopyHTML({ ...env, BV_FROM }, { company: { id: "c1", name: "Acme Care", slug: "acme" }, ownerEmail: "owner@example.com", ownerCreatedAt, accepted, brand: BRANDS.openpolsia }, now);
   const processor = (h: string) => h.match(/<td>Processor<\/td><td>([^<]*)<\/td>/)![1];
   const from = Date.parse(BV_ALL_FROM) - 30 * DAY;
   const bvFrom = new Date(from).toISOString();
@@ -290,23 +290,23 @@ await test("the processor in the copy is whose the owner's account is (partyOf),
 
 await test("the template is branded before the customer's fields go in: a legal name stays as typed", async () => {
   const accepted = { ...(await lastDpa(DB, "c1"))!, legalName: "Open Polsia Fans B.V.", address: "openpolsia.com Street 1, Amsterdam" };
-  const h = await dpaCopyHTML(env, { company: { id: "c1", name: "Open Polsia Club" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted, brand: BRANDS.firmkit });
+  const h = await dpaCopyHTML(env, { company: { id: "c1", name: "Open Polsia Club", slug: "acme" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted, brand: BRANDS.firmkit });
   assert.ok(h.includes("Open Polsia Fans B.V.") && h.includes("openpolsia.com Street 1") && h.includes("Open Polsia Club"), "the customer's own words, untouched");
   assert.ok(!h.includes("Firmkit Fans") && !h.includes("Firmkit Club"));
-  const plain = await dpaCopyHTML(env, { company: { id: "c1", name: "Acme" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted, brand: BRANDS.openpolsia });
+  const plain = await dpaCopyHTML(env, { company: { id: "c1", name: "Acme", slug: "acme" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted, brand: BRANDS.openpolsia });
   assert.notEqual(h.replace(/Open Polsia (Fans|Club)/g, ""), plain.replace(/Open Polsia (Fans|Club)|Acme/g, ""), "the template itself in the host's brand");
   assert.ok(!/\u0000/.test(h), "no slot left");
-  const xss = await dpaCopyHTML(env, { company: { id: "c1", name: "Acme" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted: { ...accepted, legalName: "<script>x</script>" }, brand: BRANDS.firmkit });
+  const xss = await dpaCopyHTML(env, { company: { id: "c1", name: "Acme", slug: "acme" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted: { ...accepted, legalName: "<script>x</script>" }, brand: BRANDS.firmkit });
   assert.ok(!xss.includes("<script>x</script>") && xss.includes("&lt;script&gt;"), "escaped");
 });
 
 await test("a text changed since the acceptance: the card says a new version, the copy says so above the text", async () => {
-  const before = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u2") } })).text();
+  const before = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u2") } })).text();
   assert.ok(!before.includes("New version"), "the same text: nothing to say");
   main.prepare(`UPDATE company_dpa SET dpa_hash = 'aaaa', dpa_version = '2000-01-01' WHERE company_id = 'c1'`).run();
-  const page = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u2") } })).text();
+  const page = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u2") } })).text();
   assert.ok(page.includes("New version"));
-  const copy = await (await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie("u1") } })).text();
+  const copy = await (await call(`${ORIGIN}/dashboard/acme/dpa`, { headers: { cookie: await sessionCookie("u1") } })).text();
   assert.ok(copy.includes('class="changed"') && copy.includes("It changed since this acceptance (version 2000-01-01)") && copy.includes("2000-01-01, SHA-256 aaaa"));
 });
 

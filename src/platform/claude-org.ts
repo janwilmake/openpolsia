@@ -26,6 +26,7 @@
 //   (team_block) until an admin lets them back in or invites them.
 import { getDomain } from "tldts";
 import { AUTO_CLIENT_ID } from "../mcp/client-ids";
+import { companyPath } from "./company-path";
 import { liveGrant, revokeGrant, type Grant } from "../mcp/grants";
 import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { isSharedMailDomain, sendPlatformEmail } from "../capabilities/email/mail";
@@ -285,10 +286,10 @@ export async function endTrustsOnHandover(env: Env, companyId: string, now = Dat
 /** The owner hears that their Claude team can't come in by this domain */
 async function tellHolder(env: Env, companyId: string, domain: string, what: "suspended" | "taken", key: string): Promise<void> {
   try {
-    const f = await env.DB.prepare(`SELECT u.email, c.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string }>();
+    const f = await env.DB.prepare(`SELECT u.email, c.name, c.slug FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string; slug: string }>();
     if (!f?.email || !env.RESEND_API_KEY) return;
     const brand = await companyBrand(env.DB, companyId);
-    const page = `https://${brand.siteDomain}/dashboard/${encodeURIComponent(companyId)}#claude-team`;
+    const page = `https://${brand.siteDomain}${companyPath(f, "#claude-team")}`;
     const text = [
       what === "suspended"
         ? `The record that shows ${domain} is ${f.name}'s isn't in its DNS any more, or we couldn't read it for ${PROOF_KEEPS_HOURS / 24} days. So nobody comes in through your Claude organisation by that domain now, and the access given that way stopped.`

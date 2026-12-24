@@ -9,6 +9,7 @@
 import type { Auth } from "./auth";
 import type { Env } from "./types";
 import { recordAudit, type AuditActorKind } from "./audit";
+import { companyPath } from "./company-path";
 import { companyDo } from "./company-region";
 import { companyWithRole } from "./members";
 import { signInRedirect } from "./sign-in";
@@ -82,7 +83,7 @@ export async function handleOutsideEu(request: Request, env: Env, url: URL, auth
   } catch {
     return message("Not your company", "You aren't in this company's team.", 404);
   }
-  const company = await companyWithRole<{ id: string; name: string }>(env.DB, companyId, session.user.id, "member", "c.id, c.name");
+  const company = await companyWithRole<{ id: string; name: string; slug: string }>(env.DB, companyId, session.user.id, "member", "c.id, c.name, c.slug");
   if (!company) return message("Not your company", "You aren't in this company's team.", 404);
   let s: OutsideEuState;
   try {
@@ -94,7 +95,7 @@ export async function handleOutsideEu(request: Request, env: Env, url: URL, auth
   const owner = company.role === "owner";
   const view = async (st: OutsideEuState, done?: "on" | "off") => {
     const byEmail = st.by ? await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(st.by).first<string>("email").catch(() => null) : null;
-    return outsideEuPageHTML({ companyName: company.name, on: st.on, since: st.at, byEmail, lines: LINES, can: st.on ? owner || company.role === "admin" : owner, action: url.pathname, done, companyPage: `/dashboard/${encodeURIComponent(company.id)}` });
+    return outsideEuPageHTML({ companyName: company.name, on: st.on, since: st.at, byEmail, lines: LINES, can: st.on ? owner || company.role === "admin" : owner, action: url.pathname, done, companyPage: companyPath(company) });
   };
   if (request.method === "GET") return html(await view(s));
   const form = new URLSearchParams((await request.text().catch(() => "")).slice(0, 500));

@@ -323,7 +323,7 @@ await test("off (EMA_FROM empty, not a time, or later): not advertised, not take
   assert.match(String((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" })).data.error), /action is one of "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"\./);
   assert.match(String((await tool(owner.token, "members", { action: "autoConnect", company: "acme-care" })).data.error), /Invalid arguments|action:/);
   assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${ORG}&domain=acme-care.com`))).status, 404);
-  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Claude team/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Claude team/);
   assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/);
   const vars = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars;
   // Live for one company only (Hyre, 21 Dec 2026): never "*" without a decision
@@ -800,7 +800,7 @@ await test("off in the middle of a token: an admin may; every token by it stops 
 await test("the company page: the owner's form (then the passkey), an admin's without it; another site's post and a member do nothing; turned off there", async () => {
   const cookie = await sessionCookie("u1");
   const path = `${ORIGIN}/api/company/c1/auto-connect`;
-  const page = async (c = cookie) => (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: c } })).text();
+  const page = async (c = cookie) => (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: c } })).text();
   let html = await page();
   assert.match(html, /<h2>Let your Claude team in automatically<\/h2>[\s\S]*name="issuer"[\s\S]*name="domain"[\s\S]*<option value="acme-care\.com">/);
   assert.doesNotMatch(await page(await sessionCookie("u2")), /Let your Claude team/, "an admin: only once it is on");
@@ -1026,7 +1026,7 @@ await test("review 1: suspended, it never comes back by itself: also when the re
   assert.match(mails[0].text, /isn't in its DNS any more[\s\S]*Turn it on again, with a new code/);
   assert.match(mails[0].html, /data-email-layout[\s\S]*Turn it on again<\/a>/, "in our emails' one look");
   assert.match((await tool(ada.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, /turns it on again/);
-  assert.match(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Paused: turn it on again/);
+  assert.match(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Paused: turn it on again/);
   // The record back: nothing
   dns.set(name, [`"${code_value}"`]);
   age(21);
@@ -1227,7 +1227,7 @@ await test("review 1: EMA_COMPANIES: only the companies named, in the tool, on t
   assert.match(JSON.stringify(await team(connect("u4").token)), /autoConnect/);
   assert.ok((await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" })).isError);
   const cookie = await sessionCookie("u1");
-  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie } })).text(), /Let your Claude team/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie } })).text(), /Let your Claude team/);
   assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(cookie, `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`))).status, 404);
   assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/, "the docs only once it is for everyone");
   // Asked while allowed, confirmed when not
@@ -1493,7 +1493,7 @@ await test("only our organisation's AI: on by the owner's passkey with a live tr
   if (!live().some((t) => t.company_id === "c1")) await turnOn();
   const path = `${ORIGIN}/api/company/c1/auto-connect`;
   const managed = () => q(`SELECT ai_access FROM "company" WHERE id = 'c1'`)[0].ai_access;
-  const page = async (u: string) => (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie(u) } })).text();
+  const page = async (u: string) => (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie(u) } })).text();
   const asks = () => Number(q(`SELECT COUNT(*) AS n FROM confirmation WHERE json_extract(payload, '$.action') = 'aiAccess'`)[0].n);
   assert.match(await page("u1"), /role="switch"[^>]*>Only our organisation's AI<\/label>/);
   assert.doesNotMatch(await page("u2"), /Only our organisation/, "an admin can't turn it on");
@@ -1600,7 +1600,7 @@ await test("only our organisation's AI, review: a social link leaves the company
   const shared = await call(path, post(await sessionCookie("u1"), "managed=on"));
   assert.equal(shared.status, 400);
   assert.match(await shared.text(), /Move this company to its own Stripe account first/);
-  assert.match(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /role="switch"[^>]*disabled[^>]*>Only our organisation's AI<\/label><span class="hint" id="ai-access-line">Move this company to its own Stripe account first/);
+  assert.match(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie("u1") } })).text(), /role="switch"[^>]*disabled[^>]*>Only our organisation's AI<\/label><span class="hint" id="ai-access-line">Move this company to its own Stripe account first/);
   run(`DELETE FROM stripe_shared_company WHERE company_id = 'c1'`);
   // ... and while it is on, a company can't start to (MAY_SHARE)
   assert.equal(await shareBlocked(DB, "c2"), false, "Secret Beta may share");
