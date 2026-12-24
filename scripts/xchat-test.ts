@@ -191,7 +191,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   return Response.json({ data: all.slice(at, at + size), meta: { conversation_key_events: [...c.keyEvents].reverse(), ...(at + size < all.length ? { next_token: String(at + size) } : {}) } });
 }) as typeof fetch;
 
-const DM_SCOPES = "tweet.read tweet.write users.read offline.access media.write dm.read dm.write";
+const DM_SCOPES = "tweet.read tweet.write users.read offline.access media.write like.read dm.read dm.write";
 const blob = Buffer.from(owner.blob).toString("base64");
 const env: any = { DB: d1(main), BETTER_AUTH_SECRET: "test-better-auth-secret-0123456789abcdef", X_CLIENT_ID: "x-client", X_CLIENT_SECRET: "x-secret", X_CHAT_KEYS: blob, X_CHAT_KEY_VERSION: "1", X_CHAT_OWNER_ID: OWNER, X_CHAT_APP_ID: APP };
 const { X_CHAT_KEYS: _k, ...off } = env;

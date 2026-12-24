@@ -465,8 +465,8 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
     const now = words(fillMarkers(entityBlocks(raw(f), bvSignsUp(E, from)), entityTexts(E)));
     // (all but the terms have a later change of their own: our own Claude, 20 Dec 2026; /dpa and
     // /security another: EU companies from 22 Dec 2026, and the platform database in the EU, 24 Dec
-    // 2026, research/eu-region.md)
-    assert.ok(now.includes(`Last updated: ${{ terms: "16", privacy: "20", dpa: "24", security: "24" }[f]} December 2026`), f);
+    // 2026, research/eu-region.md; /privacy and /dpa: who liked and reposted the founder's own X posts, 24 Dec 2026)
+    assert.ok(now.includes(`Last updated: ${{ terms: "16", privacy: "24", dpa: "24", security: "24" }[f]} December 2026`), f);
     assert.doesNotMatch(now, /\{\{BV|\{\{W_|if:(bv|w)-->/, f);
     if (f === "security") {
       // (the W and BV rows are in the one sub-processor table: price-pages.ts)

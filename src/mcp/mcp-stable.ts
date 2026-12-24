@@ -1,7 +1,7 @@
 // The stable edition: what is released. /mcp and /claude/mcp get it, by their
 // address (editions.ts); /mcp/latest doesn't. It takes away what
 // unreleased.ts lists: a whole tool (hiddenTools), an input property or an
-// enum value (forTool), and refuses a call that uses one, as if it weren't
+// enum value (forTool; an action's working tool: hiddenTools), and refuses a call that uses one, as if it weren't
 // there (hides, refusal), and the skill files that are their recipes
 // (UNRELEASED_SKILL_FILES: not served). It puts back the texts /mcp had: a
 // tool's (forTool), the instructions' (instructions), a skill file's
@@ -34,6 +34,12 @@ const valueIn = (v: unknown, of: readonly string[]): string | undefined => (Arra
 function unreleasedIn(entries: Entries, tool: string, args: Record<string, unknown> = {}, listed = false): { listed: string; property?: string; value?: string } | null {
   for (const e of entries) {
     const [name, u] = e;
+    // The working tool behind an unreleased value, by its own name
+    if (!listed && u.tools && Object.hasOwn(u.tools, tool)) {
+      const value = u.tools[tool];
+      const property = Object.entries(u.values ?? {}).find(([, vs]) => vs.includes(value))?.[0];
+      return property ? { listed: name, property, value } : { listed: tool };
+    }
     if (tool !== name && (listed || tool !== workingOf(e))) continue;
     if (u.whole) return { listed: name };
     const property = (u.properties ?? []).find((k) => has(args, k));
@@ -113,7 +119,7 @@ export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNREL
     ...(instructions.length ? { instructions: (text: string) => textsBack(text, instructions) } : {}),
     ...(Object.keys(views).length ? { view: (uri: string) => (Object.hasOwn(views, uri) ? views[uri] : null) } : {}),
     id: "stable",
-    hiddenTools: [...new Set(entries.filter(([, u]) => u.whole).flatMap((e) => [e[0], workingOf(e)]))],
+    hiddenTools: [...new Set([...entries.filter(([, u]) => u.whole).flatMap((e) => [e[0], workingOf(e)]), ...entries.flatMap(([, u]) => Object.keys(u.tools ?? {}))])],
     hides: (tool, args = {}) => unreleasedIn(entries, tool, args) !== null,
     hidesListed: (listed, args = {}) => unreleasedIn(entries, listed, args, true) !== null,
     refusal: (_origin, tool, args = {}) => refusalOf(unreleasedIn(entries, tool, args) ?? unreleasedIn(entries, tool, args, true), tool),
