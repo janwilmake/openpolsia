@@ -298,8 +298,6 @@ main.exec(`
 main.exec(readFileSync(join(ROOT, "migrations/0188_company_region.sql"), "utf8"));
 // The brand of users and companies (Firmkit next to OpenPolsia)
 main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
-// Where a company's data is stored (the host lookup reads company.region)
-main.exec(readFileSync(join(ROOT, "migrations/0188_company_region.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0068_user_country.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 // The trial funnel (paywall.ts): trial_ends_at and funnel_event (the
