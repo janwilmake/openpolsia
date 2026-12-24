@@ -100,7 +100,7 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { aiStepOf, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
+import { aiStepOf, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, messagesMade, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
@@ -1213,11 +1213,13 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // from before their AI's first call) made again first, which moves the
       // dashboard on too. One question at a time: not beside the daily
       // ideas' offer or the intro's question. How to offer it: NEXT_STEP_LINE
-      const stepDone = wentLive || name === "testAppWrite" || dmLinks(name, args);
+      const madeLinks = ok && ownAI && companyId && dmLinks(name, args) ? messagesMade(env.DB, grant.user_id, companyId, new Date(started).toISOString()) : null;
+      if (madeLinks) ctx.waitUntil(madeLinks);
+      const stepDone = wentLive || name === "testAppWrite" || !!madeLinks;
       if (ownAI && !run && !fromView && !offered && !introHint && companyId && (name === "whoami" || name === "overview" || stepDone)) {
         const userId = grant.user_id;
         const kept = () => dashboardPlace(env, userId, Date.now(), companyId);
-        const fresh = async () => (await logged.catch(() => {}), await inTime(() => refreshStep(env, userId)), kept());
+        const fresh = async () => (await Promise.all([logged, madeLinks]).catch(() => {}), await inTime(() => refreshStep(env, userId)), kept());
         const [running, was] = await Promise.all([inRun(env.DB, grant.id), stepDone ? fresh() : kept()]);
         // "Connect" or "first message" can't be true while their AI calls: from before it did
         const now = was?.step === "connect" || was?.step === "ask" ? await fresh() : was;

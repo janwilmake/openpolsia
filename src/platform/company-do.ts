@@ -24,7 +24,8 @@ import {
   MAX_HITS_PER_BATCH,
   analyticsTotals,
   clearAnalytics,
-  trafficDays
+  trafficDays,
+  trafficKeptFrom
 } from "../capabilities/analytics/analytics";
 import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
@@ -1740,7 +1741,7 @@ export class CompanyDO extends DurableObject<Env> {
       const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
       if (!companyId) return;
       const d = new Date(now);
-      const lastMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+      const lastMonth = trafficKeptFrom(now).slice(0, 10);
       const days = trafficDays(this.ctx.storage.sql, first ? lastMonth : new Date(now - 86_400_000).toISOString().slice(0, 10));
       const at = d.toISOString();
       const db = this.env.DB;

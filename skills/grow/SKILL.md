@@ -39,6 +39,8 @@ Only what you saw, each fact with its link and date. What you couldn't open (a m
 
 Start from what holds the business back, not from the easiest fix on the page. The best step may be outside OpenPolsia, such as a free Google Business Profile, or asking the last five customers for an honest review (nothing in return, never only the happy ones): propose it and write the texts for it. Something broken (a form that doesn't save, an error) goes first.
 
+Under 10 visitors and no sign-up: first the messages to people the founder knows (below).
+
 One or two small experiments, each with a concrete goal, for example "10 sign-ups from LinkedIn this week" or "home page sign-up rate from 2% to 4%". Favour what worked. Every link you hand out gets ?ref=<channel> (https://<website>/?ref=linkedin): `socialMedia shareLinks` makes them, with the post filled in.
 
 With the founder in the chat: propose them in two lines each and ask which one; name the page fixes that go live with it, so their pick is the yes for those.
@@ -56,12 +58,12 @@ With the founder in the chat: propose them in two lines each and ask which one; 
 
 ## Messages to people you know
 
-The first visitors come from people the founder knows. Until 10 visitors or a first sign-up:
+The first visitors are people the founder knows. Until 10 visitors or a first sign-up:
 
-- Three short messages in the founder's voice and language: friends and family, people in their niche, one group or community they're in. 2-4 sentences each: what they started, for whom, one ask (a look, a reply). Nothing invented.
+- Three short messages in the founder's voice and language: friends and family, people in their niche, a group or community they're in. 2-4 sentences: what they started, for whom, one ask. Nothing invented.
 - Each with its own link: `socialMedia shareLinks` with channels dm-friends, dm-niche, dm-group.
-- Show them ready to copy. The founder sends them from their own phone (WhatsApp, LinkedIn, SMS): never send them.
-- What each brought: `getAnalytics` (sources dm-*). Two days on with no visits: one new, different message with its own link (dm-2), or a small ad (run-ads skill; nothing starts without their yes).
+- Show them ready to copy: the founder sends them from their own phone, never you.
+- What each brought: `getAnalytics` (sources dm-*). Two days on, no visits: a new, different message (its own link, dm-2), or a small ad (run-ads skill; only on their yes).
 
 ## Recipes for experiments
 

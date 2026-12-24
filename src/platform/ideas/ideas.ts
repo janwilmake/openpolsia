@@ -91,7 +91,7 @@ const ASK_AFTER = 3;
 
 /** The messages to people they know, out and under the goal: what the run does with them */
 const MESSAGES_SAY =
-  "The founder sent these from their own phone, each with its own link. Say what each brought, in words (four visits via dm-friends, one form sent). Two days on and no visits: one new, different message, or a small ad (run-ads, only on their yes).";
+  "The founder's AI made links for these messages, one each, for the founder to send from their own phone. Say what each brought in words, by who it was for, never by link name (the message to friends: four visits, one form sent; the second message: none yet). Two days on and no visits: one new, different message, or a small ad (run-ads, only on their yes).";
 
 /** What {signups} and formsSent count */
 const FORMS_SENT = "every form a visitor posted, log-ins and spam included: not people who signed up";
@@ -408,7 +408,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
         ...(messages.has(c.id)
           ? {
               messagesToPeopleTheyKnow: o
-                ? { since: messages.get(c.id)!.slice(0, 10), perLink: Object.fromEntries(Object.entries(o.messages).map(([ref, m]) => [ref, { visits: m.clicks, formsSent: m.signups }])), goal: "10 visitors or a first form sent", means: MESSAGES_SAY }
+                ? { since: messages.get(c.id)!.slice(0, 10), perLink: Object.fromEntries(Object.entries(o.messages).map(([ref, m]) => [ref, { visits: m.clicks, formsSent: m.signups }])), goal: "ten visitors or a first form sent", means: MESSAGES_SAY }
                 : "not read this time"
             }
           : {}),

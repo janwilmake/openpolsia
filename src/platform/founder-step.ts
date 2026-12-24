@@ -32,7 +32,7 @@ import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
 import { companyDo } from "./company-region";
-import { DM_PREFIX, DM_REFS, MESSAGE_DAYS } from "../capabilities/analytics/analytics";
+import { DM_PREFIX, DM_REFS, MESSAGE_DAYS, trafficKeptFrom } from "../capabilities/analytics/analytics";
 
 const DAY = 86400_000;
 /** The dashboard's Get paid (get-paid.ts) */
@@ -194,7 +194,7 @@ export const STEPS = {
     next: "Not 10 visitors or a sign-up yet: write one new, different message.",
     button: ask(
       "Write it",
-      "tell me what my messages brought, then write one new, different message for other people I know, with its own link (socialMedia shareLinks, a new channel such as dm-2). If I'd rather reach new people: a small ad instead (the run-ads skill; nothing starts without my yes)."
+      "tell me what my messages brought, then write one new, different message for other people I know, with its own link (socialMedia shareLinks, a new channel such as dm-2). I send it myself, from my own phone: never send it for me. If I'd rather reach new people: a small ad instead (the run-ads skill; nothing starts without my yes)."
     ),
     after: 7 * DAY
   },
@@ -289,6 +289,11 @@ const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing
 /** The messages' follow-up (dmsAgain) comes this long after the first ones, and stays this long */
 export const DMS_AGAIN_DAYS = 2;
 const DMS_AGAIN_FOR = 7;
+/** How long the messages are the step (as POST_DAYS: the rest never waits
+ *  for them), from the first sign of the page live, or from when the step
+ *  came (DMS_FROM) for a page live before it */
+export const DMS_DAYS = 7;
+export const DMS_FROM = "2026-12-25T00:00:00.000Z";
 
 /** The first post comes first for this long after the company was made or
  *  their AI connected (whichever came last), also before a page is live; then
@@ -360,11 +365,14 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     // sign-up (or a payment): written, then once more DMS_AGAIN_DAYS on, for
     // DMS_AGAIN_FOR. Get paid waits for it (below); what they began, above,
     // doesn't. Not a client's company, not where there are no share links
-    const under = !m.firstTen && !m.paid && !n.client;
-    const dms = under && o.posts !== false;
-    if (dms && !m.dms) return ["dms", [m.live, m.form, m.visitor].filter(Boolean).sort()[0]];
+    // (an edition without posts: as before, payments not held back)
+    // Stripe ready already: the offer right after them, not nothing
+    const dms = !m.firstTen && !m.paid && !n.client && o.posts !== false;
+    const liveFrom = [m.live, m.form, m.visitor].filter((d): d is string => !!d).sort()[0];
+    if (dms && !m.dms && liveFrom && now - Date.parse([liveFrom, DMS_FROM].sort()[1]) < DMS_DAYS * DAY) return ["dms", liveFrom];
     const sent = dms && m.dms ? now - Date.parse(m.dms) : -1;
     if (!m.dmsAgain && sent >= DMS_AGAIN_DAYS * DAY && sent < (DMS_AGAIN_DAYS + DMS_AGAIN_FOR) * DAY) return ["dmsAgain", m.dms];
+    if (dms && m.payReady && !m.offer) return ["offer", m.payReady];
     // Daily ideas, early (Jan, 18 Dec 2026): connected, active, a page live
     // and nothing half done, for IDEAS_FIRST_DAYS from its first offer or
     // the first sign of the page (live, a form, visitors: as below), while
@@ -381,11 +389,11 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     if (o.posts !== false && !m.social) return ["social", [m.live, m.form, m.visitor].filter(Boolean).sort()[0], m.socialAsked];
     if (o.posts !== false && m.social && !m.posted && now - Date.parse(m.social) < POST_DAYS * DAY) return ["post", m.social, m.postProposed];
     if (!m.form) return ["form", m.posted ?? m.social];
-    if (m.payReady && !m.offer && !under) return ["offer", m.payReady];
+    if (m.payReady && !m.offer) return ["offer", m.payReady];
     // (after what they began: never in the middle of Stripe's form)
     if (talks && now - Date.parse(m.form) < VOICE_OFFER_DAYS * DAY) return allowed ? ["voiceConfirm", m.form, allowed] : ["voice", m.form];
     if (!m.ideasOn && !n.ideasStopped) return ["ideas", m.form, m.posted, m.offer];
-    if (under) return [null];
+    if (dms) return [null];
     // (where Stripe takes no businesses: orders another way, until that is live; a business elsewhere still has Get paid;
     // a client's company may be in another country than the founder: setupPayments for it asks)
     if (!paying && n.noStripe && !n.client) return m.order ? [null] : ["order", m.ideasOn, m.posted];
@@ -428,9 +436,9 @@ const OFFER_PATHS = ["/v1/products", "/v1/prices", "/v1/payment_links", "/v1/che
 const WRITES = Object.entries(TOOL_META).filter(([, t]) => !t.annotations.readOnlyHint).map(([name]) => `'${name}'`).join(", ");
 const CLAUDE_IDS = CLAUDE_APP_IDS.map((id) => `'${id}'`).join(", ");
 const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
-/** A call (in mcp_call t) that made links for messages: shareLinks with a dm-* channel (its logged arguments) */
-const DM_CALL = (t: string) => `${t}.tool = '${SHARE_LINKS}' AND ${t}.args LIKE '%"${DM_PREFIX}%'`;
 const SHARE_LINKS = "shareLinks";
+/** A day after an ISO time column, as ISO (for SQL) */
+const DAY_ON = (col: string) => `strftime('%Y-%m-%dT%H:%M:%fZ', ${col}, '+1 day')`;
 
 /** The tools that make a link to connect a social account */
 export const SOCIAL_ASKS: readonly string[] = ["connectSocial", "socialAccountsApp", "connectUnipile", "inviteSocial"];
@@ -511,11 +519,12 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, m.created_at)) AS v FROM "company" c JOIN company_member m ON m.company_id = c.id JOIN social_account s ON s.company_id = 'user:' || m.user_id ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1, 2`,
-    // Messages to people they know: their links made (shareLinks, a dm-* channel), then a new one or an ad a day or more on
-    `SELECT c.user_id AS u, c.id AS co, 'dms' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", `m.ok = 1 AND ${DM_CALL("m")}`)} GROUP BY 1, 2`,
-    `SELECT c.user_id AS u, c.id AS co, 'dmsAgain' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall}
-       JOIN (SELECT x.company_id, MIN(x.at) AS first FROM mcp_call x WHERE x.ok = 1 AND ${DM_CALL("x")} GROUP BY 1) d ON d.company_id = m.company_id
-       ${w("c.user_id", `m.ok = 1 AND m.at >= strftime('%Y-%m-%dT%H:%M:%fZ', d.first, '+1 day') AND (${DM_CALL("m")} OR ${called("adCampaign")})`)} GROUP BY 1, 2`,
+    // Messages to people they know: the owner's links made (shareLinks with a dm-* channel, from the call's own channels:
+    // messagesMade), then new ones or an ad that started a day or more on
+    `SELECT c.user_id AS u, c.id AS co, 'dms' AS k, MIN(e.first_at) AS v FROM funnel_event e ${of("e")} AND c.user_id = e.user_id ${w("c.user_id", "e.kind = 'dm_links'")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'dmsAgain' AS k, MIN(e.last_at) AS v FROM funnel_event e ${of("e")} AND c.user_id = e.user_id ${w("c.user_id", `e.kind = 'dm_links' AND e.last_at >= ${DAY_ON("e.first_at")}`)} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'dmsAgain' AS k, MIN(a.launched_at) AS v FROM ad_campaign a ${of("a")} JOIN funnel_event e ON e.kind = 'dm_links' AND e.user_id = c.user_id AND e.company_id = a.company_id
+       ${w("c.user_id", `a.launched_at IS NOT NULL AND a.launched_at >= ${DAY_ON("e.first_at")}`)} GROUP BY 1, 2`,
     // 10 visitors (each day's, added up) or a form a person sent, live
     `SELECT c.user_id AS u, c.id AS co, 'firstTen' AS k, MIN(t.day) AS v FROM (SELECT company_id, day, signups, SUM(visitors) OVER (PARTITION BY company_id ORDER BY day) AS seen FROM company_traffic_day) t ${of("t")} ${w("c.user_id", "(t.seen >= 10 OR t.signups > 0)")} GROUP BY 1, 2`,
     // The first post out, the moment it was (firstPostOut); one from before: the company's own database, hourly
@@ -670,6 +679,11 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     // A later one means the ones it can't be without, also where we didn't see them
     if (m.social) first(m, "socialOpened", m.social), first(m, "socialAsked", m.social);
     if (m.payForm) first(m, "payAsked", m.payForm);
+    // 10 visitors or a sign-up from days company_traffic_day no longer
+    // keeps: a day with visitors, or a form, before them is past the goal
+    // (a page live long ago doesn't go back to the messages)
+    const gone = trafficKeptFrom(now);
+    first(m, "firstTen", [m.visitor, m.form].filter((d): d is string => !!d && d < gone).sort()[0]);
     // Ready for voice: both halves (the later of the two), while the switch is on
     const allow = [m.allowSaid, m.allowSeen].filter((d): d is string => !!d).sort()[0];
     if (allow && m.confirmOn && n.confirmOn) first(m, "voice", [allow, m.confirmOn].sort()[1]);
@@ -871,6 +885,10 @@ export const DM_STEPS: readonly StepId[] = ["dms", "dmsAgain"];
 export const dmLinks = (tool: string, args: unknown): boolean =>
   tool === SHARE_LINKS && Array.isArray((args as { channels?: unknown } | null)?.channels) && (args as { channels: unknown[] }).channels.some((c) => typeof c === "string" && c.trim().toLowerCase().startsWith(DM_PREFIX));
 
+/** The owner's own AI made the links for messages (dmLinks): kept for the
+ *  milestones dms and dmsAgain (first and last time, per company). Never throws */
+export const messagesMade = (db: D1Database, userId: string, companyId: string, at: string): Promise<void> => recordFunnel(db, userId, "dm_links", { feature: companyId, companyId, at });
+
 /** The messages are out, under 10 visitors and no sign-up, for as long as their visits are counted */
 const messagesOpen = (m: Milestones, now: number) => !!m.dms && !m.firstTen && !m.paid && now - Date.parse(m.dms) < MESSAGE_DAYS * DAY;
 
@@ -888,7 +906,7 @@ export function messagesOf(counts: Record<string, { clicks: number; signups: num
   return {
     since: since.slice(0, 10),
     links: Object.fromEntries(Object.entries(counts).map(([ref, c]) => [ref, { visits: c.clicks, signups: c.signups }])),
-    goal: "10 visitors or a first sign-up",
+    goal: "ten visitors or a first sign-up",
     say: "Once in this chat, before the question: in one line, what each message brought (visits and sign-ups per link, these numbers only)."
   };
 }

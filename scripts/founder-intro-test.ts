@@ -523,6 +523,8 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   main.exec(`CREATE TABLE IF NOT EXISTS eval_company (id TEXT PRIMARY KEY)`);
   main.exec(readFileSync(join(ROOT, "migrations/0164_founder_step.sql"), "utf8"));
   main.exec(readFileSync(join(ROOT, "migrations/0170_company_step.sql"), "utf8"));
+  // (the links for messages are kept there: founder-step.ts messagesMade; as 0063 makes it)
+  main.exec(`CREATE TABLE IF NOT EXISTS funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', company_id TEXT, first_at TEXT NOT NULL, last_at TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, kind, feature))`);
   run(`INSERT OR REPLACE INTO founder_intro (user_id, intro) VALUES ('u1', 'Ada'), ('u2', 'Bo')`);
   forgetQuiet();
   // Nothing live: this call counts as their first tool used, so the step is the page
