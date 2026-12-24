@@ -757,3 +757,54 @@ export async function copyDocFilesPage(
   }
   return { copied, bytes, cursor: list.truncated ? ((list as { cursor?: string }).cursor ?? null) : null };
 }
+
+/** What one page of a whole company's files copies at most (like
+ *  files-cron.ts COPY_PAGE_BYTES, smaller: a call of its own has ~25 s);
+ *  tests set it small */
+export const COMPANY_FILES_PAGE = { bytes: 64 * 1024 * 1024 };
+
+/** One page of all of a company's files (<companyId>/files/, every kind:
+ *  what is left after its apps moved) to another company, a whole
+ *  company's move (mcp-move-company.ts). Get, then put: each in its own
+ *  company's bucket (region-files.ts), so into an EU company's in the EU.
+ *  A file there already is never replaced: the same bytes (etag) count as
+ *  already there, other bytes as the new company's own (conflicts). */
+export async function copyCompanyFilesPage(
+  env: DocFilesEnv,
+  o: { from: string; to: string; cursor?: string | null; limit?: number; maxBytes?: number }
+): Promise<{ copied: number; bytes: number; already: number; conflicts: string[]; cursor: string | null }> {
+  const out = { copied: 0, bytes: 0, already: 0, conflicts: [] as string[], cursor: null as string | null };
+  if (!env.FILES) return out;
+  const fromPrefix = filesPrefix(o.from);
+  const toPrefix = filesPrefix(o.to);
+  // The cursor is the last path done (R2's startAfter), so a page can stop at its bytes
+  const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { startAfter: fromPrefix + o.cursor } : {}) });
+  const index = fileIndex(env, o.to);
+  const maxBytes = o.maxBytes ?? COMPANY_FILES_PAGE.bytes;
+  let last: string | null = null;
+  let stopped = false;
+  for (const head of list.objects) {
+    // At most maxBytes copied a page (at least one file): one call stays near its time
+    if (out.copied && out.bytes + head.size > maxBytes) {
+      stopped = true;
+      break;
+    }
+    const path = head.key.slice(fromPrefix.length);
+    const key = toPrefix + path;
+    last = path;
+    const there = await env.FILES.head(key);
+    if (there) {
+      if (there.etag === head.etag && there.size === head.size) out.already++;
+      else out.conflicts.push(path);
+      continue;
+    }
+    const obj = await env.FILES.get(head.key);
+    if (!obj) continue;
+    await env.FILES.put(key, obj.body, { httpMetadata: obj.httpMetadata, ...(obj.customMetadata ? { customMetadata: obj.customMetadata } : {}) });
+    await index.put([{ key, size: obj.size, ver: [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("") }]);
+    out.copied++;
+    out.bytes += obj.size;
+  }
+  out.cursor = stopped || list.truncated ? last : null;
+  return out;
+}

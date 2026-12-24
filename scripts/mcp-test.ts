@@ -210,6 +210,7 @@ import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/platform/secrets";
 import { createCard } from "../src/platform/cards";
 import { SKILL_CODE_FILES, SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
+import { UNRELEASED_SKILL_FILES } from "../src/mcp/unreleased";
 import { FIRST_LIVE_SKILLS, NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/signup-template";
 import { linkSite, BRANDS } from "../src/platform/brand";
@@ -8202,7 +8203,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["setReject", "handleAuth", "verifyHuman", "nextStep", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
+const NOT_TOOLS = new Set(["setReject", "handleAuth", "verifyHuman", "nextStep", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -8262,8 +8263,9 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     }
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
-    // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 102_000 : name === "start-my-business" ? 124_000 : 50_000), `${name}: ${total} bytes`);
+    // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md;
+    // start-my-business's move-company.md, served only at /mcp/latest)
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 102_000 : name === "start-my-business" ? 128_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -8286,8 +8288,9 @@ await test("skills: they name only tools of the mcp scope, the account and the a
     }
     // (most know-how needs several; setup-routines only a few, some of one word)
     assert.ok(used.size >= (name === "setup-routines" ? 2 : 4), `${name} works with the tools (${[...used].join(", ")})`);
-    // Every supporting file is named in SKILL.md, and every .md it names is there
-    for (const path of Object.keys(files).filter((p) => p !== "SKILL.md")) assert.ok(files["SKILL.md"].includes(path), `${name}: SKILL.md names ${path}`);
+    // Every supporting file is named in SKILL.md, and every .md it names is there (an unreleased file, unreleased.ts:
+    // not, SKILL.md is the same at /mcp, which doesn't serve it; mcp-freeze-test.ts checks no released file names it)
+    for (const path of Object.keys(files).filter((p) => p !== "SKILL.md" && !UNRELEASED_SKILL_FILES.includes(`${name}/${p}`))) assert.ok(files["SKILL.md"].includes(path), `${name}: SKILL.md names ${path}`);
     for (const [ref] of files["SKILL.md"].match(/\b[a-z-]+\.md\b/g)?.map((m) => [m]) ?? []) {
       if (ref !== "SKILL.md") assert.ok(ref in files, `${name}: SKILL.md names ${ref}, which it has`);
     }
@@ -8417,7 +8420,9 @@ await test("skills over MCP: initialize declares the extension and resources; sk
   for (const entry of listed.result.skills) {
     const name = entry.uri.split("/")[2];
     assert.equal(entry.frontmatter.name, name, "the last path segment is the name");
-    assert.deepEqual(entry.resources.map((r: any) => r.uri), [...Object.keys(SKILL_SOURCES[name as SkillName]), ...Object.keys(SKILL_CODE_FILES[name as SkillName] ?? {})].map((p) => `skill://${name}/${p}`), `${name}: every file, SKILL.md first, the files made from code last`);
+    // (at /mcp: without the unreleased ones, unreleased.ts)
+    const served = (p: string) => !UNRELEASED_SKILL_FILES.includes(`${name}/${p}`);
+    assert.deepEqual(entry.resources.map((r: any) => r.uri), [...Object.keys(SKILL_SOURCES[name as SkillName]).filter(served), ...Object.keys(SKILL_CODE_FILES[name as SkillName] ?? {})].map((p) => `skill://${name}/${p}`), `${name}: every file, SKILL.md first, the files made from code last`);
     for (const r of entry.resources) {
       assert.match(r.digest, /^sha256:[0-9a-f]{64}$/);
       const read = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: r.uri } })).json()) as any;
@@ -8443,7 +8448,7 @@ await test("skills over MCP: initialize declares the extension and resources; sk
   assert.equal(await bad("resources/read", {}), -32602);
   const res = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 6, method: "resources/list", params: {} })).json()) as any;
   const uris = res.result.resources.map((r: any) => r.uri);
-  for (const name of SKILL_NAMES) for (const p of Object.keys(SKILL_SOURCES[name])) assert.ok(uris.includes(`skill://${name}/${p}`), `resources/list: ${name}/${p}`);
+  for (const name of SKILL_NAMES) for (const p of Object.keys(SKILL_SOURCES[name])) assert.equal(uris.includes(`skill://${name}/${p}`), !UNRELEASED_SKILL_FILES.includes(`${name}/${p}`), `resources/list: ${name}/${p}`);
   const start = res.result.resources.find((r: any) => r.uri === "skill://start-my-business/SKILL.md");
   assert.equal(start.name, "start-my-business");
   assert.ok(start.description.length > 50);
@@ -9547,7 +9552,7 @@ await test("the freeze, served: /mcp's and /claude/mcp's real tools/list, per cl
   }
 });
 
-await test("/mcp/latest: /mcp's tools and createCompany's region; /mcp and /claude/mcp neither list it nor take it", async () => {
+await test("/mcp/latest: /mcp's tools, createCompany's region and moveToCompany's kind \"company\"; /mcp and /claude/mcp neither list nor take them", async () => {
   const latest = (await connectWithResource(FK, nine, FK_LATEST)).access_token!;
   const full = (await connectWithResource(FK, nine, FK_MCP)).access_token!;
   const dir = (await connectWithResource(FK, nine, FK_DIR)).access_token!;
@@ -9558,7 +9563,13 @@ await test("/mcp/latest: /mcp's tools and createCompany's region; /mcp and /clau
   assert.deepEqual(cc(l).region.enum, ["eu"]);
   assert.equal(cc(m).region, undefined);
   assert.equal(cc(d).region, undefined);
-  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany"));
+  // moveToCompany's kind "company" (a whole company): only there
+  const kinds = (ts: typeof l) => ts.find((t) => t.name === "moveToCompany")!.inputSchema.properties.kind.enum as string[];
+  assert.deepEqual(kinds(l), [...kinds(m), "company"]);
+  assert.deepEqual(kinds(d), kinds(m));
+  const moveOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "moveToCompany")).replace(',"company"]', "]");
+  assert.equal(moveOf(l), moveOf(m), "moveToCompany: only the value differs");
+  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany"));
   assert.equal(others(l), others(m), "nothing else differs");
   const instructions = async (url: string, token: string) => (await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Cursor", version: "1" } } })).result.instructions;
   assert.equal(await instructions(FK_LATEST, latest), await instructions(FK_MCP, full));
@@ -9570,6 +9581,15 @@ await test("/mcp/latest: /mcp's tools and createCompany's region; /mcp and /clau
     assert.equal(r.isError, true);
     assert.equal(r.content[0].text, `Invalid arguments for createCompany: "region" is not one of its arguments. Call createCompany again without it.`);
   }
+  // moveToCompany kind "company" at /mcp and /claude/mcp, by the name as called: as if the value weren't there
+  for (const [url, token] of [[FK_MCP, full], [FK_DIR, dir]] as const) {
+    const r = await toolAt(url, token, "moveToCompany", { kind: "company", name: "x", from: "x", to: "y", dryRun: true });
+    assert.equal(r.isError, true);
+    assert.equal(r.content[0].text, `Invalid arguments for moveToCompany: kind "company" is not one of its values. Call moveToCompany again with one tools/list gives.`);
+  }
+  // At /mcp/latest it is taken (here: no such companies)
+  const mv = await toolAt(FK_LATEST, latest, "moveToCompany", { kind: "company", name: "x", from: "x", to: "y", dryRun: true });
+  assert.match(mv.content[0].text, /No company of the founder's is/);
   // At /mcp/latest: another value is refused; here the namespace can't hold EU objects, so "eu" is refused clearly
   const bad = await toolAt(FK_LATEST, latest, "createCompany", { method: "idea", text: "A bakery", region: "us" });
   assert.equal(bad.isError, true);

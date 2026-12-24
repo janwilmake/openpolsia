@@ -27,5 +27,12 @@ export interface Unreleased {
 
 export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // An EU company on the owner's choice (research/eu-region.md)
-  createCompany: { properties: ["region"] }
+  createCompany: { properties: ["region"] },
+  // A whole company into another one, by a script (mcp-move-company.ts;
+  // skills/start-my-business/move-company.md)
+  moveToCompany: { tool: "move", values: { kind: ["company"] } }
 };
+
+/** Skill files not served at /mcp and /claude/mcp yet ("<skill>/<path>"):
+ *  the recipes of what is above. No released file names them. */
+export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/move-company.md"];

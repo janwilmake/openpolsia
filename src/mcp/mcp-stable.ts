@@ -2,9 +2,10 @@
 // address (editions.ts); /mcp/latest doesn't. It takes away what
 // unreleased.ts lists: a whole tool (hiddenTools), an input property or an
 // enum value (forTool), and refuses a call that uses one, as if it weren't
-// there (hides, refusal). Nothing else: with an empty list, /mcp is the code.
+// there (hides, refusal), and the skill files that are their recipes
+// (UNRELEASED_SKILL_FILES: not served). Nothing else: with empty lists, /mcp is the code.
 import type { Edition, EditionTool } from "./editions";
-import { UNRELEASED, type Unreleased } from "./unreleased";
+import { UNRELEASED, UNRELEASED_SKILL_FILES, type Unreleased } from "./unreleased";
 
 type Entries = [string, Unreleased][];
 const entriesOf = (list: Readonly<Record<string, Unreleased>>): Entries => Object.entries(list) as Entries;
@@ -69,9 +70,10 @@ function stableTool<T extends EditionTool>(list: Readonly<Record<string, Unrelea
 }
 
 /** The stable edition of a list (unreleased.ts; another only in a check) */
-export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNRELEASED): Edition {
+export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNRELEASED, skillFiles: readonly string[] = UNRELEASED_SKILL_FILES): Edition {
   const entries = entriesOf(list);
   return {
+    ...(skillFiles.length ? { skillFile: (skill: string, path: string, text: string) => (skillFiles.includes(`${skill}/${path}`) ? null : text) } : {}),
     id: "stable",
     hiddenTools: [...new Set(entries.filter(([, u]) => u.whole).flatMap((e) => [e[0], workingOf(e)]))],
     hides: (tool, args = {}) => unreleasedIn(entries, tool, args) !== null,

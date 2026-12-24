@@ -586,7 +586,8 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   if (name === CONFIRM_TOOL.name) return runConfirmTool(env, ctx, state, a);
   if (name === INVITES_TOOL.name) return runInvitesTool(env, ctx, state);
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
-  if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
+  // (kind "company" invites the old company's team again: the members tool, as the founder)
+  if (name === MOVE_TOOL.name) return runMoveTool(env, state, a, { invite: (x) => runMembersTool(env, waitUntil, state, x) });
   if (FOUNDER_TOOL_NAMES.includes(name)) return runFounderTool(db, { userId, origin: state.origin }, name, a);
   const ideas = await runIdeasTool(env, { userId, grant: state.grant, origin: state.origin }, name, a);
   if (ideas) return ideas;
