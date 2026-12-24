@@ -521,8 +521,10 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     const { companies: byCompany, objects, sampleInterval } = ns
       ? await fetchCompanyDays(gql, acct, ns, days, lookup, o.pageSize)
       : { companies: new Map<string, Map<string, CloudAmounts>>(), objects: new Map<string, string>(), sampleInterval: 1 };
-    // (also those with usage rows or a catch-up window: a deleted company
-    // can't be told, and must not make every run partial; 24 Dec 2026)
+    // (also those with usage rows or a catch-up window: a company deleted
+    // for good throws when told, and must not make every run partial; a
+    // trashed one only answers null, so skipping it changes nothing.
+    // 24 Dec 2026)
     const existing = new Set((await rowsIn<{ id: string }>(db, (m) => `SELECT id FROM company WHERE id IN (${m})`, [...new Set([...objects.values(), ...withUsage, ...startOf.keys()])].filter(Boolean))).map((r) => r.id));
 
     // What can't be tied to a company apart
