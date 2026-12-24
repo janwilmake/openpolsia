@@ -46,7 +46,7 @@ import type { EdgeControl } from "./app-edge";
 import type { AppEnv, AppRecord, EdgeReport, RecordVersion, SandboxCode } from "./app-serve";
 import { companyHosts, listedFacts, type AskHost, type CompanyHosts, type HostFacts } from "./host-lookup";
 import type { StaticSignup } from "./static-signups";
-import { companyDo } from "../../platform/company-region";
+import { companyDo, type CompanyRegion } from "../../platform/company-region";
 import { regionEnv } from "../../platform/region-files";
 
 declare module "../../platform/types" {
@@ -352,6 +352,8 @@ interface PushHost {
   sql: any;
   env: Env;
   companyId(): Promise<string>;
+  /** The company's region: its object's own id's (app-copies.ts nearOn) */
+  region: CompanyRegion | null;
   record(app: string, env: AppEnv): Promise<NearRecord>;
   code(app: string, env: AppEnv, versionId: string): Promise<BuiltCode>;
   file(filesId: string, path: string): string | null;
@@ -426,7 +428,7 @@ export class RegionPush {
 
   /** The change reached every region; or a sentence for who made it. */
   async told(): Promise<string | null> {
-    if (!nearOn(this.o.env, await this.o.companyId())) return null;
+    if (!nearOn(this.o.env, await this.o.companyId(), this.o.region)) return null;
     const late = this.running && (await within(this.running, REGION_LIMITS.pushMs).then(() => false, () => true));
     if (!late && !this.owed()) return null;
     await this.o.alarmWithin(REGION_LIMITS.retryMs);
@@ -488,7 +490,7 @@ export class RegionPush {
     while (this.again) {
       this.again = false;
       const owed = this.owed();
-      if (!nearOn(this.o.env, companyId) || this.o.off?.()) {
+      if (!nearOn(this.o.env, companyId, this.o.region) || this.o.off?.()) {
         if (owed) await this.retryLater();
         for (const r of this.rows<Key & { code: string }>("SELECT app, env, code FROM app_near WHERE code IS NOT NULL")) this.replaced(r, null);
         await Promise.all(this.regions().map((region) => this.forgotten(companyId, region)));

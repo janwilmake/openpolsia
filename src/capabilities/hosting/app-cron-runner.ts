@@ -390,7 +390,8 @@ export class AppCronRunner extends DurableObject<Env> {
     const loader = this.bindings.LOADER;
     if (!loader) throw new Error("Worker apps aren't available here (no LOADER binding).");
     const s = t.sandbox;
-    const p = { companyId: job.companyId, app: job.app, env: job.env, tier: s.tier };
+    // (made in the company's region: its own id's is the company's)
+    const p = { companyId: job.companyId, app: job.app, env: job.env, tier: s.tier, region: (this.ctx.id as { jurisdiction?: string } | undefined)?.jurisdiction === "eu" ? ("eu" as const) : null };
     const bindings = sandboxBindings(this.st.exports, !!this.bindings.FILES, p, s.objects, { tail: true, cpu: s });
     const worker = loader.get(s.loaderId, async () => withBindings(await this.control(job.companyId).appHostCode(job.app, job.env, s.versionId), bindings, s));
     // (its own count: many visits don't take the crons' raised runs)
