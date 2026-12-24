@@ -4066,7 +4066,7 @@ await test(`move kind domain (${address}, with ${other} sent on to it): every ad
   );
 });
 
-await test("move kind domain with email: the mail domain, its rules and forward addresses go to the other company in the same switch (the same Resend domain and records: nothing verified again), a waiting forward keeps its link, mail to an app needs that app live there, the mail history stays; dryRun shows it", async () => {
+await test("move kind domain with email: the mail domain and its rules go to the other company in the same switch (the same Resend domain and records: nothing verified again); forward addresses confirm again for the new company (consent is per company: one it has waiting stays waiting); emails the old one handled aren't handled again on a retry; mail to an app needs that app live there; the mail history stays; dryRun shows it", async () => {
   resetCf();
   const { db, d1 } = freshDb();
   db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
@@ -4090,6 +4090,9 @@ await test("move kind domain with email: the mail domain, its rules and forward 
       ('acme.example', 'sales', 'c1', 'forward', 'keep@out.example', NULL, '2026-01-01');
     INSERT INTO mail_forward_dest (company_id, address, status, token_hash, created_at, sent_at, verified_at, domain) VALUES
       ('c1', 'keep@out.example', 'verified', 'h_keep', '2026-01-01', '2026-01-01', '2026-01-02', 'mybakery.com');
+    -- Side forwards info@side.example to the same address, not confirmed for Side
+    INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, app, created_at) VALUES ('side.example', 'info', 'c3', 'forward', 'keep@out.example', NULL, '2026-01-01');
+    INSERT INTO mail_forward_dest (company_id, address, status, created_at) VALUES ('c3', 'keep@out.example', 'pending', '2026-01-01');
     INSERT INTO mail_sent_from (company_id, address, last_at) VALUES ('c1', 'orders@mybakery.com', '2026-01-05'), ('c1', 'hi@acme.example', '2026-01-05');
   `);
   // A destination waiting for its click, with a real link
@@ -4097,6 +4100,12 @@ await test("move kind domain with email: the mail domain, its rules and forward 
   const { sha256Hex } = await import("../src/platform/encode");
   db.prepare(`INSERT INTO mail_forward_dest (company_id, address, status, token_hash, created_at, sent_at, domain) VALUES ('c1', 'wait@out.example', 'pending', ?, ?, ?, 'mybakery.com')`).run(await sha256Hex(token), now, now);
   const deletedBefore = cf.resendDeleted.length;
+  // Inbound webhooks seen (inbound-mail.ts): e1 Acme handled on the domain;
+  // e2 Acme's try failed (Resend tries again); e3 came to Side's own domain
+  // too and Side's try failed; e4 is older than Resend's retries
+  const old = new Date(Date.now() - 3 * DAY).toISOString();
+  db.exec(`INSERT INTO mail_inbound_seen (email_id, created_at) VALUES ('e1:c1', '${now}'), ('e1>mybakery.com', '${now}'), ('e2>mybakery.com', '${now}'),
+    ('e3:c1', '${now}'), ('e3>mybakery.com', '${now}'), ('e3>side.example', '${now}'), ('e4:c1', '${old}'), ('e4>mybakery.com', '${old}')`);
   // A reply copy (setupEmail replyCopy) in Acme's own database, one of another domain
   companySql.clear();
   mailReplyCopyStep(sqlOf("c1"), { domain: "mybakery.com", op: "add", addresses: ["orders@mybakery.com"] });
@@ -4121,12 +4130,14 @@ await test("move kind domain with email: the mail domain, its rules and forward 
   assert.match(moves, /sales@mybakery\.com -> forward to keep@out\.example/);
   assert.match(moves, /bot@mybakery\.com -> the app bot in side/);
   assert.match(moves, /\*@mybakery\.com \(every other address\) -> the app site in side/);
-  assert.match(moves, /forward address wait@out\.example: waiting for its confirmation click \(the link it got still works\)/);
+  assert.match(moves, /forward address wait@out\.example: side asks it to confirm for itself \(a confirmation in acme counts only there\)/);
+  assert.match(moves, /forward address keep@out\.example: side asks it to confirm for itself/);
   assert.match(dry.body.stays.join("\n"), /The mail history of mybakery\.com \(inbox, sent, threads\) stays in acme/);
   assert.match(dry.body.stays.join("\n"), /none is lost/);
   assert.equal((db.prepare(`SELECT company_id FROM mail_domain WHERE domain = 'mybakery.com'`).get() as any).company_id, "c1");
 
   // The move
+  const emailsBefore = emails.length;
   const moved = await move();
   assert.equal(moved.error, false, JSON.stringify(moved.body));
   assert.match(moved.body.note, /Its email is side's now/);
@@ -4149,18 +4160,29 @@ await test("move kind domain with email: the mail domain, its rules and forward 
       { domain: "mybakery.com", local_part: "bot", company_id: "c3", action: "app", forward_to: null, app: "bot" },
       { domain: "mybakery.com", local_part: "info", company_id: "c3", action: "forward", forward_to: "wait@out.example", app: null },
       { domain: "mybakery.com", local_part: "sales", company_id: "c3", action: "forward", forward_to: "keep@out.example", app: null },
-      { domain: "mybakery.com", local_part: "spam", company_id: "c3", action: "drop", forward_to: null, app: null }
+      { domain: "mybakery.com", local_part: "spam", company_id: "c3", action: "drop", forward_to: null, app: null },
+      { domain: "side.example", local_part: "info", company_id: "c3", action: "forward", forward_to: "keep@out.example", app: null }
     ]
   );
   assert.deepEqual(
     q(db, `SELECT company_id, address, status, verified_at FROM mail_forward_dest ORDER BY company_id, address`),
     [
       { company_id: "c1", address: "keep@out.example", status: "verified", verified_at: "2026-01-02" },
-      { company_id: "c3", address: "keep@out.example", status: "verified", verified_at: "2026-01-02" },
+      { company_id: "c3", address: "keep@out.example", status: "pending", verified_at: null },
       { company_id: "c3", address: "wait@out.example", status: "pending", verified_at: null }
     ],
-    "copied with their state; acme keeps the one its other domain uses, forgets the other"
+    "never confirmed for Side by Acme's click; Acme keeps the one its other domain uses, forgets the other"
   );
+  // Side's own confirmation links went out, one per address, naming the domain
+  const asks = emails.slice(emailsBefore).filter((e) => /^Confirm forwarding of email for mybakery\.com$/.test(e.subject));
+  assert.deepEqual(asks.map((e) => e.to).sort(), ["keep@out.example", "wait@out.example"]);
+  assert.equal(moved.body.forwards.length, 2, JSON.stringify(moved.body.forwards));
+  // Side's waiting forward (and the moved rules) don't start forwarding
+  assert.equal((await routeFor(d1, "c3", "info@side.example"))?.confirmed, false);
+  assert.equal((await routeFor(d1, "c3", "sales@mybakery.com"))?.confirmed, false);
+  // Emails Acme handled on the domain: handled for Side too; not the others
+  const seen = (k: string) => !!db.prepare(`SELECT 1 FROM mail_inbound_seen WHERE email_id = ?`).get(k);
+  assert.deepEqual(["e1:c3", "e2:c3", "e3:c3", "e4:c3"].map(seen), [true, false, false, false]);
   assert.deepEqual(q(db, `SELECT company_id, address FROM mail_sent_from ORDER BY address`), [
     { company_id: "c1", address: "hi@acme.example" },
     { company_id: "c3", address: "orders@mybakery.com" }
@@ -4169,16 +4191,19 @@ await test("move kind domain with email: the mail domain, its rules and forward 
   assert.deepEqual((await companiesForRecipients(d1, ["x@mybakery.com"])).map((t) => t.company_id), ["c3"]);
   assert.equal((await routeFor(d1, "c3", "bot@mybakery.com"))?.app, "bot");
   assert.equal(await routeFor(d1, "c1", "bot@mybakery.com"), null);
-  assert.equal((await routeFor(d1, "c3", "sales@mybakery.com"))?.confirmed, true);
-  // The waiting link still confirms it, in Side
-  const click = await handleForwardConfirm(new Request(`https://openpolsia.com/mail-forward/confirm?t=${token}`, { method: "POST" }), env);
+  // Acme's old link confirms nothing for Side; Side's own link does
+  const oldClick = await handleForwardConfirm(new Request(`https://openpolsia.com/mail-forward/confirm?t=${token}`, { method: "POST" }), env);
+  assert.equal(oldClick.status, 400);
+  assert.equal((await routeFor(d1, "c3", "info@mybakery.com"))?.confirmed, false);
+  const fresh = /confirm\?t=([A-Za-z0-9_-]+)/.exec(asks.find((e) => e.to === "wait@out.example")!.text)![1];
+  const click = await handleForwardConfirm(new Request(`https://openpolsia.com/mail-forward/confirm?t=${fresh}`, { method: "POST" }), env);
   assert.equal(click.status, 200);
   assert.match(await click.text(), /Confirmed/);
-  assert.equal((db.prepare(`SELECT status FROM mail_forward_dest WHERE company_id = 'c3' AND address = 'wait@out.example'`).get() as any).status, "verified");
   assert.equal((await routeFor(d1, "c3", "info@mybakery.com"))?.confirmed, true);
+  assert.equal((await routeFor(d1, "c3", "info@side.example"))?.confirmed, false, "another address's consent is its own");
 });
 
-await test("email in a domain's move: mail to an app follows the move's app, refusals for a full target, a forward into the target's own domain, and a forward the target has waiting gets confirmed", async () => {
+await test("email in a domain's move: mail to an app follows the move's app, refusals for a full target and a forward into the target's own domain, and a forward the target has waiting stays waiting", async () => {
   const { db, d1 } = freshDb();
   db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
   setPaid(db, "u1");
@@ -4195,7 +4220,7 @@ await test("email in a domain's move: mail to an app follows the move's app, ref
   const plan = await planMailMove(env, { from, to, domains: ["mybakery.com"] });
   assert.ok(!("error" in plan), JSON.stringify(plan));
   if ("error" in plan) return;
-  assert.deepEqual(plan.dests.map((d) => [d.address, d.how]), [["me@out.example", "confirm"]]);
+  assert.deepEqual(plan.dests.map((d) => [d.address, d.how, d.domain]), [["me@out.example", "ask", "mybakery.com"]]);
   // The site's addresses go to web: mail to the site does too; mail to bot stays bot
   const mapped = mapMailApps(plan, (a) => (a === "site" ? "web" : undefined));
   assert.deepEqual(mailApps(mapped).map((x) => [x.app, x.rule]), [["web", "*@mybakery.com"], ["bot", "bot@mybakery.com"]]);
@@ -4204,7 +4229,7 @@ await test("email in a domain's move: mail to an app follows the move's app, ref
   const res = await d1.batch(st.map((x) => x.forward));
   assert.ok(res.every((r, i) => st[i].ok(r.meta?.changes ?? 0)), "every row switched once");
   assert.equal((db.prepare(`SELECT catch_all_app FROM mail_domain WHERE domain = 'mybakery.com'`).get() as any).catch_all_app, "web");
-  assert.equal((db.prepare(`SELECT status FROM mail_forward_dest WHERE company_id = 'c3'`).get() as any).status, "verified", "confirmed there as it was here");
+  assert.equal((db.prepare(`SELECT status FROM mail_forward_dest WHERE company_id = 'c3'`).get() as any).status, "pending", "never confirmed there by the click here");
   // ...and all of it undone exactly
   await d1.batch(st.map((x) => x.back));
   assert.deepEqual(q(db, `SELECT company_id, catch_all_app FROM mail_domain`), [{ company_id: "c1", catch_all_app: "site" }]);

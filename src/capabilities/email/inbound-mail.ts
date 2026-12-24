@@ -64,7 +64,9 @@
 // retries webhooks: the
 // email id is claimed in D1 (mail_inbound_seen) first, so it's handled once;
 // when something fails before it's stored, the claim is given back and the
-// webhook answers 5xx, so Resend tries again.
+// webhook answers 5xx, so Resend tries again. Which of our domains each
+// email came to is noted too ("<id>><domain>"), for a domain's move
+// (mail-move.ts seedInboundSeen).
 
 import { requireDpaStrict } from "../../platform/subprocessors";
 import { withMembers } from "../../platform/members";
@@ -957,6 +959,14 @@ async function resendInbound(request: Request, env: Env, waitUntil?: (p: Promise
   const targets = await companiesForRecipients(env.DB, [...list(d.to), ...list(d.cc)]);
   // Not (or no longer) a receiving domain of a company: nothing to do
   if (!targets.length) return json({ ignored: true });
+
+  // Which of our domains it came to ("<id>><domain>", kept as long as the
+  // claims): a domain that moves to another company takes the emails the
+  // old one handled along as handled (mail-move.ts seedInboundSeen), so a
+  // retry after the move isn't handled twice
+  const at = new Date().toISOString();
+  await env.DB.batch(targets.flatMap((t) => t.domains).map((dom) => env.DB.prepare(`INSERT INTO mail_inbound_seen (email_id, created_at) VALUES (?, ?) ON CONFLICT(email_id) DO NOTHING`).bind(`${id}>${dom}`, at)))
+    .catch((e) => console.log("inbound domains not noted", String(e).slice(0, 120)));
 
   // Once per email and company, however often Resend sends it. Each company
   // is claimed right before it is handled: what wasn't is there for a retry

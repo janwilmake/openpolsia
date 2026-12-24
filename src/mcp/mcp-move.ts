@@ -254,6 +254,7 @@ async function moveDomainKind(c: Ctx, app: unknown, onlyRegistration = false): P
       ...(done.connected ? { connecting: `being put on ${done.connected} in ${c.to.slug}: live within minutes (domainStatus there)` } : {}),
       ...(done.connectError ? { notConnected: done.connectError } : {}),
       ...(replyCopies.length ? { replyCopy: replyCopies } : {}),
+      ...(done.forwards?.length ? { forwards: done.forwards } : {}),
       note:
         (plan.hostnames.length
           ? "Each address serves the target's app from the next request on: same certificate, same DNS, no downtime."

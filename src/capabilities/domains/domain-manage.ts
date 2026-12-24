@@ -552,7 +552,7 @@ export async function applyDomainMove(
   to: { id: string },
   connectApp?: string | null,
   now = Date.now()
-): Promise<{ ok: true; connected?: string; connectError?: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; connected?: string; connectError?: string; forwards?: string[] } | { ok: false; error: string }> {
   const db = env.DB;
   const at = nowIso(now);
   const forward: D1PreparedStatement[] = [];
@@ -618,7 +618,9 @@ export async function applyDomainMove(
     return { ok: false, error: "It changed meanwhile (an address, or one of the companies): nothing moved. Try again." };
   }
   await keepTwins(db, plan, to.id);
-  if (plan.mail && !plan.back) await afterMailMove(db, plan.mail, from, to);
+  // (the forward addresses waiting there asked for its own confirmation: what that said)
+  const mailAsked = plan.mail && !plan.back ? await afterMailMove(env, plan.mail, from, to, now) : [];
+  const asked = mailAsked.length ? { forwards: mailAsked } : {};
   // The app environments they left: the oldest address left is main there
   // when the main one moved
   const left = new Map(plan.hostnames.map((h) => [`${h.fromApp}:${h.env}`, { app: h.fromApp, env: h.env }]));
@@ -656,8 +658,8 @@ export async function applyDomainMove(
     const moved = await db.prepare(`SELECT * FROM domain_registration WHERE id = ?`).bind(reg.id).first<RegRow>();
     if (moved) {
       const c = await connectBought(env, moved);
-      return c.ok ? { ok: true, connected: regApp } : { ok: true, connectError: c.error };
+      return c.ok ? { ok: true, connected: regApp, ...asked } : { ok: true, connectError: c.error, ...asked };
     }
   }
-  return { ok: true };
+  return { ok: true, ...asked };
 }

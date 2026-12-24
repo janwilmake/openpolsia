@@ -16,13 +16,16 @@
 //   the app of the same name; that app must be live there (planDomainMove
 //   checks it with the addresses' apps), the move is refused otherwise:
 //   mail never reaches an app that isn't there (it would go to the inbox).
-// - mail_forward_dest: each outside address a rule of the domain forwards
-//   to is copied with its state: confirmed stays confirmed; one waiting for
-//   its confirmation click keeps its link (the same token: the click
-//   confirms every copy, mail-routes.ts handleForwardConfirm). One the new
-//   company has already keeps its own row (confirmed there when it is
-//   confirmed here). The old company forgets those no rule of its own uses
-//   any more (pruneForwardDests).
+// - mail_forward_dest: consent to forwarding is per company (a confirmed
+//   row counts for every rule of its company, and the table has no way to
+//   limit one to a domain). So an outside address a rule of the domain
+//   forwards to is never confirmed for the new company by the old one's
+//   click: the new company gets a waiting row (or keeps its own, waiting or
+//   confirmed), and a waiting one gets the new company's own confirmation
+//   link at the switch (sendForwardConfirm, its caps). Until that click its
+//   mail lands in the new company's inbox, as for any forward not
+//   confirmed yet: nothing is lost. The old company forgets those no rule
+//   of its own uses any more (pruneForwardDests).
 // - mail_sent_from (its addresses on the domain) goes along after the
 //   switch, best effort (it only keeps mail from them from being answered).
 //   Reply copies (setupEmail replyCopy, in the company's own database) are
@@ -32,7 +35,13 @@
 // and then its rule (routeFor) by company, so mail that arrives during the
 // move is in the old company's inbox (before the batch, or between those
 // two reads: no rule found means the inbox) or follows the rules in the new
-// company (after it); it is never lost.
+// company (after it); it is never lost. Resend retries a webhook that failed
+// for about a day and a half, and the handled ones are keyed by email and
+// company (mail_inbound_seen): so the emails the old company handled that
+// came to the domain in the last two days are marked handled for the new
+// company too (seedInboundSeen; inbound-mail.ts notes which of our domains
+// each email came to), unless the new company got that email itself
+// through another of its own domains: then its own key decides.
 //
 // What stays: the mail history (inbox, sent, threads) in the old company's
 // own database, its email tests (mail_test: a test's half is found in that
@@ -49,7 +58,7 @@ import type { Env } from "../../platform/types";
 import { requireDpa } from "../../platform/subprocessors";
 import { CARD_GATE } from "../../platform/pricing";
 import { mailDomainCap, mayHaveMailDomains, promoteDefaultMailDomain, pruneForwardDests, type MailDomainStatus } from "./mail-domain";
-import { FORWARD_DESTS_PER_COMPANY, type ForwardDestRow, type RouteAction } from "./mail-routes";
+import { FORWARD_DESTS_PER_COMPANY, sendForwardConfirm, type ForwardDestRow, type RouteAction, type RouteEnv } from "./mail-routes";
 
 export interface MailMoveDomain {
   domain: string;
@@ -76,10 +85,12 @@ export interface MailMoveRoute {
 
 export interface MailMoveDest {
   address: string;
-  /** copy: a new row there with this state; confirm: the row there waits
-   *  for a click, this one is confirmed: confirmed there too; there: the
-   *  row there stays as it is */
-  how: "copy" | "confirm" | "there";
+  /** copy: a new waiting row there, with its own link; ask: the row there
+   *  waits for its click, it gets a new link; there: confirmed there
+   *  already (its own consent) */
+  how: "copy" | "ask" | "there";
+  /** The moved domain its first rule is on (the confirmation names it) */
+  domain: string;
   status: ForwardDestRow["status"];
   /** The source's row */
   row: ForwardDestRow;
@@ -139,6 +150,7 @@ export async function planMailMove(
   );
   // The outside addresses the domain's rules and catch-alls forward to
   const forwards = new Map<string, string>();
+  // (the rule's address: local@domain, or *@domain)
   for (const r of routes) if (r.action === "forward" && r.forward_to) forwards.set(r.forward_to, at(r));
   for (const d of domains) if (d.catch_all === "forward" && d.catch_all_forward) forwards.set(d.catch_all_forward, `*@${d.domain}`);
   const ownThere = new Set((await all<{ domain: string }>(db, `SELECT domain FROM mail_domain WHERE company_id = ? AND status != 'failed'`, o.to.id)).map((r) => r.domain));
@@ -153,10 +165,14 @@ export async function planMailMove(
     const q = addrs.map(() => "?").join(", ");
     const mine = await all<ForwardDestRow>(db, `SELECT * FROM mail_forward_dest WHERE company_id = ? AND address IN (${q})`, o.from.id, ...addrs);
     const theirs = await all<ForwardDestRow>(db, `SELECT * FROM mail_forward_dest WHERE company_id = ? AND address IN (${q})`, o.to.id, ...addrs);
-    for (const row of mine) {
-      const t = theirs.find((x) => x.address === row.address) || null;
-      const how: MailMoveDest["how"] = !t ? "copy" : t.status !== "verified" && row.status === "verified" ? "confirm" : "there";
-      dests.push({ address: row.address, how, status: how === "there" ? t!.status : row.status, row, there: t });
+    for (const address of addrs) {
+      const row = mine.find((x) => x.address === address);
+      // (No row here: its rule never forwarded, the inbox has its mail)
+      if (!row) continue;
+      const t = theirs.find((x) => x.address === address) || null;
+      const how: MailMoveDest["how"] = !t ? "copy" : t.status === "verified" ? "there" : "ask";
+      const rule = forwards.get(address)!;
+      dests.push({ address, how, domain: rule.slice(rule.indexOf("@") + 1), status: t?.status === "verified" ? "verified" : "pending", row, there: t });
     }
     const count = await db.prepare(`SELECT COUNT(*) AS n FROM mail_forward_dest WHERE company_id = ?`).bind(o.to.id).first<{ n: number }>();
     const added = dests.filter((d) => d.how === "copy").length;
@@ -226,54 +242,75 @@ export function mailMoveStatements(db: D1Database, plan: MailMovePlan, from: { i
     });
   }
   for (const f of plan.dests) {
-    if (f.how === "copy") {
-      // The same state, and the same link while it waits for its click
-      out.push({
-        forward: db
-          .prepare(
-            `INSERT INTO mail_forward_dest (company_id, address, status, token_hash, created_at, sent_at, verified_at, domain)
-             SELECT ?1, address, status, token_hash, created_at, sent_at, verified_at, domain FROM mail_forward_dest WHERE company_id = ?2 AND address = ?3 AND status = ?4
-             ON CONFLICT DO NOTHING`
-          )
-          .bind(to.id, from.id, f.address, f.row.status),
-        back: db.prepare(`DELETE FROM mail_forward_dest WHERE company_id = ? AND address = ?`).bind(to.id, f.address),
-        ok: one
-      });
-    } else if (f.how === "confirm") {
-      out.push({
-        forward: db
-          .prepare(`UPDATE mail_forward_dest SET status = 'verified', verified_at = ?, domain = COALESCE(?, domain) WHERE company_id = ? AND address = ? AND status != 'verified'`)
-          .bind(f.row.verified_at || new Date().toISOString(), f.row.domain, to.id, f.address),
-        back: db
-          .prepare(`UPDATE mail_forward_dest SET status = ?, verified_at = ?, domain = ? WHERE company_id = ? AND address = ?`)
-          .bind(f.there!.status, f.there!.verified_at, f.there!.domain, to.id, f.address),
-        ok: one
-      });
-    }
+    if (f.how !== "copy") continue;
+    // Waiting for the new company's own confirmation (afterMailMove sends it)
+    out.push({
+      forward: db
+        .prepare(`INSERT INTO mail_forward_dest (company_id, address, status, created_at) VALUES (?, ?, 'pending', ?) ON CONFLICT DO NOTHING`)
+        .bind(to.id, f.address, new Date().toISOString()),
+      back: db.prepare(`DELETE FROM mail_forward_dest WHERE company_id = ? AND address = ? AND status = 'pending'`).bind(to.id, f.address),
+      ok: one
+    });
   }
   return out;
 }
 
 /** After the switch (best effort: each failure is logged, none undoes the
- *  move): a default on both sides when they have none, the old company's
- *  forward addresses that no rule uses forgotten, its addresses on the
- *  domains as sent from there, and rules set on the domains in the old
- *  company meanwhile (they can't work there) gone. */
-export async function afterMailMove(db: D1Database, plan: MailMovePlan, from: { id: string }, to: { id: string }): Promise<void> {
+ *  move): the emails the old company handled on the domains marked handled
+ *  for the new one (seedInboundSeen), rules set on the domains in the old
+ *  company meanwhile (they can't work there) gone, then its forward
+ *  addresses that no rule uses forgotten, a default on both sides when they
+ *  have none, its addresses on the domains as sent from there, and each
+ *  forward address that waits there asked for the new company's own
+ *  confirmation. Answers what those asks said. */
+export async function afterMailMove(env: RouteEnv, plan: MailMovePlan, from: { id: string }, to: { id: string }, now = Date.now()): Promise<string[]> {
+  const db = env.DB;
   const log = (what: string) => (e: unknown) => console.log(`domain move: mail ${what}`, String(e).slice(0, 200));
-  await promoteDefaultMailDomain(db, from.id).run().catch(log("default (old company) not set"));
-  await promoteDefaultMailDomain(db, to.id).run().catch(log("default not set"));
-  await pruneForwardDests(db, from.id).catch(log("forward addresses not pruned"));
+  for (const d of plan.domains) await seedInboundSeen(db, d.domain, from.id, to.id, now).catch(log("handled emails not marked"));
+  const on = `substr(address, -length(?2) - 1) = '@' || ?2`;
   for (const d of plan.domains) {
-    const on = `substr(address, -length(?2) - 1) = '@' || ?2`;
     await db
       .batch([
+        db.prepare(`DELETE FROM mail_route WHERE company_id = ? AND domain = ?`).bind(from.id, d.domain),
         db.prepare(`INSERT INTO mail_sent_from (company_id, address, last_at) SELECT ?3, address, last_at FROM mail_sent_from WHERE company_id = ?1 AND ${on} ON CONFLICT DO NOTHING`).bind(from.id, d.domain, to.id),
-        db.prepare(`DELETE FROM mail_sent_from WHERE company_id = ?1 AND ${on}`).bind(from.id, d.domain),
-        db.prepare(`DELETE FROM mail_route WHERE company_id = ? AND domain = ?`).bind(from.id, d.domain)
+        db.prepare(`DELETE FROM mail_sent_from WHERE company_id = ?1 AND ${on}`).bind(from.id, d.domain)
       ])
-      .catch(log("sent-from addresses not moved"));
+      .catch(log("old rules or sent-from addresses not moved"));
   }
+  await pruneForwardDests(db, from.id).catch(log("forward addresses not pruned"));
+  await promoteDefaultMailDomain(db, from.id).run().catch(log("default (old company) not set"));
+  await promoteDefaultMailDomain(db, to.id).run().catch(log("default not set"));
+  const asked: string[] = [];
+  for (const f of plan.dests) {
+    if (f.how === "there") continue;
+    asked.push(await sendForwardConfirm(env, to.id, f.address, f.domain).catch((e) => (log("forward confirmation not sent")(e), `The confirmation email to ${f.address} couldn't be sent: set its rule again in a while. Mail for it goes to the company inbox until it confirms.`)));
+  }
+  return asked;
+}
+
+/** Resend tries a failed webhook again for about a day and a half */
+export const INBOUND_RETRY_MS = 2 * 86_400_000;
+
+/** The emails `from` handled (its key "<id>:<from>") that came to `domain`
+ *  (inbound-mail.ts notes "<id>><domain>") in the last INBOUND_RETRY_MS:
+ *  handled for `to` too, so Resend's retry of such a webhook isn't handled
+ *  again there. Not when the email also came to another of `to`'s own
+ *  domains: then `to` got it itself, and its own key decides (a try that
+ *  failed there is tried again). */
+export async function seedInboundSeen(db: D1Database, domain: string, from: string, to: string, now = Date.now()): Promise<void> {
+  const since = new Date(now - INBOUND_RETRY_MS).toISOString();
+  const id = `substr(m.email_id, 1, length(m.email_id) - length(?1) - 1)`;
+  await db
+    .prepare(
+      `INSERT INTO mail_inbound_seen (email_id, created_at)
+       SELECT ${id} || ':' || ?3, ?5 FROM mail_inbound_seen m
+       WHERE substr(m.email_id, -length(?1) - 1) = '>' || ?1 AND m.created_at >= ?4
+         AND EXISTS (SELECT 1 FROM mail_inbound_seen a WHERE a.email_id = ${id} || ':' || ?2)
+         AND NOT EXISTS (SELECT 1 FROM mail_domain o JOIN mail_inbound_seen b ON b.email_id = ${id} || '>' || o.domain WHERE o.company_id = ?3 AND o.domain != ?1)
+       ON CONFLICT(email_id) DO NOTHING`
+    )
+    .bind(domain, from, to, since, new Date(now).toISOString())
+    .run();
 }
 
 /** What the move's answer says of the email: what moves, what stays. */
@@ -296,8 +333,8 @@ export function mailMoveText(plan: MailMovePlan, from: { slug: string }, to: { s
   for (const f of plan.dests) {
     moves.push(
       f.how === "there"
-        ? `forward address ${f.address}: ${to.slug} has it already (${f.status === "verified" ? "confirmed" : "waiting for its confirmation click"})`
-        : `forward address ${f.address}: ${f.status === "verified" ? "confirmed" : "waiting for its confirmation click (the link it got still works)"}`
+        ? `forward address ${f.address}: ${to.slug} has it confirmed already, so forwarding goes on`
+        : `forward address ${f.address}: ${to.slug} asks it to confirm for itself (a confirmation in ${from.slug} counts only there): a new link goes to it at the move, and until its click its mail lands in ${to.slug}'s inbox`
     );
   }
   stays.push(

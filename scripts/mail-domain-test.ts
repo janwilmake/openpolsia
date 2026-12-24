@@ -61,6 +61,7 @@ import {
 } from "../src/capabilities/email/mail-domain";
 import { FORWARD_CONFIRMS_PER_DAY, FORWARDS_PER_DAY, MAIL_ROUTES_PER_DOMAIN, handleForwardConfirm, removeMailRoute, routeFor, setMailRoute } from "../src/capabilities/email/mail-routes";
 import { forwardBounced } from "../src/capabilities/email/mail-forward";
+import { seedInboundSeen } from "../src/capabilities/email/mail-move";
 import { CARD_TABLE_SQL, createCard, decideCard, draftReply, emailForAI, emailMeta } from "../src/platform/cards";
 import { copyOf, copyRecipients, headerAddresses, repliedCopy, threadSubject } from "../src/capabilities/email/copied-mail";
 import { handleMailDomainRoutes } from "../src/capabilities/email/mail-domain-routes";
@@ -710,6 +711,14 @@ await test("webhook: stored once per email (Resend retries), bad signature refus
   assert.equal(stored[0].body.origin, "external");
   assert.equal(stored[0].body.needs_reply, true);
   assert.equal(sent("/emails/receiving/e-1").length, 1, "fetched once");
+  // Which of our domains it came to is noted: the domain moves to another
+  // company (mail-move.ts), and Resend's retry isn't handled again there
+  assert.ok(db.prepare(`SELECT 1 FROM mail_inbound_seen WHERE email_id = 'e-1>acme.com'`).get());
+  db.prepare(`UPDATE mail_domain SET company_id = 'c2' WHERE domain = 'acme.com'`).run();
+  await seedInboundSeen(env.DB, "acme.com", "c1", "c2");
+  assert.deepEqual(await (await handleResendInbound(webhookRequest(body, "msg_3"), env)).json(), { duplicate: true });
+  assert.equal(doCalls.filter((c) => c.path === "/emails").length, 1, "not stored in the new company too");
+  db.prepare(`UPDATE mail_domain SET company_id = 'c1' WHERE domain = 'acme.com'`).run();
 
   // A wrong signature changes nothing
   const bad = new Request("https://openpolsia.com/webhooks/resend-inbound", { method: "POST", headers: { "svix-id": "x", "svix-timestamp": String(Math.floor(Date.now() / 1000)), "svix-signature": "v1,AAAA" }, body });

@@ -9,7 +9,7 @@ import { copyAppFilesPage } from "../capabilities/files/files-cron";
 import { copyDocFilesPage, trashFolder } from "../capabilities/files/doc-files";
 import { MoveInSteps, MoveOutSteps, moveUsageReport } from "../capabilities/hosting/app-move-steps";
 import { copyBeat } from "../capabilities/hosting/app-move-copy";
-import { REPLY_COPY_SQL, replyCopyList } from "../capabilities/email/mail";
+import { REPLY_COPY_SQL } from "../capabilities/email/mail";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
 export interface MoveStepDeps {
@@ -261,7 +261,11 @@ export function mailReplyCopyStep(sql: any, a: Record<string, any>): { addresses
   const domain = String(a.domain ?? "").toLowerCase();
   if (!/^[a-z0-9.-]{3,253}$/.test(domain)) return { error: "domain: the email domain" };
   const on = (x: string) => x.endsWith("@" + domain);
-  if (a.op === "list") return { addresses: replyCopyList(sql).filter(on) };
+  if (a.op === "list") {
+    sql.exec(REPLY_COPY_SQL);
+    const rows = [...sql.exec("SELECT address FROM mail_reply_copy WHERE substr(address, -length(?) - 1) = '@' || ? ORDER BY address LIMIT 200", domain, domain)] as { address: string }[];
+    return { addresses: rows.map((r) => r.address) };
+  }
   if (a.op !== "add" && a.op !== "drop") return { error: "op: list, add or drop" };
   const list = (Array.isArray(a.addresses) ? a.addresses : []).map((x: unknown) => String(x ?? "").toLowerCase()).filter(on).slice(0, 200);
   sql.exec(REPLY_COPY_SQL);
