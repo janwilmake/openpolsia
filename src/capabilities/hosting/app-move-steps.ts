@@ -7,7 +7,7 @@
 // app-move.ts so they load behind late(), not in every server's start.
 import { APP_CPU_MAX_MS, MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode } from "./app-serve";
 import { hostOp, usageOfAnswer } from "./app-host";
-import { DB_BYTES_HEADER, USAGE_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE, oldRuntimeFtsHint } from "./runtime-api";
+import { DB_BYTES_HEADER, USAGE_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE } from "./runtime-api";
 import { decodeHeaderText } from "./app-logs";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
 import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
@@ -465,7 +465,7 @@ export async function objectRequest(
       // (its kind only: the exception's text is the app's, in the answer)
       console.error("move: an object stopped", o.cls, o.name, o.env, errorKind(real));
     }
-    return err(`${o.cls} "${o.name}" (${o.env}): ${oldRuntimeFtsHint(why.replace(/^NO_MOVE: /, "").slice(0, 600))}`);
+    return err(`${o.cls} "${o.name}" (${o.env}): ${why.replace(/^NO_MOVE: /, "").slice(0, 600)}`);
   }
   return text;
 }

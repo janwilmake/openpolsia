@@ -5,14 +5,13 @@
 // onNextSessionRestoreBookmark) throw OpenPolsia's error before reaching
 // workerd, also when the app replaced the built-ins first; SQL, the
 // key-value API, transactions and sync work. Before (r43) they reached
-// workerd, so every older runtime is in INSECURE_RUNTIMES.
+// workerd, so every older runtime was retired.
 //
 // Run: node scripts/check.mjs app-storage (also in app-runtimes)
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
-import { RUNTIMES, runtimeOrder } from "../src/capabilities/hosting/runtimes/index";
 
 const PITR = ["getCurrentBookmark", "getBookmarkForTime", "onNextSessionRestoreBookmark"];
 
@@ -131,16 +130,6 @@ try {
     const out = await probe("v2@" + RUNTIME_VERSION + "@tamper");
     for (const m of PITR) assert.match(out[m], blocked(m), m);
     assert.deepEqual(out.works, works);
-  });
-
-  await test("every older runtime reached workerd's own methods, so each is marked insecure (its versions run on the current one)", async () => {
-    for (const r of runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => r !== RUNTIME_VERSION)) {
-      const out = await probe("v3@" + r);
-      for (const m of PITR) assert.doesNotMatch(out[m], /isn.t available to apps on OpenPolsia/, `${r} ${m}: ${out[m]}`);
-      // (Miniflare's storage answers getCurrentBookmark; the other two throw that it has no point-in-time recovery: Cloudflare's has)
-      assert.equal(out.getCurrentBookmark, "ran", r);
-      assert.ok(RUNTIMES.insecure[r], `${r} is in INSECURE_RUNTIMES`);
-    }
   });
 } finally {
   await mf.dispose();

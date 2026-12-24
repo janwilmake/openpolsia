@@ -322,7 +322,6 @@ import {
   SCRIPT_OP,
   SCHEDULED_OP,
   EMAIL_OP,
-  EMAIL_MIN_RUNTIME,
   SIGNUP_HEADER,
   QUERY_MAX_ROWS,
   QUERY_MAX_BYTES,
@@ -338,8 +337,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./runtime-api";
-import { ASSETS_304_MIN_RUNTIME, DOMAINS_MIN_RUNTIME } from "./runtime-api";
-import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
+import { RUNTIMES, runtimeFor, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
@@ -1677,9 +1675,6 @@ export function parseAppSettings(
 
 /** The env name of app email's placeholder key (app-mail.ts). */
 export const MAIL_ENV_NAME = "RESEND_KEY";
-
-/** Runtime `id` is `min` or newer (runtimes/index.ts runtimeOrder) */
-const runtimeAtLeast = (id: string, min: string) => id === min || runtimeOrder([id, min])[0] === min;
 
 /** deployApp's note for an app with "domains" (app-user-domains.ts). */
 const DOMAINS_DEPLOY_NOTE = {
@@ -3453,14 +3448,12 @@ export class CompanyApps {
    *  (app-user-domains.ts)? on: its live version asks for "domains"; off: it
    *  doesn't (its hostnames keep working, none is added); gone: no such app,
    *  turned off, not live, or moving to another company. */
-  domainsSwitch(name: string): "on" | "off" | "gone" | "old" {
+  domainsSwitch(name: string): "on" | "off" | "gone" {
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.disabled_at || this.moveOut.isMoving(name)) return "gone";
     const v = this.version(a.production_version);
     if (!v) return "gone";
-    if (!this.domainsOf(v)) return "off";
-    // Its helper must make no sign-in on its users' domains (since DOMAINS_MIN_RUNTIME)
-    return runtimeAtLeast(this.runtimeOf(v).id, DOMAINS_MIN_RUNTIME) ? "on" : "old";
+    return this.domainsOf(v) ? "on" : "off";
   }
 
   /** A version's "meet" settings (worker apps only; meet.ts). Null: none. */
@@ -4278,10 +4271,6 @@ export class CompanyApps {
       appDomains = parsed.domains === true;
       if (appDomains && kind !== "worker") {
         return { error: `${prefix}${settingsName} asks for "domains", but only worker apps (index.js) call Cloudflare's API: a static app's files are public. Make it a worker app, or remove "domains".` };
-      }
-      // Its users' domains need a helper that makes no sign-in there (runtime-api.ts DOMAINS_MIN_RUNTIME)
-      if (appDomains && !runtimeAtLeast(this.runtimes.current, DOMAINS_MIN_RUNTIME)) {
-        return { error: `${prefix}${settingsName} asks for "domains", which needs app runtime ${DOMAINS_MIN_RUNTIME} or later (this server deploys ${this.runtimes.current}). Remove "domains" for now, or deploy again once the platform is updated.` };
       }
       appPhone = parsed.phone || null;
       if (appPhone && kind !== "worker") {
@@ -5833,7 +5822,7 @@ export class CompanyApps {
     if (script) modules[script.path] = { js: script.source };
     // The assets binding (env.ASSETS or its own name; app-assets.ts)
     const assets = config?.assets?.binding
-      ? { assets: { ...config.assets, binding: config.assets.binding, filesId: v.source_version || v.id, paths: meta.files.filter((p) => !meta.serverModules.includes(p) && !isPrivateFile(p)), ...(runtimeAtLeast(this.runtimeOf(v).id, ASSETS_304_MIN_RUNTIME) ? { notModified: true as const } : {}) } }
+      ? { assets: { ...config.assets, binding: config.assets.binding, filesId: v.source_version || v.id, paths: meta.files.filter((p) => !meta.serverModules.includes(p) && !isPrivateFile(p)), notModified: true as const } }
       : {};
     return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, ...assets };
   }
@@ -6989,8 +6978,7 @@ export class CompanyApps {
 
   // ----- Mail to an app (email/app-email.ts sends it here) -----
 
-  /** Whether an app's live version can take the company's email: why not, or
-   *  what has to happen first (its runtime is older than email). */
+  /** Whether an app's live version can take the company's email: why not. */
   mailTarget(name: string): { note?: string } | { error: string } {
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a) return { error: noApp(name) };
@@ -6998,9 +6986,7 @@ export class CompanyApps {
     const v = this.version(a.production_version);
     if (!v) return { error: `${a.name} isn't live: promoteApp first.` };
     if (v.kind !== "worker") return { error: `${a.name} is a static app: only a worker app (index.js) has an email handler.` };
-    return runtimeAtLeast(this.runtimeOf(v).id, EMAIL_MIN_RUNTIME)
-      ? {}
-      : { note: `${a.name}'s live version is from before apps could get email: deploy it again (deployApp, promoteApp). Its mail goes to the inbox until then.` };
+    return {};
   }
 
   /** The line in an app's log about an email that the company inbox has

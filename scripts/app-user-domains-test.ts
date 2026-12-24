@@ -38,7 +38,6 @@ import { handleAppAuthStart } from "../src/capabilities/hosting/app-auth-broker"
 import { usersDomainRequest } from "../src/capabilities/hosting/app-serve";
 import { activeOwnDomains as activeOwn0145, ACTIVE_DOMAINS_SQL } from "../src/capabilities/hosting/app-address";
 import { companyHosts, hostFacts } from "../src/capabilities/hosting/host-lookup";
-import { RUNTIMES } from "../src/capabilities/hosting/runtimes/index";
 import { searchForCompany } from "../src/capabilities/analytics/gsc";
 import { edgeControlOf, fakeCompany, hostControlOf } from "./app-fakes";
 
@@ -745,7 +744,7 @@ export default {
   }
 };`;
 
-await test("on an app user's domain no sign-in cookie is set (Set-Cookie of the helper's cookies dropped, others kept), and the helper (runtime r35) refuses signIn, signInLink and sendSignInLink there; on the founder's domain as before", async () => {
+await test("on an app user's domain no sign-in cookie is set (Set-Cookie of the helper's cookies dropped, others kept), and the helper refuses signIn, signInLink and sendSignInLink there; on the founder's domain as before", async () => {
   const { d1 } = freshDb();
   const c1 = fakeCompany({ companyId: "c1" });
   try {
@@ -819,29 +818,13 @@ await test('class App (with and without "entry": "default"): on an app user\'s d
   }
 });
 
-await test('"domains": true needs runtime r35: a server on an older one refuses the deploy; a live version pinned to an older one adds no domain (deploy again)', async () => {
-  const old = fakeCompany({ companyId: "c1", runtimes: { ...RUNTIMES, current: "r34" } });
-  try {
-    old.write("apps/docs/index.js", APP("docs"));
-    old.write("apps/docs/openpolsia.json", '{"domains": true}');
-    assert.match(String((await old.apps.deploy({ name: "docs", goLive: true }, "acme")).error), /needs app runtime r35 or later/);
-  } finally {
-    old.cleanup();
-  }
-  const { d1 } = freshDb();
+await test('a live version stored on a retired runtime (r34) runs on the current one: "domains" is on', async () => {
   const c1 = await companyWith("c1", "acme", { docs: '{"domains": true}' });
-  // (r34 as it ran before it was marked insecure: its versions now run on the current one)
-  const insecure = { ...RUNTIMES.insecure };
-  for (const r of Object.keys(insecure)) delete RUNTIMES.insecure[r];
   try {
     c1.sql.exec("UPDATE app_version SET runtime = 'r34'");
     c1.apps.recordsChanged();
-    assert.equal(c1.apps.domainsSwitch("docs"), "old");
-    const r = await gatewayOf(envOf(d1, { c1 }), "c1", "docs")("POST", "", { hostname: "pinned.tenant.com" });
-    assert.equal(r.status, 403);
-    assert.match(r.json.errors[0].message, /older than r35: deploy it again/);
+    assert.equal(c1.apps.domainsSwitch("docs"), "on");
   } finally {
-    Object.assign(RUNTIMES.insecure, insecure);
     c1.cleanup();
   }
 });

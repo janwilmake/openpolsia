@@ -1,6 +1,6 @@
 // How browsers keep an app's files (file-tag.ts): a static app, a worker's
 // assets folder (before the code and env.ASSETS), images, and the helper's
-// serveFiles in the sandbox (runtime r41 and on). Asked again each time
+// serveFiles in the sandbox. Asked again each time
 // (max-age=0, must-revalidate), a strong ETag of what is sent, a 304
 // without a body for a visitor who has it (GET and HEAD), a new ETag only
 // for a file a deploy changed; what an app's own code says wins, and a page
@@ -14,7 +14,6 @@ import { fakeCompany } from "./app-fakes";
 import { FILE_CACHE, FILE_CACHE_FRONT, fileTag, notModified } from "../src/capabilities/hosting/file-tag";
 import { asksToBeKept } from "../src/capabilities/hosting/app-edge";
 import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
-import { FROZEN, RUNTIMES } from "../src/capabilities/hosting/runtimes/index";
 
 let passed = 0;
 let failed = 0;
@@ -32,8 +31,8 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 type Files = Record<string, string>;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
-function company(runtime?: string) {
-  const c = fakeCompany(runtime ? { runtimes: { ...RUNTIMES, current: runtime, builds: FROZEN } } : {});
+function company() {
+  const c = fakeCompany();
   const deploy = async (name: string, files: Files, goLive = false) => {
     for (const [p, content] of Object.entries(files)) c.write(`apps/${name}/${p}`, content);
     const out = (await c.apps.deploy({ name, goLive }, "acme")) as any;
@@ -166,23 +165,17 @@ const ROUTER = `export default {
   }
 };`;
 
-await test("env.ASSETS before r41: the ETag and max-age=0 but never a 304, so an app that takes only ok answers as files still gets the file; from r41 on a 304, as Cloudflare's binding", async () => {
-  for (const runtime of ["r40", RUNTIME_VERSION]) {
-    const { c, deploy, get } = company(runtime);
-    try {
-      await deploy("old", { "wrangler.toml": WRANGLER.replace('run_worker_first = ["/api/*"]', "run_worker_first = true"), "src/index.js": ROUTER, "public/app.css": "h1{color:red}" });
-      const css = await get("old", "/app.css");
-      assert.deepEqual([css.status, css.cc, css.text], [200, FILE_CACHE_FRONT, "h1{color:red}"], runtime);
-      assert.match(css.etag || "", /^"[0-9a-f]{32}"$/);
-      const direct = await get("old", "/direct.css", { "if-none-match": css.etag! });
-      if (runtime === "r40") {
-        assert.deepEqual([direct.status, direct.text], [200, "h1{color:red}"], runtime);
-        const routed = await get("old", "/app.css", { "if-none-match": css.etag! });
-        assert.deepEqual([routed.status, routed.text], [200, "h1{color:red}"], "the returning visitor gets the file, not the router's 404");
-      } else assert.deepEqual([direct.status, direct.text, direct.etag], [304, "", css.etag], runtime);
-    } finally {
-      c.cleanup();
-    }
+await test("env.ASSETS: the ETag and max-age=0, and a 304 for a visitor who has the file, as Cloudflare's binding", async () => {
+  const { c, deploy, get } = company();
+  try {
+    await deploy("old", { "wrangler.toml": WRANGLER.replace('run_worker_first = ["/api/*"]', "run_worker_first = true"), "src/index.js": ROUTER, "public/app.css": "h1{color:red}" });
+    const css = await get("old", "/app.css");
+    assert.deepEqual([css.status, css.cc, css.text], [200, FILE_CACHE_FRONT, "h1{color:red}"]);
+    assert.match(css.etag || "", /^"[0-9a-f]{32}"$/);
+    const direct = await get("old", "/direct.css", { "if-none-match": css.etag! });
+    assert.deepEqual([direct.status, direct.text, direct.etag], [304, "", css.etag]);
+  } finally {
+    c.cleanup();
   }
 });
 
