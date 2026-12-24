@@ -790,6 +790,8 @@ export function fakeCompany(
     repoCtx?: AppsHostOptions["repoCtx"];
     /** A publishSource run ended (the public index of App Provenance follows) */
     onSourceChanged?: () => void;
+    /** The company's region (its object's own id's: company-region.ts) */
+    region?: "eu";
   } = {}
 ) {
   const db = new DatabaseSync(":memory:");
@@ -842,6 +844,7 @@ export function fakeCompany(
     state,
     env: workerEnv,
     companyId: async () => opts.companyId || "c1",
+    ...(opts.region ? { region: opts.region } : {}),
     isPaid: async () => opts.paid !== false,
     onHits: opts.onHits,
     onAppError: opts.onAppError,

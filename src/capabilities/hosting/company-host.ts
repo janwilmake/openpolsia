@@ -8,7 +8,7 @@ import { isPlatformHost, isServable, targetOf } from "../domains/hostname";
 import { aliasRedirect, catchallTarget } from "../domains/host-routes";
 import { seoTarget } from "./app-seo";
 import { MAIN_APP, page, type AppEnv, type AppTarget } from "./app-serve";
-import { hostFacts, trialHostState, type AskHost } from "./host-lookup";
+import { factsRegion, hostFacts, trialHostState, type AskHost } from "./host-lookup";
 
 /** Lowercase letters, digits and single hyphens, 2-30 characters, no "--"
  *  (that separates app, environment and company in the host name). A new
@@ -86,6 +86,7 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost, 
   const trial = trialState === "guard";
   return {
     companyId: company.id,
+    ...targetRegion(company),
     slug: host.slug,
     app: host.app,
     env: host.env,
@@ -96,6 +97,13 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost, 
     // Search engines: its one address, or noindex (app-seo.ts)
     ...seoTarget(company, hostname, `${host.app}--${host.slug}`, host.env, ownHost)
   };
+}
+
+/** AppTarget.region: only when the row was read with it (app-copies.ts
+ *  nearOn: not known is no copies near visitors). */
+function targetRegion(company: Parameters<typeof factsRegion>[0]): Pick<AppTarget, "region"> {
+  const region = factsRegion(company);
+  return region === undefined ? {} : { region };
 }
 
 /**
@@ -133,6 +141,7 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
     const ownHost = own[MAIN_APP]?.production;
     return {
       companyId: company.id,
+      ...targetRegion(company),
       slug: company.slug,
       app: MAIN_APP,
       env: "production",
@@ -160,7 +169,7 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
       if (c) {
         const { company, trial } = await ask("id", c.companyId);
         if (!company || trialHostState(trial, "production") !== "ok") return new Response("Not found", { status: 404 });
-        return { companyId: company.id, slug: company.slug, app: c.app, env: c.env, via: "custom-domain", ...seoTarget(company, hostname, "", c.env, hostname) };
+        return { companyId: company.id, ...targetRegion(company), slug: company.slug, app: c.app, env: c.env, via: "custom-domain", ...seoTarget(company, hostname, "", c.env, hostname) };
       }
     }
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
@@ -188,6 +197,7 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
       main && (main === "www." + hostname || hostname === "www." + main) ? main : (!domain.is_primary && !domain.added_by && main !== hostname && domain.to_twin === 1 && domain.twin) || null;
     return {
       companyId: company.id,
+      ...targetRegion(company),
       slug: company.slug,
       app: t.app,
       env: t.env,
