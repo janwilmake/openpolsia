@@ -9,6 +9,11 @@
 //   SLUG_RENAMES_PER_DAY renames a day, so a company can't hoard slugs;
 // - the company itself takes it back (updateCompany, a restore from the
 //   trash keeps its slug);
+// - a deleted company's slug (in the trash or wiped): its owner may give it
+//   to another company they own (updateCompany; e.g. everything moved into
+//   a new company in the EU, the old one deleted). The hold goes; a restore
+//   of the deleted one then gets a new slug (company-trash.ts putBack).
+//   Never for a team admin, never another user's (takeOverHold);
 // - mail to a renamed company's old address bounces with the new one
 //   (worker.ts email), and git URLs under the old slug go on to the new one
 //   (repos-host.ts).
@@ -23,6 +28,8 @@ export const SLUG_RENAMES_PER_DAY = 3;
 export type SlugHoldReason = "rename" | "deleted";
 
 const noTable = (e: unknown) => /no such table/i.test(String(e));
+/** Before migration 0196: no owner_id */
+const noColumn = (e: unknown) => /no such column/i.test(String(e));
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -45,6 +52,18 @@ export async function holdCurrentSlug(db: D1Database, companyId: string, reason:
     .catch((e) => {
       if (!noTable(e)) throw e;
     });
+  // Deleted: who owned it, on all its holds (migration 0196), for a handover
+  // to another company of theirs. Not after its row went (the trash's wipe):
+  // stamped at the delete already
+  if (reason === "deleted") {
+    await db
+      .prepare(`UPDATE slug_hold SET owner_id = (SELECT user_id FROM "company" WHERE id = ?1) WHERE company_id = ?1 AND EXISTS (SELECT 1 FROM "company" WHERE id = ?1)`)
+      .bind(companyId)
+      .run()
+      .catch((e) => {
+        if (!noTable(e) && !noColumn(e)) throw e;
+      });
+  }
 }
 
 /** The company a slug is held for now, else null. */
@@ -68,6 +87,89 @@ export async function slugHeldByOther(db: D1Database, slug: string, companyId: s
 
 /** SQL for a WHERE: slug ?s isn't held for a company other than ?c (?t: now). */
 export const NOT_HELD_BY_OTHER_SQL = (s: string, c: string, t: string) => `NOT EXISTS (SELECT 1 FROM slug_hold WHERE slug = ${s} AND company_id != ${c} AND held_until > ${t})`;
+
+/** The owner of a deleted holder (not in "company"): the trash's, else the
+ *  one stamped at the delete (migration 0196). ?h: the hold's alias. */
+const DELETED_OWNER_SQL = (h: string) => `COALESCE((SELECT t.user_id FROM company_trash t WHERE t.company_id = ${h}.company_id), ${h}.owner_id)`;
+/** Before migration 0196: the trash's only */
+const DELETED_OWNER_SQL_0195 = (h: string) => `(SELECT t.user_id FROM company_trash t WHERE t.company_id = ${h}.company_id)`;
+
+/** One that runs again without owner_id before migration 0196. */
+async function withOwnerColumn<T>(run: (owner: (h: string) => string) => Promise<T>): Promise<T> {
+  try {
+    return await run(DELETED_OWNER_SQL);
+  } catch (e) {
+    if (!noColumn(e)) throw e;
+    return run(DELETED_OWNER_SQL_0195);
+  }
+}
+
+export interface DeletedHold {
+  /** The deleted company it is held for */
+  companyId: string;
+  /** Its name while it is in the trash (restorable), else null */
+  name: string | null;
+  reason: SlugHoldReason;
+}
+
+/** The slug is held now for a deleted company (in the trash or wiped) whose
+ *  owner was userId, and userId owns companyId, which wants it: else null.
+ *  Nobody else learns whose it is (updateCompany answers "taken"). */
+export async function ownDeletedHold(db: D1Database, slug: string, companyId: string, userId: string, now = Date.now()): Promise<DeletedHold | null> {
+  if (!userId) return null;
+  const row = await withOwnerColumn((owner) =>
+    db
+      .prepare(
+        `SELECT h.company_id, h.reason, (SELECT t.name FROM company_trash t WHERE t.company_id = h.company_id) AS name FROM slug_hold h
+          WHERE h.slug = ?1 AND h.held_until > ?2 AND h.company_id != ?3
+            AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.id = h.company_id)
+            AND ${owner("h")} = ?4
+            AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?3 AND c.user_id = ?4)`
+      )
+      .bind(slug, iso(now), companyId, userId)
+      .first<{ company_id: string; reason: SlugHoldReason; name: string | null }>()
+  ).catch((e) => {
+    if (noTable(e)) return null;
+    throw e;
+  });
+  return row ? { companyId: row.company_id, name: row.name ?? null, reason: row.reason } : null;
+}
+
+/** The deleted company's hold on the slug becomes companyId's own, in one
+ *  statement that checks ownDeletedHold's rule again (a restore, a delete or
+ *  a change of owner in between: nothing moves). Its reason is 'deleted'
+ *  meanwhile, so no mail bounces with companyId's slug of now (renamedTo).
+ *  The rename takes it then, and the hold goes (dropOwnHold). */
+export async function takeOverHold(db: D1Database, slug: string, from: string, companyId: string, userId: string, now = Date.now()): Promise<boolean> {
+  if (!userId || from === companyId) return false;
+  const r = await withOwnerColumn((owner) =>
+    db
+      .prepare(
+        `UPDATE slug_hold SET company_id = ?3, reason = 'deleted' WHERE slug = ?1 AND company_id = ?2 AND held_until > ?5
+           AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?2)
+           AND ${owner("slug_hold")} = ?4
+           AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?3 AND c.user_id = ?4)`
+      )
+      .bind(slug, from, companyId, userId, iso(now))
+      .run()
+  ).catch((e) => {
+    if (noTable(e)) return null;
+    throw e;
+  });
+  return !!r?.meta?.changes;
+}
+
+/** The rename didn't go through after takeOverHold: the hold is the deleted
+ *  company's again, as it was. */
+export async function giveBackHold(db: D1Database, slug: string, to: DeletedHold, companyId: string): Promise<void> {
+  await db
+    .prepare(`UPDATE slug_hold SET company_id = ?3, reason = ?4 WHERE slug = ?1 AND company_id = ?2`)
+    .bind(slug, companyId, to.companyId, to.reason)
+    .run()
+    .catch((e) => {
+      if (!noTable(e)) throw e;
+    });
+}
 
 /** The company uses its held slug again: the hold goes. */
 export async function dropOwnHold(db: D1Database, slug: string, companyId: string): Promise<void> {

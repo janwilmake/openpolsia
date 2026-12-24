@@ -218,6 +218,8 @@ import { DAILY_PROMPT } from "../src/platform/ideas/ideas";
 import { stopUrl } from "../src/platform/weekly-review";
 import { burstLimit, forgetPaidAccounts, PAID_BURST, payLifts, withoutPayLines } from "../src/platform/paid-limits";
 import { fileObjects } from "./file-index-fakes";
+import { hostFacts } from "../src/capabilities/hosting/host-lookup";
+import { renamedTo } from "../src/platform/slug-hold";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -345,6 +347,8 @@ for (const m of ["0030_company_usage", "0055_wallet", "0094_pricing_v3", "0095_m
 main.exec(readFileSync(join(ROOT, "migrations/0132_company_trash.sql"), "utf8"));
 // Slugs a company stopped using, held for it a year (slug-hold.ts)
 main.exec(readFileSync(join(ROOT, "migrations/0159_slug_hold.sql"), "utf8"));
+// ... and who owned a deleted one (a handover to another company of theirs)
+main.exec(readFileSync(join(ROOT, "migrations/0196_slug_hold_owner.sql"), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -4060,6 +4064,55 @@ const codeCount = () => Number(q(`SELECT COUNT(*) AS n FROM mcp_code`)[0].n);
 if (!q(`SELECT 1 FROM sqlite_master WHERE name = 'company_member'`).length) main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 for (const m of ["0118_start_flow", "0119_start_flow_company"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const REQUEST = ["client_id", "code_challenge", "code_challenge_method", "redirect_uri", "resource", "response_type", "sig", "state", "ts"];
+
+await test("updateCompany slug: one held for a deleted company goes to its owner's other company (everything moved into a new one), from the owner's own connection only: never for another user, a team admin, or into another owner's company; the hold goes, the answer says so (security review)", async () => {
+  freshMinute();
+  const later = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  const year = new Date(Date.now() + 300 * 86_400_000).toISOString();
+  // Deleted, in the trash: u1's "Old Acme" (old-acme), u2's "Their Shop" (their-shop)
+  for (const [id, user, name, slug] of [["d1", "u1", "Old Acme", "old-acme"], ["d2", "u2", "Their Shop", "their-shop"]]) {
+    main.prepare(`INSERT INTO company_trash (company_id, user_id, name, company, again, deleted_at, purge_at) VALUES (?, ?, ?, ?, '[]', ?, ?)`).run(id, user, name, JSON.stringify({ id, user_id: user, name, slug }), now, later);
+    main.prepare(`INSERT INTO slug_hold (slug, company_id, reason, held_until, created_at, owner_id) VALUES (?, ?, 'deleted', ?, ?, ?)`).run(slug, id, year, now, user);
+  }
+  const u2 = await rawConnect(await sessionCookie("u2"));
+  const body = (r: any) => JSON.parse(r.result.content[0].text);
+  try {
+    // Another user, for their own company: taken, and whose it is stays unsaid
+    const grab = await callTool(u2.access_token, "updateCompany", { company: "c2", slug: "old-acme" });
+    assert.equal(body(grab).error, "Slug is already taken");
+    assert.doesNotMatch(grab.result.content[0].text, /Old Acme|d1/);
+    // A team admin of u1's company: neither the owner's deleted one nor their own deleted one goes into it
+    main.prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`).run(now);
+    for (const slug of ["old-acme", "their-shop"]) {
+      const r = await callTool(u2.access_token, "updateCompany", { company: "c1", slug });
+      assert.equal(body(r).error, "Slug is already taken", slug);
+    }
+    main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
+    // The owner, for another user's deleted one: taken
+    assert.equal(body(await callTool(build.access_token, "updateCompany", { slug: "their-shop" })).error, "Slug is already taken");
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
+    // The owner, for their own deleted one: c1 has it now, the hold goes, its old slug is held for it
+    const took = await callTool(build.access_token, "updateCompany", { slug: "old-acme" });
+    assert.equal(took.result.isError, false, took.result.content[0].text);
+    assert.equal(body(took).slug, "old-acme");
+    assert.match(body(took).slugFrom.note, /your deleted company "Old Acme": it is this company's now.*Restored from the trash, that company gets a new slug/);
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "old-acme");
+    assert.deepEqual(q(`SELECT slug, company_id, reason FROM slug_hold ORDER BY slug`), [
+      { slug: "acme", company_id: "c1", reason: "rename" },
+      { slug: "their-shop", company_id: "d2", reason: "deleted" }
+    ]);
+    // Hosts and mail ask D1 by slug: the new company's now; its old address bounces with the new one
+    assert.equal((await hostFacts(DB, "slug", "old-acme")).company?.id, "c1");
+    assert.equal(await renamedTo(DB, "acme"), "old-acme");
+    assert.equal(await renamedTo(DB, "old-acme"), null);
+  } finally {
+    main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
+    main.exec(`DELETE FROM company_trash WHERE company_id IN ('d1', 'd2')`);
+    main.exec(`DELETE FROM daily_cap WHERE kind = 'slug_rename:c1'`);
+    main.exec(`DELETE FROM slug_hold`);
+    main.exec(`UPDATE "company" SET slug = 'acme' WHERE id = 'c1'`);
+  }
+});
 
 await test("connecting without a company: Allow at once, as for everyone, in English; nothing asked or stored about a first company; a question's step on Allow's form only cancels", async () => {
   const first = await consentPageOf(five);
