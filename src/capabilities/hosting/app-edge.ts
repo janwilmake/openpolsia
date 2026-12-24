@@ -158,7 +158,7 @@ import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
 import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 import { companyDo } from "../../platform/company-region";
-import { OPEN_ONLY_HEADER, openCall, withoutKeyCookie, type OpenHooks } from "./app-open-gate";
+import { OPEN_ONLY_HEADER, openCall, withoutCallerToken, withoutKeyCookie, type OpenHooks } from "./app-open-gate";
 import { OPEN_PREFIX } from "./app-open-config";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
@@ -860,8 +860,10 @@ export class AppEdge {
               crashed = res.headers.has(FRONT_CRASHED);
               return res;
             };
-            // (without "open", a key cookie it left behind never reaches the app)
-            return open ? openCall(env, target, open, request, req, go, this.openHooks, (o) => (timing.open = o)) : go(withoutKeyCookie(req));
+            // (without "open", a key cookie it left behind never reaches the
+            // app, nor a caller token: unused, it could be replayed once the
+            // app turns "open" on)
+            return open ? openCall(env, target, open, request, req, go, this.openHooks, (o) => (timing.open = o)) : go(withoutCallerToken(withoutKeyCookie(req)));
           },
         },
         seo

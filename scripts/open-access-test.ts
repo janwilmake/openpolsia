@@ -1816,7 +1816,7 @@ await test("the key cookie never reaches an app without \"open\"", () => {
   assert.equal(withoutKeyCookie(req).headers.get("cookie"), "a=1; b=2");
   assert.equal(withoutKeyCookie(new Request("https://x.test/", { headers: { cookie: `${KEY_COOKIE}=fk_x` } })).headers.get("cookie"), null);
   const edge = readFileSync(join(ROOT, "src/capabilities/hosting/app-edge.ts"), "utf8");
-  assert.match(edge, /: go\(withoutKeyCookie\(req\)\);/);
+  assert.match(edge, /: go\(withoutCallerToken\(withoutKeyCookie\(req\)\)\);/);
 });
 
 // ---------- Apps without "open"; the runtime's helper ----------
@@ -1825,7 +1825,7 @@ await test("apps without \"open\": the edge's gate, pages and cache rule only fo
   const edge = readFileSync(join(ROOT, "src/capabilities/hosting/app-edge.ts"), "utf8");
   assert.match(edge, /const open = rec\.version\?\.kind === "worker" && rec\.version\.open && !rec\.budget \? rec\.version : null;/);
   assert.match(edge, /if \(open && url\.pathname\.startsWith\(OPEN_PREFIX\) && this\.openPages\)/);
-  assert.match(edge, /return open \? openCall\(env, target, open, request, req, go, this\.openHooks, \(o\) => \(timing\.open = o\)\) : go\(withoutKeyCookie\(req\)\);/);
+  assert.match(edge, /return open \? openCall\(env, target, open, request, req, go, this\.openHooks, \(o\) => \(timing\.open = o\)\) : go\(withoutCallerToken\(withoutKeyCookie\(req\)\)\);/);
   assert.equal(edge.match(/openCall\(/g)?.length, 1, "one way in");
   const apps = readFileSync(join(ROOT, "src/capabilities/hosting/apps.ts"), "utf8");
   assert.match(apps, /\.\.\.\(v\.kind === "worker" && this\.configOf\(v\)\?\.open \? \{ open: this\.configOf\(v\)!\.open \} : \{\}\)/, "a record has open only when its config does");
@@ -1936,6 +1936,9 @@ await test("caller token at the gate: taken once (a replay, also by the app it r
   assert.equal(ip.got!.headers.get(CALLER_TOKEN_HEADER), null);
   // Expired ids leave the object
   const firmObj = await firmkitName(SECRET, "co1", "co2");
+  // Kept a minute past its exp (another isolate's clock may be behind)
+  const kept = sqlOf(w, firmObj).prepare("SELECT exp FROM once_ids").get()!.exp as number;
+  assert.ok(kept >= Date.now() + 60_000 + 50_000 && kept <= Date.now() + 120_000 + 1000, String(kept - Date.now()));
   sqlOf(w, firmObj).prepare("UPDATE once_ids SET exp = 1").run();
   await call(w, { headers: { [CALLER_TOKEN_HEADER]: await firm() } });
   assert.equal(Number(sqlOf(w, firmObj).prepare("SELECT COUNT(*) AS n FROM once_ids").get()!.n), 1);

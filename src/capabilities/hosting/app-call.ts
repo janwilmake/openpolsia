@@ -139,12 +139,13 @@ export function parseUseApp(raw: string): { name: string; path: string } | { url
 }
 
 /** The app an address is, as visitors' are resolved (one redirect of the
- *  platform's own followed: a website's app address, a bare domain to www) */
-async function targetOf(ctx: ToolContext, u: URL): Promise<AppTarget | null> {
+ *  platform's own followed: a website's app address, a bare domain to www),
+ *  and the host it resolved on: the call goes there */
+async function targetOf(ctx: ToolContext, u: URL): Promise<{ t: AppTarget; host: string } | null> {
   let host = u.hostname.toLowerCase().replace(/\.$/, "");
   for (let hop = 0; hop < 2; hop++) {
     const t = await resolveCompanyHost(new Request(`https://${host}/`), ctx.env!, host).catch(() => null);
-    if (t && !(t instanceof Response)) return t;
+    if (t && !(t instanceof Response)) return { t, host };
     const to = t instanceof Response && t.status >= 300 && t.status < 400 ? t.headers.get("location") : null;
     if (!to) return null;
     try {
@@ -162,8 +163,9 @@ const num = (v: string | null) => (v !== null && /^-?\d{1,12}$/.test(v.trim()) ?
 
 /** One request to another company's app with Open Access, as this company */
 async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: string; body?: string; contentType?: string }): Promise<Record<string, unknown>> {
+  // (fail closed: no role known is no call)
   const role = ctx.mcp?.role;
-  if (role === "member") return { error: "Calling another company's app can spend this company's credit there: only the owner or an admin does it." };
+  if (role !== "owner" && role !== "admin") return { error: "Calling another company's app can spend this company's credit there: only the owner or an admin does it." };
   const run = ctx.apps?.inProcess?.();
   if (!run || !ctx.env) return { error: "Apps aren't available here." };
   if (!(await idKeys(ctx.env))?.sign) return { error: NO_ID_KEY };
@@ -191,7 +193,15 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
   try {
     res = await Promise.race([run(markFromApp(req, ctx.companyId)), new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timeout")), TIMEOUT_MS)))]);
   } catch (e) {
-    return { error: String((e as Error)?.message) === "timeout" ? `No complete answer within ${TIMEOUT_MS / 1000} seconds.` : "The app's answer could not be read.", to: where, request, ms: Date.now() - started };
+    return {
+      error:
+        String((e as Error)?.message) === "timeout"
+          ? `No complete answer within ${TIMEOUT_MS / 1000} seconds. The call may still have run and been paid for: before you try again, check this company's credit there (balance in the answer of a cheap GET, or /.firmkit/balance).`
+          : "The app's answer could not be read.",
+      to: where,
+      request,
+      ms: Date.now() - started
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -261,14 +271,18 @@ export function useAppTool(ctx: ToolContext) {
       if ("error" in p) return { error: p.error };
       if ("name" in p) return withTo(await callOwnApp(ctx, { app: p.name, env: "production", method, path: p.path, body, contentType }, "useApp"), ctx, p.name, "production", method, p.path);
       if (!ctx.env) return { error: "Apps aren't available here." };
-      const t = await targetOf(ctx, p.url);
-      if (!t) return { error: NOT_HERE };
+      const found = await targetOf(ctx, p.url);
+      if (!found) return { error: NOT_HERE };
+      const t = found.t;
+      // (to the host it resolved on: a bare domain's www, not the redirect)
+      const to = new URL(p.url);
+      to.hostname = found.host;
       const path = p.url.pathname + p.url.search;
       if (t.companyId === ctx.companyId) {
         const token = t.env === "preview" && t.via === "app-host" ? (t.token ?? "") : undefined;
         return withTo(await callOwnApp(ctx, { app: t.app, env: t.env, method, path, body, contentType, ...(token !== undefined ? { token } : {}) }, "useApp"), ctx, t.app, t.env, method, path);
       }
-      return callOther(ctx, p.url, t, { method, body, contentType });
+      return callOther(ctx, to, t, { method, body, contentType });
     }
   });
 }

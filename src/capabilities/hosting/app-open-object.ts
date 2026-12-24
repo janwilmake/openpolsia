@@ -91,6 +91,9 @@ function hop(hops: number | undefined): number {
   return n;
 }
 
+/** How long a caller token's jti is kept past its exp (clock skew) */
+export const ONCE_SKEW_MS = 60_000;
+
 export class AppOpen extends DurableObject<Env> {
   private sql: Sql;
   constructor(ctx: DurableObjectState, env: Env) {
@@ -134,7 +137,8 @@ export class AppOpen extends DurableObject<Env> {
       const now = Date.now();
       this.sql.exec("DELETE FROM once_ids WHERE exp <= ?", now);
       if (this.one("SELECT 1 AS x FROM once_ids WHERE jti = ?", a.once.jti)) return { ok: false, why: "used" };
-      this.sql.exec("INSERT INTO once_ids (jti, exp) VALUES (?, ?)", a.once.jti, Math.max(now, Math.floor(a.once.exp)));
+      // Kept a minute past its exp: another isolate's clock may be behind
+      this.sql.exec("INSERT INTO once_ids (jti, exp) VALUES (?, ?)", a.once.jti, Math.max(now, Math.floor(a.once.exp)) + ONCE_SKEW_MS);
     }
     let w = this.who();
     let made: { made?: true } = {};

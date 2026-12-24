@@ -102,7 +102,8 @@ export async function jwksResponse(env: IdEnv): Promise<Response> {
 
 const derived = new Map<string, Promise<CryptoKey>>();
 function derive(secret: string, purpose: "sub" | "seal"): Promise<CryptoKey> {
-  const k = purpose + "\u0001" + secret.length + "\u0001" + secret.slice(0, 8);
+  // (the whole secret: two secrets alike in length and start never share keys)
+  const k = purpose + "\u0001" + secret;
   let p = derived.get(k);
   if (!p) {
     if (derived.size > 16) derived.clear();

@@ -189,6 +189,15 @@ export function withoutKeyCookie(req: Request): Request {
   return new Request(req, { headers });
 }
 
+/** The request without a caller token (an app without "open": a token
+ *  never reaches it unused) */
+export function withoutCallerToken(req: Request): Request {
+  if (!req.headers.has(CALLER_TOKEN_HEADER)) return req;
+  const headers = new Headers(req.headers);
+  headers.delete(CALLER_TOKEN_HEADER);
+  return new Request(req, { headers });
+}
+
 // ---------- The call ----------
 
 /** The key a request carries (header first, then the cookie); "bad": an

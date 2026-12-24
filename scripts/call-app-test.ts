@@ -415,10 +415,11 @@ const hostsD1 = Object.assign(d1(hosts), { batch: async (list: any[]) => Promise
 /** The app's own answer inside the untrusted wrapper */
 const inner = (body: string) => JSON.parse(body.replace(/^<<<UNTRUSTED INPUT id=[0-9a-f]{8}:[^\n]*\n/, "").replace(/\n<<<END UNTRUSTED INPUT id=[0-9a-f]{8}>>>$/, ""));
 const useEnv = (o: { key?: string | null } = {}) => ({ ...rates, DB: hostsD1, BETTER_AUTH_SECRET: SECRET, ...(o.key === null ? {} : { OPEN_ID_SIGNING_KEY: o.key ?? ID_KEY }) });
-const use = (input: Record<string, unknown>, o: { user?: string; role?: string; key?: string | null; p?: Plan } = {}) => {
+const use = (input: Record<string, unknown>, o: { user?: string; role?: string | null; key?: string | null; p?: Plan } = {}) => {
   plan(o.p ?? "free");
   const ctx = { ...ctxOf(o.user ?? "u1", o.p ?? "free"), env: useEnv(o) } as any;
-  if (o.role) ctx.mcp = { ...ctx.mcp, role: o.role };
+  // (who acts, as mcp.ts sets it: the owner unless told)
+  if (o.role !== null) ctx.mcp = { ...ctx.mcp, role: o.role ?? "owner" };
   return (useAppTool(ctx) as any).execute({ method: "GET", ...input }, { toolCallId: "t", messages: [] }) as Promise<any>;
 };
 // Another company's app, as the platform serves it in-process (its Open Access gate is open-access-test's):
@@ -526,12 +527,34 @@ await test("useApp, another company's app: a paid call says the balance and a to
   assert.match(own.body, /UNTRUSTED INPUT/);
 });
 
+await test("useApp, another company's own domain: a bare domain that goes on to www is called on www (the address it resolved on), not the bare one", async () => {
+  db.exec("DELETE FROM daily_cap");
+  const cols = (t: string) => (hosts.prepare(`PRAGMA table_info(${t})`).all() as any[]);
+  const insert = (t: string, row: Record<string, unknown>) => {
+    for (const c of cols(t)) if (c.notnull && c.dflt_value === null && !(c.name in row)) row[c.name] = c.type === "INTEGER" ? 0 : "x";
+    const keys = Object.keys(row).filter((k) => cols(t).some((c) => c.name === k));
+    hosts.prepare(`INSERT INTO ${t} (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`).run(...(keys.map((k) => row[k]) as any[]));
+  };
+  insert("custom_domain", { hostname: "www.shop-own.example", company_id: "c2", app_name: "api", env: "production", status: "active", ssl_status: "active", verified_at: "2026-12-01T00:00:00Z", cf_id: "cf1", is_primary: 1 });
+  insert("domain_alias", { hostname: "shop-own.example", primary_hostname: "www.shop-own.example", company_id: "c2", verified_at: "2026-12-01T00:00:00Z", cf_id: "cf2", status: "active", ssl_status: "active" });
+  got.length = 0;
+  const out = await use({ app: "https://shop-own.example/free?x=1" });
+  assert.equal(out.status, 200, JSON.stringify(out));
+  assert.equal(new URL(got[0].url).toString(), "https://www.shop-own.example/free?x=1");
+  const tok = got[0].headers.get(CALLER_TOKEN_HEADER)!;
+  assert.ok(await readCaller(useEnv(), tok, { host: "www.shop-own.example", method: "GET", path: "/free", target: { companyId: "c2", app: "api" } }), "its token for the www host");
+});
+
 await test("useApp, another company's app without Open Access: refused with the reason; a member can't; without the signing key: not available; per day a cap that paying raises but never lifts", async () => {
   db.exec("DELETE FROM daily_cap");
   const closed = await use({ app: SHOP + "/closed" });
   assert.equal(closed.error, "This app doesn't take calls from other companies (it has no Open Access on this environment).");
   got.length = 0;
   assert.match((await use({ app: SHOP + "/free" }, { user: "u4", role: "member" })).error, /only the owner or an admin/);
+  assert.match((await use({ app: SHOP + "/free" }, { role: null })).error, /only the owner or an admin/, "no role known: fails closed");
+  assert.equal(got.length, 0);
+  assert.equal((await use({ app: SHOP + "/free" }, { user: "u5", role: "admin" })).status, 200, "an admin may");
+  got.length = 0;
   assert.equal((await use({ app: SHOP + "/free" }, { key: null })).error, NO_ID_KEY);
   assert.equal(got.length, 0);
   // The own apps still work without the key

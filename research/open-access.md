@@ -42,13 +42,13 @@ payload {"iss":"https://firmkit.ai","sub":"fc_<22>","aud":"<host>","htm":"GET","
 ```
 
 - `sub`: the calling company, one opaque id per (company, target app): an HMAC, so two apps can't match their callers. Never an email or a name.
-- `htp` is the path without the query; `aud` the host asked for (lowercase).
+- `htp` is the path only: the token covers neither the query nor the body (a token taken in flight could be sent with another query or body, once, within its minute). `aud` is the host asked for (lowercase).
 - `fkc`: the calling company and app, sealed (AES-GCM, a key from BETTER_AUTH_SECRET) for the gate only; apps ignore it. The gate checks `sub` against it.
-- The gate takes each `jti` once (the caller's AppOpen object, `once_ids`, kept to its exp): a replay, also by the app it reached, is refused (401). The app gets the token after the gate took it, never before.
+- The gate takes each `jti` once (the caller's AppOpen object, `once_ids`, kept a minute past its exp for clock skew): a replay, also by the app it reached, is refused (401). The app gets the token after the gate took it, never before. An app without `open` never gets one (the edge drops it), so it can't keep unused tokens and spend them after turning `open` on.
 - Keys: `GET /.well-known/jwks.json` on firmkit.ai and openpolsia.com (`max-age=300`, CORS `*`; 503 without the secret). Rotate: put `{"keys":[new, old]}`, then drop the old one after a day.
 - Without the secret: no token (Firmkit-Pay calls go as an IP), useApp says it isn't available for other companies' apps; nothing else changes. The old HMAC `x-openpolsia-from` is gone (no release accepts it: AppGateway and the gate are one Worker version).
 
-Any app (also outside Firmkit) checks one so:
+Tokens are made only for hosts on Firmkit (an app's address, a company's own domain): never for a request that leaves the platform. An app here may check the one it gets so:
 
 ```js
 const [h, p, s] = token.split(".");

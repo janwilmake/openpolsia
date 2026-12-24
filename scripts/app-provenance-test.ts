@@ -24,7 +24,8 @@
 // all documents and the files repo are never made public.
 import { fakeCompany, fakeLoader, edgeControlOf, fakeStorage } from "./app-fakes";
 import { AppOpen } from "../src/capabilities/hosting/app-open-object";
-import { PAY_HEADER, openStub } from "../src/capabilities/hosting/app-open-gate";
+import { CALLER_TOKEN_HEADER, PAY_HEADER, openStub } from "../src/capabilities/hosting/app-open-gate";
+import { signCaller } from "../src/capabilities/hosting/app-open-token";
 import { mintKey } from "../src/capabilities/hosting/app-open-pages";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -755,6 +756,51 @@ await test("an Open Access app read by another company's app (AppGateway, in-pro
     setSelfHandler(async () => new Response("Not found", { status: 404 }));
   }
   await c.co.apps.deleteApp("toll", SLUG).catch(() => {});
+});
+
+await test("an app without \"open\" never gets a caller token (unused, it could charge the caller once the app turns \"open\" on): the edge drops it, also the gateway's", async () => {
+  const c = company();
+  const idPair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const OPEN_ID_SIGNING_KEY = JSON.stringify(await crypto.subtle.exportKey("jwk", idPair.privateKey));
+  const noD1: any = { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null, all: async () => ({ results: [] }) }) }) };
+  const app = 'export default { fetch(r) { return new Response("token: " + (r.headers.get("firmkit-caller") || "none")); } };';
+  const d = await c.deploy("shut", { "index.js": app, "openpolsia.json": JSON.stringify({ source: "public" }) });
+  assert.equal(d.error, undefined, String(d.error));
+  const edge = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(c.co.apps), limits: { flushMs: 5 } });
+  const edgeEnv: any = { DB: noD1, BETTER_AUTH_SECRET: "test-auth-secret", OPEN_ID_SIGNING_KEY, LOADER: fakeLoader().loader, FILES: {}, APP_HOST: c.co.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: (r: Request) => c.co.apps.serveFromWorker(r) }) } };
+  const pending: Promise<unknown>[] = [];
+  const ctx: any = { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: { AppGateway: (o: any) => ({ gateway: o.props }), AppFiles: (o: any) => ({ files: o.props }) } };
+  const serve = async (r: Request) => {
+    const res = await edge.serve(r, edgeEnv, ctx, { companyId: c.companyId, slug: SLUG, app: "shut", env: "production", via: "app-host" } as AppTarget);
+    await Promise.all(pending.splice(0));
+    return res;
+  };
+  const url = `https://${host("shut")}/run`;
+  const token = (await signCaller(edgeEnv, { caller: { companyId: "readerco", app: "productsim" }, target: { companyId: c.companyId, app: "shut" }, host: host("shut"), method: "GET", path: "/run" }))!;
+  assert.ok(token);
+  try {
+    const res = await serve(new Request(url, { headers: { [CALLER_TOKEN_HEADER]: token } }));
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "token: none", "a valid token, dropped at the edge");
+    // ... and the one AppGateway signs for Firmkit-Pay
+    const { db, d1 } = sqliteD1();
+    for (const f of readdirSync("migrations").filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join("migrations", f), "utf8"));
+    db.exec(`CREATE TABLE IF NOT EXISTS daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));`);
+    db.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u_shut', 'x', 'shut@example.com', 1, 'x', 'x')`).run();
+    db.prepare(`INSERT INTO company (id, user_id, name, slug, method, created_at) VALUES (?, 'u_shut', 'Acme', ?, 'x', 'x')`).run(c.companyId, SLUG);
+    const seen: (string | null)[] = [];
+    setSelfHandler(async (r) => (seen.push(r.headers.get(CALLER_TOKEN_HEADER)), serve(r)));
+    const reader = Object.assign(Object.create(AppGateway.prototype), {
+      env: { DB: d1, BETTER_AUTH_SECRET: "test-auth-secret", OPEN_ID_SIGNING_KEY, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appEdgeReport: async () => {} }) } },
+      ctx: { props: { companyId: "readerco", app: "productsim", tier: "paid", env: "production" }, waitUntil() {} }
+    }) as AppGateway;
+    const viaGateway = await reader.fetch(new Request(url, { headers: { [PAY_HEADER]: host("shut") } }));
+    assert.ok(seen[0], "the gateway signed one");
+    assert.equal(await viaGateway.text(), "token: none", "the app never got it");
+  } finally {
+    setSelfHandler(async () => new Response("Not found", { status: 404 }));
+  }
+  await c.co.apps.deleteApp("shut", SLUG).catch(() => {});
 });
 
 await test("the page: /provenance/<host> a summary, @<version> the files, hashes and statement; <host>.json the live version's envelope, @<version>.json that version's", async () => {
