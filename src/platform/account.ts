@@ -345,6 +345,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       invites: await rows(db, `SELECT email, role, why, task, created_at, accepted_at, revoked_at FROM company_invite WHERE company_id = ?`, id),
       files: await exportFiles(env, id),
       usage: await by("company_usage"),
+      usageDays: await by("company_usage_day", "ORDER BY day"),
       domains: await by("custom_domain"),
       mailDomains: await by("mail_domain"),
       mailRoutes: await by("mail_route"),

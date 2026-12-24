@@ -3,8 +3,9 @@
 // limits (POSTs to /billing, same-origin only: worker.ts). The site's look (public/pricing.html: paper and ink,
 // the forest green, Georgia headings, rounded cards; light or dark with
 // the system) in a stylesheet of its own; the secret link pages' headers
-// (pages/mcp-secret.ts): no script, nothing from elsewhere, never framed
-// or cached, no referrer; the form may go on to Stripe only.
+// (pages/mcp-secret.ts): no script (but the daily chart's tooltip, by its
+// hash: BILLING_CHART_HEADERS), nothing from elsewhere, never framed or
+// cached, no referrer; the form may go on to Stripe only.
 // The founder's money (finances.ts) on the same page: every company they
 // own (/billing), or one (/billing?company=<slug>: links, no script), and
 // the history as CSV (/billing?csv=1, with &company= for one).
@@ -15,6 +16,8 @@ import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav
 import { moneyText } from "../money";
 import { USE_KINDS, recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
 import type { RevenueLine } from "../stripe-connect";
+import type { DailyCosts } from "../daily-costs";
+import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartHTML } from "./daily-chart";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
  *  Checkout or its billing portal (a 303). */
@@ -24,6 +27,13 @@ export const BILLING_PAGE_HEADERS: Record<string, string> = {
     "form-action 'self'",
     "form-action 'self' https://checkout.stripe.com https://billing.stripe.com"
   )
+};
+
+/** /billing itself (all companies): the daily chart's one script, by its
+ *  hash (pages/daily-chart.ts); every other billing page runs none. */
+export const BILLING_CHART_HEADERS: Record<string, string> = {
+  ...BILLING_PAGE_HEADERS,
+  "Content-Security-Policy": BILLING_PAGE_HEADERS["Content-Security-Policy"].replace("default-src 'none';", `default-src 'none'; script-src '${DAILY_CHART_SCRIPT_HASH}';`)
 };
 
 const STYLE = `
@@ -130,7 +140,7 @@ footer a{color:var(--muted);text-underline-offset:2px}
   td.w{white-space:normal}
   table.co td:nth-child(2),table.co th:nth-child(2){display:none}
 }
-@media (max-width:380px){.stats,.stats.four{grid-template-columns:1fr}}`;
+@media (max-width:380px){.stats,.stats.four{grid-template-columns:1fr}}${DAILY_CHART_CSS}`;
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
  *  alone, email none: no Sign out), the body, a footer row. */
@@ -186,6 +196,8 @@ export interface BillingV3View {
   done?: string;
   /** The founder's money across their companies (finances.ts) */
   fin?: Finances;
+  /** This month per day and company (daily-costs.ts) */
+  daily?: DailyCosts | null;
   now?: number;
 }
 
@@ -246,6 +258,7 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
 ${v.fin ? companyBar(v.fin) : ""}
 ${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}${v.fin ? alertsHTML(v.fin) : ""}
 ${summary}
+${dailyChartHTML(v.daily)}
 ${v.fin ? companies : ""}
 ${monthlyHTML(v)}
 <div class="grid">${card}${limits}</div>
