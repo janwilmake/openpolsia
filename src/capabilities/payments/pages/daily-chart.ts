@@ -1,4 +1,4 @@
-// /billing's "Paid per day" (daily-costs.ts): a bar per UTC day of the
+// /billing's "Cost per day" (daily-costs.ts): a bar per UTC day of the
 // month, stacked by company (the dearest CHART_SERIES with a color each,
 // the rest "Other"), today's bar marked as not complete; the month's total
 // is "Spent this month". Hovering (or tapping, or focusing) a bar's part,
@@ -171,25 +171,31 @@ export interface ChartLinks {
 const headOf = (c: DailyCharts, l: ChartLinks, csv: boolean) =>
   `<small>${c.prev ? `<a href="${escapeHtml(l.month(c.prev))}">‹ ${SHORT(c.prev)}</a> · ` : ""}${MONTHS[Number(c.month.slice(5, 7)) - 1]} ${c.month.slice(0, 4)}${c.next ? ` · <a href="${escapeHtml(l.month(c.next))}">${SHORT(c.next)} ›</a>` : ""}${csv && l.csv ? ` · <a href="${escapeHtml(l.csv)}">CSV</a>` : ""}</small>`;
 
-/** "Paid per day" of the account or of its company (c.companyId): its card
+/** "Cost per day" of the account or of its company (c.companyId): its card
  *  ("" with nothing to show, ever). Its script: DAILY_CHART_SCRIPT, once a
  *  page (CSP: DAILY_CHART_SCRIPT_HASH). */
 export function paidChartHTML(c: DailyCharts, l: ChartLinks): string {
-  const any = !!(c.paid || c.sales.length || c.prev || c.next);
+  const any = !!(c.paid || c.sales || c.prev || c.next);
   return dayChartHTML(c.paid, {
     id: "dcp",
-    title: "Paid per day",
+    title: "Cost per day",
     head: headOf(c, l, true),
     ...(c.paid?.usage ? { note: "Today's app usage is charged tomorrow." } : {}),
     ...(any ? { empty: { text: "Nothing paid." } } : {})
   });
 }
 
-/** "Sales per day": a card per currency (its code in the title when there
- *  are more), the same colors as Paid per day */
+/** A rate as it was used: "$1.0412" (USD per unit) */
+const rateText = (n: number) => `$${n >= 0.01 ? Number(n.toFixed(4)) : Number(n.toPrecision(3))}`;
+
+/** "Sales per day": one card in USD, other currencies converted (the rates
+ *  in a note), a company in the same color as in Cost per day */
 export function salesChartHTML(c: DailyCharts, l: ChartLinks): string {
-  const many = c.sales.length > 1;
-  return c.sales.map((d, i) => dayChartHTML(d, { id: `dcs${i}`, title: many ? `Sales per day, ${(d.currency || "").toUpperCase()}` : "Sales per day", head: headOf(c, l, false) })).join("");
+  const at = c.rates.length ? `In USD at today's ECB rate${c.rates.length > 1 ? "s" : ""}: ${c.rates.map((r) => `${r.currency.toUpperCase()} ${rateText(r.usdPer)}`).join(", ")}.` : "";
+  const out = c.unconverted.length ? `Not in it: sales in ${c.unconverted.map((x) => x.toUpperCase()).join(", ")} (no exchange rate right now).` : "";
+  const note = [at, out].filter(Boolean).join(" ");
+  if (!c.sales) return out ? `<section class="card dc"><h3>Sales per day${headOf(c, l, false)}</h3><p class="dc-note">${escapeHtml(out)}</p></section>` : "";
+  return dayChartHTML(c.sales, { id: "dcs", title: "Sales per day", head: headOf(c, l, false), ...(note ? { note } : {}) });
 }
 
 /** Both, and the script once */

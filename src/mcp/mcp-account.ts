@@ -928,7 +928,7 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     return signInRedirect(request, BILLING_PATH + (keep.toString() ? `?${keep}` : ""));
   }
   // The card, auto-recharge and limits (pricing v3: no plan)
-  return billingV3(request, env, url, { id: session.user.id, email: session.user.email });
+  return billingV3(request, env, url, { id: session.user.id, email: session.user.email, me: { name: session.user.name ?? null, image: session.user.image ?? null } });
 }
 
 /** The agents' top-ups switch of one company on /billing (billing.ts agentPayHTML) */
@@ -948,7 +948,7 @@ async function agentPayView(db: D1Database, companyId: string, userId: string) {
  *  op topup (Stripe's page; the card saved; auto: auto-recharge on with
  *  its defaults), auto (on/off), limits (both limits, up or down: this is
  *  the founder's confirmation), portal (the old plan's invoices). */
-async function billingV3(request: Request, env: Env, url: URL, user: { id: string; email: string }): Promise<Response> {
+async function billingV3(request: Request, env: Env, url: URL, user: { id: string; email: string; me?: { name: string | null; image: string | null } }): Promise<Response> {
   const db = env.DB;
   const brand = brandOfHost(url.hostname);
   let done: string | undefined;
@@ -985,7 +985,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       ]);
       const moneyIn = all ? { month: month?.revenue.live ?? [], all: all.revenue.live } : null;
       const agentPay = await agentPayView(db, company.id, user.id).catch(() => undefined);
-      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, daily, moneyIn, agentPay }, brand), { headers: BILLING_CHART_HEADERS });
+      return new Response(billingCompanyHTML({ email: user.email, me: user.me ?? null, approvals: await pendingCount(db, user.id), fin, daily, moneyIn, agentPay }, brand), { headers: BILLING_CHART_HEADERS });
     }
   }
   // The monthly top-up's link (the agent's propose, /pricing's Start):
@@ -1073,7 +1073,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     } else return billingPage("Billing", "Unknown action.", 400);
   }
   const own = companies ?? (await ownedCompanies(db, user.id));
-  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily, toppedUp] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1086,11 +1086,13 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     monthlyOf(db, user.id),
     expiringView(db, user.id, env),
     financesOf(db, user.id, { companies: own, paidFor: [...paidFor] }),
-    // Paid per day (as "Spent this month") and Sales per day, from D1 only
+    // Cost per day (as "Spent this month") and Sales per day (in USD: other currencies at the ECB's rate)
     dailyChartsOf(db, user.id, { month: chartMonth(url.searchParams.get("month")), paysFor: paidFor.map((c) => c.id) }).catch((e) => {
       console.error("billing v3: daily charts not read", String((e as Error)?.message || e).slice(0, 200));
       return null;
-    })
+    }),
+    // Ever topped up (a top-up, auto-recharge or monthly top-up in the ledger): no "Free this month"
+    db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE user_id = ? AND kind IN ('topup', 'recharge', 'monthly') LIMIT 1`).bind(user.id).first().then((r) => !!r, () => false)
   ]);
   const ask = Number(url.searchParams.get("monthly"));
   const msg = url.searchParams.get("monthly");
@@ -1098,7 +1100,9 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   const html = billingV3HTML(
     {
       email: user.email,
+      me: user.me ?? null,
       approvals: await pendingCount(db, user.id),
+      toppedUp,
       card: w.paymentMethod ? w.card || "saved card" : null,
       autoOn: w.autoOn,
       belowUsd: w.belowCents / 100,

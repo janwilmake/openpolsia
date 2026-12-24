@@ -10,6 +10,7 @@ import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 import { MARK } from "../../platform/pages/site-kit";
 import { LANG_MENU_CSS, fill, langHref, langMenu, langTag, stringsOf, type Lang } from "../../platform/strings";
 import { AGREED_FIELD, SIGN_IN_CHOICES_CSS, signInChoices } from "../../platform/pages/sign-in-choices";
+import { PICTURE_IMG_SRC } from "../../platform/picture";
 
 export { AGREED } from "../../platform/pages/sign-in-choices";
 
@@ -56,7 +57,7 @@ function page(title: string, body: string, lang = "en", top = ""): string {
 export const CONSENT_HEADERS = {
   "Content-Type": "text/html;charset=utf-8",
   "Cache-Control": "no-store",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; ${PICTURE_IMG_SRC}; media-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer"
 };
