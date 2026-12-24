@@ -830,6 +830,9 @@ await test('"domains": true needs runtime r35: a server on an older one refuses 
   }
   const { d1 } = freshDb();
   const c1 = await companyWith("c1", "acme", { docs: '{"domains": true}' });
+  // (r34 as it ran before it was marked insecure: its versions now run on the current one)
+  const insecure = { ...RUNTIMES.insecure };
+  for (const r of Object.keys(insecure)) delete RUNTIMES.insecure[r];
   try {
     c1.sql.exec("UPDATE app_version SET runtime = 'r34'");
     c1.apps.recordsChanged();
@@ -838,6 +841,7 @@ await test('"domains": true needs runtime r35: a server on an older one refuses 
     assert.equal(r.status, 403);
     assert.match(r.json.errors[0].message, /older than r35: deploy it again/);
   } finally {
+    Object.assign(RUNTIMES.insecure, insecure);
     c1.cleanup();
   }
 });

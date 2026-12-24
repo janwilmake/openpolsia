@@ -27,7 +27,7 @@ INSERT INTO person (email, name, source, stage, first_seen, updated_at) VALUES
 ON CONFLICT(email) DO UPDATE SET name = COALESCE(person.name, excluded.name), first_seen = MIN(person.first_seen, excluded.first_seen)
 ```
 
-Lowercase the addresses. People who were forgotten are skipped by the app itself. `changeAppData script` env preview, then env production (a restore point is made first); tell the founder how many came in. Run it again later with only the new rows.
+Lowercase the addresses. People who were forgotten are skipped by the app itself. `changeAppData script` env preview, then env production (it can be undone for 29 days); tell the founder how many came in. Run it again later with only the new rows.
 
 A contact or note the founder tells you about (a call, a meeting, an email you sent for them): the same way, in a script:
 

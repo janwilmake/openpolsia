@@ -2019,7 +2019,7 @@ export class CompanyDO extends DurableObject<Env> {
       console.error("legacy contacts not backfilled", String(e).slice(0, 200));
     }
 
-    // Founder-only cards (payload._action: app restore points, clone links,
+    // Founder-only cards (payload._action: undoing app scripts, clone links,
     // live payments) interrupted by the restart can be approved again
     // A scheduled post interrupted while it went out: the founder is told
     const posting = [...sql.exec("SELECT 1 FROM card WHERE status = 'sending' AND kind = 'post' LIMIT 1")].length > 0;

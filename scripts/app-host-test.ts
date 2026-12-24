@@ -11,12 +11,13 @@
 // prototypes/facet-check/RESULTS.md.
 // Run: npm run check:app-host (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
-import { fakeCompany, fakeLoader, fakeFacets, deleteForGood } from "./app-fakes";
+import { fakeCompany, fakeLoader, fakeFacets, fakeStorage, deleteForGood } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
-import { DB_BYTES_HEADER, MOVE_COUNTS_OP } from "../src/capabilities/hosting/runtime-api";
+import { DB_BYTES_HEADER, MOVE_COUNTS_OP, CACHES_MODULE } from "../src/capabilities/hosting/runtime-api";
 import { APP_FREE_CPU_MS, APP_LIMITS, APP_OBJECT_LIMITS, FREE_REFUSED, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
-import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, KV_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
+import { wrapperSource, cachesModuleSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, KV_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { decideCard } from "../src/platform/cards";
 import { USAGE_PRICES, nextMonthStart } from "../src/platform/usage";
 
 let passed = 0;
@@ -401,7 +402,7 @@ await test("load shedding: a busy object answers 503 at once (Retry-After) inste
 
 // ---------- Scripts, queries, deletes on AppHosts ----------
 
-await test("scripts and queries on any object (className/objectName), on its AppHost; restore points per object", async () => {
+await test("scripts and queries on any object (className/objectName), on its AppHost; the undo puts back that object only (its bookmark)", async () => {
   const t = await setup();
   try {
     await t.text("/room/r1?who=ann", "preview", { method: "POST" });
@@ -414,9 +415,19 @@ await test("scripts and queries on any object (className/objectName), on its App
     assert.deepEqual(q.rows, [{ who: "ANN" }]);
     const live = (await t.c.apps.runScript({ app: "objs", script: "scripts/upper.sql", env: "production", className: "Room", objectName: "r1" }, "test", "acme")) as any;
     assert.equal(live.ok, true, JSON.stringify(live));
-    assert.ok(live.restorePoint, "a restore point in that object");
+    assert.match(live.undo, /^Possible until/);
+    assert.deepEqual(t.c.hosts.pitr.calls.filter((x: any) => x.op === "bookmark").map((x: any) => x.id), ["c1:objs:production:Room:r1"], "that object's bookmark");
     const q2 = (await t.c.apps.queryDb({ name: "objs", env: "production", sql: "SELECT who FROM people", className: "Room", objectName: "r1" })) as any;
     assert.deepEqual(q2.rows, [{ who: "BOB" }]);
+    // The undo: Room r1 back, and the card says which object
+    t.c.apps.undoPollMs = 5;
+    const ask = t.c.apps.requestRestore({ app: "objs", run: live.run }, "acme") as any;
+    assert.match((t.c.sql.exec("SELECT body FROM card WHERE id = ?", ask.cardId).toArray()[0] as any).body, /puts the object Room\/r1 of objs back/);
+    const done = (await decideCard({ sql: t.c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any, ask.cardId, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
+    assert.match(String(done.card?.result), /^Put the object Room\/r1 back to before scripts\/upper\.sql ran/, JSON.stringify(done));
+    const q3 = (await t.c.apps.queryDb({ name: "objs", env: "production", sql: "SELECT who FROM people", className: "Room", objectName: "r1" })) as any;
+    assert.deepEqual(q3.rows, [{ who: "bob" }]);
+    assert.ok(!t.c.hosts.pitr.calls.some((x: any) => x.op === "restore" && x.id !== "c1:objs:production:Room:r1"), "no other object");
     const none = (await t.c.apps.queryDb({ name: "objs", env: "preview", sql: "SELECT 1", className: "Room", objectName: "nobody" })) as any;
     assert.match(none.error, /has no object Room "nobody" yet/);
     const main = (await t.c.apps.queryDb({ name: "objs", env: "preview", sql: "SELECT COUNT(*) AS n FROM sqlite_master" })) as any;
@@ -672,6 +683,110 @@ export class App extends DurableObject {
     const out = (await (await run).json()) as any;
     assert.equal(out.ok, true, JSON.stringify(out));
   } finally {
+    cleanup();
+  }
+});
+
+await test("ctx.storage in an app: only what apps use; point-in-time recovery and anything not on the list throw, also with the built-ins replaced first, and for good (on the prototype)", async () => {
+  /** A storage as workerd's: its methods on a prototype (new per case: the lock is for good) */
+  const storageClass = () => {
+    const reached: string[] = [];
+    const base = fakeStorage();
+    class Storage {
+      kv = { get: () => undefined, list: () => new Map(), put: () => {}, delete: () => true };
+      get sql() { return base.sql; }
+      get(...a: any[]) { return base.get(...(a as [string])); }
+      list() { return base.list(); }
+      put(...a: any[]) { return base.put(...(a as [string, unknown])); }
+      delete(k: string) { return base.delete(k); }
+      deleteAll() { return base.deleteAll(); }
+      transaction(fn: any) { return base.transaction(fn); }
+      transactionSync(fn: any) { return base.transactionSync(fn); }
+      async getAlarm() { return null; }
+      async setAlarm() {}
+      async deleteAlarm() {}
+      async sync() {}
+      async getCurrentBookmark() { reached.push("getCurrentBookmark"); return "b1"; }
+      async getBookmarkForTime() { reached.push("getBookmarkForTime"); return "b0"; }
+      async onNextSessionRestoreBookmark() { reached.push("onNextSessionRestoreBookmark"); return "undo"; }
+      /** One Cloudflare might add */
+      somethingNew() { reached.push("somethingNew"); }
+      get newGetter() { reached.push("newGetter"); return 1; }
+    }
+    return { Storage, reached };
+  };
+  const PITR = ["getCurrentBookmark", "getBookmarkForTime", "onNextSessionRestoreBookmark"];
+  const app = (prelude: string) => `${prelude}
+import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  async fetch(request) {
+    const s = this.ctx.storage;
+    const said = async (f) => { try { await f(); return "ran"; } catch (e) { return String(e && e.message || e); } };
+    const out = {};
+    for (const m of ${JSON.stringify(PITR)}) out[m] = await said(() => s[m](Date.now()));
+    out.somethingNew = await said(() => s.somethingNew());
+    out.newGetter = await said(() => s.newGetter);
+    const proto = Object.getPrototypeOf(s);
+    out.undo = await said(() => { delete proto.getCurrentBookmark; proto.getCurrentBookmark = () => "mine"; Object.defineProperty(proto, "getCurrentBookmark", { value: () => "mine" }); });
+    out.after = await said(() => s.getCurrentBookmark());
+    out.own = await said(() => { try { s.getCurrentBookmark = () => "mine"; } catch (e) {} return s.getCurrentBookmark(); });
+    s.sql.exec("CREATE TABLE IF NOT EXISTS t (v TEXT)");
+    s.transactionSync(() => s.sql.exec("INSERT INTO t VALUES ('a')"));
+    await s.put("k", "v");
+    await s.sync();
+    out.works = [s.sql.exec("SELECT v FROM t").toArray().map((r) => r.v).join(), await s.get("k"), (await s.list()).size, await s.getAlarm(), typeof s.kv.get];
+    return Response.json(out);
+  }
+}`;
+  const { loader, cleanup } = fakeLoader();
+  const real = { getPrototypeOf: Object.getPrototypeOf, defineProperty: Object.defineProperty, ownKeys: Reflect.ownKeys, desc: Object.getOwnPropertyDescriptor };
+  const putBack = () => {
+    Object.assign(Object, { getPrototypeOf: real.getPrototypeOf, defineProperty: real.defineProperty, getOwnPropertyDescriptor: real.desc });
+    Reflect.ownKeys = real.ownKeys;
+  };
+  try {
+    let n = 0;
+    const run = async (o: { prelude?: string; caches?: boolean }) => {
+      const id = "pitr" + ++n;
+      const modules: Record<string, any> = { "index.js": { js: app(o.prelude || "") }, [WRAPPER_MODULE]: { js: wrapperSource({ soft: 1e8, hard: 1e9, classes: ["App"], appClass: true, caches: o.caches }) } };
+      if (o.caches) modules[CACHES_MODULE] = { js: cachesModuleSource() };
+      const worker = loader.get(id, () => ({ compatibilityDate: "2026-11-01", mainModule: WRAPPER_MODULE, modules, env: {} }));
+      const { mod } = await worker.ready;
+      const { Storage, reached } = storageClass();
+      const obj = new mod.App({ storage: new Storage(), id: { toString: () => id }, waitUntil() {}, abort() {} }, { __OBJECTS: {} });
+      const res = await obj.fetch(new Request("https://x/"));
+      const text = await res.text();
+      let out: any;
+      try { out = JSON.parse(text); } catch { throw new Error(text + " " + decodeURIComponent(res.headers.get("x-openpolsia-exception") || "")); }
+      return { out, reached, Storage };
+    };
+    const blocked = /^ctx\.storage\.(\w+) isn't available to apps on OpenPolsia/;
+    const check = ({ out, reached }: { out: any; reached: string[] }, what: string) => {
+      for (const m of [...PITR, "somethingNew", "newGetter"]) assert.equal(out[m].match(blocked)?.[1], m, `${what}: ${m}: ${out[m]}`);
+      assert.match(out.after, blocked, what + ": still blocked after the app tried to put it back");
+      assert.match(out.own, blocked, what + ": nor on the object itself");
+      assert.deepEqual(reached, [], what + ": the runtime's own methods were never reached");
+      assert.deepEqual(out.works, ["a", "v", 1, null, "function"], what + ": SQL, transactions, the key-value API, sync and alarms work");
+    };
+    check(await run({}), "an app");
+    check(await run({ caches: true }), "with the caches module");
+    // The app's code runs before the wrapper's: it replaces the built-ins
+    // the lock would use, so that it finds nothing to replace
+    const tamper = `Object.getPrototypeOf = () => null; Reflect.ownKeys = () => []; Object.getOwnPropertyDescriptor = () => undefined; Object.defineProperty = (o) => o;`;
+    let tampered;
+    try {
+      tampered = await run({ caches: true, prelude: tamper });
+    } finally {
+      putBack();
+    }
+    check(tampered, "built-ins replaced by the app first");
+    // For good: on the prototype, so another object of the sandbox (and
+    // OpenPolsia's own unguarded storage, __rawCtx) gets the same
+    const { Storage, reached } = await run({ caches: true });
+    await assert.rejects(async () => new Storage().onNextSessionRestoreBookmark("b0"), /ctx\.storage\.onNextSessionRestoreBookmark isn't available to apps/);
+    assert.deepEqual(reached, []);
+  } finally {
+    putBack();
     cleanup();
   }
 });
