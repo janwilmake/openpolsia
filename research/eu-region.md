@@ -1,6 +1,6 @@
 # EU region (step 1 of 3)
 
-21 Dec 2026. A company can live in Cloudflare's EU jurisdiction. New companies of founders in Europe (`placeForFounder` weur or eeur) are made there from `EU_REGION_FROM` (ISO time; empty: off): 2026-12-22T00:00:00Z in production. Existing companies stay until the move (step 2). The platform's D1 is step 3. Design background: research/eu-storage.md.
+21 Dec 2026. A company can live in Cloudflare's EU jurisdiction. New companies of founders in Europe (`placeForFounder` weur or eeur) are made there from `EU_REGION_FROM` (ISO time; empty: off): 2026-12-22T00:00:00Z in production. Existing companies stay until the move (step 2). The platform's D1 is in the EU since step 3 (below). Design background: research/eu-storage.md.
 
 ## What is in the EU for an EU company
 
@@ -14,7 +14,7 @@
 
 An EU company never gets copies near visitors (`APP_COPIES` in KV, `APP_REGION` objects: worldwide), whatever `APP_NEAR` says: its visits always go to its own object (below).
 
-Not in the EU: the platform's D1 (Western Europe), Git repos (Artifacts), the platform's logs (below), and providers outside the EU for every company, EU ones too. Mail: sent and stored by Resend in the US (decided 24 Dec 2026: mail stays on Resend for every company). Payments: Stripe. Requests are processed wherever Cloudflare receives them. AI models outside the EU, phone and Git repos work only after the founder's yes (below).
+Not in the EU: the old platform D1, a backup since step 3 (Western Europe, deleted by 24 January 2027), Git repos (Artifacts), the platform's logs (below), and providers outside the EU for every company, EU ones too. Mail: sent and stored by Resend in the US (decided 24 Dec 2026: mail stays on Resend for every company). Payments: Stripe. Requests are processed wherever Cloudflare receives them. AI models outside the EU, phone and Git repos work only after the founder's yes (below).
 
 ## Services outside the EU: only after the founder's yes
 
@@ -76,6 +76,21 @@ The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU c
 
 Instead of moving a company's region in place: `createCompany` region "eu", then `moveToCompany` kind "company" (src/mcp/mcp-move-company.ts, only on `/mcp/latest`): its `dryRun` is the script's plan (each app, domain bought here, repo and the phone, in order, each dry-run), and the call itself copies the rest into the new company (documents with their revision numbers and source marks, stored files get-then-put so they land in the EU bucket, company secrets sealed for it, settings where it has none, the team invited again). Then deleteCompany the old one and updateCompany slug in the new one. The recipe: skills/start-my-business/move-company.md (served only on /mcp/latest).
 
+## The platform's D1 in the EU (step 3)
+
+`DB` is `openpolsia-db-eu` (cbdbb5df-dd06-45c4-bbe7-1fea9a537252, made with jurisdiction `eu`), in both environments of wrangler.json. Before: `openpolsia-db` (b7167993-..., Western Europe, a location hint only). The old one stays untouched after the move as a backup (its Time Travel has the 30 days before it) and is deleted by 24 January 2027 (/security, the DPA and the compliance-pack skill say so: until then the accounts database is in the EU, not only in the EU).
+
+The move, in daytime, a few minutes read-only (the whole runbook: PR #902's body):
+
+1. `DB_READ_ONLY` = "1" (a Worker secret: a new version at once). `regionEnv` puts a read-only D1 in every entry point's `env.DB` (db-read-only.ts): reads go on, every write is refused at once with "The platform is being moved to the EU for a few minutes: try again shortly." (D1 trouble: a 503 with that text). Sites and apps stay up; signing in and saving changes wait. `/status.json` says `"readOnly": true`.
+2. `scripts/d1-move-eu.sh <work-dir>`: checks the switch, waits 2 minutes, then until the old database's Time Travel bookmark stayed the same 60 s (B1); checks the new database is empty, `wrangler d1 export` of the old one, prepares it for import (d1-move-eu.mjs: Cloudflare's `_cf_` tables and transaction statements out, triggers after the rows, rows over D1's 100 KB statement limit in pieces by their primary key, `sqlite_sequence` as its own step), `wrangler d1 execute --file` into the new one (one transaction), compares the schema and every table's rows, exports the new one again (it must be the first export, without `_cf_`), and reads the bookmark again (B2 = B1, or without a bookmark a second export of the old one, the same as the first). Non-zero on any difference. Never deletes. `--rehearsal --target openpolsia-db-eu-rehearsal` first; `--bookmark-selftest <db>` shows whether the bookmark is a proof. Rehearsed on local D1s.
+3. Ship the binding (still read-only).
+4. `DB_READ_ONLY` off (`wrangler secret delete DB_READ_ONLY --env prod`).
+
+What is lost in those minutes (writes refused, tried once): stamps and logs (last used, MCP call log and audit rows, page audits, `usage_event`), the counts of daily limits (a refused reservation refuses: sign-in links, apps' outgoing fetches on the free tier, app AI, app email, free file operations), notification emails behind a daily cap, Claude routine events, a new user's sign-up details, texts to a Twilio number (Twilio doesn't resend when the webhook fails). Refused with a 503: opening a new Open Access object (`registerOpen` rethrows). Elsewhere: a reply to the daily ideas email goes to the admins. Retried: the usage, traffic, file-total and mail-record mirrors from the companies' objects, the wallet's daily booking, Stripe and Resend webhooks (they get a 503). Not between 05:30 and 07:10 UTC: two daily crons (05:40, 07:00; the app user domains' daily charge is keyed by day).
+
+Rollback: point `DB` back to `openpolsia-db` only while nothing was written to the new one (still read-only); later, what was written there would be lost.
+
 ## Moving (for step 2)
 
 `region_moving_at` set: every call for the company (objects and files) throws `CompanyMovingError` ("being moved to another region right now. Try again in a minute."), and its object refuses at its next start. Isolates see it within 60 s while D1 answers. A move:
@@ -99,4 +114,4 @@ The platform's own logs (Workers Logs, `console.*`) and Analytics Engine (`APP_V
 
 ## Checks
 
-`node scripts/check.mjs company-region`: the list (one load at a time, the background refresh, the maximum age, the timeout and back-off of the list and of rows, the colo's copy: its 30 s, no "no row", a move and its flip), the moving error, never the default for an EU company, the EU ids, the object's own check, a new company of a founder in Europe (and not while EU_REGION_FROM is off), the trash, file routing; source checks: no `COMPANY_DO` get/idFromName (also with `!` or `?`) outside company-region.ts and company-place.ts, `APP_HOST`/`APP_CRON`/`APP_IMPORT` only through `inRegion`, `regionEnv` in every entry point, `FILES_EU` read only in region-files.ts, wrangler.json binds it in the EU, and /security agrees with `EU_REGION_FROM`. A workerd test runs the stand-in stub on real stubs, D1 and R2 (jurisdiction faked).
+`node scripts/check.mjs company-region`: the list (one load at a time, the background refresh, the maximum age, the timeout and back-off of the list and of rows, the colo's copy: its 30 s, no "no row", a move and its flip), the moving error, never the default for an EU company, the EU ids, the object's own check, a new company of a founder in Europe (and not while EU_REGION_FROM is off), the trash, file routing; source checks: no `COMPANY_DO` get/idFromName (also with `!` or `?`) outside company-region.ts and company-place.ts, `APP_HOST`/`APP_CRON`/`APP_IMPORT` only through `inRegion`, `regionEnv` in every entry point, `FILES_EU` read only in region-files.ts, wrangler.json binds it in the EU, and /security agrees with `EU_REGION_FROM` and with where `DB` is (the EU database: the accounts database in the EU and the old one's backup deleted by 24 January 2027 in /security, the DPA, the sub-processor list and the compliance-pack skill). A workerd test runs the stand-in stub on real stubs, D1 and R2 (jurisdiction faked).

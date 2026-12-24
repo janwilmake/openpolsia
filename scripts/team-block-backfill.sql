@@ -2,7 +2,7 @@
 -- (research/claude-auto-connect.md, Runbook): whoever left a team between
 -- migration 0162 and the deploy is kept out too. Not later: it would keep out
 -- again who an admin let back in and who hasn't come back yet.
---   npx wrangler d1 execute openpolsia-db --remote --file=scripts/team-block-backfill.sql
+--   npx wrangler d1 execute openpolsia-db-eu --remote --file=scripts/team-block-backfill.sql
 -- Everyone who was in a company's team before, as far as the rows say, and
 -- isn't now: an invite they accepted, a company they handed over, and what
 -- their own AI did there (the activity, kept a year; its calls, 30 days: both
