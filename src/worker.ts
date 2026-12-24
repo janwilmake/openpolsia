@@ -36,7 +36,7 @@ import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/s
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
-import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, retrySignupFirsts } from "./platform/signup-mail";
+import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop } from "./platform/signup-mail";
 import { REVENUE_SWITCH_LABEL, clearRevenue, refreshInObject, refreshPublicRevenue, revenueConfirmText, revenueStateOf, revenueStatusLine, revenueSwitch, revenueUrl, setRevenuePublic } from "./platform/revenue-public";
 import { handleRevenuePage } from "./platform/pages/revenue-page";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
@@ -604,8 +604,6 @@ const worker = {
       ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));
       // Where every founder stands, for /admin/stuck (founder-step.ts)
       ctx.waitUntil(founderStepTick(env).then((r) => (r.written || r.dropped) && console.log("founder steps", JSON.stringify(r))).catch((e) => console.log("founder steps failed", String(e).slice(0, 120))));
-      // "You got your first sign-up" (signup-mail.ts): the counts that failed, the first emails that didn't go, asked again
-      ctx.waitUntil(retrySignupFirsts(env).then((n) => n && console.log("signup firsts asked again", n)).catch((e) => console.log("signup first retry failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
       // The interview done a day ago and no connection: one reminder (connect-reminder.ts)
@@ -803,7 +801,7 @@ const worker = {
     // --- The links in an email to a company, sent on to its owner (email/owner-mail.ts), the same way ---
     if (url.pathname.startsWith(FOLLOW_PATH)) return handleOwnerMailFollow(request, env, url);
     if (url.pathname.startsWith(STOP_PATH)) return handleOwnerMailStop(request, env, url);
-    // ... and in the emails about a company's sign-ups (signup-mail.ts)
+    // ... and in the emails about a company's first sign-up, sent 16-24 Dec (signup-mail.ts)
     if (url.pathname.startsWith(SIGNUP_NEXT_PATH)) return handleSignupNext(request, env, url);
     if (url.pathname.startsWith(SIGNUP_STOP_PATH)) return handleSignupStop(request, env, url);
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)

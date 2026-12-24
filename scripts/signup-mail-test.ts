@@ -1,21 +1,21 @@
-// Checks for "You got your first sign-up" (src/platform/signup-mail.ts):
-// node scripts/check.mjs signup-mail. The real worker with D1 on Node's
-// SQLite (every migration, in order), Resend faked. One case per test:
-// - the first live sign-up: one email to the owner's confirmed address, no
-//   visitor's data in it, one next step (a link that opens their AI);
-// - later ones: never an email (the daily ideas report them);
-// - a company that had sign-ups before: no email;
-// - the stop link of older emails: they have ended; updateCompany
-//   signupMail: a no-op; no switch on the company's page;
+// Checks that founders get no email about sign-ups (Jan, 24 Dec 2026), and
+// for the links in the "You got your first sign-up" emails sent 16-24 Dec
+// (src/platform/signup-mail.ts): node scripts/check.mjs signup-mail. The
+// real worker with D1 on Node's SQLite (every migration, in order), Resend
+// faked. One case per test:
+// - a live sign-up is saved (a static form, also the old builders' forms,
+//   and a worker app) and starts the founder's sign-up routine, nothing else:
+//   no email, no count, no hourly retry;
+// - the stop link: they have ended, nothing changes; forged: 404;
 // - the next link: their AI with the message, no AI: the connect page;
-// - where sign-ups come from: only live ones, static forms (also the old
-//   builders' forms pointed at /signup?f=old) and worker apps alike.
+// - updateCompany signupMail: still in the frozen schema, a no-op.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { NEXT_PATH, SIGNUP_MAIL_ENDED, liveSignupTotal, nextUrl, noteSignup, retrySignupFirsts, stopUrl } from "../src/platform/signup-mail";
+import * as signupMail from "../src/platform/signup-mail";
+import { SIGNUP_MAIL_ENDED, nextUrl, stopUrl } from "../src/platform/signup-mail";
 import { handleStaticSignup } from "../src/capabilities/hosting/static-signups";
 import { BRANDS } from "../src/platform/brand";
 
@@ -75,22 +75,13 @@ function user(id: string, email: string, o: { verified?: number; ai?: boolean } 
 const company = (id: string, userId: string, name: string) => run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, ?, ?, ?, 'idea', ?)`, id, userId, name, id, NOW);
 
 let mails: { key: string | null; body: any }[] = [];
-/** Resend fails this many next sends */
-let failing = 0;
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input?.url ?? input);
   if (url !== "https://api.resend.com/emails") throw new Error("no network in checks: " + url);
-  if (failing > 0) {
-    failing--;
-    return new Response("down", { status: 500 });
-  }
   mails.push({ key: new Headers(init.headers).get("idempotency-key"), body: JSON.parse(init.body) });
   return Response.json({ id: "re_" + mails.length });
 }) as typeof fetch;
-/** What the company's object counts when the cron asks again (company-do.ts signupMailRetry) */
-let recount: () => Promise<number> = () => Promise.resolve(1);
-const COMPANY_DO = { idFromName: (n: string) => n, get: (id: string) => ({ signupMailRetry: async () => void (await noteSignup(env, id, () => recount(), Date.now(), true)) }) };
-const env: any = { DB, COMPANY_DO, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" };
+const env: any = { DB, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" };
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
 const BROWSER = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 const open = (url: string, init: RequestInit = {}) => {
@@ -98,7 +89,6 @@ const open = (url: string, init: RequestInit = {}) => {
   req.headers.set("user-agent", BROWSER);
   return worker.fetch(req, env, ctx);
 };
-const one = () => Promise.resolve(1);
 
 user("ann", "ann@owner.example");
 user("bob", "bob@owner.example", { ai: false });
@@ -108,95 +98,16 @@ company("shop", "ann", "Old Shop");
 company("bobco", "bob", "Bob Co");
 company("cyco", "cy", "Cy Co");
 
-await test("the first live sign-up: one email to the owner, no visitor's data, one next step, no stop link", async () => {
-  mails = [];
-  assert.equal(await noteSignup(env, "bakery", one), "first: sent");
-  assert.equal(mails.length, 1);
-  const m = mails[0].body;
-  assert.deepEqual(m.to, ["ann@owner.example"]);
-  assert.equal(m.subject, "You got your first sign-up");
-  const [line, , next, ...rest] = m.text.split("\n");
-  assert.equal(line, "Someone signed up on Sample Bakery's website: your first sign-up. Write to them today, while they still remember you.");
-  assert.match(next, new RegExp(`^Write to them with OpenPolsia: ${ORIGIN}${NEXT_PATH}bakery\\.[A-Za-z0-9_-]{43}$`));
-  assert.deepEqual(rest, [], "nothing after the next step: there is no next email to stop");
-  assert.equal(m.headers?.["List-Unsubscribe"], undefined);
-  assert.match(m.html, />Write to them with OpenPolsia</, "the button");
-  assert.doesNotMatch(m.html, /Stop these emails/);
-  assert.equal(mails[0].key, "signup-first-bakery", "once per company, however often it is tried");
-  assert.deepEqual(q(`SELECT pending, first_at IS NOT NULL AS first FROM signup_mail WHERE company_id = 'bakery'`)[0], { pending: 0, first: 1 });
-});
-
-await test("later sign-ups: never an email, nothing counted up, no summary in the code or the cron", async () => {
-  mails = [];
-  for (let i = 0; i < 3; i++) assert.equal(await noteSignup(env, "bakery", () => Promise.reject(new Error("not asked"))), "not the first: no email");
-  assert.equal(mails.length, 0);
-  assert.equal(q(`SELECT pending FROM signup_mail WHERE company_id = 'bakery'`)[0].pending, 0);
-  assert.equal(await retrySignupFirsts(env), 0);
-  assert.equal(mails.length, 0);
-  const src = readFileSync(join(ROOT, "src/platform/signup-mail.ts"), "utf8") + readFileSync(join(ROOT, "src/worker.ts"), "utf8");
-  assert.doesNotMatch(src, /sendSignupSummaries|new sign-ups? in /, "no daily summary left");
-});
-
-await test("a company that had sign-ups before these emails: no email, now or later", async () => {
-  mails = [];
-  assert.equal(await noteSignup(env, "shop", () => Promise.resolve(12)), "had sign-ups before: no email");
-  assert.equal(await noteSignup(env, "shop", one), "not the first: no email");
-  assert.equal(await retrySignupFirsts(env), 0);
-  assert.equal(mails.length, 0);
-  assert.deepEqual(q(`SELECT pending, recount, first_at FROM signup_mail WHERE company_id = 'shop'`)[0], { pending: 0, recount: 0, first_at: null });
-});
-
-company("retry", "ann", "Retry Co");
-company("flaky", "ann", "Flaky Co");
-
-await test("counting fails: no \"first\" on a guess; the next hour asks the company again and then it goes, with the ones meanwhile", async () => {
-  mails = [];
-  assert.equal(await noteSignup(env, "retry", () => Promise.reject(new Error("D1 down"))), "not counted: again next hour");
-  assert.equal(await noteSignup(env, "retry", () => Promise.reject(new Error("not asked"))), "counted: for the first email", "a second one meanwhile is counted");
-  assert.equal(mails.length, 0);
-  recount = () => Promise.reject(new Error("still down"));
-  assert.equal(await retrySignupFirsts(env), 1);
-  assert.equal(mails.length, 0, "still not counted: still nothing");
-  recount = () => Promise.resolve(2);
-  await retrySignupFirsts(env);
-  assert.equal(mails.length, 1);
-  assert.equal(mails[0].body.subject, "You got your first sign-ups");
-  assert.match(mails[0].body.text, /^2 people signed up on Retry Co's website: your first sign-ups\./);
-  assert.equal(await retrySignupFirsts(env), 0, "done");
-  assert.equal(await noteSignup(env, "retry", one), "not the first: no email");
-  assert.equal(mails.length, 1);
-});
-
-await test("a send that fails: the first is tried again the next hour, once", async () => {
-  mails = [];
-  failing = 1;
-  assert.match(await noteSignup(env, "flaky", one), /^first: failed/);
-  assert.equal(q(`SELECT recount, pending FROM signup_mail WHERE company_id = 'flaky'`)[0].recount, 1);
-  recount = () => Promise.resolve(1);
-  await retrySignupFirsts(env);
-  assert.equal(mails.length, 1);
-  assert.equal(mails[0].body.subject, "You got your first sign-up");
-  await noteSignup(env, "flaky", one);
-  assert.equal(await retrySignupFirsts(env), 0);
-  assert.equal(mails.length, 1);
-});
-
-company("waits", "ann", "Waits Co");
-
-await test("an owner who stopped them before 24 Dec while a retry waited: the hourly retry sends nothing", async () => {
-  mails = [];
-  assert.equal(await noteSignup(env, "waits", () => Promise.reject(new Error("D1 down"))), "not counted: again next hour");
-  run(`UPDATE signup_mail SET off_by = 'ann' WHERE company_id = 'waits'`);
-  recount = () => Promise.resolve(1);
-  await retrySignupFirsts(env);
-  assert.equal(mails.length, 0);
-  assert.equal(await retrySignupFirsts(env), 0, "and it isn't tried again");
-});
-
-await test("an owner without a confirmed address gets nothing", async () => {
-  mails = [];
-  assert.equal(await noteSignup(env, "cyco", one), "first: no address");
-  assert.equal(mails.length, 0);
+await test("a live sign-up sends the founder nothing: no email, no count, no hourly retry; it starts their sign-up routine", async () => {
+  assert.deepEqual(Object.keys(signupMail).sort(), ["NEXT_PATH", "SIGNUP_MAIL_ENDED", "STOP_PATH", "handleSignupNext", "handleSignupStop", "nextUrl", "stopUrl"], "only the old emails' links are left");
+  const doSrc = readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8");
+  const onSignup = doSrc.match(/onSignup: \(app, env\) => \{([\s\S]*?)\n {6}\},/)![1];
+  assert.match(onSignup, /if \(env !== "production"\) return;\s*this\.routineEvent\("signup"/, "live sign-ups: the founder's routine");
+  assert.doesNotMatch(onSignup, /signupMail|noteSignup|waitUntil/);
+  assert.doesNotMatch(doSrc, /signupMailRetry|noteSignup|liveSignupTotal/);
+  const rest = ["src/worker.ts", "src/late-part.ts", "src/platform/caps.ts"].map((f) => readFileSync(join(ROOT, f), "utf8")).join("\n");
+  assert.doesNotMatch(rest, /retrySignupFirsts|sendSignupSummaries|noteSignup|signup_mail/);
+  assert.equal(mails.length, 0, "the checks sent no email");
 });
 
 await test("the next link: the owner's own AI with the message (the company, no visitor); forged: 404; no AI: the connect page", async () => {
@@ -215,7 +126,7 @@ await test("the stop link of older emails: GET, HEAD and a mail app's one-click 
   const before = q(`SELECT * FROM signup_mail WHERE company_id = 'bakery'`);
   const page = await (await open(stop)).text();
   assert.match(page, /These emails have ended/);
-  assert.match(page, /only about a company&#39;s first sign-up|only about a company's first sign-up/);
+  assert.match(page, /email you about Sample Bakery(&#39;|')s sign-ups any more/);
   assert.match(page, /Sample Bakery/);
   assert.doesNotMatch(page, /<form/);
   assert.equal((await open(stop, { method: "HEAD" })).status, 200);
@@ -231,23 +142,13 @@ await test("updateCompany signupMail: still in the schema (the store freeze), a 
   const tool = readFileSync(join(ROOT, "src/mcp/tools/company.ts"), "utf8");
   assert.match(tool, /signupMail: z\s*\.boolean\(\)/, "the parameter stays until the freeze ends");
   assert.match(tool, /if \(signupMail !== undefined\) \{[\s\S]{0,300}return \{ updated: false, note: SIGNUP_MAIL_ENDED \}/);
-  assert.match(SIGNUP_MAIL_ENDED, /only about the company's first sign-up; their daily ideas report/);
+  assert.match(SIGNUP_MAIL_ENDED, /don't email the founder about sign-ups any more; their daily ideas tell them/);
   const r = await open(`${ORIGIN}/api/company/bakery/signup-mail`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify({ on: true }) });
   assert.notEqual(r.status, 200, "the page's switch is gone");
   assert.doesNotMatch(readFileSync(join(ROOT, "src/platform/pages/account-pages.ts"), "utf8"), /Email me about sign-ups/);
 });
 
-await test("the first counts every live app's sign-ups", async () => {
-  const sql = { exec: (query: string) => main.prepare(query.replace("FROM app", "FROM (SELECT 'site' AS name, 'v1' AS production_version UNION ALL SELECT 'crm', 'v2' UNION ALL SELECT 'draft', NULL)")).all() };
-  const asked: string[] = [];
-  const total = await liveSignupTotal(sql, async (app) => (asked.push(app), app === "site" ? { total: 1 } : app === "crm" ? { total: 2 } : null));
-  assert.equal(total, 3);
-  assert.deepEqual(asked, ["site", "crm"], "only apps that are live");
-});
-
-await test("where sign-ups come from: only live ones, a static form (also an old builder's form at /signup?f=old) and a worker app alike", async () => {
-  const doSrc = readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8");
-  assert.match(doSrc, /onSignup: \(app, env\) => \{\n\s*if \(env !== "production"\) return;[\s\S]{0,300}this\.signupMail\(\)/, "the company object: live sign-ups only");
+await test("sign-ups are still saved and still reach the routine: a static form (also an old builder's form at /signup?f=old) and a worker app alike", async () => {
   const apps = readFileSync(join(ROOT, "src/capabilities/hosting/apps.ts"), "utf8");
   assert.match(apps, /if \(res\.headers\.get\(SIGNUP_HEADER\)\) \{[\s\S]{0,200}this\.o\.onSignup\?\.\(name, env\)/, "a worker app's handleSignup");
   assert.match(apps, /storeStaticSignup\(this\.sql[^\n]*\n\s*if \(out\.ok && out\.added\) \{[\s\S]{0,200}this\.o\.onSignup\?\.\(a\.name, env\)/, "a form on a site served from files");

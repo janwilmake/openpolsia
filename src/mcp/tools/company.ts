@@ -397,8 +397,8 @@ export function companyInfoTools(ctx: ToolContext) {
           return { updated: true, oldForms: false, note: "Old sign-up forms save nothing, for good. Sign-ups saved before stay: queryAppDb lists them, changeAppData deleteSignups deletes them." };
         }
         // The emails to the owner about the company's sign-ups (platform/signup-mail.ts):
-        // only the first is left, so nothing to switch (Jan, 24 Dec 2026). The
-        // parameter stays in the schema until the store freeze ends
+        // gone, so nothing to switch (Jan, 24 Dec 2026). The parameter stays
+        // in the schema until the store freeze ends
         if (signupMail !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, forwardMail, dpa, oldForms, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give signupMail alone." };
           return { updated: false, note: SIGNUP_MAIL_ENDED };

@@ -232,7 +232,7 @@ export const ptBr: Strings = {
   signupMail: {
     next: "Veja com o {brand} os novos cadastros da minha empresa {company} e escreva para eles.",
     ended: "Estes e-mails acabaram",
-    endedLine: "Agora só escrevemos sobre o primeiro cadastro de uma empresa, então nada mais chega sobre {company}. Suas ideias diárias contam dos novos cadastros, e a sua IA vê todos eles."
+    endedLine: "Não escrevemos mais sobre os cadastros de {company}. Suas ideias diárias contam dos novos, e a sua IA vê todos eles."
   },
   ownerMail: {
     follow: "Me ajude com o {brand} a dar andamento ao e-mail {code}, enviado para a minha empresa {company}.",

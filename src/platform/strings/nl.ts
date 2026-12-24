@@ -232,7 +232,7 @@ export const nl: Strings = {
   signupMail: {
     next: "Bekijk met {brand} de nieuwe aanmeldingen van mijn bedrijf {company} en schrijf ze.",
     ended: "Deze mails zijn gestopt",
-    endedLine: "We mailen je nu alleen nog over de eerste aanmelding van een bedrijf, dus over {company} komt niets meer. Je dagelijkse ideeën vertellen je over nieuwe aanmeldingen, en je AI ziet ze allemaal."
+    endedLine: "We mailen je niet meer over de aanmeldingen van {company}. Je dagelijkse ideeën vertellen je over nieuwe, en je AI ziet ze allemaal."
   },
   ownerMail: {
     follow: "Help me met {brand} verder met e-mail {code}, gestuurd aan mijn bedrijf {company}.",

@@ -232,7 +232,7 @@ export const de: Strings = {
   signupMail: {
     next: "Sieh dir mit {brand} die neuen Anmeldungen meiner Firma {company} an und schreib ihnen.",
     ended: "Diese E-Mails sind beendet",
-    endedLine: "Wir schreiben dir jetzt nur noch zur ersten Anmeldung einer Firma, zu {company} kommt also nichts mehr. Deine täglichen Ideen erzählen dir von neuen Anmeldungen, und deine KI sieht sie alle."
+    endedLine: "Wir schreiben dir nicht mehr zu den Anmeldungen von {company}. Deine täglichen Ideen erzählen dir von neuen, und deine KI sieht sie alle."
   },
   ownerMail: {
     follow: "Hilf mir mit {brand} bei der E-Mail {code} an meine Firma {company}.",

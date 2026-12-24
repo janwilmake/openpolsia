@@ -342,8 +342,6 @@ export class CompanyDO extends DurableObject<Env> {
       onSignup: (app, env) => {
         if (env !== "production") return;
         this.routineEvent("signup", { line: `new sign-up in the app ${oneLine(app, 40)}`, ids: { app } });
-        // The owner hears of the company's first (signup-mail.ts); the daily ideas report the rest
-        this.ctx.waitUntil(this.signupMail().catch((e) => console.error("signup mail failed", String(e).slice(0, 200))));
       },
       // A live app failed (apps.ts: at most once a minute per app): the
       // founder's app_error routine; no error text (it may hold visitors' data)
@@ -1428,20 +1426,6 @@ export class CompanyDO extends DurableObject<Env> {
     await this.apps.ownDomains().catch(() => ({}));
     const apps = origin ? this.apps.shownOn(linkSite(origin).brand) : this.apps;
     return appDataInDo({ sql: this.ctx.storage.sql, apps, slug: await this.slug(request), site: await this.site(request, apps) }, what === "overview" ? "overview" : "cards");
-  }
-
-  private async signupMail(retry = false) {
-    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
-    if (!companyId || !this.env.RESEND_API_KEY || !this.env.BETTER_AUTH_SECRET) return;
-    const { noteSignup, liveSignupTotal } = await late();
-    if (retry) await this.ensureInit();
-    console.log("signup mail:", await noteSignup(this.env, companyId, () => liveSignupTotal(this.ctx.storage.sql, (app) => this.apps.signupSummary(app)), Date.now(), retry));
-  }
-
-  /** The hourly cron: a count that failed, or a first email that didn't go (signup-mail.ts) */
-  async signupMailRetry() {
-    await this.regionGate();
-    await this.signupMail(true);
   }
 
   /** Open Access (app-open-pages.ts): a line in the company log for each
