@@ -74,11 +74,12 @@ import { moveRecords, storedVerification } from "./domain-move";
 import { getWildcard, markWildcardDone, markWildcardProven, wildcardName } from "./domain-wildcard";
 import { isActiveDomain } from "../hosting/app-address";
 import { createMailDomain, getMailDomain, planMailRecords, startVerify, storedRecords, type ExistingRecord } from "../email/mail-domain";
+import { cfRequest, loggedPath } from "./cf-api";
+import { addRecord, deleteRecord, patchRecord, putRecord, recordsNamed, type ZoneCall } from "./zone-records";
 
 const AUTHORIZE_URL = "https://dash.cloudflare.com/oauth2/auth";
 const TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";
 const REVOKE_URL = "https://dash.cloudflare.com/oauth2/revoke";
-const API = "https://api.cloudflare.com/client/v4";
 const SCOPES = "zone.read dns.write";
 const STATE_TTL_MS = 10 * 60_000;
 
@@ -283,23 +284,17 @@ async function peekState(env: Env, state: string, purpose: StateRow["purpose"], 
 type ApiResult<T> = { ok: true; result: T } | { ok: false; status: number; code?: number; message: string };
 
 async function cfApi<T>(token: string, method: string, path: string, body?: unknown): Promise<ApiResult<T>> {
-  try {
-    const res = await fetch(API + path, {
-      method,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string }[] } | null;
-    if (!res.ok || !data?.success) {
-      const err = data?.errors?.[0];
-      console.log("cloudflare oauth api error", method, path.split("?")[0].replace(/[0-9a-f]{32}/g, ":id"), res.status, err?.code);
-      return { ok: false, status: res.status, code: err?.code, message: String(err?.message || `Cloudflare returned ${res.status}`).slice(0, 200) };
-    }
-    return { ok: true, result: data.result as T };
-  } catch (e) {
-    return { ok: false, status: 0, message: "Couldn't reach Cloudflare." };
+  const r = await cfRequest<T>(token, method, path, body);
+  if (!r.reached) return { ok: false, status: 0, message: "Couldn't reach Cloudflare." };
+  if (!r.ok) {
+    const err = r.data?.errors?.[0];
+    console.log("cloudflare oauth api error", method, loggedPath(path), r.status, err?.code);
+    return { ok: false, status: r.status, code: err?.code, message: String(err?.message || `Cloudflare returned ${r.status}`).slice(0, 200) };
   }
+  return { ok: true, result: r.data!.result as T };
 }
+/** The founder's token's call, for zone-records.ts */
+const founder = <T>(token: string): ZoneCall<ApiResult<T>> => (method, path, body) => cfApi<T>(token, method, path, body);
 
 interface DnsRecord {
   id: string;
@@ -407,7 +402,7 @@ async function planRecords(
   const names = await namesFor(env, setup, zone, withBare);
   const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [], locked: [] };
   for (const name of names) {
-    const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${encodeURIComponent(z.id)}/dns_records?name=${encodeURIComponent(name)}&per_page=50`);
+    const recs = await recordsNamed(founder<DnsRecord[]>(token), z.id, name, 50);
     if (!recs.ok) return { ok: false, code: recs.status === 401 ? "expired" : "failed", error: cleanCfMessage(recs.message) };
     const atName = recs.result.filter((r) => String(r.name).toLowerCase() === name);
     const ours = atName.find(isOurs);
@@ -460,7 +455,7 @@ async function movingRows(env: Env, setup: Setup, names: string[]) {
 async function prepareMoves(env: Env, token: string, setup: Setup, plan: Plan): Promise<void> {
   const moving = await movingRows(env, setup, plan.names);
   if (!moving.length) return;
-  const zid = encodeURIComponent(plan.zoneId);
+  const zid = plan.zoneId;
   const now = new Date().toISOString();
   for (const m of moving) {
     let verification: string | null = null;
@@ -488,9 +483,9 @@ async function prepareMoves(env: Env, token: string, setup: Setup, plan: Plan): 
     }
     let added = false;
     for (const rec of moveRecords(m.hostname, storedVerification(verification), true)) {
-      const at = await cfApi<DnsRecord[]>(token, "GET", `/zones/${zid}/dns_records?name=${encodeURIComponent(rec.fqdn)}&per_page=20`);
+      const at = await recordsNamed(founder<DnsRecord[]>(token), zid, rec.fqdn, 20);
       if (!at.ok || at.result.some((x) => String(x.name).toLowerCase() === rec.fqdn)) continue;
-      const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, { type: rec.type, name: rec.fqdn, content: rec.value, proxied: false, ttl: 1, comment: "OpenPolsia" });
+      const r = await addRecord(founder(token), zid, { type: rec.type, name: rec.fqdn, content: rec.value, proxied: false, ttl: 1, comment: "OpenPolsia" });
       if (r.ok) added = true;
       else console.log("cloudflare connect: move record refused");
     }
@@ -545,9 +540,9 @@ async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode
   if (locked.has(primary)) return out("worker_domain");
   if (plan.conflicts.length && mode === "ask") return out("replace");
   if (mode === "ask" && !(await movesReady(env, setup, plan))) return out("replace");
-  const zid = encodeURIComponent(plan.zoneId);
+  const zid = plan.zoneId;
   for (const id of plan.unproxy || []) {
-    const r = await cfApi(token, "PATCH", `/zones/${zid}/dns_records/${encodeURIComponent(id)}`, { proxied: false });
+    const r = await patchRecord(founder(token), zid, id, { proxied: false });
     if (!r.ok) return r.status === 401 ? out("expired") : out("records_failed", cleanCfMessage(r.message) || "Cloudflare refused the change.");
   }
   const ready = new Set(plan.done);
@@ -573,7 +568,7 @@ async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode
   // Free names first: nothing to undo there
   for (const name of names) {
     if (ready.has(name) || inTheWay(name).length) continue;
-    const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
+    const r = await addRecord(founder(token), zid, ourRecord(name));
     if (r.ok) {
       ready.add(name);
       continue;
@@ -593,7 +588,7 @@ async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode
       let failure: { status: number; message: string } | null = null;
       const last = old[old.length - 1];
       for (const c of old.slice(0, -1)) {
-        const d = await cfApi(token, "DELETE", `/zones/${zid}/dns_records/${encodeURIComponent(c.id)}`);
+        const d = await deleteRecord(founder(token), zid, c.id);
         if (!d.ok && d.status !== 404) {
           failure = d;
           break;
@@ -601,14 +596,14 @@ async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode
         deleted.push(c);
       }
       if (failure === null) {
-        let r = await cfApi(token, "PUT", `/zones/${zid}/dns_records/${encodeURIComponent(last.id)}`, ourRecord(name));
+        let r = await putRecord(founder(token), zid, last.id, ourRecord(name));
         // Gone since the question (deleted by hand): make ours
-        if (!r.ok && r.status === 404) r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
+        if (!r.ok && r.status === 404) r = await addRecord(founder(token), zid, ourRecord(name));
         if (!r.ok) failure = r;
       }
       if (failure !== null) {
         for (const c of deleted) {
-          const back = await cfApi(token, "POST", `/zones/${zid}/dns_records`, { type: c.type, name: c.name, content: c.content, proxied: !!c.proxied, ttl: c.ttl || 1 });
+          const back = await addRecord(founder(token), zid, { type: c.type, name: c.name, content: c.content, proxied: !!c.proxied, ttl: c.ttl || 1 });
           if (!back.ok) console.log("cloudflare connect: putting an old record back failed", c.type);
         }
         const stop = refused(name, failure);
@@ -901,7 +896,7 @@ async function teamCallback(env: Env, url: URL, st: StateRow, userId: string): P
   try {
     const z = await mailZone(token, st.hostname);
     if (!z.ok) return back(z.code === "zone_not_active" || z.code === "zone_not_found" ? "not_cloudflare" : "failed");
-    const r = await cfApi(token, "POST", `/zones/${encodeURIComponent(z.id)}/dns_records`, { type: "TXT", name: `${d.name}.${st.hostname}`, content: `"${d.value}"`, ttl: 60, comment: "Claude team" });
+    const r = await addRecord(founder(token), z.id, { type: "TXT", name: `${d.name}.${st.hostname}`, content: `"${d.value}"`, ttl: 60, comment: "Claude team" });
     return back(r.ok ? "done" : "failed");
   } finally {
     await revokeToken(env, token);
@@ -929,11 +924,11 @@ export async function applyMailRecords(env: Env, token: string, companyId: strin
   if (!row || row.status === "failed" || !row.resend_domain_id) return { code: "expired", left: 0 };
   const z = await mailZone(token, domain);
   if (!z.ok) return { code: z.code, left: 0, error: z.error };
-  const zid = encodeURIComponent(z.id);
+  const zid = z.id;
   const wanted = storedRecords(row);
   const existing = new Map<string, ExistingRecord[]>();
   for (const name of new Set(wanted.map((w) => w.fqdn))) {
-    const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${zid}/dns_records?name=${encodeURIComponent(name)}&per_page=100`);
+    const recs = await recordsNamed(founder<DnsRecord[]>(token), zid, name, 100);
     if (!recs.ok) return { code: recs.status === 401 ? "expired" : "failed", left: 0, error: cleanCfMessage(recs.message) };
     existing.set(
       name,
@@ -942,7 +937,7 @@ export async function applyMailRecords(env: Env, token: string, companyId: strin
   }
   const plan = planMailRecords(domain, wanted, (n) => existing.get(n) || []);
   for (const w of plan.create) {
-    const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, {
+    const r = await addRecord(founder(token), zid, {
       type: w.type,
       name: w.fqdn,
       content: w.value,
