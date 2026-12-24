@@ -70,6 +70,7 @@ import { releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { addressKey, releaseDailyCount, reserveDailyCount, singleAddress } from "./mail";
 import { breakerTripped, countMailStat, pruneMailStat } from "./app-mail";
 import { companyDo } from "../../platform/company-region";
+import { hmac } from "../../platform/hmac";
 
 /** Why a first email or a follow-up to a stranger doesn't go out */
 export const COLD_MAIL_REFUSAL =
@@ -196,8 +197,7 @@ export interface OutreachSender {
  *  when the key isn't set. */
 export async function addressHash(hashKey: string | undefined, address: string): Promise<string | null> {
   if (!hashKey) return null;
-  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(hashKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`mail-address\n${addressKey(address)}`));
+  const sig = await hmac(hashKey, `mail-address\n${addressKey(address)}`);
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -584,8 +584,7 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
 
 /** The opt-out link's signature (HMAC, BETTER_AUTH_SECRET). */
 async function optOutToken(secret: string, companyId: string, address: string): Promise<string> {
-  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`outreach-no\n${companyId}\n${address}`));
+  const sig = await hmac(secret, `outreach-no\n${companyId}\n${address}`);
   return b64url(new Uint8Array(sig)).slice(0, 32);
 }
 

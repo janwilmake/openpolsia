@@ -19,6 +19,7 @@ import { AI_NAME, BY_NAME, LINKS } from "../pages/routines-button";
 import { fill, isLang, langOf, langTag, stringsOf, type Lang } from "../strings";
 import { escapeHtml, type Env } from "../types";
 import { ideaTokenHash, stopIdeas } from "./ideas";
+import { hmac } from "../hmac";
 
 export const IDEA_PATH = "/i/";
 export const IDEAS_STOP_PATH = "/ideas/stop/";
@@ -94,9 +95,7 @@ export async function handleIdeaLink(request: Request, env: Pick<Env, "DB">, url
 
 /** `what` signed with our secret: the proof in a link without a sign-in */
 export async function signed(secret: string, what: string): Promise<string> {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(what))));
+  return b64url(await hmac(secret, what));
 }
 const signature = (secret: string, userId: string): Promise<string> => signed(secret, "ideas-stop:" + userId);
 export const ideasStopUrl = async (secret: string, userId: string, brand: Brand): Promise<string> => `https://${brand.siteDomain}${IDEAS_STOP_PATH}${encodeURIComponent(userId)}.${await signature(secret, userId)}`;

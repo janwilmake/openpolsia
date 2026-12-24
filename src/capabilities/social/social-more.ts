@@ -20,8 +20,8 @@
 //   Telegram and Discord need
 //   no app of ours (the founder's own bot or webhook): on at once.
 // - Tokens are stored sealed by social.ts saveAccount; social.ts's access
-//   token (renewed under the account_id/updated_at guard) is handed in for
-//   posting; a refresh goes through moreRefresh.
+//   token (renewed under the account_id/updated_at guard) is handed to each
+//   network's posting; a refresh goes through moreRefresh.
 // - Revoked on disconnect, replace and company deletion where the network
 //   allows: Reddit each token; YouTube only once no company keeps the channel
 //   (Google's revoke ends the whole grant). Google Business Profile never
@@ -33,7 +33,8 @@
 //   host, checked).
 import { reserveDailyCap } from "../../platform/caps";
 import type { Env } from "../../platform/types";
-import type { AccountRow, Profile, Tokens } from "./social";
+import { accessToken, type AccountRow, type Profile, type Tokens } from "./social";
+import type { PostAdapter } from "./post-adapters";
 import type { DocLookup } from "./social-meta";
 import { moreMissing } from "./post-settings";
 import { publishYouTube, revokeYouTube, youtubeAuthorizeUrl, youtubeAvailable, youtubeProfileOf, youtubeRefresh, youtubeSignIn, youtubeTooLong, youtubeVideoProblem } from "./social-youtube";
@@ -187,6 +188,17 @@ export async function publishMore(
   if (n === "gbp") return publishGbp(env, row, text, payload, token, docs);
   return publishDiscord(env, row, text, payload, docs);
 }
+
+/** Posting on each of them (post-adapters.ts): no thread, no first comment */
+export const morePosts = (): PostAdapter[] =>
+  MORE_NETWORKS.map((network) => ({
+    network,
+    problem: async (c) => {
+      const id = await c.companyId();
+      return id ? morePostProblem(c.env, id, network, c.text, c.payload, c.docs) : null;
+    },
+    publish: (env, row, text, payload, docs) => publishMore(env, row, text, payload, (force) => accessToken(env, row, force), docs)
+  }));
 
 /** Delete a post at one of these networks where it can be done from here
  *  (Google Business Profile's updates); null: not here. */

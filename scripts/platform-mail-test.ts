@@ -5,9 +5,10 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { sendPlatformEmail } from "../src/capabilities/email/mail";
-import { sendOwnerEmail } from "../src/platform/owner-alert";
+import { alertOwner } from "../src/platform/owner-alert";
 import { CLOUDFLARE_MAIL } from "../src/platform/platform-mail";
 import { BRANDS } from "../src/platform/brand";
+import { isLaidOut } from "../src/platform/email-layout";
 
 let passed = 0;
 let failed = 0;
@@ -55,7 +56,7 @@ const counts = () => [cloudflare.calls.length, resend.calls.length];
 await test("off: everything goes through Resend as before, and nothing is kept", async () => {
   const db = setup(false);
   assert.equal(await sendPlatformEmail("re", mail, "k1"), true);
-  await sendOwnerEmail({ ADMIN_EMAILS: "owner@x.example", RESEND_API_KEY: "re" }, "Alert", "<p>x</p>");
+  await alertOwner({ ADMIN_EMAILS: "owner@x.example", RESEND_API_KEY: "re" }, null, "Alert", "<p>x</p>");
   assert.deepEqual(counts(), [0, 2]);
   assert.equal(resend.calls[0].key, "k1");
   assert.deepEqual([resend.calls[1].from, resend.calls[1].to], ["OpenPolsia Monitor <monitor@openpolsia.com>", ["owner@x.example"]]);
@@ -65,10 +66,15 @@ await test("off: everything goes through Resend as before, and nothing is kept",
 await test("on: Cloudflare sends, in the brand, with the reply address; Resend isn't asked", async () => {
   setup();
   assert.equal(await sendPlatformEmail("re", { ...mail, brand: BRANDS.firmkit, html: "<p>Link</p>" }), true);
-  await sendOwnerEmail({ ADMIN_EMAILS: "a@x.example, b@x.example", RESEND_API_KEY: "re" }, "Alert", "<p>x</p>");
-  assert.deepEqual(counts(), [2, 0]);
+  await alertOwner({ ADMIN_EMAILS: "a@x.example, b@x.example", RESEND_API_KEY: "re" }, null, "Alert", "<p>x</p>");
+  assert.deepEqual(counts(), [3, 0]);
   assert.deepEqual(cloudflare.calls[0], { from: { email: "noreply@firmkit.ai", name: "Firmkit" }, to: "founder@x.example", subject: "Sign in to Firmkit", text: "Link", html: "<p>Link</p>", replyTo: "help@x.example" });
-  assert.deepEqual(cloudflare.calls[1].to, ["a@x.example", "b@x.example"]);
+  // An alert: one email to each admin, from the monitor, in our look
+  assert.deepEqual(cloudflare.calls.slice(1).map((c) => [c.to, c.from.email, c.from.name, c.subject, c.text]), [
+    ["a@x.example", "monitor@openpolsia.com", "OpenPolsia Monitor", "Alert", "x"],
+    ["b@x.example", "monitor@openpolsia.com", "OpenPolsia Monitor", "Alert", "x"]
+  ]);
+  assert.ok(isLaidOut(cloudflare.calls[1].html) && cloudflare.calls[1].html.includes("<p>x</p>"));
 });
 
 await test("Cloudflare refuses (its daily limit, a suspended account, a domain not set up): Resend sends the same mail once; both refuse: not sent", async () => {
@@ -103,7 +109,7 @@ await test("Cloudflare never answers, or only after the time is up: Resend sends
     assert.deepEqual(counts(), [1, 1]);
     assert.equal(await sendPlatformEmail("re", mail, "k1"), true);
     assert.deepEqual(counts(), [1, 1], "the key went out");
-    await sendOwnerEmail({ ADMIN_EMAILS: "owner@x.example", RESEND_API_KEY: "re" }, "Alert", "<p>x</p>");
+    await alertOwner({ ADMIN_EMAILS: "owner@x.example", RESEND_API_KEY: "re" }, null, "Alert", "<p>x</p>");
     assert.deepEqual(counts(), [2, 2]);
     late[0](new Error("too late"));
     late[1]();

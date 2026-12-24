@@ -74,7 +74,7 @@ import { behindProxy, buildGuide, detectProvider, diagnose, diagnosisText, guide
 import { NEW_DOMAIN_QUIET_MS, dnsReach, dnsSnapshot, findZone, hasTxt } from "./domain-dns";
 import { cfActive, ownRecord, reachesUsNow, redirectsTo, throughProxy } from "./domain-reach";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { alertAdmins } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 import { isPrivateIp } from "../../platform/net-guard";
 import { sendPlatformEmail, undeliverable } from "../email/mail";
 import type { Look } from "../../platform/email-layout";
@@ -1835,8 +1835,9 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
     await forgetWarning();
     if (age > WARN_AFTER_MS && Math.floor(age / DAY) % 7 === 0 && (await reserveDailyLimit(env.DB, `proxied-stuck:${r.hostname}`, 1))) {
       const at = `${storedVerification(r.verification).cf_status || r.status}/${r.ssl_status}`;
-      await alertAdmins(
+      await alertOwner(
         env,
+        null,
         `${r.hostname} isn't live after 7 days${diagnosis.proxied ? ", behind Cloudflare's proxy" : ""}`,
         `<p>${escapeHtml(r.hostname)} (company ${escapeHtml(r.company_id)}): ${held === "us" ? "it reaches us" : "we can't tell whether it reaches us (no answer, or another Worker in its zone answers it)"}; its custom hostname is ${escapeHtml(at)}. The founder isn't emailed and it isn't released.</p>`
       );

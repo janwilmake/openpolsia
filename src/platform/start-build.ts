@@ -34,7 +34,7 @@ import { BUILDER_EMAIL, liveRuleBlock } from "./members";
 import { removeFromTeam } from "./claude-org";
 import { clearOnboarding, hasNoCompany } from "./onboarding";
 import { appPreviewPath } from "./overview";
-import { alertOwner, sendOwnerEmail } from "./owner-alert";
+import { alertOwner } from "./owner-alert";
 import type { StartDraftHooks, StartOffer } from "./start-hooks";
 import { DEFAULT_LANG, agreeHTML, fill, isLang, langTag, rich, stringsOf, type Lang, type Strings } from "./strings";
 import { recordAccepted } from "./terms-versions";
@@ -285,7 +285,7 @@ function janEmail(env: Env, b: Pick<StartBuild, "name" | "line" | "founder" | "d
 <p><a href="${escapeHtml(env.BETTER_AUTH_URL)}/admin/metrics#builds">Start Claude on it, or say it's ready</a></p>`
   ];
 }
-const tellJan = (env: Env, b: Parameters<typeof janEmail>[1] & { id: string }) => sendOwnerEmail(env, ...janEmail(env, b, false));
+const tellJan = (env: Env, b: Parameters<typeof janEmail>[1] & { id: string }) => alertOwner(env, null, ...janEmail(env, b, false));
 
 /** The daily cron: one reminder per build, on the morning of the day it is
  *  due, while it isn't ready. Also while the offer is off */

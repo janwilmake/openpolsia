@@ -53,7 +53,7 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
 import { recordDomain, recordRefused, recordSent } from "./mail-record";
-import { singleAddress, reserveDailyCount, releaseDailyCount, dailyCount, mailIdentity, verifiedMailDomain, shortHash, resendSend } from "./mail";
+import { singleAddress, reserveDailyCount, releaseDailyCount, dailyCount, mailIdentity, verifiedMailDomain, shortHash, resendPost, resendSend } from "./mail";
 import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayName, NEWSLETTER_KIND, type AppMailAnswer, type AppMailEvent, type AppEmail } from "./app-mail";
 import { reserveDailyAmount, releaseDailyAmount, reserveDailyLimit, capDay } from "../../platform/caps";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
@@ -65,6 +65,7 @@ import { isServable } from "../domains/hostname";
 import type { CustomDomainRow } from "../domains/domains";
 import { CONSENT_CHARS, listDoor, turnstileKeys, turnstileRequired, verifyTurnstile, type SubscribeAnswer, type SubscribeInput } from "./list-door";
 import { wrapUntrusted, tagSiteLinks, createCard, CARD_REJECTED, type CardActions, type CardActionDone, type CardActionFailed, type SiteRef } from "../../platform/cards";
+import { hmac } from "../../platform/hmac";
 
 /** The host an app's handleSignup posts a newsletter sign-up to; only
  *  AppGateway answers it (a private name: never a real fetch). */
@@ -278,8 +279,7 @@ export async function handleListApi(request: Request, env: Env, p: ListCaller): 
 // ---------- Signed links (confirm, unsubscribe) ----------
 
 async function sign(secret: string, text: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text)))).slice(0, 32);
+  return b64url(await hmac(secret, text)).slice(0, 32);
 }
 const confirmText = (companyId: string, env: AppEnv, email: string, t: number) => `list-confirm\n${companyId}\n${env}\n${addressKey(email)}\n${t}`;
 const unsubscribeText = (companyId: string, email: string) => `list-unsubscribe\n${companyId}\n${addressKey(email)}`;
@@ -437,23 +437,9 @@ type BatchAnswer = { ok: true; ids: string[] } | { ok: false; status: number; me
 /** One POST /emails/batch (up to 100 emails): the ids in order, or why not.
  *  Never throws: a network error is status 0. */
 export async function resendBatch(apiKey: string, emails: Record<string, unknown>[], idempotencyKey: string): Promise<BatchAnswer> {
-  let res: Response;
-  try {
-    res = await fetch("https://api.resend.com/emails/batch", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", "Idempotency-Key": idempotencyKey.slice(0, 256) },
-      body: JSON.stringify(emails)
-    });
-  } catch (e) {
-    return { ok: false, status: 0, message: String((e as Error)?.message || e).slice(0, 300) };
-  }
-  const text = await res.text().catch(() => "");
-  let j: any = null;
-  try {
-    j = JSON.parse(text);
-  } catch {}
-  if (!res.ok) return { ok: false, status: res.status, message: String(j?.message || text || `HTTP ${res.status}`).slice(0, 500) };
-  const data = Array.isArray(j?.data) ? j.data : [];
+  const r = await resendPost(apiKey, "/emails/batch", emails, idempotencyKey);
+  if (!r.ok) return { ok: false, status: r.status, message: r.message };
+  const data = Array.isArray(r.json?.data) ? r.json.data : [];
   return { ok: true, ids: emails.map((_e, i) => String(data[i]?.id || "")) };
 }
 

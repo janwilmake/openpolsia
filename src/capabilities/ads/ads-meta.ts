@@ -28,6 +28,7 @@
 import type { AdNetwork, AdsEnv, AdExt, VideoRules } from "./ad-network";
 import { AdNotReady, AdRefused, adFetch, metaVariations, microsOfAmount, sharedAccountFor, waitProcessed } from "./ad-network";
 import { ADS_PAYOR } from "./ads-const";
+import { hmac } from "../../platform/hmac";
 
 /** Graph API version (Dec 2026); META_API_VERSION overrides it, as for social. */
 export const META_ADS_API_VERSION = "v27.0";
@@ -41,8 +42,7 @@ const accountId = (env: AdsEnv) => {
 async function appsecretProof(env: AdsEnv, token: string): Promise<string | null> {
   const secret = env.META_ADS_APP_SECRET;
   if (!secret) return null;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)));
+  const sig = await hmac(secret, token);
   return [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 

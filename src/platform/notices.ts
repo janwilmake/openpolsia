@@ -627,12 +627,8 @@ export async function sendNotice(
       ]
     };
     const key = `notice:${id}:${r.userId}`;
-    let res = await resendSend(env.RESEND_API_KEY, payload, key);
-    if (!res.ok && res.status === 429) {
-      const wait = res.retryAfter || 1;
-      await new Promise((ok) => setTimeout(ok, wait * 1000));
-      res = await resendSend(env.RESEND_API_KEY, payload, key);
-    }
+    // Resend's rate limit: once more after its Retry-After
+    const res = await resendSend(env.RESEND_API_KEY, payload, key, { retry429: 60 });
     if (!res.ok) {
       failed++;
       // A 4xx (not 409, an idempotency clash) means Resend didn't take it;

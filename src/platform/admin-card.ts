@@ -8,7 +8,7 @@
 // rel="noopener nofollow ugc", never fetched. Nothing in a URL but the id.
 import type { Brand } from "./brand";
 import { emailButton, emailLayout, MUTED_STYLE, type LaidOutHtml } from "./email-layout";
-import { sendOwnerEmail } from "./owner-alert";
+import { alertOwner } from "./owner-alert";
 import { reserveDailyLimit } from "./caps";
 import { escapeHtml as e, type Env } from "./types";
 
@@ -109,7 +109,7 @@ export async function sendAdminCard(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESE
     if (!env.ADMIN_EMAILS || !env.RESEND_API_KEY) return false;
     if (!(await reserveDailyLimit(env.DB, cap, ADMIN_CARDS_PER_DAY).catch(() => false))) return false;
     const card = adminCard(c);
-    return await sendOwnerEmail(env, subject ?? card.subject, card.html, { text: card.text, fromName: c.brand.name });
+    return await alertOwner(env, null, subject ?? card.subject, card.html, undefined, { text: card.text, fromName: c.brand.name });
   } catch (err) {
     console.error("admin card not sent", String((err as Error)?.message || err).slice(0, 120));
     return false;

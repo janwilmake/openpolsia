@@ -18,7 +18,7 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { sha256Hex } from "../../platform/encode";
 import { reserveDailyLimit } from "../../platform/caps";
-import { sendOwnerEmail } from "../../platform/owner-alert";
+import { alertOwner } from "../../platform/owner-alert";
 import { sendPlatformEmail } from "../email/mail";
 import { brandOf, type Brand } from "../../platform/brand";
 import { b64url } from "../../platform/encode";
@@ -274,8 +274,9 @@ export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESE
   const id = Number(r?.id);
   const matched = await campaignsForKeys(env.DB, keys, cache, hosts);
   if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
-    await sendOwnerEmail(
+    await alertOwner(
       env,
+      null,
       `DSA notice #${id}: ${kind === "ad" ? "an ad" : "a hosted page"}${csam ? " (CSAM)" : ""}`,
       `<p>${escapeHtml(urls.join(", "))}</p><p>${escapeHtml(why)}</p><p>From ${escapeHtml(name || "(anonymous)")} ${escapeHtml(email)}. Campaigns on these hosts: ${matched.length ? escapeHtml(matched.map((m) => m.id).join(", ")) : "none"}.</p><p>Decide within 24 hours (admin notice-decide {id: ${id}, decision: pause | upheld | rejected, note}); undecided, the campaigns are paused then if the notifier confirmed their address. A hosted page itself: decide by hand.</p>`
     ).catch(() => {});

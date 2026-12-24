@@ -13,6 +13,7 @@
 // Never logged: credentials, auth tokens, key secrets. Errors carry
 // Twilio's code and message only.
 import type { Env } from "../../platform/types";
+import { hmac } from "../../platform/hmac";
 
 export const TWILIO_HOSTS = {
   api: "https://api.twilio.com/2010-04-01",
@@ -133,10 +134,6 @@ export async function twilioList(creds: TwilioCreds, url: string, key: string, p
 
 // ---------- Webhook signatures (X-Twilio-Signature) ----------
 
-async function hmac(alg: "SHA-1" | "SHA-256", key: string, data: string): Promise<Uint8Array> {
-  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: alg }, false, ["sign"]);
-  return new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(data)));
-}
 const b64bytes = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 export const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
@@ -153,7 +150,7 @@ export function same(a: string, b: string): boolean {
  *  then value; base64. */
 export async function twilioSignature(authToken: string, url: string, params: [string, string][] = []): Promise<string> {
   const sorted = [...params].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-  return b64bytes(await hmac("SHA-1", authToken, url + sorted.map(([k, v]) => k + v).join("")));
+  return b64bytes(await hmac(authToken, url + sorted.map(([k, v]) => k + v).join(""), "SHA-1"));
 }
 
 /** The URL with and without the default port, as Twilio's own helpers try
@@ -196,11 +193,11 @@ export async function validTwilioRequest(authToken: string, url: string, signatu
 /** The per-app secret an app checks forwarded requests with (env.PHONE_SECRET):
  *  derived from the platform secret, so nothing is stored. */
 export async function appPhoneSecret(authSecret: string, companyId: string, app: string, env: string): Promise<string> {
-  return hex(await hmac("SHA-256", authSecret, `phone-hook\u0000${companyId}\u0000${app}\u0000${env}`));
+  return hex(await hmac(authSecret, `phone-hook\u0000${companyId}\u0000${app}\u0000${env}`));
 }
 
 /** The x-phone-signature header: t=<unix seconds>,v1=<hex HMAC-SHA256 of
  *  "<t>.<METHOD> <path and query>.<body>">. */
 export async function phoneHookSignature(secret: string, method: string, pathAndQuery: string, body: string, t = Math.floor(Date.now() / 1000)): Promise<string> {
-  return `t=${t},v1=${hex(await hmac("SHA-256", secret, `${t}.${method.toUpperCase()} ${pathAndQuery}.${body}`))}`;
+  return `t=${t},v1=${hex(await hmac(secret, `${t}.${method.toUpperCase()} ${pathAndQuery}.${body}`))}`;
 }

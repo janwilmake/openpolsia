@@ -85,6 +85,7 @@ import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
 import { meterPhoneUsage } from "../capabilities/phone/phone";
 import { lastReconciledAt, raiseAllowed } from "./usage";
 import { companyDo } from "./company-region";
+import { hmac } from "./hmac";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -97,9 +98,8 @@ type Actor = { userId: string; label: string };
 // --- small helpers ---
 const enc = new TextEncoder();
 const randomToken = (bytes: number) => b64url(crypto.getRandomValues(new Uint8Array(bytes)));
-async function hmac(secret: string, data: string) {
-  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(data))));
+async function mac(secret: string, data: string) {
+  return b64url(await hmac(secret, data));
 }
 const nowIso = () => new Date().toISOString();
 const notFound = () => new Response("Not found", { status: 404 });
@@ -131,12 +131,12 @@ export async function googleSession(db: D1Database, sessionId: string): Promise<
 /** The bearer token of a device login: derived from the device code and our
  *  secret, so the database never holds a usable token (only its hash). */
 async function deviceToken(env: Env, deviceCode: string) {
-  return "opa_" + (await hmac(env.BETTER_AUTH_SECRET, `admin-device-token|${deviceCode}`));
+  return "opa_" + (await mac(env.BETTER_AUTH_SECRET, `admin-device-token|${deviceCode}`));
 }
 
 async function stepupCookie(env: Env, userId: string) {
   const exp = Date.now() + STEPUP_MS;
-  const sig = await hmac(env.BETTER_AUTH_SECRET, `admin-stepup|${userId}|${exp}`);
+  const sig = await mac(env.BETTER_AUTH_SECRET, `admin-stepup|${userId}|${exp}`);
   return `${COOKIE}=${userId}.${exp}.${sig}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${STEPUP_MS / 1000}`;
 }
 
@@ -145,7 +145,7 @@ async function hasStepup(request: Request, env: Env, userId: string) {
   if (!m) return false;
   const [uid, exp, sig] = m[1].split(".");
   if (uid !== userId || !exp || Number(exp) < Date.now()) return false;
-  return sig === (await hmac(env.BETTER_AUTH_SECRET, `admin-stepup|${uid}|${exp}`));
+  return sig === (await mac(env.BETTER_AUTH_SECRET, `admin-stepup|${uid}|${exp}`));
 }
 
 /** Bearer token, or Google admin + passkey check. */

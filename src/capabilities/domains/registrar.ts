@@ -26,8 +26,9 @@ import type { Env } from "../../platform/types";
 import { alertOwner } from "../../platform/owner-alert";
 import { CNAME_TARGET } from "./domain-guide";
 import { ZONE_FAILED, ZONE_NEW, atOpenprovider, endingOf, openproviderConfigured, opCheck, opRegister, opRegistration, opRegistrations, opRegistrationStatus, opRenewalFee, opSetAutoRenew } from "./openprovider";
-
-const API = "https://api.cloudflare.com/client/v4";
+import { cfRequest, loggedPath, type ResultInfo } from "./cf-api";
+import { addRecord, deleteRecord, listAllRecords, patchRecord, type ZoneCall } from "./zone-records";
+export type { ResultInfo } from "./cf-api";
 
 /** Domains are sold to every company, and those bought are followed
  *  (renewals, status): the token and the registrar account are set. */
@@ -50,36 +51,22 @@ export interface CfAnswer<T> {
   info?: ResultInfo | null;
 }
 
-export interface ResultInfo {
-  page?: number;
-  per_page?: number;
-  count?: number;
-  total_count?: number;
-  total_pages?: number;
-  cursor?: string;
-  cursors?: { after?: string };
-}
-
 async function call<T>(env: Env, method: string, path: string, body?: unknown, waitMs?: number): Promise<CfAnswer<T>> {
-  try {
-    const res = await fetch(API + path, {
-      method,
-      ...(waitMs ? { signal: AbortSignal.timeout(waitMs) } : {}),
-      headers: { Authorization: `Bearer ${env.CF_REGISTRAR_TOKEN}`, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body)
-    });
-    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string; source?: { pointer?: string } }[]; result_info?: ResultInfo } | null;
-    if (!res.ok || !data?.success) {
-      const err = data?.errors?.[0];
-      console.log("cloudflare registrar api error", method, path.split("?")[0].replace(/[0-9a-f]{32}/g, ":id"), res.status, err?.code);
-      return { ok: false, status: res.status, result: (data?.result as T) ?? null, error: { code: err?.code, message: errorText(data?.errors, res.status) } };
-    }
-    return { ok: true, status: res.status, result: (data.result as T) ?? null, info: data.result_info ?? null };
-  } catch (e) {
-    console.log("cloudflare registrar request failed", method, String(e).slice(0, 120));
+  const r = await cfRequest<T>(`${env.CF_REGISTRAR_TOKEN}`, method, path, body, { timeoutMs: waitMs });
+  if (!r.reached) {
+    console.log("cloudflare registrar request failed", method, String(r.thrown).slice(0, 120));
     return { ok: false, status: 0, result: null, error: { message: "Couldn't reach Cloudflare." } };
   }
+  const data = r.data;
+  if (!r.ok) {
+    const err = data?.errors?.[0];
+    console.log("cloudflare registrar api error", method, loggedPath(path), r.status, err?.code);
+    return { ok: false, status: r.status, result: (data?.result as T) ?? null, error: { code: err?.code, message: errorText(data?.errors, r.status) } };
+  }
+  return { ok: true, status: r.status, result: (data!.result as T) ?? null, info: data!.result_info ?? null };
 }
+/** The registrar account's call, for zone-records.ts */
+const zoneCall = <T>(env: Env): ZoneCall<CfAnswer<T>> => (method, path, body) => call<T>(env, method, path, body);
 
 /** The registrar account: CF_REGISTRAR_ACCOUNT_ID, a separate account from
  *  the platform's (openpolsia.com and the Cloudflare for SaaS zone). Never
@@ -486,23 +473,17 @@ export async function deleteZone(env: Env, zoneId: string): Promise<CfAnswer<{ i
 
 /** Every record of a zone (pages of 100, at most 50). */
 export async function listDns(env: Env, zoneId: string): Promise<CfAnswer<DnsRecord[]>> {
-  const all: DnsRecord[] = [];
-  for (let page = 1; page <= 50; page++) {
-    const r = await call<DnsRecord[]>(env, "GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?per_page=100&page=${page}`);
-    if (!r.ok) return r;
-    all.push(...(r.result || []));
-    if (!r.info?.total_pages || page >= r.info.total_pages || !(r.result || []).length) break;
-  }
-  return { ok: true, status: 200, result: all };
+  const r = await listAllRecords<DnsRecord, CfAnswer<DnsRecord[]>>(zoneCall<DnsRecord[]>(env), zoneId);
+  return r.ok ? { ok: true, status: 200, result: r.records } : r.refused;
 }
 
 export async function addDns(env: Env, zoneId: string, rec: Omit<DnsRecord, "id"> & { data?: unknown }): Promise<CfAnswer<DnsRecord>> {
-  return call(env, "POST", `/zones/${encodeURIComponent(zoneId)}/dns_records`, rec);
+  return addRecord(zoneCall<DnsRecord>(env), zoneId, rec);
 }
 
 /** PATCH a record: only the fields given change. */
 export async function updateDns(env: Env, zoneId: string, id: string, rec: Partial<Omit<DnsRecord, "id">>): Promise<CfAnswer<DnsRecord>> {
-  return call(env, "PATCH", `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`, rec);
+  return patchRecord(zoneCall<DnsRecord>(env), zoneId, id, rec);
 }
 
 // ---------- Another Cloudflare account (the DNS copy before a move) ----------
@@ -511,16 +492,12 @@ export async function updateDns(env: Env, zoneId: string, id: string, rec: Parti
  *  (domain-admin.ts copyDns). The token is never stored, logged or put in
  *  an error: failures say only the status. */
 export async function sourceCall<T>(token: string, path: string): Promise<CfAnswer<T>> {
-  try {
-    const res = await fetch(API + path, { headers: { Authorization: `Bearer ${token}` } });
-    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; result_info?: ResultInfo; errors?: { code?: number; message?: string }[] } | null;
-    if (!res.ok || !data?.success) return { ok: false, status: res.status, result: null, error: { code: data?.errors?.[0]?.code, message: `Cloudflare answered ${res.status} for the source account` } };
-    return { ok: true, status: res.status, result: (data.result as T) ?? null, info: data.result_info ?? null };
-  } catch {
-    return { ok: false, status: 0, result: null, error: { message: "Couldn't reach Cloudflare." } };
-  }
+  const r = await cfRequest<T>(token, "GET", path, undefined, { json: false });
+  if (!r.reached) return { ok: false, status: 0, result: null, error: { message: "Couldn't reach Cloudflare." } };
+  if (!r.ok) return { ok: false, status: r.status, result: null, error: { code: r.data?.errors?.[0]?.code, message: `Cloudflare answered ${r.status} for the source account` } };
+  return { ok: true, status: r.status, result: (r.data!.result as T) ?? null, info: r.data!.result_info ?? null };
 }
 
 export async function deleteDns(env: Env, zoneId: string, id: string): Promise<CfAnswer<{ id: string }>> {
-  return call(env, "DELETE", `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`);
+  return deleteRecord(zoneCall<{ id: string }>(env), zoneId, id);
 }

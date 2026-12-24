@@ -6,14 +6,14 @@
 import { brandOfHost, type Brand } from "./brand";
 import { b64url, timingSafeEqual } from "./encode";
 import { escapeHtml } from "./types";
+import { hmac } from "./hmac";
 import type { Env } from "./types";
 
 /** The stop link: /weekly-review/stop/<user id>.<signature> */
 export const STOP_PATH = "/weekly-review/stop/";
 
 async function stopSignature(secret: string, userId: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("weekly-review-stop:" + userId))));
+  return b64url(await hmac(secret, "weekly-review-stop:" + userId));
 }
 
 /** The founder's stop link, on the brand's site. */

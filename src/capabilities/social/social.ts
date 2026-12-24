@@ -61,6 +61,11 @@
 //   chain on X, Bluesky and Threads, a comment on LinkedIn; each post's
 //   ref (an id, a urn, Bluesky's at-uri and cid) is kept on the card for
 //   the replies, deleting and the numbers (social-posts.ts).
+// - How each network posts, takes the thread and checks a card before it
+//   posts is its adapter (post-adapters.ts, listed in post-adapters-all.ts):
+//   LinkedIn's in social-linkedin.ts, X's in social-x.ts, Bluesky's in
+//   social-bluesky.ts, TikTok's in social-tiktok.ts, the rest in their
+//   modules below. Here: the accounts, their tokens, the day's limits.
 // - Meta's networks (Threads, Instagram, a Facebook Page) are in
 //   social-meta.ts: their sign-in, tokens, posting with media (a card's
 //   payload.media) and Meta's deauthorize and data deletion callbacks.
@@ -93,7 +98,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type ReplyMode, type TikTokPrivacy } from "../../platform/cards";
+import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, wrapUntrusted, type PostPublisher, type ReplyMode } from "../../platform/cards";
 import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
 import { companyTier } from "../../platform/plan";
 import { siteBrandOf } from "../../platform/brand";
@@ -111,16 +116,12 @@ import {
   isMetaNetwork,
   metaInboxHint,
   metaAvailable,
-  metaPostProblem,
   metaProfileOf,
-  metaTooLong,
-  metaReply,
-  publishMeta,
   revokeMeta,
   type DocLookup,
   type MetaNetwork
 } from "./social-meta";
-import { mastodonPostProblem, mastodonProfileOf, mastodonReply, mastodonTooLong, publishMastodon, revokeMastodon } from "./social-mastodon";
+import { mastodonProfileOf, revokeMastodon } from "./social-mastodon";
 import {
   MORE_ASK,
   MORE_CONNECT_HOW,
@@ -131,10 +132,8 @@ import {
   MORE_POSTS_PER_DAY,
   isMoreNetwork,
   moreAvailable,
-  morePostProblem,
   moreProfileOf,
   moreRefresh,
-  publishMore,
   revokeMore,
   revokeMoreUnstored,
   type MoreNetwork
@@ -143,22 +142,16 @@ import { telegramDropWebhook } from "./social-telegram";
 import { forgetSocialAccountData, queueSocialForget, queueSocialForgets } from "./social-retention";
 import type { AccountsGone } from "./account-cards";
 import { forgetPostRule } from "./post-rule";
-import { USABLE_SCOPES, companiesOf, companiesUsing, personalScope, recordPersonalPost, usedIn, userOfScope, whose } from "./personal";
+import { USABLE_SCOPES, companiesOf, companiesUsing, personalScope, recordPersonalPost, userOfScope, whose } from "./personal";
 import { approvedMedia } from "./approved-media";
 import { GBP_NOT_AVAILABLE } from "./social-gbp";
 import { xchatConfig } from "./xchat-config";
-import {
-  X_MEDIA_RECONNECT,
-  altOf,
-  blueskyEmbed,
-  imagePostProblem,
-  isImageNetwork,
-  linkedInContent,
-  readImages,
-  uploadBlueskyImage,
-  uploadLinkedInImage,
-  uploadXImage
-} from "./social-images";
+import { X_MEDIA_RECONNECT, imagePostProblem, isImageNetwork } from "./social-images";
+import { mediaOf } from "./social-http";
+import { tooLongLine, type PostCheck } from "./post-adapters";
+import { postAdapter } from "./post-adapters-all";
+import { xMediaAllowed } from "./social-x";
+import { creatorInfo } from "./social-tiktok";
 import {
   UNIPILE_LABEL,
   disconnectCompanyUnipile,
@@ -173,6 +166,11 @@ import {
   unipilePublish
 } from "./unipile";
 import { companyDo } from "../../platform/company-region";
+// What the networks' posting modules have that was here (the tests read it from social.ts)
+export { xLength } from "./social-x";
+export { linkedInText } from "./social-linkedin";
+export { blueskyFacets } from "./social-bluesky";
+export { TIKTOK_CHUNK_BYTES, mp4Seconds, tiktokChunks, tiktokTiming } from "./social-tiktok";
 
 export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon", ...MORE_NETWORKS] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
@@ -506,10 +504,10 @@ export interface Profile {
   ownerId?: string;
 }
 export const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
-const TIKTOK_HANDLE = /^[A-Za-z0-9_.]{1,24}$/;
+export const TIKTOK_HANDLE = /^[A-Za-z0-9_.]{1,24}$/;
 const TIKTOK_OPEN_ID = /^[A-Za-z0-9_.:-]{1,100}$/;
 const BSKY_HANDLE = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
-const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
+export const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
 
 /** Who the token is, at the network (a LinkedIn company page: linkedInPages). */
 export async function fetchProfile(network: Exclude<OAuthNetwork, "linkedin_page">, access: string): Promise<Profile | { error: string }> {
@@ -542,7 +540,7 @@ export interface LinkedInPage {
   /** Its name on LinkedIn (outside text) */
   name: string;
 }
-const liHeaders = (env: Partial<Env>, token: string) => ({
+export const liHeaders = (env: Partial<Env>, token: string) => ({
   Authorization: `Bearer ${token}`,
   Accept: "application/json",
   "LinkedIn-Version": env.LINKEDIN_API_VERSION || LINKEDIN.version,
@@ -632,7 +630,7 @@ export async function saveAccount(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean; /** The user who signed in themselves (not an invite's or a social link's contributor) */ connectedBy?: string; /** The key a new row gets (takeOverProfiles) */ key?: string }
+  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean; /** The user who signed in themselves (not an invite's or a social link's contributor) */ connectedBy?: string }
 ): Promise<{ key: string; replaced: boolean; again: boolean } | { error: string; keep?: string[] }> {
   const owner: AccountOwner = a.owner || { kind: "founder" };
   const secret = env.BETTER_AUTH_SECRET;
@@ -683,7 +681,7 @@ export async function saveAccount(
     owner_email: colleague ? colleague.email : null,
     email_verified_at: colleague && colleague.email ? (colleague.emailVerifiedAt ?? null) : null,
     invite_id: colleague ? colleague.inviteId : null,
-    ...(owner.kind === "user" && !old ? { account_key: a.key ?? (await freshAccountKey(env.DB)) } : {})
+    ...(owner.kind === "user" && !old ? { account_key: await freshAccountKey(env.DB) } : {})
   };
   const cols = Object.keys(fields) as (keyof typeof fields)[];
   let key: string;
@@ -1205,61 +1203,13 @@ export async function blueskyLogin(handleIn: string, password: string): Promise<
   return { profile: { id: where.did, handle: s.handle || handle }, pds: where.pds };
 }
 
-// ---------- Posting ----------
+// ---------- Posting (each network's own: post-adapters.ts) ----------
 
-/** X's length: links count 23, most scripts 1 per character, the rest 2. */
-export function xLength(text: string): number {
-  let n = 0;
-  const rest = text.normalize("NFC").replace(/https?:\/\/[^\s]+/gi, () => {
-    n += 23;
-    return "";
-  });
-  for (const ch of rest) {
-    const c = ch.codePointAt(0)!;
-    n += c <= 4351 || (c >= 8192 && c <= 8205) || (c >= 8208 && c <= 8223) || (c >= 8242 && c <= 8247) ? 1 : 2;
-  }
-  return n;
-}
-function graphemes(text: string): number {
-  try {
-    return [...new Intl.Segmenter().segment(text)].length;
-  } catch {
-    return [...text].length;
-  }
-}
-/** X's length for everyone, and for an account with X Premium (any paid plan) */
-const X_MAX = 280;
-const X_PREMIUM_MAX = 25_000;
-/** Why a text can't be posted on a network as it is, or null. xMax: this X account's own limit (xMaxOf). */
-export function postTooLong(network: SocialNetwork, text: string, xMax = X_MAX): string | null {
-  if (isMetaNetwork(network)) return metaTooLong(network, text);
-  // Mastodon's default (500); the server's own limit: mastodonPostProblem
-  if (network === "mastodon") return mastodonTooLong(text);
-  const [n, max, unit] =
-    network === "x"
-      ? [xLength(text), xMax, "characters (a link counts 23)"]
-      : network === "bluesky"
-        ? [graphemes(text), 300, "characters"]
-        : // TikTok's caption: 2,200 UTF-16 units
-          [text.length, network === "tiktok" ? 2200 : 3000, "characters"]; // LinkedIn (profile and page): 3,000
-  return n > max ? `Too long for ${NETWORK_LABEL[network]}: ${n} of ${max} ${unit}. Shorten the text (decideApproval text) and approve again.` : null;
-}
-
-/** LinkedIn's "little text": its reserved characters escaped, or the post is cut. */
-export function linkedInText(text: string): string {
-  return text.replace(/[\\|{}@\[\]()<>#*_~]/g, (c) => "\\" + c);
-}
-
-/** Bluesky's link facets (byte offsets in UTF-8), so links are clickable. */
-export function blueskyFacets(text: string): unknown[] {
-  const enc = new TextEncoder();
-  const out: unknown[] = [];
-  for (const m of text.matchAll(/https?:\/\/[^\s<>"')\]]+/gi)) {
-    const uri = m[0].replace(/[.,!?;:]+$/, "");
-    const start = enc.encode(text.slice(0, m.index)).byteLength;
-    out.push({ index: { byteStart: start, byteEnd: start + enc.encode(uri).byteLength }, features: [{ $type: "app.bsky.richtext.facet#link", uri }] });
-  }
-  return out;
+/** Why a text can't be posted on a network as it is, or null. xMax: an X account's own limit. */
+export function postTooLong(network: SocialNetwork, text: string, xMax?: number): string | null {
+  const own = postAdapter(network)?.tooLong;
+  // LinkedIn (profile and page) and the rest: 3,000
+  return own ? own(text, xMax) : tooLongLine(NETWORK_LABEL[network], text.length, 3000, "characters");
 }
 
 export type Posted = { url: string; id?: string; ref?: string; note?: string } | { error: string };
@@ -1385,474 +1335,6 @@ async function renewedElsewhere(db: D1Database, row: AccountRow): Promise<Accoun
   return null;
 }
 
-/** A post card's images for X, Bluesky or LinkedIn (social-images.ts) */
-interface PostImages {
-  paths: string[];
-  alt: string[];
-  docs?: DocLookup;
-}
-
-/** A post on the member's profile (linkedin) or as the organization
- *  (linkedin_page); images through LinkedIn's Images API first. */
-async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = false, media?: PostImages): Promise<Posted> {
-  const network = row.network as LinkedInNetwork;
-  const author = network === "linkedin_page" ? (/^\d{1,30}$/.test(row.account_id) ? `urn:li:organization:${row.account_id}` : "") : `urn:li:person:${row.account_id}`;
-  if (!author) return { error: reconnectLine(network) };
-  const imgs = media?.paths.length ? await readImages(env, usedIn(row), network, media.paths, media.alt, media.docs) : [];
-  if ("error" in imgs) return imgs;
-  const token = await accessToken(env, row, retried);
-  if (typeof token !== "string") return token;
-  const uploaded: { urn: string; alt: string }[] = [];
-  for (const img of imgs) {
-    const u = await uploadLinkedInImage(liHeaders(env, token), author, img);
-    if ("status" in u) {
-      if (u.status === 401 && !retried && row.refresh_enc) return postLinkedIn(env, row, text, true, media);
-      if (u.status === 401) {
-        await markReconnect(env.DB, row);
-        return { error: reconnectLine(network) };
-      }
-      console.log("linkedin image upload failed", network, u.status);
-      return { error: `${NETWORK_LABEL[network]} didn't take the image ${img.name} (${u.status || "no answer"}): nothing was posted there. Approve again to retry.` };
-    }
-    uploaded.push({ urn: u.urn, alt: img.alt });
-  }
-  const r = await call(LINKEDIN.posts, {
-    method: "POST",
-    headers: { ...liHeaders(env, token), "Content-Type": "application/json" },
-    body: JSON.stringify({
-      author,
-      commentary: linkedInText(text),
-      visibility: "PUBLIC",
-      distribution: { feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: [] },
-      ...(uploaded.length ? { content: linkedInContent(uploaded) } : {}),
-      lifecycleState: "PUBLISHED",
-      isReshareDisabledByAuthor: false
-    })
-  });
-  if (r.status === 401 && !retried && row.refresh_enc) return postLinkedIn(env, row, text, true, media);
-  if (r.status === 401) {
-    await markReconnect(env.DB, row);
-    return { error: reconnectLine(network) };
-  }
-  const urn = r.headers?.get("x-restli-id") || "";
-  if (r.status !== 201 || !/^urn:li:(share|ugcPost):\d{1,30}$/.test(urn)) {
-    console.log("linkedin post failed", network, r.status);
-    return { error: refused(network, r.status === 201 ? 0 : r.status) };
-  }
-  return { url: `https://www.linkedin.com/feed/update/${urn}/`, ref: urn };
-}
-
-/** X knows the connection may upload media (media.write); a connection
- *  whose grant wasn't stored: tried */
-const xMediaAllowed = (row: Pick<AccountRow, "scopes">) => !row.scopes || hasScope(row, "media.write");
-
-/** How long a post this X account may write: asked at X (subscription_type of
- *  the signed-in account) only for a text over 280, each time, so a plan that
- *  ended counts at once. No answer: 280. */
-async function xMaxOf(env: Env, row: AccountRow, retried = false): Promise<number> {
-  const token = await accessToken(env, row, retried);
-  if (typeof token !== "string") return X_MAX;
-  const r = await call(`${X_API.me}?user.fields=subscription_type`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
-  if (r.status === 401 && !retried) return xMaxOf(env, row, true);
-  const plan = r.status === 200 ? r.json?.data?.subscription_type : null;
-  return typeof plan === "string" && plan && plan.toLowerCase() !== "none" ? X_PREMIUM_MAX : X_MAX;
-}
-
-async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string, media?: PostImages): Promise<Posted> {
-  if (media?.paths.length && !xMediaAllowed(row)) return { error: X_MEDIA_RECONNECT };
-  const imgs = media?.paths.length ? await readImages(env, usedIn(row), "x", media.paths, media.alt, media.docs) : [];
-  if ("error" in imgs) return imgs;
-  const token = await accessToken(env, row, retried);
-  if (typeof token !== "string") return token;
-  const ids: string[] = [];
-  for (const img of imgs) {
-    const u = await uploadXImage(token, img);
-    if ("status" in u) {
-      if (u.status === 401 && !retried) return postX(env, row, text, true, replyTo, media);
-      if (u.status === 401) {
-        await markReconnect(env.DB, row);
-        return { error: reconnectLine("x") };
-      }
-      // No media permission on this token (a connection whose grant wasn't stored, from before media.write)
-      if (u.status === 403 && !hasScope(row, "media.write")) return { error: X_MEDIA_RECONNECT };
-      console.log("x media upload failed", u.what, u.status);
-      return { error: `X didn't take the image ${img.name} (${u.status || "no answer"}): nothing was posted there. Check its format and size, then approve again.` };
-    }
-    ids.push(u.id);
-  }
-  const r = await call(X_API.tweets, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ text, ...(ids.length ? { media: { media_ids: ids } } : {}), ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo } } : {}) })
-  });
-  if (r.status === 401 && !retried) return postX(env, row, text, true, replyTo, media);
-  if (r.status === 401) {
-    await markReconnect(env.DB, row);
-    return { error: reconnectLine("x") };
-  }
-  const id = r.json?.data?.id;
-  if (r.status !== 201 || typeof id !== "string" || !/^\d{1,25}$/.test(id)) {
-    console.log("x post failed", r.status);
-    return { error: refused("x", r.status === 201 ? 0 : r.status) };
-  }
-  return { url: row.handle && X_HANDLE.test(row.handle) ? `https://x.com/${row.handle}/status/${id}` : `https://x.com/i/status/${id}`, ref: id };
-}
-
-/** A Bluesky post's ref: its at-uri and cid (a reply names both, of its root and of its parent) */
-export const blueskyRef = (uri: string, cid: string) => `${uri} ${cid}`;
-export function blueskyRefOf(ref: string): { uri: string; cid: string } | null {
-  const [uri, cid] = ref.split(" ");
-  return /^at:\/\/did:[a-z0-9:._-]{1,200}\/app\.bsky\.feed\.post\/[A-Za-z0-9._~:-]{1,512}$/.test(uri || "") && /^[a-z0-9]{8,200}$/.test(cid || "") ? { uri, cid } : null;
-}
-
-/** A reply on Bluesky from the account (the social inbox: inbox-bluesky.ts):
- *  chain is [the thread's root ref, the parent's ref] (blueskyRef). */
-export const blueskyReplyPost = (env: Env, row: AccountRow, text: string, chain: string[]) => postBluesky(env, row, text, chain);
-/** A reply on X from the account (the social inbox: inbox-x.ts). The
- *  caller took the x_post cap's place. */
-export const xReplyPost = (env: Env, row: AccountRow, text: string, replyTo: string) => postX(env, row, text, false, replyTo);
-
-async function postBluesky(env: Env, row: AccountRow, text: string, chain?: string[], media?: PostImages): Promise<Posted> {
-  const imgs = media?.paths.length ? await readImages(env, usedIn(row), "bluesky", media.paths, media.alt, media.docs) : [];
-  if ("error" in imgs) return imgs;
-  const password = await open(env.BETTER_AUTH_SECRET, row.company_id, tokenName("bluesky", "token"), row.token_enc);
-  const pds = publicHttpsOrigin(row.pds);
-  if (!password || !pds) return { error: reconnectLine("bluesky") };
-  const s = await blueskySession(pds, row.account_id, password);
-  if ("error" in s) {
-    if (s.status === 401) {
-      await markReconnect(env.DB, row);
-      return { error: `Bluesky refused the app password (revoked?): the founder connects it again (connectSocial), then approves again.` };
-    }
-    return { error: refused("bluesky", s.status) };
-  }
-  const facets = blueskyFacets(text);
-  // A reply: the thread's root and the post before it
-  const root = chain?.length ? blueskyRefOf(chain[0]) : null;
-  const parent = chain?.length ? blueskyRefOf(chain[chain.length - 1]) : null;
-  if (chain?.length && (!root || !parent)) return { error: "Bluesky: the post this replies to isn't known." };
-  const reply = root && parent ? { root, parent } : null;
-  const blobs: { blob: Record<string, unknown>; alt: string }[] = [];
-  for (const img of imgs) {
-    const b = await uploadBlueskyImage(pds, s.accessJwt, img);
-    if ("status" in b) {
-      console.log("bluesky image upload failed", b.status);
-      return { error: b.status === 413 ? `Bluesky refused ${img.name} as too large (413): use an image under 1 MB.` : `Bluesky didn't take the image ${img.name} (${b.status || "no answer"}): nothing was posted there. Approve again to retry.` };
-    }
-    blobs.push({ blob: b.blob, alt: img.alt });
-  }
-  const r = await call(`${pds}/xrpc/com.atproto.repo.createRecord`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${s.accessJwt}`, "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      repo: row.account_id,
-      collection: "app.bsky.feed.post",
-      record: {
-        $type: "app.bsky.feed.post",
-        text,
-        createdAt: new Date().toISOString(),
-        ...(facets.length ? { facets } : {}),
-        ...(reply ? { reply } : {}),
-        ...(blobs.length ? { embed: blueskyEmbed(blobs) } : {})
-      }
-    })
-  });
-  const uri = String(r.json?.uri || "");
-  const rkey = uri.startsWith(`at://${row.account_id}/app.bsky.feed.post/`) ? uri.split("/").pop() || "" : "";
-  if (r.status !== 200 || !/^[A-Za-z0-9._~:-]{1,512}$/.test(rkey)) {
-    console.log("bluesky post failed", r.status);
-    return { error: refused("bluesky", r.status === 200 ? 0 : r.status) };
-  }
-  const who = s.handle || (row.handle && blueskyHandle(row.handle)) || row.account_id;
-  const cid = typeof r.json?.cid === "string" && /^[a-z0-9]{8,200}$/.test(r.json.cid) ? r.json.cid : "";
-  return { url: `https://bsky.app/profile/${who}/post/${rkey}`, ...(cid ? { ref: blueskyRef(uri, cid) } : {}) };
-}
-
-// ---------- TikTok ----------
-
-export interface CreatorInfo {
-  username?: string;
-  /** TikTok's display name (outside text) */
-  nickname?: string;
-  /** Who can see a post: this account's own options (a private account
-   *  has followers instead of everyone) */
-  privacy: TikTokPrivacy[];
-  commentDisabled: boolean;
-  duetDisabled: boolean;
-  stitchDisabled: boolean;
-  maxSeconds: number | null;
-}
-type TikTokFailure = { error: string; code: string; status: number };
-
-/** TikTok's error code (its own enum), or "": never shown as such. */
-function tiktokCode(r: Answer): string {
-  const c = r.json?.error?.code;
-  return typeof c === "string" && /^[a-z_]{1,80}$/.test(c) ? c : "";
-}
-const tiktokJson = (token: string) => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=UTF-8" });
-
-/** Why TikTok refused, in our own words (never TikTok's message). */
-function tiktokRefused(code: string, status: number): string {
-  switch (code) {
-    case "unaudited_client_can_only_post_to_private_accounts":
-      return 'TikTok takes only private posts from our app until it has reviewed it: the TikTok account must be private (TikTok: Settings and privacy → Privacy → Private account) and the post only for the account (decideApproval tiktok.privacy_level "SELF_ONLY"). Then approve again.';
-    case "privacy_level_option_mismatch":
-      return "TikTok doesn't offer this audience for this account: the founder picks one of the options socialMedia accounts shows for TikTok (decideApproval tiktok.privacy_level), then approves again.";
-    case "spam_risk_too_many_posts":
-      return "This TikTok account reached TikTok's own limit of posts for today (about 15, across every app). Approve again tomorrow.";
-    case "spam_risk_user_banned_from_posting":
-      return "TikTok doesn't let this account post right now: the founder checks the account in TikTok.";
-    case "reached_active_user_cap":
-      return "TikTok's daily limit of accounts posting through our app is reached. Approve again tomorrow.";
-    case "scope_not_authorized":
-    case "scope_permission_missed":
-      return "The TikTok connection may not post videos: the founder connects it again (connectSocial) and leaves posting on.";
-    case "rate_limit_exceeded":
-      return "TikTok is limiting requests right now (429). Approve again in a minute.";
-    case "invalid_param":
-    case "invalid_params":
-      return "TikTok refused the post's settings or video (400): check them and approve again.";
-  }
-  return refused("tiktok", status);
-}
-
-/** TikTok's creator info: what this account may post now (asked right
- *  before every post, as TikTok requires). */
-export async function creatorInfo(token: string): Promise<CreatorInfo | TikTokFailure> {
-  const r = await call(TIKTOK.creatorInfo, { method: "POST", headers: tiktokJson(token) });
-  const code = tiktokCode(r);
-  const d = r.json?.data;
-  if (r.status !== 200 || code !== "ok" || !d || typeof d !== "object") return { error: tiktokRefused(code, r.status), code, status: r.status };
-  const options = Array.isArray(d.privacy_level_options) ? d.privacy_level_options.map(String) : [];
-  return {
-    username: typeof d.creator_username === "string" && TIKTOK_HANDLE.test(d.creator_username) ? d.creator_username : undefined,
-    nickname: cleanName(d.creator_nickname),
-    privacy: (Object.keys(TIKTOK_PRIVACY_LABEL) as TikTokPrivacy[]).filter((p) => options.includes(p)),
-    commentDisabled: d.comment_disabled === true,
-    duetDisabled: d.duet_disabled === true,
-    stitchDisabled: d.stitch_disabled === true,
-    maxSeconds: Number.isInteger(d.max_video_post_duration_sec) && d.max_video_post_duration_sec > 0 ? d.max_video_post_duration_sec : null
-  };
-}
-
-/** The video formats TikTok takes, by content type or extension */
-const TIKTOK_VIDEO: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm" };
-const MB = 1024 * 1024;
-/** Chunks of 10 MB (TikTok: 5 to 64 MB each, the last up to 128 MB; a
- *  video under the chunk size goes in one) */
-export const TIKTOK_CHUNK_BYTES = 10 * MB;
-export function tiktokChunks(size: number): { chunkSize: number; count: number } {
-  const chunkSize = size < TIKTOK_CHUNK_BYTES ? size : TIKTOK_CHUNK_BYTES;
-  return { chunkSize, count: Math.max(1, Math.floor(size / chunkSize)) };
-}
-/** Waits between status checks: about 25 seconds in all, so the founder's approval doesn't hang (TikTok processes up to 512 MB in under 30; it allows 30 checks a minute) */
-export const tiktokTiming = { pollMs: [2000, 3000, 5000, 5000, 10_000] };
-
-
-interface Video {
-  size: number;
-  type: string;
-  seconds: number | null;
-  read(offset: number, length: number): Promise<Uint8Array<ArrayBuffer>>;
-}
-
-/** The card's video: a company file (or an app's, apps/<app>/<env>/...). */
-async function tiktokVideo(env: Env, companyId: string, path: string): Promise<Video | { error: string }> {
-  const t = parseFilesTarget("/" + path.split("/").map(encodeURIComponent).join("/"));
-  if ("error" in t || t.folder) return { error: "payload.video isn't a file's path (listFiles gives them, e.g. videos/launch.mp4)." };
-  if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
-  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env, companyId), scope: t.scope });
-  try {
-    const info = await files.head(t.path);
-    if (!info) return { error: `There is no file ${path} (listFiles shows the company's files).` };
-    const ext = (t.path.match(/\.([a-z0-9]{2,5})$/i)?.[1] || "").toLowerCase();
-    const type = Object.values(TIKTOK_VIDEO).includes(info.contentType) ? info.contentType : TIKTOK_VIDEO[ext];
-    if (!type) return { error: "TikTok takes MP4, MOV or WebM videos: payload.video is another kind of file." };
-    if (!info.size) return { error: "The video is empty." };
-    const read = async (offset: number, length: number) => {
-      const f = await files.get(t.path, { range: { offset, length } });
-      if (!f) throw new FilesError(404, `The file ${path} is gone.`);
-      return new Uint8Array(await new Response(f.body).arrayBuffer());
-    };
-    const seconds = type === "video/webm" ? null : await mp4Seconds(read, info.size).catch(() => null);
-    return { size: info.size, type, seconds, read };
-  } catch (e) {
-    if (e instanceof FilesError) return { error: e.message };
-    throw e;
-  }
-}
-
-/** An MP4 or MOV's length in seconds (its movie header), or null: the
- *  top-level boxes are walked with small range reads, to the moov box. */
-export async function mp4Seconds(read: (offset: number, length: number) => Promise<Uint8Array>, size: number): Promise<number | null> {
-  let off = 0;
-  for (let i = 0; i < 32 && off + 8 <= size; i++) {
-    const h = await read(off, Math.min(16, size - off));
-    const box = boxAt(h, 0, size - off);
-    if (!box) return null;
-    if (box.type === "moov") {
-      const m = await read(off + box.head, Math.min(box.len - box.head, 4 * MB));
-      for (let p = 0, j = 0; p + 8 <= m.byteLength && j < 64; j++) {
-        const b = boxAt(m, p, m.byteLength - p);
-        if (!b) return null;
-        if (b.type === "mvhd") {
-          const v = new DataView(m.buffer, m.byteOffset, m.byteLength);
-          const s = p + b.head;
-          const [scale, dur] = m[s] === 1 ? (s + 32 <= m.byteLength ? [v.getUint32(s + 20), Number(v.getBigUint64(s + 24))] : [0, 0]) : s + 20 <= m.byteLength ? [v.getUint32(s + 12), v.getUint32(s + 16)] : [0, 0];
-          return scale ? dur / scale : null;
-        }
-        p += b.len;
-      }
-      return null;
-    }
-    off += box.len;
-  }
-  return null;
-}
-/** An ISO box header at p: its type, whole length and header length. */
-function boxAt(b: Uint8Array, p: number, rest: number): { type: string; len: number; head: number } | null {
-  if (p + 8 > b.byteLength) return null;
-  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  let len = v.getUint32(p);
-  let head = 8;
-  if (len === 1) {
-    if (p + 16 > b.byteLength) return null;
-    len = Number(v.getBigUint64(p + 8));
-    head = 16;
-  } else if (len === 0) len = rest;
-  if (len < head) return null;
-  return { type: String.fromCharCode(b[p + 4], b[p + 5], b[p + 6], b[p + 7]), len, head };
-}
-
-const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
-
-/** Why a TikTok post failed after the upload (its fail_reason), in our words */
-function tiktokFailed(reason: string): string {
-  const why: Record<string, string> = {
-    file_format_check_failed: "TikTok couldn't read the video's format (MP4 with H.264 works best)",
-    duration_check_failed: "the video is too long or too short for this TikTok account",
-    frame_rate_check_failed: "TikTok takes 23 to 60 frames a second",
-    picture_size_check_failed: "TikTok takes 360 to 4,096 pixels on each side",
-    spam_risk_too_many_posts: "the account reached TikTok's own limit of posts for today",
-    spam_risk_user_banned_from_posting: "TikTok doesn't let this account post right now",
-    spam_risk_text: "TikTok refused the caption",
-    spam_risk: "TikTok refused the post",
-    internal: "TikTok had a problem on its side",
-    auth_removed: "the founder removed our access in TikTok"
-  };
-  return `TikTok didn't publish the video: ${why[reason] || "it failed at TikTok"}. Approve again to retry.`;
-}
-
-/** Post the card's video on TikTok: creator info, the founder's settings
- *  checked against it, the upload in chunks, then the status until it is
- *  published (or still processing after about 25 seconds: the publish id and a note). */
-async function postTikTok(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, retried = false): Promise<Posted> {
-  const missing = tiktokMissing(payload);
-  if (missing) return { error: missing };
-  const t = tiktokSettingsOf(payload.tiktok);
-  const level = t.privacy_level!;
-  const token = await accessToken(env, row, retried);
-  if (typeof token !== "string") return token;
-  const ci = await creatorInfo(token);
-  if ("error" in ci) {
-    if (ci.status === 401 && ci.code === "access_token_invalid") {
-      if (!retried && row.refresh_enc) return postTikTok(env, row, text, payload, true);
-      await markReconnect(env.DB, row);
-      return { error: reconnectLine("tiktok") };
-    }
-    return { error: ci.error };
-  }
-  const label = (p: TikTokPrivacy) => TIKTOK_PRIVACY_LABEL[p];
-  if (!ci.privacy.includes(level)) {
-    return {
-      error: `This TikTok account offers ${ci.privacy.map((p) => `${p} (${label(p)})`).join(", ") || "no audience right now"}, not ${level}: the founder picks one (decideApproval tiktok.privacy_level), then approves again.`
-    };
-  }
-  const video = await tiktokVideo(env, usedIn(row), String(payload.video));
-  if ("error" in video) return video;
-  if (ci.maxSeconds && video.seconds && video.seconds > ci.maxSeconds + 0.5) {
-    return { error: `The video is ${Math.round(video.seconds)} seconds; this TikTok account posts up to ${ci.maxSeconds}. Use a shorter video, then approve again.` };
-  }
-  const { chunkSize, count } = tiktokChunks(video.size);
-  const init = await call(TIKTOK.init, {
-    method: "POST",
-    headers: tiktokJson(token),
-    body: JSON.stringify({
-      post_info: {
-        title: text,
-        privacy_level: level,
-        // On only where the founder turned it on and the account allows it
-        disable_comment: !t.allow_comment || ci.commentDisabled,
-        disable_duet: !t.allow_duet || ci.duetDisabled,
-        disable_stitch: !t.allow_stitch || ci.stitchDisabled,
-        brand_content_toggle: t.brand_content,
-        brand_organic_toggle: t.brand_organic,
-        ...(t.is_aigc ? { is_aigc: true } : {})
-      },
-      source_info: { source: "FILE_UPLOAD", video_size: video.size, chunk_size: chunkSize, total_chunk_count: count }
-    })
-  });
-  const initCode = tiktokCode(init);
-  if (init.status === 401 && initCode === "access_token_invalid") {
-    await markReconnect(env.DB, row);
-    return { error: reconnectLine("tiktok") };
-  }
-  const publishId = init.json?.data?.publish_id;
-  const uploadUrl = String(init.json?.data?.upload_url || "");
-  let uploadHost = "";
-  try {
-    const u = new URL(uploadUrl);
-    if (u.protocol === "https:" && !u.port && /(^|\.)tiktokapis\.com$/.test(u.hostname)) uploadHost = u.hostname;
-  } catch {}
-  if (init.status !== 200 || initCode !== "ok" || typeof publishId !== "string" || !/^[A-Za-z0-9_.~:-]{1,64}$/.test(publishId) || !uploadHost) {
-    console.log("tiktok init failed", init.status, initCode);
-    return { error: tiktokRefused(initCode, init.status === 200 ? 0 : init.status) };
-  }
-  // The chunks, in order (Content-Range per chunk; the last one takes the rest)
-  for (let i = 0; i < count; i++) {
-    const start = i * chunkSize;
-    const end = i === count - 1 ? video.size - 1 : start + chunkSize - 1;
-    let bytes: Uint8Array<ArrayBuffer>;
-    try {
-      bytes = await video.read(start, end - start + 1);
-    } catch (e) {
-      return { error: e instanceof FilesError ? e.message : "The video couldn't be read. Approve again to retry." };
-    }
-    if (bytes.byteLength !== end - start + 1) return { error: "The video changed while it was sent. Approve again to retry." };
-    let put: Answer = { status: 0, json: null, text: "", headers: null };
-    for (let attempt = 0; attempt < 2 && (put.status === 0 || put.status >= 500); attempt++) {
-      put = await call(uploadUrl, { method: "PUT", headers: { "Content-Type": video.type, "Content-Range": `bytes ${start}-${end}/${video.size}` }, body: bytes });
-    }
-    const expected = i === count - 1 ? [200, 201] : [206];
-    if (!expected.includes(put.status)) {
-      console.log("tiktok upload failed", put.status, i, count);
-      return { error: `TikTok didn't take the video (${put.status || "no answer"}). Approve again to retry.` };
-    }
-  }
-  // Published, failed, or still processing after the checks
-  const handle = ci.username;
-  const profile = handle ? `https://www.tiktok.com/@${handle}` : "https://www.tiktok.com/";
-  const later = "it may take a few minutes to process and show on the profile";
-  for (const ms of tiktokTiming.pollMs) {
-    await sleep(ms);
-    const s = await call(TIKTOK.status, { method: "POST", headers: tiktokJson(token), body: JSON.stringify({ publish_id: publishId }) });
-    if (s.status !== 200 || tiktokCode(s) !== "ok") continue;
-    const status = String(s.json?.data?.status || "");
-    if (status === "FAILED") {
-      const reason = String(s.json?.data?.fail_reason || "");
-      if (reason === "auth_removed") await markReconnect(env.DB, row);
-      return { error: tiktokFailed(reason) };
-    }
-    if (status === "PUBLISH_COMPLETE") {
-      // The post's id is an int64: read from the text, not the parsed JSON
-      const postId = s.text.match(/"publicaly_available_post_id"\s*:\s*\[\s*"?(\d{1,25})/)?.[1];
-      if (postId && handle) return { url: `https://www.tiktok.com/@${handle}/video/${postId}`, id: publishId };
-      return { url: profile, id: publishId, note: level === "SELF_ONLY" ? `private: only the account sees it; ${later}` : `TikTok is checking it; ${later}` };
-    }
-  }
-  return { url: profile, id: publishId, note: `TikTok is still processing it (publish id ${publishId}); ${later}` };
-}
-
 /** Post one text from the company's account on a network: the post's URL,
  *  or why not (within the day's limit). Only the founder's approval of a
  *  post card calls this (cards.ts decideCard). payload: the card's (TikTok's
@@ -1879,14 +1361,14 @@ async function publishTo(env: Env, companyId: string, channel: string, text: str
   // The account as it is now, whoever it was when the post was approved
   const theirs = await tiktokOwnYes(env.DB, companyId, row, card?.approver);
   if (theirs) return { error: theirs.line };
-  if (network === "tiktok") {
-    const missing = tiktokMissing(payload);
-    if (missing) return { error: missing };
-  }
+  const net = postAdapter(network);
+  if (!net) return { error: "No account here." };
+  const missing = net.ready?.(payload);
+  if (missing) return { error: missing };
   const limit = await reservePost(env, companyId, row);
   if (limit) return { error: limit };
-  if (network === "x" && !(await reserveDailyCap(env.DB, "x_post"))) return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
-  const out = await postFrom(env, row, text, payload, docs);
+  if (net.dailyCap && !(await reserveDailyCap(env.DB, net.dailyCap))) return { error: paused(network) };
+  const out = await net.publish(env, row, text, payload, docs);
   // A person's own account: its owner sees it on their /account (personal.ts)
   if ("url" in out) await recordPersonalPost(env.DB, { scope: row.company_id, network, accountKey: row.account_key, companyId, cardId: card?.id, url: out.url, text, askedBy: card?.proposed_by, approvedBy: card?.decided_by });
   return out;
@@ -1896,20 +1378,8 @@ async function publishTo(env: Env, companyId: string, channel: string, text: str
  *  (approver: their user id, what tiktokOwnYes goes by: an email can change) */
 export type PostedCard = { id?: string; proposed_by?: string | null; decided_by?: string | null; approver?: string | null };
 
-/** One text from this account, by its network's own API. */
-async function postFrom(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted> {
-  const network = row.network;
-  if (isMetaNetwork(network)) return publishMeta(env, row, text, mediaOf(payload), docs);
-  if (isMoreNetwork(network)) return publishMore(env, row, text, payload, (force) => accessToken(env, row, force), docs);
-  if (network === "mastodon") return publishMastodon(env, row, text, mediaOf(payload), docs);
-  // Images on X, Bluesky and LinkedIn (social-images.ts)
-  const paths = mediaOf(payload);
-  const images: PostImages = { paths, alt: altOf(payload, paths.length), docs };
-  if (isLinkedIn(network)) return postLinkedIn(env, row, text, false, images);
-  if (network === "x") return postX(env, row, text, false, undefined, images);
-  if (network === "tiktok") return postTikTok(env, row, text, payload);
-  return postBluesky(env, row, text, undefined, images);
-}
+/** A network's platform cap (post-adapters.ts dailyCap) is used up for today */
+const paused = (network: SocialNetwork) => `Posting on ${NETWORK_LABEL[network]} is paused for today on our side. Approve again tomorrow.`;
 
 /** A company's posts on a network a day, over all its accounts there:
  *  this many times one account's (team accounts don't multiply it without
@@ -1943,34 +1413,8 @@ async function reservePost(env: Env, companyId: string, row: AccountRow): Promis
  *  (pages_manage_engagement); elsewhere (Instagram's comments need a
  *  permission we don't ask, TikTok has none) both join the text. */
 export async function replyModeOf(env: Env, companyId: string, channel: string, by?: string | null): Promise<ReplyMode> {
-  const network = channelNetwork(channel) || channel;
-  if (network === "x" || network === "bluesky" || network === "threads" || network === "mastodon") return "chain";
-  if (network === "linkedin" || network === "linkedin_page") return "comment";
-  if (network === "facebook") {
-    const row = await channelAccount(env.DB, companyId, channel, by).catch(() => null);
-    return hasScope(row, "pages_manage_engagement") ? "comment" : null;
-  }
-  return null;
-}
-
-/** LinkedIn: a comment on the post, as the member (w_member_social) or as
- *  the organization (a company page: w_organization_social). */
-async function commentLinkedIn(env: Env, row: AccountRow, postUrn: string, text: string, retried = false): Promise<{ ref: string } | { error: string }> {
-  if (!/^urn:li:(share|ugcPost):\d{1,30}$/.test(postUrn)) return { error: "LinkedIn: the post to comment on isn't known." };
-  const token = await accessToken(env, row, retried);
-  if (typeof token !== "string") return token;
-  const r = await call(`${LINKEDIN.socialActions}/${encodeURIComponent(postUrn)}/comments`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "LinkedIn-Version": env.LINKEDIN_API_VERSION || LINKEDIN.version, "X-Restli-Protocol-Version": "2.0.0" },
-    body: JSON.stringify({ actor: row.network === "linkedin_page" ? `urn:li:organization:${row.account_id}` : `urn:li:person:${row.account_id}`, object: postUrn, message: { text } })
-  });
-  if (r.status === 401 && !retried && row.refresh_enc) return commentLinkedIn(env, row, postUrn, text, true);
-  const id = String(r.json?.id || r.headers?.get("x-restli-id")?.match(/(\d{1,30})\)?$/)?.[1] || "");
-  if (r.status !== 201 || !/^\d{1,30}$/.test(id)) {
-    console.log("linkedin comment failed", row.network, r.status);
-    return { error: refused(row.network, r.status === 201 ? 0 : r.status) };
-  }
-  return { ref: `comment:${id}` };
+  const mode = postAdapter(channelNetwork(channel) || channel)?.replyMode;
+  return mode ? mode(() => channelAccount(env.DB, companyId, channel, by).catch(() => null)) : null;
 }
 
 /** Post one reply of a post card from the company's account: chain holds
@@ -1988,20 +1432,11 @@ export async function publishReply(env: Env, companyId: string, channel: string,
   const row = await channelAccount(env.DB, companyId, channel, by);
   if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected (connectSocial).` };
   if (row.last_error === "reconnect") return { error: reconnectLine(network) };
-  const back = (p: Posted) => ("error" in p ? p : p.ref ? { ref: p.ref } : { error: `${NETWORK_LABEL[network]} didn't say which post it made.` });
-  if (network === "x") {
-    if (!(await reserveDailyCap(env.DB, "x_post"))) return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
-    return back(await postX(env, row, text, false, chain[chain.length - 1]));
-  }
-  if (network === "bluesky") return back(await postBluesky(env, row, text, chain));
-  if (isLinkedIn(network)) return commentLinkedIn(env, row, chain[0], text);
-  if (isMetaNetwork(network)) return metaReply(env, row, chain, text);
-  if (network === "mastodon") return mastodonReply(env, row, chain, text);
-  return { error: `${NETWORK_LABEL[network]} takes no replies here.` };
+  const net = postAdapter(network);
+  if (!net?.reply) return { error: `${NETWORK_LABEL[network]} takes no replies here.` };
+  if (net.dailyCap && !(await reserveDailyCap(env.DB, net.dailyCap))) return { error: paused(network) };
+  return net.reply(env, row, chain, text);
 }
-
-/** A LinkedIn comment's longest text */
-export const LINKEDIN_COMMENT_MAX = 1250;
 
 /** What each of a post's media files is now ({path: fingerprint}): a
  *  company file's etag (it changes when the file is replaced), an image
@@ -2031,9 +1466,6 @@ export const mediaChanged = (paths: string[]) => {
   return `The ${!videos ? "image" : videos === paths.length ? "video" : "media"} changed after you approved it. Approve again.`;
 };
 
-/** A post card's media paths (cards.ts payload.media) */
-const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.media) ? payload.media.map(String) : []);
-
 /** What the founder's decision on a post card uses (company-do.ts). docs:
  *  the company's image documents (a card's media may be one). */
 export function socialPublisher(env: Env, companyId: () => Promise<string | null>, docs?: DocLookup, card?: PostedCard): PostPublisher {
@@ -2044,16 +1476,17 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     const n = channelNetwork(ch);
     return n && isSocialNetwork(n) ? n : null;
   };
-  /** A Mastodon channel's server (its account's), for the server's own limits */
-  const serverOf = async (id: string, ch: string) => (await channelAccount(env.DB, id, ch, by).catch(() => null))?.pds ?? null;
-  /** postTooLong, with an X account's own limit */
-  const tooLong = async (network: SocialNetwork, channel: string, text: string): Promise<string | null> => {
-    const long = postTooLong(network, text);
-    if (!long || network !== "x") return long;
-    const id = await companyId();
-    const row = id && (await channelAccount(env.DB, id, channel, by).catch(() => null));
-    return row ? postTooLong(network, text, await xMaxOf(env, row)) : long;
-  };
+  /** The card on one channel, for its network's checks (post-adapters.ts) */
+  const check = (network: SocialNetwork, channel: string, text: string, payload: Record<string, unknown>): PostCheck => ({
+    env,
+    network,
+    channel,
+    text,
+    payload,
+    docs,
+    companyId,
+    account: (id) => channelAccount(env.DB, id, channel, by).catch(() => null)
+  });
   return {
     for: (c) => socialPublisher(env, companyId, docs, c),
     connected: async (channels) => {
@@ -2087,29 +1520,8 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
         const id = await companyId();
         if (id && (await unipileByChannel(env.DB, id, channel).catch(() => null))) return "Images and videos don't go through Unipile yet: post it without them, or from the official LinkedIn connection.";
       }
-      if (isMoreNetwork(network)) {
-        const id = await companyId();
-        return id ? morePostProblem(env, id, network, text, payload, docs) : null;
-      }
-      if (isImageNetwork(network)) {
-        const long = await tooLong(network, channel, text);
-        const media = mediaOf(payload);
-        if (long || !media.length) return long;
-        const id = await companyId();
-        if (!id) return null;
-        // X: a connection from before images (no media.write) can't upload them
-        if (network === "x") {
-          const row = await channelAccount(env.DB, id, channel, by).catch(() => null);
-          if (row && !xMediaAllowed(row)) return X_MEDIA_RECONNECT;
-        }
-        return imagePostProblem(env, id, network, media, docs);
-      }
-      if (!isMetaNetwork(network) && network !== "mastodon") return postTooLong(network, text) || (network === "tiktok" ? tiktokMissing(payload) : null);
-      // Meta and Mastodon: also the card's media (count, type, size; Mastodon:
-      // the server's own limits), checked before anything posts
-      const id = await companyId();
-      if (!id) return null;
-      return network === "mastodon" ? mastodonPostProblem(env, id, text, mediaOf(payload), docs, await serverOf(id, channel)) : metaPostProblem(env, id, network, text, mediaOf(payload), docs);
+      // The network's own: the text, its settings, the media
+      return postAdapter(network)?.problem(check(network, channel, text, payload)) ?? null;
     },
     publish: async (channel, text, payload) => {
       const id = await companyId();
@@ -2143,14 +1555,8 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     cantReply: async (channel, text) => {
       const network = netOf(channel);
       if (!network) return null;
-      // A LinkedIn comment: 1,250 characters (its Comments API)
-      if (isLinkedIn(network)) return text.length > LINKEDIN_COMMENT_MAX ? `Too long for a LinkedIn comment: ${text.length} of ${LINKEDIN_COMMENT_MAX} characters. Shorten the first comment and approve again.` : null;
-      if (isMetaNetwork(network) || network === "mastodon") {
-        const id = await companyId();
-        if (!id) return null;
-        return network === "mastodon" ? mastodonPostProblem(env, id, text, [], docs, await serverOf(id, channel)) : metaTooLong(network, text);
-      }
-      return tooLong(network, channel, text);
+      const own = postAdapter(network)?.replyProblem;
+      return own ? own(check(network, channel, text, {})) : postTooLong(network, text);
     },
     accountOf: async (channel) => {
       const id = await companyId();
@@ -2453,10 +1859,9 @@ export async function disconnectTheirAccounts(env: Env, companyId: string, userI
   return n + (await personalLeft(env, companyId, userId).catch(() => 0));
 }
 
-/** The company's object: its post cards when an account goes, or gets another key */
+/** The company's object: its post cards when an account goes */
 interface CardsStub {
   socialAccountsLeft(accounts: { network: string; key: string; accountId: string }[], who: string, why: AccountsGone): Promise<number>;
-  socialAccountRenamed(a: { network: string; from: string; to: string; accountId: string; bare: boolean }): Promise<number>;
 }
 const cardsStub = (env: Env, companyId: string) => companyDo(env, companyId) as unknown as CardsStub;
 /** Personal accounts no longer used in this company: the scheduled posts
@@ -2516,7 +1921,6 @@ export async function forgetPersonalAccounts(env: Env, userId: string): Promise<
  *  companyId: its row's (a personal account's scope: gone from every company). */
 export async function disconnectAccount(env: Env | undefined, db: D1Database, companyId: string, row: AccountRow, waitUntil?: (p: Promise<unknown>) => void): Promise<boolean> {
   const user = userOfScope(companyId);
-  if (user && row.network === "linkedin") await dropOldProfiles(env, db, user, row.account_id);
   const gone = await db
     .prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ? RETURNING *`)
     .bind(companyId, row.account_key, row.account_id)
@@ -2538,51 +1942,6 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
     await revokeSealed(env, companyId, row.network, gone);
   }
   return true;
-}
-
-/** The rows of a LinkedIn profile connected to companies before profiles were
- *  personal, in any company, whoever connected it there: its person just
- *  signed in to it at LinkedIn. Colleagues' (connectSocial invite) aren't
- *  read. */
-export async function profilesToTakeOver(db: D1Database, accountId: string): Promise<AccountRow[]> {
-  const { results } = await db.prepare(`SELECT * FROM social_account WHERE network = 'linkedin' AND account_id = ? AND owner_kind = 'founder' ORDER BY rowid`).bind(accountId).all<AccountRow>();
-  return results || [];
-}
-/** ... now that it is stored as the person's own (key): each of those rows
- *  goes with its tokens, so disconnecting theirs ends it everywhere.
- *  In a company they are in (inNow) its cards go on with theirs; in another
- *  the use ends, its scheduled posts cancelled. */
-export async function takeOverProfiles(env: Env, userId: string, rows: AccountRow[], inNow: string[], key: string): Promise<void> {
-  // (one that fails leaves the others: it goes at their next connect, or when they disconnect)
-  for (const row of rows) await takeOver(env, userId, row, inNow.includes(row.company_id), key).catch((e) => console.error("profile not moved", row.company_id, String((e as Error)?.name || "error").slice(0, 60)));
-}
-async function takeOver(env: Env, userId: string, row: AccountRow, stays: boolean, key: string): Promise<void> {
-  const at = row.company_id;
-  if (stays) {
-    const bare = (await founderAccount(env.DB, at, row.network))?.account_key === row.account_key;
-    // The cards first: one due this moment finds the account by either name
-    await cardsStub(env, at)
-      .socialAccountRenamed({ network: row.network, from: row.account_key, to: key, accountId: row.account_id, bare })
-      .catch((e) => console.error("cards keep an old account", at, String((e as Error)?.name || "error").slice(0, 60)));
-  }
-  await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ?`).bind(at, row.account_key, row.account_id).run();
-  if (!stays) await stopPersonalIn(env, at, [{ ...row, company_id: personalScope(userId) }], "own");
-  // (its numbers under the old key: read again under the new one)
-  else if (row.account_key !== key) await forgetSocialAccountData(env, at, { accountKey: row.account_key, network: row.network });
-  // The old token isn't revoked at LinkedIn: it is the same person's and the
-  // same app's as the one just stored, and LinkedIn may end both. Only our
-  // copy goes; disconnecting revokes theirs.
-}
-/** Their LinkedIn profile disconnected: a company's old row of it that a
- *  takeover couldn't delete goes too. Throws when it can't: their own row is
- *  still there then, so they (or the deletion's cron) try again. */
-async function dropOldProfiles(env: Env | undefined, db: D1Database, userId: string, accountId: string): Promise<void> {
-  for (const row of await profilesToTakeOver(db, accountId)) {
-    await db.prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ?`).bind(row.company_id, row.account_key, row.account_id).run();
-    if (!env) continue;
-    await stopPersonalIn(env, row.company_id, [{ ...row, company_id: personalScope(userId) }], "disconnected").catch(() => 0);
-    await revokeSealed(env, row.company_id, row.network, row).catch(() => {});
-  }
 }
 
 /** connectSocial inbox: the founder's own account on a network read by the

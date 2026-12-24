@@ -35,7 +35,8 @@
 import { requireDpa } from "../../platform/subprocessors";
 import { getDomain } from "tldts";
 import type { Env } from "../../platform/types";
-import { edgeAccount, edgeCall, zoneOwner } from "../domains/domain-catchall";
+import { edgeAccount, edgeZoneCall, zoneOwner } from "../domains/domain-catchall";
+import { addRecord, deleteRecord, getRecord } from "../domains/zone-records";
 import { hasTxt } from "../domains/domain-dns";
 import {
   usableAccounts,
@@ -171,14 +172,13 @@ async function ourZone(env: Env, domain: string, companyId: string) {
  *  a new one. Never a record someone else made with the same value. Its
  *  id, or null (Cloudflare failed; transient). */
 async function ensureOurTxt(z: NonNullable<Awaited<ReturnType<typeof ourZone>>>, domain: string, value: string, knownId: string | null): Promise<{ id: string | null; transient: boolean }> {
-  const path = `/zones/${encodeURIComponent(z.zoneId)}/dns_records`;
   if (knownId) {
-    const got = await edgeCall<{ id: string; type: string; name: string; content: string }>(z.which, z.token, "GET", `${path}/${encodeURIComponent(knownId)}`);
+    const got = await getRecord(edgeZoneCall<{ id: string; type: string; name: string; content: string }>(z.which, z.token), z.zoneId, knownId);
     if (got.ok && got.result?.type === "TXT" && String(got.result.name).toLowerCase() === domain && String(got.result.content).replace(/^"|"$/g, "") === value) return { id: knownId, transient: false };
     // Gone (deleted by hand) or changed: a new one; Cloudflare didn't answer: next time
     if (!got.ok && got.status !== 404) return { id: null, transient: true };
   }
-  const made = await edgeCall<{ id: string }>(z.which, z.token, "POST", path, { type: "TXT", name: domain, content: value, ttl: 1, comment: "Firmkit: Google Search Console" });
+  const made = await addRecord(edgeZoneCall<{ id: string }>(z.which, z.token), z.zoneId, { type: "TXT", name: domain, content: value, ttl: 1, comment: "Firmkit: Google Search Console" });
   return made.ok ? { id: made.result.id, transient: false } : { id: null, transient: true };
 }
 
@@ -229,7 +229,7 @@ async function removeOurTxt(env: Env, p: Pick<GscProperty, "domain" | "dns" | "d
   if (owner === undefined) return false;
   const acct = owner?.zoneId ? edgeAccount(env, owner.account) : null;
   if (!owner?.zoneId || !acct) return true;
-  const r = await edgeCall(owner.account, acct.token, "DELETE", `/zones/${encodeURIComponent(owner.zoneId)}/dns_records/${encodeURIComponent(p.dns_record_id)}`);
+  const r = await deleteRecord(edgeZoneCall(owner.account, acct.token), owner.zoneId, p.dns_record_id);
   return r.ok || r.status === 404;
 }
 

@@ -49,6 +49,8 @@ import { resolveMedia, type DocLookup, type MediaItem } from "./social-meta";
 import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
+import { mediaOf } from "./social-http";
+import type { PostAdapter } from "./post-adapters";
 
 /** read:notifications: the social inbox (inbox-mastodon.ts,
  *  from December 2026). Our apps registered before with fewer scopes stay
@@ -673,6 +675,25 @@ export async function mastodonReply(env: Env, row: AccountRow, chain: string[], 
   }
   return { ref: id };
 }
+
+/** Posting on Mastodon (post-adapters.ts): the server's own limits (the
+ *  account's server), a card's thread as a chain */
+export const mastodonPost: PostAdapter = {
+  network: "mastodon",
+  problem: async (c) => {
+    const id = await c.companyId();
+    return id ? mastodonPostProblem(c.env, id, c.text, mediaOf(c.payload), c.docs, (await c.account(id))?.pds ?? null) : null;
+  },
+  publish: (env, row, text, payload, docs) => publishMastodon(env, row, text, mediaOf(payload), docs),
+  // The default (500); the server's own limit: problem
+  tooLong: (text) => mastodonTooLong(text),
+  replyMode: () => "chain",
+  reply: mastodonReply,
+  replyProblem: async (c) => {
+    const id = await c.companyId();
+    return id ? mastodonPostProblem(c.env, id, c.text, [], c.docs, (await c.account(id))?.pds ?? null) : null;
+  }
+};
 
 /** Delete a post and its replies (refs, the post's first; the replies
  *  first): DELETE /api/v1/statuses/:id (write:statuses). Gone already counts. */
