@@ -10,6 +10,7 @@
 import type { Auth } from "../../platform/auth";
 import { brandOfHost } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
+import { companyPath } from "../../platform/company-path";
 import { recordAudit } from "../../platform/audit";
 import { signInRedirect } from "../../platform/sign-in";
 import { memberSteps } from "../../platform/start-flow";
@@ -67,18 +68,18 @@ export async function handlePayerPage(request: Request, env: Env, url: URL, auth
   const here = PAYER_PATH + encodeURIComponent(companyId);
   const c = await db
     .prepare(
-      `SELECT c.name, c.user_id AS owner, o.email AS owner_email, m.user_id AS member, CASE WHEN m.billing_by = c.user_id THEN m.billing_right END AS right_id
+      `SELECT c.name, c.slug, c.user_id AS owner, o.email AS owner_email, m.user_id AS member, CASE WHEN m.billing_by = c.user_id THEN m.billing_right END AS right_id
          FROM "company" c LEFT JOIN "user" o ON o.id = c.user_id LEFT JOIN company_member m ON m.company_id = c.id AND m.user_id = ?2 WHERE c.id = ?1`
     )
     .bind(companyId, user.id)
-    .first<{ name: string; owner: string; owner_email: string | null; member: string | null; right_id: string | null }>();
+    .first<{ name: string; slug: string; owner: string; owner_email: string | null; member: string | null; right_id: string | null }>();
   // Not in the team: the same as a company that doesn't exist
   if (!c || (c.owner !== user.id && !c.member)) return page("Not found", `There is nothing here for ${user.email}. Invited with another address? Sign in with that one.`, 404);
   const f = request.method === "POST" ? await request.formData().catch(() => null) : null;
   const op = String(f?.get("op") || "");
 
   if (c.owner === user.id) {
-    const dashboard = `/dashboard/${encodeURIComponent(companyId)}`;
+    const dashboard = companyPath(c);
     if (request.method === "POST") {
       const who = String(f?.get("user") || "");
       const o = { companyId, ownerId: user.id, userId: who };

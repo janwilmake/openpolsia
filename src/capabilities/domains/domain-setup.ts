@@ -41,6 +41,7 @@
 import { getDomain } from "tldts";
 import { escapeHtml, type Env } from "../../platform/types";
 import { b64url } from "../../platform/encode";
+import { companyPath } from "../../platform/company-path";
 import {
   type CustomDomainRow,
   cfConfigured,
@@ -1279,9 +1280,9 @@ async function subdomainsNote(db: D1Database, companyId: string): Promise<string
 
 async function founderOf(db: D1Database, companyId: string) {
   return db
-    .prepare(`SELECT u.email AS email, u.name AS user_name, c.name AS company_name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
+    .prepare(`SELECT u.email AS email, u.name AS user_name, c.name AS company_name, c.slug AS company_slug FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
     .bind(companyId)
-    .first<{ email: string; user_name: string | null; company_name: string }>();
+    .first<{ email: string; user_name: string | null; company_name: string; company_slug: string }>();
 }
 
 /** Send an email once: the column is claimed first (so two checks at the
@@ -1293,7 +1294,8 @@ async function emailOnce(
   row: DomainRow,
   column: "live_emailed_at" | "stuck_emailed_at" | "expiry_warned_at",
   subject: string,
-  body: (name: string, company: string) => string,
+  /** slug: the company's, for its domain page (dashboardUrl) */
+  body: (name: string, company: string, slug: string) => string,
   share: string
 ): Promise<boolean> {
   const at = new Date().toISOString();
@@ -1303,12 +1305,12 @@ async function emailOnce(
   if (!claimed) return false;
   let sent = false;
   try {
-    sent = await emailFounder(env, row.company_id, subject, body, `domain-${column}-${row.hostname}-${row.created_at}`, {
+    sent = await emailFounder(env, row.company_id, subject, body, `domain-${column}-${row.hostname}-${row.created_at}`, (slug) => ({
       links: [
-        { url: dashboardUrl(env, row), button: "Your domain page" },
+        { url: dashboardUrl(env, row, slug), button: "Your domain page" },
         { url: share, words: "Steps to send to whoever manages your domain" }
       ]
-    });
+    }));
   } finally {
     if (!sent) {
       await env.DB.prepare(`UPDATE custom_domain SET ${column} = NULL WHERE hostname = ? AND ${column} = ?`).bind(row.hostname, at).run();
@@ -1318,7 +1320,7 @@ async function emailOnce(
 }
 
 /** One platform email to the company's founder (counts against the daily cap). */
-async function emailFounder(env: Env, companyId: string, subject: string, body: (name: string, company: string) => string, key: string, look?: Look): Promise<boolean> {
+async function emailFounder(env: Env, companyId: string, subject: string, body: (name: string, company: string, slug: string) => string, key: string, look?: Look | ((slug: string) => Look)): Promise<boolean> {
   const f = await founderOf(env.DB, companyId);
   if (!f?.email) console.log("domain email skipped: no address");
   // (an address nothing reaches, e.g. an eval account's: no slot of the daily cap)
@@ -1326,15 +1328,16 @@ async function emailFounder(env: Env, companyId: string, subject: string, body: 
   else if (!(await reserveDailyCap(env.DB, "domain_email"))) console.log("domain email skipped: daily cap");
   else {
     const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
-    return !!(await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, subject, text: body(first, f.company_name), look, brand: await companyBrand(env.DB, companyId) }, key));
+    return !!(await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, subject, text: body(first, f.company_name, f.company_slug), look: typeof look === "function" ? look(f.company_slug) : look, brand: await companyBrand(env.DB, companyId) }, key));
   }
   return false;
 }
 
-/** The domain page of the row's app (steps, live checks, Connect with Cloudflare). */
-function dashboardUrl(env: Env, row: DomainRow): string {
+/** The domain page of the row's app (steps, live checks, Connect with
+ *  Cloudflare), under the company's slug (read with the founder, founderOf). */
+function dashboardUrl(env: Env, row: DomainRow, slug: string): string {
   const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
-  return `${base}/dashboard/${row.company_id}/domain?app=${encodeURIComponent(row.app_name)}`;
+  return base + companyPath({ slug: slug || row.company_id }, `domain?app=${encodeURIComponent(row.app_name)}`);
 }
 
 /** An address under the company's own live "*" (shop.example.com, its
@@ -1776,11 +1779,11 @@ async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): P
         `Until it works again, visitors use the openpolsia.app address, which shows the ${preview ? "preview" : "website"} again instead of sending them to ${row.hostname}.`,
         `If you don't use ${row.hostname} for this anymore, delete its DNS record (the one pointing to fallback.openpolsia.com) at your domain provider, so nobody else can use it.`,
         "",
-        ...(fresh ? ["The domain page shows what's needed:", dashboardUrl(env, fresh)] : ["You can connect a domain again any time on your dashboard."]),
+        ...(fresh ? ["The domain page shows what's needed:", dashboardUrl(env, fresh, f.company_slug)] : ["You can connect a domain again any time on your dashboard."]),
         "",
         "OpenPolsia",
       ].join("\n"),
-      look: { links: fresh ? [{ url: dashboardUrl(env, fresh), button: "Open the domain page" }] : [] },
+      look: { links: fresh ? [{ url: dashboardUrl(env, fresh, f.company_slug), button: "Open the domain page" }] : [] },
     },
     `domain-lapsed-${row.hostname}-${row.lapsed_at || row.updated_at}`
   )
@@ -1841,7 +1844,6 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
     return;
   }
   const why = diagnosisText(diagnosis);
-  const dash = dashboardUrl(env, r);
 
   // The warning was sent 7 days ago and it's still not live: release, then
   // say so (the email is the last step: a failed email doesn't keep the domain)
@@ -1851,6 +1853,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
     const f = await founderOf(env.DB, r.company_id).catch(() => null);
     if (f?.email && (await reserveDailyCap(env.DB, "domain_email"))) {
       const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
+      const dash = dashboardUrl(env, r, f.company_slug);
       await sendPlatformEmail(
         env.RESEND_API_KEY,
         {
@@ -1881,7 +1884,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
   if (age > WARN_AFTER_MS && !r.expiry_warned_at) {
     const share = await shareUrl(env, r);
     const releaseDate = new Date(now + RELEASE_GRACE_MS).toUTCString().slice(0, 16);
-    const sent = await emailOnce(env, r, "expiry_warned_at", `${r.hostname} isn't connected yet`, (name, company) =>
+    const sent = await emailOnce(env, r, "expiry_warned_at", `${r.hostname} isn't connected yet`, (name, company, slug) =>
       [
         `Hi ${name},`,
         "",
@@ -1890,7 +1893,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
         "What we see right now:",
         why,
         "",
-        `Your domain page: ${dash}`,
+        `Your domain page: ${dashboardUrl(env, r, slug)}`,
         `Steps to send to whoever manages your domain: ${share}`,
         "",
         "OpenPolsia",
@@ -1908,7 +1911,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
   // 48 hours: what's wrong, once
   if (age > STUCK_AFTER_MS && !r.stuck_emailed_at && !unclear) {
     const share = await shareUrl(env, r);
-    await emailOnce(env, r, "stuck_emailed_at", `${r.hostname}: one step left`, (name, company) =>
+    await emailOnce(env, r, "stuck_emailed_at", `${r.hostname}: one step left`, (name, company, slug) =>
       [
         `Hi ${name},`,
         "",
@@ -1917,7 +1920,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
         "What we see right now:",
         why,
         "",
-        `Your domain page (with the steps for ${PROVIDERS[(r.provider as ProviderKey) || "other"]?.name || "your provider"}): ${dash}`,
+        `Your domain page (with the steps for ${PROVIDERS[(r.provider as ProviderKey) || "other"]?.name || "your provider"}): ${dashboardUrl(env, r, slug)}`,
         `Steps to send to whoever manages your domain: ${share}`,
         "",
         "You can also ask the AI in the chat: \"why isn't my domain working?\"",

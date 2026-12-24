@@ -316,7 +316,7 @@ for (const [name, o] of [["off", { on: false }], ["on, before migration 0122", {
     assert.equal((await w.get("pete", "/pay/c1")).status, 404);
     assert.equal((await w.get("olive", "/pay/c1")).status, 404);
     assert.equal((await w.post("olive", "/pay/c1", { op: "give", user: "pete" })).status, 404);
-    const page = await w.get("olive", "/dashboard/c1");
+    const page = await w.get("olive", "/dashboard/acme");
     assert.equal(page.status, 200);
     assert.ok(!page.html.includes("Let them pay"));
     assert.deepEqual(await payerSweep(w.env), { ended: 0, paused: 0 });
@@ -354,18 +354,18 @@ await test("the right: only the owner gives it, on the page or by their AI; an e
   await w.post("olive", "/pay/c1", { op: "give", user: "zed" });
   assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_member WHERE billing_right IS NOT NULL`)[0].n, 0);
   assert.equal(mails.length, 0);
-  const page = await w.get("olive", "/dashboard/c1");
+  const page = await w.get("olive", "/dashboard/acme");
   assert.match(page.html, /id="team"/);
   assert.equal(page.html.split("Let them pay").length - 1, 2, "one button per person");
   const g = await w.give("pete");
-  assert.equal(g.location, "/dashboard/c1#team");
+  assert.equal(g.location, "/dashboard/acme#team");
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, "pete@payer.example");
   assert.match(mails[0].text, /https:\/\/openpolsia\.com\/pay\/c1\b/);
   assert.match(mails[0].text, /Nothing is charged before you accept/);
-  assert.match((await w.get("olive", "/dashboard/c1")).html, /may pay<form[^>]*>.*?Take back/);
-  assert.match((await w.get("pete", "/dashboard/c1")).html, /href="\/pay\/c1">Pay for it</);
-  assert.ok(!(await w.get("mia", "/dashboard/c1")).html.includes("/pay/c1"));
+  assert.match((await w.get("olive", "/dashboard/acme")).html, /may pay<form[^>]*>.*?Take back/);
+  assert.match((await w.get("pete", "/dashboard/acme")).html, /href="\/pay\/c1">Pay for it</);
+  assert.ok(!(await w.get("mia", "/dashboard/acme")).html.includes("/pay/c1"));
   await w.use("c1", 3);
   await w.book("c1");
   assert.equal((await w.payer()).userId, "olive");
@@ -952,7 +952,7 @@ await test("the payer stops: 7 days on the owner's wallet up to the owner's limi
   await w.book("c1");
   near(w.spent("olive"), 3, "up to it");
   near(w.spent("pete"), 2, "Pete no more");
-  assert.match((await w.get("olive", "/dashboard/c1")).html, /On your wallet until/);
+  assert.match((await w.get("olive", "/dashboard/acme")).html, /On your wallet until/);
   // The days are over
   w.db.exec(`UPDATE wallet_company SET cap_cents = 5000 WHERE company_id = 'c1'`);
   shift = 7 * DAY + 60_000;
@@ -965,7 +965,7 @@ await test("the payer stops: 7 days on the owner's wallet up to the owner's limi
   s = await w.use("c1", 4);
   assert.equal(s.reached, true, "paused");
   assert.match((await w.tool("olive", "members", { company: "acme" })).data.nobodyAccepted, /^Paused/);
-  assert.equal((await w.post("olive", "/pay/c1", { op: "own" })).location, "/dashboard/c1#team");
+  assert.equal((await w.post("olive", "/pay/c1", { op: "own" })).location, "/dashboard/acme#team");
   assert.equal((await w.payer()).grace, null);
   s = await w.use("c1", 1);
   assert.equal(s.reached, false, "on again");
@@ -1261,7 +1261,7 @@ await test("nothing of the payer's money in what the owner sees, nothing of the 
   }
   const balance = (await walletNumbers(w.DB, "pete")).balance / M;
   const owner: Record<string, string> = {
-    company: (await w.get("olive", "/dashboard/c1")).html,
+    company: (await w.get("olive", "/dashboard/acme")).html,
     dashboard: (await w.get("olive", "/dashboard")).html,
     billing: (await w.get("olive", "/billing")).html,
     one: (await w.get("olive", "/billing?company=acme")).html,
@@ -1293,7 +1293,7 @@ await test("nothing of the payer's money in what the owner sees, nothing of the 
 
   const payer: Record<string, string> = {
     pay: (await w.get("pete", "/pay/c1")).html,
-    company: (await w.get("pete", "/dashboard/c1")).html,
+    company: (await w.get("pete", "/dashboard/acme")).html,
     billing: (await w.get("pete", "/billing")).html,
     csv: (await w.get("pete", "/billing?csv=1")).html,
     wallet: (await w.tool("pete", "wallet", {})).text,
@@ -1309,7 +1309,7 @@ await test("nothing of the payer's money in what the owner sees, nothing of the 
   assert.equal((await w.get("pete", "/billing?company=acme")).status, 404, "the owner's page of the company");
   assert.equal(JSON.parse(payer.export).paidForOthers.length, 1);
   // Another in the team, and someone outside
-  const mia = (await w.get("mia", "/pay/c1")).html + (await w.get("mia", "/dashboard/c1")).html + (await w.tool("mia", "members", { company: "acme" })).text;
+  const mia = (await w.get("mia", "/pay/c1")).html + (await w.get("mia", "/dashboard/acme")).html + (await w.tool("mia", "members", { company: "acme" })).text;
   none(mia, [...PAYER_SECRETS, ...OWNER_SECRETS], "a member's pages");
   const zed = (await w.get("zed", "/pay/c1")).html;
   none(zed, ["Acme", "olive@", "pete@"], "a stranger's page");
