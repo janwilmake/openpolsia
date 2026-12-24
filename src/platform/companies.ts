@@ -25,11 +25,11 @@ import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
 import { removeCompanyStripe } from "../capabilities/payments/stripe-connect";
 import { clearIdentity } from "./company-identity";
-import { newCompanyObject, placeForFounder, regionForPlace } from "./company-place";
+import { euChoiceOpen, newCompanyObject, placeForFounder, regionForPlace } from "./company-place";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import type { Company, Env } from "./types";
 import type { BrandId } from "./brand";
-import { companyDo } from "./company-region";
+import { companyDo, type CompanyRegion } from "./company-region";
 
 export interface NewCompanyUser {
   id: string;
@@ -78,8 +78,10 @@ export async function createCompanyRecord(
   brand?: BrandId,
   /** id: the company's id, made by the caller (an agent trial's row names
    *  it first, mcp-trial.ts). plainSlug: co-<id> instead of one from the
-   *  name (an agent trial: its hosts say nothing about anyone) */
-  opts: { id?: string; plainSlug?: boolean } = {}
+   *  name (an agent trial: its hosts say nothing about anyone). region:
+   *  the owner's choice (createCompany region), over the founder's place;
+   *  only where euChoiceOpen (company-place.ts), else it throws */
+  opts: { id?: string; plainSlug?: boolean; region?: CompanyRegion } = {}
 ): Promise<{ id: string; name: string; slug: string; active: number | null }> {
   const id = opts.id || crypto.randomUUID();
   const now = new Date().toISOString();
@@ -96,7 +98,9 @@ export async function createCompanyRecord(
   const place = await placeForFounder(env.DB, user.id);
   // ... and a founder in Europe: in the EU (company-region.ts), said by the
   // row before the object is made
-  const region = regionForPlace(env, place, Date.now(), user.id);
+  // (or there on the owner's choice: createCompany region "eu")
+  if (opts.region && !euChoiceOpen(env, user.id)) throw new Error("EU companies can't be made here yet");
+  const region = opts.region ?? regionForPlace(env, place, Date.now(), user.id);
 
   // Active (pricing v3: no slots, plan.ts). Its brand is the founder's
   // (the host they signed up on, brand.ts), or the one asked (createCompany

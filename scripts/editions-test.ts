@@ -11,7 +11,7 @@ import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpInstructions, withCompanyArg, withoutPosts } from "../src/mcp/mcp";
 import { ALL_EDITIONS, editionIds, editionsOf, type EditionId, type EditionTool } from "../src/mcp/editions";
 import { DIRECTORY_ANSWER_TEXTS, DIRECTORY_CARD_ACTIONS, DIRECTORY_CARD_KINDS, DIRECTORY_HIDDEN_TOOLS, DIRECTORY_LISTED_OUT, DIRECTORY_NAMES, DIRECTORY_SECTIONS, DIRECTORY_SKILL_TEXTS, DIRECTORY_TEXTS, directoryHides, withoutAds } from "../src/mcp/mcp-claude-directory";
-import { CLAUDE_DIRECTORY_PATH, MCP_PATH } from "../src/mcp/mcp-paths";
+import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH } from "../src/mcp/mcp-paths";
 import { listedTools, resolveCall, SURFACE } from "../src/mcp/tool-surface";
 import { SKILL_SOURCES, servedSkills, skillText } from "../src/mcp/mcp-skills";
 import { BRANDS } from "../src/platform/brand";
@@ -31,7 +31,7 @@ const workingFor = (ids: EditionId[]) => [...accountTools(ids.includes("chatgpt"
 // As mcp.ts tools/list makes it
 const listFor = (ids: EditionId[]): EditionTool[] => {
   const e = editionsOf(ids);
-  return listedTools(workingFor(ids), (tool, args) => !e.hides(tool, args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
+  return listedTools(workingFor(ids), (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
 };
 const ORIGIN = "https://firmkit.ai";
 const DIR: EditionId[] = ["claude-directory", "claude"];
@@ -42,12 +42,16 @@ const chatgpt = { client_id: "https://chatgpt.com/oauth/client.json", client_nam
 const other = { client_id: "c1", client_name: "Cursor" };
 
 await test("which edition: by the address, then by the client", () => {
-  assert.deepEqual(editionIds(MCP_PATH, claude), ["claude"], "Claude at /mcp keeps everything it has");
-  assert.deepEqual(editionIds(MCP_PATH, chatgpt), ["chatgpt"]);
-  assert.deepEqual(editionIds(MCP_PATH, other), []);
-  assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, claude), ["claude-directory", "claude"]);
-  assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, other), ["claude-directory"], "whoever connects there");
-  assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, chatgpt), ["claude-directory", "chatgpt"], "ChatGPT's rules hold there too");
+  assert.deepEqual(editionIds(MCP_PATH, claude), ["stable", "claude"], "Claude at /mcp keeps everything released it has");
+  assert.deepEqual(editionIds(MCP_PATH, chatgpt), ["stable", "chatgpt"]);
+  assert.deepEqual(editionIds(MCP_PATH, other), ["stable"], "/mcp: what is released (unreleased.ts, mcp-freeze-test.ts)");
+  assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, claude), ["stable", "claude-directory", "claude"]);
+  assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, other), ["stable", "claude-directory"], "whoever connects there");
+  assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, chatgpt), ["stable", "claude-directory", "chatgpt"], "ChatGPT's rules hold there too");
+  // /mcp/latest: the code's whole list, the client's rules still
+  assert.deepEqual(editionIds(MCP_LATEST_PATH, claude), ["claude"]);
+  assert.deepEqual(editionIds(MCP_LATEST_PATH, chatgpt), ["chatgpt"]);
+  assert.deepEqual(editionIds(MCP_LATEST_PATH, other), []);
 });
 
 await test("every edition: its hidden tools exist, are out of the list, and a call is refused", () => {

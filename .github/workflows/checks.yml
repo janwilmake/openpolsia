@@ -64,7 +64,7 @@ jobs:
       matrix:
         include:
           - group: mcp
-            sets: mcp tool-search personal-socials
+            sets: mcp tool-search mcp-freeze personal-socials
           # apps: three groups of about 4 minutes each (timed on main, 14 Dec 2026), so main is green in ~6 min, not ~14
           - group: apps-1
             sets: file-transfer large-upload app-mail app-cache app-files-cache secret-levels app-near app-rows files file-index app-ai-api app-places repo-public app-part app-provenance

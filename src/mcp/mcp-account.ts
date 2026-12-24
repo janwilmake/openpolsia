@@ -52,6 +52,7 @@ import { signInRedirect } from "../platform/sign-in";
 import { reserveDailyLimit } from "../platform/caps";
 import { payLifts } from "../platform/paid-limits";
 import { NEW_COMPANIES_PER_DAY, createCompanyRecord, mayMakeCompany } from "../platform/companies";
+import { euChoiceOpen } from "../platform/company-place";
 import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
 import { connectionApp } from "./mcp-clients";
@@ -368,7 +369,9 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
         method: { type: "string", enum: ["idea", "existing"] },
         text: { type: "string", description: "The founder's words" },
         link: { type: "string", description: "Optional: the website or social profile the founder gave (https)" },
-        parent: { type: "string", description: "Optional: the founder's company (id or slug) to show it under, e.g. their agency" }
+        parent: { type: "string", description: "Optional: the founder's company (id or slug) to show it under, e.g. their agency" },
+        // Not on /mcp yet (unreleased.ts): only /mcp/latest lists it
+        region: { type: "string", enum: ["eu"], description: 'Optional: "eu" makes it an EU company (its own data, app databases and files stored only in the EU), wherever the founder is; also under a parent. Left out: in the EU when the founder is in Europe' }
       },
       required: ["method"],
       additionalProperties: false
@@ -583,7 +586,8 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   if (name === CONFIRM_TOOL.name) return runConfirmTool(env, ctx, state, a);
   if (name === INVITES_TOOL.name) return runInvitesTool(env, ctx, state);
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
-  if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
+  // (kind "company" invites the old company's team again: the members tool, as the founder)
+  if (name === MOVE_TOOL.name) return runMoveTool(env, state, a, { invite: (x) => runMembersTool(env, waitUntil, state, x) });
   if (FOUNDER_TOOL_NAMES.includes(name)) return runFounderTool(db, { userId, origin: state.origin }, name, a);
   const ideas = await runIdeasTool(env, { userId, grant: state.grant, origin: state.origin }, name, a);
   if (ideas) return ideas;
@@ -698,6 +702,11 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       if (a.parent !== undefined && a.parent !== null && typeof a.parent !== "string") return fail("parent: the id or slug of another company of the founder's.");
       const placed = a.parent ? await checkPlacement(db, userId, null, a.parent) : null;
       if (placed && "error" in placed) return fail(placed.error);
+      // The owner's choice of region wins (company-place.ts euChoiceOpen); a
+      // company under another follows the same rule, not its parent's region
+      if (a.region !== undefined && a.region !== null && a.region !== "eu") return fail('region: "eu", or leave it out.');
+      const region = a.region === "eu" ? "eu" : undefined;
+      if (region && !euChoiceOpen(env, userId)) return fail(`region "eu": EU companies can't be made here yet. Leave region out to make it as usual.`);
       const user = await founder(env, userId);
       if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
       if (!(await mayMakeCompany(db, userId))) {
@@ -706,7 +715,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       // Made over firmkit.ai (or firmkit.cc): a Firmkit company, whatever host the founder
       // signed up on; over openpolsia.com: the founder's brand, as before
       const site = linkSite(state.origin).brand;
-      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id);
+      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id, region ? { region } : {});
       const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active, role: "owner", owner_id: userId };
       const under = placed?.parent ? await savePlacement(db, userId, c.id, placed.parent.id).catch((e) => ({ error: String(e).slice(0, 120) })) : null;
       // The first company the founder chose when they connected is made now
@@ -720,6 +729,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       if (!stays) state.company = c;
       return answer({
         company: companyView(c),
+        ...(region ? { region: "EU: this company's own data, app databases and files are stored only in the EU" } : {}),
         ...(placed?.parent ? (under && "error" in under ? { parentError: `Not put under "${placed.parent.name}": ${under.error}` } : { parent: { id: placed.parent.id, name: placed.parent.name, slug: placed.parent.slug } }) : {}),
         workingOn: state.sessionHash
           ? "This session works on it now; other chats keep their company."

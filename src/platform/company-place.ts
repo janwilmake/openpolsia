@@ -67,6 +67,14 @@ export function regionForPlace(env: { COMPANY_DO: DurableObjectNamespace; EU_REG
   return on && canBeEu(env.COMPANY_DO) ? "eu" : null;
 }
 
+/** May an owner choose the EU for a new company (createCompany region
+ *  "eu", only on /mcp/latest: unreleased.ts)? Where the namespace holds EU
+ *  objects, once EU companies are on: EU_REGION_FROM has come, or a test
+ *  founder (EU_REGION_USERS). From any place. */
+export function euChoiceOpen(env: { COMPANY_DO: DurableObjectNamespace; EU_REGION_FROM?: string; EU_REGION_USERS?: string }, userId?: string, now = Date.now()): boolean {
+  return (euRegionOn(env, now) || euTestFounder(env, userId)) && canBeEu(env.COMPANY_DO);
+}
+
 /** The stub of a company made just now: the first get() of its object.
  *  region: what its row says (written before this). */
 export function newCompanyObject(env: { COMPANY_DO: DurableObjectNamespace }, companyId: string, place?: DurableObjectLocationHint, region: CompanyRegion | null = null): DurableObjectStub {

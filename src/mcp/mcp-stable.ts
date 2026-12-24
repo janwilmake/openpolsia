@@ -1,0 +1,90 @@
+// The stable edition: what is released. /mcp and /claude/mcp get it, by their
+// address (editions.ts); /mcp/latest doesn't. It takes away what
+// unreleased.ts lists: a whole tool (hiddenTools), an input property or an
+// enum value (forTool), and refuses a call that uses one, as if it weren't
+// there (hides, refusal), and the skill files that are their recipes
+// (UNRELEASED_SKILL_FILES: not served). Nothing else: with empty lists, /mcp is the code.
+import type { Edition, EditionTool } from "./editions";
+import { UNRELEASED, UNRELEASED_SKILL_FILES, type Unreleased } from "./unreleased";
+
+type Entries = [string, Unreleased][];
+const entriesOf = (list: Readonly<Record<string, Unreleased>>): Entries => Object.entries(list) as Entries;
+/** The working tool behind a listed one */
+const workingOf = ([name, u]: [string, Unreleased]) => u.tool ?? name;
+
+const has = (args: Record<string, unknown>, k: string) => Object.prototype.hasOwnProperty.call(args, k);
+const valueIn = (v: unknown, of: readonly string[]): string | undefined => (Array.isArray(v) ? v : [v]).find((x): x is string => typeof x === "string" && of.includes(x.trim()))?.trim();
+
+/** What of this call isn't released: a property or value it sends, or the
+ *  tool itself. null: all released. listed: by the name tools/list has and
+ *  the arguments as called (an action's key and a renamed argument are
+ *  only there: tool-surface.ts resolveCall), else by either name */
+function unreleasedIn(entries: Entries, tool: string, args: Record<string, unknown> = {}, listed = false): { listed: string; property?: string; value?: string } | null {
+  for (const e of entries) {
+    const [name, u] = e;
+    if (tool !== name && (listed || tool !== workingOf(e))) continue;
+    if (u.whole) return { listed: name };
+    const property = (u.properties ?? []).find((k) => has(args, k));
+    if (property) return { listed: name, property };
+    for (const [k, values] of Object.entries(u.values ?? {})) {
+      const value = has(args, k) ? valueIn(args[k], values) : undefined;
+      if (value !== undefined) return { listed: name, property: k, value };
+    }
+  }
+  return null;
+}
+
+/** As if it weren't there: the tool unknown, the argument not one of its
+ *  own (arg-help.ts says it so for a name a tool doesn't have) */
+function refusalOf(u: { listed: string; property?: string; value?: string } | null, tool: string): string {
+  const { listed, property, value } = u ?? { listed: tool };
+  if (!property) return `Unknown tool: ${listed}. tools/list has the tools; a chat's list can be out of date: start a new chat.`;
+  if (value === undefined) return `Invalid arguments for ${listed}: ${JSON.stringify(property)} is not one of its arguments. Call ${listed} again without it.`;
+  return `Invalid arguments for ${listed}: ${property} ${JSON.stringify(value)} is not one of its values. Call ${listed} again with one tools/list gives.`;
+}
+
+const without = (values: readonly string[]) => (p: any) => {
+  if (!p || typeof p !== "object") return p;
+  let out = p;
+  if (Array.isArray(p.enum)) out = { ...out, enum: p.enum.filter((v: unknown) => !values.includes(v as string)) };
+  if (p.items && Array.isArray(p.items.enum)) out = { ...out, items: { ...p.items, enum: p.items.enum.filter((v: unknown) => !values.includes(v as string)) } };
+  return out;
+};
+
+/** A listed tool without its unreleased properties and values. The same
+ *  object when it has none (and a schema's own key order otherwise) */
+function stableTool<T extends EditionTool>(list: Readonly<Record<string, Unreleased>>, tool: T): T {
+  const u = Object.prototype.hasOwnProperty.call(list, tool.name) ? list[tool.name] : null;
+  const schema = tool.inputSchema;
+  if (!u || u.whole || !schema?.properties) return tool;
+  const out = (u.properties ?? []).filter((k) => has(schema.properties, k));
+  const vals = Object.entries(u.values ?? {}).filter(([k]) => has(schema.properties, k));
+  if (!out.length && !vals.length) return tool;
+  const properties = Object.fromEntries(
+    Object.entries(schema.properties as Record<string, unknown>)
+      .filter(([k]) => !out.includes(k))
+      .map(([k, p]) => [k, vals.some(([v]) => v === k) ? without(vals.find(([v]) => v === k)![1])(p) : p])
+  );
+  const inputSchema = { ...schema, properties, ...(Array.isArray(schema.required) ? { required: schema.required.filter((k: string) => !out.includes(k)) } : {}) };
+  return { ...tool, inputSchema };
+}
+
+/** The stable edition of a list (unreleased.ts; another only in a check) */
+export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNRELEASED, skillFiles: readonly string[] = UNRELEASED_SKILL_FILES): Edition {
+  const entries = entriesOf(list);
+  return {
+    ...(skillFiles.length ? { skillFile: (skill: string, path: string, text: string) => (skillFiles.includes(`${skill}/${path}`) ? null : text) } : {}),
+    id: "stable",
+    hiddenTools: [...new Set(entries.filter(([, u]) => u.whole).flatMap((e) => [e[0], workingOf(e)]))],
+    hides: (tool, args = {}) => unreleasedIn(entries, tool, args) !== null,
+    hidesListed: (listed, args = {}) => unreleasedIn(entries, listed, args, true) !== null,
+    refusal: (_origin, tool, args = {}) => refusalOf(unreleasedIn(entries, tool, args) ?? unreleasedIn(entries, tool, args, true), tool),
+    forTool: (tool) => stableTool(list, tool)
+  };
+}
+
+export const STABLE_EDITION: Edition = stableEdition();
+export const STABLE_HIDDEN_TOOLS: readonly string[] = STABLE_EDITION.hiddenTools;
+export const stableHides = (tool: string, args: Record<string, unknown> = {}): boolean => STABLE_EDITION.hides(tool, args);
+export const stableRefusal = (origin: string, tool: string, args: Record<string, unknown> = {}): string => STABLE_EDITION.refusal(origin, tool, args);
+export const forStable = <T extends EditionTool>(tool: T): T => STABLE_EDITION.forTool!(tool);

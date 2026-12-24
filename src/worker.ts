@@ -122,7 +122,7 @@ import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
-import { isMcpPath } from "./mcp/mcp-paths";
+import { isMcpPath, MCP_LATEST_PATH } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
 import { handleOutsideEu } from "./platform/outside-eu-page";
 import { OUTSIDE_EU_PATH, outsideEuState } from "./platform/outside-eu";
@@ -342,7 +342,8 @@ function siteRobots(request: Request, res: Response): Response {
   const url = new URL(request.url);
   if (!siteBrandOf(url.hostname) || res.status === 101 || res.headers.has("x-robots-tag")) return res;
   if (!(res.headers.get("content-type") || "").toLowerCase().startsWith("text/html")) return res;
-  if (res.status === 200 && (PUBLIC_PATHS.has(url.pathname) || isMcpPath(url.pathname))) return res;
+  // (/mcp/latest is for developers and scripts: not indexed)
+  if (res.status === 200 && (PUBLIC_PATHS.has(url.pathname) || (isMcpPath(url.pathname) && url.pathname !== MCP_LATEST_PATH))) return res;
   const out = new Response(res.body, res);
   out.headers.set("X-Robots-Tag", "noindex");
   return out;

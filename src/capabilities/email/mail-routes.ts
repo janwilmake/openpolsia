@@ -179,7 +179,7 @@ export async function forwardDests(db: D1Database, companyId: string): Promise<F
   return results || [];
 }
 
-type RouteEnv = Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string };
+export type RouteEnv = Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string };
 
 /** Set the rule of one address on one of the company's domains ("*": the
  *  catch-all). forward: to an outside address, which gets a confirmation
@@ -281,8 +281,9 @@ export async function removeMailRoute(db: D1Database, companyId: string, input: 
 // --- Confirming a destination ---
 
 /** Email the destination a confirmation link (caps permitting); what the
- *  agent tells the founder. */
-async function sendForwardConfirm(env: RouteEnv, companyId: string, address: string, domain: string): Promise<string> {
+ *  agent tells the founder. Also for a domain's move (mail-move.ts): the
+ *  company it went to asks for its own confirmation. */
+export async function sendForwardConfirm(env: RouteEnv, companyId: string, address: string, domain: string): Promise<string> {
   const waiting = `Mail for it goes to the company inbox until ${address} confirms.`;
   const dest = await env.DB.prepare(`SELECT sent_at FROM mail_forward_dest WHERE company_id = ? AND address = ?`).bind(companyId, address).first<{ sent_at: string | null }>();
   if (dest?.sent_at && Date.now() - Date.parse(dest.sent_at) < FORWARD_CONFIRM_EVERY_MS) {
