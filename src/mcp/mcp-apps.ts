@@ -81,7 +81,7 @@ import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "../platform/founder-cards";
-import { analyticsSummary } from "../capabilities/analytics/analytics-summary";
+import { analyticsSummary, dmCounts } from "../capabilities/analytics/analytics-summary";
 import { appRules, changeAppRule, paymentsSummary, type MonthLine, type RevenueLine } from "../capabilities/payments/stripe-connect";
 import { moneyText } from "../capabilities/payments/money";
 import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
@@ -537,6 +537,8 @@ export interface DoOverview {
   log?: LogEntry[];
   /** Document titles that look like the company's context (FIRM.md, ...) */
   contextDocs?: string[];
+  /** What the messages to people the founder knows brought, per dm-* link (analytics.ts MESSAGE_DAYS) */
+  messages?: Record<string, { clicks: number; signups: number }>;
 }
 
 export interface AppLine {
@@ -621,7 +623,8 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
         return [];
       }
     })(),
-    contextDocs: contextDocs(o.sql)
+    contextDocs: contextDocs(o.sql),
+    messages: dmCounts(o.sql)
   };
 }
 

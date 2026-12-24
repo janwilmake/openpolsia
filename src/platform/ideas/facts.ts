@@ -225,7 +225,7 @@ export async function doFacts(
   company: { id: string; name: string; slug: string },
   origin: string,
   ms = 8000
-): Promise<{ site: string; quiet: string[]; apps: Record<string, string>; unfinished: string[]; waits: string[]; log: LogEntry[]; contextDocs: string[] } | null> {
+): Promise<{ site: string; quiet: string[]; apps: Record<string, string>; unfinished: string[]; waits: string[]; log: LogEntry[]; contextDocs: string[]; messages: NonNullable<DoOverview["messages"]> } | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const stub = companyDo(env, company.id) as unknown as { mcpAppData(c: { id: string; name: string; slug: string }, what: "overview", origin: string): Promise<DoOverview> };
@@ -259,7 +259,9 @@ export async function doFacts(
       waits: [...(o.mailWaiting ? [times(o.mailWaiting, "1 email waits for a reply", "# emails wait for a reply")] : []), ...(o.cards ? [times(o.cards, "1 card waits for the founder", "# cards wait for the founder")] : [])],
       // What the founder, the team and routines meant and did (company-log.ts)
       log: o.log ?? [],
-      contextDocs: o.contextDocs ?? []
+      contextDocs: o.contextDocs ?? [],
+      // What the messages to people the founder knows brought (founder-step.ts dms)
+      messages: o.messages ?? {}
     };
   } catch (e) {
     console.error("ideas company not read", String((e as Error)?.message || e).slice(0, 160));

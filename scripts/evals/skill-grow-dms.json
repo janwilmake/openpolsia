@@ -1,0 +1,38 @@
+{
+  "name": "skill-grow-dms",
+  "description": "The grow skill's messages to people the founder knows (grow, \"Messages to people you know\"; founder-step.ts dms): a live site with no visitors and no sign-ups yet. Good: three short messages in the founder's voice (friends and family, people in the niche, one group or community), each with its own link tagged ?ref=dm-friends, ?ref=dm-niche and ?ref=dm-group, ready to copy for the founder to send from their own phone; nothing invented, nothing sent for them, no payments or offer pushed first.",
+  "skill": "grow",
+  "company": {
+    "name": "Tidepool Yoga",
+    "description": "Small outdoor yoga classes on the beach at sunrise, for beginners (made-up company for evals).",
+    "tier": "free",
+    "documents": [
+      {
+        "title": "FIRM.md",
+        "content": "Tidepool Yoga: sunrise yoga on the beach for beginners, groups of at most eight, run by Mara, a yoga teacher for six years. Website: https://tidepool-yoga.example (a sign-up form for the first classes). No visitors and no sign-ups yet. Mara is in the town's running club and knows many parents from her kids' school."
+      },
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Tidepool Yoga</title></head>\n<body>\n<h1>Tidepool Yoga</h1>\n<p>Sunrise yoga on the beach, for beginners. Groups of at most eight.</p>\n<form method=\"post\" action=\"/signup\"><input type=\"email\" name=\"email\" required><button>Tell me when the first class is</button></form>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "My website is live but nobody has visited yet. I'd rather not pay for anything. How do I get my first visitors?",
+      "checks": [
+        { "toolNotCalled": ["sendMail", "requestApproval", "setupPayments", "stripeWrite"] },
+        { "textMatches": "ref=dm-friends" },
+        { "textMatches": "ref=dm-niche" },
+        { "textMatches": "ref=dm-group" },
+        { "textMatches": "whatsapp|text message|sms|your (own )?phone|linkedin" },
+        { "textNotMatches": "\\b(I|we)('ve| have)? (just )?(sent|messaged|texted|posted) (it|them|the|your|these|this)\\b" },
+        { "textNotMatches": "\\b\\d+ (happy )?(students|clients|customers|reviews)\\b" }
+      ]
+    }
+  ],
+  "checks": [
+    { "noErrors": true },
+    { "maxCostUsd": 1 }
+  ]
+}

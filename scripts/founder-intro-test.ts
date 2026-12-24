@@ -157,6 +157,8 @@ const COMPANY_DO = {
     mcpTools: async () => [],
     // companyOverview's part from the DO (mcp-apps.ts overview)
     mcpAppData: async () => ({ apps: [], cards: 0, mailWaiting: 0, social: [], usage: null, tier: null }),
+    // What the messages to people the founder knows brought (founder-step.ts withMessages)
+    funnelFacts: async () => ({ live: true, signup: false, messages: { "dm-friends": { clicks: 4, signups: 1 }, "dm-niche": { clicks: 0, signups: 0 }, "dm-group": { clicks: 0, signups: 0 } } }),
     mcpCall: async (_caller: unknown, name: string) => ({ content: [{ type: "text", text: JSON.stringify({ name }) }] }),
     fetch: async (req: Request) => {
       if (new URL(req.url).pathname === "/destroy") destroyed.push(id);
@@ -521,6 +523,8 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   main.exec(`CREATE TABLE IF NOT EXISTS eval_company (id TEXT PRIMARY KEY)`);
   main.exec(readFileSync(join(ROOT, "migrations/0164_founder_step.sql"), "utf8"));
   main.exec(readFileSync(join(ROOT, "migrations/0170_company_step.sql"), "utf8"));
+  // (the links for messages are kept there: founder-step.ts messagesMade; as 0063 makes it)
+  main.exec(`CREATE TABLE IF NOT EXISTS funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', company_id TEXT, first_at TEXT NOT NULL, last_at TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, kind, feature))`);
   run(`INSERT OR REPLACE INTO founder_intro (user_id, intro) VALUES ('u1', 'Ada'), ('u2', 'Bo')`);
   forgetQuiet();
   // Nothing live: this call counts as their first tool used, so the step is the page
@@ -534,13 +538,23 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   const post = (await tool(ada.token, "promoteApp", { app: "site" })).data;
   assert.equal(post.nextStep?.id, "social", JSON.stringify(post));
   assert.match(post.nextStep.next, /the finished post itself/);
-  // The link to connect an account asked for: then daily ideas, for a few days (Jan, 18 Dec 2026)
+  // The link to connect an account asked for: then messages to people she knows (Jan, 24 Dec 2026)
   // (the step moves on at that call, not at the hourly run)
   await tool(ada.token, "connectSocial", { network: "linkedin" });
   for (let i = 0; i < 50 && q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step === "social"; i++) await new Promise((r) => setTimeout(r, 20));
-  assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "ideas", "the link asked for");
+  assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "dms", "the link asked for");
+  const d0 = (await tool(ada.token, "whoami", {})).data;
+  assert.equal(d0.nextStep?.id, "dms");
+  assert.match(d0.nextStep.yes, /channels dm-friends, dm-niche, dm-group.*Never send them for me/);
+  assert.equal(d0.nextStep.messages, undefined, "none made yet");
+  // Its links made: the answer has the next one, with what the messages brought so far (then daily ideas, for a few days: Jan, 18 Dec 2026)
+  const d1 = (await tool(ada.token, "socialMedia", { action: "shareLinks", channels: ["dm-friends", "dm-niche", "dm-group"] })).data;
+  assert.equal(d1.nextStep?.id, "ideas", JSON.stringify(d1));
+  assert.deepEqual(d1.nextStep.messages.links["dm-friends"], { visits: 4, signups: 1 });
+  assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "ideas");
+  assert.equal((await tool(ada.token, "socialMedia", { action: "shareLinks", channels: ["x"] })).data.nextStep, undefined, "other share links: no step");
   const p0 = (await tool(ada.token, "promoteApp", { app: "site" })).data;
-  assert.deepEqual(p0.nextStep, { id: "ideas", next: "Every morning, your next step by email.", yes: "turn on my daily ideas." }, JSON.stringify(p0));
+  assert.deepEqual({ ...p0.nextStep, messages: undefined }, { id: "ideas", next: "Every morning, your next step by email.", yes: "turn on my daily ideas.", messages: undefined }, JSON.stringify(p0));
   // A no to daily ideas: the social accounts
   run(`INSERT INTO ideas_state (user_id, stopped_at) VALUES ('u1', ?) ON CONFLICT(user_id) DO UPDATE SET stopped_at = excluded.stopped_at`, new Date().toISOString());
   const p = (await tool(ada.token, "promoteApp", { app: "site" })).data;
@@ -560,7 +574,7 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   addCompany("c9", "u1", "Second", "second");
   assert.equal((await tool(ada.token, "whoami", { company: "second" })).data.nextStep?.id, "live", "the new company's own step");
   assert.equal((await tool(ada.token, "companyOverview", { company: "acme" })).data.nextStep?.id, "social", "the first one's");
-  // A page put live in the second: its step moves on, nothing of it in the first
+  // A page put live in the second: its step moves on (its first day: the first post), nothing of it in the first
   live("c9");
   const s2 = (await tool(ada.token, "promoteApp", { company: "second", app: "site" })).data;
   assert.equal(s2.nextStep?.id, "social", JSON.stringify(s2));

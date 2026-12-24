@@ -303,6 +303,15 @@ await test("dailyIdeas: what was done as short facts (no argument, no text of th
   const b = next.companies.find((c: any) => c.id === "a1");
   assert.equal(b.done, "nothing since the last run");
   assert.match(b.doneBefore[day(T0)], /put site live/);
+  // Messages to people they know, out and under the goal (founder-step.ts dms): what each link brought, in the run's words
+  run(`INSERT INTO founder_step (user_id, step, milestones, companies, updated_at) VALUES ('ann', 'social', '{}', ?1, ?2)`, JSON.stringify({ a1: { step: "social", m: { dms: iso(T0) } } }), iso(T0));
+  overview = async () => ({ apps: [], mailWaiting: 0, cards: 0, messages: { "dm-friends": { clicks: 4, signups: 1 }, "dm-niche": { clicks: 0, signups: 0 } } });
+  const sent = (await tool("ann", "dailyIdeas", {}, T0 + DAY)).json;
+  assert.deepEqual({ ...sent.companies.find((c: any) => c.id === "a1").messagesToPeopleTheyKnow, means: undefined }, { since: day(T0), perLink: { "dm-friends": { visits: 4, formsSent: 1 }, "dm-niche": { visits: 0, formsSent: 0 } }, goal: "ten visitors or a first form sent", means: undefined });
+  assert.match(sent.companies.find((c: any) => c.id === "a1").messagesToPeopleTheyKnow.means, /made links for.*in words.*the second message.*Two days on and no visits: one new, different message, or a small ad/);
+  assert.doesNotMatch(JSON.stringify(sent), /signups|sign-ups/i);
+  assert.equal(sent.companies.find((c: any) => c.id !== "a1")?.messagesToPeopleTheyKnow, undefined, "only where they are out");
+  run(`DELETE FROM founder_step`);
   // A company that doesn't answer isn't a failure
   overview = async () => {
     throw new Error("down");
