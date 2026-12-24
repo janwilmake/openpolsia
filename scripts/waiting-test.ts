@@ -430,17 +430,6 @@ await test("who came in by a company's Claude organisation (auto-connect) is in 
   }
 });
 
-await test("the marketing pages offer to do it yourself only without a waiting list", async () => {
-  const page = async () => (await new Browser().get("/for/seo")).text();
-  const on = await page();
-  env.WAITLIST = "off";
-  const off = await page();
-  delete env.WAITLIST;
-  assert.ok(on.includes('class="pr-small"') && !on.includes("Prefer to do it yourself") && !on.includes('href="/start"'));
-  assert.ok(off.includes('Prefer to do it yourself with your own AI? <a href="/start">'));
-  for (const html of [on, off]) assert.ok(!html.includes("<!--if:") && !html.includes("<!--/if:"));
-});
-
 await test("WAITLIST off: new accounts go to the dashboard with Get started, and /start is the flow again", async () => {
   env.WAITLIST = "off";
   const { to: where, b } = await signIn("off@example.com", "google");

@@ -19,14 +19,12 @@
 //   {{FREE_ALLOWANCE_USD}} is the free allowance a month ("$2");
 //   {{COST_LINE}} is what it costs in one sentence, for a FAQ answer (the
 //   FAQ's JSON-LD strips tags, so a block there would keep both texts);
-// - whether people can start alone (waitlistOn): <!--if:diy-->...<!--/if:diy-->
-//   only without a waiting list, <!--if:waitlist--> only with one;
 // - who an account is with (entity.ts): <!--if:bv-->...<!--/if:bv--> from
 //   BV_FROM, <!--if:w-->...<!--/if:w--> before (terms, privacy, DPA,
 //   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days;
 // - the sub-processors on /security and /dpa (Annex 3): {{SUBPROCESSORS}}, the W and BV rows (ENTITY_SUBPROCESSOR_ROWS) and the rows from
 //   subprocessor-list.ts (a new one only from its listedFrom day).
-import { microsoftOn, waitlistOn, type Env } from "../types";
+import { microsoftOn, type Env } from "../types";
 import { withMicrosoft } from "./sign-in-choices";
 import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
@@ -115,7 +113,7 @@ export async function renderPricePage(path: string, html: string, env: Env, now 
   if (html.includes("{{SUBPROCESSORS}}")) html = html.replace("{{SUBPROCESSORS}}", ENTITY_SUBPROCESSOR_ROWS + subprocessorRows(now));
   const flat = flatFeeOn(env, now);
   // The terms change on the notice's date (v3's billing part)
-  const picked = entityBlocks(pickBlocks(v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env)), !waitlistOn(env), "diy", "waitlist"), bvSignsUp(env, now));
+  const picked = entityBlocks(v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env)), bvSignsUp(env, now));
   const out = fillMarkers(picked, { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env) });
   return path === "/terms" ? withFeeDates(out, env) : out;
 }

@@ -616,14 +616,8 @@ const SCRIPT =
 
 /** The footer's first section: who it's for, every page that says so */
 export const FOR_LINKS: { path: string; name: string }[] = [
-  { path: "/for/smb", name: "For small businesses" },
-  { path: "/for/ai-agencies", name: "For AI agencies" },
   { path: "/for/teams", name: "For teams" },
-  { path: "/for/social-media", name: "For social media" },
-  { path: "/for/seo", name: "For SEO/AEO" },
-  { path: "/for/website", name: "For websites" },
-  { path: "/for/hiring", name: "For hiring" },
-  { path: "/for/makers", name: "For makers" }
+  { path: "/for/ai-agencies", name: "For AI agencies" }
 ];
 
 const footCol = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
@@ -655,7 +649,7 @@ export function footerHTML(footer: FooterLinks): string {
       ])}
       <div class="foot-brand"><a class="brand" href="/">${MARK}Open Polsia</a><p>${ONE_LINER}</p></div>
     </div>
-    <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>. <a href="/cofounder">We're looking for a co-founder</a>.</span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
+    <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>. <a href="/cofounder">We're looking for an AI agency as co-founder</a>.</span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
   </div></footer>`;
 }
 
@@ -692,7 +686,7 @@ export function page(o: { path: string; title: string; description: string; body
   <nav class="top"><div class="wrap">
     <a class="brand" href="/">${MARK}Open Polsia</a>
     <div class="links">
-      <a class="hide-s" href="/for/smb">For SMBs</a>
+      <a class="hide-s" href="/for/teams">For teams</a>
       <a class="hide-s" href="/for/ai-agencies">For AI agencies</a>
       <a class="hide-s" href="/agents">Agents</a>
       <a class="hide-s" href="/pricing">Pricing</a>
