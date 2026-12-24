@@ -47,7 +47,7 @@ import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
 import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
-import { signupSources } from "./signup-source";
+import { entryCounts, signupSources } from "./signup-source";
 import { sourceFunnel } from "./source-funnel";
 import { startFunnel } from "./start-flow";
 import { signupFunnel } from "./signup-funnel";
@@ -622,11 +622,13 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json(out.body, out.status);
   }
   // The waiting list (waitlist.ts): who is waiting, their link, the phone
-  // number they left for Jan and when they accepted the terms; field: what was
-  // typed in the home page's website field, the last 30 days; ?limit=1..2000 (default 500)
+  // number they left for Jan, when they accepted the terms and their way in
+  // (entry, signup-source.ts); field: what was typed in the home page's
+  // website field, the last 30 days; entries7d: new accounts per way in, the
+  // last 7 days; ?limit=1..2000 (default 500)
   if (path === "/admin/api/waitlist" && method === "GET") {
     await audit(env, actor, request);
-    return json({ waiting: await waitlistForAdmin(env.DB, Number(url.searchParams.get("limit")) || 500).catch(() => null), field: await fieldCounts(env.DB).catch(() => null) });
+    return json({ waiting: await waitlistForAdmin(env.DB, Number(url.searchParams.get("limit")) || 500).catch(() => null), field: await fieldCounts(env.DB).catch(() => null), entries7d: await entryCounts(env.DB, 7) });
   }
   // The first run (first-run.ts): per day of sign-up, new accounts and of
   // those who opened their AI from the interview page, pasted a plan, had it

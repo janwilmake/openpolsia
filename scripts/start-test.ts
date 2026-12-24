@@ -741,7 +741,7 @@ await test("the website field: an email address is refused (no way on with it), 
   const bad = await js({ url: "nothing" });
   assert.deepEqual([bad.status, await bad.json()], [400, { error: en.landing.badUrl }]);
   const counted = await fieldCounts(env.DB);
-  assert.deepEqual(counted, { go: 2, handle: 1, email: 7, "email-link": 2, "email-signin": 2 });
+  assert.deepEqual(counted, { go: 2, handle: 1, email: 7, "email-link": 2, "email-signin": 2, asked: 0 });
   // A robot counts nothing; another site can't
   await new Browser("curl/8").post("/waitlist", { url: mail });
   assert.equal((await js({ seen: "email" }, { "sec-fetch-site": "cross-site" })).status, 403);
@@ -755,7 +755,7 @@ await test("the website field: an email address is refused (no way on with it), 
 await test("the sign-in window: the sign-in page's own choices, on the home page (six languages) and every door with the form; its script asks nothing before GO", async () => {
   const b = new Browser();
   const only = (html: string) => html.slice(html.indexOf('<form method="post" action="/sign-in" class="choices">'), html.indexOf("</form>", html.indexOf('<p class="agree">')))
-    .replace(/<input type="hidden" name="(next|field)"[^>]*>/g, "");
+    .replace(/<input type="hidden" name="(next|field|way)"[^>]*>/g, "");
   for (const lang of Object.keys(LANGS) as Lang[]) {
     const html = await (await b.get(lang === "en" ? "/?lang=en" : "/" + lang)).text().then((t) => t || b.go("/").then((p) => p.html));
     const s = LANGS[lang];
@@ -1601,7 +1601,7 @@ await test("onboarding: who came in, each by one way (the one that came first), 
     CREATE TABLE company (id TEXT PRIMARY KEY, brand TEXT);
     CREATE TABLE eval_company (id TEXT PRIMARY KEY);
     CREATE TABLE company_invite (id TEXT, company_id TEXT, email TEXT, created_at TEXT, accepted_at INTEGER, accepted_by TEXT, revoked_at INTEGER);
-    CREATE TABLE signup_source (user_id TEXT PRIMARY KEY, referrer_host TEXT, utm_source TEXT, mcp_client TEXT);
+    CREATE TABLE signup_source (user_id TEXT PRIMARY KEY, referrer_host TEXT, utm_source TEXT, mcp_client TEXT, first_seen_at TEXT, landing_path TEXT);
     CREATE TABLE start_count (day TEXT, step TEXT, detail TEXT, brand TEXT, lang TEXT, n INTEGER);
     CREATE TABLE mcp_grant (id TEXT, user_id TEXT, created_at TEXT);`);
   const now = Date.parse("2026-12-13T12:00:00Z");
@@ -1612,7 +1612,7 @@ await test("onboarding: who came in, each by one way (the one that came first), 
     INSERT INTO company_invite VALUES ('i1', 'fk', 'ann@example.com', '${at}', ${Date.parse(at) + 1000}, 'ann', NULL), ('i2', 'fk', 'old@example.com', '${at}', NULL, NULL, NULL), ('i3', 'op', 'nobody@example.com', '${at}', NULL, NULL, NULL), ('i4', 'op', 'gone@example.com', '${at}', NULL, NULL, 1),
       ('i5', 'fk', 'eve@example.com', '${later}', ${Date.parse(at) + 2000}, 'eve', NULL), ('i6', 'op', 'fay@example.com', '${at}', NULL, NULL, NULL);
     INSERT INTO mcp_grant VALUES ('g1', 'ann', '${at}'), ('g2', 'bob', '${at}');
-    INSERT INTO signup_source VALUES ('bob', NULL, NULL, 'Claude'), ('cat', NULL, NULL, 'Claude'), ('dan', 'www.google.com', NULL, NULL);
+    INSERT INTO signup_source (user_id, referrer_host, utm_source, mcp_client) VALUES ('bob', NULL, NULL, 'Claude'), ('cat', NULL, NULL, 'Claude'), ('dan', 'www.google.com', NULL, NULL);
     INSERT INTO start_count VALUES ('2026-12-12', 'ref', 'makers-x', 'firmkit', 'en', 900), ('2026-12-12', 'seen', 'Google', 'firmkit', 'en', 3), ('2026-12-12', 'seen', 'X', 'openpolsia', 'en', 2);`);
   // Each person once, by the way that came first: eve made her account on
   // the website and was handed a company after it, so she stays there; fay,

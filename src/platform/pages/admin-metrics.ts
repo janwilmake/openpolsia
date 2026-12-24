@@ -209,7 +209,15 @@ export function signupSourcesSection(r: SignupSourceReport | null): string {
   return `${head}
 <p class="note">${r.total} sign-ups · polsia-related ${r.polsiaRelated} · unknown (before tracking) ${r.unknown}. JSON: /admin/api/signup-sources</p>
 <div class="box"><table><thead><tr><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${totals || '<tr><td colspan="2">None yet</td></tr>'}</tbody></table></div>
-<div class="box"><table><thead><tr><th>Day</th><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${days || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
+<div class="box"><table><thead><tr><th>Day</th><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${days || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>
+${entriesTable(r.byEntry)}`;
+}
+
+/** New accounts per way in (signup-source.ts entry): the button or page that made them */
+function entriesTable(rows: SignupSourceReport["byEntry"]): string {
+  if (!rows) return '<p class="note">Ways in: not available (migration 0199 not applied).</p>';
+  const body = rows.map((e) => `<tr><td>${esc(e.entry)}</td><td>${e.signups}</td></tr>`).join("");
+  return `<div class="box"><table><thead><tr><th title="signup_source.entry: how each new account got in (sign-in.ts entryOf). unknown: from before 25 Dec 2026, or made without the first-visit cookie">Way in</th><th>Sign-ups</th></tr></thead><tbody>${body || '<tr><td colspan="2">None yet</td></tr>'}</tbody></table></div>`;
 }
 
 /** Daily ideas (ideas/funnel.ts): by the week of connecting, then by AI */

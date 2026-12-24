@@ -329,6 +329,8 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     send: "Sie öffnet sich mit der ersten Nachricht schon ausgefüllt. Tippe auf Senden.",
     other: "Eine andere KI? Kopiere diese Nachricht",
     person: "Lieber mit einem Menschen sprechen?",
+    notYou: "Nicht du?",
+    signOut: "Abmelden",
     call: "Termin buchen",
     number: "Nummer hinterlassen",
     planTitle: "Speichere deinen Plan",

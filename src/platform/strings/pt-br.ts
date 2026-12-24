@@ -329,6 +329,8 @@ Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique
     send: "Abre com a primeira mensagem já escrita. Toque em enviar.",
     other: "Outra IA? Copie esta mensagem",
     person: "Prefere falar com uma pessoa?",
+    notYou: "Não é você?",
+    signOut: "Sair",
     call: "Marcar uma conversa",
     number: "Deixar seu número",
     planTitle: "Salve seu plano",
