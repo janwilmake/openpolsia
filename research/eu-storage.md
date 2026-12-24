@@ -1,6 +1,6 @@
 # EU storage (design)
 
-21 Dec 2026: built differently in part (the region in D1, not in the id; a router for `env.FILES`). What is built: research/eu-region.md. Below is the design as of 11 Dec.
+21 Dec 2026: built differently in part (the region in D1, not in the id; a router for `env.FILES`). 24 Dec 2026: the platform's D1 moved to a database in the EU jurisdiction for everyone, the old one a backup until 24 January 2027 (item 7's "one new database for everyone"). What is built: research/eu-region.md. Below is the design as of 11 Dec.
 
 11 Dec 2026. Today nothing is pinned to the EU. From runtime r30 an app that asks for a jurisdiction is told so: `deployApp` refuses it on a D1 database or R2 bucket, and `env.X.jurisdiction("eu")` throws. Before, it was ignored.
 
