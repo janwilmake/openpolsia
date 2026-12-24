@@ -12,8 +12,10 @@
 // "mcp-staging/<companyId>/<uuid>" (an MCP file upload, until it is saved)
 // and "mcp-large/<companyId>/..." (a large upload's, until /done) are the
 // company's. The rest is no company's and stays in the default
-// bucket: "account-exports/<hash>/" (an account's export, a few days),
-// "status/probe", "mcp-staging/<uuid>" (uploads from before).
+// bucket: "status/probe", "mcp-staging/<uuid>" (uploads from before), and
+// "account-exports/<hash>/" (an account's export, a few days) from before
+// 24 Dec 2026, until it expires: account.ts puts every new one in the EU
+// bucket (exportsBucket), whatever its companies' region (it holds their data).
 // A list without one company's prefix sees the default bucket only: a sweep
 // over every company uses filesEverywhere.
 
@@ -106,6 +108,11 @@ export function regionEnv<E extends object>(env: E): E {
 
 export function isRegionFiles(b: unknown): b is RegionFiles {
   return !!b && typeof b === "object" && ROUTER in b;
+}
+
+/** Where account exports go (account.ts): the EU bucket, for every account. */
+export function exportsBucket(bucket: R2Bucket): R2Bucket {
+  return isRegionFiles(bucket) ? bucket.bucket("eu") : bucket;
 }
 
 /** Every bucket behind env.FILES: for what must see all of them (a deleted

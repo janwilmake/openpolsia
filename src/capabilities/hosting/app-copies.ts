@@ -1,6 +1,9 @@
 // Copies of apps' files and code in Workers KV (APP_COPIES), so a visit far
 // from the company's object doesn't wait for it. Only for companies APP_NEAR
-// names (nearOn); off, nothing here runs.
+// names (nearOn); off, nothing here runs. Never for an EU company
+// (company-region.ts): KV and APP_REGION objects are worldwide, and its data
+// stays in the EU (research/eu-region.md). nearOn takes the region, so no
+// caller can forget it: not known (undefined) is no copies too.
 //
 // A copy can't be out of date: its key holds what it is. A file's key has
 // the version's filesId and the path (a version's files never change). The
@@ -26,6 +29,7 @@
 // copies.
 
 import type { Env } from "../../platform/types";
+import type { CompanyRegion } from "../../platform/company-region";
 import { sha256Hex } from "../../platform/encode";
 import type { AppEnv, RecordVersion, SandboxCode } from "./app-serve";
 
@@ -63,7 +67,11 @@ export const COPY_LIMITS = {
  *  same version and secrets: older copies are then never read again. */
 const CODE_FORMAT = "2"; // 2: env.APP_ENV
 
-export function nearOn(env: Pick<Env, "APP_NEAR">, companyId: string): boolean {
+/** Copies near visitors for this company? region: the company's (null: the
+ *  default; from its object's own id, a HostSpec, or D1's row); undefined:
+ *  not known, so no. An EU company never, whatever APP_NEAR says. */
+export function nearOn(env: Pick<Env, "APP_NEAR">, companyId: string, region: CompanyRegion | null | undefined): boolean {
+  if (region !== null) return false;
   const near = (env.APP_NEAR || "").trim();
   if (!near) return false;
   return near === "on" || near.split(",").some((id) => id.trim() === companyId);

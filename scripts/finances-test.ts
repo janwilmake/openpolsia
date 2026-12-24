@@ -16,6 +16,9 @@ import { handleBillingPage } from "../src/mcp/mcp-account";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
 import { statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
+import { createHash } from "node:crypto";
+import { CHART_SERIES, dailyCostsOf } from "../src/capabilities/payments/daily-costs";
+import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartHTML } from "../src/capabilities/payments/pages/daily-chart";
 
 let passed = 0;
 let failed = 0;
@@ -413,6 +416,80 @@ await test("financesOf reads D1 only: a few statements per view, the same for 1 
   assert.equal(n, all, "no statement per company");
   assert.ok(all <= 15, `${all} statements`);
   assert.ok(financesCsv({ companies, payments: [], uses: [] }).startsWith("date,"));
+});
+
+// ---------- The daily chart (daily-costs.ts, pages/daily-chart.ts) ----------
+
+const TODAY = iso(NOW).slice(0, 10);
+const dayRow = (d: DatabaseSync, company: string, day: string, usd: number, items: Record<string, number>) =>
+  d.prepare(`INSERT INTO company_usage_day (company_id, day, cost_usd, items, updated_at) VALUES (?, ?, ?, ?, 'x')`).run(company, day, usd, JSON.stringify(items));
+
+await test("the daily chart: a bar per day stacked by Ada's companies, each part's company, cost and items on hover, today not complete, where the free $2 ran out, the month and the mark-up; Bob's not in it", async () => {
+  const { db: dbc, d1: d1c } = freshDb();
+  dayRow(dbc, "c1", `${MONTH}-01`, 0.8, { rows_written: 0.72, requests: 0.08 });
+  dayRow(dbc, "c2", `${MONTH}-01`, 1.5, { storage_byte_ms: 1.5 });
+  dayRow(dbc, "c4", TODAY, 0.1, { emails: 0.1 });
+  dayRow(dbc, "c3", `${MONTH}-01`, 9.99, { rows_written: 9.99 }); // Bob's
+  dbc.prepare(`INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c1', ?, '', 'markup_usd', 0.03), ('c3', ?, '', 'markup_usd', 0.9)`).run(MONTH, MONTH);
+  const r = await open(envOf(d1c), "/billing");
+  const csp = r.headers.get("content-security-policy")!;
+  const html = await text(r);
+  assert.match(html, /<section class="card dc"><h3>Daily cost<small>\w+, at cost<\/small><\/h3>/);
+  const day1 = html.match(new RegExp(`<g data-day="${MONTH}-01"[^>]*>([\\s\\S]*?)</g>`))![1];
+  assert.equal([...day1.matchAll(/<rect class="seg"/g)].length, 2, "two companies that day");
+  assert.match(day1, /data-s="0" data-tip="Bakery &lt;b&gt;&#10;1 \w{3}: \$1\.50&#10;Database storage \$1\.50"/, "the dearest company first, escaped");
+  assert.match(day1, /data-s="1" data-tip="Acme&#10;1 \w{3}: \$0\.80&#10;Database rows written \$0\.72 · Visits to your apps \$0\.08"/, "its items, dearest first");
+  assert.match(day1, /<rect class="hit"[^>]*tabindex="0" data-tip="1 \w{3}(?: \(today, so far\))?: \$2\.30&#10;Bakery &lt;b&gt; \$1\.50 · Acme \$0\.80"/, "the whole day for a finger");
+  assert.match(html, new RegExp(`<g data-day="${TODAY}" class="today" data-partial="1">`), "today: not complete");
+  assert.match(html, /\(today, so far\)/);
+  assert.match(html, /<line class="free" x1="[\d.]+"/);
+  assert.match(html, /free \$2\.00 used/);
+  assert.match(html, /<p class="dc-sum"><b>\$2\.40<\/b> this month \+ \$0\.03 \(10% above the free \$2\.00\)<\/p>/, "the bars' month, our 10% apart");
+  assert.match(html, /<li><i style="background:var\(--s0\)"><\/i>Bakery &lt;b&gt;<b>\$1\.50<\/b><\/li><li><i style="background:var\(--s1\)"><\/i>Acme<b>\$0\.80<\/b><\/li><li><i style="background:var\(--s2\)"><\/i>=Sum<b>\$0\.10<\/b><\/li>/, "the legend: each company's month");
+  for (const not of ["$9.99", "Bobco", "$0.90"]) assert.ok(!html.includes(not), `not shown: ${not}`);
+  // The tooltip's one script, allowed by its hash only
+  assert.ok(html.includes(`<script>${DAILY_CHART_SCRIPT}</script>`));
+  assert.equal(DAILY_CHART_SCRIPT_HASH, "sha256-" + createHash("sha256").update(DAILY_CHART_SCRIPT, "utf8").digest("base64"), "the hash in the CSP is the script's");
+  assert.ok(csp.split(";").map((d) => d.trim()).includes(`script-src '${DAILY_CHART_SCRIPT_HASH}'`), csp);
+  new Function(DAILY_CHART_SCRIPT);
+  const one = await open(envOf(d1c), "/billing?company=acme");
+  assert.ok(!(one.headers.get("content-security-policy") || "").includes("script-src"), "one company's page runs no script");
+});
+
+await test("the daily chart: past 8 companies the cheapest are one \"Other\" (its items summed), in its neutral color; the hues follow the ranking", async () => {
+  const { db: dbc, d1: d1c } = freshDb();
+  const companies = Array.from({ length: 10 }, (_, i) => ({ id: `k${i}`, name: `Co ${i}` }));
+  companies.forEach((c, i) => dayRow(dbc, c.id, `${MONTH}-01`, (10 - i) / 10, { rows_written: (10 - i) / 20, requests: (10 - i) / 20 }));
+  dayRow(dbc, "k9", TODAY === `${MONTH}-01` ? `${MONTH}-02` : TODAY, 0.05, { emails: 0.05 });
+  const d = (await dailyCostsOf(d1c, companies, NOW))!;
+  assert.equal(CHART_SERIES, 8);
+  assert.deepEqual(d.series.map((s) => s.name), ["Co 0", "Co 1", "Co 2", "Co 3", "Co 4", "Co 5", "Co 6", "Co 7", "Other"]);
+  assert.equal(d.series[8].id, null);
+  assert.equal(d.series[8].count, 2);
+  assert.ok(Math.abs(d.series[8].usd - (0.2 + 0.1 + 0.05)) < 1e-9);
+  const other = d.cells[`${MONTH}-01`].find((c) => c.s === 8)!;
+  assert.ok(Math.abs(other.usd - 0.3) < 1e-9 && Math.abs(other.items[0].usd - 0.15) < 1e-9, "Other's items summed");
+  assert.equal(d.days.length, new Date(Date.UTC(Number(MONTH.slice(0, 4)), Number(MONTH.slice(5)), 0)).getUTCDate(), "every day of the month");
+  const html = dailyChartHTML(d);
+  assert.match(html, /fill="var\(--so\)" data-s="8" data-tip="Other \(2 companies\)&#10;/);
+  assert.ok(html.includes("<i style=\"background:var(--s7)\"></i>Co 7") && !html.includes("var(--s8)"), "8 hues, never a 9th");
+});
+
+await test("the daily chart: nothing when there is no usage, no company, or no day table yet (the page still opens)", async () => {
+  const none = await text(await open(env, "/billing"));
+  assert.ok(!none.includes('class="card dc"') && !none.includes("<script>"), "Ada: no days mirrored yet");
+  const cyd = await text(await open(env, "/billing", { id: "u3", email: "cyd@none.example" }));
+  assert.ok(!cyd.includes('class="card dc"'), "Cyd: no company");
+  const { db: dbc, d1: d1c } = freshDb();
+  dbc.exec("DROP TABLE company_usage_day");
+  const err = console.error;
+  console.error = () => {};
+  try {
+    assert.ok(!(await text(await open(envOf(d1c), "/billing"))).includes('class="card dc"'), "no table: no chart, no error page");
+  } finally {
+    console.error = err;
+  }
+  assert.equal(dailyChartHTML(null), "");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

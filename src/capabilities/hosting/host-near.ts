@@ -1,5 +1,6 @@
 // Which app an address is, known near the visitor: the trip to the central
-// D1 goes over an ocean for most. Only for companies APP_NEAR names.
+// D1 goes over an ocean for most. Only for companies APP_NEAR names, never
+// for an EU company (app-copies.ts nearOn, with the region of its row).
 //
 // D1 is asked for every lookup as always, and only its answer is kept
 // (AppEdge.target). On its way, whoever comes first answers the visit:
@@ -19,7 +20,7 @@ import { hintOf, keepHint, nearOn, within } from "./app-copies";
 import { REGION_LIMITS, regionOf, regionStub } from "./app-region";
 import type { AppTarget } from "./app-serve";
 import { resolveCompanyHost } from "./company-host";
-import { hostFacts } from "./host-lookup";
+import { factsRegion, hostFacts } from "./host-lookup";
 
 /** For AppEdge.target: ask D1, and near the visitor. */
 export function hostLookup(request: Request, env: Env, host: string, hold: (p: Promise<unknown>) => void): { resolve: () => Promise<AppTarget | Response | null>; near?: () => Promise<AppTarget | null> } {
@@ -34,15 +35,17 @@ export function hostLookup(request: Request, env: Env, host: string, hold: (p: P
         const id = facts.company?.id;
         // (not an app's users' own hostname: the region's list leaves those out, host-lookup.ts companyHosts)
         const listed = facts.trial === "none" && (by === "slug" || (by === "hostname" && !!facts.domain && !facts.domain.added_by && isServable(facts.domain)));
-        if (id && listed && nearOn(env, id)) hold(hint(by, value).then((was) => (was === id ? undefined : keepHint(env, `${by}/${value}`, id))));
+        if (id && listed && nearOn(env, id, factsRegion(facts.company!))) hold(hint(by, value).then((was) => (was === id ? undefined : keepHint(env, `${by}/${value}`, id))));
         return facts;
       }),
     near: async () => {
       try {
         const t = await resolveCompanyHost(request, env, host, async (by, value) => {
           const id = by === "id" ? null : await hint(by, value);
-          const facts = id && nearOn(env, id) ? await within(regionStub(env, id, regionOf((request as any).cf)).host(id, by, value), REGION_LIMITS.askMs) : null;
-          if (!facts) throw new Error("not known here");
+          // A hint is kept only for a company outside the EU (resolve above):
+          // its region is checked again in what its region's object read
+          const facts = id && nearOn(env, id, null) ? await within(regionStub(env, id, regionOf((request as any).cf)).host(id, by, value), REGION_LIMITS.askMs) : null;
+          if (!facts?.company || !nearOn(env, id!, factsRegion(facts.company))) throw new Error("not known here");
           return facts;
         });
         return t instanceof Response ? null : t;

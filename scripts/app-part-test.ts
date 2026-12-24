@@ -99,6 +99,9 @@ import { build, type Metafile } from "esbuild";
 // object methods and files.ts's signable; measured, 1 KB
 // 1370: its re-review (23 Dec 2026): an app's quota counts the valid links
 // and a replace's difference, the path's file copied aside; measured, 1 KB
+// (24 Dec 2026, /billing's daily chart: the days to D1 went behind late(),
+// usage-days.ts; where an account stands moved out of billing-cycle.ts to
+// billing-state.ts, so its notices and statements left this part: 13 KB less)
 const MAX_FIRST_KB = 1370;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];

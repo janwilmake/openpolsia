@@ -74,6 +74,7 @@ import { forwardedRequest } from "./capabilities/domains/edge-forward";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
 import { parseReposHost, handleReposHost, handleRepoSite } from "./capabilities/git/repos-host";
 import { pruneDailyCaps } from "./platform/caps";
+import { pruneUsageDays } from "./platform/usage-days";
 import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
@@ -376,6 +377,8 @@ const worker = {
       ctx.waitUntil(remindJan(env).catch((e) => console.log("start build reminders failed", String(e).slice(0, 120))));
       // Old daily counters (caps.ts)
       ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
+      // Usage days past 70 days (usage.ts company_usage_day: the billing page's chart)
+      ctx.waitUntil(pruneUsageDays(env.DB).catch((e) => console.log("usage day prune failed", String(e).slice(0, 120))));
       // Account exports and deletion links past their time (account.ts)
       ctx.waitUntil(pruneAccountLinks(env).catch((e) => console.log("account link prune failed", String(e).slice(0, 120))));
       // Sign-in sessions a week past their end (auth.ts)

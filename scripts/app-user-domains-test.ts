@@ -861,6 +861,8 @@ await test("Cloudflare made it but D1 couldn't keep it: deleted at Cloudflare ag
   // Before the migration: the lookups fall back to the old queries
   const old = new DatabaseSync(":memory:");
   for (const f of MIGRATIONS) if (f < "0146") old.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  // (0188, long live: the host lookup reads the company's region with it)
+  old.exec(readFileSync(join(ROOT, "migrations", "0188_company_region.sql"), "utf8"));
   const t = new Date().toISOString();
   old.exec(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme-co.com', 1, '${t}', '${t}');
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${t}', 1);

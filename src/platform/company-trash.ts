@@ -9,8 +9,9 @@
 // phone and bought domains went before (mcp/delete-keeps.ts).
 // - Its own domains are free at once; its slug is held for it for a year
 //   (slug-hold.ts), so nobody else gets its mail or hosts and a restore
-//   keeps its slug (one taken anyway, from before the hold: it gets a new
-//   one). Own domains are connected again by the founder.
+//   keeps its slug (one taken anyway, from before the hold, or given by its
+//   owner to another company of theirs, updateCompany: it gets a new one).
+//   Own domains are connected again by the founder.
 // - Restored: row first, then the object, then the trash row goes. Cut off
 //   in between, the next restore or the cron (sweepCompanyTrash) finishes.
 // - After TRASH_DAYS the cron deletes it for good (deleteCompanyEverything);
@@ -144,7 +145,8 @@ async function endOutside(env: Env, companyId: string): Promise<void> {
   await env.DB.prepare(`UPDATE company_trash SET ended_at = ? WHERE company_id = ?`).bind(new Date().toISOString(), companyId).run();
 }
 
-export type Restored = { company: { id: string; name: string; slug: string }; slugWas?: string; again: string[] } | { error: string };
+/** slugTo: the owner's company that has its old slug now (they gave it) */
+export type Restored = { company: { id: string; name: string; slug: string }; slugWas?: string; slugTo?: string; again: string[] } | { error: string };
 
 /** Put a deleted company back, for its owner, until its days are over. */
 export async function restoreCompany(env: Env, companyId: string, userId: string, via: string, now = Date.now()): Promise<Restored> {
@@ -201,7 +203,9 @@ async function putBack(env: Env, t: TrashRow, via: string, now: number): Promise
     db.prepare(`UPDATE mcp_session SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY)
   ]);
   await recordAudit(db, { companyId: id, kind: "user", actorId: t.user_id, via, action: "company.restore" });
-  return { company, ...(company.slug !== was.slug ? { slugWas: was.slug } : {}), again: JSON.parse(t.again) as string[] };
+  // Its slug went to another company of the owner's (slug-hold.ts): that one's name, theirs to see
+  const to = company.slug !== was.slug ? await db.prepare(`SELECT name FROM "company" WHERE slug = ? AND user_id = ?`).bind(was.slug, t.user_id).first<{ name: string }>() : null;
+  return { company, ...(company.slug !== was.slug ? { slugWas: was.slug } : {}), ...(to ? { slugTo: to.name } : {}), again: JSON.parse(t.again) as string[] };
 }
 
 /** A few at a time, from the 15-minute cron: companies past their days go

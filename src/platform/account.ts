@@ -3,7 +3,8 @@
 //
 // Export. The signed-in founder (the account page's "Export my data") or their
 // agent (exportAccount, mcp-account.ts) asks; the worker builds one JSON
-// file (buildExport) and puts it in R2 (FILES, account-exports/...); a link
+// file (buildExport) and puts it in R2 (FILES, account-exports/...: always
+// the EU bucket, region-files.ts); a link
 // to it (/account/export/<token>, only the token's SHA-256 stored) goes by
 // email to the account's own address, never to the agent, and opens only
 // signed in as that account. The link works
@@ -69,6 +70,7 @@ import { endPayer, paysFor } from "../capabilities/payments/payer";
 import { PAYER_GRACE_DAYS } from "../capabilities/payments/payer-of";
 import { WALLET_REFUND_DELAY_MS, expiryRule, lotsOf, refundableOf } from "../capabilities/payments/credit-lots";
 import { companyDo } from "./company-region";
+import { exportsBucket, filesEverywhere } from "./region-files";
 
 export const EXPORT_PATH = "/account/export/";
 export const DELETE_PATH = "/account/delete/";
@@ -345,6 +347,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       invites: await rows(db, `SELECT email, role, why, task, created_at, accepted_at, revoked_at FROM company_invite WHERE company_id = ?`, id),
       files: await exportFiles(env, id),
       usage: await by("company_usage"),
+      usageDays: await by("company_usage_day", "ORDER BY day"),
       domains: await by("custom_domain"),
       mailDomains: await by("mail_domain"),
       mailRoutes: await by("mail_route"),
@@ -500,7 +503,8 @@ export async function requestExport(env: Env, userId: string, origin: string, no
   const json = JSON.stringify(await buildExport(env, userId, now), null, 1);
   const token = randomToken("opex_");
   const key = `${await exportPrefix(userId)}${crypto.randomUUID()}.json`;
-  await env.FILES.put(key, json, { httpMetadata: { contentType: "application/json" } });
+  // (always in the EU bucket: region-files.ts)
+  await exportsBucket(env.FILES).put(key, json, { httpMetadata: { contentType: "application/json" } });
   const hash = await hashOf("export", token);
   await db
     .prepare(`INSERT INTO account_export (token_hash, user_id, r2_key, bytes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
@@ -523,7 +527,7 @@ export async function requestExport(env: Env, userId: string, origin: string, no
   });
   if (!sent) {
     // The file first; its row stays (expired, for the prune) if R2 refuses
-    const gone = await env.FILES.delete(key).then(() => true, () => false);
+    const gone = await exportsBucket(env.FILES).delete(key).then(() => true, () => false);
     await db.prepare(gone ? `DELETE FROM account_export WHERE token_hash = ?` : `UPDATE account_export SET expires_at = 0 WHERE token_hash = ?`).bind(hash).run();
     return { ok: false, error: "The email didn't go out. Try again in a few minutes." };
   }
@@ -543,7 +547,8 @@ export async function handleExportDownload(request: Request, env: Env, url: URL,
     .bind(await hashOf("export", token), userId, now)
     .first<{ r2_key: string; created_at: string }>();
   if (!row) return text(410, "This link expired, was used too often or is for another account. Ask for a new export.");
-  const obj = await env.FILES?.get(row.r2_key);
+  // (one from before 24 Dec 2026 is in the default bucket until it expires)
+  const obj = env.FILES ? ((await exportsBucket(env.FILES).get(row.r2_key)) ?? (await env.FILES.get(row.r2_key))) : null;
   if (!obj) return text(410, "This export is gone. Ask for a new one.");
   return new Response(obj.body, {
     headers: {
@@ -560,8 +565,9 @@ export async function handleExportDownload(request: Request, env: Env, url: URL,
 export async function pruneAccountLinks(env: Env, now = Date.now()): Promise<number> {
   const old = await rows<{ token_hash: string; r2_key: string }>(env.DB, `SELECT token_hash, r2_key FROM account_export WHERE expires_at <= ? LIMIT 200`, now);
   for (const r of old) {
-    // The row goes only with its file (else the next run tries again)
-    if (env.FILES && !(await env.FILES.delete(r.r2_key).then(() => true, () => false))) continue;
+    // The row goes only with its file (else the next run tries again), in
+    // every bucket (the EU one; the default for one from before)
+    if (env.FILES && !(await Promise.all(filesEverywhere(env.FILES).map((b) => b.delete(r.r2_key))).then(() => true, () => false))) continue;
     await env.DB.prepare(`DELETE FROM account_export WHERE token_hash = ?`).bind(r.token_hash).run();
   }
   await tryRun(env.DB, `DELETE FROM account_delete_link WHERE expires_at <= ?`, now - 86400_000);
@@ -841,15 +847,18 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   ]) {
     await tryRun(db, sql, userId);
   }
-  // Their exports: every file under their prefix (a failed delete throws: the cron tries again)
+  // Their exports: every file under their prefix, in every bucket (the EU
+  // one, and the default for those from before: region-files.ts; a failed
+  // delete throws: the cron tries again)
   if (env.FILES) {
     const prefix = await exportPrefix(userId);
     // (deleted as listed: each page starts again at the prefix; at most 50 pages a run)
-    for (let page = 0; page < 50; page++) {
-      const list = await env.FILES.list({ prefix, limit: 1000 });
-      if (list.objects.length) await env.FILES.delete(list.objects.map((o) => o.key));
-      if (!list.truncated || !list.objects.length) break;
-    }
+    for (const files of filesEverywhere(env.FILES))
+      for (let page = 0; page < 50; page++) {
+        const list = await files.list({ prefix, limit: 1000 });
+        if (list.objects.length) await files.delete(list.objects.map((o) => o.key));
+        if (!list.truncated || !list.objects.length) break;
+      }
   }
   await tryRun(db, `DELETE FROM account_export WHERE user_id = ?`, userId);
 
