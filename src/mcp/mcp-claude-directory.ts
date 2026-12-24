@@ -155,7 +155,8 @@ This version has no social accounts: you write the post, the founder posts it. O
 /** Sections about it, by file and heading: what is there instead */
 export const DIRECTORY_SECTIONS: Record<string, Record<string, string>> = {
   "start-my-business/SKILL.md": { "The first post": FIRST_POST },
-  "grow/SKILL.md": { Posting: POSTING },
+  // (no share links here, so no messages step: founder-step.ts DM_STEPS)
+  "grow/SKILL.md": { Posting: POSTING, "Messages to people you know": "" },
   "add-phone/SKILL.md": { WhatsApp: "" }
 };
 /** Sentences about it in the other files, rewritten; each must be found

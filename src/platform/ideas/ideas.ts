@@ -43,6 +43,7 @@ import { IDEA_PATH, ideasStopUrl } from "./links";
 import { contextShown, readContexts } from "../company-context";
 import { attestAnswer, attestationMissing } from "../customer-data";
 import { requireDpa } from "../subprocessors";
+import { messagesOut } from "../founder-step";
 
 /** Why a company is left out of the ideas (companiesSplit) */
 const LEFT_OUT = "These hold customer data: they stay out of the ideas and their email (no DPA with the email provider yet), whatever this connection may do there.";
@@ -87,6 +88,10 @@ export const DAILY_PROMPT =
 const SKIP_AFTER = [[7, 7], [5, 4], [3, 2]] as const;
 /** From this many on, the email asks the founder for something to go on */
 const ASK_AFTER = 3;
+
+/** The messages to people they know, out and under the goal: what the run does with them */
+const MESSAGES_SAY =
+  "The founder sent these from their own phone, each with its own link. Say what each brought, in words (four visits via dm-friends, one form sent). Two days on and no visits: one new, different message, or a small ad (run-ads, only on their yes).";
 
 /** What {signups} and formsSent count */
 const FORMS_SENT = "every form a visitor posted, log-ins and spam included: not people who signed up";
@@ -341,7 +346,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
   const top = companies.slice(0, FULL);
   const topIds = top.map((c) => c.id);
 
-  const [unfinished, objects, older, earlier, totals, misses, replies, about, contexts] = await Promise.all([
+  const [unfinished, objects, older, earlier, totals, misses, replies, about, contexts, messages] = await Promise.all([
     unfinishedOf(db, userId, topIds),
     Promise.all(top.map((c) => doFacts(env, c, who.origin))),
     db
@@ -357,7 +362,9 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
     db.prepare(`SELECT at, text FROM ideas_reply WHERE user_id = ? ORDER BY at DESC LIMIT 5`).bind(userId).all<{ at: string; text: string }>(),
     introOf(db, userId),
     // What each is, its stage, KPIs and momentum (company-context.ts)
-    readContexts(db, companies.slice(0, FULL + SHORT).map((c) => c.id), now)
+    readContexts(db, companies.slice(0, FULL + SHORT).map((c) => c.id), now),
+    // Messages to people they know, out and under the goal (founder-step.ts dms)
+    messagesOut(db, userId, now)
   ]);
   // Not the ideas about a company left out (customer data without this
   // connection's tick; only its own organisation's AI: ai-access.ts)
@@ -398,6 +405,13 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
         ...(was.length ? { doneBefore: Object.fromEntries(was.map((f) => [f.day, list(f.facts).join(", ")])) } : {}),
         unfinished: [...(d?.failed ?? []).filter((app) => !o?.quiet.includes(app)).map((app) => `the last deploy of ${app} failed`), ...(o?.unfinished ?? []), ...(unfinished.get(c.id) ?? [])],
         waits: o?.waits ?? [],
+        ...(messages.has(c.id)
+          ? {
+              messagesToPeopleTheyKnow: o
+                ? { since: messages.get(c.id)!.slice(0, 10), perLink: Object.fromEntries(Object.entries(o.messages).map(([ref, m]) => [ref, { visits: m.clicks, formsSent: m.signups }])), goal: "10 visitors or a first form sent", means: MESSAGES_SAY }
+                : "not read this time"
+            }
+          : {}),
         ...weeks(x)
       };
     }),

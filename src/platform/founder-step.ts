@@ -32,6 +32,7 @@ import { AUTO_CHARGE_READY_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
 import { companyDo } from "./company-region";
+import { DM_PREFIX, DM_REFS, MESSAGE_DAYS } from "../capabilities/analytics/analytics";
 
 const DAY = 86400_000;
 /** The dashboard's Get paid (get-paid.ts) */
@@ -91,7 +92,10 @@ export const TRACKS = {
       socialOpened: "Link opened",
       social: "First social connected",
       postProposed: "First post proposed",
-      posted: "First post out"
+      posted: "First post out",
+      dms: "Messages to people they know: links made",
+      dmsAgain: "Messages: one more, or an ad",
+      firstTen: "10 visitors or a sign-up"
     }
   },
   // Talking to it from a phone (Jan, 16 Dec 2026: "it works greatly but only
@@ -167,6 +171,33 @@ export const STEPS = {
     after: 3 * DAY
   },
   post: { name: "First post", track: "seen", next: "Your social account is connected. Draft your first launch post.", button: ask("Draft it", "draft my first launch post about my business as a post card for me to approve."), after: 3 * DAY },
+  // The first visitors come from people the founder knows (Jan, 24 Dec 2026:
+  // of 23 founders with a page live since 1 Dec, 2 had 10 visitors in a week
+  // and none a sign-up): three short messages they send from their own
+  // phone, each with its own link, until 10 visitors or a sign-up. No
+  // account, no money; never sent for them. The recipe: grow, "Messages to
+  // people you know"
+  dms: {
+    name: "Messages to people they know",
+    track: "seen",
+    next: "Write 3 short messages for people you know, each with its own link.",
+    button: ask(
+      "Write them",
+      `write 3 short messages for people I know, in my words and my language: one for friends and family, one for people in my niche, one for a group or community I'm in. Each with its own link to my website (socialMedia shareLinks, channels ${DM_REFS.join(", ")}). Show them ready to copy: I send them myself, from my own phone. Never send them for me.`
+    ),
+    after: 3 * DAY
+  },
+  // DMS_AGAIN_DAYS on, still under 10 visitors and no sign-up: once more
+  dmsAgain: {
+    name: "Messages: one more, or a small ad",
+    track: "seen",
+    next: "Not 10 visitors or a sign-up yet: write one new, different message.",
+    button: ask(
+      "Write it",
+      "tell me what my messages brought, then write one new, different message for other people I know, with its own link (socialMedia shareLinks, a new channel such as dm-2). If I'd rather reach new people: a small ad instead (the run-ads skill; nothing starts without my yes)."
+    ),
+    after: 7 * DAY
+  },
   // Offered once the page is live and the form tested (and nothing begun is half done), for a week, so
   // never "stuck" there; at once when they said "it asks every time"
   voice: { name: "Ready for voice", track: "voice", next: "Want to do this by voice, from your phone? Two settings, one minute.", button: { label: "Show me", href: "/help#voice" }, said: { what: "allow", label: "Always allow is on" }, after: 7 * DAY },
@@ -255,6 +286,10 @@ export const IDEAS_FIRST_DAYS = 3;
 
 const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing: "nothing happens", asks: "it asks every time", admin: "the admin has to allow it", live: "the page isn't live", form: "the form saves nothing", pay: "can't pay or buy", voice: "wants to use it by voice" };
 
+/** The messages' follow-up (dmsAgain) comes this long after the first ones, and stays this long */
+export const DMS_AGAIN_DAYS = 2;
+const DMS_AGAIN_FOR = 7;
+
 /** The first post comes first for this long after the company was made or
  *  their AI connected (whichever came last), also before a page is live; then
  *  at its old place, after daily ideas */
@@ -264,10 +299,12 @@ export const FIRST_POST_DAYS = 1;
  *  unless its page here is built already: putting that live is one yes */
 const PAGE_FIRST_MS = HOUR;
 
-/** The one step: the first post on the first day, else online first (daily
- *  ideas for a few days once the page is live), then get seen (an account,
+/** The one step: the first post on the first day, else online first, then
+ *  messages to people they know (until 10 visitors or a sign-up), daily
+ *  ideas for a few days once the page is live, then get seen (an account,
  *  the first post), the form, then get paid when they began it; then daily
- *  ideas, then payments. Pure: the checks and the callers share it. */
+ *  ideas, then payments, once there are 10 visitors or a sign-up. Pure: the
+ *  checks and the callers share it. */
 /** How long the first posts are the step once an account is connected; then the next one */
 export const POST_DAYS = 7;
 
@@ -319,6 +356,15 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     if (needsCard) return ["card", n.paywall];
     // Halfway through Stripe's form: that first
     if (halfPaid) return ["payForm", m.payForm, m.payAsked];
+    // Messages to people they know (Jan, 24 Dec 2026), until 10 visitors or a
+    // sign-up (or a payment): written, then once more DMS_AGAIN_DAYS on, for
+    // DMS_AGAIN_FOR. Get paid waits for it (below); what they began, above,
+    // doesn't. Not a client's company, not where there are no share links
+    const under = !m.firstTen && !m.paid && !n.client;
+    const dms = under && o.posts !== false;
+    if (dms && !m.dms) return ["dms", [m.live, m.form, m.visitor].filter(Boolean).sort()[0]];
+    const sent = dms && m.dms ? now - Date.parse(m.dms) : -1;
+    if (!m.dmsAgain && sent >= DMS_AGAIN_DAYS * DAY && sent < (DMS_AGAIN_DAYS + DMS_AGAIN_FOR) * DAY) return ["dmsAgain", m.dms];
     // Daily ideas, early (Jan, 18 Dec 2026): connected, active, a page live
     // and nothing half done, for IDEAS_FIRST_DAYS from its first offer or
     // the first sign of the page (live, a form, visitors: as below), while
@@ -335,10 +381,11 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     if (o.posts !== false && !m.social) return ["social", [m.live, m.form, m.visitor].filter(Boolean).sort()[0], m.socialAsked];
     if (o.posts !== false && m.social && !m.posted && now - Date.parse(m.social) < POST_DAYS * DAY) return ["post", m.social, m.postProposed];
     if (!m.form) return ["form", m.posted ?? m.social];
-    if (m.payReady && !m.offer) return ["offer", m.payReady];
+    if (m.payReady && !m.offer && !under) return ["offer", m.payReady];
     // (after what they began: never in the middle of Stripe's form)
     if (talks && now - Date.parse(m.form) < VOICE_OFFER_DAYS * DAY) return allowed ? ["voiceConfirm", m.form, allowed] : ["voice", m.form];
     if (!m.ideasOn && !n.ideasStopped) return ["ideas", m.form, m.posted, m.offer];
+    if (under) return [null];
     // (where Stripe takes no businesses: orders another way, until that is live; a business elsewhere still has Get paid;
     // a client's company may be in another country than the founder: setupPayments for it asks)
     if (!paying && n.noStripe && !n.client) return m.order ? [null] : ["order", m.ideasOn, m.posted];
@@ -362,7 +409,7 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     : step === "wait" && !n.listed ? "never saw the waiting list: not in Jan's list"
     : n.error ? `the same error again and again: ${n.error}`
     : step === "live" && n.did ? "their AI works on it, nothing live"
-    : (step === "social" || step === "post") && n.live && !n.visitors ? "nobody has seen the page"
+    : (step === "social" || step === "post" || step === "dms") && n.live && !n.visitors ? "nobody has seen the page"
     : null;
   return { step, since, stuck, reason };
 }
@@ -381,6 +428,9 @@ const OFFER_PATHS = ["/v1/products", "/v1/prices", "/v1/payment_links", "/v1/che
 const WRITES = Object.entries(TOOL_META).filter(([, t]) => !t.annotations.readOnlyHint).map(([name]) => `'${name}'`).join(", ");
 const CLAUDE_IDS = CLAUDE_APP_IDS.map((id) => `'${id}'`).join(", ");
 const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
+/** A call (in mcp_call t) that made links for messages: shareLinks with a dm-* channel (its logged arguments) */
+const DM_CALL = (t: string) => `${t}.tool = '${SHARE_LINKS}' AND ${t}.args LIKE '%"${DM_PREFIX}%'`;
+const SHARE_LINKS = "shareLinks";
 
 /** The tools that make a link to connect a social account */
 export const SOCIAL_ASKS: readonly string[] = ["connectSocial", "socialAccountsApp", "connectUnipile", "inviteSocial"];
@@ -461,6 +511,13 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, m.created_at)) AS v FROM "company" c JOIN company_member m ON m.company_id = c.id JOIN social_account s ON s.company_id = 'user:' || m.user_id ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1, 2`,
+    // Messages to people they know: their links made (shareLinks, a dm-* channel), then a new one or an ad a day or more on
+    `SELECT c.user_id AS u, c.id AS co, 'dms' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", `m.ok = 1 AND ${DM_CALL("m")}`)} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'dmsAgain' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall}
+       JOIN (SELECT x.company_id, MIN(x.at) AS first FROM mcp_call x WHERE x.ok = 1 AND ${DM_CALL("x")} GROUP BY 1) d ON d.company_id = m.company_id
+       ${w("c.user_id", `m.ok = 1 AND m.at >= strftime('%Y-%m-%dT%H:%M:%fZ', d.first, '+1 day') AND (${DM_CALL("m")} OR ${called("adCampaign")})`)} GROUP BY 1, 2`,
+    // 10 visitors (each day's, added up) or a form a person sent, live
+    `SELECT c.user_id AS u, c.id AS co, 'firstTen' AS k, MIN(t.day) AS v FROM (SELECT company_id, day, signups, SUM(visitors) OVER (PARTITION BY company_id ORDER BY day) AS seen FROM company_traffic_day) t ${of("t")} ${w("c.user_id", "(t.seen >= 10 OR t.signups > 0)")} GROUP BY 1, 2`,
     // The first post out, the moment it was (firstPostOut); one from before: the company's own database, hourly
     `SELECT e.user_id AS u, COALESCE(e.company_id, '') AS co, 'posted' AS k, MIN(e.first_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'first_post'")} GROUP BY 1, 2`,
     // Voice: Always allow, said (STEP_SAID_PATH) or seen: 3 calls of one connection within 10 seconds
@@ -692,6 +749,8 @@ export interface AiStep {
   yes?: string;
   /** Their yes: the page they open (absolute) */
   link?: string;
+  /** What their messages to people they know brought so far (withMessages) */
+  messages?: { since: string; links: Record<string, { visits: number; signups: number }>; goal: string; say: string };
 }
 
 /** A step as the AI gets it (pure: the eval uses it too); none for a step
@@ -805,6 +864,44 @@ export const placeNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string
 export const PAID_STEPS: readonly StepId[] = ["pay", "payForm", "offer"];
 /** Steps done with a connected social account */
 export const SEEN_STEPS: readonly StepId[] = ["social", "post"];
+/** Steps with share links (socialMedia shareLinks): an edition without posts skips them too (stepPastPosts) */
+export const DM_STEPS: readonly StepId[] = ["dms", "dmsAgain"];
+
+/** A call that made the links for messages (milestone dms, dmsAgain): the step moves on */
+export const dmLinks = (tool: string, args: unknown): boolean =>
+  tool === SHARE_LINKS && Array.isArray((args as { channels?: unknown } | null)?.channels) && (args as { channels: unknown[] }).channels.some((c) => typeof c === "string" && c.trim().toLowerCase().startsWith(DM_PREFIX));
+
+/** The messages are out, under 10 visitors and no sign-up, for as long as their visits are counted */
+const messagesOpen = (m: Milestones, now: number) => !!m.dms && !m.firstTen && !m.paid && now - Date.parse(m.dms) < MESSAGE_DAYS * DAY;
+
+/** A step for their AI with what the messages brought (the company's
+ *  object: funnelFacts), while they are out and the goal isn't reached;
+ *  as it was when that can't be read in time */
+export async function withMessages(env: Pick<Env, "DB" | "COMPANY_DO">, step: AiStep, m: Milestones, companyId: string, now = Date.now()): Promise<AiStep> {
+  if (!messagesOpen(m, now)) return step;
+  const f = await inTime(() => (companyDo(env, companyId) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts());
+  return f?.messages ? { ...step, messages: messagesOf(f.messages, m.dms!) } : step;
+}
+
+/** What the messages brought, as their AI gets it */
+export function messagesOf(counts: Record<string, { clicks: number; signups: number }>, since: string): NonNullable<AiStep["messages"]> {
+  return {
+    since: since.slice(0, 10),
+    links: Object.fromEntries(Object.entries(counts).map(([ref, c]) => [ref, { visits: c.clicks, signups: c.signups }])),
+    goal: "10 visitors or a first sign-up",
+    say: "Once in this chat, before the question: in one line, what each message brought (visits and sign-ups per link, these numbers only)."
+  };
+}
+
+/** Each company of theirs whose messages are out, under the goal: when they were made (the hourly row) */
+export async function messagesOut(db: D1Database, userId: string, now = Date.now()): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  try {
+    const row = await db.prepare(`SELECT companies FROM founder_step WHERE user_id = ?`).bind(userId).first<{ companies: string | null }>();
+    for (const [id, c] of Object.entries((JSON.parse(row?.companies || "{}") ?? {}) as Record<string, { m?: Milestones }>)) if (c?.m && messagesOpen(c.m, now)) out.set(id, c.m.dms!);
+  } catch {}
+  return out;
+}
 
 // ---------- Setup: what a company still needs, each until it is done ----------
 //

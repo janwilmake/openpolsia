@@ -52,7 +52,16 @@ With the founder in the chat: propose them in two lines each and ask which one; 
 - Search: OpenPolsia makes robots.txt, sitemap.xml and llms.txt (for AI assistants) and tells Bing about changed pages on `promoteApp`. Your part is the pages: fix what `testApp`'s `seo` lists (a title under 60 characters, a meta description, og:title and og:image for link previews, one h1). A page per thing people search for ("bakery in Utrecht", "gluten-free bread") beats one long page; a worker's own routes go in openpolsia.json `"sitemap": ["/menu"]`. Google takes weeks: measure search visitors (`getAnalytics` sources) after a month, not a week. Once the own domain is verified with Google, `getAnalytics` `search` has the Google queries, clicks and positions: write pages for queries with impressions but few clicks.
 - Missing pages: `getAnalytics` lists the pages people (not bots) got a 404 for, with where most came from: another site, one of the app's own pages (a broken link there: fix it) or direct. A page that moved: add a redirect ("redirects" in openpolsia.json, as the start-my-business skill says); `testApp` and `promoteApp` name the missing pages it now covers.
 - AI assistants: `getAnalytics` counts visits per AI crawler and the pages each read. ChatGPT-User, Claude-User and Perplexity-User: a person asking an AI right now; OAI-SearchBot, Claude-SearchBot and PerplexityBot: AI search; GPTBot, ClaudeBot and the rest: training. More of the first two kinds means AI answers send people here.
-- Getting paid: the site needs something to buy. If it has nothing, propose a concrete pre-order offer (what the buyer gets, when, for how much); the launch skill builds the payment link or checkout.
+- Getting paid, once there are 10 visitors or a sign-up (or the founder asks): the site needs something to buy. If it has nothing, propose a concrete pre-order offer (what the buyer gets, when, for how much); the launch skill builds the payment link or checkout.
+
+## Messages to people you know
+
+The first visitors come from people the founder knows. Until 10 visitors or a first sign-up:
+
+- Three short messages in the founder's voice and language: friends and family, people in their niche, one group or community they're in. 2-4 sentences each: what they started, for whom, one ask (a look, a reply). Nothing invented.
+- Each with its own link: `socialMedia shareLinks` with channels dm-friends, dm-niche, dm-group.
+- Show them ready to copy. The founder sends them from their own phone (WhatsApp, LinkedIn, SMS): never send them.
+- What each brought: `getAnalytics` (sources dm-*). Two days on with no visits: one new, different message with its own link (dm-2), or a small ad (run-ads skill; nothing starts without their yes).
 
 ## Recipes for experiments
 
