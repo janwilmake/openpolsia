@@ -351,15 +351,18 @@ await test("a connection whose scopes weren't stored: X's 403 on likes of its ow
   setScopes(ALL);
 });
 
-await test("whose post: by its author_id, not the link's handle: another account's post (any link) has no likes asked; the account's own under an old handle does", async () => {
+await test("whose post: by its author_id, not the link's handle: another account's post (any link) has neither list read, one line; the account's own under an old handle has both", async () => {
+  for (const only of [undefined, "likes", "reposts"] as const) {
+    reset();
+    author = "777";
+    const r = await tool({ post: "https://x.com/acme/status/1869999999999999999", ...(only ? { only } : {}) });
+    assert.deepEqual(reads(), [], `${only}: no list read`);
+    assert.match(r.json.error, /only for this company's own X posts, and this post isn't @acme's\. Nothing was read about its likes or reposts/);
+    assert.equal(r.json.likedBy, undefined);
+    assert.equal(r.json.repostedBy, undefined);
+  }
   reset();
-  author = "777";
-  let r = await tool({ post: "https://x.com/acme/status/1869999999999999999" });
-  assert.deepEqual(reads(), ["retweeted_by"]);
-  assert.match(r.json.likedBy.note, /only to the account that posted it, and this post isn't @acme's/);
-  assert.equal(r.json.repostedBy.count, 1);
-  reset();
-  r = await tool({ post: "https://x.com/acme_old_name/status/1869999999999999999" });
+  const r = await tool({ post: "https://x.com/acme_old_name/status/1869999999999999999" });
   assert.deepEqual(reads(), ["retweeted_by", "liking_users"]);
   assert.equal(r.json.likedBy.count, 2);
   assert.equal(r.json.post, "https://x.com/acme/status/1869999999999999999", "the account's handle now");

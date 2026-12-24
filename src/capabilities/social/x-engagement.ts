@@ -5,7 +5,9 @@
 // - First the post (GET /2/tweets/:id, author_id and public_metrics: one
 //   post read, counted like the numbers' x_read): a post that isn't there
 //   stops here, a list X counts as empty isn't asked, and whose post it is
-//   goes by its author_id (a handle in a link may be old).
+//   goes by its author_id (a handle in a link may be old): only the
+//   connection's own posts go on; another account's stops with one line,
+//   neither list read (NOT_OWN_POST).
 // - Then X's lists: GET /2/tweets/:id/liking_users (like.read, tweet.read,
 //   users.read; X shows likes only to the account that posted it) and
 //   GET /2/tweets/:id/retweeted_by (tweet.read, users.read). One page of
@@ -59,8 +61,9 @@ export const X_PEOPLE_FIELDS = "username,name,description,location,url,public_me
 /** An X connection made before likes were asked (no like.read): what to do */
 export const X_LIKES_RECONNECT =
   "Seeing who liked a post needs X's permission to read likes, which this X connection was made without. The founder connects X again once (connectSocial x: the same account, a new sign-in at X); after that, likes show here too. Who reposted it is shown already.";
-const NOT_OWN_LIKES = (ours: string | null) =>
-  `X shows who liked a post only to the account that posted it, and this post isn't ${ours ? `@${ours}'s` : "this X account's"}. Give account to use another connected X account, or the founder looks in the X app.`;
+/** Another account's post: neither list is read (only the company's own posts, by author_id) */
+const NOT_OWN_POST = (ours: string | null) =>
+  `Who liked and reposted a post is read only for this company's own X posts, and this post isn't ${ours ? `@${ours}'s` : "this X account's"}. Nothing was read about its likes or reposts. If another connected X account posted it, give account.`;
 
 const ID = /^\d{1,25}$/;
 const X_HOSTS = new Set(["x.com", "twitter.com", "www.x.com", "www.twitter.com", "mobile.x.com", "mobile.twitter.com"]);
@@ -298,14 +301,13 @@ export function xEngagementTools(ctx: ToolContext) {
         const m = p.json?.data?.public_metrics || {};
         const known = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
         const counts = { likes: known(m.like_count), reposts: known(m.retweet_count) };
-        const handle = author === row.account_id ? row.handle : ref.handle;
+        // Only the company's own posts: by the post's author_id, not a handle that may have changed.
+        // Another account's: one line, and neither list is read (other people's audiences aren't ours to read)
+        if (author !== row.account_id) return { error: NOT_OWN_POST(row.handle) };
+        const handle = row.handle;
         const shownUrl = `https://x.com/${handle && X_HANDLE.test(handle) ? handle : "i"}/status/${ref.id}`;
 
-        if (lists.includes("likes")) {
-          // X shows likes only to the post's author: by the post's author_id, not a handle that may have changed
-          if (author !== row.account_id) answers.likes = { note: NOT_OWN_LIKES(row.handle) };
-          else if (row.scopes && !hasScope(row, "like.read")) answers.likes = { note: X_LIKES_RECONNECT };
-        }
+        if (lists.includes("likes") && row.scopes && !hasScope(row, "like.read")) answers.likes = { note: X_LIKES_RECONNECT };
         // Nobody to read: nothing asked (X counts them on the post)
         for (const list of lists) if (!answers[list] && counts[list] === 0) answers[list] = { count: 0, people: "nobody yet" };
 
