@@ -1253,14 +1253,40 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 
   // /agents
   const agents = m.GUIDE_PAGES["/agents"];
+  // The three we optimise for, in /start's order: first-run.ts INTERVIEW_AIS, then ChatGPT (first-run-pages.ts interviewPageHTML)
+  const interviewAis = JSON.parse(readFileSync(join(root, "src/platform/first-run.ts"), "utf8").match(/export const INTERVIEW_AIS = (\[[^\]]*\])/)?.[1] || "[]");
+  const topRefs = [...interviewAis, "chatgpt"];
+  const topGuides = topRefs.map((r) => m.CLIENT_GUIDES.find((g) => g.ref === r));
+  const top3 = agents.split('<div class="grid g3 top3">')[1]?.split("</section>")[0] || "";
+  const topNames = [...top3.matchAll(/<h2>([^<]+?)(?: <span|<\/h2>)/g)].map((x) => x[1]);
   check(
-    "/agents: a logo tile per client (logo and name only), no card text or chips",
-    (agents.match(/<a class="lg" href="/g) || []).length === m.CLIENT_GUIDES.length &&
-      m.CLIENT_GUIDES.every((g) => agents.includes(`<a class="lg" href="${g.path}">`) && agents.includes(`<b>${g.name}</b></a>`)) &&
-      !agents.includes('class="tags"') &&
-      !agents.includes("Each guide: the steps")
+    "/agents: the three AIs of /start first, as big cards in its order (Claude, Grok Bot, ChatGPT), each with its line and button; ChatGPT says it isn't in yet",
+    topRefs.join() === "claude,grok-bot,chatgpt" &&
+      topNames.join() === topGuides.map((g) => g?.name).join() &&
+      (top3.match(/<div class="card">/g) || []).length === 3 &&
+      top3.includes(`class="btn btn-ink" href="${topGuides[0].add.href}" target="_blank" rel="noopener">Add to Claude</a>`) &&
+      top3.includes('class="btn btn-ink" href="/grok-bot">Add to Grok Bot</a>') &&
+      top3.includes('<span class="tag dim">In review</span>') &&
+      top3.includes("Not in ChatGPT yet.") &&
+      top3.includes('class="btn btn-line" href="/chatgpt">') &&
+      agents.indexOf('class="grid g3 top3"') < agents.indexOf('id="clients"'),
+    topNames.join(", ")
   );
-  check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/alternatives/polsia"') && agents.includes('href="/alternatives"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
+  check(
+    "/agents: every other client below as a logo tile (logo and name only), no card text, no table",
+    (agents.match(/<a class="lg" href="/g) || []).length === m.CLIENT_GUIDES.length - 3 &&
+      m.CLIENT_GUIDES.filter((g) => !topRefs.includes(g.ref)).every((g) => agents.includes(`<a class="lg" href="${g.path}">`) && agents.includes(`<b>${g.name}</b></a>`)) &&
+      !topGuides.some((g) => agents.includes(`<a class="lg" href="${g.path}">`)) &&
+      !agents.includes('class="tags"') &&
+      !agents.includes("<table")
+  );
+  check(
+    "/agents: links every client's guide, the plain URL; the title and description name the three first",
+    m.CLIENT_GUIDES.every((g) => agents.includes(`href="${g.path}"`)) &&
+      agents.includes(">https://openpolsia.com/mcp</pre>") &&
+      agents.includes("<title>OpenPolsia in your AI: Claude, Grok Bot, ChatGPT and more</title>") &&
+      agents.includes('content="How to add OpenPolsia to Claude, Grok Bot, ChatGPT and ')
+  );
 
   // /alternatives (alternatives.ts): Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44, each with its H1, the table, who should choose them, the FAQ (FAQPage), the trademark line, the date checked, one CTA (Get started); the index lists them; the footer and llms.txt link it
   const altNames = { "/alternatives/polsia": "Polsia", "/alternatives/nanocorp": "NanoCorp", "/alternatives/foundable": "Foundable", "/alternatives/cofounder": "Cofounder", "/alternatives/lovable": "Lovable", "/alternatives/base44": "Base44" };
