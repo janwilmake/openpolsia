@@ -74,7 +74,7 @@ import { forwardedRequest } from "./capabilities/domains/edge-forward";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
 import { parseReposHost, handleReposHost, handleRepoSite } from "./capabilities/git/repos-host";
 import { pruneDailyCaps } from "./platform/caps";
-import { pruneUsageDays } from "./platform/usage";
+import { pruneUsageDays } from "./platform/usage-days";
 import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";

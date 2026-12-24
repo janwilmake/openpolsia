@@ -118,7 +118,7 @@
 import { holdsCustomerData, requireDpa, subprocessor } from "../../platform/subprocessors";
 import { isDbTrouble } from "../../platform/db-retry";
 import { CARD_GATE, FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
-import { billingState } from "../payments/billing-cycle";
+import { billingState } from "../payments/billing-state";
 import { payerOf, payersReady } from "../payments/payer-of";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { escapeHtml, type Env } from "../../platform/types";
@@ -3007,9 +3007,15 @@ export class CompanyApps {
         // The edge (files.ts) refuses to grow the company's files while set
         [BUDGET_STOPPED_METRIC]: st.stop ? 1 : 0,
         [STORAGE_FULL_METRIC]: this.storageFull(now) ? 1 : 0
-      }, this.o.env.COMPANY_DO, cloudEnforced(this.o.env));
+      }, this.o.env.COMPANY_DO);
       // What the wallet paid, to its ledger (once a day; wallet.ts)
       await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), st.included);
+      // The days, for the billing page's chart (usage-days.ts, behind
+      // late()): after the month's numbers and the wallet, never in their way
+      const companyId = await this.o.companyId();
+      await late()
+        .then((l) => l.mirrorDays(db, companyId, this.usage, cloudEnforced(this.o.env), now))
+        .catch((e) => console.error("usage: days not mirrored", String(e).slice(0, 200)));
     } catch (e) {
       console.error("apps: usage not mirrored", String(e).slice(0, 200));
       this.noteMirrored(Date.now() - USAGE_MIRROR_MS + 60_000);

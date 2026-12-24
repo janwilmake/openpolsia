@@ -39,6 +39,8 @@ export { folderDocFilesBase64, moveDocFilesHere } from "./capabilities/files/doc
 export { founderCard } from "./platform/founder-cards";
 // The texts of a budget alert (company-do.ts budgetAlert: once a month at most)
 export { budgetAlertText, payerAlertText } from "./platform/budget-alert";
+// The usage per day to D1, for /billing's chart (apps.ts mirrorUsageNow, after each mirror)
+export { mirrorDays } from "./platform/usage-days";
 export { runMoveStep } from "./platform/move-steps";
 export { moveJobOf } from "./capabilities/hosting/app-move-job";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
