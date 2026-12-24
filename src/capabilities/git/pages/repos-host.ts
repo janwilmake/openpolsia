@@ -25,6 +25,8 @@ import { FILES_REPO, REPO_PATH, bytesLabel, type HostCommit, type HostRepo, type
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
 import { MD_RENDER_MAX, SVG_IMAGE_MAX, decodeText, encodePath, hasMermaid, inlineFile, isRasterImage, isSvg, renderRepoMarkdownCached, svgImageQuery } from "./repo-markdown";
 import { escapeHtml } from "../../../platform/types";
+import { brandOfHost } from "../../../platform/brand";
+import { SITE_CHROME_CSS, siteFooter, siteHeader } from "../../../platform/pages/site-chrome";
 import HIGHLIGHT_JS from "../../../../public/repo-highlight.js.txt";
 import MERMAID_RUN_JS from "../../../../public/repo-mermaid.js.txt";
 
@@ -296,8 +298,6 @@ const CSS = `
   .msg-page { padding: 48px 0; text-align: center; }
   .msg-page h1 { font-size: 24px; font-weight: 600; margin-bottom: 8px; }
   .msg-page p { color: var(--muted); }
-  footer.container { border-top: 1px solid var(--border-soft); padding-top: 24px; padding-bottom: 40px; font-size: 12px; color: var(--muted); }
-  footer a { color: var(--muted); text-decoration: underline; }
 `;
 
 // ---------- Scripts (ES5) ----------
@@ -466,10 +466,11 @@ interface ShellOpts {
 }
 
 function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOpts = {}): string {
+  // Signed in: their address (the site's header has Dashboard); out: Sign in, back to this page
   const who = !ctx
     ? ""
     : ctx.email
-      ? `<span>${esc(ctx.email)}</span><span aria-hidden="true">&middot;</span><a href="/dashboard">Dashboard</a>`
+      ? `<span>${esc(ctx.email)}</span>`
       : `<a href="${REPO_PATH}/-/sign-in?r=${esc(encodeURIComponent(ctx.path))}">Sign in</a>`;
   const r = o.repo;
   const crumbs = ctx
@@ -484,12 +485,14 @@ function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOp
   const scripts = ctx
     ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.member && ctx.api && r && !r.virtual ? TEAM_SCRIPT : ""}</script>${hl ? `<script src="${hl.path}?v=${hl.version}" nonce="${esc(ctx.nonce)}" defer></script>` : ""}${hasMermaid(body) ? mermaidScripts(ctx.nonce) : ""}`
     : "";
-  const hosted = ctx ? `Hosted on <a href="https://${esc(ctx.site.host)}">${esc(ctx.site.name)}</a>. ` : "";
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}</style></head>
+  // The site's header and footer (site-chrome.ts), light like the page; a page without ctx names no site
+  const brand = ctx ? brandOfHost(ctx.site.host) : null;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}${brand ? SITE_CHROME_CSS : ""}</style></head>
 <body${o.attrs || ""}>
-<header class="top"><div class="container top-row"><nav class="crumbs" aria-label="Breadcrumb">${crumbs}</nav><div class="who">${who}</div></div>${tabs}</header>
-<main class="container">${body}</main>
-<footer class="container">${hosted}Read-only copies of the company&#39;s documents.</footer>
+${brand ? siteHeader(brand, { signedIn: !!ctx?.email, light: true }) : ""}
+<section class="top" aria-label="Repositories"><div class="container top-row"><nav class="crumbs" aria-label="Breadcrumb">${crumbs}</nav><div class="who">${who}</div></div>${tabs}</section>
+<main class="container">${body}<p class="note">Read-only copies of the company&#39;s documents.</p></main>
+${brand ? siteFooter(brand, { light: true, script: false }) : ""}
 ${scripts}</body></html>`;
 }
 

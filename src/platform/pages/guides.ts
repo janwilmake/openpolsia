@@ -41,8 +41,7 @@ import {
   section,
   tile,
   urlFor,
-  type ClientUi,
-  type FooterLinks
+  type ClientUi
 } from "./site-kit";
 import { worksWithPage } from "./works-with";
 import { capabilitiesPage } from "./compare";
@@ -60,14 +59,6 @@ import { SEO_HOME } from "../site-seo";
 
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
 export type { ClientGuide };
-
-/** The footer's AIs: the ones we want people to use (the rest: /agents,
- *  which links every client page) */
-const FOOTER_AIS = ["/claude", "/grok-bot"];
-export const FOOTER: FooterLinks = {
-  clients: FOOTER_AIS.map((p) => CLIENTS.find((c) => c.path === p)!).map((c) => ({ path: c.path, name: c.name })),
-  capabilities: CAPABILITIES.map((c) => ({ path: c.path, name: c.name }))
-};
 
 /** The thing the brand's own pages look like (our window mock) */
 const OUR_UI: ClientUi = { kind: "chat", bg: "#f7f5ef", panel: "#efece3", ink: "#14130f", muted: "#6b6a62", accent: "#2f5d46", me: "#e5e1d5" };
@@ -162,7 +153,7 @@ function unprovenPage(c: ClientGuide): string {
   </div></section>
 ${section({ h2: "Questions", body: faqBlock(c.faq) })}
   <div class="wrap"><p class="legal">${c.name} is a product of ${c.maker}. OpenPolsia is not affiliated with or endorsed by ${c.maker}.</p></div>`;
-  return page({ path: c.path, title: c.title, description: c.description, body, footer: FOOTER, ld: [appLd(c.path, c.description), faqLd(c.faq)] });
+  return page({ path: c.path, title: c.title, description: c.description, body, ld: [appLd(c.path, c.description), faqLd(c.faq)] });
 }
 
 function clientPage(c: ClientGuide): string {
@@ -206,7 +197,7 @@ ${section({ h2: "Works with your other AI tools", sub: "The same companies in ev
     title: c.title,
     description: c.description,
     body,
-    footer: FOOTER,
+   
     ld: [
       appLd(c.path, c.description),
       {
@@ -280,7 +271,7 @@ ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({ h2: "In the AI you already use", body: clientCards(CLIENTS) })}
 ${section({ h2: "Everything else a company gets", body: capStrip() })}
   <section class="band"><div class="wrap"><div><h2>Add OpenPolsia to your AI</h2><p>${ONE_LINER}</p></div><div class="ctas"><a class="btn btn-ink" href="/agents">Pick your AI</a><a class="btn btn-line" href="/pricing">Pricing</a></div></div></section>`;
-  return page({ path: k.path, title: k.title, description: k.description, body, footer: FOOTER, ld: [appLd(k.path, k.description), faqLd(faq)] });
+  return page({ path: k.path, title: k.title, description: k.description, body, ld: [appLd(k.path, k.description), faqLd(faq)] });
 }
 
 /** /agents' first three: the AIs we optimise for, in /start's order
@@ -347,7 +338,7 @@ ${section({ h2: "Questions", body: faqBlock(faq) })}
     title: `OpenPolsia in your AI: ${names} and more`,
     description: `How to add OpenPolsia to ${names} and ${n - top.length} more AI clients. One connector for your website, email, domain and Stripe.`,
     body,
-    footer: FOOTER,
+   
     css: TOP_CSS,
     ld: [appLd("/agents", ONE_LINER), { "@type": "ItemList", itemListElement: listed.map((c, i) => ({ "@type": "ListItem", position: i + 1, name: `OpenPolsia for ${c.name}`, url: `${SITE}${c.path}` })) }, faqLd(faq)]
   });
@@ -369,7 +360,7 @@ function featuresPage(): string {
     <p class="note">In Claude, Grok Bot, ChatGPT and more: <a href="/agents">all AI clients</a>. Every tool: <a href="/docs">docs</a>.</p>
   </div></section>`;
   const description = "What OpenPolsia gives your AI: website and apps, email, a newsletter, your own domain, Stripe payments, social posts and booking.";
-  return page({ path: "/features", title: "What OpenPolsia gives your AI: website, email, domain, Stripe, social", description, body, footer: FOOTER, ld: [appLd("/features", description)] });
+  return page({ path: "/features", title: "What OpenPolsia gives your AI: website, email, domain, Stripe, social", description, body, ld: [appLd("/features", description)] });
 }
 
 /** /phone: run it from a phone. Text it (Poke, Pally), talk to it (the
@@ -403,7 +394,7 @@ function phonePage(): string {
   </div></section>
 ${section({ h2: "Questions", body: faqBlock(faq) })}`;
   const description = "Run your company from your phone: text it through Poke or Pally, talk to it in the Claude app, or use Grok or Gemini. Website, email, payments and your own domain.";
-  return page({ path: "/phone", title: "OpenPolsia on your phone: run your company by text or voice", description, body, footer: FOOTER, ld: [appLd("/phone", description), faqLd(faq)] });
+  return page({ path: "/phone", title: "OpenPolsia on your phone: run your company by text or voice", description, body, ld: [appLd("/phone", description), faqLd(faq)] });
 }
 
 /** Path → page, served through brandText like the pages in public/ */
@@ -414,27 +405,27 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/features": featuresPage(),
   "/phone": phonePage(),
   // "Where are you stuck?": the stops, with the fix per AI and a text for an admin (help.ts)
-  "/help": helpPage(FOOTER),
+  "/help": helpPage(),
   // OpenPolsia next to Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44, for who searches them (alternatives.ts)
-  ...alternativesPages(FOOTER),
+  ...alternativesPages(),
   // "Can Claude build my website, put it on my domain and take payments?": three ways, two without us (claude-website.ts)
-  "/can-claude-build-a-website": claudeWebsitePage(FOOTER),
+  "/can-claude-build-a-website": claudeWebsitePage(),
   // The same question for ChatGPT, which has its own host (chatgpt-website.ts)
-  "/can-chatgpt-build-a-website": chatgptWebsitePage(FOOTER),
+  "/can-chatgpt-build-a-website": chatgptWebsitePage(),
   // Who may have a .si and what it costs here (si-domain.ts)
-  "/si-domain": siDomainPage(FOOTER),
+  "/si-domain": siDomainPage(),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
-  "/works-with": worksWithPage(FOOTER),
+  "/works-with": worksWithPage(),
   // Each capability next to the product founders use otherwise (compare.ts)
-  "/capabilities": capabilitiesPage(FOOTER),
+  "/capabilities": capabilitiesPage(),
   // Moving Workers from your own Cloudflare account: comparison and steps (cloudflare.ts)
-  "/cloudflare": cloudflarePage(FOOTER),
+  "/cloudflare": cloudflarePage(),
   // For AI agencies: host what they build for clients, the handover, the builder share (for-ai-agencies.ts)
-  "/for/ai-agencies": forAiAgenciesPage(FOOTER),
+  "/for/ai-agencies": forAiAgenciesPage(),
   // For organisations of 50 to 200 people: one company brain for every colleague's AI (for-teams.ts)
-  "/for/teams": forTeamsPage(FOOTER),
+  "/for/teams": forTeamsPage(),
   // An AI agency as co-founder: they bring the customers, we the platform (cofounder.ts)
-  "/cofounder": cofounderPage(FOOTER)
+  "/cofounder": cofounderPage()
 };
 
 /** The audience pages taken down on 24 Dec 2026 (Firmkit downscales: only

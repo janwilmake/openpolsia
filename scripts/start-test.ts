@@ -322,7 +322,8 @@ await test("landing: one promise, the AIs, the website field (then the interview
   assert.ok(html.includes('placeholder="instagram.com/yourname"'), "a social as the example");
   // The two apps as on a phone: their icons
   assert.match(html, /<p class="sub">Works with your <span class="app"><span class="ic" style="background:#000"><svg [^>]+><path [^>]+><\/svg><\/span>Grok Bot<\/span> or <span class="app"><span class="ic" style="background:#D97757"><svg [^>]+><path [^>]+><\/svg><\/span>Claude<\/span>\. Ready in minutes\.<\/p>/);
-  assert.ok(html.includes('<a href="/dashboard" data-sign-in>Sign in</a>'));
+  // Sign in in the site's header (site-chrome.ts): the window opens on it (join.ts data-sign-in)
+  assert.ok(html.includes('<a class="sh-cta" href="/sign-in?way=nav-signin" data-sign-in>Sign in</a>'));
   assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />') && html.includes('property="og:title"'));
   // The longer line in the description and when shared
   const line = "Website, email, payments and customers, from the AI you already use.";

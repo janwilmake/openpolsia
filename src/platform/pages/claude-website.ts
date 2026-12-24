@@ -15,7 +15,7 @@
 // clients.ts (/claude) and the price markers (price-pages.ts).
 //
 // Written naming OpenPolsia (brandText renames it on firmkit.ai).
-import { appLd, faqBlock, faqLd, page, type FooterLinks } from "./site-kit";
+import { appLd, faqBlock, faqLd, page } from "./site-kit";
 
 const PATH = "/can-claude-build-a-website";
 /** The day Anthropic's pages were read, as the page says it */
@@ -63,7 +63,7 @@ export const AI_WEBSITE_CSS = `
 .cw-steps p{margin-top:4px}
 `;
 
-export function claudeWebsitePage(footer: FooterLinks): string {
+export function claudeWebsitePage(): string {
   const description = "Claude can write your website. Your own domain and payments need a host and Stripe, or one connector. Three ways side by side, with what each costs.";
   const body = `
   <section class="cw-top"><div class="wrap">
@@ -92,7 +92,6 @@ export function claudeWebsitePage(footer: FooterLinks): string {
     title: "Can Claude build my website and take payments? Three ways | OpenPolsia",
     description,
     body,
-    footer,
     css: AI_WEBSITE_CSS,
     ld: [appLd(PATH, description), faqLd(FAQ)]
   });

@@ -13,6 +13,10 @@
 
 import { JOIN_FORM_CSS, JOIN_SCRIPT, SIGN_IN_WINDOW_CSS, signInWindow } from "./join";
 import { CLIENT_ICONS, SIMPLE_ICONS, VSCODE_SVG } from "./brand-icons";
+import { DEFAULT_BRAND } from "../brand";
+import { MARK, ONE_LINER, SITE_CHROME_CSS, siteFooter, siteHeader } from "./site-chrome";
+
+export { MARK, ONE_LINER };
 
 export const SITE = "https://openpolsia.com";
 export const MCP_URL = `${SITE}/mcp`;
@@ -28,7 +32,6 @@ export const claudeAddUrl = (ref = ""): string =>
 /** A server entry for a one-click link: base64 of its JSON, for ?config=
  *  (brandText renames inside it: brand.ts inConfig) */
 export const configFor = (ref: string): string => encodeURIComponent(btoa(JSON.stringify({ url: urlFor(ref) })));
-export const ONE_LINER = "The company MCP: your AI starts and runs a company with you.";
 
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 /** Text of a bit of our own HTML (for JSON-LD and meta) */
@@ -44,12 +47,7 @@ export const plain = (html: string) =>
 
 // ---------- Icons ----------
 
-export const MARK =
-  '<svg class="mark" aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>';
 
-const GH_PATH =
-  "M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12";
-const GH_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${GH_PATH}"/></svg>`;
 
 /** Line icons of what the company gets (our own drawings, 24x24, stroke) */
 const LINE: Record<string, string> = {
@@ -386,18 +384,6 @@ body{font-family:var(--sans);font-size:16px;line-height:1.55;-webkit-font-smooth
 a{color:inherit;text-underline-offset:3px}
 .wrap{width:100%;max-width:1160px;margin:0 auto;padding:0 28px}
 h1,h2,h3{font-family:var(--serif);font-weight:700;letter-spacing:-.02em}
-/* nav */
-.top{position:relative;z-index:3}
-.top .wrap{display:flex;justify-content:space-between;align-items:center;height:72px}
-.brand{display:flex;align-items:center;gap:10px;font-family:var(--serif);font-size:22px;font-weight:700;text-decoration:none;letter-spacing:-.3px}
-.brand .mark{width:26px;height:26px}
-.links{display:flex;align-items:center;gap:24px;font-size:15px}
-.links a{text-decoration:none;color:var(--muted);white-space:nowrap}
-.links a:hover{color:var(--ink)}
-@media (max-width:900px){.links{gap:16px}}
-.links a.gh{display:inline-flex;align-items:center;gap:7px;font-size:13px;line-height:1;padding:6px 11px;border:1px solid var(--rule);border-radius:999px}
-.gh svg{width:15px;height:15px;fill:currentColor}
-.gh-stars{min-width:5ch;padding-left:8px;border-left:1px solid var(--rule);font-variant-numeric:tabular-nums;visibility:hidden}
 /* hero */
 .hero{position:relative;color:#fff;background:radial-gradient(90% 80% at 88% 8%,var(--c1) 0%,transparent 62%),radial-gradient(70% 70% at 0% 100%,var(--c3) 0%,transparent 70%),linear-gradient(150deg,var(--c2) 0%,var(--c3) 100%);overflow:hidden;isolation:isolate}
 .hero:after{content:"";position:absolute;inset:0;z-index:-1;opacity:.18;background-image:radial-gradient(rgba(255,255,255,.55) 1px,transparent 1px);background-size:22px 22px;mask-image:linear-gradient(90deg,transparent 35%,#000 75%);-webkit-mask-image:linear-gradient(90deg,transparent 35%,#000 75%)}
@@ -546,7 +532,6 @@ td a{color:var(--forest)}
   .cl small{display:none}
   .cloud-core{width:92px;height:92px;margin:-46px 0 0 -46px;border-radius:26px}
   .cloud-core .mark{width:48px;height:48px}
-  .links{gap:16px}.gh-word{display:none}.links a.hide-s{display:none}
   .hero h1{font-size:clamp(34px,10vw,44px)}
   .ticks li{font-size:16px}
   .btn{padding:13px 20px;font-size:15px}
@@ -561,27 +546,7 @@ td a{color:var(--forest)}
 `;
 
 export const TOKENS_CSS = TOKENS;
-/** The site's footer (footerHTML): on every site page, and on the static
- *  pages of public/ that carry SITE_FOOTER_MARKER (info-pages.ts
- *  withSiteFooter). Needs --rule, --muted, --ink, --sans and --serif. */
-export const FOOTER_CSS = `
-footer.foot{margin-top:84px;border-top:1px solid var(--rule);padding:48px 0 40px;font-size:14px}
-footer.foot .brand{display:flex;align-items:center;gap:10px;font-family:var(--serif);font-size:22px;font-weight:700;color:var(--ink);text-decoration:none;letter-spacing:-.3px}
-footer.foot .brand .mark,footer.foot .brand svg{width:26px;height:26px}
-.foot-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:28px}
-.foot-grid h4{font:600 13px var(--sans);color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.06em}
-.foot-grid ul{list-style:none;display:grid;gap:6px;margin:0;padding:0}
-.foot-grid li{padding:0;margin:0;font-size:inherit;line-height:inherit}
-.foot-grid li::before{content:none}
-.foot-grid a{color:var(--ink);text-decoration:none;opacity:.85}
-.foot-grid a:hover{opacity:1;text-decoration:underline}
-.foot-brand{grid-column:1/-1;padding-top:8px}
-.foot-brand p{color:var(--muted);margin-top:10px;max-width:24em}
-.foot-base{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin-top:36px}
-.foot-base a{color:var(--muted)}
-@media (max-width:1020px){.foot-grid{grid-template-columns:1fr 1fr}}
-`;
-const CSS = TOKENS + BASE_TOP + PARTS_CSS + BASE_REST + FOOTER_CSS;
+const CSS = TOKENS + BASE_TOP + PARTS_CSS + BASE_REST + SITE_CHROME_CSS;
 
 /** Copy buttons (.term .copy, [data-copy]); they show only with JS */
 export const COPY_SCRIPT = `
@@ -604,61 +569,9 @@ document.querySelectorAll("[data-copy]").forEach(function (a) {
 });
 `;
 
-const SCRIPT =
-  COPY_SCRIPT +
-  `fetch("/api/github-stars").then(function (r) { return r.json(); }).then(function (d) {
-  var el = document.getElementById("gh-stars");
-  if (typeof d.stars !== "number") { el.remove(); return; }
-  el.textContent = "\\u2605 " + (d.stars > 999 ? (d.stars / 1000).toFixed(1).replace(/\\.0$/, "") + "k" : d.stars);
-  el.style.visibility = "visible";
-}).catch(function () { var el = document.getElementById("gh-stars"); if (el) el.remove(); });
-`;
 
-/** The footer's first section: who it's for, every page that says so */
-export const FOR_LINKS: { path: string; name: string }[] = [
-  { path: "/for/teams", name: "For teams" },
-  { path: "/for/ai-agencies", name: "For AI agencies" }
-];
 
-const footCol = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
-
-/** The site's footer, the one source: Who it's for, Your AI, What it does,
- *  the company, then the brand line. Written naming OpenPolsia (brandText
- *  makes it Firmkit on firmkit.ai). */
-export function footerHTML(footer: FooterLinks): string {
-  const col = footCol;
-  return `<footer class="foot"><div class="wrap">
-    <div class="foot-grid">
-      ${col("Who it's for", FOR_LINKS)}
-      ${col("Your AI", [...footer.clients, { path: "/agents", name: "All AIs →" }])}
-      ${col("What it does", footer.capabilities)}
-      ${col("OpenPolsia", [
-        { path: "/pricing", name: "Pricing" },
-        { path: "/help", name: "Help" },
-        { path: "/docs", name: "Docs" },
-        { path: "/blog", name: "Blog" },
-        { path: "/alternatives", name: "Alternatives" },
-        { path: "/capabilities", name: "Compared" },
-        { path: "/cloudflare", name: "From Cloudflare" },
-        { path: "/works-with", name: "Works with" },
-        { path: "/terms", name: "Terms" },
-        { path: "/privacy", name: "Privacy" },
-        { path: "/security", name: "Security" },
-        { path: "/status", name: "Status" },
-        { path: "/report", name: "Report content" }
-      ])}
-      <div class="foot-brand"><a class="brand" href="/">${MARK}Open Polsia</a><p>${ONE_LINER}</p></div>
-    </div>
-    <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>. <a href="/cofounder">We're looking for an AI agency as co-founder</a>.</span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
-  </div></footer>`;
-}
-
-export interface FooterLinks {
-  clients: { path: string; name: string }[];
-  capabilities: { path: string; name: string }[];
-}
-
-export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks; /** CSS of this page only */ css?: string; /** The page's own <title> and meta tags instead of these (info-pages.ts: the legal pages keep theirs) */ head?: string; /** The page's language (default en) */ lang?: string }): string {
+export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; /** CSS of this page only */ css?: string; /** The page's own <title> and meta tags instead of these (info-pages.ts: the legal pages keep theirs) */ head?: string; /** The page's language (default en) */ lang?: string }): string {
   const url = `${SITE}${o.path}`;
   // A page with the waiting list's form has its sign-in window too (join.ts)
   const join = o.body.includes('<form class="join"');
@@ -683,22 +596,12 @@ export function page(o: { path: string; title: string; description: string; body
   <style>${CSS}${join ? JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS : ""}${o.css || ""}</style>${ld}
 </head>
 <body>
-  <nav class="top"><div class="wrap">
-    <a class="brand" href="/">${MARK}Open Polsia</a>
-    <div class="links">
-      <a class="hide-s" href="/for/teams">For teams</a>
-      <a class="hide-s" href="/for/ai-agencies">For AI agencies</a>
-      <a class="hide-s" href="/agents">Agents</a>
-      <a class="hide-s" href="/pricing">Pricing</a>
-      <a href="/docs">Docs</a>
-      <a class="gh" href="https://github.com/janwilmake/openpolsia" target="_blank" rel="noopener" aria-label="Open Polsia on GitHub">${GH_ICON}<span class="gh-word">GitHub</span><span class="gh-stars" id="gh-stars">&#9733;</span></a>
-    </div>
-  </div></nav>
+  ${siteHeader(DEFAULT_BRAND, { path: o.path })}
   <main>
 ${o.body}
   </main>
-  ${footerHTML(o.footer)}
-  ${join ? `${signInWindow("en")}\n  <script>${JOIN_SCRIPT}</script>\n  ` : ""}<script>${SCRIPT}</script>
+  ${siteFooter(DEFAULT_BRAND)}
+  ${join ? `${signInWindow("en")}\n  <script>${JOIN_SCRIPT}</script>\n  ` : ""}<script>${COPY_SCRIPT}</script>
 </body>
 </html>`;
 }

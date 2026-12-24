@@ -20,6 +20,7 @@ import { SETTLE_MS, WELCOME_FROM, janWelcome, linkKey, parseLinks, waitlistForAd
 import { entryOf } from "../src/platform/sign-in";
 import { ENTRY, entryCounts, firstTouchHeader, readFirstTouch, signupSources } from "../src/platform/signup-source";
 import { waitlistBlock } from "../src/platform/pages/landing";
+import { siteHeader } from "../src/platform/pages/site-chrome";
 import { interviewCard } from "../src/platform/pages/interview-card";
 import { BRANDS } from "../src/platform/brand";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
@@ -749,8 +750,8 @@ await test("the way in: the nav's Sign in (the home page's window, the pricing p
   // The window: its script fills the field (join.ts)
   await signIn("way-nav@example.com", "google", "/dashboard", new Browser(), { way: "nav-signin" });
   assert.equal(entryOfEmail("way-nav@example.com"), "nav-signin");
-  // The pricing page's link: the sign-in page carries it in its form
-  assert.ok(readFileSync(join(ROOT, "public/pricing.html"), "utf8").includes('<a href="/sign-in?way=nav-signin">Sign in</a>'));
+  // The site's header's Sign in (site-chrome.ts), on pricing and every page: the sign-in page carries it in its form
+  assert.ok(siteHeader().includes('<a class="sh-cta" href="/sign-in?way=nav-signin" data-sign-in>Sign in</a>') && readFileSync(join(ROOT, "public/pricing.html"), "utf8").includes("<!--site:header-->"));
   const page = await (await new Browser().get("/sign-in?way=nav-signin")).text();
   assert.ok(page.includes('<input type="hidden" name="way" value="nav-signin">'));
   assert.ok(!(await (await new Browser().get("/sign-in?way=%3Cb%3E")).text()).includes('name="way"'), "a word that isn't one: not carried");

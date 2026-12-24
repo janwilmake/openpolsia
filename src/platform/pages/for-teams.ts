@@ -25,7 +25,7 @@
 // organisations; GDPR and the AI Act have none). No prices, no invented
 // numbers, logos or people. Single sign-on and rights per person or folder
 // don't exist: the FAQ says "not yet".
-import { MARK, appLd, faqBlock, faqLd, hero, icon, page, section, type FooterLinks } from "./site-kit";
+import { MARK, appLd, faqBlock, faqLd, hero, icon, page, section } from "./site-kit";
 
 type Card = [ic: string, title: string, text: string];
 
@@ -71,7 +71,7 @@ const FAQ: [string, string][] = [
 
 const cards = (list: Card[]) => `<div class="grid g2 tm-get">${list.map(([ic, t, p]) => `<div class="card"><span class="cap-ic">${icon(ic)}</span><h3>${t}</h3><p>${p}</p></div>`).join("")}</div>`;
 
-export function forTeamsPage(footer: FooterLinks): string {
+export function forTeamsPage(): string {
   const lead = "In an organisation of 50 to 200 people, AI lands in personal accounts: prompts, files, small tools. Nobody sees which AI touches which data. OpenPolsia makes it one company brain.";
   const body = `
 ${hero({
@@ -100,7 +100,6 @@ ${section({ h2: "Questions", body: faqBlock(FAQ) })}
     title: "The company brain for organisations of 50 to 200 people: OpenPolsia for teams",
     description: lead,
     body,
-    footer,
     css: CSS,
     ld: [appLd("/for/teams", lead), faqLd(FAQ)]
   });

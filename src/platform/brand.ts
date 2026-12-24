@@ -68,7 +68,7 @@ export interface Brand {
   mailDomain: string;
   /** Where companies' websites and apps are: <slug>.<appsDomain> */
   appsDomain: string;
-  /** The source code (the GitHub stars in the menu count this repo) */
+  /** The source code (linked in the site's footer) */
   repo: string;
   /** The brand's GitHub organization and X account */
   github: string;

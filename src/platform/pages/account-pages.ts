@@ -58,6 +58,7 @@ import { CONNECT_CSS } from "./connect-rows";
 import { GET_PAID_PATH } from "../founder-step";
 import { PERSONAL_SOCIALS_CSS, networkIcon, personalSocialsHTML } from "./personal-socials";
 import { claudeAddUrl } from "./site-kit";
+import { SITE_CHROME_CSS, siteFooter } from "./site-chrome";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
@@ -324,6 +325,7 @@ html,body{background:var(--paper);color:var(--ink)}
 body{font-family:var(--sans);font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
 a{color:inherit;text-underline-offset:3px}
 .wrap{width:100%;max-width:820px;margin:0 auto;padding:0 24px}
+:root{--site-w:828px}
 main.wrap{flex:1;padding-top:36px;padding-bottom:28px}
 h1{font-family:var(--serif);font-weight:700;font-size:clamp(28px,4vw,38px);line-height:1.1;letter-spacing:-.8px}
 h1 small{font:400 15px var(--sans);color:var(--muted);letter-spacing:0;margin-left:8px}
@@ -456,8 +458,6 @@ ul.rows{list-style:none}
 .card.danger{border-color:var(--red)}
 button.red{background:var(--red);border-color:var(--red);color:#fff}
 button.red:hover{border-color:var(--red);filter:brightness(1.08)}
-footer{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:var(--muted);padding:8px 0 36px}
-footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
 ${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, the name column
    shorter by as much so the lists stay aligned, a └ to its parent */
 .rows.cos li.d1{margin-left:20px;grid-template-columns:minmax(100px,220px) 1fr}
@@ -476,7 +476,7 @@ ${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, t
   .rows.cos li.d3{margin-left:36px}
   .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{left:-9px;width:5px}
 }
-${ACCOUNT_NAV_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}${EU_MARK_CSS}.rows .co .eu{margin-left:-2px}`;
+${ACCOUNT_NAV_CSS}${SITE_CHROME_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}${EU_MARK_CSS}.rows .co .eu{margin-left:-2px}`;
 
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
@@ -489,9 +489,9 @@ const DOMAIN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
 export type Me = { id?: string; name?: string | null; image?: string | null } | null;
 
 /** A signed-in page of its own (Get paid: get-paid.ts), with the site's footer */
-export const signedInPage = (o: { title: string; brand: Brand; email: string; me?: Me; body: string; scripts?: string[]; approvals: number }): string => shell({ ...o, current: null, footer: siteFooter(o.brand) });
+export const signedInPage = (o: { title: string; brand: Brand; email: string; me?: Me; body: string; scripts?: string[]; approvals: number }): string => shell({ ...o, current: null });
 
-function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[]; approvals: number }): string {
+function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; scripts?: string[]; approvals: number }): string {
   const t = brandTemplate(o.brand);
   const scripts = (o.scripts || []).filter(Boolean);
   return t`<!DOCTYPE html>
@@ -505,7 +505,7 @@ function shell(o: { title: string; brand: Brand; current: AccountPage | null; em
 <body>
 ${accountNav({ current: o.current, email: o.email, me: o.me || { name: null, image: null }, brand: o.brand, approvals: o.approvals })}
 <main class="wrap">${o.body}</main>
-<footer class="wrap">${o.footer || ""}</footer>${scripts.length ? `
+${siteFooter(o.brand)}${scripts.length ? `
 <script>${scripts.join("\n")}</script>` : ""}
 </body>
 </html>`;
@@ -782,11 +782,6 @@ function companyRow(c: OverviewCompany, i: number, list: OverviewCompany[]): str
     .join("")}${extrasHtml(c)}</span>${under.length ? totalsHtml(c, under) : ""}${bin(c)}</li>`;
 }
 
-export function siteFooter(brand: Brand): string {
-  return `<a href="/pricing">Pricing</a><a href="/help">Help</a><a href="/docs">Docs</a><a href="/security">Security</a><a href="/status">Status</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="${escapeHtml(brand.repo)}">Source</a>`;
-}
-
-
 /** The dashboard's Add to ▾: Claude (the connector link), Grok Bot (its guide; Grok is under Other)
  *  and every other AI (/agents); a menu like Turn on daily ideas' */
 const addTo = (brand: Brand) =>
@@ -850,7 +845,7 @@ ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}"
         .join("")}${who}</div>${loose}`
     : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span>${toAI ? `${ROUTINES_LINE}${next}` : `<a class="cta big" href="/start">Get started</a>`}${otherAccount}</div>${loose}`;
-  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n || toAI ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", n || toAI ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and
@@ -1007,7 +1002,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
   }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card (the owner's, only where someone else may pay:
@@ -1091,5 +1086,5 @@ ${i.agentsBuying ? agentsBuyingCard(i.agentsBuying) : ""}
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, REVOKE_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, REVOKE_SCRIPT] });
 }

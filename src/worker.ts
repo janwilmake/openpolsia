@@ -137,7 +137,6 @@ import { REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm } from "./capabilities
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
-import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { handleWhatsAppSignup } from "./capabilities/phone/whatsapp-signup";
 import { WHATSAPP_PATH, whatsappTick } from "./capabilities/phone/whatsapp";
@@ -184,7 +183,9 @@ import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { handleHelpStuck } from "./platform/help-count";
 import { connectVideoAsset, handleFirstRun } from "./platform/first-run";
 import { START_PATH, countLanding, dropStartAnswer, firstVisit, handleStart, isPhone, landingLang } from "./platform/start-flow";
-import { INFO_PAGES, inSiteLook, withSiteFooter } from "./platform/pages/info-pages";
+import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
+import { withSiteChrome } from "./platform/pages/site-chrome";
+import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
 /** The landing page with its shared parts, per language (pages/landing.ts) */
 const landingPage = landingServer(mcpPageHTML);
 
@@ -1460,7 +1461,7 @@ const worker = {
     // Reports about ads and hosted pages (DSA art. 16: ads-notice.ts), on both brands
     if (url.pathname === NOTICE_PATH || url.pathname === `${NOTICE_PATH}/confirm`) return handleNotice(request, env, brandOfHost(hostname));
 
-    // The star count for the GitHub pill in the menu (github-stars.ts)
+    // The star count for the GitHub pill in the site's footer (github-stars.ts, site-chrome.ts)
     if (url.pathname === GITHUB_STARS_PATH && request.method === "GET") return githubStarsResponse(url, (p) => ctx.waitUntil(p));
 
     // A terms version written before it takes effect: /terms/<id> and
@@ -1524,9 +1525,9 @@ const worker = {
       // pages, nothing from the request in them
       // Pricing and terms say what is true now: the plan's price, VAT, the fee's start (price-pages.ts)
       const rendered = await renderPricePage(url.pathname, staticPage, env);
-      // Terms, privacy, security, DPA and docs in the site's look, their text as written; pricing with the site's footer (info-pages.ts)
+      // Terms, privacy, security, DPA and docs in the site's look, their text as written; pricing with the site's header and footer (site-chrome.ts)
       const info = INFO_PAGES[url.pathname];
-      const html = info ? inSiteLook(rendered, url.pathname, info) : withSiteFooter(rendered);
+      const html = info ? inSiteLook(rendered, url.pathname, info) : withSiteChrome(rendered, { path: url.pathname });
       return firstVisit(request, env, ctx, url, new Response(sitePage(html, brandOfHost(hostname), url.pathname), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));

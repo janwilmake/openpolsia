@@ -4,12 +4,12 @@
 // through brandText like the other guides (guides.ts), so firmkit.ai says
 // Firmkit; listed in the sitemap with them.
 import { COMPANIONS, gapsWithCompanions } from "../business-fit";
-import { appLd, esc, faqBlock, faqLd, page, section, claudeAddUrl, type FooterLinks } from "./site-kit";
+import { appLd, esc, faqBlock, faqLd, page, section, claudeAddUrl } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=works-with) */
 export const WORKS_WITH_ADD = esc(claudeAddUrl("works-with"));
 
-export function worksWithPage(footer: FooterLinks): string {
+export function worksWithPage(): string {
   const rows = gapsWithCompanions()
     .map((g) => {
       const tools = g.use
@@ -42,6 +42,6 @@ export function worksWithPage(footer: FooterLinks): string {
 ${section({ h2: "Questions", body: faqBlock(faq) })}
   <div class="wrap"><p class="legal">Names are their owners' trademarks, shown only to say OpenPolsia works next to them. OpenPolsia is not affiliated with or endorsed by them. Checked on the vendors' own pages, 7 December 2026; Claude and Grok listings, 16 December 2026.</p></div>`;
   const description = "The official MCP servers to add next to OpenPolsia for what it doesn't do yet: e-signatures, SMS, shipping, a till, accounting, ads and more.";
-  return page({ path: "/works-with", title: "OpenPolsia works with: MCP servers for the rest of your business", description, body, footer, ld: [appLd("/works-with", description), faqLd(faq)] });
+  return page({ path: "/works-with", title: "OpenPolsia works with: MCP servers for the rest of your business", description, body, ld: [appLd("/works-with", description), faqLd(faq)] });
 }
 

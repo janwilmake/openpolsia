@@ -286,10 +286,11 @@ await test("/status while the platform's D1 is read-only (DB_READ_ONLY = \"1\", 
 // ---------- Footers ----------
 
 await test("footers: the landing page (both brands) and the dashboard link Security, Status, Privacy, Terms and Source", async () => {
-  const links = ['<a href="/security">Security</a>', '<a href="/status">Status</a>', '<a href="/privacy">Privacy</a>', '<a href="/terms">Terms</a>', '<a href="https://github.com/janwilmake/openpolsia">Source</a>'];
+  // The site's one footer (site-chrome.ts)
+  const links = ['<a href="/security">Security</a>', '<a href="/status">Status</a>', '<a href="/privacy">Privacy</a>', '<a href="/terms">Terms</a>', '<a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>'];
   for (const host of SITES) {
     const html = await (await call(`https://${host}/`)).text();
-    const footer = html.slice(html.indexOf("<footer>"), html.indexOf("</footer>"));
+    const footer = html.slice(html.indexOf('<footer class="sf">'), html.indexOf("</footer>"));
     for (const l of links) assert.ok(footer.includes(l), `${host}: ${l}`);
   }
   const dash = dashboardHTML({ email: "a@example.com", companies: [] });

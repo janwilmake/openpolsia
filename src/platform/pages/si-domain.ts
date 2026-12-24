@@ -15,7 +15,7 @@
 //
 // Written naming OpenPolsia (brandText renames it on firmkit.ai).
 import { AI_WEBSITE_CSS } from "./claude-website";
-import { appLd, faqBlock, faqLd, page, type FooterLinks } from "./site-kit";
+import { appLd, faqBlock, faqLd, page } from "./site-kit";
 
 const PATH = "/si-domain";
 /** The day the registry's pages and our price were read, as the page says it */
@@ -55,7 +55,7 @@ const STEPS: [string, string][] = [
   ["It goes on your website", "Registered in your name, then put on your site with SSL, with and without www."]
 ];
 
-export function siDomainPage(footer: FooterLinks): string {
+export function siDomainPage(): string {
   const description = `Yes, from anywhere: Register.si asks no Slovenian address. What you give, what others see, the rules and $${SI_PRICE_USD} a year here, with sources.`;
   const body = `
   <section class="cw-top"><div class="wrap">
@@ -79,7 +79,6 @@ export function siDomainPage(footer: FooterLinks): string {
     title: "Can I get a .si domain from outside Slovenia? | OpenPolsia",
     description,
     body,
-    footer,
     css: AI_WEBSITE_CSS,
     ld: [appLd(PATH, description), faqLd(FAQ)]
   });

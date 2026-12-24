@@ -123,6 +123,7 @@ const TESTS = {
   trash: ["trash-test", "delete-retry-test"], // delete-retry-test: failed deletes of a deleted company's app databases and repos kept and retried until done (delete-retry.ts)
   "delete-retry": ["delete-retry-test"], // also in trash
   "tool-search": ["tool-search-test", "tool-surface-test", "editions-test"], // the MCP tools' descriptions: how they open, their length, and whether a search finds the right tool for what founders ask (research/tool-findability.md)
+  "site-chrome": ["site-chrome-check.mjs"], // the site's one header and footer (site-chrome.ts): no page's code writes its own, every static page has the markers, every public page as served one header and one footer with the same sections and links in the same order (a script of its own: run as it is)
   "mcp-freeze": ["mcp-freeze-test"], // the freeze (src/mcp/unreleased.ts): /mcp and /claude/mcp serve the tools and instructions of scripts/fixtures/mcp-frozen.json byte for byte, per client; /mcp/latest is /mcp plus exactly the unreleased parts; a call with one is refused at the frozen addresses (OP_FREEZE_UPDATE=1 writes the snapshot, for a release)
   usage: ["usage-test"],
   wallet: ["wallet-test", "pricing-v3-test", "monthly-topup-test", "finances-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links; the monthly top-up, the card bonus, credit lots and expiry; finances-test: /billing's money across companies (the company picker, Cost per day = Spent this month, Sales per day in USD, Recurring folded with its warnings, card payments, the CSV)
@@ -186,6 +187,12 @@ try {
     // A package of its own (packages/<name>): its tests as they are (node --test)
     if (test.startsWith("packages/")) {
       const r = spawnSync(process.execPath, ["--test"], { stdio: "inherit", cwd: join(root, test) });
+      if (r.status !== 0) failed = true;
+      continue;
+    }
+    // A check script of its own (scripts/<name>.mjs): run as it is
+    if (test.endsWith(".mjs")) {
+      const r = spawnSync(process.execPath, [join(root, "scripts", test)], { stdio: "inherit", cwd: root });
       if (r.status !== 0) failed = true;
       continue;
     }

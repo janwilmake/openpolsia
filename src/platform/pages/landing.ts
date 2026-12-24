@@ -16,6 +16,7 @@ import { CLIENTS } from "./clients";
 import { JOIN_FORM_CSS, JOIN_SCRIPT, PERSON_SCRIPT, SIGN_IN_WINDOW_CSS, fieldExamples, homeForm, joinForm, signInWindow, stickyStart } from "./join";
 import { withMicrosoft } from "./sign-in-choices";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
+import { withSiteChrome } from "./site-chrome";
 
 /** The clients in the "Also works in" row, in the start flow's order: the
  *  ones that work on a phone, then ChatGPT; no developer tools. The rest are
@@ -123,7 +124,6 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   const text = (k: keyof typeof s, vars: Record<string, string> = BRAND) => esc(fill(s[k], vars));
   const parts: Record<string, string> = { lang: langTag(lang), langCode: lang, title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"),
     sub: text("sub").replace("{grokBot}", app("grok-bot", "Grok Bot", "#000")).replace("{claude}", app("claude", "Claude", "#D97757")),
-    signIn: text("signIn"),
     claudeLogo: logo({ si: "claude" }, ""), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
     d1Ask: text("d1Ask"), d1Code: text("d1Code"), d1Live: text("d1Live", { site: "\u0000" }).replace("\u0000", siteLink()), d1Ask2: text("d1Ask2"), d1Form: text("d1Form"), d1Pay: text("d1Pay"),
     d2Call: text("d2Call"), d2Story: text("d2Story"), d2Sent: text("d2Sent"), d2Subject: text("d2Subject"), d2Draft: text("d2Draft"), d2To: text("d2To"), d2Send: text("d2Send"), d2Schedule: text("d2Schedule"), d3Ask: text("d3Ask"), d3Photo: text("d3Photo"),
@@ -135,9 +135,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     mail: mailTile("Email"),
     nets: NETS.map(tileIcon).join(""),
     logosCss: LOGOS_CSS, langCss: LANG_MENU_CSS,
-    // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
-    menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
-    english: lang === DEFAULT_LANG ? "" : `<span>${text("english")}</span>` };
+  };
   // Their website or social, sign in, then the interview by their own AI
   // (first-run.ts). Also back here to fix what a POST to /waitlist sent (form)
   const phs = fieldExamples(lang);
@@ -149,7 +147,11 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   parts.joinScript = JOIN_SCRIPT + "\n" + PERSON_SCRIPT;
   // Every other text as it is
   for (const k of Object.keys(s) as (keyof typeof s)[]) if (!(k in parts)) parts[k] = text(k);
-  return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
+  // The site's header in its language, with the language menu (English is /:
+  // its link saves the choice, or a Dutch browser would get Dutch there again)
+  const menu = langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l)));
+  const filled = page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
+  return withSiteChrome(filled, { lang, path: "/", extra: menu });
 }
 
 /** What the waiting list's block shows (waitlist.ts). error: about the

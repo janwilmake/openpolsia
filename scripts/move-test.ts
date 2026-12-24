@@ -340,7 +340,8 @@ await test("/dashboard: every company of the founder's, A to Z, each with one li
   assert.ok(html.includes('<a href="https://beta.firmkit.cloud" target="_blank" rel="noopener">site</a>'), "no own domain: the website by name, to the address on its brand's apps domain");
   assert.ok(!html.includes("Other Co") && !html.includes("www.other.test"), "another founder's company isn't listed");
   assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">`), "Add to Claude, the landing page's link");
-  assert.equal((html.match(/<p[ >]/g) || []).length, 0, "no paragraphs without a notice");
+  // (the site's footer, site-chrome.ts, has its own line under the brand)
+  assert.equal((html.slice(0, html.indexOf('<footer class="sf">')).match(/<p[ >]/g) || []).length, 0, "no paragraphs without a notice");
   for (const l of ["/pricing", "/docs", "/security", "/status", "/privacy", "/terms"]) assert.ok(html.includes(`<a href="${l}">`), l);
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
 });
@@ -465,7 +466,7 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     assert.ok(html.includes('<a class="name" href="/dashboard/acme">Acme</a><span class="pill off">member</span>'));
     const member = await page("/dashboard/acme", many);
     assert.equal(member.status, 200);
-    assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here") && !member.html.includes("/billing?company="));
+    assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.slice(0, member.html.indexOf('<footer class="sf">')).includes("Own domain") && !member.html.includes("Domains bought here") && !member.html.includes("/billing?company="));
     // Apps in the same read: one on a live own domain (shown as it), one whose own is still pending (dim, to its apps-domain address)
     assert.ok(html.includes('<span><a href="https://d1.co29.test" target="_blank" rel="noopener">d1.co29.test</a></span>'));
     assert.ok(html.includes('<span><a class="dim" title="Pending" href="https://app2--co0.openpolsia.app" target="_blank" rel="noopener">d2.co0.test</a></span>'));
@@ -912,7 +913,7 @@ await test('"/" is the landing page (public/mcp.html), /mcp too for browsers; /n
     assert.equal(res.headers.get("location"), ORIGIN + "/");
   }
   // Its sign-in link: the dashboard
-  assert.ok(mcpHtml.includes('<a href="/dashboard" data-sign-in>Sign in</a>'));
+  assert.ok(mcpHtml.includes('<a class="sh-cta" href="/sign-in?way=nav-signin" data-sign-in>Sign in</a>'));
 });
 
 await test("the public pages (docs too): no start or chat on the dashboard, no AI credits; pricing has the fee and no plan", async () => {
@@ -976,10 +977,14 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   assert.ok(!/AI credits?/i.test(pricing), "no AI credits");
   assert.ok(!/AI employee|chat with/i.test(pricing), "no company AI");
   assert.ok(!pricing.includes('href="/dashboard">Start'), "no trial button on the dashboard");
-  // Pricing: the GitHub pill in the menu (the landing page: Source in its footer)
-  const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
-  assert.ok(pill(pricing)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(pricing)!.includes('id="gh-stars"'));
-  assert.ok(pricing.includes('fetch("/api/github-stars")') && mcpHtml.includes('<a href="https://github.com/janwilmake/openpolsia">Source</a>'));
+  // Pricing and the landing page: the site's header and footer by their markers (site-chrome.ts), the GitHub pill with its count in the footer
+  const pill = (html: string) => html.match(/<a class="sf-gh"[\s\S]*?<\/a>/)?.[0];
+  for (const html of [pricing, mcpHtml]) {
+    assert.ok(html.includes('<header class="sh">') && html.includes('<footer class="sf">'));
+    assert.ok(pill(html)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(html)!.includes('id="gh-stars"') && html.includes('fetch("/api/github-stars")'));
+  }
+  const raw = readFileSync(join(ROOT, "public/mcp.html"), "utf8");
+  assert.ok(raw.includes("<!--site:header-->") && raw.includes("<!--site:footer-->") && !/<(nav|header|footer)[\s>]/.test(raw));
 });
 
 await test("/vs/polsia: gone, a 301 to /alternatives/polsia (the query kept)", async () => {

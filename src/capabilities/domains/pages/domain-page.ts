@@ -14,7 +14,8 @@ import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../../../pl
 import { catchallPanelHTML, domainPanelHTML, wildcardPanelHTML, DOMAIN_PANEL_CSS, DOMAIN_PANEL_SCRIPT, type CatchallRowView } from "./domain-panel";
 import { MAIL_PANEL_CSS, MAIL_PANEL_SCRIPT } from "../../email/pages/mail-panel";
 import { accountNav } from "../../../platform/pages/account-nav";
-import { DASHBOARD_CSS, siteFooter } from "../../../platform/pages/account-pages";
+import { DASHBOARD_CSS } from "../../../platform/pages/account-pages";
+import { siteFooter } from "../../../platform/pages/site-chrome";
 
 export interface DomainPageInput {
   company: { id: string; name: string; slug: string };
@@ -104,7 +105,7 @@ ${
 }
 ${i.mail ? card("Email from hello@yourdomain", i.mail) : ""}
 </main>
-<footer class="wrap">${siteFooter(brand)}</footer>
+${siteFooter(brand)}
 <script>${brandText(DOMAIN_PANEL_SCRIPT, brand)}</script>${i.mail ? `
 <script>${MAIL_PANEL_SCRIPT}</script>` : ""}
 </body>

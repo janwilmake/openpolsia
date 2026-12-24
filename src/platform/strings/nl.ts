@@ -66,9 +66,15 @@ export const nl: Strings = {
     demoPosts: "Ingepland vrijdag 9:00",
     demoReplies: "Beantwoordt elke reactie voor je",
     demoReply: "Antwoord Claude",
+    // The site's header (pages/site-chrome.ts)
+    forTeams: "Voor teams",
+    forAgencies: "Voor AI-bureaus",
+    pricing: "Prijzen",
+    docs: "Docs",
     signIn: "Inloggen",
-    language: "Taal",
-    english: "Deze pagina's zijn in het Engels:"
+    dashboard: "Dashboard",
+    menu: "Menu",
+    language: "Taal"
   },
   start: {
     back: "Terug"

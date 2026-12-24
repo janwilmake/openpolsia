@@ -80,7 +80,8 @@ writeFileSync(
     `export { default as pricingPageHTML } from ${JSON.stringify(join(root, "public/pricing.html"))};`,
     `export { default as docsPageHTML } from ${JSON.stringify(join(root, "public/docs.html"))};`,
     `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
-    `export { inSiteLook, withSiteFooter, INFO_PAGES, SITE_FOOTER_MARKER } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
+    `export { inSiteLook, INFO_PAGES } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
+    `export { withSiteChrome, SITE_HEADER_MARKER, SITE_FOOTER_MARKER } from ${JSON.stringify(join(root, "src/platform/pages/site-chrome.ts"))};`,
     `export { COMPANIONS, GAPS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
@@ -96,6 +97,9 @@ const check = (name, ok, detail) => {
     console.log("FAIL " + name + (detail ? "\n" + detail : ""));
   }
 };
+/** A page without the site's header and footer (site-chrome.ts; the
+ *  footer's star script with it): what the page itself shows */
+const ownPart = (html) => html.replace(/<header class="sh[\s\S]*?<\/header>/, "").replace(/<footer class="sf[\s\S]*?<\/footer>(<script>[\s\S]*?<\/script>)?/, "");
 
 // ---------- The signed-in pages (/dashboard, a company, /account) ----------
 {
@@ -609,7 +613,7 @@ const check = (name, ok, detail) => {
         !p.includes("ada<b>")
     )
   );
-  check("dashboard: one notice line, nothing else to read", (html.match(/<p[ >]/g) || []).length === 1 && html.includes('<p class="notice">Subscribed. Thank you.</p>'));
+  check("dashboard: one notice line, nothing else to read", (ownPart(html).match(/<p[ >]/g) || []).length === 1 && html.includes('<p class="notice">Subscribed. Thank you.</p>'));
   check("dashboard: unknown return values show nothing", m.movedNotice(new URLSearchParams("billing=<script>&payments=x")) === null);
   let parses = true;
   for (const p of pages) {
@@ -730,7 +734,7 @@ const pageHtml = m.domainPageHTML({
   preview: null,
   showPreview: true
 });
-const pageScripts = [...pageHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+const pageScripts = [...ownPart(pageHtml).matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
 let pageOk = pageScripts.length === 1;
 for (const src of pageScripts) {
   try {
@@ -762,7 +766,7 @@ check(
   check(
     "domain page: the dashboard's cards and crumb, the AI way in one line, no paragraph of explanation",
     full.includes('<div class="card"><h2>Address</h2>') && full.includes('<p class="crumb"><a href="/dashboard">Companies</a> / <a href="/dashboard/acme">Acme</a> /</p>') &&
-      full.includes('<p class="hint ai">Or ask your AI:') && (full.match(/<p[ >]/g) || []).length === 2 && !full.includes("Once the domain is live")
+      full.includes('<p class="hint ai">Or ask your AI:') && (ownPart(full).match(/<p[ >]/g) || []).length === 2 && !full.includes("Once the domain is live")
   );
   check(
     "domain page: other addresses as rows with a pill, escaped, not a .domain-panel",
@@ -817,9 +821,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       terms.includes("Dutch law applies") &&
       terms.includes("(Rechtbank Amsterdam)")
   );
-  const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
-  check("landing page footer: the support address", (landing.match(/mailto:support@firmkit\.ai/g) || []).length === 1);
-  check("landing page footer: Help (/help), as on the dashboard and the guides", (landing.split("<footer>")[1] || "").includes('<a href="/help">Help</a>'));
+  // The landing page's footer is the site's (site-chrome.ts)
+  const landingFoot = m.landingHTML(m.mcpPageHTML).split('<footer class="sf">')[1] || "";
+  check("landing page footer: the support address", (landingFoot.match(/mailto:support@firmkit\.ai/g) || []).length === 1);
+  check("landing page footer: Help (/help), as on the dashboard and the guides", landingFoot.includes('<a href="/help">Help</a>'));
 }
 
 // ---------- The docs page: the stores ask for a documentation URL ----------
@@ -850,7 +855,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
     const src = readFileSync(join(root, `public/${f}.html`), "utf8");
     const out = m.inSiteLook(src, `/${f.replace(/^docs-/, "docs/")}`, { toc: f === "docs" });
-    const own = src.slice(src.indexOf("</div>", src.indexOf('<div class="header">')) + 6, src.lastIndexOf('<hr class="divider" />'));
+    // Between the site's markers (the hashed terms and privacy: their old header and footer)
+    const own = src.includes(m.SITE_HEADER_MARKER)
+      ? src.slice(src.indexOf(m.SITE_HEADER_MARKER) + m.SITE_HEADER_MARKER.length, src.lastIndexOf(m.SITE_FOOTER_MARKER))
+      : src.slice(src.indexOf("</div>", src.indexOf('<div class="header">')) + 6, src.lastIndexOf('<hr class="divider" />'));
     const kept = out.slice(out.indexOf("<main>"), out.indexOf("</main>")).replace(/<nav class="toc"[\s\S]*?<\/nav>/, "");
     const ids = [...src.matchAll(/ id="([^"]+)"/g)].map((x) => x[1]);
     check(
@@ -860,35 +868,35 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
         out.includes(src.match(/<title>[\s\S]*?<\/title>/)[0]) &&
         (src.match(/<meta name="description"[^>]*>/)?.[0] ?? "") === (out.match(/<meta name="description"[^>]*>/)?.[0] ?? "") &&
         out.includes('<link rel="canonical"') === src.includes('<link rel="canonical"') &&
-        out.includes('<nav class="top">') &&
-        out.includes('<footer class="foot">')
+        out.includes('<header class="sh">') &&
+        out.includes('<footer class="sf">')
     );
   }
   const ownLinks = [...docs.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).filter((h) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)(\/|$)/.test(h));
   check("docs: links to our own pages are relative", ownLinks.length === 0, ownLinks.join(", "));
-  // Every public page as served has the site's one footer (site-kit.ts footerHTML): Who it's for, Your AI,
+  // Every public page as served has the site's one footer (site-chrome.ts siteFooter): Who it's for, Your AI,
   // What it does, OpenPolsia, in that order. The guides and the blog through page(), the info pages through
-  // inSiteLook, pricing through its marker (withSiteFooter). Not the home page: its footer is short (15 Dec 2026)
-  const footHeads = (html) => [...(html.split('<footer class="foot">')[1] || "").matchAll(/<h4>([^<]+)<\/h4>/g)].map((x) => x[1]).join("|");
+  // inSiteLook, pricing and the home page through their markers (withSiteChrome). Also scripts/site-chrome-check.mjs
+  const footHeads = (html) => [...(html.split('<footer class="sf">')[1] || "").matchAll(/<h4>([^<]+)<\/h4>/g)].map((x) => x[1]).join("|");
   const FOOT_ORDER = "Who it's for|Your AI|What it does|OpenPolsia";
   const pricingRaw = readFileSync(join(root, "public/pricing.html"), "utf8");
-  check("public/pricing.html: the site's footer by its marker, nothing of its own", pricingRaw.includes(m.SITE_FOOTER_MARKER) && !/<footer[\s>]/.test(pricingRaw));
+  check("public/pricing.html: the site's header and footer by their markers, nothing of its own", pricingRaw.includes(m.SITE_HEADER_MARKER) && pricingRaw.includes(m.SITE_FOOTER_MARKER) && !/<(footer|header|nav)[\s>]/.test(pricingRaw));
   const served = {
-    "/pricing": m.withSiteFooter(pricingRaw),
+    "/": m.landingHTML(m.mcpPageHTML),
+    "/pricing": m.withSiteChrome(pricingRaw),
     ...Object.fromEntries(Object.entries(m.INFO_PAGES).map(([p, o]) => [p, m.inSiteLook(readFileSync(join(root, `public${p.replace("/docs/", "/docs-")}.html`), "utf8"), p, o)])),
     ...m.GUIDE_PAGES
   };
-  for (const [p, html] of Object.entries(served)) check(`${p}: the site's footer, its four sections in order, on both brands`, footHeads(html) === FOOT_ORDER && footHeads(m.brandText(html, m.brandOfHost("firmkit.ai"))) === FOOT_ORDER.replace("OpenPolsia", "Firmkit") && (html.match(/<footer class="foot">/g) || []).length === 1, footHeads(html));
-  check("the home page keeps its own short footer", !readFileSync(join(root, "public/mcp.html"), "utf8").includes('<footer class="foot">'));
+  for (const [p, html] of Object.entries(served)) check(`${p}: the site's footer, its four sections in order, on both brands`, footHeads(html) === FOOT_ORDER && footHeads(m.brandText(html, m.brandOfHost("firmkit.ai"))) === FOOT_ORDER.replace("OpenPolsia", "Firmkit") && (html.match(/<footer class="sf">/g) || []).length === 1, footHeads(html));
   // The mail guides (Gmail or Outlook keeps the mail; a routing rule copies it): linked from /docs, in the sitemap, no real addresses
   const mailGuides = ["/docs/google-workspace-mail", "/docs/microsoft-365-mail"];
   check("docs: links the mail guides, the sitemap lists them", mailGuides.every((p) => docs.includes(`href="${p}"`) && m.SITE_PATHS.includes(p)));
   for (const p of mailGuides) {
     const g = readFileSync(join(root, `public${p.replace("/docs/", "/docs-")}.html`), "utf8");
     const addrs = [...g.matchAll(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g)].map((x) => x[0]);
-    check(`${p}: copy and send steps, only the example addresses, the footer links /docs`, g.includes('id="copy"') && g.includes('id="send"') && g.includes('href="/dpa"') && addrs.every((a) => a === "you@yourcompany.com" || a === "yourcompany@openpolsia.app" || a === "support@firmkit.ai") && g.includes('<a href="/docs">Docs</a>'), addrs.join(", "));
+    check(`${p}: copy and send steps, only the example addresses, the footer links /docs`, g.includes('id="copy"') && g.includes('id="send"') && g.includes('href="/dpa"') && addrs.every((a) => a === "you@yourcompany.com" || a === "yourcompany@openpolsia.app" || a === "support@firmkit.ai") && m.inSiteLook(g, p).includes('<a href="/docs">Docs</a>'), addrs.join(", "));
   }
-  check("dashboard: the footer links /help and /docs", m.dashboardHTML({ email: "a@example.com", companies: [] }).includes('<a href="/help">Help</a><a href="/docs">Docs</a>'));
+  check("dashboard: the footer links /help and /docs", ["/help\">Help", "/docs\">Docs"].every((a) => m.dashboardHTML({ email: "a@example.com", companies: [] }).includes(`<a href="${a}</a>`)));
 }
 
 // ---------- The guides: client pages, capability pages, /agents, comparisons, the sitemap ----------
@@ -956,7 +964,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
     if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder" && path !== "/alternatives") {
       const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
-      const shown = (html.match(/<details(?! class="other")/g) || []).length;
+      const shown = (ownPart(html).match(/<details(?! class="other")/g) || []).length;
       check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
     }
     const named = [...html.matchAll(/<p class="(?:tools|via)">([\s\S]*?)<\/p>/g)].flatMap((x) => [...x[1].matchAll(/<code>(\w+)<\/code>/g)].map((y) => y[1]));
@@ -1095,12 +1103,12 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/for/agencies"')) &&
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/for/agencies"')
   );
-  // The footer (site-kit.ts): Who it's for, Your AI (Claude, Grok, Grok Bot, All AIs), What it does, OpenPolsia, in that order; each "For" page once
+  // The footer (site-chrome.ts): Who it's for, Your AI (Claude, Grok, Grok Bot, All AIs), What it does, OpenPolsia, in that order; each "For" page once
   const forLinks = [["/for/teams", "For teams"], ["/for/ai-agencies", "For AI agencies"]];
   check(
     "footer: Who it's for (every For page, once, in this order), Your AI (Claude, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
     Object.values(m.GUIDE_PAGES).every((h) => {
-      const foot = h.split('<footer class="foot">')[1] || "";
+      const foot = h.split('<footer class="sf">')[1] || "";
       const heads = [...foot.matchAll(/<h4>([^<]+)<\/h4>/g)].map((x) => x[1]);
       const ais = foot.match(/<h4>Your AI<\/h4><ul>([\s\S]*?)<\/ul>/)?.[1] || "";
       const who = foot.match(/<h4>Who it's for<\/h4><ul>([\s\S]*?)<\/ul>/)?.[1] || "";
@@ -1116,9 +1124,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // Every client page keeps a link: /agents lists them all, and they stay in the sitemap
   check("/agents links every client page; every client page is in the sitemap", clientPaths.every((p) => m.GUIDE_PAGES["/agents"].includes(`href="${p}"`) && m.SITE_PATHS.includes(p)));
   check(
-    "/for/teams and /for/ai-agencies: in every guide's menu and footer, and in the landing page's footer",
-    Object.values(m.GUIDE_PAGES).every((h) => ["/for/teams", "/for/ai-agencies"].every((p) => (h.match(new RegExp(`<a (class="hide-s" )?href="${p}">`, "g")) || []).length >= 2)) &&
-      ["/for/teams", "/for/ai-agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a href="${p}">`))
+    "/for/teams and /for/ai-agencies: in every guide's and the landing page's header and footer",
+    [...Object.values(m.GUIDE_PAGES), m.landingHTML(m.mcpPageHTML)].every((h) => ["/for/teams", "/for/ai-agencies"].every((p) => h.includes(`<a class="sh-l" href="${p}"`) && h.includes(`<li><a href="${p}">`)))
   );
   check("home page: no prices", !/€400|€800|€1,000|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));
 
@@ -1315,9 +1322,9 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const docLinks = ["/claude", "/grok-bot", "/agents", "/alternatives"];
   check("docs: links the footer's AIs, all AIs (/agents) and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
-  check("landing page footer: /alternatives and llms.txt; no Docs, Agents or vs DIY", ['<a href="/alternatives">', '<a href="/llms.txt">llms.txt</a>'].every((a) => landing.includes(a)) && !['href="/docs"', 'href="/agents"', 'href="/vs/diy"'].some((a) => landing.includes(a)));
-  // The landing page with its shared parts (pages/landing.ts)
+  // The landing page with its shared parts (pages/landing.ts), the site's footer (site-chrome.ts)
   const lp = m.landingHTML(landing);
+  check("landing page footer: /alternatives and llms.txt; no vs DIY", ['<a href="/alternatives">', '<a href="/llms.txt">llms.txt</a>'].every((a) => (lp.split('<footer class="sf">')[1] || "").includes(a)) && !lp.includes('href="/vs/diy"'));
   check("landing page: every text filled in, the Claude app on a phone", !/<!--lp:|\{\{|\{brand\}|\{grokBot\}|\{claude\}/.test(lp) && lp.includes('<div class="device">'));
   // (GO, and Start in the bar a phone keeps at the bottom once the field scrolled out of view: back to it)
   check("landing page: the social or website field (then sign in and the interview: first-run.ts), no way past it", (lp.match(/class="cta[ "]/g) || []).length === 2 && lp.includes('<div class="sticky-start" id="sticky-start"><a class="cta start" href="#w-url"') && lp.includes('<form class="join" method="post" action="/waitlist"') && lp.includes('<input type="hidden" name="to" value="interview">') && !lp.includes('class="nobiz"') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));

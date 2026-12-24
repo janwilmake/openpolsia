@@ -12,7 +12,7 @@
 import { escapeHtml, type Env } from "../types";
 import { brandOfHost, type Brand } from "../brand";
 import { companyDo } from "../company-region";
-import { siteFooter } from "./account-pages";
+import { SITE_CHROME_CSS, siteFooter, siteHeader } from "./site-chrome";
 import { REVENUE_PATH, revenueUrl, shownCompany } from "../revenue-public";
 import { COUNTED, PRIVACY_RULE, SETTLE_DAYS, type RevenueMonth, type RevenueSnapshot, type Shown } from "../../capabilities/payments/revenue";
 
@@ -168,9 +168,8 @@ th { font-weight: 600; color: #444; border-top: none; }
 .n { text-align: right; font-variant-numeric: tabular-nums; }
 .mono, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
 a { color: #111; text-underline-offset: 2px; }
-footer { display: flex; flex-wrap: wrap; gap: 20px; font-size: 14px; border-top: 1px solid #ddd; margin-top: 48px; padding-top: 20px; }
-@media (prefers-color-scheme: dark) { body { background: #1a1a1a; color: #e0e0e0; } p, table, th { color: #ccc; } a { color: #e0e0e0; } td { border-top-color: #333; } p.when, .muted, p.small { color: #999; } footer { border-top-color: #333; } }
-</style></head><body><div class="container"><main>${main}</main><footer>${siteFooter(brand)}</footer></div></body></html>`;
+@media (prefers-color-scheme: dark) { body { background: #1a1a1a; color: #e0e0e0; } p, table, th { color: #ccc; } a { color: #e0e0e0; } td { border-top-color: #333; } p.when, .muted, p.small { color: #999; } }
+${SITE_CHROME_CSS}</style></head><body>${siteHeader(brand)}<div class="container"><main>${main}</main></div>${siteFooter(brand, { script: false })}</body></html>`;
   return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": CSP, "Cache-Control": cacheControl, ...HEADERS } });
 }
 

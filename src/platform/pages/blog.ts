@@ -2,7 +2,7 @@
 // (a post) and /blog/feed.xml (Atom). Posts are markdown in the repo
 // (blog/*.md, blog-posts.ts), rendered once per isolate (blog-md.ts) with
 // their diagrams (blog-diagrams.ts), in the site's look (site-kit.ts page:
-// its menu, footer, paper and ink, light or dark). No JavaScript of their
+// its menu, paper and ink, light or dark). No JavaScript of their
 // own, no fonts or files from elsewhere.
 //
 // Posts name Firmkit; like every public page, their canonical address is
@@ -10,7 +10,6 @@
 // is in the host's brand (brandText in worker.ts), like every page.
 
 import { SITE, page, esc } from "./site-kit";
-import { FOOTER } from "./guides";
 import { renderMarkdown, type Rendered } from "./blog-md";
 import { CAROUSEL_JS, diagram, DIAGRAM_CSS } from "./blog-diagrams";
 import { POSTS, type Post } from "./blog-posts";
@@ -188,7 +187,7 @@ export function blogIndexHtml(): string {
     description: BLOG_LINE,
     head: headTags({ title: BLOG_TITLE, description: BLOG_LINE, url: `${SITE}/blog`, type: "website" }),
     body,
-    footer: FOOTER,
+   
     css: CSS
   });
 }
@@ -229,7 +228,7 @@ ${r.html}
     head: headTags({ title: p.meta.title, description: p.meta.summary, url, type: "article", date: p.meta.date, author: p.meta.author }),
     body,
     ld: [ld],
-    footer: FOOTER,
+   
     css: CSS
   });
 }

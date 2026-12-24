@@ -24,7 +24,7 @@
 import { escapeHtml, type Env } from "../types";
 import { brandOfHost, type Brand } from "../brand";
 import { companyDo } from "../company-region";
-import { siteFooter } from "./account-pages";
+import { SITE_CHROME_CSS, siteFooter, siteHeader } from "./site-chrome";
 import { REPO_PAGE_CSS } from "../../capabilities/git/pages/repos-host";
 import { repoPageUrl } from "../../capabilities/git/repos";
 import type { AppTarget } from "../../capabilities/hosting/app-serve";
@@ -188,10 +188,10 @@ function page(status: number, brand: Brand, title: string, main: string): Respon
   h1 { font-size: 24px; font-weight: 600; margin-bottom: 4px; overflow-wrap: anywhere; }
   h2 { font-size: 16px; font-weight: 600; margin: 24px 0 8px; }
   p.lead { color: var(--muted); margin-bottom: 16px; }
-  footer.container { display: flex; flex-wrap: wrap; gap: 16px; padding-top: 24px; padding-bottom: 32px; border-top: 1px solid var(--border-soft); font-size: 12px; }
+${SITE_CHROME_CSS}
 </style></head>
-<body><main class="container">${main}</main>
-<footer class="container">${siteFooter(brand)}</footer></body></html>`;
+<body>${siteHeader(brand, { light: true })}<main class="container">${main}</main>
+${siteFooter(brand, { light: true, script: false })}</body></html>`;
   return new Response(html, { status, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Security-Policy": CSP, ...HEADERS } });
 }
 

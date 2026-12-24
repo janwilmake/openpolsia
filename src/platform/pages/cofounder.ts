@@ -4,7 +4,7 @@
 // out, the company brain (/for/teams). How partners work today:
 // /for/ai-agencies. Few words; the lists carry it. Contact is a call (/call,
 // the booking app, worker.ts) or a DM on X; no email address on the page.
-import { MARK, appLd, hero, icon, page, section, type FooterLinks } from "./site-kit";
+import { MARK, appLd, hero, icon, page, section } from "./site-kit";
 
 const X_URL = "https://x.com/janwilmake";
 const REPO_URL = "https://github.com/janwilmake/openpolsia";
@@ -24,7 +24,7 @@ const THERE: string[] = [
 
 const CTAS = `<a class="btn btn-w" href="/call">${icon("calendar")}Book a call</a><a class="btn btn-o" href="${X_URL}" target="_blank" rel="noopener">DM on X${icon("arrow")}</a>`;
 
-export function cofounderPage(footer: FooterLinks): string {
+export function cofounderPage(): string {
   const body = `
 ${hero({
   colors: ["#f2d6a2", "#8c5a1e", "#1f1207"],
@@ -57,7 +57,6 @@ ${section({
     title: "Co-founder wanted at OpenPolsia: an AI agency that rolls out the company brain",
     description,
     body,
-    footer,
     ld: [appLd("/cofounder", description)]
   });
 }

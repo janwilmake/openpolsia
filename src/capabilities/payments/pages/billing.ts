@@ -16,6 +16,7 @@ import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS } from "../../../mcp/pages/mcp-secret";
 import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
+import { SITE_CHROME_CSS, siteFooter } from "../../../platform/pages/site-chrome";
 
 /** The founder in the menu: name and Google picture */
 type Me = { name?: string | null; image?: string | null } | null;
@@ -64,6 +65,7 @@ html,body{background:var(--paper);color:var(--ink)}
 body{font-family:var(--sans);font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
 a{color:inherit;text-underline-offset:3px}
 .wrap{width:100%;max-width:820px;margin:0 auto;padding:0 24px}
+:root{--site-w:828px}
 nav{display:flex;justify-content:space-between;align-items:center;padding-top:28px}
 .brand{display:flex;align-items:center;gap:10px;font-family:var(--serif);font-size:22px;font-weight:700;text-decoration:none;letter-spacing:-.3px}
 .brand .mark{width:26px;height:26px}
@@ -168,9 +170,9 @@ td a:hover{text-decoration:underline}
 .rt.ai .menu{left:auto;right:0}
 .rec .copied{font-size:13px;color:var(--muted);margin-top:8px}
 h3 small a{color:var(--forest)}
-footer{display:flex;gap:20px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted);padding:8px 0 40px}
-footer form{display:inline}
-footer a{color:var(--muted);text-underline-offset:2px}
+.page-links{display:flex;gap:20px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted);margin-top:24px}
+.page-links form{display:inline}
+.page-links a{color:var(--muted);text-underline-offset:2px}
 @media (max-width:680px){
   .wrap{padding:0 18px}
   .sum{grid-template-columns:1fr;gap:16px}
@@ -184,16 +186,17 @@ footer a{color:var(--muted);text-underline-offset:2px}
 ${PROMPT_MENU_CSS}`;
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
- *  alone, email none: no Sign out), the body, a footer row. */
-export function shell(title: string, body: string, brand: Brand | null, footer = "", email = "", approvals: number | null = null, me: Me = null): string {
+ *  alone, email none: no Sign out), the body, the page's own links under it,
+ *  the site's footer (site-chrome.ts; brand none: none, the page names no brand). */
+export function shell(title: string, body: string, brand: Brand | null, links = "", email = "", approvals: number | null = null, me: Me = null): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${STYLE}${ACCOUNT_NAV_CSS}</style></head><body>
+<style>${STYLE}${ACCOUNT_NAV_CSS}${SITE_CHROME_CSS}</style></head><body>
 ${accountNav({ current: "billing", email, me, brand, approvals })}
-<main class="wrap">${body}</main>
-<footer class="wrap">${footer}</footer>
+<main class="wrap">${body}${links ? `<p class="page-links">${links}</p>` : ""}</main>
+${brand ? siteFooter(brand, { script: false }) : ""}
 </body></html>`;
 }
 
@@ -298,7 +301,7 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
     ? `<section class="card"><h3>Last month<small>${escapeHtml(v.statement.month)}</small></h3><table>${row("Cost", m(v.statement.costUsd))}${v.statement.earnedUsd ? row("Builder share", m(v.statement.earnedUsd)) + row("Net", m(v.statement.netUsd), "tot") : ""}</table></section>`
     : "";
   const usage = v.fin ? statement : companies && statement ? `<div class="grid">${companies}${statement}</div>` : companies || statement;
-  const footer = `${v.oldInvoices ? `<form method="post" action="/billing"><input type="hidden" name="op" value="portal"><button type="submit" class="link">Old plan: invoices</button></form>` : ""}<a href="/pricing">Pricing</a>`;
+  const links = `${v.oldInvoices ? `<form method="post" action="/billing"><input type="hidden" name="op" value="portal"><button type="submit" class="link">Old plan: invoices</button></form>` : ""}<a href="/pricing">Pricing</a>`;
   return shell(
     `Billing — ${brand.name}`,
     `<div class="head"><h1>Billing</h1></div>
@@ -311,7 +314,7 @@ ${monthlyHTML(v, brand)}
 <div class="grid">${card}${limits}</div>
 ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
     brand,
-    footer,
+    links,
     v.email,
     v.approvals,
     v.me ?? null
