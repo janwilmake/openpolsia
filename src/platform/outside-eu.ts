@@ -21,7 +21,7 @@
 // where the founder says yes (outside-eu-page.ts, signed in as the owner; or
 // their yes in the chat with "Confirm in the chat" on: confirm-in-chat.ts).
 // Stored on the company's row (company.outside_eu_at, outside_eu_by,
-// migration 0196): it goes through the trash, a restore and a move.
+// migration 0197): it goes through the trash, a restore and a move.
 //
 // Other companies: no change. Their region comes from the region list
 // (company-region.ts: no D1 read in steady state) and nothing else is read.
@@ -100,7 +100,7 @@ export async function outsideEuState(db: D1Database, companyId: string, now = Da
       console.error("outside-EU switch not read", String(e).slice(0, 120));
       throw new OutsideEuUnreadable();
     }
-    // Before migration 0196: off
+    // Before migration 0197: off
     r = await one("name, brand").catch(() => {
       throw new OutsideEuUnreadable();
     });

@@ -1,12 +1,12 @@
 // Checks for services outside the EU in an EU company (src/platform/
-// outside-eu.ts, outside-eu-page.ts, migration 0196; research/eu-region.md):
+// outside-eu.ts, outside-eu-page.ts, migration 0197; research/eu-region.md):
 // node scripts/check.mjs outside-eu.
 // Covered: each service refused in an EU company without the founder's yes,
 // the answer naming what leaves and to whom, with the link: apps' AI (a
 // Workers AI model too), phone (turning it on, buying a number, WhatsApp),
 // Git repos (createRepo, importRepo, commitFolder, push links); allowed after
 // the yes; other companies unchanged (and their switch never read); before
-// migration 0196 (off, can't be turned on); a read that fails (try again,
+// migration 0197 (off, can't be turned on); a read that fails (try again,
 // never a guess); the founder's page (signed out, the owner, an admin, a
 // member, not an EU company, on and off, who and when, the activity); the
 // yes in the chat with "Confirm in the chat" on (the owner only); the
@@ -170,8 +170,8 @@ await test("after the founder's yes: allowed, with who and when; off again: refu
   assert.equal(q(`SELECT outside_eu_at AS at FROM "company" WHERE id = 'cus'`)[0].at, null);
 });
 
-await test("before migration 0196: an EU company reads as off, and the yes can't be stored", async () => {
-  const old = database("0196");
+await test("before migration 0197: an EU company reads as off, and the yes can't be stored", async () => {
+  const old = database("0197");
   const OLD = d1(old);
   fresh();
   assert.ok(isOutsideEuRefusal((await outsideEuRefusal(OLD, "ceu", "ai"))!));

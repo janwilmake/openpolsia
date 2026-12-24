@@ -1074,10 +1074,42 @@ await test("an EU company without the yes to services outside the EU (outside-eu
     assert.ok(doCalls.some((c) => c.path === "/phone/changed"), "the company's object forgets its copy");
     assert.match(await (await hook("/api/phone/c1/phone/live/phone/voice", call)).text(), /<Say>hi<\/Say>/);
     // Turned off again: suspended at once, calls running ended
-    await setOutsideEu(d1, "c1", false, { kind: "user", userId: "u1", via: "page" });
-    await afterOutsideEuChange(env as any, ctx, "c1", false);
-    await Promise.all(waits);
-    assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "eu");
+    const flip = async (on: boolean) => {
+      await setOutsideEu(d1, "c1", on, { kind: "user", userId: "u1", via: "page" });
+      await afterOutsideEuChange(env as any, ctx, "c1", on);
+      await Promise.all(waits.splice(0));
+      return (await phoneAccount(d1, "c1"))!;
+    };
+    assert.equal((await flip(false)).suspend_reason, "eu");
+    // The yes runs the checks it skipped while stopped: today's cap reached, stopped for that (not resumed)
+    tw.today = 12; // $13.20 with the mark-up: past the $10 cap, within the wallet
+    let r = await flip(true);
+    assert.deepEqual([r.status, r.suspend_reason], ["suspended", "cap"]);
+    assert.equal(tw.accountStatus, "suspended");
+    assert.match(emails.at(-1).subject, /paused/);
+    // Off again: eu replaces the cap; the next yes with no card: stopped for the plan, its grace from now
+    tw.today = 0;
+    assert.equal((await flip(false)).suspend_reason, "eu");
+    setPaid(db, "u1", false);
+    const before = Date.now();
+    r = await flip(true);
+    assert.deepEqual([r.status, r.suspend_reason], ["suspended", "plan"]);
+    assert.ok(Date.parse(r.suspended_at!) >= before - 1000, "the grace starts now, not at the EU stop");
+    // The card back: the 15-minute check resumes it (the switch on)
+    setPaid(db, "u1");
+    await phoneTick(env);
+    assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
+    // An empty wallet: the same
+    assert.equal((await flip(false)).suspend_reason, "eu");
+    db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'usage', -45000000, 'test:empty', ?)`).run(new Date().toISOString());
+    assert.equal((await flip(true)).suspend_reason, "wallet");
+    db.prepare(`DELETE FROM wallet_ledger WHERE ref = 'test:empty'`).run();
+    await phoneTick(env);
+    assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
+    // A setup not finished: Turn off doesn't mark it suspended, so the yes can't make it active
+    db.prepare(`UPDATE phone_account SET status = 'setup' WHERE company_id = 'c1'`).run();
+    assert.equal((await flip(false)).status, "setup");
+    assert.equal((await flip(true)).status, "setup");
   } finally {
     resetCompanyRegions();
     forgetOutsideEu();
