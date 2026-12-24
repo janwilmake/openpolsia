@@ -882,7 +882,7 @@ await test("the terms: until here no version was in force, so nothing was stored
 
 await test("the terms: one line (the terms link, 18+, then the privacy policy's own link) on every page with a way in, in each language, after the buttons and before the page ends; on the emailed link's page too", async () => {
   for (const lang of LANG_CODES) {
-    const w = LANGS[lang].build;
+    const w = LANGS[lang].legal;
     const want = `${LANGS[lang].signIn.agree.replace("{terms}", w.terms)} · ${w.privacy}`;
     for (const next of ["/dashboard", "/start", "/waitlist/thanks", "/oauth/authorize?client_id=x"]) {
       const html = await (await call(`${ORIGIN}/sign-in?next=${encodeURIComponent(next)}`, { headers: { cookie: "op_lang=" + lang } })).text();
