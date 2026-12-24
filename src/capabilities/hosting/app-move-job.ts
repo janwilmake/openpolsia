@@ -21,7 +21,10 @@
 //            then exported page by page (a large object's rows and keys in
 //            pages of MOVE_LIMITS.pageBytes, the export's own cursor) into
 //            the target's object, its counts compared; unwritten at its
-//            end, it is "copied", else "dirty". Small ones (smallBytes)
+//            end, it is "copied", else "dirty" (copied again at once, up
+//            to MOVE_JOB_TRIED_RETRIES times a round; after that it waits
+//            for the round's check: one written on every request can't
+//            loop). Small ones (smallBytes)
 //            `parallel` at a time, each whole in one step; large ones one
 //            at a time, a page per call. The target's object runs none of
 //            the app's code meanwhile (app-move-steps.ts importSandbox)
@@ -107,6 +110,12 @@ import { companyDo } from "../../platform/company-region";
 const MOVE_ROWS_FIRST = 2;
 /** An object's earlier mark not known (a step cut off between its watch and its record) */
 const UNKNOWN = JSON.stringify("unknown");
+
+/** Times an object may be written during its background copy in one round
+ *  and be copied again at once; after that it waits for the round's check
+ *  (more rounds, else the freeze). Two: one written now and then still
+ *  moves in the background; one written on every request can't loop. */
+export const MOVE_JOB_TRIED_RETRIES = 2;
 
 export const MOVE_JOB_LIMITS = {
   /** One step's wall time and calls (the alarm comes back for the next) */
@@ -285,11 +294,12 @@ interface JobState {
   /** Small ones that turned out larger (or whose copy didn't match): copied
    *  alone, page by page (rowids) */
   alone?: number[];
-  /** Objects written during their background copy in this round (rowids):
-   *  not copied again before the round's check (scan), so one the app
-   *  writes all the time ends in the freeze instead of being copied again
-   *  forever while it runs */
-  tried?: { round: number; rids: number[] } | null;
+  /** Objects written during their background copy in this round: how many
+   *  times (rowid -> count). One written MOVE_JOB_TRIED_RETRIES times is not
+   *  copied again before the round's check (scan), so one the app writes
+   *  all the time ends in the freeze instead of being copied again forever
+   *  while it runs; one written once is simply copied again at once */
+  tried?: { round: number; n: Record<string, number> } | null;
 }
 
 interface JobRow {
@@ -1239,15 +1249,22 @@ class Run {
     ][0];
   }
 
-  /** The ones written during their background copy in this round */
+  /** Written during their background copy this round as often as allowed:
+   *  left for the round's check */
   private triedThisRound(): number[] {
     const t = this.state.tried;
-    return t && t.round === this.state.round ? t.rids : [];
+    if (!t || t.round !== this.state.round || !t.n) return [];
+    return Object.entries(t.n)
+      .filter(([, k]) => k >= MOVE_JOB_TRIED_RETRIES)
+      .map(([rid]) => Number(rid));
   }
 
-  /** Written during its background copy: left for the round's check */
+  /** Written during its background copy: counted for this round */
   private triedNow(rid: number): void {
-    this.state.tried = { round: this.state.round, rids: [...new Set([...this.triedThisRound(), rid])] };
+    const t = this.state.tried;
+    const n = t && t.round === this.state.round && t.n ? { ...t.n } : {};
+    n[String(rid)] = (n[String(rid)] ?? 0) + 1;
+    this.state.tried = { round: this.state.round, n };
   }
 
   private async objectsPass(): Promise<boolean> {

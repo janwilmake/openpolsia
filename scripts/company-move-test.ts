@@ -48,7 +48,7 @@ import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
-import { MOVE_JOB_LIMITS, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView, passingError } from "../src/capabilities/hosting/app-move-job";
+import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView, passingError } from "../src/capabilities/hosting/app-move-job";
 import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -2169,15 +2169,40 @@ await smallJobTest("an object the app writes during each of its background copie
   assert.equal(job.status, "done", job.last_error);
   // Its background rounds only, then the freeze
   assert.ok(phases.filter((x) => x === "objects").length <= MOVE_JOB_LIMITS.rounds, phases.join(" "));
-  assert.ok(phases.includes("verify"), phases.join(" "));
-  // Copied once a round in the background, and again under the freeze (not dozens of times)
-  assert.ok(copies <= MOVE_JOB_LIMITS.rounds + 3, `copied ${copies} times`);
+  assert.ok(phases.includes("freeze"), phases.join(" "));
+  // Copied a few times a round in the background (MOVE_JOB_TRIED_RETRIES + 1), and again under the freeze (not dozens of times)
+  assert.ok(copies <= MOVE_JOB_LIMITS.rounds * (MOVE_JOB_TRIED_RETRIES + 1) + 3, `copied ${copies} times`);
   assert.ok(writes > 0);
   // There: every row, those written during its copies too
   const there = (await w.req("c2", "big", "/all?n=0")).json;
   assert.equal(there.big.n, 30 + writes, JSON.stringify(there));
   assert.equal(([...c2.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any).disabled_by, null);
 });
+
+for (const parallel of [0, 1]) {
+  await smallJobTest(`an object written once during its background copy${parallel ? " (one at a time)" : ""}: copied again at once in the background, not left for the freeze (review of #933)`, async (w) => {
+    if (parallel) MOVE_JOB_LIMITS.parallel = 1;
+    assert.deepEqual((await w.req("c1", "big", "/fill?n=300&t=a")).json, { ok: true });
+    let writes = 0;
+    let first = true;
+    w.stubs.set("inObject", async (id, a) => {
+      if (first && a.object.cls === "App" && a.body?.phase === "rows") {
+        first = false;
+        const r = await w.req("c1", "big", "/fill?n=1&t=once");
+        if (r.json?.ok) writes++;
+      }
+      return realStep(w, id, "inObject", a);
+    });
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    const { job, phases } = await runJob(w, { max: 600 });
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(writes, 1);
+    // Copied again in the background: no freeze-time copy of it
+    assert.ok(!phases.includes("verify"), phases.join(" "));
+    const there = (await w.req("c2", "big", "/all?n=0")).json;
+    assert.equal(there.big.n, 301, JSON.stringify(there));
+  });
+}
 
 await smallJobTest("a background move writes only to its own copy in the target: another app of the name there (another move's) is refused, untouched", async (w) => {
   const { c2 } = w.companies;
