@@ -150,7 +150,7 @@ await test("the stable edition puts back what /mcp had: a tool's text, the instr
 await test("the directory: exactly these tools less, nothing else", () => {
   const names = dir.map((t) => t.name);
   assert.deepEqual(all.map((t) => t.name).filter((n) => !names.includes(n)).sort(), DIRECTORY_LISTED_OUT.filter((n) => n !== "connectUnipile").sort());
-  assert.equal(names.length, all.length - 9);
+  assert.equal(names.length, all.length - 10, "(useApp: /mcp/latest only, out of the directory too)");
   assert.ok(names.includes("decideApproval"), "approving by voice stays (Jan, 19 Dec 2026)");
   const decisions = dir.find((t) => t.name === "decideApproval")!.inputSchema.properties.decision.enum;
   assert.deepEqual(decisions, ["approve", "reject", "edit", "stopAllowing", "allowAgain"]);
@@ -281,10 +281,13 @@ await test("the directory: its skills name nothing that isn't there, and lose no
       else assert.doesNotMatch(served, new RegExp(`^#+ ${heading}$`, "m"));
     }
   }
-  // A rewritten sentence must still be in the skill: change it in mcp-claude-directory.ts too
+  // A rewritten sentence must still be in the skill as /claude/mcp gets it
+  // (the stable edition's old texts first, unreleased.ts): change it in
+  // mcp-claude-directory.ts too
   for (const [file, edits] of Object.entries(DIRECTORY_SKILL_TEXTS)) {
     const [skill, path] = file.split("/");
-    for (const [from] of edits) assert.ok((SKILL_SOURCES as any)[skill][path].includes(from), `${file}: changed in skills/, so DIRECTORY_SKILL_TEXTS too: ${from.slice(0, 80)}`);
+    const released = (UNRELEASED_SKILL_TEXTS[file] ?? []).reduce((t, [now, was]) => t.split(now).join(was), (SKILL_SOURCES as any)[skill][path] as string);
+    for (const [from] of edits) assert.ok(released.includes(from), `${file}: changed in skills/, so DIRECTORY_SKILL_TEXTS too: ${from.slice(0, 80)}`);
   }
   // The net under them: a new sentence that names a hidden tool isn't served
   assert.equal(e.skillFile("grow", "list.md", "- One. Call `connectSocial` now. Two.\n- `socialMedia posts` only.\n```\n// connectSocial\n```"), "- One. Two.\n```\n// connectSocial\n```");
