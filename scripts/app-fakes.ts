@@ -229,6 +229,97 @@ export function fakeStorage() {
   return storage as typeof storage & Record<string, any>;
 }
 
+/** A fake storage's whole state (tables, indexes, triggers, views and their
+ *  rows; the key-value data; the alarm): what a point-in-time bookmark
+ *  stands for here (fakePitr). */
+function snapshotStorage(st: ReturnType<typeof fakeStorage>) {
+  const db = st.db;
+  const objects = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, rowid").all() as any[];
+  const q = (n: string) => '"' + n.replace(/"/g, '""') + '"';
+  const rows = new Map<string, any[]>();
+  for (const o of objects) if (o.type === "table") rows.set(o.name, db.prepare(`SELECT rowid AS __rowid, * FROM ${q(o.name)}`).all() as any[]);
+  let seq: any[] = [];
+  try {
+    seq = db.prepare("SELECT name, seq FROM sqlite_sequence").all() as any[];
+  } catch {}
+  return { objects, rows, seq, kv: new Map([...(st as any).kv].map(([k, v]) => [k, structuredClone(v)])), alarm: null as number | null };
+}
+function restoreStorage(st: ReturnType<typeof fakeStorage>, snap: ReturnType<typeof snapshotStorage>) {
+  const db = st.db;
+  const q = (n: string) => '"' + n.replace(/"/g, '""') + '"';
+  db.exec("PRAGMA foreign_keys = OFF");
+  for (const r of db.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'").all() as any[]) db.exec(`DROP ${r.type === "view" ? "VIEW" : "TABLE"} IF EXISTS ${q(r.name)}`);
+  for (const o of snap.objects) if (o.type === "table") db.exec(o.sql);
+  for (const [t, list] of snap.rows) {
+    for (const r of list) {
+      const { __rowid, ...cols } = r;
+      const names = Object.keys(cols);
+      db.prepare(`INSERT INTO ${q(t)} (rowid${names.map((n) => ", " + q(n)).join("")}) VALUES (?${names.map(() => ", ?").join("")})`).run(__rowid, ...names.map((n) => cols[n]));
+    }
+  }
+  for (const o of snap.objects) if (o.type !== "table") db.exec(o.sql);
+  try {
+    db.exec("DELETE FROM sqlite_sequence");
+    for (const r of snap.seq) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)").run(r.name, r.seq);
+  } catch {}
+  db.exec("PRAGMA foreign_keys = ON");
+  const kv = (st as any).kv as Map<string, unknown>;
+  kv.clear();
+  for (const [k, v] of snap.kv) kv.set(k, structuredClone(v));
+}
+
+/** Durable Object point-in-time recovery for the fake AppHosts (local
+ *  workerd has none: it answers zeros): getCurrentBookmark snapshots the
+ *  AppHost's storage and its facet's, onNextSessionRestoreBookmark marks one
+ *  for the next start, ctx.abort ends the instance; the next get() of the
+ *  object puts both storages back and makes a new AppHost. Every call is
+ *  recorded (calls). `broken`: the next start comes without the restore. */
+export function fakePitr() {
+  let n = 0;
+  const marks = new Map<string, { host: ReturnType<typeof snapshotStorage>; facet: ReturnType<typeof snapshotStorage> | null }>();
+  const calls: { op: "bookmark" | "restore" | "abort"; id: string; bookmark?: string; at: number }[] = [];
+  const next = new Map<string, string>();
+  return {
+    calls,
+    marks,
+    broken: false,
+    /** The storage methods of one object (`id`): its own and its facet's storage */
+    methods(id: string, host: ReturnType<typeof fakeStorage>, facet: () => ReturnType<typeof fakeStorage> | undefined) {
+      const take = async () => {
+        const bookmark = `bm-${++n}`;
+        const h = snapshotStorage(host);
+        h.alarm = await host.getAlarm();
+        const f = facet();
+        marks.set(bookmark, { host: h, facet: f ? snapshotStorage(f) : null });
+        return bookmark;
+      };
+      return {
+        getCurrentBookmark: async () => {
+          const b = await take();
+          calls.push({ op: "bookmark", id, bookmark: b, at: Date.now() });
+          return b;
+        },
+        onNextSessionRestoreBookmark: async (bookmark: string) => {
+          if (!marks.has(bookmark)) throw new Error("Unknown bookmark.");
+          calls.push({ op: "restore", id, bookmark, at: Date.now() });
+          next.set(id, bookmark);
+          return take();
+        }
+      };
+    },
+    /** At the object's next start: the restore it waits for, applied */
+    apply(this: { broken: boolean }, id: string, host: ReturnType<typeof fakeStorage>, facet: ReturnType<typeof fakeStorage> | undefined) {
+      const b = next.get(id);
+      next.delete(id);
+      if (!b || this.broken) return;
+      const m = marks.get(b)!;
+      restoreStorage(host, m.host);
+      void (m.host.alarm === null ? host.deleteAlarm() : host.setAlarm(m.host.alarm));
+      if (facet && m.facet) restoreStorage(facet, m.facet);
+    }
+  };
+}
+
 const STUB = `export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }
 export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }
 `;
@@ -667,9 +758,10 @@ export function fakeCronRunners(o: { loader: any; hostsNs: any; exports: any; ap
  * FILES) made with their props; `apps` finds a
  * company's CompanyApps for the AppHosts' calls back.
  */
-export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; delete: any }; apps: (companyId: string) => CompanyApps; workerEnv: any }) {
+export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; delete: any }; facetStorages?: Map<string, ReturnType<typeof fakeStorage>>; apps: (companyId: string) => CompanyApps; workerEnv: any }) {
   const hosts = new Map<string, any>();
   const storages = new Map<string, any>();
+  const pitr = fakePitr();
   const pending: Promise<unknown>[] = [];
   /** The AppHosts' calls back to the company DO, by method, while `on` */
   const calls = { on: true, list: [] as string[] };
@@ -720,9 +812,26 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
           abort: (_n: string, reason: unknown) => o.facets.abort(facetName, reason),
           delete: (_n: string) => o.facets.delete(facetName)
         };
-        const storage = fakeStorage();
-        storages.set(id, storage);
-        const ctx = { storage, facets: view, exports, waitUntil: (p: Promise<unknown>) => void pending.push(p), id: { toString: () => id } };
+        // The same storage after an abort (a new instance of the same object)
+        let storage = storages.get(id);
+        if (!storage) {
+          storage = fakeStorage();
+          storages.set(id, storage);
+          Object.assign(storage, pitr.methods(id, storage, () => o.facetStorages?.get(facetName)));
+        } else pitr.apply(id, storage, o.facetStorages?.get(facetName));
+        const ctx = {
+          storage,
+          facets: view,
+          exports,
+          waitUntil: (p: Promise<unknown>) => void pending.push(p),
+          id: { toString: () => id },
+          // The whole object ends: its facet too; the next get() starts a new one
+          abort: () => {
+            pitr.calls.push({ op: "abort", id, at: Date.now() });
+            o.facets.abort(facetName, new Error("aborted"));
+            if (hosts.get(id) === h) hosts.delete(id);
+          }
+        };
         const hostEnv = {
           LOADER: o.loader,
           FILES: o.workerEnv.FILES,
@@ -755,7 +864,7 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
     for (const h of hosts.values()) h.flushLines();
     while (pending.length) await Promise.all(pending.splice(0));
   };
-  return { ns, hosts, storages, exports, settle, calls };
+  return { ns, hosts, storages, exports, settle, calls, pitr };
 }
 
 /** Delete an app (deleteApp: into the trash) and purge it from the trash
@@ -827,7 +936,7 @@ export function fakeCompany(
   } as any;
   // The apps' Durable Objects (AppHosts) on the facets above; the company
   // DO's own facets (the old database copies until the sweep) apart
-  const hosts = fakeAppHosts({ loader, facets: f.facets, apps: () => apps, workerEnv });
+  const hosts = fakeAppHosts({ loader, facets: f.facets, facetStorages: f.storages, apps: () => apps, workerEnv });
   workerEnv.APP_HOST = hosts.ns;
   // The runners of cron runs (app-cron-runner.ts)
   const crons = fakeCronRunners({ loader, hostsNs: hosts.ns, exports: hosts.exports, apps: () => apps, workerEnv });

@@ -17,6 +17,7 @@ import { DB_BYTES_HEADER, MOVE_COUNTS_OP } from "../src/capabilities/hosting/run
 import { APP_FREE_CPU_MS, APP_LIMITS, APP_OBJECT_LIMITS, FREE_REFUSED, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
 import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, KV_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { decideCard } from "../src/platform/cards";
 import { USAGE_PRICES, nextMonthStart } from "../src/platform/usage";
 
 let passed = 0;
@@ -401,7 +402,7 @@ await test("load shedding: a busy object answers 503 at once (Retry-After) inste
 
 // ---------- Scripts, queries, deletes on AppHosts ----------
 
-await test("scripts and queries on any object (className/objectName), on its AppHost; restore points per object", async () => {
+await test("scripts and queries on any object (className/objectName), on its AppHost; the undo puts back that object only (its bookmark)", async () => {
   const t = await setup();
   try {
     await t.text("/room/r1?who=ann", "preview", { method: "POST" });
@@ -414,9 +415,19 @@ await test("scripts and queries on any object (className/objectName), on its App
     assert.deepEqual(q.rows, [{ who: "ANN" }]);
     const live = (await t.c.apps.runScript({ app: "objs", script: "scripts/upper.sql", env: "production", className: "Room", objectName: "r1" }, "test", "acme")) as any;
     assert.equal(live.ok, true, JSON.stringify(live));
-    assert.ok(live.restorePoint, "a restore point in that object");
+    assert.match(live.undo, /^Possible until/);
+    assert.deepEqual(t.c.hosts.pitr.calls.filter((x: any) => x.op === "bookmark").map((x: any) => x.id), ["c1:objs:production:Room:r1"], "that object's bookmark");
     const q2 = (await t.c.apps.queryDb({ name: "objs", env: "production", sql: "SELECT who FROM people", className: "Room", objectName: "r1" })) as any;
     assert.deepEqual(q2.rows, [{ who: "BOB" }]);
+    // The undo: Room r1 back, and the card says which object
+    t.c.apps.undoPollMs = 5;
+    const ask = t.c.apps.requestRestore({ app: "objs", run: live.run }, "acme") as any;
+    assert.match((t.c.sql.exec("SELECT body FROM card WHERE id = ?", ask.cardId).toArray()[0] as any).body, /puts the object Room\/r1 of objs back/);
+    const done = (await decideCard({ sql: t.c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any, ask.cardId, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
+    assert.match(String(done.card?.result), /^Put the object Room\/r1 back to before scripts\/upper\.sql ran/, JSON.stringify(done));
+    const q3 = (await t.c.apps.queryDb({ name: "objs", env: "production", sql: "SELECT who FROM people", className: "Room", objectName: "r1" })) as any;
+    assert.deepEqual(q3.rows, [{ who: "bob" }]);
+    assert.ok(!t.c.hosts.pitr.calls.some((x: any) => x.op === "restore" && x.id !== "c1:objs:production:Room:r1"), "no other object");
     const none = (await t.c.apps.queryDb({ name: "objs", env: "preview", sql: "SELECT 1", className: "Room", objectName: "nobody" })) as any;
     assert.match(none.error, /has no object Room "nobody" yet/);
     const main = (await t.c.apps.queryDb({ name: "objs", env: "preview", sql: "SELECT COUNT(*) AS n FROM sqlite_master" })) as any;

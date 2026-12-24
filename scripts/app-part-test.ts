@@ -126,7 +126,10 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // it in every entry point's env.DB, also an app object's, 3 KB
 // 401: merged with the outside-EU switch (#901) and the EU guards (#904),
 // which each filled the door to 397.4
-const MAX_DOOR_KB = 401;
+// 403: the undo of app scripts by the object's point-in-time history (24 Dec
+// 2026): AppHost's bookmark, restoreBookmark and afterRestore (app-host.ts,
+// the PITR calls must be on the object itself), 2.2 KB; measured 402.9
+const MAX_DOOR_KB = 403;
 
 const options = {
   bundle: true,

@@ -955,9 +955,9 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
           reject: { label: "Not now", does: "Closes the card." }
         });
       case APP_RESTORE_DB_ACTION:
-        return a("Restore database", "Restore", "Puts the app's live database back to the restore point: everything saved since is lost.", { confirm: true });
+        return a("Restore database", "Restore", "Puts the app's live database back to right before the script ran: everything saved since is lost.", { confirm: true });
       case APP_SCRIPT_NO_UNDO_ACTION:
-        return a("Script without undo", "Allow", "Runs the script on the live database without a restore point.", { confirm: true });
+        return a("Script without undo", "Close", "Not needed anymore: every script run on live data can be undone now. Closes the card.");
       case REPO_CLONE_LINK_ACTION:
         return a("Clone link", "Create link", "Makes a read-only clone link for the customer, shown once.", { confirm: true });
       case NEWSLETTER_SEND_ACTION: {

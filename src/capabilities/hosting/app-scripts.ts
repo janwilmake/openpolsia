@@ -26,19 +26,18 @@
 // Preview first: a production run needs a successful preview run, within
 // PROOF_DAYS, of the same proof (proofHash: kind, path and content, and for
 // JS also the app version it imports from). Every run is recorded
-// (app_script_run). Undo: a production run first makes a restore point
-// inside the app's database (copies of its tables, up to
-// BACKUP_LIMITS.maxBytes of data, the newest BACKUP_LIMITS.keep kept for
-// BACKUP_LIMITS.maxAgeDays); the script may not touch restore points (they
-// are checked after it, in the same transaction); restoreAppDb asks the
-// founder (a card) to put it back. Without a restore point (too much data)
-// a production run needs a founder card (APP_SCRIPT_NO_UNDO_ACTION) for
-// that exact proof. Not in a restore point: the runtime's own _cf_* tables
-// (e.g. _cf_KV, the KV API) and the implicit rowid of tables without an
-// INTEGER PRIMARY KEY (rows come back with new rowids). Durable Object
-// point-in-time recovery isn't used: it is documented for a whole Durable
-// Object, not for one facet's database, and the company DO's own data must
-// never be rolled back with an app's.
+// (app_script_run). Undo: before a production run the object's AppHost
+// gives its point-in-time bookmark (Durable Object point-in-time recovery,
+// kept UNDO_DAYS by Cloudflare), kept in the run's row in the company DO
+// (app_script_run.bookmark: in the AppHost it would be rewound with the
+// rest). restoreAppDb asks the founder (a card) and then has the AppHost
+// restore it (app-host.ts restoreBookmark): the whole object goes back,
+// every table, the key-value data (_cf_KV) and rowids included, at any size.
+// The AppHost's own state that must not go back (its alarm, a move's
+// freeze) is read before and put back after the restart (afterRestore).
+// One object: the one the script ran on (App "main" unless className and
+// objectName say another). A script's sandbox has no env.OBJECTS, so it
+// can't change other objects; what it sent out (fetch) isn't undone.
 //
 // Its imports (encode.ts, app-runtime.ts) import nothing but types, so the
 // tests can run it in Node.
@@ -63,13 +62,17 @@ export const SCRIPT_LIMITS = {
 /** A preview run proves a script for production this long. */
 export const PROOF_DAYS = 7;
 
-export const BACKUP_LIMITS = {
-  /** Data (sum of column sizes in bytes) a restore point may hold */
-  maxBytes: 8 * 1024 * 1024,
-  /** Restore points kept per database (the newest) */
-  keep: 2,
-  maxAgeDays: 7
-} as const;
+/** How long a production run can be undone: Cloudflare keeps a Durable
+ *  Object's point-in-time history 30 days. */
+export const UNDO_DAYS = 30;
+
+/** Until when a run can be undone (ISO), or null: production runs that
+ *  succeeded and have a bookmark, not undone yet. */
+export function undoUntil(r: Pick<ScriptRunRow, "env" | "ok" | "bookmark" | "restored_at" | "started_at">, now = Date.now()): string | null {
+  if (r.env !== "production" || r.ok !== 1 || !r.bookmark || r.restored_at) return null;
+  const t = Date.parse(r.started_at) + UNDO_DAYS * 86400_000;
+  return Number.isFinite(t) && t > now ? new Date(t).toISOString() : null;
+}
 
 export const APP_SCRIPT_RUN_SQL = `
   CREATE TABLE IF NOT EXISTS app_script_run (
@@ -233,8 +236,13 @@ export interface ScriptRunRow {
   rows_changed: number | null;
   output: string | null;
   who: string | null;
+  /** A restore point of the database (runs before undo by bookmark) */
   backup_id: string | null;
   restored_at: string | null;
+  /** The object's point-in-time bookmark right before a production run */
+  bookmark?: string | null;
+  /** After an undo: the bookmark of just before it (a redo could go there) */
+  redo_bookmark?: string | null;
   proof: string | null;
   approval_card: string | null;
 }
@@ -256,7 +264,7 @@ export function runView(r: ScriptRunRow, now = Date.now()) {
     rowsChanged: r.rows_changed,
     error: r.error,
     by: r.who,
-    restorePoint: !!r.backup_id,
+    undoUntil: undoUntil(r, now),
     restoredAt: r.restored_at
   };
 }

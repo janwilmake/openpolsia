@@ -156,7 +156,9 @@ export const HOST_LIMITS = {
   leaseRenewMs: 2_000,
   /** A queue's object out of subrequests can't set its own alarm (a
    *  subrequest): the AppHost sets it this soon */
-  spentAlarmMs: 2_000
+  spentAlarmMs: 2_000,
+  /** An undo aborts the object this long after its answer */
+  restoreAbortMs: 100
 };
 
 /** The usage.ts metrics an object's answer carries (USAGE_HEADER, a call's
@@ -195,10 +197,18 @@ interface Facets {
 }
 interface HostState {
   id?: { toString(): string };
-  storage: { sql: any; setAlarm(t: number): Promise<void>; getAlarm(): Promise<number | null>; deleteAlarm(): Promise<void> };
+  storage: {
+    sql: any;
+    setAlarm(t: number): Promise<void>;
+    getAlarm(): Promise<number | null>;
+    deleteAlarm(): Promise<void>;
+    getCurrentBookmark?(): Promise<string>;
+    onNextSessionRestoreBookmark?(bookmark: string): Promise<string>;
+  };
   facets?: Facets;
   exports?: SandboxExports;
   waitUntil?: (p: Promise<unknown>) => void;
+  abort?: (reason?: string) => void;
 }
 
 /** A spec in a header (JSON, URI-encoded). */
@@ -244,6 +254,15 @@ export interface AppHostStub {
   destroy(incarnation: string): Promise<boolean>;
   freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }>;
   unfreeze(): Promise<void>;
+  bookmark(spec: HostSpec): Promise<{ bookmark: string } | { error: string }>;
+  restoreBookmark(spec: HostSpec, bookmark: string, token: string): Promise<{ ok: true; redo: string; keep: HostKeep } | { error: string }>;
+  afterRestore(spec: HostSpec, token: string, keep: HostKeep): Promise<{ ok: true } | { restarting: true } | { error: string }>;
+}
+
+/** What of an AppHost's own storage an undo doesn't rewind: its alarm (a
+ *  move's freeze: none, refused then; app-scripts.ts). */
+export interface HostKeep {
+  alarm: number | null;
 }
 
 /** An operation from the company DO (AppHost.op: crons, scripts, queries,
@@ -353,6 +372,8 @@ const FREEZE_SQL = "CREATE TABLE IF NOT EXISTS host_freeze (id INTEGER PRIMARY K
 /** The longest freeze a move may ask for, and how long it waits for the
  *  requests in progress to end. */
 export const FREEZE_LIMITS = { maxMs: 15 * 60_000, drainMs: 15_000 };
+/** An undo's mark (restoreBookmark) */
+const UNDO_MARK_SQL = "CREATE TABLE IF NOT EXISTS host_undo (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL)";
 
 /** A call into the facet. On Cloudflare the clock here stands still while
  *  the facet computes, also after its answer, until scheduler.wait lets it
@@ -502,6 +523,48 @@ export class AppHost extends DurableObject<Env> {
   async unfreeze(): Promise<void> {
     this.host.storage.sql.exec("DELETE FROM host_freeze");
     this.frozenUntil = 0;
+  }
+
+  // Undo of an app script by point-in-time history (app-scripts.ts);
+  // restoring: this instance aborts soon
+  private restoring = false;
+
+  async bookmark(spec: HostSpec): Promise<{ bookmark: string } | { error: string }> {
+    const s = checkSpec(spec);
+    const refused = s ? await this.identity(s) : new Response("Bad request.");
+    if (refused) return { error: (await refused.text()).slice(0, 300) };
+    const b = await this.host.storage.getCurrentBookmark?.();
+    return b ? { bookmark: b } : { error: "none" };
+  }
+
+  /** Abort after the answer (the aborting call gets 1101); the token's mark
+   *  is newer than the bookmark: afterRestore sees it gone. */
+  async restoreBookmark(spec: HostSpec, bookmark: string, token: string): Promise<{ ok: true; redo: string; keep: HostKeep } | { error: string }> {
+    const st = this.host.storage;
+    const row = [...st.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as { incarnation: string } | undefined;
+    const no = this.restoring || this.scriptRun ? "busy" : row?.incarnation !== spec?.incarnation ? "gone" : this.frozen() ? "moving" : !st.onNextSessionRestoreBookmark || !this.host.abort || !bookmark ? "none" : "";
+    if (no) return { error: no };
+    const keep: HostKeep = { alarm: (await st.getAlarm()) ?? null };
+    st.sql.exec(UNDO_MARK_SQL);
+    st.sql.exec("INSERT OR REPLACE INTO host_undo (id, token) VALUES (1, ?)", String(token));
+    const redo = await st.onNextSessionRestoreBookmark!(String(bookmark));
+    this.restoring = true;
+    this.flushLines();
+    this.waitUntil(scheduler.wait(HOST_LIMITS.restoreAbortMs).then(() => this.host.abort!("undo")));
+    return { ok: true, redo: String(redo || ""), keep };
+  }
+
+  async afterRestore(_spec: HostSpec, token: string, keep: HostKeep): Promise<{ ok: true } | { restarting: true } | { error: string }> {
+    if (this.restoring) return { restarting: true };
+    const st = this.host.storage;
+    st.sql.exec(UNDO_MARK_SQL);
+    const mark = [...st.sql.exec("SELECT token FROM host_undo")][0] as { token: string } | undefined;
+    st.sql.exec("DELETE FROM host_undo");
+    if (mark?.token === String(token)) return { error: "same" };
+    // Never frozen just before (refused then)
+    await this.unfreeze();
+    await (typeof keep?.alarm === "number" ? st.setAlarm(keep.alarm) : st.deleteAlarm());
+    return { ok: true };
   }
 
   /** A visit (from the edge) or a request through env.OBJECTS: the spec is

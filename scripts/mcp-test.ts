@@ -2751,8 +2751,8 @@ await test("notes: a fixed label, the agent's names in code spans, never links",
   const long = await callTool(hostile.access_token, "writeFile", { title: "notes/" + "y".repeat(200) + ".md", content: "hi" });
   assert.equal(long.result.isError, false);
   assert.match(c1Notes().at(-1).content, /`notes\/y{53}…`/, "capped inside the code span");
-  // runAppScript: a card asking the founder is "proposed", a run that changed nothing has no note
-  assert.match(mcpWriteNote("runAppScript", { script: "apps/a/scripts/x.sql", app: "a", env: "production", withoutUndo: true }, { error: "card", waitingForFounder: true, cardId: "c" }, true)!, /^proposed running `apps\/a\/scripts\/x\.sql` on `a` \(production\) without a restore point/);
+  // runAppScript: a run that was refused or changed nothing has no note
+  assert.equal(mcpWriteNote("runAppScript", { script: "apps/a/scripts/x.sql", app: "a", env: "production" }, { error: "Nothing ran" }, true), null);
   assert.equal(mcpWriteNote("runAppScript", { script: "s", app: "a", env: "preview" }, { ok: false }, false), null);
   assert.match(mcpWriteNote("runAppScript", { script: "s", app: "a", env: "preview" }, { ok: true }, false)!, /^ran `s` on `a`/);
   assert.equal(mcpWriteNote("deployApp", { app: "a" }, { error: "no" }, true), null);
@@ -5641,7 +5641,7 @@ await test("generateImage is gone (Claude's directory takes no AI image generati
 
 await test("restoreAppDb: still only a founder card (as for the AI), once per run, with a note; another company's run isn't found", async () => {
   const sql = companies.c1.sql;
-  sql.exec("INSERT INTO app_script_run (id, app, env, path, hash, started_at, finished_at, ok, backup_id) VALUES ('run-0123456789', 'blog', 'production', 'scripts/fix.sql', 'h', ?, ?, 1, 'b1')", new Date().toISOString(), new Date().toISOString());
+  sql.exec("INSERT INTO app_script_run (id, app, env, path, hash, started_at, finished_at, ok, bookmark) VALUES ('run-0123456789', 'blog', 'production', 'scripts/fix.sql', 'h', ?, ?, 1, 'bm1')", new Date().toISOString(), new Date().toISOString());
   const r = await s7("restoreAppDb", { app: "blog", run: "run-0123456789" });
   assert.equal(r.isError, false, JSON.stringify(r.json));
   const card = [...sql.exec("SELECT kind, status, payload FROM card WHERE id = ?", r.json.cardId)][0] as any;
@@ -5651,7 +5651,7 @@ await test("restoreAppDb: still only a founder card (as for the AI), once per ru
   assert.equal(lastC1Note(), "(Note: An outside agent (MCP) asked you to put the live database of `blog` back to before run `run-0123456…` (a card).)");
   const again = await s7("restoreAppDb", { app: "blog", run: "run-0123456789" });
   assert.match(again.json.error, /already waiting/);
-  companies.c2.sql.exec("INSERT INTO app_script_run (id, app, env, path, hash, started_at, finished_at, ok, backup_id) VALUES ('run-c2c2c2c2c2', 'blog', 'production', 'scripts/x.sql', 'h', ?, ?, 1, 'b2')", new Date().toISOString(), new Date().toISOString());
+  companies.c2.sql.exec("INSERT INTO app_script_run (id, app, env, path, hash, started_at, finished_at, ok, bookmark) VALUES ('run-c2c2c2c2c2', 'blog', 'production', 'scripts/x.sql', 'h', ?, ?, 1, 'bm2')", new Date().toISOString(), new Date().toISOString());
   assert.match((await s7("restoreAppDb", { app: "blog", run: "run-c2c2c2c2c2" })).json.error, /No script run/);
 });
 
