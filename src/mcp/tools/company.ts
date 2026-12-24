@@ -536,15 +536,25 @@ export function companyInfoTools(ctx: ToolContext) {
         // Validate and check slug uniqueness
         // (a slug held for a deleted company of the owner's: theirs to give here)
         let handover: DeletedHold | null = null;
+        // The founder's own connection as the owner: not an app's, not a team
+        // admin's (slug-hold.ts ownDeletedHold)
+        const m = ctx.mcp;
+        const owner = m?.userId && (m.role ?? "owner") === "owner" && !m.app && (!m.ownerId || m.ownerId === m.userId) ? m.userId : null;
         if (slug) {
-          const sanitized = toSlug(slug, MAX_CHOSEN_SLUG_LENGTH);
-          if (sanitized !== slug || !isValidSlug(slug)) {
-            return {
-              error: `Invalid slug. Use lowercase letters and digits, words joined by single hyphens (no underscores, no hyphen at the start or end, no "--"), at most ${MAX_CHOSEN_SLUG_LENGTH} chars.`,
-              ...(sanitized ? { suggested: sanitized } : {}),
-            };
-          }
           const has = await ctx.db.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ slug: string }>();
+          const sanitized = toSlug(slug, MAX_CHOSEN_SLUG_LENGTH);
+          if (slug !== has?.slug && (sanitized !== slug || !isValidSlug(slug))) {
+            // A slug we made (newCompanySlug: up to 16 characters, past the 15
+            // one may choose) still goes from the owner's deleted company to
+            // their new one, in the same form hosts need (isValidSlug)
+            const ours = toSlug(slug) === slug && isValidSlug(slug) && !!owner && !!(await ownDeletedHold(ctx.db, slug, ctx.companyId, owner));
+            if (!ours) {
+              return {
+                error: `Invalid slug. Use lowercase letters and digits, words joined by single hyphens (no underscores, no hyphen at the start or end, no "--"), at most ${MAX_CHOSEN_SLUG_LENGTH} chars.`,
+                ...(sanitized ? { suggested: sanitized } : {}),
+              };
+            }
+          }
           // Its own slug already: nothing to change (a reserved one it had stays)
           if (slug === has?.slug) slug = undefined;
         }
@@ -560,9 +570,7 @@ export function companyInfoTools(ctx: ToolContext) {
           if (await slugHeldByOther(ctx.db, slug, ctx.companyId)) {
             // ... except a deleted company's, to its owner, for a company they
             // own too (everything moved into a new one): their own connection,
-            // not an app's, not a team admin's (slug-hold.ts ownDeletedHold)
-            const m = ctx.mcp;
-            const owner = m?.userId && (m.role ?? "owner") === "owner" && !m.app && (!m.ownerId || m.ownerId === m.userId) ? m.userId : null;
+            // not an app's, not a team admin's (owner above)
             handover = owner ? await ownDeletedHold(ctx.db, slug, ctx.companyId, owner) : null;
             if (!handover) return slugTaken(slug);
           }
