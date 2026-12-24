@@ -141,7 +141,7 @@ const TESTS = {
   "get-paid": ["get-paid-test"], // the dashboard's Get paid: the company, the country said before Stripe's form, back into it, then something to buy (get-paid.ts, stripe-countries.ts)
   "founder-step": ["founder-step-test"], // where a founder stands: milestones, the one step, /admin/stuck, the dashboard line (founder-step.ts)
   "weekly-review": ["weekly-review-test"], // the older weekly review: detection, sendWeeklyUpdate; the reminder to connect an AI, its stop link
-  "signup-mail": ["signup-mail-test"], // "You got your first sign-up" (signup-mail.ts): the first email, the daily summary, a company with sign-ups before, stop, the next link, where sign-ups come from (also the old builders' forms)
+  "signup-mail": ["signup-mail-test"], // no sign-up emails to founders (signup-mail.ts, 24 Dec): a live sign-up is saved and sends nothing; the links in the emails sent before (stop: they have ended; next: their AI); updateCompany signupMail a no-op
   "owner-mail": ["owner-mail-test"], // a company's email sent on to its owner's own mailbox (owner-mail.ts): what is sent and how it looks, every case not sent on, the limits, off by link, page, AI and bounce, the follow link
   ideas: ["ideas-test"], // daily ideas: dailyIdeas, sendIdeas and startIdea, the email, its links, the answers to ideas@, stop, handover, deletion, export
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite

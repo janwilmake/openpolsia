@@ -224,7 +224,7 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   if (name === "updateCompany" && args.accountSecrets !== undefined) return "owner";
   // Whether its email also goes to the owner's own mailbox (email/owner-mail.ts)
   if (name === "updateCompany" && args.forwardMail !== undefined) return "owner";
-  // ... and whether they get the emails about its sign-ups (signup-mail.ts)
+  // ... and signupMail, a no-op since 24 Dec: no sign-up emails (signup-mail.ts; the parameter stays for the store freeze)
   if (name === "updateCompany" && args.signupMail !== undefined) return "owner";
   // Where the company shows on the caller's own dashboard (company-tree.ts):
   // theirs alone, so any member

@@ -49,8 +49,6 @@ export { noticeEvent, noticeTag } from "./platform/notices";
 export { ownerMailRefused } from "./capabilities/email/owner-mail";
 // The owner's answer to a forward, sent from the company's object (company-do.ts ownerReply)
 export { ownerReplyInDo } from "./capabilities/email/owner-reply";
-// A live site's sign-up told to the owner (company-do.ts onSignup)
-export { liveSignupTotal, noteSignup } from "./platform/signup-mail";
 // Our own emails and their look (mail.ts platformEmailOutcome)
 export { postPlatformEmail } from "./capabilities/email/platform-email";
 export { companyFunnelFacts } from "./platform/source-funnel";
