@@ -391,6 +391,35 @@ await test("undo: the AppHost answers first and aborts after (the aborting call 
   }
 });
 
+await test("undo: a slow schedule (200 ms, past the 100 ms abort) still answers before the abort; the founder's undo goes through once", async () => {
+  const c = await setup();
+  c.apps.undoPollMs = 5;
+  try {
+    const prod = await live(c, "scripts/a.sql", "UPDATE signups SET name = 'a'");
+    const row = runRow(c, prod.run);
+    c.hosts.pitr.restoreDelayMs = 200;
+    const host = c.hosts.ns.get(MAIN_HOST);
+    const t0 = Date.now();
+    const r = await host.undo(row.bookmark, "slow", row.undo_object);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(Date.now() - t0 >= 190, "it waited for the schedule");
+    assert.ok(!c.hosts.pitr.calls.some((x: any) => x.op === "abort"), "the answer came before the abort");
+    await new Promise((res) => setTimeout(res, 150));
+    assert.ok(c.hosts.pitr.calls.some((x: any) => x.op === "abort"), "aborted after");
+    assert.deepEqual(await c.hosts.ns.get(MAIN_HOST).undo("", "slow"), { ok: true });
+    // Through the founder's card: one approval, done, the card closed
+    c.write("apps/booking/scripts/b.sql", "UPDATE signups SET name = 'b'");
+    const b = await live(c, "scripts/b.sql", "UPDATE signups SET name = 'b'");
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: b.run }, {} as any);
+    const done = await approve(c, ask.cardId);
+    assert.ok(!("error" in done), JSON.stringify(done));
+    assert.equal(c.sql.exec("SELECT status FROM card WHERE id = ?", ask.cardId).toArray()[0].status, "approved");
+    assert.equal(c.hosts.pitr.calls.filter((x: any) => x.op === "restore" && x.bookmark === runRow(c, b.run).bookmark).length, 1, "restored once");
+  } finally {
+    c.cleanup();
+  }
+});
+
 await test("undo: the AppHost's alarm after the restart is the earlier of the bookmark's and the one of just before; a freeze that came back goes", async () => {
   const cases: [number | null, number | null, number | null][] = [
     [1_000_000, 2_000_000, 1_000_000],
