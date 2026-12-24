@@ -93,9 +93,8 @@ export const MIN_COST_MICROS = 1_000_000;
 /** Days of MCP calls on the dashboard (a week: how active a company is now) */
 export const MCP_DAYS = 7;
 /** Rows of mcp_call that are a link's use, not a tool call the AI made
- *  (mcp-upload.ts, mcp-upload-files.ts, mcp-secret.ts, social-connect.ts),
- *  and the steps before saveFile's own row (mcp-file-transfer.ts) */
-export const NOT_TOOL_CALLS = ["upload", "upload-files", "secretLink", "routineLink", "socialConnect", "saveFileStart", "saveFileUpload"];
+ *  (mcp-upload.ts, mcp-upload-files.ts, mcp-secret.ts, social-connect.ts) */
+export const NOT_TOOL_CALLS = ["upload", "upload-files", "secretLink", "routineLink", "socialConnect"];
 
 /** The last `n` UTC days (YYYY-MM-DD), oldest first, ending on `now`'s day */
 export function lastDays(now: number, n = MCP_DAYS): string[] {

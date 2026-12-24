@@ -169,7 +169,6 @@ globalThis.fetch = (async (input: any) => {
 
 let rpcId = 1;
 async function rpc(token: string, method: string, params: unknown): Promise<any> {
-  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
   const res = await call("/mcp", {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },

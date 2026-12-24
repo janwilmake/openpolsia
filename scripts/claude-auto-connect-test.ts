@@ -269,7 +269,6 @@ async function token(email: string, claims: Record<string, unknown> = {}): Promi
 
 let rpcId = 1;
 async function rpc(tok: string, method: string, params: Record<string, unknown> = {}) {
-  run(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%' OR kind LIKE 'mcp_start:%'`);
   return call(RESOURCE, {
     method: "POST",
     headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },

@@ -109,10 +109,6 @@ export const UNIPILE_ACCOUNT_DAY = { dm: 20, reply: 20, post: 3, invite: 0, read
  *  reserveDailyAmount under the key mcp_upload:<companyId>). One upload
  *  may be as large as this too. */
 export const MCP_UPLOAD_BYTES_PER_DAY = 50 * 1024 * 1024;
-/** Photos from a chat made ready for a company's apps a day by the Images
- *  binding (files/photo.ts, key chat_photo:<companyId>; lifted when paid).
- *  Apart from the images API's count, which the live apps use */
-export const CHAT_PHOTOS_PER_DAY = 100;
 /** DNS record changes a company makes a day (the domains tool and the
  *  domain page alike, key domain_dns:<companyId>; ten times when paid) */
 export const DNS_CHANGES_PER_DAY = 200;

@@ -109,7 +109,6 @@ import { rollupFounderActivity } from "./platform/retention";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload";
 import { LARGE_UPLOAD, handleLargeUpload, sweepLargeUploads } from "./mcp/mcp-upload-large";
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
-import { FILE_TRANSFER_PATH, handleFileTransfer, sweepFileTransfers } from "./mcp/mcp-file-transfer";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { connectOrigin, handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { connectPage, connectPost, SETUP_PATH } from "./platform/connect-setup";
@@ -562,8 +561,6 @@ const worker = {
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
       // ... and app databases and repos of deleted companies whose delete failed (delete-retry.ts)
       ctx.waitUntil(runDeleteRetries(env).catch((e) => console.log("delete retries failed", String(e).slice(0, 120))));
-      // ... and those sent for saveFile, once their call expired (mcp-file-transfer.ts)
-      ctx.waitUntil(sweepFileTransfers(env).catch((e) => console.log("file transfer sweep failed", String(e).slice(0, 120))));
       // ... and large uploads whose session ended: what landed indexed and billed, or deleted (mcp-upload-large.ts)
       ctx.waitUntil(sweepLargeUploads(env).then((n) => n && console.log("large upload sessions closed", n)).catch((e) => console.log("large upload sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
@@ -787,8 +784,6 @@ const worker = {
     }
     // ... the drop zone's uploads (uploadFiles; a bearer token, CORS for the view: mcp-upload-files.ts)
     if (url.pathname === UPLOAD_FILES_PATH || url.pathname.startsWith(UPLOAD_FILES_PATH + "/")) return handleUploadFiles(request, env, ctx, url);
-    // ... the files Claude sends for saveFile (one-time URLs: mcp-file-transfer.ts)
-    if (url.pathname.startsWith(FILE_TRANSFER_PATH)) return handleFileTransfer(request, env, ctx, url);
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
     // The connect reminders' stop link (signed; GET shows its button, the

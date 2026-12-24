@@ -15,7 +15,6 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import http from "node:http";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import sharp from "sharp";
 import { questions } from "./check-release.mjs";
 
 const ROOT = process.env.OP_ROOT!;
@@ -48,7 +47,7 @@ globalThis.fetch = async () => { throw new Error("no outgoing requests in this t
 function localConfig(dir: string) {
   const { env, ai, artifacts, browser, send_email, images, vars, d1_databases, r2_buckets, ...rest } = JSON.parse(readFileSync(join(dir, "wrangler.json"), "utf8"));
   const db = { binding: "DB", database_name: "test", database_id: "00000000-0000-0000-0000-000000000001", migrations_dir: join(ROOT, "migrations") };
-  const config = { ...rest, name: "two-files-test", upload_source_maps: false, vars: { APP_NEAR: "", MCP_FILES: "on", BETTER_AUTH_SECRET: "test-only-not-a-secret-0123456789abcdef" }, d1_databases: [db], version_metadata: { binding: "RELEASE" }, r2_buckets: [{ binding: "FILES", bucket_name: "test" }], images: { binding: "IMAGES" } };
+  const config = { ...rest, name: "two-files-test", upload_source_maps: false, vars: { APP_NEAR: "", BETTER_AUTH_SECRET: "test-only-not-a-secret-0123456789abcdef" }, d1_databases: [db], version_metadata: { binding: "RELEASE" }, r2_buckets: [{ binding: "FILES", bucket_name: "test" }], images: { binding: "IMAGES" } };
   writeFileSync(join(dir, "wrangler.json"), JSON.stringify(config));
   writeFileSync(join(dir, config.main), FETCH_REFUSED + readFileSync(join(dir, config.main), "utf8"));
 }
@@ -244,52 +243,6 @@ try {
       const d = await tool("deployApp", { app, goLive: true });
       assert.ok(d && !d.error, JSON.stringify(d).slice(0, 400));
     }
-  });
-  // (its rules: file-transfer-test.ts; here the stream, its length and R2 as they are)
-  await test("two parts: a file sent to saveFile's URL (mcp-file-transfer.ts), streamed to R2 and saved; one cut off isn't", async () => {
-    const bytes = new Uint8Array(5_000_000).map((_, i) => (i * 31) % 251);
-    const mine = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "Test", version: "1" }, "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/files": { upload: {} } } } };
-    const clip = { folder: "video", files: [{ id: "f", name: "clip.bin", mimeType: "application/octet-stream", size: bytes.length }] };
-    const save = async (requestState?: string, args: object = clip) => {
-      const r = await req(OURS, "/mcp", {
-        method: "POST",
-        headers: { ...JSON_HEADERS, authorization: "Bearer " + token, "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "saveFile" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "saveFile", arguments: args, requestState, _meta: mine } })
-      });
-      assert.equal(r.status, 200, r.text.slice(0, 300));
-      return JSON.parse(r.text).result;
-    };
-    const put = (url: string, length: number, body: Uint8Array) => req(OURS, new URL(url).pathname, { method: "PUT", headers: { "content-type": "application/octet-stream", "content-length": String(length) }, body });
-    const first = await save();
-    assert.equal(first.resultType, "upload_required", JSON.stringify(first).slice(0, 300));
-    const sent = await put(first.uploads[0].url, bytes.length, bytes);
-    assert.equal(sent.status, 204, sent.text);
-    assert.equal((await put(first.uploads[0].url, 3, bytes.subarray(0, 3))).status, 410);
-    const done = await save(first.requestState);
-    assert.ok(!done.isError && done.resultType === "complete", JSON.stringify(done).slice(0, 400));
-    assert.match(done.content[0].text, /clip\.bin/);
-    // The connection gone after half of it: nothing stored, nothing saved
-    const cut = await save();
-    await new Promise<void>((ok) => {
-      const r = http.request({ host: "127.0.0.1", port, path: new URL(cut.uploads[0].url).pathname, method: "PUT", headers: { host: OURS, "content-length": String(bytes.length) } }, () => ok());
-      r.on("error", () => ok());
-      r.write(bytes.subarray(0, 2_000_000), () => setTimeout(() => (r.destroy(), ok()), 500));
-    });
-    await wait(1000);
-    const no = await save(cut.requestState);
-    assert.ok(no.isError, JSON.stringify(no).slice(0, 300));
-    assert.match(no.content[0].text, /didn't arrive/);
-    // A phone's photo for the website, made smaller by the Images binding
-    // (wrangler's own, on sharp: it doesn't know flip or quality)
-    const photo = new Uint8Array(await sharp({ create: { width: 4000, height: 3000, channels: 3, background: "#39c" } }).jpeg().withExif({ IFD0: { Make: "SECRETCAM" } }).withMetadata({ orientation: 6 }).toBuffer());
-    const args = { folder: "apps/photos/img", files: [{ id: "p", name: "IMG 1.jpg", mimeType: "image/jpeg", size: photo.length }] };
-    const one = await save(undefined, args);
-    assert.equal((await put(one.uploads[0].url, photo.length, photo)).status, 204);
-    const there = await save(one.requestState, args);
-    assert.match(there.content[0].text, /made ready for the web \(1732 x 2309 pixels\); location and other camera details removed/);
-    const doc = JSON.parse(there.content[0].text).saved[0];
-    // A company file at its path in R2, never a base64 document (doc-files.ts)
-    assert.ok(doc.bytes < photo.length && doc.kind === "file" && doc.title === "apps/photos/img/IMG 1.jpg", JSON.stringify(doc));
   });
   await companyWorks("two parts");
   const release = () => /release ([0-9a-f-]{36})/.exec(log)![1];

@@ -265,8 +265,6 @@ async function rpc(token: string, method: string, params: unknown = {}, origin =
 const tool = async (token: string, name: string, args: Record<string, unknown> = {}, origin = ORIGIN) => {
   // An invite asks why first (its own tests below leave it out: why: undefined)
   if (name === "members" && args.action === "invite" && args.role !== "owner" && !("why" in args)) args = { ...args, why: "" };
-  // The per-minute call limit is mcp-test's to check: not in the way here
-  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
   const r = await rpc(token, "tools/call", { name, arguments: args }, origin);
   assert.ok(r.result, JSON.stringify(r));
   // The app tools (decideCard) answer in words, the rest in JSON

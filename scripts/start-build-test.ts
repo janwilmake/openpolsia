@@ -571,7 +571,6 @@ await test("Claude for one company: an admin's click only; works in that company
   ];
   reached.length = 0;
   for (const [n, a] of [...refused.map((n): [string, any] => [n, n === "switchCompany" ? { company: sanne.id } : {}]), ...further]) {
-    main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
     const said = await tool(n, a);
     assert.ok(said.includes("it only builds this one company"), `${n} ${JSON.stringify(a)}: ${said.slice(0, 200)}`);
   }

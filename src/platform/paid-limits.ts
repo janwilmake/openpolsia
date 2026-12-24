@@ -36,6 +36,32 @@ const cache = new Map<string, { paid: boolean; until: number }>();
 export const dailyLimit = (limit: number, paid: boolean): number => (paid ? LIFTED : limit);
 /** A per-minute limit: ten times higher when paid. */
 export const burstLimit = (limit: number, paid: boolean): number => (paid ? limit * PAID_BURST : limit);
+
+/** The per-minute burst limits of MCP (tool calls and starts per grant)
+ *  and of useAppAsFounder (per company), on Cloudflare's rate limiting
+ *  bindings, not D1 rows (they were 83% of daily_cap's rows): one binding
+ *  per limit, free and paid (burstLimit), each 60 seconds (wrangler.json
+ *  ratelimits, both envs; scripts/mcp-test.ts checks they match). A binding
+ *  counts per Cloudflare location, which is enough for a burst guard; the
+ *  daily limits stay exact in D1. The key says what is counted (mcp:,
+ *  start: and app: with the grant or company id). */
+export const MINUTE_RATES = { 30: ["MINUTE_RATE_30", "MINUTE_RATE_300"], 60: ["MINUTE_RATE_60", "MINUTE_RATE_600"] } as const;
+export type MinuteLimit = keyof typeof MINUTE_RATES;
+export type MinuteRateEnv = Partial<Record<(typeof MINUTE_RATES)[MinuteLimit][number], { limit(o: { key: string }): Promise<{ success: boolean }> }>>;
+/** Whether this call fits the minute (free: `limit`; paid: burstLimit's).
+ *  Fails open, as MEET_RATE and APP_RATE do: without the binding (tests,
+ *  local dev) or when it errs, the call goes on (the daily limit in D1
+ *  still counts it). */
+export async function withinMinute(env: MinuteRateEnv | undefined, limit: MinuteLimit, paid: boolean, key: string): Promise<boolean> {
+  const rate = env?.[MINUTE_RATES[limit][paid ? 1 : 0]];
+  if (!rate) return true;
+  try {
+    return (await rate.limit({ key })).success !== false;
+  } catch (e) {
+    console.log("minute rate limit failed", String(e).slice(0, 120));
+    return true;
+  }
+}
 /** Paid accounts' ceiling for a daily limit on something shared (the
  *  platform-wide DAILY_CAPS, Cloudflare's API, custom hostnames): this
  *  times the free limit, never lifted */
