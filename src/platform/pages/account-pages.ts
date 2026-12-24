@@ -24,13 +24,14 @@
 //   address), its repos and its domain pages; for admins and the owner
 //   its secrets with their level (the owner's account secrets and their
 //   switch here: the owner only; moving one is the MCP's moveSecret).
-// - /account: About you (who the founder is, founder-intro.ts: text, links,
+// - /account: Connected agents (id agents; /mcp in a browser, signed in,
+//   sends here): the MCP address to paste, the landing page's "Also works
+//   in" row (landing.ts), the agents one row per client with Revoke (POST
+//   /api/mcp/grants/:id/revoke) and Revoke all (POST /api/mcp/grants/revoke,
+//   worker.ts); About you (who the founder is, founder-intro.ts: text, links,
 //   Edit, Delete); Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
-// - /mcp in a browser, signed in: the connected agents with Revoke (POST
-//   /api/mcp/grants/:id/revoke, worker.ts), the MCP address to paste and
-//   the landing page's "Also works in" row (landing.ts).
 // The return addresses of Stripe and Cloudflare that land on /dashboard
 // (and /dashboard/<company>) get one line (NOTICES), from a fixed list:
 // nothing from the URL is shown. New terms the founder was notified of get
@@ -47,7 +48,8 @@ import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { MAIL_STEPS_HINT, MAIL_STEPS_LABEL } from "../mail-steps";
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
-import { ALSO_CSS, alsoWorksIn, type WaitlistView } from "./landing";
+import { ALSO_CSS, type WaitlistView } from "./landing";
+import { startAiAddPath, startAiOptions } from "./start-ais";
 import { interviewCard } from "./interview-card";
 import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
@@ -255,12 +257,25 @@ function dpaAccept(f) {
   return false;
 }`;
 
-const REVOKE_SCRIPT = `function revoke(btn) {
+// Revoke one grant, or all of a client's (one POST); then /account#agents again
+const REVOKE_SCRIPT = `function revoked() {
+  history.replaceState(null, '', location.pathname + location.search + '#agents');
+  location.reload();
+}
+function revoke(btn) {
   var id = btn.getAttribute('data-grant');
   if (!id || !confirm('Revoke this agent? It stops working at once.')) return;
   btn.disabled = true;
   fetch('/api/mcp/grants/' + encodeURIComponent(id) + '/revoke', { method: 'POST', credentials: 'include' })
-    .then(function(r) { if (r.ok) location.reload(); else btn.disabled = false; })
+    .then(function(r) { if (r.ok) revoked(); else btn.disabled = false; })
+    .catch(function() { btn.disabled = false; });
+}
+function revokeAll(btn) {
+  var ids = (btn.getAttribute('data-grants') || '').split(' ').filter(Boolean);
+  if (!ids.length || !confirm('Revoke these ' + ids.length + ' agents? They stop working at once.')) return;
+  btn.disabled = true;
+  fetch('/api/mcp/grants/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ ids: ids }) })
+    .then(function(r) { if (r.ok) revoked(); else btn.disabled = false; })
     .catch(function() { btn.disabled = false; });
 }`;
 
@@ -389,6 +404,23 @@ ul.rows{list-style:none}
 .url{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:8px 10px;width:100%;max-width:320px}
 .connect{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0}
 .connect .also{flex-basis:100%;margin-top:4px}
+.ais{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;list-style:none;flex-basis:100%}
+.ais .opt{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 12px;border:1px solid var(--rule);border-radius:12px;background:var(--card);font-weight:600;text-decoration:none;min-width:0}
+.ais .opt:hover{border-color:var(--forest);background:var(--leaf)}
+.ais .opt>span:not(.tile){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ais .opt .tile{width:32px;height:32px;border-radius:9px}
+.ais .opt .tile .logo{width:18px;height:18px}
+.ais .opt>.ico{width:16px;height:16px;margin-left:auto;flex:none;color:var(--muted)}
+@media (max-width:520px){.ais{grid-template-columns:1fr}}
+.connect .other{font-size:13.5px;color:var(--muted)}
+.rows.agents{border-top:1px solid var(--rule)}
+.rows li.grp{display:block;padding:0}
+.grp summary{display:flex;align-items:center;gap:10px 14px;padding:9px 0;cursor:pointer;list-style:none;min-width:0}
+.grp summary::-webkit-details-marker{display:none}
+.grp summary .name::after{content:" ▸";color:var(--muted);font-weight:400}
+.grp details[open] summary .name::after{content:" ▾"}
+.grp .rows{padding-left:16px}
+.grp .rows .name{font-weight:400;color:var(--muted)}
 .links{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:14px}
 .links a{color:var(--forest)}
 .empty{padding:28px 0 8px;display:grid;gap:14px;justify-items:start}
@@ -445,8 +477,6 @@ const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 
 /** Own domains (a globe) */
 const DOMAIN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>`;
-
-const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
 
 /** A signed-in page: the menu, the body, the footer, the page's scripts. */
 /** The signed-in person's name and picture, for the menu (account-nav.ts) */
@@ -755,8 +785,6 @@ export function siteFooter(brand: Brand): string {
   return `<a href="/pricing">Pricing</a><a href="/help">Help</a><a href="/docs">Docs</a><a href="/security">Security</a><a href="/status">Status</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="${escapeHtml(brand.repo)}">Source</a>`;
 }
 
-const addToClaude = (brand: Brand, big = false) =>
-  `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
 /** The dashboard's Add to ▾: Claude (the connector link), Grok Bot (its guide; Grok is under Other)
  *  and every other AI (/agents); a menu like Turn on daily ideas' */
@@ -781,7 +809,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  first-run.ts), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their own social accounts, on top (not when only passing) */ socials?: PersonalSocials | null; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -791,7 +819,6 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
   const passkey = passkeyNotice(i.passkey);
-  const socials = i.socials && !i.passing ? personalSocialsHTML(i.socials) : "";
   // With more than one company of their own: which one it is about, also to their AI
   const owned = i.companies.filter((c) => c.role === "owner");
   const about = owned.length > 1 ? owned.find((c) => c.id === i.stepCompany)?.name : undefined;
@@ -805,13 +832,13 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${passkey}${socials}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
+    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
-    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}${interviewCard(i.waiting.lang, brand.name)}
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${interviewCard(i.waiting.lang, brand.name)}
 <div class="empty">${who}</div>${loose}`
     : i.invites?.length || i.passing
-    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}<h1>Companies</h1>
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty">${(i.invites ?? [])
         .map((v) => {
           const what = `<span>${v.by ? `${escapeHtml(v.by)} invites you` : "You're invited"} to ${v.role === "owner" ? "take over" : "join"} <strong>${escapeHtml(v.company)}</strong>${v.role === "admin" ? " as an admin" : ""}.`;
@@ -820,7 +847,7 @@ ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}"
             : `${what} Open the link in our email to <strong>${escapeHtml(i.email)}</strong>.</span><form class="other" method="post" action="/invite/${escapeHtml(v.id)}"><button type="submit" name="intent" value="send-again">Send it again</button></form>`;
         })
         .join("")}${who}</div>${loose}`
-    : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}<h1>Companies</h1>
+    : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span>${toAI ? `${ROUTINES_LINE}${next}` : `<a class="cta big" href="/start">Get started</a>`}${otherAccount}</div>${loose}`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n || toAI ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
@@ -990,25 +1017,35 @@ function teamCard(companyId: string, t: TeamCardView): string {
   return `<div class="card" id="team"><h2>Team</h2><ul class="rows">${t.people.map(row).join("")}</ul>${note}</div>`;
 }
 
+const revokeButton = (g: GrantListItem) => `<button type="button" data-grant="${escapeHtml(g.id)}" onclick="revoke(this)">Revoke</button>`;
+const usedOn = (at: string | null) => (at ? escapeHtml(at.slice(0, 10)) : "");
+
+/** The connected agents, one row per client name: one grant as it is, more
+ *  as "Claude ×6 · last used ..." that opens to each grant, and Revoke all */
 function agentRows(grants: GrantListItem[]): string {
   if (!grants.length) return `<li class="none"><span class="muted">None yet.</span></li>`;
-  return grants
-    .map(
-      (g) =>
-        `<li><span class="name">${escapeHtml(g.client)}</span><span class="end">${g.lastUsedAt ? `used ${escapeHtml(g.lastUsedAt.slice(0, 10))}` : "not used yet"}<button type="button" data-grant="${escapeHtml(
-          g.id
-        )}" onclick="revoke(this)">Revoke</button></span></li>`
-    )
+  const groups = new Map<string, GrantListItem[]>();
+  for (const g of grants) groups.set(g.client, [...(groups.get(g.client) ?? []), g]);
+  return [...groups]
+    .map(([client, gs]) => {
+      if (gs.length === 1) {
+        const g = gs[0];
+        return `<li><span class="name">${escapeHtml(client)}</span><span class="end">${g.lastUsedAt ? `used ${usedOn(g.lastUsedAt)}` : "not used yet"}${revokeButton(g)}</span></li>`;
+      }
+      const last = gs.map((g) => g.lastUsedAt ?? "").sort().pop() || null;
+      const each = gs
+        .map((g) => `<li><span class="name">${g.lastUsedAt ? `used ${usedOn(g.lastUsedAt)}` : "not used yet"}</span><span class="end">since ${usedOn(g.createdAt)}${revokeButton(g)}</span></li>`)
+        .join("");
+      return `<li class="grp"><details><summary><span class="name">${escapeHtml(client)} ×${gs.length}</span><span class="end">${last ? `last used ${usedOn(last)}` : "not used yet"}</span></summary><ul class="rows">${each}<li><span class="end"><button type="button" class="red" data-grants="${escapeHtml(gs.map((g) => g.id).join(" "))}" onclick="revokeAll(this)">Revoke all</button></span></li></ul></details></li>`;
+    })
     .join("");
 }
 
-/** /mcp in a browser, signed in: the connected agents and how to add one. */
-export function agentsPageHTML(i: { email: string; me?: Me; grants: GrantListItem[]; brand?: Brand; approvals: number }): string {
-  const brand = i.brand || DEFAULT_BRAND;
-  const body = `<div class="head"><h1>Connected agents</h1></div>
-<div class="card"><div class="connect">${addToClaude(brand)}<input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><span class="hint">Then ask Claude in a chat or in the Code tab.</span>${alsoWorksIn()}</div></div>
-<div class="card"><ul class="rows" id="agents">${agentRows(i.grants)}</ul></div>`;
-  return shell({ title: "Connected agents", brand, current: "agents", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
+/** /account's Connected agents (id agents; /mcp in a browser sends here):
+ *  /start's three AIs to add (first-run-pages.ts), the address to copy,
+ *  Other AIs (/agents), and the connected ones with Revoke */
+function agentsCard(brand: Brand, grants: GrantListItem[]): string {
+  return `<div class="card" id="agents"><h2>Connected agents</h2><div class="connect"><ul class="opts ais">${startAiOptions({ href: startAiAddPath })}</ul><input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><a class="other" href="/agents">Other AIs</a></div><ul class="rows agents">${agentRows(grants)}</ul></div>`;
 }
 
 /** Who the founder is (founder-intro.ts): their words and links, escaped;
@@ -1038,15 +1075,16 @@ const MAIL_STEPS_SCRIPT = `function mailSteps(box) {
     .catch(back);
 }`;
 
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; mailSteps?: boolean; approvals: number }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; mailSteps?: boolean; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
+${agentsCard(brand, i.grants ?? [])}
+${i.socials ? personalSocialsHTML(i.socials) : ""}
 ${aboutCard(i.intro ?? null)}
-<div class="card"><div class="act"><a href="/dashboard#socials">Personal socials</a><span class="hint">Your own accounts, in every company you are in.</span></div></div>
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}</span></div></div>
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="mail-steps-line"${i.mailSteps ? " checked" : ""} onchange="mailSteps(this)">${MAIL_STEPS_LABEL}</label><span class="hint" id="mail-steps-line">${escapeHtml(MAIL_STEPS_HINT)}</span></div></div>
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, MAIL_STEPS_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, MAIL_STEPS_SCRIPT, REVOKE_SCRIPT] });
 }

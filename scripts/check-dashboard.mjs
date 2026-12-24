@@ -1,16 +1,18 @@
 // Page checks (no browser needed): node scripts/check-dashboard.mjs
 // Since the move to Claude (research/mcp-only.md, steps 8 and 9) the
 // signed-in pages (pages/account-pages.ts) are /dashboard (the companies),
-// /dashboard/:id (one company), /mcp in a browser (connected agents),
-// /account, /billing and the domain pages (/dashboard/:id/domain, where
+// /dashboard/:id (one company), /account (with the connected agents and
+// the personal socials; /mcp in a browser sends there), /billing and the domain pages (/dashboard/:id/domain, where
 // Connect with Cloudflare comes back), each with the menu (account-nav.ts).
 // The worker's routes are in scripts/move-test.ts.
 // - The signed-in pages: Add to ▾ (Claude with the landing page's own
 //   link, Grok Bot's guide, all AIs), the bin's menu (Open in Claude, Open in
 //   Grok Bot, Copy prompt) with the company's name and slug,
-//   the Code tab hint, connected agents with Revoke (escaped) and the
-//   landing's "Also works in" row, the menu (the brand to /, Billing,
-//   Agents, Account, Log out); a notice only from the fixed list; no
+//   connected agents on /account (/start's three AIs, the address, Other
+//   AIs; one row per client, more than one opens to each, Revoke and
+//   Revoke all, escaped), the menu (the brand to /, Billing, the bell to
+//   Approvals, one item with the picture and name that opens the email,
+//   Account and Log out); a notice only from the fixed list; no
 //   paragraphs of explanation; their inline scripts parse. A company's
 //   row on /dashboard: one list A to Z by what each entry shows, escaped:
 //   an app without an own domain by its name (to its apps-domain address;
@@ -69,7 +71,7 @@ writeFileSync(
     `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-panel.ts"))};`,
     `export { domainPageHTML } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-page.ts"))};`,
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
-    `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
+    `export { dashboardHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, GUIDE_REDIRECTS, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt, llmsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
@@ -96,7 +98,7 @@ const check = (name, ok, detail) => {
   }
 };
 
-// ---------- The signed-in pages (/dashboard, a company, /mcp, /account) ----------
+// ---------- The signed-in pages (/dashboard, a company, /account) ----------
 {
   const grants = [
     { id: "g1", client: 'Claude <img src=x onerror="alert(1)">', createdAt: "2026-12-01T00:00:00Z", lastUsedAt: "2026-12-05T10:00:00Z" },
@@ -139,16 +141,17 @@ const check = (name, ok, detail) => {
   };
   const email = "ada<b>@example.com";
   const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
-  const agents = m.agentsPageHTML({ email, grants });
+  const agents = m.accountPageHTML({ email, grants });
   const pages = [html, agents, m.accountPageHTML({ email }), m.companyPageHTML({ email, company })];
   {
     // Approvals is in the menu of every signed-in page, with how many wait (0 too)
     const sales = (approvals) => m.domainSalesPageHTML({ company: { id: "c1", name: "Acme" }, regs: [], email, approvals });
-    const all = (n) => [m.dashboardHTML({ email, companies: [company], approvals: n }), m.agentsPageHTML({ email, grants, approvals: n }), m.accountPageHTML({ email, approvals: n }), m.companyPageHTML({ email, company, approvals: n }), ...(m.domainSalesPageHTML ? [sales(n)] : [])];
+    const all = (n) => [m.dashboardHTML({ email, companies: [company], approvals: n }), m.accountPageHTML({ email, grants, approvals: n }), m.companyPageHTML({ email, company, approvals: n }), ...(m.domainSalesPageHTML ? [sales(n)] : [])];
     check(
-      "menu: Approvals with its number on every signed-in page, also 0",
-      all(0).every((h) => h.includes('<a class="opn-l" href="/approvals">Approvals <span class="opn-n none" aria-label="0 waiting">0</span></a>')) &&
-        all(3).every((h) => h.includes('<a class="opn-l" href="/approvals">Approvals <span class="opn-n" aria-label="3 waiting">3</span></a>'))
+      "menu: the bell to Approvals on every signed-in page, its number only when some wait, said in words",
+      all(0).every((h) => /<a class="opn-bell" href="\/approvals" aria-label="Approvals, 0 waiting" title="Approvals"><svg[^>]*>[\s\S]*?<\/svg><\/a>/.test(h)) &&
+        all(3).every((h) => /<a class="opn-bell" href="\/approvals" aria-label="Approvals, 3 waiting" title="Approvals"><svg[^>]*>[\s\S]*?<\/svg><span class="opn-n" aria-hidden="true">3<\/span><\/a>/.test(h)) &&
+        all(0).every((h) => !h.includes(">Approvals"))
     );
   }
   check(
@@ -162,17 +165,18 @@ const check = (name, ok, detail) => {
     // Their own social accounts (pages/personal-socials.ts)
     const acc = (who, o = {}) => ({ key: "k1", who, url: "https://x.com/ann", again: false, posted: [], ...o });
     const socials = (accounts) => [{ network: "linkedin", label: "LinkedIn", connectable: true, accounts: [] }, { network: "x", label: "X", connectable: true, accounts }];
-    const at = (accounts, companies = [company], more = {}) => m.dashboardHTML({ email, companies, socials: socials(accounts), ...more });
+    const at = (accounts, more = {}) => m.accountPageHTML({ email, grants, socials: socials(accounts), ...more });
     const posted = [{ company: "Acme <b>", posts: [{ url: "https://x.com/i/status/1", words: "Hi <i>all</i>", on: "2026-12-18", asked: "bob@example.com", approved: "ann@example.com" }, { url: "javascript:alert(1)", words: null, on: "2026-12-17", asked: null, approved: null }] }];
     const on = at([acc("@ann", { posted }), acc("@two", { key: "k2" })]);
     check(
-      "dashboard: personal socials above the companies, also with none; each network a button with a name; nothing without its data",
-      [at([]), at([], [])].every((h) => h.indexOf('id="socials"') > 0 && h.indexOf('id="socials"') < h.indexOf("<h1>Companies") && h.includes('value="linkedin" aria-label="Connect LinkedIn"') && h.includes('value="x" aria-label="Connect X"')) &&
+      "account: personal socials right after Connected agents, also with none; each network a button with a name; nothing without its data; none on the dashboard",
+      [at([])].every((h) => h.indexOf('id="socials"') > h.indexOf('id="agents"') && h.indexOf('id="socials"') < h.indexOf("<h2>About you</h2>") && h.includes('value="linkedin" aria-label="Connect LinkedIn"') && h.includes('value="x" aria-label="Connect X"')) &&
         !html.includes('id="socials"') &&
-        !m.dashboardHTML({ email, companies: [company], socials: [] }).includes('id="socials"')
+        !m.dashboardHTML({ email, companies: [company], socials: socials([]) }).includes('id="socials"') &&
+        !m.accountPageHTML({ email, socials: [] }).includes('id="socials"')
     );
     check(
-      "dashboard: a connected one says so in words, opens its accounts, each post by its first words, its date and people under it, all escaped; only https links",
+      "account: a connected one says so in words, opens its accounts, each post by its first words, its date and people under it, all escaped; only https links",
       on.includes('popovertarget="soc-x" aria-label="X: @ann, @two, connected"') &&
         on.includes('<b>Acme &lt;b&gt;</b><span class="po"><a href="https://x.com/i/status/1" target="_blank" rel="noopener">Hi &lt;i&gt;all&lt;/i&gt;</a></span><small>2026-12-18, bob@example.com, approved by ann@example.com</small><span class="po">Post</span><small>2026-12-17</small>') &&
         !on.includes("javascript:alert") &&
@@ -180,10 +184,10 @@ const check = (name, ok, detail) => {
         on.includes(">Add another</button>")
     );
     const again = at([acc("@ann", { again: true })]);
-    check("dashboard: an account to sign in again says Reconnect on its icon", again.includes('class="si on again"') && again.includes("<span>Reconnect</span>") && again.includes('aria-label="X: @ann, reconnect"'));
+    check("account: an account to sign in again says Reconnect on its icon", again.includes('class="si on again"') && again.includes("<span>Reconnect</span>") && again.includes('aria-label="X: @ann, reconnect"'));
     const css = at([]).match(/<style>([\s\S]*?)<\/style>/)[1];
-    check("dashboard: the icons are 44px to tap, in colour on hover and keyboard focus, and have a dark look", /\.si\{[^}]*min-width:44px;height:44px/.test(css) && /\.si:focus-visible\{color:var\(--k\)\}/.test(css) && /\(hover:hover\)\{\.si:hover\{color/.test(css) && /prefers-color-scheme:dark\)\{\.si\{--k/.test(css));
-    check("account: a link to them, no second copy", m.accountPageHTML({ email }).includes('href="/dashboard#socials"') && !m.accountPageHTML({ email }).includes('id="socials"'));
+    check("account: the icons are 44px to tap, in colour on hover and keyboard focus, and have a dark look", /\.si\{[^}]*min-width:44px;height:44px/.test(css) && /\.si:focus-visible\{color:var\(--k\)\}/.test(css) && /\(hover:hover\)\{\.si:hover\{color/.test(css) && /prefers-color-scheme:dark\)\{\.si\{--k/.test(css));
+    check("account: no link card to them, the section itself; nothing links /dashboard#socials", !on.includes('href="/dashboard#socials"') && !html.includes('href="/dashboard#socials"'));
   }
   {
     const sw = (on) => m.accountPageHTML({ email, confirmInChat: on }).match(/<label class="sw"><input[^>]*>[^<]*<\/label>/)?.[0] ?? "";
@@ -440,9 +444,10 @@ const check = (name, ok, detail) => {
       !m.dashboardHTML({ email, companies: [{ ...company, people: company.people.slice(0, 1) }] }).includes('class="ppl"')
   );
   check(
-    "menu: the signed-in person's picture before the email, else the initial",
-    m.dashboardHTML({ email: "ada@example.com", me: { name: "Ada", image: "https://lh3.googleusercontent.com/a/fake-ada=s96-c" }, companies: [] }).includes('<div class="opn-me"><img class="av" src="https://lh3.googleusercontent.com/a/fake-ada=s96-c" alt="Ada"') &&
-      m.accountPageHTML({ email: "ada@example.com" }).includes('<div class="opn-me"><span class="av" title="ada@example.com" role="img" aria-label="ada@example.com">a</span>')
+    "menu: one item, the signed-in person's picture (else the initial) and name (else the email)",
+    m.dashboardHTML({ email: "ada@example.com", me: { name: "Ada", image: "https://lh3.googleusercontent.com/a/fake-ada=s96-c" }, companies: [] }).includes('<details class="opn-u"><summary><img class="av" src="https://lh3.googleusercontent.com/a/fake-ada=s96-c" alt="Ada"') &&
+      m.dashboardHTML({ email: "ada@example.com", me: { name: "Ada", image: null }, companies: [] }).includes('aria-label="Ada">A</span><span>Ada</span></summary>') &&
+      m.accountPageHTML({ email: "ada@example.com" }).includes('<details class="opn-u"><summary><span class="av" title="ada@example.com" role="img" aria-label="ada@example.com">a</span><span>ada@example.com</span></summary>')
   );
   {
     // A tree: depths 0 to 3 (a 4th level shows at 3), names escaped
@@ -556,14 +561,49 @@ const check = (name, ok, detail) => {
     );
     pages.push(page);
   }
-  check("agents: the \"Also works in\" row", agents.includes(m.alsoWorksIn()));
+  {
+    // Connected agents on /account: /start's three AIs (its order, to each one's add page), the address, Other AIs; no "Also works in"
+    const box = agents.split('id="agents"')[1]?.split('<ul class="rows agents">')[0] ?? "";
+    check(
+      "account: Connected agents near the top (id agents): Claude, Grok Bot and ChatGPT as equal options to their add pages, the address to copy, Other AIs to /agents",
+      agents.includes('<div class="card" id="agents"><h2>Connected agents</h2>') &&
+        agents.indexOf('id="agents"') < agents.indexOf("<h2>About you</h2>") &&
+        [...box.matchAll(/<a class="opt" href="([^"]+)">/g)].map((x) => x[1]).join() === "/add/claude,/add/grok-bot,/start/interview/chatgpt" &&
+        />Claude<\/span>[\s\S]*>Grok Bot<\/span>[\s\S]*>ChatGPT<\/span>/.test(box) &&
+        box.includes('<input class="url" readonly value="https://openpolsia.com/mcp"') &&
+        box.includes('<a class="other" href="/agents">Other AIs</a>') &&
+        !box.includes(m.alsoWorksIn()) && !box.includes('class="also"') &&
+        m.accountPageHTML({ email }).includes("None yet.")
+    );
+  }
   check(
-    "agents: one compact row per agent, escaped, with Revoke",
-    agents.includes("Claude &lt;img src=x onerror=&quot;alert(1)&quot;&gt;") && !agents.includes("<img src=x") && agents.includes('data-grant="g&quot;2"') && agents.includes("not used yet") && agents.includes("used 2026-12-05") && (agents.match(/>Revoke<\/button>/g) || []).length === 2
+    "account: one compact row per agent, escaped, with Revoke",
+    agents.includes("Claude &lt;img src=x onerror=&quot;alert(1)&quot;&gt;") && !agents.includes("<img src=x") && agents.includes('data-grant="g&quot;2"') && agents.includes("not used yet") && agents.includes("used 2026-12-05") && (agents.match(/>Revoke<\/button>/g) || []).length === 2 && !agents.includes("Revoke all")
   );
+  {
+    // 3 grants of one client: one row ×3 with the last use, opening to each with Revoke, and Revoke all of the 3
+    const three = ["a", "b", "c"].map((x, i) => ({ id: `k${x}`, client: "Claude", createdAt: `2026-12-0${i + 1}T00:00:00Z`, lastUsedAt: i === 1 ? "2026-12-24T08:00:00Z" : i === 0 ? "2026-12-10T08:00:00Z" : null }));
+    const g = m.accountPageHTML({ email, grants: [...three, grants[1]] });
+    check(
+      "account: grants of one client in one row (Claude ×3 · last used), each with its own Revoke inside, and Revoke all",
+      (g.match(/<li class="grp">/g) || []).length === 1 &&
+        g.includes('<li class="grp"><details><summary><span class="name">Claude ×3</span><span class="end">last used 2026-12-24</span></summary>') &&
+        (g.match(/>Revoke<\/button>/g) || []).length === 4 &&
+        g.includes('data-grants="ka kb kc" onclick="revokeAll(this)">Revoke all</button>') &&
+        g.includes('<span class="name">Cursor</span>')
+    );
+  }
   check(
-    "every signed-in page: the menu with the brand to /, Billing, Agents, Account and Log out (a POST), the email escaped",
-    pages.every((p) => p.includes('<a class="opn-brand" href="/">') && p.includes('href="/billing"') && p.includes('href="/mcp"') && p.includes('href="/account"') && p.includes('<form method="post" action="/sign-out">') && p.includes("ada&lt;b&gt;@example.com") && !p.includes("ada<b>"))
+    "every signed-in page: the menu with the brand to /, Billing, no Agents, the name opening the email, Account and Log out (a POST), the email escaped",
+    pages.every(
+      (p) =>
+        p.includes('<a class="opn-brand" href="/">') &&
+        p.includes('href="/billing"') &&
+        !p.includes('href="/mcp"') &&
+        !p.includes(">Agents</a>") &&
+        /<details class="opn-u"><summary>[\s\S]*?<\/summary><div class="opn-dd"><span class="opn-em" title="ada&lt;b&gt;@example.com">ada&lt;b&gt;@example.com<\/span><a class="opn-l" href="\/account"( aria-current="page")?>Account<\/a><form method="post" action="\/sign-out"><button type="submit">Log out<\/button><\/form><\/div><\/details>/.test(p) &&
+        !p.includes("ada<b>")
+    )
   );
   check("dashboard: one notice line, nothing else to read", (html.match(/<p[ >]/g) || []).length === 1 && html.includes('<p class="notice">Subscribed. Thank you.</p>'));
   check("dashboard: unknown return values show nothing", m.movedNotice(new URLSearchParams("billing=<script>&payments=x")) === null);

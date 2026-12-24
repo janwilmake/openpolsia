@@ -10,9 +10,9 @@
 //   without an app (parked) (two D1 reads with 30 companies, 100 domains,
 //   parked domains and repos, no company DO call); an app with only a
 //   preview through /dashboard/app/<company>/<app>/preview (members only),
-//   /dashboard/<company> its addresses and repos, /mcp in a browser the connected agents with Revoke (names
-//   escaped; another user's grant can't be revoked) and the landing's
-//   "Also works in" row while MCP clients get /mcp as before, /account
+//   /dashboard/<company> its addresses and repos, /mcp in a browser 301 to /account#agents: the connected agents
+//   with Revoke and Revoke all (names escaped; another user's grant can't be revoked) and /start's three
+//   AIs, while MCP clients get /mcp as before, /account
 //   Export and Delete (the emailed-link POSTs only), Log out a same-origin
 //   POST. The company DO writes its repo names to D1 when they change.
 //   Signed out: to Google, and back to the same address after.
@@ -49,7 +49,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { recordSent } from "../src/capabilities/email/mail-record";
 import { CompanyDO } from "../src/platform/company-do";
-import { ADD_TO_CLAUDE_URL, agentsPageHTML, dashboardHTML, movedNotice } from "../src/platform/pages/account-pages";
+import { ADD_TO_CLAUDE_URL, accountPageHTML, dashboardHTML, movedNotice } from "../src/platform/pages/account-pages";
 import { domainSalesPageHTML } from "../src/capabilities/domains/pages/domain-sales-page";
 import { billingMessageHTML } from "../src/capabilities/payments/pages/billing";
 import { handleInboundMail, type InboundMail } from "../src/capabilities/email/inbound-mail";
@@ -267,21 +267,22 @@ main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 
 const menuOf = (html: string) => html.slice(html.indexOf('<header class="opn">'), html.indexOf("</header>") + 9);
 
-await test("the menu on every signed-in page: the brand to /dashboard, Companies, Billing, Agents; the email with Log out (a POST); Account at the right; the page marked", async () => {
+await test("the menu on every signed-in page: the brand to /dashboard, Companies, Billing; the bell to Approvals; the name opening the email, Account and Log out (a POST); the page marked", async () => {
   for (const [path, current] of [["/dashboard", "/dashboard"], ["/dashboard/c1", "/dashboard"], ["/dashboard/c1/domain?app=site", "/dashboard"], ["/account", "/account"]] as const) {
     const p = await page(path);
     assert.equal(p.status, 200, path);
     const menu = menuOf(p.html);
     assert.ok(menu.includes('<a class="opn-brand" href="/">'), `${path}: the brand to the landing page`);
-    for (const [href, label] of [["/dashboard", "Companies"], ["/billing", "Billing"], ["/mcp", "Agents"], ["/account", "Account"]]) assert.ok(menu.includes(`href="${href}"`) && menu.includes(`>${label}</a>`), `${path}: ${label}`);
+    for (const [href, label] of [["/dashboard", "Companies"], ["/billing", "Billing"], ["/account", "Account"]]) assert.ok(menu.includes(`href="${href}"`) && menu.includes(`>${label}</a>`), `${path}: ${label}`);
+    assert.ok(!menu.includes('href="/mcp"') && !menu.includes(">Agents</a>"), `${path}: no Agents item`);
+    assert.match(menu, /<a class="opn-bell" href="\/approvals" aria-label="Approvals, 0 waiting" title="Approvals"><svg[^>]*>[\s\S]*?<\/svg><\/a>/, `${path}: the bell, no number at 0`);
     assert.equal((menu.match(/aria-current="page"/g) || []).length, 1, path);
     assert.ok(menu.includes(`<a class="opn-l" href="${current}" aria-current="page">`), `${path}: ${current} marked`);
-    assert.ok(menu.includes(">founder@example.com</span>"), path);
-    assert.ok(menu.includes('<form method="post" action="/sign-out"><button type="submit">Log out</button></form>'), path);
+    assert.ok(menu.includes("<span>Ada &lt;b&gt;Founder&lt;/b&gt;</span></summary>"), `${path}: the name opens it`);
+    assert.ok(menu.includes('<span class="opn-em" title="founder@example.com">founder@example.com</span>'), path);
+    assert.ok(/<div class="opn-dd">[\s\S]*>Account<\/a><form method="post" action="\/sign-out"><button type="submit">Log out<\/button><\/form><\/div><\/details>/.test(menu), path);
     assert.ok(!menu.includes("<script") && !menu.includes("onclick"), `${path}: no script in the menu`);
   }
-  const mcp = await call("/mcp", { headers: { cookie: founder, accept: "text/html" } });
-  assert.ok(menuOf(await mcp.text()).includes('<a class="opn-l" href="/mcp" aria-current="page">Agents</a>'));
 });
 
 await test("/dashboard: every company of the founder's, A to Z, each with one list A to Z: its apps (by domain or name), repos without an app, parked domains; no company DO call", async () => {
@@ -539,22 +540,24 @@ await test("/dashboard/app/<company>/<app>/preview: anyone in the company to the
   assert.ok(new URL(out.headers.get("location")!).pathname === "/sign-in");
 });
 
-await test("/mcp in a browser: signed in, the connected agents with Revoke (escaped, only the founder's) and the address to paste; signed out, the landing page as before", async () => {
-  const res = await call("/mcp", { headers: { cookie: founder, accept: "text/html,application/xhtml+xml" } });
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("cache-control"), "no-store");
-  const html = await res.text();
-  assert.match(html, /<h1>Connected agents<\/h1>/);
+await test("/mcp in a browser: signed in, 301 to /account#agents (query kept, never cached), where the connected agents are with Revoke (escaped, only the founder's) and the address to paste; signed out, the landing page as before", async () => {
+  const res = await call("/mcp?ref=x", { headers: { cookie: founder, accept: "text/html,application/xhtml+xml" } });
+  assert.deepEqual([res.status, res.headers.get("location"), res.headers.get("cache-control")], [301, "https://openpolsia.com/account?ref=x#agents", "no-store"]);
+  assert.equal((await call("/mcp", { headers: { cookie: founder, accept: "text/html" } })).headers.get("location"), "https://openpolsia.com/account#agents");
+  const { status, html } = await page("/account");
+  assert.equal(status, 200);
+  assert.match(html, /<div class="card" id="agents"><h2>Connected agents<\/h2>/);
+  assert.ok(html.indexOf('id="agents"') < html.indexOf("<h2>About you</h2>"), "near the top");
   assert.ok(html.includes("Claude &lt;script&gt;alert(1)&lt;/script&gt;") && !html.includes("<script>alert(1)"));
   assert.ok(!html.includes("Someone else"), "another user's agent isn't listed");
   assert.match(html, /data-grant="g1" onclick="revoke\(this\)">Revoke<\/button>/);
   assert.match(html, /used 2026-12-05/);
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.ok(html.includes('value="https://openpolsia.com/mcp"'));
-  assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}"`));
-  assert.ok(html.includes(alsoWorksIn()), "the \"Also works in\" row");
+  assert.match(html, /<ul class="opts ais"><li><a class="opt" href="\/add\/claude">[\s\S]*?<li><a class="opt" href="\/add\/grok-bot">[\s\S]*?<li><a class="opt" href="\/start\/interview\/chatgpt">[\s\S]*?<\/ul><input class="url"/, "/start's three AIs");
+  assert.ok(html.includes('<a class="other" href="/agents">Other AIs</a>') && !html.includes(alsoWorksIn()), "Other AIs, no \"Also works in\" row");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
-  assert.match(agentsPageHTML({ email: "x", grants: [] }), /None yet\./);
+  assert.match(accountPageHTML({ email: "x", grants: [], approvals: 0 }), /None yet\./);
   // Signed out, or a session that isn't one: the landing page, as before
   for (const cookie of [undefined, "__Secure-better-auth.session_token=nope"]) {
     const out = await call("/mcp", { headers: { accept: "text/html", ...(cookie ? { cookie } : {}) } });
@@ -583,14 +586,29 @@ await test("/mcp for MCP clients, also with the founder's cookie: unchanged (POS
   }
 });
 
-await test("Revoke on /mcp: the founder's own grant only (same-site writes)", async () => {
+await test("Revoke on /account: the founder's own grant only (same-site writes); Revoke all: the listed ones of theirs, one POST", async () => {
   assert.equal((await call("/api/mcp/grants/g2/revoke", { method: "POST", headers: sameSite })).status, 404, "another user's grant");
   assert.equal((await call("/api/mcp/grants/g1/revoke", { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site" } })).status, 403);
   assert.equal((await call("/api/mcp/grants/g1/revoke", { method: "POST", headers: sameSite })).status, 200);
   assert.ok(q(`SELECT revoked_at FROM mcp_grant WHERE id = 'g1'`)[0].revoked_at);
   assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = 'g2'`)[0].revoked_at, null);
-  const html = await (await call("/mcp", { headers: { cookie: founder, accept: "text/html" } })).text();
-  assert.match(html, /None yet\./);
+  assert.match((await page("/account")).html, /None yet\./);
+  // Revoke all: three of one client in one row, then gone with one POST (another user's left alone)
+  for (const id of ["g3", "g4", "g5"]) grant(id, "u1", "Claude");
+  grant("g6", "u2", "Claude");
+  const three = (await page("/account")).html;
+  assert.match(three, /<li class="grp"><details><summary><span class="name">Claude ×3<\/span><span class="end">last used 2026-12-05<\/span><\/summary>/);
+  assert.equal((three.match(/>Revoke<\/button>/g) || []).length, 3);
+  assert.match(three, /data-grants="g[345] g[345] g[345]" onclick="revokeAll\(this\)">Revoke all<\/button>/);
+  const all = (ids: unknown, headers: Record<string, string> = sameSite) => call("/api/mcp/grants/revoke", { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ ids }) });
+  assert.equal((await all(["g3"], { cookie: founder, "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await all(["g3"], { "sec-fetch-site": "same-origin" })).status, 401);
+  assert.equal((await all([])).status, 400);
+  assert.equal((await all(["g6"])).status, 404, "another user's grant");
+  const done = await all(["g3", "g4", "g5", "g6"]);
+  assert.deepEqual([done.status, await done.json()], [200, { ok: true, revoked: 3 }]);
+  assert.deepEqual(q(`SELECT id FROM mcp_grant WHERE id IN ('g3', 'g4', 'g5', 'g6') AND revoked_at IS NULL`), [{ id: "g6" }]);
+  assert.match((await page("/account")).html, /None yet\./);
 });
 
 await test("/account: Export my data and Delete my account, each a button for the emailed-link POSTs (no other way), Delete red and apart; signed out to sign-in", async () => {
@@ -600,7 +618,8 @@ await test("/account: Export my data and Delete my account, each a button for th
   assert.match(html, /onclick="account\(this, '\/api\/account\/export', [^"]*\)">Export my data<\/button><span class="hint" id="export-line">We email you a link to download a copy of your data\.<\/span>/);
   assert.match(html, /<div class="card danger"><div class="act"><button type="button" class="red" [^>]*onclick="account\(this, '\/api\/account\/delete-link', [^"]*\)">Delete my account<\/button><span class="hint" id="delete-line">We email you a link to confirm\. Nothing is deleted before you do\.<\/span>/);
   assert.ok(!/\/account\/(export|delete)\//.test(html), "no export or delete link on the page itself");
-  const buttons = [...html.replace(menuOf(html), "").matchAll(/<button[^>]*>([^<]*)/g)].map((m) => m[1]);
+  // (the personal socials' icons: no text)
+  const buttons = [...html.replace(menuOf(html), "").matchAll(/<button[^>]*>([^<]*)/g)].map((m) => m[1]).filter(Boolean);
   assert.deepEqual(buttons, ["Edit", "Save", "Cancel", "Export my data", "Delete my account"], "About you's, then these two (Log out is in the menu)");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
   // Signed out: Google sign-in, back to /account
@@ -1724,7 +1743,7 @@ await test("Firmkit: the signed-in pages on firmkit.ai say Firmkit (menu, Add to
     assert.doesNotMatch(p.html.replace(/acme(@|\.)openpolsia\.app/g, ""), /Open ?Polsia|openpolsia\.com/, path);
   }
   grant("g9", "u1", "OpenPolsia bot (openpolsia.app)");
-  const agents = await (await call(FK + "/mcp", { headers: { cookie: founder, accept: "text/html" } })).text();
+  const agents = (await page(FK + "/account")).html;
   main.prepare(`DELETE FROM mcp_grant WHERE id = 'g9'`).run();
   assert.ok(agents.includes('<span class="name">OpenPolsia bot (openpolsia.app)</span>'), "the agent's name unchanged");
   assert.ok(agents.includes('value="https://firmkit.ai/mcp"') && agents.includes("<span>Firmkit</span>"));

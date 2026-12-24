@@ -831,7 +831,7 @@ export interface AccountRow {
 }
 
 /** An account's handle (checked, without "@") and its profile on the
- *  network, from what is stored: listSocialAccounts and /dashboard. A
+ *  network, from what is stored: listSocialAccounts and /account. A
  *  LinkedIn member has neither (we keep only LinkedIn's id for them, not
  *  their profile's name in its address); Discord (a webhook) neither. */
 export function accountProfile(row: Pick<AccountRow, "network" | "account_id" | "handle" | "pds">): { handle: string | null; profileUrl: string | null } {
@@ -1885,7 +1885,7 @@ async function publishTo(env: Env, companyId: string, channel: string, text: str
   if (limit) return { error: limit };
   if (network === "x" && !(await reserveDailyCap(env.DB, "x_post"))) return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
   const out = await postFrom(env, row, text, payload, docs);
-  // A person's own account: its owner sees it on their dashboard (personal.ts)
+  // A person's own account: its owner sees it on their /account (personal.ts)
   if ("url" in out) await recordPersonalPost(env.DB, { scope: row.company_id, network, accountKey: row.account_key, companyId, cardId: card?.id, url: out.url, text, askedBy: card?.proposed_by, approvedBy: card?.decided_by });
   return out;
 }
@@ -2315,7 +2315,7 @@ export function socialTools(ctx: ToolContext) {
             const expired = !!row.expires_at && Number(row.expires_at) <= Date.now() && !row.refresh_enc;
             const colleague = row.owner_kind === "colleague";
             const person = row.owner_kind === "user" ? accountPerson(row) : null;
-            const status = !available ? notAvailable(network) : row.last_error === "reconnect" || expired ? (person ? `${person} connects it again (connectSocial, or their dashboard)` : colleague ? "connect again (a new connectSocial invite)" : "connect again (connectSocial)") : "connected";
+            const status = !available ? notAvailable(network) : row.last_error === "reconnect" || expired ? (person ? `${person} connects it again (connectSocial, or their account page)` : colleague ? "connect again (a new connectSocial invite)" : "connect again (connectSocial)") : "connected";
             const { handle, profileUrl } = accountProfile(row);
             const who = cleanLabel(row.label) || "colleague";
             accounts.push({
@@ -2385,7 +2385,7 @@ export function socialTools(ctx: ToolContext) {
         const label = NETWORK_LABEL[net];
         const row = await channelAccount(ctx.db, ctx.companyId, channel, await emailOf(ctx.db, ctx.mcp?.userId)).catch(() => null);
         const person = row?.owner_kind === "user" ? accountPerson(row) : null;
-        if (person && row?.company_id !== personalScope(ctx.mcp?.userId || "")) return { error: `It is ${person}'s own account: only they disconnect it (on their dashboard). It stops here when they leave the company.` };
+        if (person && row?.company_id !== personalScope(ctx.mcp?.userId || "")) return { error: `It is ${person}'s own account: only they disconnect it (on their account page). It stops here when they leave the company.` };
         if (!row) {
           if (!socialAvailable(env, net)) return { error: notAvailable(net) };
           const others = (await usableAccounts(ctx.db, ctx.companyId)).filter((r) => r.network === net);

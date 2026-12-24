@@ -15,6 +15,7 @@ import { fill, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
 import { icon, logo, esc } from "./site-kit";
 import { copyBox, copyScript, shell } from "./start-pages";
+import { CHATGPT_PATH_CLIENT, startAiOptions } from "./start-ais";
 import type { ConnectVideo, PlanError } from "../first-run";
 
 export interface FirstRunView {
@@ -49,10 +50,6 @@ const PERSON = (lang: Lang) => {
 export function interviewPageHTML(v: FirstRunView, o: { message: string; chatgpt?: boolean }): string {
   const t = stringsOf(v.lang);
   const s = t.interview;
-  const ai = (ref: "claude" | "grok-bot", hint: string) => {
-    const c = CLIENTS.find((x) => x.ref === ref)!;
-    return `<li><a class="opt" href="/start/interview/go/${ref}" target="_blank" rel="noopener"><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}<small>${esc(hint)}</small></span>${icon("arrow")}</a></li>`;
-  };
   const title = fill(s.title, { brand: v.brand.name });
   const gpt = CLIENTS.find((x) => x.ref === "chatgpt")!;
   const not = o.chatgpt ? `<p class="notyet" role="alert">${esc(fill(s.chatgptNot, { brand: v.brand.name }))} <a href="${gpt.path}">${esc(s.chatgptOwn)}</a></p>` : "";
@@ -61,7 +58,7 @@ export function interviewPageHTML(v: FirstRunView, o: { message: string; chatgpt
     title,
     `<h1>${esc(title)}</h1>
 <p class="who">${esc(s.sub)}</p>
-${not}<ul class="opts big">${ai("claude", s.claudeHint)}${ai("grok-bot", s.grokBotHint)}<li><a class="opt" href="${CHATGPT_PATH_CLIENT}"><span class="tile">${logo(gpt.logo)}</span><span>${esc(gpt.name)}</span>${icon("arrow")}</a></li></ul>
+${not}<ul class="opts big">${startAiOptions({ href: (ai) => (ai === "chatgpt" ? CHATGPT_PATH_CLIENT : `/start/interview/go/${ai}`), hint: { claude: s.claudeHint, "grok-bot": s.grokBotHint }, newTab: ["claude", "grok-bot"] })}</ul>
 <p class="note">${esc(s.send)}</p>
 ${PERSON(v.lang)}
 <div class="more">
@@ -70,9 +67,6 @@ ${PERSON(v.lang)}
     { script: copyScript(t), css: CSS }
   );
 }
-
-/** first-run.ts CHATGPT_PATH */
-const CHATGPT_PATH_CLIENT = "/start/interview/chatgpt";
 
 /** /start/plan: what they pasted (shown again), its error, or saved */
 export function firstPlanPageHTML(v: FirstRunView, o: { summary: string; plan: string; error?: PlanError; saved?: boolean }): string {

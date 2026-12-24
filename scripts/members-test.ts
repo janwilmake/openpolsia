@@ -2458,14 +2458,14 @@ await test("/approvals: the signed-in founder's own confirmations across their c
   for (const n of [0, 3, null]) for (const m of accountNav({ current: "approvals", email: "q@x.com", brand: null, approvals: n }).matchAll(/ class="([^"]+)"/g)) for (const c of m[1].split(" ")) if (c !== "opn") assert.ok(!new RegExp(`\\.${c}(?![\\w-])`).test(APPROVAL_CSS), `.${c} is the menu's`);
   assert.match(await end(`?done=${quinnCf}&n=2`), /class="bits"[\s\S]*You're all caught up[\s\S]*2 decided just now\./);
   assert.doesNotMatch(await end("?n=<b>"), /class="bits"|<b>/);
-  // The dashboard's header: Approvals, with what waits
+  // The dashboard's header: the bell to Approvals, with what waits
   await wait(owner, { action: "invite", email: "rae@example.com", role: "admin", company: "lima" });
   const dash = await (await call(`${ORIGIN}/dashboard`, { headers: { cookie } })).text();
-  assert.match(dash, /<a class="opn-l" href="\/approvals">Approvals <span class="opn-n" aria-label="1 waiting">1<\/span><\/a>/);
+  assert.match(dash, /<a class="opn-bell" href="\/approvals" aria-label="Approvals, 1 waiting" title="Approvals"><svg[^>]*>[\s\S]*?<\/svg><span class="opn-n" aria-hidden="true">1<\/span><\/a>/);
   // The same menu on the other account pages, the inbox (marked) and its passkeys page
   for (const path of ["/account", "/approvals", "/approvals/passkeys"]) {
     const html = await (await call(`${ORIGIN}${path}`, { headers: { cookie } })).text();
-    assert.match(html, /href="\/approvals"( aria-current="page")?>Approvals <span class="opn-n" aria-label="1 waiting">1<\/span><\/a>/, path);
+    assert.match(html, /<a class="opn-bell" href="\/approvals" aria-label="Approvals, 1 waiting" title="Approvals"( aria-current="page")?><svg[^>]*>[\s\S]*?<\/svg><span class="opn-n" aria-hidden="true">1<\/span><\/a>/, path);
   }
 });
 

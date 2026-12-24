@@ -515,11 +515,11 @@ export async function requestExport(env: Env, userId: string, origin: string, no
   const sent = await sendPlatformEmail(env.RESEND_API_KEY, {
     to: u.email,
     subject: `Your ${brand.name} data export`,
-    text: `Here is the copy of your ${brand.name} account's data you asked for (one JSON file):\n\n${origin}${EXPORT_PATH}${token}\n\nThe link works ${days} days, opened signed in as ${u.email}.\n\nDidn't ask for it? Check the agents connected to your account (${origin}/mcp).`,
+    text: `Here is the copy of your ${brand.name} account's data you asked for (one JSON file):\n\n${origin}${EXPORT_PATH}${token}\n\nThe link works ${days} days, opened signed in as ${u.email}.\n\nDidn't ask for it? Check the agents connected to your account (${origin}/account#agents).`,
     look: {
       links: [
         { url: `${origin}${EXPORT_PATH}${token}`, button: "Download your data" },
-        { url: `${origin}/mcp`, words: "Check the agents connected to your account" }
+        { url: `${origin}/account#agents`, words: "Check the agents connected to your account" }
       ]
     },
     brand,
