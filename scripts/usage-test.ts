@@ -471,6 +471,22 @@ await test("mirrorUsage: with enforcement and Cloudflare's month higher, a day C
   near(all, u.status("paid", now, false, true).cost - u.status("paid", now, false, true).markup, "what the budget counts, before the mark-up");
 });
 
+await test("mirrorUsage: with Cloudflare's numbers counting, a day only Cloudflare has (none of ours) is a day too, so the days still add up to the budget", async () => {
+  const { d1, db } = fakeD1();
+  const u = usage();
+  u.add("shop", { requests: 10 }, at("2026-12-01T10:00:00Z"));
+  u.add("shop", { rows_written: 1e6 }, at("2026-12-03T10:00:00Z"));
+  // The 2nd: nothing counted by us, 2M rows written by Cloudflare
+  assert.equal(u.noteCloud([{ day: "2026-12-02", m: { rows_written: 2e6 } }]), 1);
+  const now = at("2026-12-03T12:00:00Z");
+  await mirrorUsage(d1, "c1", u, "paid", now, false, {}, undefined, true);
+  const rowsOf = (db.prepare("SELECT day, cost_usd FROM company_usage_day ORDER BY day").all() as any[]).map((r) => [r.day, r.cost_usd]);
+  assert.deepEqual(rowsOf.map((r) => r[0]), ["2026-12-01", "2026-12-02", "2026-12-03"]);
+  near(rowsOf[1][1], 2, "the 2nd by Cloudflare");
+  const s = u.status("paid", now, false, true);
+  near(rowsOf.reduce((a, r) => a + r[1], 0), s.cost - s.markup, "what the budget counts");
+});
+
 await test("mirrorUsage: without the day table (migration 0195 not applied yet) the month is still mirrored, and the days come once it is", async () => {
   const { d1, db, rows } = fakeD1({ noDays: true });
   const u = usage();

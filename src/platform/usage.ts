@@ -984,6 +984,8 @@ export class CompanyUsage {
           d[r.metric] = Number(r.amount) || 0;
           cloud.set(r.day, d);
         }
+        // A day Cloudflare has and we counted nothing on: cloudOf counts it, so a bar too
+        for (const d of cloud.keys()) days.add(d);
       }
     }
     return [...days].sort().map((day) => {
