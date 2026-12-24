@@ -293,6 +293,8 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, task_credits INTEGER DEFAULT 50, tasks_used INTEGER DEFAULT 0, subscription_status TEXT DEFAULT 'none',
     stripe_customer_id TEXT, stripe_subscription_id TEXT, subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT);
 `);
+// Where a company's data is stored (company-region.ts; host lookups read it)
+main.exec(readFileSync(join(ROOT, "migrations/0188_company_region.sql"), "utf8"));
 // The brand of users and companies (Firmkit next to OpenPolsia)
 main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0068_user_country.sql"), "utf8"));
