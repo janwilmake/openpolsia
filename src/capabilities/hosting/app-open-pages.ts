@@ -19,7 +19,7 @@
 // - /.firmkit/balance: the caller's own statement, with its key;
 // - an agent's top-up: a caller proven as a Firmkit company (AppGateway's
 //   proof) whose credit ran out gets one top-up from the saved card of the
-//   person who allowed it on /billing (open_autopay), as a direct charge on
+//   person who allowed it on the company page (open_autopay), as a direct charge on
 //   the seller's account (the card cloned there), never through us;
 // - the Connect webhook's part (stripe-connect.ts): credit, refunds, disputes;
 // - deleting: refused while callers have credit (openCreditLeft), then the
@@ -55,6 +55,7 @@ import {
   verifyAppAuthToken
 } from "./app-auth";
 import type { AppRecord, AppTarget, RecordVersion } from "./app-serve";
+import { autoPayConsent } from "./app-open-consent";
 import { maxPriceOf, OPEN_BUY_PATH, OPEN_KEY_PATH, type CallerKind, type OpenConfig } from "./app-open-config";
 import { callerId, ipHash, KEY_COOKIE, keyOf, moreThan, newOpenName, OPEN_IP_SHARDS, openMac, openName, openStub, registerOpen, type OpenHooks, type OpenRef } from "./app-open-gate";
 
@@ -88,10 +89,9 @@ export const OPEN_LIMITS = {
 /** The description of every Open Access payment (and so of its charge):
  *  a refund of another payment costs no Stripe call */
 export const OPEN_DESC = "Prepaid credit for ";
-/** The consent text on /billing, exactly as shown there, stored with the
- *  switch (the monthly most is stored apart: the text doesn't change with it) */
-export const AUTOPAY_CONSENT =
-  "My company's apps may buy prepaid credit in other companies' apps here when their credit runs out, with my saved card, about €5 at a time and up to the monthly most I set here. An app whose single call can cost more than one top-up is never paid this way. Each top-up is a payment to the company that sells it: my card is copied to that company's Stripe account (it sees the card's brand, last 4 digits, expiry and billing name) and charged there, and its Stripe receipt goes to my email address. Refunds and disputes are between me and that company. I can turn this off at any time.";
+/** The consent shown next to the switch (company page, Money), stored with
+ *  it as shown, the monthly most filled in: app-open-consent.ts */
+export { autoPayConsent } from "./app-open-consent";
 
 const day = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -678,7 +678,7 @@ function noteTopUp(env: Env, companyId: string, app: string, appEnv: string, how
 
 // ---------- An agent's top-up (a Firmkit company as the caller) ----------
 
-/** The founder's switch (/billing): agents of the company may buy credit
+/** The owner's switch (company page, Money): agents of the company may buy credit
  *  in other companies' apps, up to month_max_cents (about-EUR) a month.
  *  Only while the person who turned it on still owns the company (a
  *  handover turns it off too, handover.ts). */
@@ -693,7 +693,8 @@ export async function autoPayOf(db: D1Database, companyId: string): Promise<Auto
     .first<{ user_id: string; month_max_cents: number }>();
   return r && r.month_max_cents > 0 ? { userId: r.user_id, monthMaxCents: Number(r.month_max_cents) } : null;
 }
-/** Turn it on (with the consent text and time) or off */
+/** Turn it on (with the consent text as shown, its monthly most in it, and
+ *  the time) or off (the last consent stays on record) */
 export async function setAutoPay(db: D1Database, companyId: string, userId: string, monthMaxCents: number, now = Date.now()): Promise<void> {
   const at = new Date(now).toISOString();
   await db
@@ -701,7 +702,7 @@ export async function setAutoPay(db: D1Database, companyId: string, userId: stri
       `INSERT INTO open_autopay (company_id, user_id, month_max_cents, consent_text, consented_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
        ON CONFLICT(company_id) DO UPDATE SET user_id = ?2, month_max_cents = ?3, consent_text = CASE WHEN ?3 > 0 THEN ?4 ELSE consent_text END, consented_at = CASE WHEN ?3 > 0 THEN ?5 ELSE consented_at END, updated_at = ?5`
     )
-    .bind(companyId, userId, Math.max(0, Math.floor(monthMaxCents)), AUTOPAY_CONSENT, at)
+    .bind(companyId, userId, Math.max(0, Math.floor(monthMaxCents)), autoPayConsent(Math.max(0, Math.floor(monthMaxCents)) / 100), at)
     .run();
 }
 

@@ -23,6 +23,7 @@ import { moneyText } from "../money";
 import { recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
 import type { RevenueLine } from "../stripe-connect";
 import type { DailyCharts } from "../daily-costs";
+import { companyPath } from "../../../platform/company-path";
 import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, type ChartLinks } from "./daily-chart";
 import { PICTURE_IMG_SRC } from "../../../platform/picture";
 import { CHEVRON, PROMPT_MENU_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, promptMenu } from "../../../platform/pages/routines-button";
@@ -475,27 +476,10 @@ export interface BillingCompanyView {
   /** Live Stripe (stripe-connect.ts paymentsSummary): this month, all time */
   moneyIn?: { month: RevenueLine[]; all: RevenueLine[] } | null;
   now?: number;
-  /** Open Access (app-open-pages.ts): this company's agents may buy credit
-   *  in other companies' apps with the founder's saved card, up to this
-   *  much (EUR) a month; 0: off. hasCard: a saved card to pay with. */
-  agentPay?: { monthMaxEur: number; defaultEur: number; maxEur: number; consentedAt: string | null; hasCard: boolean; consent: string };
 }
 
-/** The switch for agents' top-ups in other companies' apps (op agentpay) */
-function agentPayHTML(v: BillingCompanyView): string {
-  const a = v.agentPay;
-  if (!a) return "";
-  const c = v.fin.company!;
-  const on = a.monthMaxEur > 0;
-  return `<section class="card">
-<h3>Agents buying in other apps</h3>
-<p class="muted">${escapeHtml(a.consent)}</p>
-<form method="post" action="/billing"><input type="hidden" name="op" value="agentpay"><input type="hidden" name="company" value="${escapeHtml(c.slug)}">
-<div class="kv"><span>A month at most (EUR)</span><input aria-label="A month at most (EUR)" name="eur" type="number" min="0" max="${a.maxEur}" step="1" value="${on ? a.monthMaxEur : a.defaultEur}"></div>
-<div class="row"><span class="muted">${on ? `On since ${escapeHtml((a.consentedAt || "").slice(0, 10))}` : a.hasCard ? "Off" : "Off: needs a saved card (All companies)"}</span><span class="acts">${on ? `<button type="submit" name="act" value="off" class="sec sm">Turn off</button>` : ""}<button type="submit" name="act" value="on" class="sec sm"${a.hasCard ? "" : " disabled"}>${on ? "Save" : "Turn on"}</button></span></div>
-</form>
-</section>`;
-}
+/** "Agents buying in other apps" is on the company page (Money): one line here */
+const agentPayLine = (c: FinCompany) => `<p class="muted">Agents buying: <a href="${escapeHtml(companyPath(c, "#money"))}">on the company page</a></p>`;
 
 export function billingCompanyHTML(v: BillingCompanyView, brand: Brand = DEFAULT_BRAND): string {
   const f = v.fin;
@@ -520,7 +504,7 @@ ${alertsHTML(f)}
 ${summary}
 ${dailyChartsHTML(v.daily, chartLinks(c))}
 ${moneyInHTML(v.moneyIn)}
-${agentPayHTML(v)}
+${agentPayLine(c)}
 ${historyHTML(f)}
 ${recurringHTML(f)}`,
     brand,

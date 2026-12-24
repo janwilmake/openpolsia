@@ -9,7 +9,7 @@ import { escapeHtml } from "../types";
 
 /** The hover text: what is stored where, no legal claim (Stripe and mail
  *  stay outside the EU; compliance is the founder's use) */
-export const EU_MARK_TEXT = "Stored in the EU: this company's files, data and app databases stay in Cloudflare's EU jurisdiction. Helps with GDPR.";
+export const EU_MARK_TEXT = "Stored in the EU: this company's files, data and apps stay in Cloudflare's EU jurisdiction. Helps with GDPR.";
 export const EU_MARK_LABEL = "Stored in the EU";
 export const EU_MARK_HREF = "/security#eu";
 
