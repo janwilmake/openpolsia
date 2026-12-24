@@ -66,6 +66,10 @@ Not in the EU: the platform's D1 (Western Europe), Git repos (Artifacts), the pl
 - /for/teams: "From January" dropped; it says new companies of founders in Europe, never that existing ones are in the EU.
 - `whoami` shows `region` for an EU company, for the compliance-pack skill.
 
+## The owner's choice
+
+`createCompany` with `region: "eu"` makes the company in the EU wherever the founder is (`euChoiceOpen`, company-place.ts: once `EU_REGION_FROM` has come or for a test founder in `EU_REGION_USERS`, and only where the namespace holds EU objects; else a clear error and nothing is made). A company under another (`parent`) follows the same rule: the choice, else the founder's place, never the parent's region. Without `region`: as before. Not released on `/mcp` yet (src/mcp/unreleased.ts): only `/mcp/latest` lists and takes it, so a script can make EU companies before the stores see the parameter.
+
 ## Moving (for step 2)
 
 `region_moving_at` set: every call for the company (objects and files) throws `CompanyMovingError` ("being moved to another region right now. Try again in a minute."), and its object refuses at its next start. Isolates see it within 60 s while D1 answers. A move:

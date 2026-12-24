@@ -9493,6 +9493,93 @@ await test("/claude/mcp: fewer tools than /mcp for the same founder; a post made
   assert.ok((await rpcAt(FK_MCP, full, { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: view.uri } })).result);
 });
 
+// ---------- The latest: /mcp/latest (unreleased.ts, mcp-stable.ts) ----------
+
+const FK_LATEST = FK + "/mcp/latest";
+
+await test("/mcp/latest: its own 401 and metadata, a token bound to it (not /mcp's, nor /mcp's there); close to it is not it", async () => {
+  const unauth = await pingAt(FK_LATEST);
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.headers.get("www-authenticate"), `Bearer resource_metadata="${FK}/.well-known/oauth-protected-resource/mcp/latest"`);
+  const prm = (await (await call(FK + "/.well-known/oauth-protected-resource/mcp/latest")).json()) as any;
+  assert.equal(prm.resource, FK_LATEST);
+  assert.deepEqual(prm.authorization_servers, [FK]);
+  for (const p of ["", "/mcp"]) assert.equal(((await (await call(FK + "/.well-known/oauth-protected-resource" + p)).json()) as any).resource, FK_MCP, "/mcp's as it was");
+  const latest = await connectWithResource(FK, nine, FK_LATEST);
+  const full = await connectWithResource(FK, nine, FK_MCP);
+  assert.deepEqual(q(`SELECT DISTINCT resource FROM mcp_token WHERE grant_id = ?`, latest.grant!.id).map((r) => r.resource), [FK_LATEST]);
+  assert.equal((await pingAt(FK_LATEST, latest.access_token)).status, 200);
+  for (const url of [FK_MCP, FK_DIR, ORIGIN + "/mcp/latest"]) assert.equal((await pingAt(url, latest.access_token)).status, 401, url);
+  assert.equal((await pingAt(FK_LATEST, full.access_token)).status, 401, "a /mcp token isn't for the latest");
+  const refresh = (c: typeof latest, resource?: string) => call(FK + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: c.refresh_token!, client_id: c.clientId!, ...(resource ? { resource } : {}) }) });
+  assert.equal(((await (await refresh(full, FK_LATEST)).json()) as any).error, "invalid_target", "a /mcp refresh token can't be turned into the latest's");
+  const t2 = (await (await refresh(latest)).json()) as any;
+  assert.equal((await pingAt(FK_LATEST, t2.access_token)).status, 200);
+  assert.equal((await pingAt(FK_MCP, t2.access_token)).status, 401);
+  for (const p of ["/mcp/latest/", "/mcp/Latest", "/mcp/latest/x", "/claude/mcp/latest"]) assert.notEqual((await pingAt(FK + p, latest.access_token)).status, 200, p);
+  for (const resource of [FK_LATEST + "/", FK_LATEST + "?other=1", FK_LATEST + "#x", ORIGIN + "/mcp/latest"]) assert.notEqual((await connectWithResource(FK, nine, resource)).page.status, 200, resource);
+  const page = await call(FK_LATEST, { headers: { Accept: "text/html" } });
+  assert.equal(page.status, 200, "a browser gets the page");
+  assert.equal(page.headers.get("x-robots-tag"), "noindex", "not indexed: it is for developers and scripts");
+  assert.equal((await call(FK_MCP, { headers: { Accept: "text/html" } })).headers.get("x-robots-tag"), null, "/mcp's page as it was");
+});
+
+await test("the freeze, served: /mcp's and /claude/mcp's real tools/list, per client, is scripts/fixtures/mcp-frozen.json's byte for byte (mcp-freeze-test.ts)", async () => {
+  const f = JSON.parse(readFileSync(join(ROOT, "scripts/fixtures/mcp-frozen.json"), "utf8"));
+  // A founder without a company, production's switches (as the snapshot)
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('frz1', 'frz1', 'frozen@example.com', 1, ?, ?)`).run(now, now);
+  const cookie = await sessionCookie("frz1");
+  const was = env.TEAM_PAYER;
+  env.TEAM_PAYER = "true";
+  try {
+    for (const path of ["/mcp", "/claude/mcp"]) {
+      const token = (await connectWithResource(ORIGIN, cookie, ORIGIN + path)).access_token!;
+      for (const [client, name] of [["other", "Cursor"], ["claude", "Claude"], ["chatgpt", "ChatGPT"]] as const) {
+        const tools = (await rpcAt(ORIGIN + path, token, { jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/clientInfo": { name, version: "1" } } } })).result.tools as { name: string }[];
+        const frozen = (f.addresses[path][client].tools as string[]).map((k) => f.tools[k]);
+        assert.deepEqual(tools.map((t) => t.name), frozen.map((t: { name: string }) => t.name), `${path} ${client}`);
+        for (const [i, t] of tools.entries()) assert.equal(JSON.stringify(t), JSON.stringify(frozen[i]), `${path} ${client}: ${t.name}`);
+      }
+    }
+  } finally {
+    if (was === undefined) delete env.TEAM_PAYER;
+    else env.TEAM_PAYER = was;
+  }
+});
+
+await test("/mcp/latest: /mcp's tools and createCompany's region; /mcp and /claude/mcp neither list it nor take it", async () => {
+  const latest = (await connectWithResource(FK, nine, FK_LATEST)).access_token!;
+  const full = (await connectWithResource(FK, nine, FK_MCP)).access_token!;
+  const dir = (await connectWithResource(FK, nine, FK_DIR)).access_token!;
+  const list = async (url: string, token: string) => (await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools as { name: string; inputSchema: any }[];
+  const [l, m, d] = [await list(FK_LATEST, latest), await list(FK_MCP, full), await list(FK_DIR, dir)];
+  assert.deepEqual(l.map((t) => t.name), m.map((t) => t.name), "the same tools");
+  const cc = (ts: typeof l) => ts.find((t) => t.name === "createCompany")!.inputSchema.properties;
+  assert.deepEqual(cc(l).region.enum, ["eu"]);
+  assert.equal(cc(m).region, undefined);
+  assert.equal(cc(d).region, undefined);
+  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany"));
+  assert.equal(others(l), others(m), "nothing else differs");
+  const instructions = async (url: string, token: string) => (await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Cursor", version: "1" } } })).result.instructions;
+  assert.equal(await instructions(FK_LATEST, latest), await instructions(FK_MCP, full));
+  // A call with it at /mcp: as if it weren't there; nothing is made
+  const companiesNow = () => q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'fku1'`)[0].n;
+  const n = companiesNow();
+  for (const [url, token] of [[FK_MCP, full], [FK_DIR, dir]] as const) {
+    const r = await toolAt(url, token, "createCompany", { method: "idea", text: "A bakery", region: "eu" });
+    assert.equal(r.isError, true);
+    assert.equal(r.content[0].text, `Invalid arguments for createCompany: "region" is not one of its arguments. Call createCompany again without it.`);
+  }
+  // At /mcp/latest: another value is refused; here the namespace can't hold EU objects, so "eu" is refused clearly
+  const bad = await toolAt(FK_LATEST, latest, "createCompany", { method: "idea", text: "A bakery", region: "us" });
+  assert.equal(bad.isError, true);
+  assert.match(bad.content[0].text, /region: \\"eu\\", or leave it out/);
+  const no = await toolAt(FK_LATEST, latest, "createCompany", { method: "idea", text: "A bakery", region: "eu" });
+  assert.equal(no.isError, true);
+  assert.match(no.content[0].text, /EU companies can't be made here yet/);
+  assert.equal(companiesNow(), n, "nothing made");
+});
+
 await test("stores: a grant made without a ref takes the ref of its first /mcp?ref= request; a set ref stays", async () => {
   const c = await connectWithResource(FK, nine, FK_MCP);
   assert.equal(c.grant!.ref, null);

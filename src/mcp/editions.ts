@@ -5,10 +5,13 @@
 //   mcp-chatgpt.ts           a ChatGPT connection, by its client
 //   mcp-claude.ts            a Claude connection, by its client
 //   mcp-claude-directory.ts  Claude's connector directory, by its address
+//   mcp-stable.ts            what is released (unreleased.ts): /mcp and
+//                            /claude/mcp, by their address; /mcp/latest
+//                            has everything
 //
 // By client: the store's rules hold for everyone who connects with that app.
 // By address (mcp-paths.ts): only who connects there gets less; a connection
-// at /mcp keeps everything. Both can hold at once (a Claude connection at the
+// at /mcp keeps everything released, one at /mcp/latest also the rest. Both can hold at once (a Claude connection at the
 // directory's address), and then each takes its own part away.
 //
 // mcp.ts asks the connection's editions for the list, each call, the skills
@@ -21,11 +24,12 @@
 import { isChatGptClient, CHATGPT_EDITION, type ClientHints } from "./mcp-chatgpt";
 import { isClaudeClient, CLAUDE_EDITION } from "./mcp-claude";
 import { CLAUDE_DIRECTORY_EDITION } from "./mcp-claude-directory";
-import { CLAUDE_DIRECTORY_PATH, type McpPath } from "./mcp-paths";
+import { STABLE_EDITION } from "./mcp-stable";
+import { CLAUDE_DIRECTORY_PATH, MCP_PATH, type McpPath } from "./mcp-paths";
 import type { McpCallAnswer } from "./mcp-tools";
 import type { Grant } from "./grants";
 
-export type EditionId = "chatgpt" | "claude" | "claude-directory";
+export type EditionId = "chatgpt" | "claude" | "claude-directory" | "stable";
 
 /** A tool as tools/list has it */
 export interface EditionTool {
@@ -51,8 +55,13 @@ export interface Edition {
   hiddenTools: readonly string[];
   /** May it not make this call? By the working tool and its arguments */
   hides(tool: string, args?: Record<string, unknown>): boolean;
-  /** What such a call gets */
-  refusal(origin: string, tool: string): string;
+  /** May it not make this call, by the tool's name in tools/list and the
+   *  arguments as called (before tool-surface.ts resolveCall drops an
+   *  action's key and renames arguments)? Only the stable edition goes by
+   *  that: the others hide by the working tool */
+  hidesListed?(listed: string, args?: Record<string, unknown>): boolean;
+  /** What such a call gets (args: the call's arguments it hides) */
+  refusal(origin: string, tool: string, args?: Record<string, unknown>): string;
   /** May it not approve or edit this card? (decideApproval; rejecting is always fine) */
   hidesCard?(card: CardKind, decision: "approve" | "edit"): boolean;
   /** A card it doesn't have at all: not shown, approved or edited, only
@@ -71,17 +80,19 @@ export interface Edition {
 const EDITIONS: Record<EditionId, Edition> = {
   chatgpt: CHATGPT_EDITION,
   claude: CLAUDE_EDITION,
-  "claude-directory": CLAUDE_DIRECTORY_EDITION
+  "claude-directory": CLAUDE_DIRECTORY_EDITION,
+  stable: STABLE_EDITION
 };
 export const ALL_EDITIONS: readonly Edition[] = Object.values(EDITIONS);
 
-const BY_PATH: Partial<Record<McpPath, EditionId>> = { [CLAUDE_DIRECTORY_PATH]: "claude-directory" };
+/** By address: /mcp/latest (MCP_LATEST_PATH) has none of its own */
+const BY_PATH: Partial<Record<McpPath, readonly EditionId[]>> = { [MCP_PATH]: ["stable"], [CLAUDE_DIRECTORY_PATH]: ["stable", "claude-directory"] };
 
 /** A connection's editions: its address's, then its client's. None: everything. */
 export function editionIds(path: McpPath, grant: Pick<Grant, "client_id" | "client_name">, hints: ClientHints = {}): EditionId[] {
-  const byPath = BY_PATH[path];
+  const byPath = BY_PATH[path] ?? [];
   const byClient = isChatGptClient(grant, hints) ? "chatgpt" : isClaudeClient(grant, hints) ? "claude" : null;
-  return [...(byPath ? [byPath] : []), ...(byClient ? [byClient as EditionId] : [])];
+  return [...byPath, ...(byClient ? [byClient as EditionId] : [])];
 }
 
 /** All of a connection's editions as one */
@@ -91,6 +102,11 @@ export interface Editions {
   hides(tool: string, args?: Record<string, unknown>): boolean;
   /** Why this call isn't made (its arguments as sent, and as read), or null */
   refusal(origin: string, tool: string, ...args: Record<string, unknown>[]): string | null;
+  /** May it not list or make this call, by the listed tool's name and its
+   *  arguments as called (hidesListed) */
+  hidesListed(listed: string, args?: Record<string, unknown>): boolean;
+  /** Why a call by the listed name and arguments as called isn't made, or null */
+  listedRefusal(origin: string, listed: string, args: Record<string, unknown>): string | null;
   cardRefusal(origin: string, card: CardKind, decision: string): string | null;
   showsCard(card: CardKind): boolean;
   forTool<T extends EditionTool>(tool: T): T;
@@ -119,7 +135,15 @@ export function editionsOf(ids: readonly EditionId[] = []): Editions {
     ids,
     hasTool: (name) => !list.some((e) => e.hiddenTools.includes(name)),
     hides: (tool, args) => list.some((e) => e.hides(tool, args)),
-    refusal: (origin, tool, ...args) => list.find((e) => args.some((a) => e.hides(tool, a)))?.refusal(origin, tool) ?? null,
+    refusal: (origin, tool, ...args) => {
+      for (const e of list) {
+        const hit = args.find((a) => e.hides(tool, a));
+        if (hit) return e.refusal(origin, tool, hit);
+      }
+      return null;
+    },
+    hidesListed: (listed, args) => list.some((e) => e.hidesListed?.(listed, args)),
+    listedRefusal: (origin, listed, args) => list.find((e) => e.hidesListed?.(listed, args))?.refusal(origin, listed, args) ?? null,
     cardRefusal: (origin, card, decision) => (decision === "approve" || decision === "edit" ? list.find((e) => e.hiddenCard?.(card) || e.hidesCard?.(card, decision))?.refusal(origin, "decideCard") ?? null : null),
     showsCard: (card) => !list.some((e) => e.hiddenCard?.(card)),
     forTool: (tool) => list.reduce((t, e) => e.forTool?.(t) ?? t, tool),

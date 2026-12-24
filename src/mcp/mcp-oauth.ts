@@ -171,8 +171,12 @@ export function askedResource(given: string, issuer: string): { resource: string
 }
 /** A stored code's or token's resource: is it one of this issuer's? */
 const isOurResource = (resource: string, issuer: string) => MCP_PATHS.some((path) => resource === resourceOf(issuer, path));
-/** "https://firmkit.ai/mcp or https://firmkit.ai/claude/mcp", for the errors */
-const ourResources = (issuer: string) => MCP_PATHS.map((path) => resourceOf(issuer, path)).join(" or ");
+/** "https://firmkit.ai/mcp, https://firmkit.ai/claude/mcp or
+ *  https://firmkit.ai/mcp/latest", for the errors */
+const ourResources = (issuer: string) => {
+  const all = MCP_PATHS.map((path) => resourceOf(issuer, path));
+  return `${all.slice(0, -1).join(", ")} or ${all[all.length - 1]}`;
+};
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
