@@ -51,7 +51,7 @@ jobs:
             const sets = [...tests.matchAll(/^\s+"?([a-z-]+)"?:/gm)].map((m) => m[1]);
             const wf = fs.readFileSync(".github/workflows/checks.yml", "utf8");
             const here = new Set([...wf.matchAll(/^\s+sets: (.+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/)));
-            const out = ["domains", "social", "social-team", "social-link", "social-inbox", "social-gbp", "whatsapp", "seo", "outreach", "payments-reminder", "pricing", "app-build-survey", "queue-sim", "next-step-eval", "setup-reminder-eval", "email-previews", "app-queues", "app-bindings", "do-import", "app-d1", "call-app", "app-company", "social-inbox-meta", "unipile", "xchat", "seo-reach", "admin-audit", "admin-onboarding", "delete-retry", "dpa", "social-retention", "first-run", "outside-eu"];
+            const out = ["domains", "social", "social-team", "social-link", "social-inbox", "social-gbp", "whatsapp", "seo", "outreach", "payments-reminder", "pricing", "app-build-survey", "queue-sim", "next-step-eval", "setup-reminder-eval", "email-previews", "app-queues", "app-bindings", "do-import", "app-d1", "call-app", "app-company", "social-inbox-meta", "unipile", "xchat", "seo-reach", "admin-audit", "admin-onboarding", "delete-retry", "dpa", "social-retention", "first-run", "outside-eu", "db-read-only"];
             const missing = sets.filter((s) => !here.has(s) && !out.includes(s));
             if (missing.length) { console.error("Not in .github/workflows/checks.yml: " + missing.join(", ")); process.exit(1); }
           '
@@ -71,7 +71,7 @@ jobs:
           - group: apps-2
             sets: app-wrangler app-edge old-forms app-host app-entry app-scripts app-runtimes app-cpu sites app-platform d1-workerd do-import-workerd
           - group: apps-3
-            sets: delete-company company-region app-crons app-gateway move-company trash app-logs host-lookup repos repo-diagrams firmkit-move app-auth app-build app-stores
+            sets: delete-company company-region d1-move-eu app-crons app-gateway move-company trash app-logs host-lookup repos repo-diagrams firmkit-move app-auth app-build app-stores
           - group: two-files
             sets: two-files check-release bash plugin-skills
           - group: payments

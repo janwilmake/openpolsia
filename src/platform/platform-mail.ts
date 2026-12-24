@@ -17,6 +17,7 @@
 // mail to another (PlatformEmail.sentFor: an invite, a handover).
 
 import { env as workerEnv } from "cloudflare:workers";
+import { dbOf } from "./db-read-only";
 import { sha256Hex } from "./encode";
 
 export interface PlatformMail {
@@ -50,7 +51,8 @@ async function wentOut(db: D1Database | undefined, key: string): Promise<boolean
  *  refuses, for any reason) as before through `resend`. True when one of
  *  them took it. The same key is sent once. */
 export async function sendPlatformMail(mail: PlatformMail, key: string | undefined, resend: () => Promise<boolean>): Promise<boolean> {
-  const { PLATFORM_MAIL: cloudflare, DB } = workerEnv as unknown as Bindings;
+  const { PLATFORM_MAIL: cloudflare } = workerEnv as unknown as Bindings;
+  const DB = dbOf(workerEnv as unknown as Bindings);
   if (!cloudflare) return resend();
   try {
     if (key && (await wentOut(DB, key))) return true;
