@@ -63,6 +63,7 @@ import type { Env } from "../../platform/types";
 import { siteBrandOf } from "../../platform/brand";
 import type { DomainCode } from "../../platform/domain-proof";
 import { companyWithRole } from "../../platform/members";
+import { companyPath, companySlug } from "../../platform/company-path";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
@@ -157,7 +158,7 @@ export function redirectUri(env: Env): string {
   return origin(env) + "/api/domains/cloudflare/callback";
 }
 /** The app's domain page, with the result (and a waiting question's state). */
-export function domainPageUrl(base: string, companyId: string, app: string, domainEnv: DomainEnv, code?: CfResultCode, state?: string, mail?: MailCfCode): string {
+export function domainPageUrl(base: string, company: { slug: string }, app: string, domainEnv: DomainEnv, code?: CfResultCode, state?: string, mail?: MailCfCode): string {
   const q = new URLSearchParams({ app });
   if (code) {
     q.set("env", domainEnv);
@@ -165,10 +166,10 @@ export function domainPageUrl(base: string, companyId: string, app: string, doma
   }
   if (state) q.set("state", state);
   if (mail) q.set("mail_cf", mail);
-  return `${base}/dashboard/${encodeURIComponent(companyId)}/domain?${q}`;
+  return base + companyPath(company, `domain?${q}`);
 }
-function backToDashboard(env: Env, companyId: string, app: string, domainEnv: DomainEnv, code: CfResultCode, state?: string, mail?: MailCfCode): string {
-  return domainPageUrl(origin(env), companyId, app, domainEnv, code, state, mail);
+function backToDashboard(env: Env, company: { slug: string }, app: string, domainEnv: DomainEnv, code: CfResultCode, state?: string, mail?: MailCfCode): string {
+  return domainPageUrl(origin(env), company, app, domainEnv, code, state, mail);
 }
 
 /** What one sign-in sets up: the address it started from (`primary`: a
@@ -747,7 +748,9 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   // Email records: their own path (no Worker step, no replace question)
   if (st.purpose === "mail") return mailCallback(env, url, st, userId);
   if (st.purpose === "team") return teamCallback(env, url, st, userId);
-  const back = (code: CfResultCode) => backToDashboard(env, st.company_id, st.app_name, st.env, code);
+  // (its page under its slug: one read, company-path.ts)
+  const company = { slug: await companySlug(env.DB, st.company_id) };
+  const back = (code: CfResultCode) => backToDashboard(env, company, st.app_name, st.env, code);
   if (url.searchParams.get("error")) return back("denied");
   const code = url.searchParams.get("code") || "";
   if (!code || code.length > 2048) return back("failed");
@@ -760,7 +763,7 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   const token = await exchangeCode(env, code, st.verifier);
   if (!token) return back("token_failed");
   const o = await proceed(env, st, token, { mode: "ask" });
-  return backToDashboard(env, st.company_id, st.app_name, st.env, o.result, o.state, o.mail);
+  return backToDashboard(env, company, st.app_name, st.env, o.result, o.state, o.mail);
 }
 
 /** The authorization code for an access token (null when Cloudflare refused). */
@@ -793,10 +796,10 @@ async function exchangeCode(env: Env, code: string, verifier: string | null): Pr
 /** Result codes in the redirect back to the domain page (mail_cf=...). */
 export type MailCfCode = "done" | "partial" | "denied" | "expired" | "not_cloudflare" | "claim_failed" | "zone_not_found" | "zone_not_active" | "token_failed" | "records_failed" | "failed";
 
-export function mailPageUrl(base: string, companyId: string, code?: MailCfCode): string {
+export function mailPageUrl(base: string, company: { slug: string }, code?: MailCfCode): string {
   const q = new URLSearchParams({ app: MAIN_APP });
   if (code) q.set("mail_cf", code);
-  return `${base}/dashboard/${encodeURIComponent(companyId)}/domain?${q}`;
+  return base + companyPath(company, `domain?${q}`);
 }
 
 /** GET /api/domains/cloudflare/mail-start?company= (the owner and the plan
@@ -828,7 +831,8 @@ export async function startMailConnect(env: Env, userId: string, companyId: stri
 }
 
 async function mailCallback(env: Env, url: URL, st: StateRow, userId: string): Promise<string> {
-  const back = (code: MailCfCode) => mailPageUrl(origin(env), st.company_id, code);
+  const company = { slug: await companySlug(env.DB, st.company_id) };
+  const back = (code: MailCfCode) => mailPageUrl(origin(env), company, code);
   if (url.searchParams.get("error")) return back("denied");
   const code = url.searchParams.get("code") || "";
   if (!code || code.length > 2048) return back("failed");

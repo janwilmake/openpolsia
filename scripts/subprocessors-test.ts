@@ -415,10 +415,10 @@ await test("the switch on the company page: the owner and admins, not a member; 
   assert.ok(doFetches.includes("c1 /phone/changed"), "its apps' phone keys go");
   const audit = q(`SELECT actor_id, action, detail, via FROM company_audit WHERE company_id = 'c1' AND action = 'company.customerData'`);
   assert.deepEqual(audit.at(-1), { actor_id: "u2", action: "company.customerData", detail: "on", via: "page" });
-  const page = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text();
+  const page = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u1") } })).text();
   assert.ok(page.includes('id="customer-data"') && page.includes("This company holds customer data") && / checked onchange="customerData/.test(page));
   assert.ok(page.includes("Unipile") && page.includes("No AI confirmed yet"));
-  const memberPage = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u3") } })).text();
+  const memberPage = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u3") } })).text();
   assert.ok(!memberPage.includes('id="customer-data"'), "not for a member");
   assert.equal((await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u2"), { on: "yes" }))).status, 400);
 });
@@ -476,7 +476,7 @@ await test("admins see who confirmed, and when; a member doesn't", async () => {
   const m = await tool(owner.token, "members", { company: "acme" });
   assert.equal(m.isError, false, JSON.stringify(m.data));
   assert.deepEqual(m.data.customerData.aiConfirmed.map((a: any) => [a.email, a.app]), [["owner@example.com", "Claude"]]);
-  const page = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u2") } })).text();
+  const page = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u2") } })).text();
   assert.ok(page.includes("owner@example.com") && page.includes("Claude"));
 });
 

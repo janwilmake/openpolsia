@@ -11,6 +11,7 @@ import type { Auth } from "./auth";
 import { autoConnectFor, autoConnectOn, letBackIn, turnOffTrust } from "./claude-org";
 import { INBOX_PATH } from "./confirmations";
 import { companyWithRole } from "./members";
+import { companyPath } from "./company-path";
 import type { Env } from "./types";
 import { askAutoConnect } from "../mcp/mcp-members";
 import { CONSENT_HEADERS, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
@@ -22,6 +23,7 @@ export async function handleAutoConnectPage(request: Request, env: Env, url: URL
   const m = url.pathname.match(PATH);
   if (!m) return null;
   const to = (href: string) => new Response(null, { status: 303, headers: { Location: href, "Cache-Control": "no-store" } });
+  // (by its id until the company is read: that address answers with a 301 to its slug's, company-path.ts)
   const back = { href: `/dashboard/${m[1]}`, label: "Back" };
   const page = (title: string, text: string, status = 400) => new Response(deleteMessagePageHTML(title, text, back), { status, headers: CONSENT_HEADERS });
   if (request.method !== "POST") return page("Not here", "Use the buttons on the company's page.", 405);
@@ -33,8 +35,9 @@ export async function handleAutoConnectPage(request: Request, env: Env, url: URL
   try {
     id = decodeURIComponent(m[1]);
   } catch {}
-  const c = await companyWithRole<{ id: string; name: string }>(env.DB, id, session.user.id, "admin", "c.id, c.name");
+  const c = await companyWithRole<{ id: string; name: string; slug: string }>(env.DB, id, session.user.id, "admin", "c.id, c.name, c.slug");
   if (!c) return page("Not yours", "Only the company's owner and admins change this.", 404);
+  back.href = companyPath(c);
   const form = new URLSearchParams((await request.text().catch(() => "")).slice(0, 2000));
   const by = { id: session.user.id, email: session.user.email, via: "page" };
   if (form.get("managed") === "off") {

@@ -20,13 +20,14 @@
 //   POST   /api/domains/cloudflare/retry                {state} -> {result, state?} (Try again, same token)
 //   GET    /api/domains/cloudflare/mail-start?company=  the email records (mail-domain.ts)
 //   GET    /api/domains/cloudflare/mail-claim?company=&domain=&local=  prove the domain, take over an unverified claim
-//   GET    /dashboard/:id/domain?app=                   the domain page (domainPage, called by worker.ts)
+//   GET    /dashboard/:slug/domain?app=                   the domain page (domainPage, called by worker.ts)
 // Public (no login; shows only the steps):
 //   GET    /domain-steps/:token, /domain-steps/:token/check
 // :env is "production" or "preview".
 
 import { noStoreJson as json, type Env, type Company } from "../../platform/types";
 import { companyWithRole } from "../../platform/members";
+import { companyPath } from "../../platform/company-path";
 import { type createAuth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { companyPassesGate } from "../../platform/plan";
@@ -245,8 +246,8 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
   }
   const available = cloudflareConnectAvailable(env);
   // Back to the app's domain page with the result (the dashboard without a company)
-  const back = (id?: string, code: CfResultCode = "failed", app = "site", domainEnv: DomainEnv = "production") =>
-    Response.redirect(id ? domainPageUrl(url.origin, id, app, domainEnv, code) : `${url.origin}/dashboard?${new URLSearchParams({ domain_cf: code })}`, 302);
+  const back = (company?: { slug: string }, code: CfResultCode = "failed", app = "site", domainEnv: DomainEnv = "production") =>
+    Response.redirect(company ? domainPageUrl(url.origin, company, app, domainEnv, code) : `${url.origin}/dashboard?${new URLSearchParams({ domain_cf: code })}`, 302);
 
   if (p === "/api/domains/cloudflare/start" && request.method === "GET") {
     const companyId = url.searchParams.get("company") || "";
@@ -255,40 +256,40 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!app || !domainEnv) return back();
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, companyId, session.user.id, "admin");
     if (!company) return back();
-    if (!available) return back(company.id, "failed", app, domainEnv);
+    if (!available) return back(company, "failed", app, domainEnv);
     // From the "*" panel (zone=): start from "*" itself, so only its record
     // is made and no address of the app is touched
     const zone = url.searchParams.get("zone") || "";
     const w = zone ? await getWildcard(env.DB, zone, company.id) : null;
-    if (zone && !w) return back(company.id, "expired", app, domainEnv);
+    if (zone && !w) return back(company, "expired", app, domainEnv);
     const host = url.searchParams.get("host");
     const row = w
       ? { company_id: company.id, app_name: app, env: domainEnv, hostname: wildcardName(w.zone), zone: w.zone }
       : host
         ? await appDomainByHostname(env.DB, company.id, app, domainEnv, host)
         : await getAppDomain(env.DB, company.id, app, domainEnv);
-    if (!row) return back(company.id, "expired", app, domainEnv);
+    if (!row) return back(company, "expired", app, domainEnv);
     // Only for domains whose nameservers are Cloudflare's (what the internet uses)
-    if (!(await usesCloudflare(row.zone || row.hostname))) return back(company.id, "not_cloudflare", app, domainEnv);
+    if (!(await usesCloudflare(row.zone || row.hostname))) return back(company, "not_cloudflare", app, domainEnv);
     return startConnect(env, session.user.id, row);
   }
   if (p === "/api/domains/cloudflare/mail-start" && request.method === "GET") {
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, url.searchParams.get("company") || "", session.user.id, "admin");
     if (!company) return back();
-    if (!available || !(await companyPassesGate(env, company.id, company.user_id))) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
+    if (!available || !(await companyPassesGate(env, company.id, company.user_id))) return Response.redirect(mailPageUrl(url.origin, company, "failed"), 302);
     const row = await getMailDomain(env.DB, company.id, url.searchParams.get("domain"));
-    if (!row || row.status === "failed" || !row.resend_domain_id) return Response.redirect(mailPageUrl(url.origin, company.id, "expired"), 302);
-    if (!(await usesCloudflare(row.domain))) return Response.redirect(mailPageUrl(url.origin, company.id, "not_cloudflare"), 302);
+    if (!row || row.status === "failed" || !row.resend_domain_id) return Response.redirect(mailPageUrl(url.origin, company, "expired"), 302);
+    if (!(await usesCloudflare(row.domain))) return Response.redirect(mailPageUrl(url.origin, company, "not_cloudflare"), 302);
     return startMailConnect(env, session.user.id, company.id, row.domain);
   }
   if (p === "/api/domains/cloudflare/mail-claim" && request.method === "GET") {
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, url.searchParams.get("company") || "", session.user.id, "admin");
     if (!company) return back();
-    if (!available || !(await companyPassesGate(env, company.id, company.user_id))) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
+    if (!available || !(await companyPassesGate(env, company.id, company.user_id))) return Response.redirect(mailPageUrl(url.origin, company, "failed"), 302);
     const d = await cleanMailDomain(url.searchParams.get("domain"));
     const lp = cleanLocalPart(url.searchParams.get("local"));
-    if ("error" in d || "error" in lp) return Response.redirect(mailPageUrl(url.origin, company.id, "claim_failed"), 302);
-    if (!(await usesCloudflare(d.domain))) return Response.redirect(mailPageUrl(url.origin, company.id, "not_cloudflare"), 302);
+    if ("error" in d || "error" in lp) return Response.redirect(mailPageUrl(url.origin, company, "claim_failed"), 302);
+    if (!(await usesCloudflare(d.domain))) return Response.redirect(mailPageUrl(url.origin, company, "not_cloudflare"), 302);
     return startMailConnect(env, session.user.id, company.id, d.domain, { claim: { localPart: lp.localPart } });
   }
   if (p === "/api/domains/cloudflare/callback" && request.method === "GET") {
@@ -317,13 +318,13 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
   return json({ error: "Not found" }, 404);
 }
 
-/** GET /dashboard/:id/domain?app=<name>: the domain page of one app (the
+/** GET /dashboard/:slug/domain?app=<name>: the domain page of one app (the
  *  whole setup: connect, steps, Connect with Cloudflare, preview address,
  *  share, remove). The caller (worker.ts) has checked the session and that
  *  the company is this founder's. Unknown app: back to the dashboard. */
 export async function domainPage(env: Env, url: URL, user: { id: string; email?: string | null; name?: string | null }, company: Company): Promise<Response> {
   const app = cleanAppName(url.searchParams.get("app"));
-  const dashboard = Response.redirect(`${url.origin}/dashboard/${encodeURIComponent(company.id)}`, 302);
+  const dashboard = Response.redirect(url.origin + companyPath(company), 302);
   if (!app) return dashboard;
   const list = (await companyDo(env, company.id)
     .fetch(new Request("https://do/apps"))
@@ -374,7 +375,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     });
   }
   const html = domainPageHTML({
-    company: { id: company.id, name: company.name },
+    company: { id: company.id, name: company.name, slug: company.slug },
     app,
     cloudflare: cloudflareConnectAvailable(env),
     // The main addresses in the panels; the app's other addresses listed

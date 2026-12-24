@@ -23,6 +23,7 @@ import { pricingV3BillingOn } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, TRANSFERRING_OUT, connectBought, getReg, nextRenewalPriceCents, regView, transferringOut, type DnsRow, type RegRow } from "./domain-sales";
 import { registrarOf } from "./openprovider";
+import { companyPath, companySlug } from "../../platform/company-path";
 import { setAutoRenew } from "./registrar";
 import { FOUNDER_ROW, TWIN_SQL, promotePrimary, twinHostname } from "./domains";
 import { ADDED_BY_APP } from "./hostname";
@@ -33,8 +34,8 @@ const DAY = 86_400_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : null);
 
-export function domainsPageUrl(origin: string, companyId: string): string {
-  return `${origin.replace(/\/$/, "")}/dashboard/${encodeURIComponent(companyId)}/domains`;
+export function domainsPageUrl(origin: string, company: { slug: string }): string {
+  return origin.replace(/\/$/, "") + companyPath(company, "domains");
 }
 
 /** Whose a domain is: its company's owner's; once the company is deleted,
@@ -165,7 +166,7 @@ export async function listOwnerDomains(env: Env, userId: string, origin: string,
       ...(r.imported_at ? { imported: day(r.imported_at) } : {}),
       apps: apps.length ? apps.map((a) => `${a.hostname} -> ${a.app}${a.env === "preview" ? " (preview)" : ""}`) : [],
       ...(v.transferOut ? { transferOut: v.transferOut } : {}),
-      ...(r.co_slug && !chatgpt ? { page: domainsPageUrl(origin, r.company_id) } : {})
+      ...(r.co_slug && !chatgpt ? { page: domainsPageUrl(origin, { slug: r.co_slug }) } : {})
     });
   }
   return out;
@@ -176,7 +177,8 @@ export type ManageResult = { ok: true; [k: string]: unknown } | { ok: false; err
 /** Auto-renew on or off at Cloudflare, and on the row. */
 export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, origin: string, now = Date.now()): Promise<ManageResult> {
   if (row.state !== "registered") return { ok: false, error: `${row.domain} isn't registered yet (${row.state}).` };
-  const page = domainsPageUrl(origin, row.company_id);
+  // (only in a refusal: its slug read then, company-path.ts)
+  const page = async () => domainsPageUrl(origin, { slug: await companySlug(env.DB, row.company_id) });
   const exp = row.expires_at;
   const paid = !!exp && row.renewal_paid_for === exp;
   if (!on) {
@@ -185,11 +187,11 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
     if (transferringOut(row, now)) return { ok: false, error: TRANSFERRING_OUT };
     if (exp && Date.parse(exp) <= now) return { ok: false, error: `${row.domain} ended on ${day(exp)}: reply to one of our emails to get it back.` };
     if (!row.sandbox) {
-      if (exp && row.renewal_failed_for === exp && !paid) return { ok: false, error: `This year's renewal charge failed: pay it on the domains page (it turns auto-renew on again).`, payUrl: `${page}?renew=${encodeURIComponent(row.domain)}` };
+      if (exp && row.renewal_failed_for === exp && !paid) return { ok: false, error: `This year's renewal charge failed: pay it on the domains page (it turns auto-renew on again).`, payUrl: `${await page()}?renew=${encodeURIComponent(row.domain)}` };
       // No card per domain (pricing v3): the owner's wallet pays the renewal
       // Too late for the automatic charge: by hand on the page (that turns it on)
       if (exp && !paid && Date.parse(exp) - now <= DOMAIN_SALES.autoRenewOffDays * DAY) {
-        return { ok: false, error: `${row.domain} ends ${day(exp)}: too close for the automatic charge. Pay the renewal on the domains page; that turns auto-renew on.`, payUrl: `${page}?renew=${encodeURIComponent(row.domain)}` };
+        return { ok: false, error: `${row.domain} ends ${day(exp)}: too close for the automatic charge. Pay the renewal on the domains page; that turns auto-renew on.`, payUrl: `${await page()}?renew=${encodeURIComponent(row.domain)}` };
       }
     }
   }
