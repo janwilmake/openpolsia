@@ -285,6 +285,11 @@ interface JobState {
   /** Small ones that turned out larger (or whose copy didn't match): copied
    *  alone, page by page (rowids) */
   alone?: number[];
+  /** Objects written during their background copy in this round (rowids):
+   *  not copied again before the round's check (scan), so one the app
+   *  writes all the time ends in the freeze instead of being copied again
+   *  forever while it runs */
+  tried?: { round: number; rids: number[] } | null;
 }
 
 interface JobRow {
@@ -1223,15 +1228,33 @@ class Run {
 
   // ----- objects: one at a time, a page at a time -----
 
-  private nextObject(statuses: string[]): any {
-    return [...this.d.sql.exec(`SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND status IN (${statuses.map(() => "?").join(", ")}) ORDER BY rowid LIMIT 1`, this.r.id, ...statuses)][0];
+  private nextObject(statuses: string[], skip: number[] = []): any {
+    return [
+      ...this.d.sql.exec(
+        `SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND status IN (${statuses.map(() => "?").join(", ")}) AND rowid NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT 1`,
+        this.r.id,
+        ...statuses,
+        JSON.stringify(skip)
+      )
+    ][0];
+  }
+
+  /** The ones written during their background copy in this round */
+  private triedThisRound(): number[] {
+    const t = this.state.tried;
+    return t && t.round === this.state.round ? t.rids : [];
+  }
+
+  /** Written during its background copy: left for the round's check */
+  private triedNow(rid: number): void {
+    this.state.tried = { round: this.state.round, rids: [...new Set([...this.triedThisRound(), rid])] };
   }
 
   private async objectsPass(): Promise<boolean> {
     const s = this.state;
     if (!s.cur) {
       if (await this.copySmall(false)) return true;
-      const o = this.nextObject(["todo", "dirty"]);
+      const o = this.nextObject(["todo", "dirty"], this.triedThisRound());
       if (!o) {
         s.phase = "scan";
         s.scan = 0;
@@ -1322,6 +1345,7 @@ class Run {
         if (s.tries > MOVE_JOB_LIMITS.frozenTries) throw new Error(`${c.cls} "${c.name}" (${c.env}) was written while read-only, ${s.tries - 1} times.`);
       }
       sql.exec("UPDATE app_move_job_object SET status = 'dirty' WHERE job = ? AND rowid = ?", this.r.id, c.rid);
+      if (!c.frozen) this.triedNow(c.rid);
     } else {
       const differ = countsDiffer(counts, finished);
       if (differ) {
@@ -1351,7 +1375,8 @@ class Run {
   private async copySmall(frozen: boolean): Promise<boolean> {
     const L = MOVE_JOB_LIMITS;
     if (L.parallel <= 1 || !this.left()) return false;
-    const alone = this.state.alone ?? [];
+    // (In the background: not the ones written during their copy this round)
+    const alone = [...(this.state.alone ?? []), ...(frozen ? [] : this.triedThisRound())];
     const list = [
       ...this.d.sql.exec(
         `SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND status IN ('todo', 'dirty') AND bytes <= ? AND rowid NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT ?`,
@@ -1414,6 +1439,7 @@ class Run {
         if (s.tries > L.frozenTries) throw new Error(`${object.cls} "${object.name}" (${object.env}) was written while read-only, ${s.tries - 1} times.`);
       }
       sql.exec("UPDATE app_move_job_object SET status = 'dirty' WHERE job = ? AND rowid = ?", this.r.id, rid);
+      if (!frozen) this.triedNow(rid);
       return;
     }
     // Unwritten, yet another copy: alone, from its start (a few times)

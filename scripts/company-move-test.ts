@@ -2150,6 +2150,35 @@ await smallJobTest("a background move cut off after its domains switched, before
   assert.equal(([...c2.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any).disabled_by, null);
 });
 
+await smallJobTest("an object the app writes during each of its background copies (a visits table on every request): not copied again and again while it runs; the next round, then the freeze copies it; the job ends with every row (24 Dec: one copied over and over for an hour)", async (w) => {
+  const { c2 } = w.companies;
+  assert.deepEqual((await w.req("c1", "big", "/fill?n=30&t=a")).json, { ok: true });
+  // Each page of the main object put there: a visit writes to it meanwhile (read-only in the freeze)
+  let writes = 0;
+  let copies = 0;
+  w.stubs.set("inObject", async (id, a) => {
+    if (a.object.cls === "App" && a.body?.phase === "begin") copies++;
+    if (a.object.cls === "App" && a.body?.phase === "rows") {
+      const r = await w.req("c1", "big", `/fill?n=1&t=v${writes}`);
+      if (r.json?.ok) writes++;
+    }
+    return realStep(w, id, "inObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job, phases } = await runJob(w, { max: 600 });
+  assert.equal(job.status, "done", job.last_error);
+  // Its background rounds only, then the freeze
+  assert.ok(phases.filter((x) => x === "objects").length <= MOVE_JOB_LIMITS.rounds, phases.join(" "));
+  assert.ok(phases.includes("verify"), phases.join(" "));
+  // Copied once a round in the background, and again under the freeze (not dozens of times)
+  assert.ok(copies <= MOVE_JOB_LIMITS.rounds + 3, `copied ${copies} times`);
+  assert.ok(writes > 0);
+  // There: every row, those written during its copies too
+  const there = (await w.req("c2", "big", "/all?n=0")).json;
+  assert.equal(there.big.n, 30 + writes, JSON.stringify(there));
+  assert.equal(([...c2.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any).disabled_by, null);
+});
+
 await smallJobTest("a background move writes only to its own copy in the target: another app of the name there (another move's) is refused, untouched", async (w) => {
   const { c2 } = w.companies;
   MOVE_JOB_LIMITS.checkMs = 3_600_000;
