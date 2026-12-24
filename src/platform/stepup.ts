@@ -367,7 +367,8 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     // What this check is for: a confirmation of theirs by its title, their passkeys, the chat switch
     const only = both || next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : next.startsWith("/get-paid") ? FOR_OWNER_ACCOUNT : "";
     const id = url.searchParams.get("for") || "";
-    const row = CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
+    // (never with both: its check is for the passkeys only, whatever ?for= says)
+    const row = !both && CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
     // On openpolsia.com: their passkeys of this site only (from before, or a browser without related
     // origins), offered next to both sites' one; and firmkit.ai, where a failed try can go on
     const ready = keys.filter((k) => k.ready_at <= now);

@@ -2932,14 +2932,28 @@ await test("Confirm asks for the passkey right there: the page's script checks f
   const inbox = await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text();
   assert.ok(scriptOf(inbox)![2].includes(`purpose=null,verify="/approvals/verify?next=%2Fapprovals",marked=true`));
   assert.ok(inbox.includes(`<form method="post" action="/approvals/cf_inplaceinplacein" data-passkey>`));
+  // ... and under it what one tap opens: the general window
+  assert.ok(inbox.includes(`<p class="foot"><span class="muted">Approves for 10 minutes</span> · <a href="/approvals/cf_inplaceinplacein">Details</a></p>`));
   // Nothing in place where the passkey can't be used here: firmkit.ai still sends them to openpolsia.com
   const there = await (await call(`${AI}/approvals/${yan}`, { headers: { cookie } })).text();
   assert.ok(there.includes(`Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${yan}">approve there</a>`));
   assert.equal(scriptOf(there), null);
+  // The "both sites" page with ?for= of a confirmation (an AI that opened it): its check is for the passkeys only, never that one
+  const forged = await (await call(`${ORIGIN}/approvals/verify?next=%2Fapprovals%2Fpasskeys&both=1&for=${yan}`, { headers: { cookie } })).text();
+  assert.match(scriptOf(forged)![2], /purpose="passkeys",site=null,mode="both"/);
+  assert.ok(!forged.includes(yan) && !forged.includes("yan@example.com"), "nothing of that confirmation on it");
+  const fo = await (await op("auth/options", { purpose: "passkeys", local: false })).json();
+  const fv = await op("auth/verify", { challengeId: fo.challengeId, response: old.get(fo.options) });
+  assert.equal(fv.status, 200);
+  const forgedCheck = `${cookie}; ${(fv.headers.get("set-cookie") || "").split(";")[0]}`;
+  const asReq = (c: string) => new Request(ORIGIN, { headers: { cookie: c } });
+  assert.deepEqual([await hasStepup(asReq(forgedCheck), env, "u1", { purpose: "passkeys" }), await hasStepup(asReq(forgedCheck), env, "u1", { purpose: yan }), await hasStepup(asReq(forgedCheck), env, "u1")], [true, false, false]);
   // The server as before: the POST without a check goes to the verify page, nothing used up
   const post = (c: string) => call(`${ORIGIN}/approvals/${yan}`, { method: "POST", headers: sameSite(c), body: `decision=approve&seen=${/name="seen" value="([a-f0-9]{64})"/.exec(page)![1]}` });
-  const no = await post(cookie);
-  assert.deepEqual([no.status, no.headers.get("location")], [303, toCheck(yan)]);
+  for (const c of [cookie, forgedCheck]) {
+    const no = await post(c);
+    assert.deepEqual([no.status, no.headers.get("location")], [303, toCheck(yan)]);
+  }
   // ... a general check isn't this one's either
   const general = await (async () => {
     const o = await (await op("auth/options")).json();
@@ -2959,6 +2973,7 @@ await test("Confirm asks for the passkey right there: the page's script checks f
   const ready = await call(`${ORIGIN}/approvals/${yan}`, { headers: { cookie: checked } });
   const readyHtml = await ready.text();
   assert.doesNotMatch(readyHtml, /class="box stepup"|Verify it's you/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/approvals`, { headers: { cookie: general } })).text(), /Approves for 10 minutes/, "a check already: no line");
   mails.length = 0;
   const yes = await post(checked);
   assert.deepEqual([yes.status, yes.headers.get("location")], [303, `/approvals?done=${yan}`]);
