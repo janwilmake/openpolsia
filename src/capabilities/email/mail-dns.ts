@@ -56,6 +56,8 @@ import type { Env } from "../../platform/types";
 import { CNAME_TARGET } from "../domains/domain-guide";
 import { NEW_DOMAIN_QUIET_MS, doh, registeredAt } from "../domains/domain-dns";
 import { edgeAccount, zoneOwner } from "../domains/domain-catchall";
+import { cfRequest } from "../domains/cf-api";
+import { addRecord, deleteRecord, patchRecord, recordsNamed, type ZoneCall } from "../domains/zone-records";
 import { getMailDomain, isReceivingRecord, storedRecords, txtContent, type MailDomainRow, type MailRecord } from "./mail-domain";
 
 /** One record of the zone (Cloudflare's API, or public DNS without ids). */
@@ -409,7 +411,6 @@ export async function knownRegisteredAt(db: D1Database, domain: string, lookUp =
 
 // ---------- Reading and writing ----------
 
-const CF = "https://api.cloudflare.com/client/v4";
 type CfOut<T> = { ok: true; result: T } | { ok: false; status: number; error: string };
 
 /** Subrequests used (a cron run stops at its budget) */
@@ -419,20 +420,13 @@ export interface Spent {
 
 async function cf<T>(token: string, method: string, path: string, body: unknown, spent: Spent): Promise<CfOut<T>> {
   spent.n++;
-  try {
-    const res = await fetch(CF + path, {
-      method,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000)
-    });
-    const j = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { message?: string }[] } | null;
-    if (!res.ok || !j?.success) return { ok: false, status: res.status, error: String(j?.errors?.[0]?.message || res.status).slice(0, 200) };
-    return { ok: true, result: j.result as T };
-  } catch {
-    return { ok: false, status: 0, error: "Cloudflare didn't answer" };
-  }
+  const r = await cfRequest<T>(token, method, path, body, { timeoutMs: 15_000 });
+  if (!r.reached) return { ok: false, status: 0, error: "Cloudflare didn't answer" };
+  if (!r.ok) return { ok: false, status: r.status, error: String(r.data?.errors?.[0]?.message || r.status).slice(0, 200) };
+  return { ok: true, result: r.data!.result as T };
 }
+/** One token's call with its count, for zone-records.ts */
+const counted = <T>(token: string, spent: Spent): ZoneCall<CfOut<T>> => (method, path, body) => cf<T>(token, method, path, body, spent);
 
 const NAMES = (d: string) => [d, `www.${d}`, `_dmarc.${d}`];
 
@@ -440,7 +434,7 @@ const NAMES = (d: string) => [d, `www.${d}`, `_dmarc.${d}`];
 async function zoneRecords(token: string, zoneId: string, d: string, spent: Spent): Promise<ZoneRecord[] | null> {
   const out: ZoneRecord[] = [];
   for (const name of NAMES(d)) {
-    const r = await cf<{ id: string; type: string; name: string; content: string; priority?: number }[]>(token, "GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(name)}&per_page=100`, undefined, spent);
+    const r = await recordsNamed(counted<{ id: string; type: string; name: string; content: string; priority?: number }[]>(token, spent), zoneId, name, 100);
     if (!r.ok) return null;
     for (const x of r.result) out.push({ id: x.id, type: String(x.type), name: String(x.name), content: String(x.content), ...(typeof x.priority === "number" ? { priority: x.priority } : {}) });
   }
@@ -559,7 +553,8 @@ export async function applyMailDns(
     const fixed: string[] = [];
     const failed: string[] = [];
     if (fromCf && plan.fixes.length) {
-      const zid = encodeURIComponent(zoneId!);
+      const zid = zoneId!;
+      const call = counted<unknown>(acct!.token, spent);
       const stopped = new Set<string>();
       for (const x of plan.fixes) {
         if (stopped.has(x.group) || stopped.has("all")) continue;
@@ -571,11 +566,11 @@ export async function applyMailDns(
         const body = { type: x.type, name: x.name, content: x.content, ttl: 1, comment: x.group === "dmarc" ? DMARC_COMMENT : `${OUR_COMMENT} mail` };
         const r: CfOut<unknown> =
           x.op === "create"
-            ? await cf(acct!.token, "POST", `/zones/${zid}/dns_records`, body, spent)
+            ? await addRecord(call, zid, body)
             : x.id && x.op === "update"
-              ? await cf(acct!.token, "PATCH", `/zones/${zid}/dns_records/${encodeURIComponent(x.id)}`, body, spent)
+              ? await patchRecord(call, zid, x.id, body)
               : x.id
-                ? await cf(acct!.token, "DELETE", `/zones/${zid}/dns_records/${encodeURIComponent(x.id)}`, undefined, spent)
+                ? await deleteRecord(call, zid, x.id)
                 : { ok: false, status: 0, error: "no record id" };
         const line = `${x.op} ${x.type} ${x.name}${x.op === "delete" ? "" : ` ${x.content}`} (${x.why})`;
         if (r.ok) {

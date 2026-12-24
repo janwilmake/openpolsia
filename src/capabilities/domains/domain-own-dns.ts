@@ -22,6 +22,7 @@
 import { getDomain } from "tldts";
 import type { Env } from "../../platform/types";
 import { edgeAccount, edgeCall, edgeZone, getCatchall, zoneOwner, type DnsRec } from "./domain-catchall";
+import { addRecord, recordsNamed } from "./zone-records";
 import { CNAME_TARGET, type ProviderKey } from "./domain-guide";
 import type { CustomDomainRow } from "./domains";
 
@@ -45,7 +46,7 @@ type Row = Pick<CustomDomainRow, "hostname" | "company_id"> & { zone?: string | 
 /** The zone here of a row's address, or null: not this company's, not in
  *  use, gone from the account, or the name is run by other nameservers
  *  below it (its zone in DNS is another one). "failed": we couldn't tell. */
-async function zoneHere(env: Env, row: Row): Promise<{ host: string; zone: string; path: string; call: <T>(method: string, path: string, body?: unknown) => ReturnType<typeof edgeCall<T>> } | { failed: OwnDns } | null> {
+async function zoneHere(env: Env, row: Row): Promise<{ host: string; zone: string; zoneId: string; call: <T>(method: string, path: string, body?: unknown) => ReturnType<typeof edgeCall<T>> } | { failed: OwnDns } | null> {
   const host = clean(row.hostname);
   const zone = getDomain(host, { allowPrivateDomains: true });
   if (!zone || (row.zone && clean(row.zone) !== zone)) return null;
@@ -61,7 +62,7 @@ async function zoneHere(env: Env, row: Row): Promise<{ host: string; zone: strin
     const found = await edgeZone(owner.account, acct, zone);
     return found.ok && found.result?.id !== owner.zoneId ? null : { failed: { hostname: host, zone, state: "failed" } };
   }
-  return now.result.status === "active" ? { host, zone, path, call } : null;
+  return now.result.status === "active" ? { host, zone, zoneId: owner.zoneId, call } : null;
 }
 
 /** The record of an address, read only. null: its DNS isn't here. */
@@ -70,7 +71,7 @@ export async function ownDns(env: Env, row: Row): Promise<OwnDns | null> {
   if (!z) return null;
   if ("failed" in z) return z.failed;
   const base = { hostname: z.host, zone: z.zone };
-  const list = await z.call<DnsRec[]>("GET", `${z.path}/dns_records?name=${encodeURIComponent(z.host)}&per_page=100`);
+  const list = await recordsNamed(z.call<DnsRec[]>, z.zoneId, z.host, 100);
   if (!list.ok) return { ...base, state: "failed" };
   const all = (list.result || []).filter((r) => clean(r.name) === z.host);
   if (all.some((r) => r.type === "CNAME" && clean(r.content) === CNAME_TARGET)) return { ...base, state: "there" };
@@ -105,7 +106,7 @@ export async function makeOwnRecord(env: Env, row: Row & Pick<CustomDomainRow, "
   const z = await zoneHere(env, row);
   if (!z) return null;
   if ("failed" in z) return z.failed;
-  const made = await z.call<DnsRec>("POST", `${z.path}/dns_records`, { type: "CNAME", name: z.host, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
+  const made = await addRecord(z.call<DnsRec>, z.zoneId, { type: "CNAME", name: z.host, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
   return made.ok ? { hostname: z.host, zone: z.zone, state: "made" } : { hostname: z.host, zone: z.zone, state: "failed", why: made.error };
 }
 

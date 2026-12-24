@@ -57,8 +57,10 @@ import {
   setAutoRenew,
   sourceCall,
   zoneFor,
+  type CfAnswer,
   type DnsRecord
 } from "./registrar";
+import { listAllRecords } from "./zone-records";
 import { MAIN_APP } from "./domain-setup";
 import { getCatchall, handleCatchallAdmin } from "./domain-catchall";
 import { CNAME_TARGET } from "./domain-guide";
@@ -403,14 +405,9 @@ async function sourceRecords(token: string, domain: string): Promise<{ ok: true;
   if (!z.ok) return { ok: false, error: `The source token can't list zones (${z.status}): it needs Zone Read and DNS Read on the source account`, status: 400 };
   const zone = (z.result || []).find((x) => String(x.name).toLowerCase() === domain);
   if (!zone) return { ok: false, error: `No zone ${domain} in the source token's account`, status: 404 };
-  const records: DnsRecord[] = [];
-  for (let page = 1; page <= 50; page++) {
-    const r = await sourceCall<DnsRecord[]>(token, `/zones/${encodeURIComponent(zone.id)}/dns_records?per_page=100&page=${page}`);
-    if (!r.ok) return { ok: false, error: `The source token can't read the records (${r.status}): it needs DNS Read`, status: 400 };
-    records.push(...(r.result || []));
-    if (!r.info?.total_pages || page >= r.info.total_pages || !(r.result || []).length) break;
-  }
-  return { ok: true, zoneId: zone.id, records };
+  const r = await listAllRecords<DnsRecord, CfAnswer<DnsRecord[]>>((_method, path) => sourceCall<DnsRecord[]>(token, path), zone.id);
+  if (!r.ok) return { ok: false, error: `The source token can't read the records (${r.refused.status}): it needs DNS Read`, status: 400 };
+  return { ok: true, zoneId: zone.id, records: r.records };
 }
 
 /** The source zone's records against the registrar account's zone of the

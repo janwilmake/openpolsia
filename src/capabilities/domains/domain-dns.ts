@@ -17,6 +17,8 @@ interface DohAnswer {
   name: string;
   type: number;
   data: string;
+  /** Seconds, when the resolver gave it */
+  ttl?: number;
 }
 interface DohResult {
   status: number;
@@ -49,21 +51,23 @@ export async function registeredAt(domain: string): Promise<string | null> {
   }
 }
 
-/** One DNS question. null when the resolver can't be reached. */
-export async function doh(name: string, type: keyof typeof TYPES, resolver: keyof typeof RESOLVERS = "cf"): Promise<DohResult | null> {
+/** One DNS question. null when the resolver can't be reached (or not
+ *  within timeoutMs). */
+export async function doh(name: string, type: keyof typeof TYPES, resolver: keyof typeof RESOLVERS = "cf", o: { timeoutMs?: number } = {}): Promise<DohResult | null> {
   try {
     const res = await fetch(`${RESOLVERS[resolver]}?name=${encodeURIComponent(name)}&type=${type}`, {
       headers: { accept: "application/dns-json" },
+      ...(o.timeoutMs ? { signal: AbortSignal.timeout(o.timeoutMs) } : {}),
     });
     if (!res.ok) return null;
-    const j = (await res.json()) as { Status?: number; AD?: boolean; Answer?: { name?: string; type?: number; data?: string }[] };
+    const j = (await res.json()) as { Status?: number; AD?: boolean; Answer?: { name?: string; type?: number; data?: string; TTL?: number }[] };
     return {
       status: typeof j.Status === "number" ? j.Status : 2,
       ad: !!j.AD,
       answers: (j.Answer || [])
         .filter((a) => typeof a.name === "string" && typeof a.type === "number" && typeof a.data === "string")
         .slice(0, 50)
-        .map((a) => ({ name: clean(a.name!), type: a.type!, data: String(a.data).slice(0, 300) })),
+        .map((a) => ({ name: clean(a.name!), type: a.type!, data: String(a.data).slice(0, 300), ...(typeof a.TTL === "number" ? { ttl: a.TTL } : {}) })),
     };
   } catch (e) {
     console.log("doh lookup failed", type, String(e).slice(0, 80));
@@ -71,8 +75,10 @@ export async function doh(name: string, type: keyof typeof TYPES, resolver: keyo
   }
 }
 
-/** Public suffixes with two labels that are common for small businesses
- *  (a full public suffix list is too big for this; DNS decides the rest). */
+/** Public suffixes with two labels that are common for small businesses;
+ *  DNS decides the rest. Not tldts: this file is in the part every server
+ *  starts with (company-do.ts through mail-record.ts), and tldts would put
+ *  the whole Public Suffix List there (check:app-part refuses it). */
 const TWO_LABEL_SUFFIXES = new Set(
   (
     "co.uk org.uk me.uk ltd.uk plc.uk ac.uk gov.uk net.uk com.au net.au org.au co.nz org.nz net.nz co.za org.za " +
