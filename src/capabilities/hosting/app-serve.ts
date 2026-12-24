@@ -202,6 +202,10 @@ export interface AppTarget {
    *  (app-user-domains.ts): its DNS is that user's, so nobody signs in
    *  there (app-edge.ts usersDomainRequest, the broker refuses it) */
   usersDomain?: true;
+  /** The company's region, from its row (host-lookup.ts factsRegion): null
+   *  the default; missing: not known. Copies near visitors only with null
+   *  (app-copies.ts nearOn) */
+  region?: CompanyRegion | null;
 }
 
 /** The helper's sign-in cookies (app-runtime.ts AUTH_COOKIE and
@@ -543,15 +547,18 @@ export const FRONT_CRASHED = "x-openpolsia-crashed";
 export type ObjectsProps = Omit<HostSpec, "cls" | "name" | "capture" | "internal">;
 
 /** env.FILES (when files are set up) and the fetch gateway of one app
- *  environment. The props fix company, app, environment and plan; all four
- *  are part of the sandbox id, so a cached sandbox always has its own. */
+ *  environment. The props fix company, app, environment and plan (env.ASSETS
+ *  also the region); all are part of the sandbox id, so a cached sandbox
+ *  always has its own. */
 export function sandboxBindings(
   exports: SandboxExports | undefined,
   hasFiles: boolean,
-  p: { companyId: string; app: string; env: AppEnv; tier: Tier },
+  place: { companyId: string; app: string; env: AppEnv; tier: Tier; region: CompanyRegion | null | undefined },
   objects?: ObjectsProps,
   opts: { tail?: boolean; cpu?: SandboxCpu } = {}
 ): SandboxBindings {
+  // region: the company's, for env.ASSETS only (copies near visitors: app-copies.ts nearOn)
+  const { region, ...p } = place;
   if (!exports?.AppGateway) console.error("apps: AppGateway not in ctx.exports; app runs without network");
   const gateway = exports?.AppGateway ? exports.AppGateway({ props: { companyId: p.companyId, app: p.app, tier: p.tier, env: p.env } }) : null;
   const files: { FILES?: Fetcher; __OBJECTS?: Fetcher } = exports?.AppFiles && hasFiles ? { FILES: exports.AppFiles({ props: p }) } : {};
@@ -567,7 +574,7 @@ export function sandboxBindings(
     ...(exports?.AppMeet ? { MEET: () => exports.AppMeet!({ props: p }) } : {}),
     ...(exports?.AppCompany ? { COMPANY: () => exports.AppCompany!({ props: p }) } : {}),
     ...(exports?.AppCache ? { CACHE: () => exports.AppCache!({ props: { companyId: p.companyId, app: p.app, env: p.env } }) } : {}),
-    ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId, env: p.env } }) } : {})
+    ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId, env: p.env, region } }) } : {})
   };
   return { files, gateway, platform, ...(tails ? { tails } : {}) };
 }

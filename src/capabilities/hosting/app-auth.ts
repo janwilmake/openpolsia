@@ -60,6 +60,7 @@
 // it, the name and (Google only) the profile picture. We keep none of it: only the token's single-use id until it
 // expires, and the daily count per app.
 
+import { D1_READ_ONLY_MESSAGE, isReadOnlyDb } from "../../platform/db-read-only";
 import { holdsCustomerData, subprocessor } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
@@ -479,6 +480,8 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
   };
 
   if (u.pathname === "/link") {
+    // The platform's D1 read-only for a few minutes (db-read-only.ts): why, not "try again tomorrow"
+    if (isReadOnlyDb(env.DB)) return Response.json({ error: D1_READ_ONLY_MESSAGE }, { status: 503 });
     // The visitor: an IPv4 address, an IPv6 /64 (one connection gets a whole /64)
     const net = visitorNet(typeof j.ip === "string" ? j.ip.slice(0, 64) : "");
     const ipKey = b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(env.BETTER_AUTH_SECRET, "link-ip"), enc.encode(`${new Date().toISOString().slice(0, 10)}|${net}`))).slice(0, 12));

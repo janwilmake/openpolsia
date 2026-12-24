@@ -57,7 +57,7 @@
 // account and how that ends (POST whose=mine or company, kept on the link;
 // the last answer counts), and goes on to the network or the form. Anyone in
 // the company may connect their own; the company's takes an admin. A link
-// from the dashboard (account-socials.ts) is for no company: its
+// from /account (account-socials.ts) is for no company: its
 // company_id is the person's scope, and it has no connection behind it. One
 // from the step after an invite, which has that sentence above its buttons,
 // goes straight to the network.
@@ -786,7 +786,7 @@ async function storeAccount(
   // Connected: the post is the next step of the company's owner (and of whose
   // account it is), now and not at the hourly run
   ctx.waitUntil(refreshOwner(env, userOfScope(link.company_id) ? null : link.company_id, mine ? still.ownerId : null));
-  // From their dashboard: no company, no connection to log it with
+  // From their /account: no company, no connection to log it with
   if (userOfScope(link.company_id)) return { companyName: null, who: whoMine, again: saved.again, rest: SHARED_ENDS, key: saved.key };
   // The social inbox (META_INBOX): an Instagram account or Page subscribed to the webhook
   if (!mine && metaInboxOn(env) && (network === "instagram" || network === "facebook")) {

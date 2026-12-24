@@ -171,8 +171,12 @@ export function askedResource(given: string, issuer: string): { resource: string
 }
 /** A stored code's or token's resource: is it one of this issuer's? */
 const isOurResource = (resource: string, issuer: string) => MCP_PATHS.some((path) => resource === resourceOf(issuer, path));
-/** "https://firmkit.ai/mcp or https://firmkit.ai/claude/mcp", for the errors */
-const ourResources = (issuer: string) => MCP_PATHS.map((path) => resourceOf(issuer, path)).join(" or ");
+/** "https://firmkit.ai/mcp, https://firmkit.ai/claude/mcp or
+ *  https://firmkit.ai/mcp/latest", for the errors */
+const ourResources = (issuer: string) => {
+  const all = MCP_PATHS.map((path) => resourceOf(issuer, path));
+  return `${all.slice(0, -1).join(", ")} or ${all[all.length - 1]}`;
+};
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -585,7 +589,7 @@ export interface GrantListItem {
   lastUsedAt: string | null;
 }
 
-/** The user's active grants, newest first: the dashboard ("Connected
+/** The user's active grants, newest first: /account ("Connected
  *  agents") and listConnections (mcp-account.ts). */
 export async function listUserGrants(db: D1Database, userId: string): Promise<GrantListItem[]> {
   const { results } = await db
@@ -922,7 +926,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
       .bind(grantId, row.user_id, row.preset, row.client_id, row.client_name, new Date().toISOString(), MAX_GRANTS_PER_USER, cleanRef(row.ref))
       .first<{ id: string }>();
     if (!made && !(await db.prepare(`SELECT 1 AS x FROM "user" WHERE id = ?`).bind(row.user_id).first())) return oauthError("invalid_grant", "This account was deleted.");
-    if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/mcp in a browser) first.`);
+    if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/account#agents) first.`);
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
     // The Allow page's ticks (customer-data.ts), now for this grant
     await storeConsentTicks(db, grantId, row).catch((e) => console.error("attestations not stored", String(e).slice(0, 120)));
@@ -1111,7 +1115,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   // form may still send is ignored, as is an answer an Allow page from
   // before 16 December 2026 still carries: the AI asks it in the chat)
   if ((await activeGrantCount(env.DB, session.user.id)) >= MAX_GRANTS_PER_USER) {
-    return consentPage(env, session.user.id, r, { error: `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/mcp) first.` });
+    return consentPage(env, session.user.id, r, { error: `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/account#agents) first.` });
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   // Allow sits under "you accept our Terms": the

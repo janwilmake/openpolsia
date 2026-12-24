@@ -70,6 +70,7 @@
 import { isTeamCode } from "../../platform/domain-proof";
 import { resyncCatchallZone } from "./domain-catchall";
 import { pricingV3BillingOn } from "../../platform/pricing";
+import { companyPath, companySlug } from "../../platform/company-path";
 import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "../payments/agent-spend";
 import { notCharged } from "../payments/stripe-tax";
 import { invoiceCharge } from "../payments/invoice-charge";
@@ -557,7 +558,7 @@ export async function eligibility(env: Env, companyId: string): Promise<{ ok: tr
 /** checkDomain with a name: a domain bought here (its status), or whether
  *  it can be bought and our price, with the purchase page's link. */
 export async function checkNameForAi(env: Env, o: { companyId: string; name: unknown; years?: number; origin: string; chatgpt?: boolean }) {
-  const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
+  const page = pageUrl(env, { slug: await companySlug(env.DB, o.companyId) }, o.origin);
   const raw = String(o.name ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "");
   const mine = raw ? await companyReg(env.DB, o.companyId, raw) : null;
   if (mine) {
@@ -828,7 +829,7 @@ export async function startPurchase(
   const most = maxYears(c.domain);
   if (!Number.isInteger(years) || years < 1 || years > most) return { ok: false, error: most === 1 ? `A ${endingOf(c.domain)?.ending} domain is bought for 1 year; it renews every year.` : `Years: 1 to ${most}.` };
   if (o.form.agree !== "1") return { ok: false, error: "Tick the box to accept the registration agreement." };
-  const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
+  const page = pageUrl(env, { slug: await companySlug(env.DB, o.companyId) }, o.origin);
   const doneUrl = (id: string, done = "paid") => `${page}?done=${done}&purchase=${encodeURIComponent(id)}`;
   // The founder's own click on our page: not while Stripe Tax is on (the
   // total would differ from the button). Their agent: also with Stripe Tax,
@@ -1097,7 +1098,7 @@ export async function agentBuyDomain(
   if ("error" in name) return { error: name.error };
   const no = await notSold(env, name.domain, o.userEmail, "OpenPolsia");
   if (no) return { error: `${name.domain} can't be bought: ${no}.` };
-  if (atOpenprovider(name.domain)) return { bought: false, url: `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains?buy=${encodeURIComponent(name.domain)}`, why: `A ${endingOf(name.domain)?.ending} domain is bought on its page: the founder accepts the registry's terms there.`, note: "Nothing was charged. Give the founder this link." };
+  if (atOpenprovider(name.domain)) return { bought: false, url: `${pageUrl(env, { slug: await companySlug(env.DB, o.companyId) }, o.origin)}?buy=${encodeURIComponent(name.domain)}`, why: `A ${endingOf(name.domain)?.ending} domain is bought on its page: the founder accepts the registry's terms there.`, note: "Nothing was charged. Give the founder this link." };
   if (!(await completeIdentity(env.DB, o.companyId))) return { error: "The company's details (registrant: name, address, phone, email) are incomplete: updateCompany identity first, or give the founder buyUrl." };
   const r = await startPurchase(env, {
     userId: o.userId,
@@ -1632,7 +1633,7 @@ async function afterWorkflow(env: Env, row: RegRow, w: Workflow): Promise<void> 
     const before = endingOf(row.domain)?.before;
     // Takes days, or waits for the holder
     if (first && before && asked)
-      await emailFounder(env, row, `${row.domain} is being registered`, [`Your payment is in and the registration is asked for at ${registrarCompany(row.domain)}.`, before, `We email you when it is registered. The domain page: ${pageUrl(env, row)}`], `domain-requested-${row.id}`);
+      await emailFounder(env, row, `${row.domain} is being registered`, [`Your payment is in and the registration is asked for at ${registrarCompany(row.domain)}.`, before, `We email you when it is registered. The domain page: ${DOMAIN_PAGE}`], `domain-requested-${row.id}`);
   }
   if (w.state === "action_required") {
     await alertOwner(
@@ -1756,7 +1757,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
         : connected
           ? `It isn't on your website yet: ${connected.error} We try again every 15 minutes for a day. After that, ask your AI to set it up (setupDomain).`
           : "",
-      `It renews every year: ${pricingV3BillingOn(env) ? "we take the renewal from your usage wallet (auto-recharge tops it up from your card)" : "we charge your card"} ${DOMAIN_SALES.renewDays} days before it ends. The domain page: ${pageUrl(env, done)}`
+      `It renews every year: ${pricingV3BillingOn(env) ? "we take the renewal from your usage wallet (auto-recharge tops it up from your card)" : "we charge your card"} ${DOMAIN_SALES.renewDays} days before it ends. The domain page: ${DOMAIN_PAGE}`
     ].filter(Boolean),
     `domain-registered-${done.id}`
   );
@@ -2070,7 +2071,7 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   const due = Date.parse(row.expires_at) - now <= DOMAIN_SALES.renewDays * DAY;
   if (!due && row.renewal_failed_for !== row.expires_at && !overRenewalCap(row)) return { ok: false, error: `Nothing to pay yet: the renewal is charged on ${day(plusDays(row.expires_at, -DOMAIN_SALES.renewDays))}.` };
   if (transferringOut(row, now)) return { ok: false, error: TRANSFERRING_OUT };
-  const page = pageUrl(env, row, o.origin);
+  const page = pageUrl(env, { slug: await companySlug(env.DB, row.company_id) }, o.origin);
   // Pricing v3: the owner's click pays from their wallet (recharged from
   // their card when short); not possible: Stripe's page below, by card
   if (walletRenews(env, row, o.userId)) {
@@ -2345,7 +2346,7 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
           `Auto-renew is off now, ${end}`,
           `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
           ...(reason === WALLET_SHORT ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
-          `Or pay on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`,
+          `Or pay on the domain page: ${DOMAIN_PAGE}?renew=${encodeURIComponent(row.domain)}`,
           LET_IT_END
         ],
     `domain-renew-failed-${row.id}-${row.expires_at}`
@@ -2476,7 +2477,7 @@ async function walletRenewalNotice(env: Env, row: RegRow, why: "short" | "limit"
   const cents = renewalPriceCents(row, now);
   const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
   const by = day(plusDays(row.expires_at, -DOMAIN_SALES.autoRenewOffDays));
-  const pay = `${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`;
+  const pay = `${DOMAIN_PAGE}?renew=${encodeURIComponent(row.domain)}`;
   const sent = await emailFounder(
     env,
     { ...row, user_id: owner.user_id },
@@ -2839,7 +2840,7 @@ export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ 
       `Action needed: ${row.domain} costs more to renew`,
       [
         `Renewing ${row.domain} now costs ${usd(nextRenewalPriceCents(row, now))} a year, up from the ${usd(nextRenewalPriceCents({ ...row, renewal_cost_cents: confirmedRenewalCost(row) }, now))} you agreed to: ${registrarOf(row.domain)}'s price for it went up. We don't charge more without you.`,
-        `To keep it, renew it at the new price on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`,
+        `To keep it, renew it at the new price on the domain page: ${DOMAIN_PAGE}?renew=${encodeURIComponent(row.domain)}`,
         `Not renewed by ${day(by)}: we turn auto-renew off, and ${row.domain} ends on ${day(exp)}.`
       ],
       `domain-renew-confirm-${row.id}-${exp}`
@@ -2883,7 +2884,7 @@ export async function remindAutoRenewOff(env: Env, now = Date.now()): Promise<nu
     if (!claimed?.meta?.changes) continue;
     const exp = row.expires_at!;
     const by = plusDays(exp, -DOMAIN_SALES.autoRenewOffDays);
-    const page = pageUrl(env, row);
+    const page = DOMAIN_PAGE;
     const ok = await emailFounder(
       env,
       { ...row, user_id: row.company_owner },
@@ -3595,18 +3596,24 @@ export async function mailRecordsForBought(env: Env, companyId: string, domain: 
 
 const billingUrl = (env: Env) => `${(env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/billing`;
 
-function pageUrl(env: Env, row: Pick<RegRow, "company_id">, origin?: string): string {
-  return `${(origin || env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/dashboard/${encodeURIComponent(row.company_id)}/domains`;
+function pageUrl(env: Env, company: { slug: string }, origin?: string): string {
+  return (origin || env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "") + companyPath(company, "domains");
 }
+/** The domain page's address in an emailFounder line: filled in there,
+ *  under the company's slug, read with the founder's address (company-path.ts) */
+const DOMAIN_PAGE = "\u0000domain-page\u0000";
 
 export async function emailFounder(env: Env, row: Pick<RegRow, "domain" | "company_id" | "user_id">, subject: string, lines: string[], key: string): Promise<boolean> {
-  const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(row.user_id).first<{ email: string | null; brand: string | null }>();
+  const u = await env.DB.prepare(`SELECT email, brand, (SELECT slug FROM "company" WHERE id = ?2) AS slug FROM "user" WHERE id = ?1`)
+    .bind(row.user_id, row.company_id)
+    .first<{ email: string | null; brand: string | null; slug: string | null }>();
   if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return false;
-  const page = pageUrl(env, row), renew = `${page}?renew=${encodeURIComponent(row.domain)}`;
+  const page = pageUrl(env, { slug: u.slug || row.company_id }),
+    renew = `${page}?renew=${encodeURIComponent(row.domain)}`;
   const links = [
     { url: billingUrl(env), button: "Open billing", words: "raise your limits on your billing page" },
     { url: renew, button: "Open the domain page", words: "pay on the domain page" },
     { url: page, button: "The domain page" }
   ];
-  return sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), look: { links }, brand: brandOf(u.brand) }, key);
+  return sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines.map((l) => l.split(DOMAIN_PAGE).join(page)), "", "OpenPolsia"].join("\n"), look: { links }, brand: brandOf(u.brand) }, key);
 }

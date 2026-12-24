@@ -10,6 +10,7 @@
 // (scripts/app-fakes.ts), not workerd: no isolates, no CPU limits.
 // Run: npm run check:app-edge (scripts/check.mjs bundles this).
 import { TROUBLE_KEEP_MS, forgetTrouble, isDbTrouble, retryRead } from "../src/platform/db-retry";
+import { isWriteSql, readOnlyDb } from "../src/platform/db-read-only";
 import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { APP_LIMITS, APP_FREE_CPU_MS, APP_FREE_SUB_REQUESTS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, TRIAL_NONCE_MS, trialNonce, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
@@ -371,6 +372,31 @@ await test("sign-up forms on a static site, on the free plan: POST /signup saved
     assert.equal(res.status, 200);
     assert.equal(t.forwarded.length, 0, "nothing went through the company DO's fetch");
     await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("the platform's D1 read-only (DB_READ_ONLY, db-read-only.ts): a static site, its sign-up form, a worker app and the metering after go on; no write reaches D1", async () => {
+  const t = setup({ paid: true });
+  try {
+    await t.deploy(MAIN_APP, { "index.html": '<h1>home</h1><form method="post" action="/signup"><input name="email"></form>' });
+    await t.deploy("api", { "index.js": WORKER_APP });
+    const reached: string[] = [];
+    const inner = t.c.workerEnv.DB;
+    t.c.workerEnv.DB = readOnlyDb({ ...inner, prepare: (q: string) => (reached.push(q), inner.prepare(q)) });
+    assert.equal((await t.visit(MAIN_APP, "/")).status, 200);
+    const signup = await t.visit(MAIN_APP, "/signup", { init: { method: "POST", body: "email=ro%40example.com", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.20" } } });
+    assert.equal(signup.status, 200);
+    assert.match(await signup.text(), /Thanks! You're on the list\./);
+    const api = await t.visit("api", "/hello");
+    assert.equal(api.status, 200);
+    assert.equal(await api.text(), "<h1>api /hello</h1>");
+    await t.settle();
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    assert.equal((await t.visit(MAIN_APP, "/")).status, 200, "and after the record check");
+    await t.settle();
+    assert.deepEqual(reached.filter(isWriteSql), [], "no write reached D1");
   } finally {
     t.cleanup();
   }

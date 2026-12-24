@@ -6,9 +6,11 @@ import type { CompanyApps } from "../capabilities/hosting/apps";
 import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
 import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { copyAppFilesPage } from "../capabilities/files/files-cron";
-import { copyDocFilesPage, trashFolder } from "../capabilities/files/doc-files";
+import { copyCompanyFilesPage, copyDocFilesPage, filesPrefix, trashFolder } from "../capabilities/files/doc-files";
+import { companyLeft, companySecretsIn, companySecretsOut, docsIn, docsOut, moveInState, saveMoveIn, type MovedDoc } from "./company-move-steps";
 import { MoveInSteps, MoveOutSteps, moveUsageReport } from "../capabilities/hosting/app-move-steps";
 import { copyBeat } from "../capabilities/hosting/app-move-copy";
+import { REPLY_COPY_SQL } from "../capabilities/email/mail";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
 export interface MoveStepDeps {
@@ -17,6 +19,8 @@ export interface MoveStepDeps {
   /** This company's id */
   companyId: string;
   repoCtx: () => Promise<RepoCtx>;
+  /** The company's own database (a domain's move: its reply copies) */
+  sql?: any;
 }
 
 /** Runs one step; `changed` says whether it changed what the company shows
@@ -196,6 +200,10 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     // The apps here and what they serve (a domain's move checks its target app)
     case "appsState":
       return read(apps.moveTargets((Array.isArray(a.names) ? a.names : []).map(s)));
+    // A domain's email moved (mail-move.ts): its addresses' reply copies
+    // (setupEmail replyCopy) listed here, added there, then dropped here
+    case "mailReplyCopy":
+      return read(mailReplyCopyStep(d.sql, a));
     // The apps here that answer calls (a phone's move points its numbers at one)
     case "phoneApps":
       return read(apps.phoneApps());
@@ -221,6 +229,51 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
       }
       return read({ ok: true, errors });
     }
+    // A whole company (company-move-steps.ts; mcp-move-company.ts): what
+    // is left in the old one (with its stored files, counted), its
+    // documents and company secrets, its files; how far a move into this one got
+    case "companyLeft": {
+      const left = companyLeft(apps.moveOut.p.sql);
+      let files = 0;
+      let fileBytes = 0;
+      let cursor: string | undefined;
+      let more = false;
+      for (let i = 0; d.env.FILES && i < 20; i++) {
+        const l = await d.env.FILES.list({ prefix: filesPrefix(d.companyId), limit: 1000, ...(cursor ? { cursor } : {}) });
+        for (const o of l.objects) {
+          files++;
+          fileBytes += o.size;
+        }
+        more = l.truncated;
+        if (!l.truncated) break;
+        cursor = (l as { cursor?: string }).cursor;
+      }
+      return read({ ...left, files, fileBytes, ...(more ? { filesMore: true } : {}) });
+    }
+    case "docsOut":
+      return read(docsOut(apps.moveOut.p.sql, a.cursor ? s(a.cursor) : null));
+    case "docsIn": {
+      const r = docsIn(apps.moveIn.p.sql, (Array.isArray(a.docs) ? a.docs : []) as MovedDoc[]);
+      saveMoveIn(apps.moveIn.p.sql, s(a.from), { docsCursor: a.cursor ? s(a.cursor) : null, docsDone: !a.cursor });
+      return wrote(r);
+    }
+    case "companySecretsOut": {
+      const secret = apps.moveOut.p.authSecret();
+      if (!secret) return read({ error: "Secrets aren't available right now." });
+      return read(await companySecretsOut(apps.moveOut.p.sql, secret, d.companyId, s(a.to)));
+    }
+    case "companySecretsIn": {
+      const secret = apps.moveIn.p.authSecret();
+      if (!secret) return read({ error: "Secrets aren't available right now." });
+      return wrote(await companySecretsIn(apps.moveIn.p.sql, secret, d.companyId, Array.isArray(a.sealed) ? a.sealed : []));
+    }
+    case "companyFilesPage": {
+      const r = await copyCompanyFilesPage(d.env, { from: s(a.from), to: d.companyId, cursor: a.cursor ? s(a.cursor) : null, ...(Number(a.limit) > 0 ? { limit: Number(a.limit) } : {}) });
+      saveMoveIn(apps.moveIn.p.sql, s(a.from), { filesCursor: r.cursor, filesDone: !r.cursor });
+      return read(r);
+    }
+    case "companyMoveIn":
+      return read(a.restart === true ? saveMoveIn(apps.moveIn.p.sql, s(a.from), { restart: true }) : moveInState(apps.moveIn.p.sql, s(a.from)));
     // A repo (repos.ts)
     case "repoSource":
       return read(await repoMoveSource(await d.repoCtx(), s(a.name)));
@@ -244,6 +297,29 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     default:
       return read({ error: `Unknown move step ${step.slice(0, 40)}.` });
   }
+}
+
+/** A domain's email moved (mail-move.ts): its addresses' reply copies
+ *  (setupEmail replyCopy, in this company's own database) listed (op
+ *  list), added (add) or dropped (drop), only addresses on that domain. */
+export function mailReplyCopyStep(sql: any, a: Record<string, any>): { addresses: string[] } | { error: string } {
+  if (!sql) return { error: "This company's database isn't reachable here." };
+  const domain = String(a.domain ?? "").toLowerCase();
+  if (!/^[a-z0-9.-]{3,253}$/.test(domain)) return { error: "domain: the email domain" };
+  const on = (x: string) => x.endsWith("@" + domain);
+  if (a.op === "list") {
+    sql.exec(REPLY_COPY_SQL);
+    const rows = [...sql.exec("SELECT address FROM mail_reply_copy WHERE substr(address, -length(?) - 1) = '@' || ? ORDER BY address LIMIT 200", domain, domain)] as { address: string }[];
+    return { addresses: rows.map((r) => r.address) };
+  }
+  if (a.op !== "add" && a.op !== "drop") return { error: "op: list, add or drop" };
+  const list = (Array.isArray(a.addresses) ? a.addresses : []).map((x: unknown) => String(x ?? "").toLowerCase()).filter(on).slice(0, 200);
+  sql.exec(REPLY_COPY_SQL);
+  for (const x of list) {
+    if (a.op === "add") sql.exec("INSERT INTO mail_reply_copy (address, at) VALUES (?, ?) ON CONFLICT(address) DO NOTHING", x, new Date().toISOString());
+    else sql.exec("DELETE FROM mail_reply_copy WHERE address = ?", x);
+  }
+  return { addresses: list };
 }
 
 /** The target's steps of a move in one call that write to its copy there

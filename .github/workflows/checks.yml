@@ -1,4 +1,5 @@
-# Checks on every pull request and every push to main: the typecheck and
+# Checks on every pull request, every push to main and every push to a ship/ branch
+# (ship.sh's test of a batch of PRs merged together, before any of them is merged): the typecheck and
 # the check sets of scripts/check.mjs (the real Workers code in Node, with
 # D1 and the Durable Objects on node:sqlite and every provider faked), plus
 # the page checks (scripts/check-dashboard.mjs). No secrets.
@@ -14,14 +15,16 @@ name: Checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'ship/**']
 
 permissions:
   contents: read
 
+# One run per branch or PR: a newer push cancels the older run, except on a ship/ branch
+# (each is pushed once, and ship.sh waits for exactly that run).
 concurrency:
-  group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/ship/') }}
 
 jobs:
   typecheck:
@@ -51,7 +54,7 @@ jobs:
             const sets = [...tests.matchAll(/^\s+"?([a-z-]+)"?:/gm)].map((m) => m[1]);
             const wf = fs.readFileSync(".github/workflows/checks.yml", "utf8");
             const here = new Set([...wf.matchAll(/^\s+sets: (.+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/)));
-            const out = ["domains", "social", "social-team", "social-link", "social-inbox", "social-gbp", "whatsapp", "seo", "outreach", "payments-reminder", "pricing", "app-build-survey", "queue-sim", "next-step-eval", "setup-reminder-eval", "email-previews", "app-queues", "app-bindings", "do-import", "app-d1", "call-app", "app-company", "social-inbox-meta", "unipile", "xchat", "seo-reach", "admin-audit", "admin-onboarding", "delete-retry", "dpa", "social-retention", "first-run"];
+            const out = ["domains", "social", "social-team", "social-link", "social-inbox", "social-gbp", "whatsapp", "seo", "outreach", "payments-reminder", "pricing", "app-build-survey", "queue-sim", "next-step-eval", "setup-reminder-eval", "email-previews", "app-queues", "app-bindings", "do-import", "app-d1", "call-app", "app-company", "social-inbox-meta", "unipile", "xchat", "seo-reach", "admin-audit", "admin-onboarding", "delete-retry", "dpa", "social-retention", "first-run", "outside-eu", "db-read-only"];
             const missing = sets.filter((s) => !here.has(s) && !out.includes(s));
             if (missing.length) { console.error("Not in .github/workflows/checks.yml: " + missing.join(", ")); process.exit(1); }
           '
@@ -63,19 +66,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Groups of about 3-4 minutes each (sets timed on main, 24 Dec 2026), so a run takes ~4 min, not ~8.
+          # two-files is one set of ~3.8 min (it waits for three cron minutes): the floor.
           - group: mcp
-            sets: mcp tool-search personal-socials
-          # apps: three groups of about 4 minutes each (timed on main, 14 Dec 2026), so main is green in ~6 min, not ~14
+            sets: mcp tool-search mcp-freeze personal-socials repos host-lookup
           - group: apps-1
-            sets: file-transfer large-upload app-mail app-cache app-files-cache secret-levels app-near app-rows files file-index app-ai-api app-places repo-public app-part app-provenance
+            sets: file-transfer large-upload app-rows app-provenance app-ai-api repo-public file-index app-part app-places
           - group: apps-2
-            sets: app-wrangler app-edge old-forms app-host app-entry app-scripts app-runtimes app-cpu sites app-platform d1-workerd do-import-workerd
+            sets: app-cache app-files-cache secret-levels files app-near
           - group: apps-3
-            sets: delete-company company-region app-crons app-gateway move-company trash app-logs host-lookup repos repo-diagrams firmkit-move app-auth app-build app-stores
+            sets: app-wrangler app-edge app-cpu sites app-platform d1-workerd old-forms do-import-workerd
+          - group: apps-4
+            sets: app-host app-entry app-scripts app-runtimes app-mail
+          - group: apps-5
+            sets: move-company app-crons app-auth d1-move-eu firmkit-move repo-diagrams app-stores app-build
+          - group: apps-6
+            sets: delete-company app-gateway trash app-logs
           - group: two-files
-            sets: two-files check-release bash plugin-skills
-          - group: payments
-            sets: stripe stripe-owner open-access verified-revenue wallet payer ads usage reconcile funnel domain-sales openprovider domain-hosts domain-proxy catchall dns-move domain-progress mail-domain mail-dns owner-mail signup-mail old-plan phone app-user-domains wildcard-claims
+            sets: two-files plugin-skills
+          - group: release
+            sets: check-release bash company-region
+          - group: payments-1
+            sets: usage stripe payer reconcile
+          - group: payments-2
+            sets: ads stripe-owner open-access phone wallet dns-move app-user-domains catchall mail-dns wildcard-claims funnel owner-mail verified-revenue signup-mail old-plan domain-progress
+          - group: registrar
+            sets: openprovider mail-domain domain-sales domain-proxy domain-hosts
           - group: recipes
             sets: booking client-work meetings meet support brand-kit mobile-app books shop customers pipeline waitlist survey short-links newsletter
           - group: account

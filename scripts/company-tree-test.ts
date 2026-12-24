@@ -108,7 +108,11 @@ for (const [id, email, name] of [
 ]) {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, name, email, nowIso, nowIso);
 }
+// Each company's slug and back: the dashboard links by the slug (company-path.ts)
+const SLUG: Record<string, string> = {};
+const ID: Record<string, string> = {};
 const company = (id: string, owner: string, name: string, slug: string) =>
+  ((SLUG[id] = slug), (ID[slug] = id)) &&
   main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, ?, ?, ?, 'describe', ?, 1)`).run(id, owner, name, slug, nowIso);
 const member = (companyId: string, userId: string, role = "member") => main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES (?, ?, ?, ?)`).run(companyId, userId, role, nowIso);
 // Ada's agency and her clients; a chain for the depth limit; Bob's own
@@ -428,7 +432,7 @@ const post = (path: string, body: string, headers: Record<string, string>) => ca
 
 await test("the company page has no Under select, and no route takes a placement from a form", async () => {
   await setCompanyParent(DB, "u1", "k1", "a1");
-  const page = await (await call("/dashboard/k1", { headers: { cookie: adaCookie } })).text();
+  const page = await (await call("/dashboard/client-one", { headers: { cookie: adaCookie } })).text();
   assert.ok(!page.includes('class="under"') && !page.includes("/parent"));
   await post("/api/company/k1/parent", "parent=", { cookie: adaCookie, "sec-fetch-site": "same-origin" });
   assert.equal((await parentChoices(DB, "u1", "k1")).parentId, "a1", "the old form route is gone");
@@ -441,7 +445,7 @@ await test("/dashboard: children right under their parent, indented a step per l
   reset();
   for (const [c, p] of [["k3", "a1"], ["k1", "a1"], ["k2", "k1"], ["k4", "k2"]]) assert.ok("ok" in (await setCompanyParent(DB, "u1", c, p)), c);
   const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
-  const rows = [...html.matchAll(/<li(?: class="(d\d)")?>(?:<button type="button" class="tg".*?<\/button>)?<span class="co"><a class="name" href="\/dashboard\/([^"]+)">/g)].map((m) => `${m[2]}:${m[1] || "d0"}`);
+  const rows = [...html.matchAll(/<li(?: class="(d\d)")?>(?:<button type="button" class="tg".*?<\/button>)?<span class="co"><a class="name" href="\/dashboard\/([^"]+)">/g)].map((m) => `${ID[m[2]] ?? m[2]}:${m[1] || "d0"}`);
   assert.deepEqual(rows, ["a1:d0", "k1:d1", "k2:d2", "k4:d3", "k3:d1", "h1:d0", "k5:d0"]);
   assert.ok(/\.rows\.cos li\.d1\{margin-left:20px/.test(html) && /@media \(max-width:640px\)\{[\s\S]*\.rows\.cos li\.d1\{margin-left:12px\}/.test(html), "the indent shrinks on a phone");
   const bobs = await (await call("/dashboard", { headers: { cookie: bobCookie } })).text();
@@ -457,7 +461,7 @@ await test("/dashboard: children right under their parent, indented a step per l
   assert.deepEqual(arrows(await bobsPage()), ["a1:1"]);
   main.prepare(`DELETE FROM company_member WHERE company_id = 'a1' AND user_id = 'u2'`).run();
   const without = await bobsPage();
-  assert.ok(without.includes('href="/dashboard/b1"') && !/<li class="d\d">/.test(without));
+  assert.ok(without.includes('href="/dashboard/bob-co"') && !/<li class="d\d">/.test(without));
   assert.deepEqual(arrows(without), []);
   member("a1", "u2");
 });
@@ -490,7 +494,7 @@ await test("/dashboard: each company's social accounts (logo and handle, to the 
     assert.ok(!JSON.stringify(list).includes("SEALED"), "no token read");
     const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
     const row = (id: string) => {
-      const at = html.indexOf(`<a class="name" href="/dashboard/${id}">`);
+      const at = html.indexOf(`<a class="name" href="/dashboard/${SLUG[id]}">`);
       return at < 0 ? "" : html.slice(at, html.indexOf("</li>", at));
     };
     const a1 = row("a1");
@@ -677,7 +681,7 @@ await test("/dashboard: visitors (with the trend), forms sent, revenue, cost (it
     phone("PN1", "k1", "+31201234567", "NL");
     const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
     const row = (page: string, id: string) => {
-      const at = page.indexOf(`<a class="name" href="/dashboard/${id}">`);
+      const at = page.indexOf(`<a class="name" href="/dashboard/${SLUG[id]}">`);
       return at < 0 ? "" : page.slice(at, page.indexOf("</li>", at));
     };
     const k1 = row(html, "k1");
@@ -780,7 +784,7 @@ await test("/dashboard: the sparkline on the company each call named, for everyo
     // Client One (Bob is its admin): a call yesterday
     mcpRow("k1", new Date(Date.parse(lastDays(Date.now())[5]) + 3600_000).toISOString());
     const row = (page: string, id: string) => {
-      const at = page.indexOf(`<a class="name" href="/dashboard/${id}">`);
+      const at = page.indexOf(`<a class="name" href="/dashboard/${SLUG[id]}">`);
       return at < 0 ? "" : page.slice(at, page.indexOf("</li>", at));
     };
     const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
@@ -813,7 +817,7 @@ await test("before migration 0113 (no index): the same numbers", async () => {
 
 await test("the EU mark: a company stored in the EU (region 'eu') has it after its name on /dashboard and on its page, to /security#eu; the others don't; before migration 0188: none, no error", async () => {
   const row = (page: string, id: string) => {
-    const at = page.indexOf(`<a class="name" href="/dashboard/${id}">`);
+    const at = page.indexOf(`<a class="name" href="/dashboard/${SLUG[id]}">`);
     return at < 0 ? "" : page.slice(at, page.indexOf("</li>", at));
   };
   const mark = `<a class="eu" title="${EU_MARK_TEXT}" aria-label="Stored in the EU" href="/security#eu"><svg `;
@@ -830,14 +834,14 @@ await test("the EU mark: a company stored in the EU (region 'eu') has it after i
   main.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'k5'`);
   try {
     const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
-    assert.ok(row(html, "k5").startsWith(`<a class="name" href="/dashboard/k5">Zeta</a>${mark}`), row(html, "k5").slice(0, 200));
+    assert.ok(row(html, "k5").startsWith(`<a class="name" href="/dashboard/${SLUG.k5}">Zeta</a>${mark}`), row(html, "k5").slice(0, 200));
     for (const id of ["a1", "k1", "k2", "k3", "k4"]) assert.ok(row(html, id) && !row(html, id).includes('class="eu"'), `${id}: no mark`);
     assert.equal(html.split('class="eu"').length - 1, 1, "one mark");
     assert.ok(html.includes(".eu svg{display:block;width:14px;height:14px"), "its CSS");
     assert.equal((row(html, "k5").match(/<polygon /g) || []).length, 12, "12 stars");
-    const page = await (await call("/dashboard/k5", { headers: { cookie: adaCookie } })).text();
+    const page = await (await call(`/dashboard/${SLUG.k5}`, { headers: { cookie: adaCookie } })).text();
     assert.ok(page.includes(`<h1>Zeta${mark}`), "the company page's header");
-    assert.ok(!(await (await call("/dashboard/k1", { headers: { cookie: adaCookie } })).text()).includes('class="eu"'), "not on another's page");
+    assert.ok(!(await (await call(`/dashboard/${SLUG.k1}`, { headers: { cookie: adaCookie } })).text()).includes('class="eu"'), "not on another's page");
     assert.match(readFileSync(join(ROOT, "public/security.html"), "utf8"), /<tr id="eu"><td>EU companies<\/td>/, "the anchor it links to");
   } finally {
     main.exec(`UPDATE "company" SET region = NULL WHERE id = 'k5'`);
@@ -850,7 +854,7 @@ await test("before migration 0108: /dashboard and the company page work (no sele
   main.exec(`DROP TABLE company_parent`);
   try {
     assert.equal((await call("/dashboard", { headers: { cookie: adaCookie } })).status, 200);
-    assert.equal((await call("/dashboard/k1", { headers: { cookie: adaCookie } })).status, 200);
+    assert.equal((await call("/dashboard/client-one", { headers: { cookie: adaCookie } })).status, 200);
     const r = await tool(ada, "updateCompany", { company: "k1", parent: "a1" });
     assert.ok(r.isError && /isn't on yet/.test(r.data.error), JSON.stringify(r.data));
     assert.deepEqual(effectiveParents([], new Set()), new Map());

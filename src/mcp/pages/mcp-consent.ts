@@ -1,7 +1,8 @@
 // The look of the confirm pages, and those that have no file of their own:
 // the confirm pages of a live Stripe
 // request and of an app's live Stripe rule (stripe-approval-link.ts), the
-// sign-in page, the invite pages. No script. The consent page itself
+// sign-in page, the invite pages. No script (an approval page without a
+// passkey check gets the passkey's, by nonce: stepup.ts withPageScript). The consent page itself
 // (/oauth/authorize) is in connect-pages.ts.
 
 import { escapeHtml } from "../../platform/types";
@@ -9,6 +10,7 @@ import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 import { MARK } from "../../platform/pages/site-kit";
 import { LANG_MENU_CSS, fill, langHref, langMenu, langTag, stringsOf, type Lang } from "../../platform/strings";
 import { AGREED_FIELD, SIGN_IN_CHOICES_CSS, signInChoices } from "../../platform/pages/sign-in-choices";
+import { PICTURE_IMG_SRC } from "../../platform/picture";
 
 export { AGREED } from "../../platform/pages/sign-in-choices";
 
@@ -55,7 +57,7 @@ function page(title: string, body: string, lang = "en", top = ""): string {
 export const CONSENT_HEADERS = {
   "Content-Type": "text/html;charset=utf-8",
   "Cache-Control": "no-store",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; ${PICTURE_IMG_SRC}; media-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer"
 };
@@ -383,5 +385,47 @@ ${v.missing ? `<p class="wrong">Tick the box to confirm. Nothing was stored.</p>
 <div class="actions"><button type="submit" class="primary">Confirm</button></div>
 </form>
 <p class="can">Not covered? Don't tick it: use an AI account that is, or ask an admin.</p>`
+  );
+}
+
+/** The founder's yes to services outside the EU in an EU company
+ *  (outside-eu-page.ts): what leaves and to whom, and one button that posts
+ *  to the same address. can: this person may press it (on: the owner; off:
+ *  the owner or an admin); else who may. */
+export function outsideEuPageHTML(v: { companyName: string; on: boolean; since?: string | null; byEmail?: string | null; lines: { name: string; leaves: string }[]; can: boolean; action: string; done?: "on" | "off"; companyPage: string }): string {
+  const name = escapeHtml(v.companyName);
+  const back = `<p class="can"><a href="${escapeHtml(v.companyPage)}">${name}</a></p>`;
+  if (v.done) {
+    return page(
+      `${v.companyName}: ${v.done === "on" ? "allowed" : "off"}`,
+      `<h1>${v.done === "on" ? "Allowed" : "Turned off"}</h1><p class="muted">${
+        v.done === "on" ? `AI models, phone and Git repos work for ${name} now. Go back to your chat and ask it to try again.` : `AI models outside the EU, phone and Git repos are off for ${name} again.`
+      }</p>${back}`
+    );
+  }
+  const list = `<ul class="gone">${v.lines.map((l) => `<li><strong>${escapeHtml(l.name)}</strong>: ${escapeHtml(l.leaves)}</li>`).join("")}</ul>`;
+  if (v.on) {
+    const when = v.since ? ` on ${escapeHtml(v.since.slice(0, 10))}` : "";
+    return page(
+      `${v.companyName}: services outside the EU`,
+      `<h1>Services outside the EU are on</h1>
+<p class="muted">${name} keeps its data in the EU. Allowed${v.byEmail ? ` by ${escapeHtml(v.byEmail)}` : ""}${when}:</p>
+${list}${
+        v.can
+          ? `<form method="post" action="${escapeHtml(v.action)}"><input type="hidden" name="on" value="0"><div class="actions"><button type="submit">Turn off</button></div></form>`
+          : `<p class="can">Only the owner or an admin turns this off.</p>`
+      }${back}`
+    );
+  }
+  return page(
+    `${v.companyName}: services outside the EU`,
+    `<h1>Allow services outside the EU?</h1>
+<p class="muted">${name} keeps its data in the EU. With your yes, these work, and send data outside the EU:</p>
+${list}${
+      v.can
+        ? `<form method="post" action="${escapeHtml(v.action)}"><input type="hidden" name="on" value="1"><div class="actions"><button type="submit" class="primary">Allow</button></div></form>
+<p class="can">Not now? Close this page: they stay off.</p>`
+        : `<p class="can">Only the company's owner allows this.</p>`
+    }${back}`
   );
 }

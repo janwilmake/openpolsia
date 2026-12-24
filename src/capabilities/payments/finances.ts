@@ -82,7 +82,8 @@ export interface Finances {
   uses: WalletUse[];
   /** This month's sales */
   sales: Sale[];
-  alerts: { companyId: string | null; text: string }[];
+  /** What needs the founder; recurring: about a recurring item (shown in Recurring) */
+  alerts: { companyId: string | null; text: string; recurring?: true }[];
   /** One company: what is set aside of the balance for its ad campaigns and not used yet (USD micros), when there is */
   adsSetAsideMicros?: number | null;
   /** Others' companies they pay for (payer.ts): named, and no more */
@@ -182,9 +183,9 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
     const soon = !!r.expires_at && Date.parse(r.expires_at) > now && Date.parse(r.expires_at) - now < 45 * DAY;
     // Failed, not paid since, before the end, not leaving: Retry and Let it end
     if (failedRenewalOpen({ ...r, state: "registered" }, now)) recurring[recurring.length - 1].retry = true;
-    if (broke && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal failed, ends ${end}` });
-    else if (next && next < today && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal not paid yet, ends ${end}` });
-    else if (!paid && !on && soon) alerts.push({ companyId: r.company_id, text: `${r.domain} ends ${end}: auto-renew off` });
+    if (broke && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal failed, ends ${end}`, recurring: true });
+    else if (next && next < today && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal not paid yet, ends ${end}`, recurring: true });
+    else if (!paid && !on && soon) alerts.push({ companyId: r.company_id, text: `${r.domain} ends ${end}: auto-renew off`, recurring: true });
   }
   const paused = new Set<string>();
   for (const n of phones) {
@@ -202,7 +203,7 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
     });
     if (stopped && !paused.has(n.company_id)) {
       paused.add(n.company_id);
-      alerts.push({ companyId: n.company_id, text: `Phone paused: ${SUSPENDED[n.suspend_reason || ""] || "paused"}` });
+      alerts.push({ companyId: n.company_id, text: `Phone paused: ${SUSPENDED[n.suspend_reason || ""] || "paused"}`, recurring: true });
     }
   }
   // Accounts through Unipile (unipile.ts): a monthly fee each, prepaid
@@ -378,12 +379,16 @@ export async function walletUses(db: D1Database, userId: string, o: { companyId?
   return (results ?? []).filter((r) => Number(r.micros) > 0 || (r.kind === "ads_balance" && Number(r.micros) < 0)).map((r) => ({ month: r.month, companyId: r.company_id, kind: r.kind, usdMicros: Number(r.micros) }));
 }
 
+/** SQL: the live sales (charges customers paid) of user ?1's companies
+ *  from ?2 (ISO) on, as `s` (and the company as `c`): salesOf, and the
+ *  billing page's Sales per day (daily-costs.ts). */
+export const LIVE_SALES_SQL = `stripe_charge s JOIN "company" c ON c.id = s.company_id WHERE c.user_id = ?1 AND s.mode = 'live' AND s.captured > 0 AND s.created_at >= ?2`;
+
 /** The founder's companies' live sales since `since` (ISO), per company and currency. */
 export async function salesOf(db: D1Database, userId: string, o: { companyId?: string | null; since: string }): Promise<Sale[]> {
   const { results } = await db
     .prepare(
-      `SELECT s.company_id, s.currency, SUM(s.captured) AS amount FROM stripe_charge s JOIN "company" c ON c.id = s.company_id
-        WHERE c.user_id = ?1 AND s.mode = 'live' AND s.captured > 0 AND s.created_at >= ?2 AND (?3 IS NULL OR s.company_id = ?3)
+      `SELECT s.company_id, s.currency, SUM(s.captured) AS amount FROM ${LIVE_SALES_SQL} AND (?3 IS NULL OR s.company_id = ?3)
         GROUP BY s.company_id, s.currency ORDER BY amount DESC`
     )
     .bind(userId, o.since, o.companyId ?? null)

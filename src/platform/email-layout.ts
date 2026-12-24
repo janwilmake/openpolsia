@@ -22,6 +22,7 @@
 // the light ones: dark text on white, never white on white), color-scheme
 // meta for Apple Mail and Outlook's dark mode.
 import { env as workerEnv } from "cloudflare:workers";
+import { dbOf } from "./db-read-only";
 import { brandText, type Brand, type BrandId } from "./brand";
 import { BV, BV_ALL_FROM, partyOf } from "./entity";
 import { escapeHtml, type Env } from "./types";
@@ -292,8 +293,9 @@ export function letterLayout(brand: Brand, text: string, look: Look = {}): LaidO
  *  not known: no */
 async function bvAccount(to: string): Promise<boolean> {
   const env = workerEnv as unknown as Partial<Env>;
-  const read = () => env.DB!.prepare(`SELECT "createdAt" AS at FROM "user" WHERE lower(email) = ?`).bind(to.toLowerCase()).first<{ at: string }>();
-  const u = env.DB && env.BV_FROM ? await read().catch(read).catch(() => null) : null;
+  const db = dbOf(env);
+  const read = () => db!.prepare(`SELECT "createdAt" AS at FROM "user" WHERE lower(email) = ?`).bind(to.toLowerCase()).first<{ at: string }>();
+  const u = db && env.BV_FROM ? await read().catch(read).catch(() => null) : null;
   return !!u && partyOf({ BV_FROM: env.BV_FROM! }, u.at) === BV;
 }
 

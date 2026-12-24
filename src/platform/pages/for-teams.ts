@@ -50,7 +50,7 @@ const appsPanel = () => `<figure class="tm-shotwin" role="img" aria-label="Examp
 </figure>`;
 
 const FAQ: [string, string][] = [
-  ["Which AIs?", 'Claude, Grok Bot, Gemini, ChatGPT and any other AI that adds an MCP server. <a href="/agents">All AIs</a>'],
+  ["Which AIs?", 'Claude, Grok Bot, ChatGPT, Gemini and any other AI that adds an MCP server. <a href="/agents">All AIs</a>'],
   ["What if we switch AI?", "Connect the new one. It reads the same skills, files and apps, so nothing is lost."],
   ["Who owns it?", "Your company: the skills, the files, the apps and their data. Not us, and not your AI vendor."],
   ["Where is our data?", 'In your company\'s own database, not shared with other companies. For a new company of a founder in Europe, that database and its files are in the EU. Where everything runs: <a href="/security#data">Security</a>'],
@@ -59,7 +59,7 @@ const FAQ: [string, string][] = [
 ];
 
 export function forTeamsPage(footer: FooterLinks): string {
-  const lead = "Each colleague uses the AI they already pay for: Claude, ChatGPT, Grok Bot, Gemini or any AI with MCP. They all share the same skills, files and apps. Switch AI and keep everything.";
+  const lead = "Each colleague uses the AI they already pay for: Claude, Grok Bot, ChatGPT, Gemini or any AI with MCP. They all share the same skills, files and apps. Switch AI and keep everything.";
   const body = `
 ${hero({
   colors: ["#f6d58e", "#9a6512", "#2a1a04"],

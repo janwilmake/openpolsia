@@ -1,9 +1,10 @@
-// The page of domains bought here: /dashboard/:id/domains (owner only,
+// The page of domains bought here: /dashboard/:slug/domains (owner only,
 // domain-sales-routes.ts). The purchase form (?buy=<name>), the renewal by
 // hand (?renew=<name>), and per domain: dates, renewal, transfer out, DNS.
 // No script: plain forms (POST under /api/, the worker's cross-site guard),
 // Stripe's Checkout page after the purchase form.
 import { escapeHtml } from "../../../platform/types";
+import { companyPath } from "../../../platform/company-path";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, marginText, maxYears, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
 import { OP_AGREEMENT, endingOf, registrarCompany } from "../openprovider";
@@ -12,11 +13,12 @@ import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
 import { accountNav } from "../../../platform/pages/account-nav";
 import { DASHBOARD_CSS, siteFooter } from "../../../platform/pages/account-pages";
+import { PICTURE_IMG_SRC } from "../../../platform/picture";
 
 export const SALES_PAGE_HEADERS = {
   "Content-Type": "text/html;charset=utf-8",
   "Cache-Control": "no-store",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self' https://checkout.stripe.com; frame-ancestors 'none'; base-uri 'none'",
+  "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; ${PICTURE_IMG_SRC}; form-action 'self' https://checkout.stripe.com; frame-ancestors 'none'; base-uri 'none'`,
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "same-origin",
   "X-Robots-Tag": "noindex, nofollow"
@@ -59,7 +61,7 @@ export interface RegItem {
 }
 
 export interface SalesPageInput {
-  company: { id: string; name: string };
+  company: { id: string; name: string; slug: string };
   brand?: Brand;
   notice?: { ok: boolean; text: string; again?: string } | null;
   buy?: BuyView | null;
@@ -72,6 +74,10 @@ export interface SalesPageInput {
   identity?: { values: Partial<CompanyIdentity>; saved: boolean; open?: boolean } | null;
   /** The signed-in founder's, in the menu (account-nav.ts) */
   email?: string;
+  /** ... and their name, the menu's item */
+  name?: string | null;
+  /** the founder's Google picture, for the menu */
+  image?: string | null;
   /** What waits on /approvals (the menu) */
   approvals: number;
 }
@@ -152,7 +158,8 @@ function numberFields(domain: string, form: Record<string, string>): string {
 <p class="muted" style="margin-top:4px">For the ${e(endingOf(domain)!.ending)} registry, with this purchase only. The company's number, never a person's id or tax number.</p>`;
 }
 
-function buySection(companyId: string, b: BuyView): string {
+function buySection(company: { id: string; slug: string }, b: BuyView): string {
+  const companyId = company.id;
   const q = b.quote;
   if (!q.ok) return `<div class="box bad"><h2>${e(b.domain)}</h2><p>${e(q.error)}</p></div>`;
   if (!q.available) return `<div class="box bad"><h2>${e(q.domain)}</h2><p>Not available: ${e(q.reason)}.</p></div>`;
@@ -161,7 +168,7 @@ function buySection(companyId: string, b: BuyView): string {
   const cc = endingOf(q.domain);
   const vat = b.tax ? " excl. VAT" : "";
   const price = usd(priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents);
-  const pageUrl = `/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(q.domain)}&amp;years=${b.years}`;
+  const pageUrl = companyPath(company, `domains?buy=${encodeURIComponent(q.domain)}&amp;years=${b.years}`);
   // Whose name: the founder's, or the client's (an agency or a friend building the business for them)
   const client = b.form.registrant === "client";
   const choice = (mine: string) => `<fieldset><legend class="muted">Whose name is the domain in?</legend>
@@ -246,13 +253,14 @@ const opAgreement = `Openprovider's <a href="${OP_AGREEMENT.url}" target="_blank
 
 /** Moving a domain in from another registrar: the name first, then its form
  *  (price, transfer code, agreement), and the moves that are running or failed. */
-function moveInSection(companyId: string, m: NonNullable<SalesPageInput["moveIn"]>): string {
-  const id = encodeURIComponent(companyId);
+function moveInSection(company: { id: string; slug: string }, m: NonNullable<SalesPageInput["moveIn"]>): string {
+  const id = encodeURIComponent(company.id);
+  const page = companyPath(company, "domains");
   const v = m.view;
   const running = m.open
-    .map((r) => `<div class="box"><div class="rg-head"><h2>${e(r.domain)}</h2><span class="pill ${r.state === "failed" ? "bad" : "off"}">${r.state === "failed" ? "Not moved" : "Moving in"}</span></div><p class="rg-line">${r.state === "failed" ? e(r.error || "The move didn't go through.") : "We email you when it is done. The website and email keep working."}</p>${r.state === "failed" && m.endings.split(", ").includes(endingOf(r.domain)?.ending || "-") ? `<div class="rg-acts"><a href="/dashboard/${id}/domains?transfer=${encodeURIComponent(r.domain)}">Try again</a></div>` : ""}</div>`)
+    .map((r) => `<div class="box"><div class="rg-head"><h2>${e(r.domain)}</h2><span class="pill ${r.state === "failed" ? "bad" : "off"}">${r.state === "failed" ? "Not moved" : "Moving in"}</span></div><p class="rg-line">${r.state === "failed" ? e(r.error || "The move didn't go through.") : "We email you when it is done. The website and email keep working."}</p>${r.state === "failed" && m.endings.split(", ").includes(endingOf(r.domain)?.ending || "-") ? `<div class="rg-acts"><a href="${page}?transfer=${encodeURIComponent(r.domain)}">Try again</a></div>` : ""}</div>`)
     .join("");
-  const ask = `<form method="GET" action="/dashboard/${id}/domains"><div class="row one"><label>Your domain<input name="transfer" required maxlength="253" placeholder="mybakery${e(m.endings.split(",")[0])}" value="${e(v?.domain || "")}"></label></div><button type="submit">Go on</button></form>`;
+  const ask = `<form method="GET" action="${page}"><div class="row one"><label>Your domain<input name="transfer" required maxlength="253" placeholder="mybakery${e(m.endings.split(",")[0])}" value="${e(v?.domain || "")}"></label></div><button type="submit">Go on</button></form>`;
   if (!m.endings) return running;
   if (!v) return `${running}<details class="box"><summary><b>Move a domain here</b> <span class="muted">${e(m.endings)}, from another registrar</span></summary><p class="muted">Free. The website and email keep working, and so does the end date at the registry.</p>${ask}</details>`;
   if (v.problem)
@@ -326,7 +334,8 @@ function dnsSection(base: string, domain: string, brandName: string, dns: RegIte
   }${add}</div>`;
 }
 
-function regSection(companyId: string, item: RegItem, retry = false, brandName = DEFAULT_BRAND.name): string {
+function regSection(company: { id: string; slug: string }, item: RegItem, retry = false, brandName = DEFAULT_BRAND.name): string {
+  const companyId = company.id;
   const v = item.view;
   const base = `/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(v.domain)}`;
   const state = v.checking ? "Being checked" : STATE_WORDS[v.state] || v.state;
@@ -367,7 +376,7 @@ function regSection(companyId: string, item: RegItem, retry = false, brandName =
       ? `<form method="POST" action="${base}/auto-renew"><input type="hidden" name="on" value="${v.autoRenew ? "0" : "1"}"><button class="small" type="submit">${v.autoRenew ? "Turn auto-renew off (it ends " + e(v.expiresAt || "on its date") + ")" : "Turn auto-renew on"}</button></form>`
       : "";
   // Not registered (failed, refunded): the purchase form again, with the same name and term
-  const again = retry ? `<a href="/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(v.domain)}&amp;years=${v.years}">Try again</a>` : "";
+  const again = retry ? `<a href="${companyPath(company, `domains?buy=${encodeURIComponent(v.domain)}&amp;years=${v.years}`)}">Try again</a>` : "";
   // A failed renewal: Retry pays it (startRenewal) and turns auto-renew on again; Let it end: auto-renew off, the owner's choice; in place of the switch
   const retryRenewal = item.retry
     ? `<form method="POST" action="${base}/renew"><button class="small" type="submit">Retry the renewal</button></form> <form method="POST" action="${base}/auto-renew"><input type="hidden" name="on" value="0"><button class="small" type="submit">Let it end (${e(v.expiresAt || "on its date")})</button></form>`
@@ -384,19 +393,19 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
   const items = i.regs.map((r) => {
     const first = !seen.has(r.view.domain);
     seen.add(r.view.domain);
-    return regSection(i.company.id, r, first && !r.closed && (r.view.state === "failed" || r.view.state === "refunded"), brand.name);
+    return regSection(i.company, r, first && !r.closed && (r.view.state === "failed" || r.view.state === "refunded"), brand.name);
   });
-  const dashboard = `/dashboard/${encodeURIComponent(i.company.id)}`;
+  const dashboard = companyPath(i.company);
   const list = i.regs.length ? items.join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (domainStatus price).</p>`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
 <title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${DASHBOARD_CSS}${PAGE_CSS}</style></head>
-<body>${accountNav({ current: "companies", email: i.email, brand, approvals: i.approvals })}
+<body>${accountNav({ current: "companies", email: i.email, me: { name: i.name ?? null, image: i.image ?? null }, brand, approvals: i.approvals })}
 <main class="wrap">
 <p class="crumb"><a href="/dashboard">Companies</a> / <a href="${dashboard}">${e(i.company.name)}</a> /</p>
 <div class="head" style="margin-bottom:4px"><h1>Domains</h1></div>
 <p class="hint"><a href="${dashboard}/domain?app=site">Own domain settings</a></p>
-${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${i.moveIn?.view ? moveInSection(i.company.id, i.moveIn) : ""}${list}${i.moveIn && !i.moveIn.view ? moveInSection(i.company.id, i.moveIn) : ""}${identitySection(i.company.id, i.identity)}
+${notice}${i.buy ? buySection(i.company, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${i.moveIn?.view ? moveInSection(i.company, i.moveIn) : ""}${list}${i.moveIn && !i.moveIn.view ? moveInSection(i.company, i.moveIn) : ""}${identitySection(i.company.id, i.identity)}
 </main>
 <footer class="wrap">${siteFooter(brand)}</footer>
 </body></html>`;

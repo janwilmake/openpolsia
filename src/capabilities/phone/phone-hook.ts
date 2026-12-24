@@ -23,6 +23,7 @@
 // as the call's Url, StatusCallback and the like; relative TwiML URLs
 // ("gathered", not "/gathered") resolve under the same address.
 import { requireDpaStrict } from "../../platform/subprocessors";
+import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
@@ -111,10 +112,12 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const rest = parts.slice(3).join("/");
   const form = request.method === "POST" && /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body) : null;
   // A company that holds customer data, and Twilio has no DPA with us yet
-  // (subprocessors.ts): nothing goes on to its apps or its WhatsApp; a call hears why
+  // (subprocessors.ts), or an EU company without the founder's yes to
+  // services outside the EU (outside-eu.ts): nothing goes on to its apps or
+  // its WhatsApp; a call hears why
   let noDpa: string | null;
   try {
-    noDpa = await requireDpaStrict(env.DB, companyId, "twilio");
+    noDpa = (await requireDpaStrict(env.DB, companyId, "twilio")) || (await outsideEuRefusalStrict(env.DB, companyId, "phone"));
   } catch {
     // Not read: Twilio tries again (or its fallback), never a refusal on a guess
     return new Response("Try again", { status: 503, headers: { "Retry-After": "5" } });

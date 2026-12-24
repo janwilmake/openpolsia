@@ -1,6 +1,7 @@
 // Sends an email of ours (mail.ts sendPlatformEmail, platformEmailOutcome).
 // Behind late(): what serves apps doesn't need it at its start.
 import { env as workerEnv } from "cloudflare:workers";
+import { dbOf } from "../../platform/db-read-only";
 import { brandMail, brandText, DEFAULT_BRAND } from "../../platform/brand";
 import { personName } from "../../platform/invite-why";
 import { reserveDailyLimit } from "../../platform/caps";
@@ -41,7 +42,7 @@ export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmai
   const personAt = person ? singleAddress(person.email) : "";
   if (person) {
     // (the worker always has DB; the checks that run its code without one send uncounted)
-    const db = (workerEnv as { DB?: D1Database }).DB;
+    const db = dbOf(workerEnv as { DB?: D1Database });
     if (!personAt || (db && !(await reserveDailyLimit(db, `sent_for:${personAt}`, SENT_FOR_PER_DAY)))) {
       console.log("platform email: not sent for this person (their letters of the day are used up)");
       return "refused";

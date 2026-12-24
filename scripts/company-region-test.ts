@@ -43,8 +43,8 @@ import {
   regionMismatch,
   resetCompanyRegions
 } from "../src/platform/company-region";
-import { newCompanyObject, regionForPlace } from "../src/platform/company-place";
-import { companyOfR2Key, filesEverywhere, regionEnv } from "../src/platform/region-files";
+import { euChoiceOpen, newCompanyObject, regionForPlace } from "../src/platform/company-place";
+import { companyOfR2Key, exportsBucket, filesEverywhere, regionEnv } from "../src/platform/region-files";
 import { createCompanyRecord } from "../src/platform/companies";
 import { deleteFilesUnder } from "../src/capabilities/files/files";
 import { hostStub } from "../src/capabilities/hosting/app-host";
@@ -784,6 +784,36 @@ await test("a founder in Europe, once EU_REGION_FROM has come: the row says 'eu'
   assert.deepEqual((newCompanyObject({ COMPANY_DO: f.ns }, "z", "apac"), f.gets.at(-1)), { ns: "default", name: "z", hint: "apac" });
 });
 
+await test("the owner's choice (createCompany region \"eu\", /mcp/latest): in the EU from any place once EU companies are on, a test founder before; refused where they can't be, and nothing made", async () => {
+  resetCompanyRegions();
+  const w = world();
+  const f = namespace();
+  const regionNow = (name: string) => ((w.db.prepare(`SELECT region FROM "company" WHERE id = ?`).get(name) as any)?.region ?? null);
+  const count = () => Number((w.db.prepare(`SELECT COUNT(*) AS n FROM "company"`).get() as any).n);
+  const on = new Date(Date.now() - 1000).toISOString();
+  const env = { DB: w.DB, COMPANY_DO: f.ns, EU_REGION_FROM: on } as any;
+  // A founder in the US (u2): the EU all the same; without the choice, as before
+  const us = await createCompanyRecord(env, { id: "u2", email: "bo@example.com", name: "Bo" } as any, "describe", "A shop in Ohio", undefined, { region: "eu" });
+  assert.equal(regionNow(us.id), "eu");
+  assert.deepEqual(f.gets.at(-1), { ns: "eu", name: us.id }, "the EU id, no hint");
+  assert.equal(await companyRegion(env, us.id), "eu");
+  const plain = await createCompanyRecord(env, { id: "u2", email: "bo@example.com", name: "Bo" } as any, "describe", "A shop in Ohio");
+  assert.equal(regionNow(plain.id), null);
+  // Before EU_REGION_FROM: only a test founder
+  for (const v of ["", "soon", new Date(Date.now() + 3600_000).toISOString()]) {
+    const off = { ...env, EU_REGION_FROM: v };
+    assert.equal(euChoiceOpen(off, "u2"), false, v);
+    const n = count();
+    await assert.rejects(createCompanyRecord(off, { id: "u2", email: null, name: null } as any, "describe", "x", undefined, { region: "eu" }), /EU companies can't be made here yet/);
+    assert.equal(count(), n, "no row");
+    assert.equal(euChoiceOpen({ ...off, EU_REGION_USERS: "u2" }, "u2"), true);
+  }
+  // A namespace that can't hold EU objects (workerd on this machine): never
+  const workerd = { idFromName: (n: string) => n, get: () => ({}), jurisdiction: () => { throw new Error("Jurisdiction restrictions are not implemented in workerd."); } } as any;
+  assert.equal(euChoiceOpen({ COMPANY_DO: workerd, EU_REGION_FROM: on, EU_REGION_USERS: "u2" }, "u2"), false);
+  assert.equal(euChoiceOpen({ COMPANY_DO: { idFromName: () => "x" } as any, EU_REGION_FROM: on }, "u2"), false, "a fake without jurisdiction()");
+});
+
 await test("the trash keeps the region: a deleted EU company's object is still its EU one, and a restore brings the row back with it", async () => {
   resetCompanyRegions();
   const w = world();
@@ -876,6 +906,20 @@ await test("env.FILES after regionEnv: each key in its company's bucket, deletes
   await assert.rejects(env.FILES.put("d/files/c.txt", "C"), CompanyMovingError);
   assert.deepEqual(filesEverywhere(env.FILES), [def.b, eu.b]);
   assert.deepEqual(filesEverywhere(def.b), [def.b]);
+});
+
+await test("account exports: the EU bucket for every account (exportsBucket); env.FILES routes them to the default, where those from before are; filesEverywhere sees both", async () => {
+  resetCompanyRegions();
+  const w = world();
+  const def = bucket("default"), eu = bucket("eu");
+  const env = regionEnv({ DB: w.DB, FILES: def.b, FILES_EU: eu.b } as any);
+  assert.equal(exportsBucket(env.FILES), eu.b);
+  assert.equal(exportsBucket(def.b), def.b, "not routed (tests, a Worker without FILES_EU): as it is");
+  await exportsBucket(env.FILES).put("account-exports/h/new.json", "N");
+  def.b.objects.set("account-exports/h/old.json", "O");
+  assert.deepEqual([[...eu.b.objects.keys()], [...def.b.objects.keys()]], [["account-exports/h/new.json"], ["account-exports/h/old.json"]]);
+  assert.equal(await (await env.FILES.get("account-exports/h/old.json"))!.text(), "O");
+  assert.deepEqual(filesEverywhere(env.FILES), [def.b, eu.b]);
 });
 
 await test("a deleted EU company's folder (its row gone) is emptied in both buckets", async () => {

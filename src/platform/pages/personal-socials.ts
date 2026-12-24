@@ -1,7 +1,7 @@
-// "Personal socials": one icon per network, on /dashboard and on the step
+// "Personal socials": one icon per network, on /account and on the step
 // after an invite (/start/socials). Data: capabilities/social/account-socials.ts.
 // Grey with a plus: a button that starts the connection; in its colour with
-// a tick: connected, and on the dashboard it opens what there is (the name,
+// a tick: connected, and on /account it opens what there is (the name,
 // what was posted per company, Disconnect); "Reconnect" on it when the
 // network wants a new sign-in; "coming soon" under one that waits for the
 // network's approval: no button. Plain forms and the browser's own popover: no
@@ -78,7 +78,7 @@ export function socialIcons(socials: PersonalSocials, o: { lang?: Lang; start?: 
   return `<ul class="sis">${items.join("")}</ul>`;
 }
 
-/** The dashboard's section, above the companies */
+/** /account's section, next to Connected agents */
 export const personalSocialsHTML = (socials: PersonalSocials): string =>
   socials.some((n) => n.connectable || n.accounts.length) ? `<section class="card" id="socials" aria-labelledby="socials-h"><h2 id="socials-h">Personal socials</h2>${socialIcons(socials)}</section>` : "";
 
@@ -107,7 +107,7 @@ button.si{cursor:pointer}
 @media (prefers-color-scheme:dark){.si{--k:color-mix(in srgb,var(--c,var(--ink)) 72%,#fff)}}
 `;
 export const PERSONAL_SOCIALS_CSS = `${SOCIAL_ICONS_CSS}
-#socials{margin-bottom:28px;padding-bottom:18px}
+#socials{padding-bottom:18px}
 #socials-h{margin-bottom:10px}
 .sop{margin:auto;width:min(400px,calc(100vw - 32px));max-height:min(560px,calc(100vh - 48px));overflow:auto;background:var(--card);color:var(--ink);border:1px solid var(--rule);border-radius:14px;padding:14px 18px 18px;box-shadow:0 12px 40px rgba(0,0,0,.22)}
 .sop::backdrop{background:rgba(0,0,0,.28)}

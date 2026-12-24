@@ -29,26 +29,45 @@
 //
 // One passkey for both sites (WebAuthn Related Origin Requests, 17 December
 // 2026): every new passkey is made for firmkit.ai (PASSKEY_RP_ID), on
-// firmkit.ai and on openpolsia.com, because https://firmkit.ai/.well-known/webauthn
-// (webauthnWellKnown) lists both origins. Each ceremony is checked against
-// the origin of the page it came in on, never the other one. Passkeys from
-// before were made for the host they were made on (rp_id openpolsia.com):
-// they keep working there, checked with their own rp_id; on firmkit.ai the
-// browser can't use them, so the pages send the founder to where theirs is.
+// firmkit.ai and on openpolsia.com. Each site's /.well-known/webauthn
+// (webauthnWellKnown) lists both origins, so a passkey made for either rp_id
+// works on both: firmkit.ai's on openpolsia.com, and (24 December 2026) one
+// from before, made for the host it was made on (rp_id openpolsia.com), on
+// firmkit.ai too (rpIdsOf: every site's rp_id for a check; newRpIdsOf: a new
+// one is firmkit.ai's, or the host's own where the browser can't). Each
+// ceremony is checked against the origin of the page it came in on (one of
+// PASSKEY_HOSTS, never the other one) and the passkey's own rp_id.
 // A browser without related origins (Firefox, Chrome before 128, Safari
 // before 18) says so (getClientCapabilities) or throws a SecurityError: the
 // page asks again for the host's own rp_id (local), so on openpolsia.com it
-// makes and uses a passkey of openpolsia.com only, as before; a passkey of
-// firmkit.ai it can only use on firmkit.ai, and the page says so. A browser
+// makes and uses a passkey of openpolsia.com only, as before. A passkey of
+// another site's rp_id it can only use on that site: the page says so when
+// the browser says it can't ("Your passkey is on openpolsia.com: approve
+// there", PasskeyState away), or under the failed try. A browser
 // asks for one rp_id at a time: with passkeys of both kinds, the page offers
 // this site's own next to both sites' one ("Use your passkey for
 // openpolsia.com only"), so an older one never stops working; and under a
 // failed try on openpolsia.com it links to the same page on firmkit.ai (a
 // password manager may refuse another site's rp_id without a SecurityError).
 //
+// Confirm asks right there (24 December 2026; it took Confirm, the verify
+// page, the prompt, back and Confirm again): an approval page without a
+// check (stepupGate: a passkey ready here) has a script (passkey-client.ts,
+// by nonce; connect-src self) that runs the check for the page's purpose on
+// Confirm, then sends the same form. The server trusts none of it: the POST
+// is checked as before and without a check still goes to the verify page,
+// which is also where the page sends the founder when the check fails.
+// STEPUP_MS stays 10 minutes: with one tap per Confirm the window rarely
+// matters, and it is the time an AI driving the browser can approve alone.
+// After a check with a passkey from before, on either site, the approval pages
+// offer one for both sites (bothSitesOffer: ?both=1 below, a check for the
+// passkeys and then the new one, every rule of adding one kept); the old one
+// works until the new one is ready.
+//
 // - /approvals/verify?next=<path>: the check, or the first passkey (its one
 //   script carries a nonce; connect-src self; never framed). ?add=1: one
-//   more, after a check. A device without a passkey of its own: the
+//   more, after a check. ?both=1: one for both sites, after a check with
+//   one from before. A device without a passkey of its own: the
 //   browser's own dialog offers a phone (cross-device, a QR code); a browser
 //   without WebAuthn: the page says to use a device with a passkey.
 // - /approvals/passkey/{register,auth}/{options,verify}: the ceremonies, the
@@ -75,8 +94,10 @@ import { CONFIRM_ID, confirmationOf, pendingCount } from "./confirmations";
 import { ACCOUNT_NAV_CSS, accountNav } from "./pages/account-nav";
 import { setConfirmInChat } from "./confirm-switch";
 import { sendPlatformEmail } from "../capabilities/email/mail";
+import { BOTH_SITES_JS, checkInPlaceJs, verifyPageJs } from "./passkey-client";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import type { Auth } from "./auth";
+import { PICTURE_IMG_SRC } from "./picture";
 
 /** How long one passkey check lets the founder approve */
 export const STEPUP_MS = 10 * 60_000;
@@ -99,23 +120,35 @@ const removeHash = (token: string) => sha256Hex("passkey-remove:" + token);
 
 /** The RP ID of every new passkey on our sites: one passkey for both */
 export const PASSKEY_RP_ID = BRANDS.firmkit.siteDomain;
-/** The hosts whose pages make and use passkeys of PASSKEY_RP_ID: each
- *  brand's site. Not www (it redirects to the site) and not a former site
- *  (firmkit.cc: its pages open on firmkit.ai, it keeps no passkeys). */
+/** The hosts whose pages make and use passkeys of PASSKEY_RP_ID, and of
+ *  each other's rp_id: each brand's site. Not www (it redirects to the site)
+ *  and not a former site (firmkit.cc: its pages open on firmkit.ai, it keeps
+ *  no passkeys). */
 export const PASSKEY_HOSTS: readonly string[] = ALL_BRANDS.map((b) => b.siteDomain);
 export const PASSKEY_ORIGINS: readonly string[] = PASSKEY_HOSTS.map((h) => `https://${h}`);
 export const WEBAUTHN_WELL_KNOWN_PATH = "/.well-known/webauthn";
 
-/** https://firmkit.ai/.well-known/webauthn: the origins that may use its
- *  passkeys (Related Origin Requests; the browser fetches it itself) */
+/** /.well-known/webauthn on each of PASSKEY_HOSTS: the origins that may use
+ *  passkeys of its rp_id (Related Origin Requests; the browser fetches it
+ *  itself, from the rp_id's host) */
 export const webauthnWellKnown = (): Response =>
   new Response(JSON.stringify({ origins: PASSKEY_ORIGINS }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=3600", "Access-Control-Allow-Origin": "*" } });
 
-/** The RP IDs a page on this host can use, the one for new passkeys first:
- *  on our sites PASSKEY_RP_ID and, for the passkeys from before, the host's
- *  own; anywhere else (wrangler dev) the host's own only. */
+const hostOf = (hostname: string) => String(hostname || "").toLowerCase().replace(/\.$/, "");
+
+/** The RP IDs a check on this host can use, the one for new passkeys first,
+ *  then the host's own: on our sites every site's (the passkeys from before
+ *  were made for the host they were made on; a browser uses another site's
+ *  by related origins); anywhere else (wrangler dev) the host's own only. */
 export function rpIdsOf(hostname: string): string[] {
-  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  const h = hostOf(hostname);
+  return PASSKEY_HOSTS.includes(h) ? [...new Set([PASSKEY_RP_ID, h, ...PASSKEY_HOSTS])] : [h];
+}
+/** The RP IDs a new passkey made on this host can have: PASSKEY_RP_ID, or
+ *  the host's own (a browser without related origins); anywhere else the
+ *  host's own only. Never another site's. */
+export function newRpIdsOf(hostname: string): string[] {
+  const h = hostOf(hostname);
   return PASSKEY_HOSTS.includes(h) ? [...new Set([PASSKEY_RP_ID, h])] : [h];
 }
 /** Where a passkey works, for the founder: both sites, or its one host */
@@ -138,13 +171,20 @@ export async function stepupValue(secret: string, userId: string, passkeyId: str
  *  approving in general). Its row's id ("-": a general one), or null. */
 async function checkOf(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, o: { purpose?: string; now?: number } = {}): Promise<string | null> {
   const now = o.now ?? Date.now();
+  const c = await cookieOf(request, env, userId, now);
+  if (!c || c.purpose !== (o.purpose ?? "-")) return null;
+  return (await env.DB.prepare(`SELECT 1 AS x FROM account_passkey WHERE id = ? AND user_id = ? AND ready_at <= ?`).bind(c.kid, userId, now).first().catch(() => null)) ? c.id : null;
+}
+
+/** The browser's op_stepup as we signed it, this user's and not run out
+ *  (whether it still counts is checkOf's) */
+async function cookieOf(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET">, userId: string, now: number): Promise<{ kid: string; purpose: string; id: string } | null> {
   const m = (request.headers.get("cookie") || "").match(new RegExp(`(?:^|;\\s*)${STEPUP_COOKIE}=([^;]+)`));
   if (!m || !env.BETTER_AUTH_SECRET) return null;
   const [uid, kid, exp, purpose, id, sig, more] = m[1].split(".");
-  if (!uid || uid !== userId || !kid || !id || !sig || more !== undefined || !(Number(exp) > now) || Number(exp) > now + STEPUP_MS + 60_000) return null;
-  if (purpose !== (o.purpose ?? "-")) return null;
+  if (!uid || uid !== userId || !kid || !purpose || !id || !sig || more !== undefined || !(Number(exp) > now) || Number(exp) > now + STEPUP_MS + 60_000) return null;
   if (sig !== (await hmac(env.BETTER_AUTH_SECRET, `approve-stepup|${uid}.${kid}.${exp}.${purpose}.${id}`))) return null;
-  return (await env.DB.prepare(`SELECT 1 AS x FROM account_passkey WHERE id = ? AND user_id = ? AND ready_at <= ?`).bind(kid, userId, now).first().catch(() => null)) ? id : null;
+  return { kid, purpose, id };
 }
 
 /** Whether there is such a check (one for a purpose: not used yet). Unreadable: no. */
@@ -207,30 +247,94 @@ export async function passkeyLine(db: D1Database, userId: string, owner: boolean
 const heldFirst = async (db: D1Database, userId: string): Promise<boolean> => !!(await db.prepare(`SELECT 1 AS x FROM account_passkey_hold WHERE user_id = ?`).bind(userId).first());
 const waitWords = (held: boolean) => (held ? "7 days" : "24 hours");
 
-/** What the founder can do here now: check (ready), only on another host
- *  (elsewhere), wait for their first one (waiting), or add one (none) */
-export type PasskeyState = { is: "ready" } | { is: "elsewhere"; host: string } | { is: "waiting"; at: number } | { is: "none" };
+/** What the founder can do here now: check (ready; away: none of this host's
+ *  own rp_id, so only by related origins, else on that site), only on another
+ *  host (elsewhere), wait for their first one (waiting), or add one (none) */
+export type PasskeyState = { is: "ready"; away: string | null } | { is: "elsewhere"; host: string } | { is: "waiting"; at: number } | { is: "none" };
 const whyWait = (held: boolean) => `A new one works ${waitWords(held)} after you add it, so nobody else in your browser can add one and approve at once.`;
+/** Of these passkeys' rp_ids: both sites' one first, else the first */
+const firstRpOf = (keys: Key[]) => (keys.some((k) => k.rp_id === PASSKEY_RP_ID) ? PASSKEY_RP_ID : keys[0].rp_id);
 function stateOf(keys: Key[], hostname: string, now: number): PasskeyState {
   const here = rpIdsOf(hostname);
   const ready = keys.filter((k) => k.ready_at <= now);
-  if (ready.some((k) => here.includes(k.rp_id))) return { is: "ready" };
+  const usable = ready.filter((k) => here.includes(k.rp_id));
+  if (usable.length) return { is: "ready", away: usable.some((k) => k.rp_id === hostOf(hostname)) ? null : firstRpOf(usable) };
   if (ready.length) return { is: "elsewhere", host: ready[0].rp_id };
   return keys.length ? { is: "waiting", at: Math.min(...keys.map((k) => k.ready_at)) } : { is: "none" };
 }
+/** Where a browser without related origins sends the founder: the site of their passkey's rp_id */
+const awayLine = (host: string, path: string) => `Your passkey is on ${escapeHtml(host)}: <a href="https://${escapeHtml(host)}${escapeHtml(path)}">approve there</a>.`;
 
 /** The line on the approval pages while there is no check: what to do first */
 export async function stepupBanner(env: Pick<Env, "DB">, userId: string, url: URL, next: string, only?: string | null, now = Date.now()): Promise<string> {
+  return (await stepupGate(env, userId, url, next, only, now)).banner;
+}
+
+/** An approval page without a check: its line, and with a passkey ready
+ *  here the script that makes Confirm ask for it in place (passkey-client.ts;
+ *  the line goes then). marked: only Confirm buttons of forms marked
+ *  data-passkey (the inbox) */
+export async function stepupGate(env: Pick<Env, "DB">, userId: string, url: URL, next: string, only?: string | null, now = Date.now(), marked = false): Promise<{ banner: string; script: string | null }> {
   const s = stateOf(await keysOf(env.DB, userId), url.hostname, now);
   const text =
     s.is === "ready"
       ? `${only ? "This needs your passkey for it alone" : "Approving needs your passkey"}. <a href="${escapeHtml(verifyHref(next, only))}">Verify it's you</a> first.`
       : s.is === "elsewhere"
-        ? `Your passkey is on ${escapeHtml(s.host)}: <a href="https://${escapeHtml(s.host)}${escapeHtml(stepupNext(next))}">approve there</a>.`
+        ? awayLine(s.host, stepupNext(next))
         : s.is === "waiting"
           ? `Ready on ${utc(s.at)}: your passkey can approve from then. Declining works now.`
           : `Approving needs a passkey. <a href="${escapeHtml(verifyHref(next))}">Add one</a>. ${whyWait(await heldFirst(env.DB, userId))}`;
-  return `<div class="box">${text}</div>`;
+  if (s.is !== "ready") return { banner: `<div class="box">${text}</div>`, script: null };
+  // Only another site's passkey: where the browser says it can't use that here, the script shows where it can
+  const away = s.away ? `<div class="box stepup-away" hidden>${awayLine(s.away, stepupNext(next))}</div>` : "";
+  return { banner: `<div class="box stepup">${text}</div>${away}`, script: checkInPlaceJs({ purpose: only || null, verify: verifyHref(next, only), marked, away: !!s.away }) };
+}
+
+/** A passkey from before (one site's own rp_id) to make for both sites, on
+ *  either site: its rp_id (this host's first), with none for both yet; else null */
+const oldRpOf = (keys: Key[], host: string, now = Date.now()): string | null => {
+  if (!PASSKEY_HOSTS.includes(host) || keys.some((k) => k.rp_id === PASSKEY_RP_ID)) return null;
+  const old = keys.filter((k) => k.rp_id !== PASSKEY_RP_ID && PASSKEY_HOSTS.includes(k.rp_id) && k.ready_at <= now).map((k) => k.rp_id);
+  return old.includes(host) ? host : (old[0] ?? null);
+};
+
+/** After a check with a passkey from before, on either site: one button that
+ *  makes one for both sites (the verify page's both, a check for the passkeys
+ *  first: every rule of adding one holds). Else "". */
+export async function bothSitesOffer(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, url: URL, now = Date.now()): Promise<string> {
+  const host = hostOf(url.hostname);
+  if (!PASSKEY_HOSTS.includes(host)) return "";
+  const c = await cookieOf(request, env, userId, now);
+  if (!c) return "";
+  const keys = await keysOf(env.DB, userId).catch(() => [] as Key[]);
+  const rp = keys.find((k) => k.id === c.kid)?.rp_id;
+  if (!rp || rp === PASSKEY_RP_ID || !PASSKEY_HOSTS.includes(rp) || !oldRpOf(keys, host, now)) return "";
+  const e = escapeHtml;
+  return `<div class="box both"><form method="get" action="${VERIFY_PATH}"><input type="hidden" name="next" value="${PASSKEYS_PATH}"><input type="hidden" name="both" value="1">Your passkey is for ${e(rp)}. <button type="submit">Use it on both sites</button></form><p class="fine">It keeps working until the new one is ready.</p></div>`;
+}
+
+/** One of our script-free pages (CONSENT_HEADERS) with a script of ours: by
+ *  the page's nonce, or a new one; fetches to us only */
+export async function withPageScript(r: Response, script: string, html?: string): Promise<Response> {
+  const text = html ?? (await r.text());
+  const headers = new Headers(r.headers);
+  let csp = headers.get("content-security-policy") || "";
+  const had = csp.match(/'nonce-([A-Za-z0-9_-]+)'/);
+  const nonce = had?.[1] ?? b64url(crypto.getRandomValues(new Uint8Array(16)));
+  if (!had) csp = csp.replace("default-src 'none';", `default-src 'none'; script-src 'nonce-${nonce}';`);
+  if (!/connect-src/.test(csp)) csp = csp.replace("default-src 'none';", "default-src 'none'; connect-src 'self';");
+  headers.set("Content-Security-Policy", csp);
+  const tag = `<script nonce="${nonce}">${script.replace(/<\//g, "<\\/")}</script>`;
+  return new Response(text.includes("</body>") ? text.replace("</body>", () => tag + "</body>") : text + tag, { status: r.status, headers });
+}
+
+/** An approval page (200, HTML) with the "both sites" offer at its end, when it fits */
+export async function withBothSites(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, url: URL, r: Response): Promise<Response> {
+  if (r.status !== 200 || !/^text\/html/i.test(r.headers.get("content-type") || "")) return r;
+  const offer = await bothSitesOffer(request, env, userId, url);
+  if (!offer) return r;
+  const html = await r.text();
+  return withPageScript(r, BOTH_SITES_JS, html.includes("</main>") ? html.replace("</main>", () => offer + "</main>") : html + offer);
 }
 
 async function saveChallenge(env: Env, userId: string, challenge: string, kind: string, purpose: string | null = null) {
@@ -273,11 +377,13 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     if (request.method === "GET" && (list || path === VERIFY_PATH)) return signInRedirect(request, path + url.search);
     return json({ error: "Sign in first." }, 401);
   }
-  const user = { id: session.user.id, email: session.user.email as string };
+  const user = { id: session.user.id, email: session.user.email as string, name: session.user.name ?? null, image: session.user.image ?? null };
   const host = url.hostname;
   // Each ceremony is checked against this page's own origin (the POSTs are same-origin only)
   const origin = url.origin;
   const here = rpIdsOf(host);
+  // (a new one: never another site's rp_id)
+  const made = newRpIdsOf(host);
   const now = Date.now();
   const keys = await keysOf(env.DB, user.id);
   const state = stateOf(keys, host, now);
@@ -287,20 +393,26 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     if (request.method !== "GET") return json({ error: "GET only" }, 405);
     const next = stepupNext(url.searchParams.get("next"));
     const add = url.searchParams.get("add") === "1" && keys.length > 0 && (await hasStepup(request, env, user.id, { purpose: FOR_PASSKEYS }));
+    // Their passkey from before on both sites: a check for the passkeys, then one for both at once (bothSitesOffer)
+    const old = oldRpOf(keys, host);
+    const both = !add && url.searchParams.get("both") === "1" && state.is === "ready" && !!old;
     // What this check is for: a confirmation of theirs by its title, their passkeys, the chat switch
-    const only = next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : next.startsWith("/get-paid") ? FOR_OWNER_ACCOUNT : "";
+    const only = both || next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : next.startsWith("/get-paid") ? FOR_OWNER_ACCOUNT : "";
     const id = url.searchParams.get("for") || "";
-    const row = CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
+    // (never with both: its check is for the passkeys only, whatever ?for= says)
+    const row = !both && CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
     // On openpolsia.com: their passkeys of this site only (from before, or a browser without related
     // origins), offered next to both sites' one; and firmkit.ai, where a failed try can go on
     const ready = keys.filter((k) => k.ready_at <= now);
-    const shared = here.length > 1 && ready.some((k) => k.rp_id === PASSKEY_RP_ID);
+    const other = made.length > 1;
+    const shared = other && ready.some((k) => k.rp_id === PASSKEY_RP_ID);
     const alt = {
-      host,
+      // (both: the site of the one from before, which keeps working)
+      host: both && old ? old : host,
       own: shared ? ready.filter((k) => k.rp_id === host).map((k) => k.created_at.slice(0, 10)) : [],
-      site: here.length > 1 && (shared || add || state.is === "none") ? `https://${PASSKEY_RP_ID}` : null
+      site: other && (shared || add || state.is === "none") ? `https://${PASSKEY_RP_ID}` : null
     };
-    return verifyPage({ email: user.email, state, add, next: add ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title || "Only for what you were about to allow" } : only ? { id: only, title: PURPOSE_TITLE[only] } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)), alt });
+    return verifyPage({ email: user.email, state, add, both, next: add || both ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title || "Only for what you were about to allow" } : only ? { id: only, title: PURPOSE_TITLE[only] } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)), alt });
   }
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
   const body = (await request.json<any>().catch(() => null)) || {};
@@ -316,7 +428,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     const brand = brandOfHost(host);
     if (path === PASSKEY_API_PATH + "register/options") {
       // For both sites (PASSKEY_RP_ID), or only this one where the browser can't
-      const rpID = local ? host : here[0];
+      const rpID = local ? host : made[0];
       const options = await generateRegistrationOptions({
         rpName: brandOfHost(rpID).name,
         rpID,
@@ -332,11 +444,11 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     if (path !== PASSKEY_API_PATH + "register/verify") return json({ error: "Not found" }, 404);
     const asked = await takeChallenge(env, body.challengeId, user.id, "register");
     if (!asked) return json({ error: "That took too long. Try again." }, 400);
-    const v = await verifyRegistrationResponse({ response: body.response, expectedChallenge: asked.challenge, expectedOrigin: origin, expectedRPID: here, requireUserVerification: true }).catch(
+    const v = await verifyRegistrationResponse({ response: body.response, expectedChallenge: asked.challenge, expectedOrigin: origin, expectedRPID: made, requireUserVerification: true }).catch(
       () => ({ verified: false }) as any
     );
     const rpID = v.registrationInfo?.rpID;
-    if (!v.verified || !v.registrationInfo || !rpID || !here.includes(rpID)) return json({ error: "The passkey couldn't be checked." }, 400);
+    if (!v.verified || !v.registrationInfo || !rpID || !made.includes(rpID)) return json({ error: "The passkey couldn't be checked." }, 400);
     const c = v.registrationInfo.credential;
     // One check adds one passkey (the check is used up here, also when the rest fails)
     if (checked && !(await useStepup(request, env, user.id, FOR_PASSKEYS))) return json({ error: "Verify with the passkey you have first." }, 403);
@@ -381,14 +493,16 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     return done;
   }
 
-  // A check: only with a ready passkey this host can use
+  // A check: only with a ready passkey this host can use (on our sites: of any of them, by related origins)
   const ready = keys.filter((k) => here.includes(k.rp_id) && k.ready_at <= now);
   if (path === PASSKEY_API_PATH + "auth/options") {
-    // One rp_id per check: both sites' when they have one (and the browser can), else this host's own
-    const rpID = !local && ready.some((k) => k.rp_id === here[0]) ? here[0] : host;
+    // One rp_id per check: both sites' when they have one, else this host's own, else another site's
+    // (one from before, on firmkit.ai); a browser without related origins: this host's own only
+    const rpID = (local ? [host] : here).find((r) => ready.some((k) => k.rp_id === r)) ?? host;
     const usable = ready.filter((k) => k.rp_id === rpID);
     if (!usable.length) {
-      if (ready.length) return json({ error: `This browser can't use your passkey on ${host}.`, site: `https://${PASSKEY_RP_ID}` }, 400);
+      // ... and it can't: the site where theirs works in any browser
+      if (ready.length) return json({ error: `This browser can't use your passkey on ${host}.`, site: `https://${firstRpOf(ready)}` }, 400);
       return json({ error: state.is === "waiting" ? `Your passkey can approve from ${utc(state.at)}.` : state.is === "elsewhere" ? elsewhere(state.host) : "No passkey yet." }, 400);
     }
     const options = await generateAuthenticationOptions({ rpID, allowCredentials: usable.map((k) => ({ id: k.id, transports: transportsOf(k) })), userVerification: "required" });
@@ -424,14 +538,14 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
 }
 
 /** The site's menu on the approvals inbox and the passkeys page */
-export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string }): Promise<string> {
+export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string; name?: string | null; image?: string | null }): Promise<string> {
   const approvals = await pendingCount(env.DB, user.id);
-  return `<style>${ACCOUNT_NAV_CSS}</style>${accountNav({ current: "approvals", email: user.email, brand: brandOfHost(url.hostname), approvals })}`;
+  return `<style>${ACCOUNT_NAV_CSS}</style>${accountNav({ current: "approvals", email: user.email, me: { name: user.name ?? null, image: user.image ?? null }, brand: brandOfHost(url.hostname), approvals })}`;
 }
 
 /** The founder's passkeys: each with where and since when; Remove (one that
  *  works) and another one after a check */
-async function passkeysPage(request: Request, env: Env, url: URL, user: { id: string; email: string }, keys: Key[]): Promise<Response> {
+async function passkeysPage(request: Request, env: Env, url: URL, user: { id: string; email: string; name?: string | null }, keys: Key[]): Promise<Response> {
   const stepped = await hasStepup(request, env, user.id, { purpose: FOR_PASSKEYS });
   if (request.method === "POST") {
     const body = await request.text().catch(() => "");
@@ -492,7 +606,7 @@ async function removeByEmail(request: Request, env: Env, path: string): Promise<
   if (!gone) return pageOf("Link expired", "This passkey was removed already.", 410, dash);
   await setConfirmInChat(env, gone.user_id, false).catch((e) => console.error("passkey removed: chat switch not off", String(e).slice(0, 120)));
   await tellRemoved(env, gone.user_id, gone.id);
-  return pageOf("Removed", "This passkey can't approve anything any more. Didn't add it yourself? Someone else may be in your account: log out everywhere you don't know, and disconnect AIs you don't know on the Agents page.", 200, dash);
+  return pageOf("Removed", "This passkey can't approve anything any more. Didn't add it yourself? Someone else may be in your account: log out everywhere you don't know, and disconnect AIs you don't know under Connected agents on your Account page.", 200, dash);
 }
 
 async function tellRemoved(env: Env, userId: string, passkeyId: string): Promise<void> {
@@ -510,64 +624,46 @@ async function tellRemoved(env: Env, userId: string, passkeyId: string): Promise
 export const stepupHeaders = (nonce: string) => ({
   "Content-Type": "text/html;charset=utf-8",
   "Cache-Control": "no-store",
-  "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+  "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; ${PICTURE_IMG_SRC}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer"
 });
 
-function verifyPage(p: { email: string; state: PasskeyState; add: boolean; next: string; purpose: { id: string; title: string } | null; held: boolean; alt: { host: string; own: string[]; site: string | null } }): Response {
+/** both: a check for the passkeys, then one for both sites at once (the
+ *  offer after a check with a passkey from before: bothSitesOffer) */
+function verifyPage(p: { email: string; state: PasskeyState; add: boolean; both: boolean; next: string; purpose: { id: string; title: string } | null; held: boolean; alt: { host: string; own: string[]; site: string | null } }): Response {
   const s = p.state;
   const create = p.add || s.is === "none";
   const go = create || s.is === "ready";
+  const title = p.both ? "Use your passkey on both sites" : create ? "Add a passkey" : "Verify it's you";
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   const esc = escapeHtml;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-<title>${create ? "Add a passkey" : "Verify it's you"}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<title>${title}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>body{font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;max-width:520px;margin:56px auto;padding:0 20px;color:#14130f}
 @media (prefers-color-scheme:dark){body{background:#14130f;color:#ecebe5}}h1{font:700 26px Georgia,serif}.muted{color:#6b6a62}button{font:inherit;padding:10px 18px;border-radius:8px;border:0;background:#2f5d46;color:#fff;cursor:pointer}.err{color:#b00020}.ok{color:#2f5d46}button.link{background:none;color:inherit;padding:0;text-decoration:underline}</style></head><body>
-<h1>${create ? "Add a passkey" : "Verify it's you"}</h1>
-${p.purpose && !create ? `<p><b>${esc(p.purpose.title)}</b></p>` : ""}<p class="muted">${esc(p.email)}. ${
-    p.add
+<h1>${title}</h1>
+${p.purpose && !create && !p.both ? `<p><b>${esc(p.purpose.title)}</b></p>` : ""}<p class="muted">${esc(p.email)}. ${
+    p.both
+      ? `One passkey for ${esc(PASSKEY_HOSTS.join(" and "))}. Yours for ${esc(p.alt.host)} keeps working until the new one is ready (${waitWords(false)}).`
+      : p.add
       ? `Another passkey, for example on your phone. ${whyWait(false)}`
       : s.is === "ready"
         ? p.purpose
           ? "Use your passkey for this."
           : "Use your passkey once; then you can approve for 10 minutes."
         : s.is === "elsewhere"
-          ? `Your passkey is on ${esc(s.host)}: <a href="https://${esc(s.host)}${esc(p.next)}">approve there</a>.`
+          ? awayLine(s.host, p.next)
           : s.is === "waiting"
             ? `Ready on ${utc(s.at)}: your passkey can approve from then.`
             : `Approving needs a passkey (Touch ID, Windows Hello, your phone or a security key). ${whyWait(p.held)}`
   }</p>
-${go ? `<p><button id="go" type="button">${create ? "Create a passkey" : "Verify with passkey"}</button></p>
-<p class="muted" id="hint">No passkey on this device? Your browser can show a QR code: scan it with your phone.</p>${
-      !create && p.alt.own.length ? `\n<p class="muted"><button id="own" type="button" class="link">Use your passkey for ${esc(p.alt.host)} only (added ${esc(p.alt.own.join(", "))})</button></p>` : ""
+${s.is === "ready" && s.away && !create && !p.both ? `<p id="away" hidden>${awayLine(s.away, p.next)}</p>\n` : ""}${go ? `<p><button id="go" type="button">${p.both ? "Use it on both sites" : create ? "Create a passkey" : "Verify with passkey"}</button></p>${
+      p.both ? "" : `\n<p class="muted" id="hint">No passkey on this device? Your browser can show a QR code: scan it with your phone.</p>`}${
+      !create && !p.both && p.alt.own.length ? `\n<p class="muted"><button id="own" type="button" class="link">Use your passkey for ${esc(p.alt.host)} only (added ${esc(p.alt.own.join(", "))})</button></p>` : ""
     }` : ""}
 <p id="msg" role="status"></p>
 <p><a href="${esc(p.next)}">Back</a></p>
-${go ? `<script nonce="${nonce}">
-(function(){
-var next=${JSON.stringify(p.next).replace(/</g, "\\u003c")},purpose=${JSON.stringify(p.purpose?.id ?? null)},site=${JSON.stringify(p.alt.site)};
-// A failed try: this page on firmkit.ai too (a browser or password manager that refuses another site's passkey here)
-var msg=function(t,ok,to,browser){var m=document.getElementById('msg');m.textContent=t;m.className=ok?'ok':'err';if(to){var a=document.createElement('a');a.href=to+location.pathname+location.search;a.textContent='${create ? "Add it on " : "Approve on "}'+to.replace('https://','');m.appendChild(document.createTextNode(' '));m.appendChild(a);m.appendChild(document.createTextNode(browser?', or use Chrome, Safari or Edge.':'.'))}};
-if(!window.PublicKeyCredential||!navigator.credentials){document.getElementById('go').remove();document.getElementById('hint').remove();if(document.getElementById('own'))document.getElementById('own').remove();msg('This browser can\\'t use passkeys. Approve on a device with a passkey (e.g. your phone).');return}
-var b2u=function(b){return btoa(String.fromCharCode.apply(null,new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')};
-var u2b=function(s){return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4)),function(c){return c.charCodeAt(0)})};
-function post(p,b){return fetch('${PASSKEY_API_PATH}'+p,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(function(r){return r.json().then(function(j){if(!r.ok){var e=new Error(j.error||r.status);e.site=j.site;throw e}return j})})}
-// Related origins (one passkey for both sites): known up front where the browser says, else a SecurityError asks again for this host's own
-var local=false;if(PublicKeyCredential.getClientCapabilities)PublicKeyCredential.getClientCapabilities().then(function(c){if(c&&c.relatedOrigins===false)local=true},function(){});
-var again=function(e,rp){return e&&e.name==='SecurityError'&&!local&&rp&&rp!==location.hostname};
-function cred(c){if(c.toJSON)return c.toJSON();var r=c.response,o={id:c.id,rawId:b2u(c.rawId),type:c.type,clientExtensionResults:c.getClientExtensionResults(),authenticatorAttachment:c.authenticatorAttachment,response:{clientDataJSON:b2u(r.clientDataJSON)}};
-if(r.attestationObject){o.response.attestationObject=b2u(r.attestationObject);o.response.transports=r.getTransports?r.getTransports():[]}else{o.response.authenticatorData=b2u(r.authenticatorData);o.response.signature=b2u(r.signature);if(r.userHandle)o.response.userHandle=b2u(r.userHandle)}return o}
-function create(){return post('register/options',{local:local}).then(function(x){var o=x.options;var pk=PublicKeyCredential.parseCreationOptionsFromJSON?PublicKeyCredential.parseCreationOptionsFromJSON(o):Object.assign({},o,{challenge:u2b(o.challenge),user:Object.assign({},o.user,{id:u2b(o.user.id)}),excludeCredentials:(o.excludeCredentials||[]).map(function(c){return Object.assign({},c,{id:u2b(c.id)})})});
-return navigator.credentials.create({publicKey:pk}).then(function(c){return post('register/verify',{challengeId:x.challengeId,response:cred(c)})},function(e){if(again(e,o.rp&&o.rp.id)){local=true;return create()}throw e})})}
-function check(){return post('auth/options',{purpose:purpose,local:local}).then(function(x){var o=x.options;var pk=PublicKeyCredential.parseRequestOptionsFromJSON?PublicKeyCredential.parseRequestOptionsFromJSON(o):Object.assign({},o,{challenge:u2b(o.challenge),allowCredentials:(o.allowCredentials||[]).map(function(c){return Object.assign({},c,{id:u2b(c.id)})})});
-return navigator.credentials.get({publicKey:pk}).then(function(c){return post('auth/verify',{challengeId:x.challengeId,response:cred(c)})},function(e){if(again(e,o.rpId)){local=true;return check()}throw e})})}
-var run=function(){msg('');${create ? "create" : "check"}().then(function(r){msg(r.readyAt?(r.ready?'Added. It can approve from '+r.ready+'.':'Added.'):'Verified.',true);setTimeout(function(){location.href=next},r.ready?2500:400)},function(e){msg((e&&e.name==='NotAllowedError')?'Cancelled, or no passkey was found. Try again, or approve on a device with a passkey (e.g. your phone).':e&&e.site?e.message:'That didn\\'t work: '+(e&&e.message||e),false,(e&&e.site)||site,!!(e&&e.site))})};
-document.getElementById('go').addEventListener('click',run);
-// A passkey of this site only, next to both sites' one: the browser asks for one site's at a time
-var own=document.getElementById('own');if(own)own.addEventListener('click',function(){local=true;run()});
-})();
-</script>` : ""}</body></html>`;
+${go ? `<script nonce="${nonce}">${verifyPageJs({ next: p.next, purpose: p.purpose?.id ?? null, site: p.alt.site, mode: p.both ? "both" : create ? "create" : "check", host: p.alt.host })}</script>` : ""}</body></html>`;
   return new Response(html, { headers: stepupHeaders(nonce) });
 }

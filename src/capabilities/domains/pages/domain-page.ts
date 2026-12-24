@@ -1,4 +1,4 @@
-// The domain page of one app: /dashboard/:id/domain?app=<name> (owner and
+// The domain page of one app: /dashboard/:slug/domain?app=<name> (owner and
 // admins, see domainPage in domain-routes.ts). The whole own-domain setup
 // lives here: enter the domain, the short steps, Connect with Cloudflare,
 // the preview address, share and remove (the panels of domain-panel.ts,
@@ -9,6 +9,7 @@
 // domain and a "Settings" link to this page.
 
 import { escapeHtml } from "../../../platform/types";
+import { companyPath } from "../../../platform/company-path";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../../../platform/brand";
 import { catchallPanelHTML, domainPanelHTML, wildcardPanelHTML, DOMAIN_PANEL_CSS, DOMAIN_PANEL_SCRIPT, type CatchallRowView } from "./domain-panel";
 import { MAIL_PANEL_CSS, MAIL_PANEL_SCRIPT } from "../../email/pages/mail-panel";
@@ -16,7 +17,7 @@ import { accountNav } from "../../../platform/pages/account-nav";
 import { DASHBOARD_CSS, siteFooter } from "../../../platform/pages/account-pages";
 
 export interface DomainPageInput {
-  company: { id: string; name: string };
+  company: { id: string; name: string; slug: string };
   app: string;
   cloudflare: boolean;
   /** DomainStatus (domain-setup.ts) as stored, or null; the panels fetch a fresh one */
@@ -41,6 +42,10 @@ export interface DomainPageInput {
   brand?: Brand;
   /** The signed-in founder's, in the menu (account-nav.ts) */
   email?: string;
+  /** ... and their name, the menu's item */
+  name?: string | null;
+  /** the founder's Google picture, for the menu */
+  image?: string | null;
   /** What waits on /approvals (the menu) */
   approvals: number;
 }
@@ -61,7 +66,7 @@ const PAGE_CSS = `
 export function domainPageHTML(i: DomainPageInput): string {
   const main = i.app === "site";
   const base = { companyId: i.company.id, app: i.app, cloudflare: i.cloudflare, here: (i.catchall || []).map((r) => r.zone) };
-  const dashboard = `/dashboard/${encodeURIComponent(i.company.id)}`;
+  const dashboard = companyPath(i.company);
   const brand = i.brand || DEFAULT_BRAND;
   const t = brandTemplate(brand);
   const card = (title: string, body: string, id = "") => `<div class="card"${id ? ` id="${id}"` : ""}><h2>${title}</h2>${body}</div>`;
@@ -83,7 +88,7 @@ export function domainPageHTML(i: DomainPageInput): string {
   <style>${DASHBOARD_CSS}${PAGE_CSS}${DOMAIN_PANEL_CSS}${i.mail ? MAIL_PANEL_CSS : ""}</style>
 </head>
 <body>
-${accountNav({ current: "companies", email: i.email, brand, approvals: i.approvals })}
+${accountNav({ current: "companies", email: i.email, me: { name: i.name ?? null, image: i.image ?? null }, brand, approvals: i.approvals })}
 <main class="wrap">
 <p class="crumb"><a href="/dashboard">Companies</a> / <a href="${e(dashboard)}">${e(i.company.name)}</a> /</p>
 <div class="head"><h1>${e(main ? "Website" : i.app)}<small>domains</small></h1></div>

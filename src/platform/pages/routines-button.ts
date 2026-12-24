@@ -178,6 +178,22 @@ export function routinesButton(b: RoutinesButton, brand: Brand, now = Date.now()
   return `<details class="rt"><summary class="cta sec">${LABEL}${CHEVRON}</summary><div class="menu">${b.clients.map(item).join("")}</div></details>`;
 }
 
+/** The menus' look (details.rt: promptMenu, the dashboard's, /billing's
+ *  Edit with AI): the page's variables (--card, --rule, --ink, --leaf,
+ *  --forest, --muted, --sans) */
+export const PROMPT_MENU_CSS = `.rt{position:relative}
+.rt summary{list-style:none;cursor:pointer}
+.rt summary::-webkit-details-marker{display:none}
+.rt .menu{position:absolute;left:0;top:calc(100% + 6px);z-index:6;display:grid;width:max-content;min-width:100%;max-width:min(340px,calc(100vw - 36px));padding:5px;background:var(--card);border:1px solid var(--rule);border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
+.rt .it{display:flex;align-items:baseline;gap:8px;min-width:0;padding:8px 12px;border:0;border-radius:8px;font:600 14px var(--sans);color:var(--ink);text-align:left;text-decoration:none;white-space:nowrap}
+.rt .it:hover{background:var(--leaf)}
+.rt button.it{background:none;cursor:pointer}
+.rt .it span,.rt .it small{overflow:hidden;text-overflow:ellipsis}
+.rt .it small{flex:none;max-width:60%;font-weight:400;font-size:12.5px;color:var(--muted)}
+:is(.it,.rt summary):focus-visible{outline:2px solid var(--forest);outline-offset:2px}
+[hidden]{display:none!important}
+@media (min-width:641px){.rt .menu{left:auto;right:0}}`;
+
 /** Where "Copied" is said, under the page's head (its own line, hidden until then) */
 export const ROUTINES_LINE = `<div class="notice copied" id="copied" role="status" hidden></div>`;
 
@@ -195,18 +211,8 @@ div.ideas-on{display:flex;align-items:center;gap:6px}
 .ideas-on .chg{margin-left:4px;padding:0;border:0;background:none;font:12.5px var(--sans);color:var(--muted);text-decoration:underline;cursor:pointer}
 .ideas-on .chg:hover,.ideas-on summary:hover{color:var(--ink);text-decoration-color:currentColor}
 .rt .hd{display:block;padding:4px 12px 2px;font-size:12px;color:var(--muted)}
-.rt{position:relative}
-.rt summary{list-style:none;cursor:pointer}
-.rt summary::-webkit-details-marker{display:none}
-.rt .menu{position:absolute;left:0;top:calc(100% + 6px);z-index:6;display:grid;width:max-content;min-width:100%;max-width:min(340px,calc(100vw - 36px));padding:5px;background:var(--card);border:1px solid var(--rule);border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
-.rt .it{display:flex;align-items:baseline;gap:8px;min-width:0;padding:8px 12px;border:0;border-radius:8px;font:600 14px var(--sans);color:var(--ink);text-align:left;text-decoration:none;white-space:nowrap}
-.rt .it:hover{background:var(--leaf)}
-.rt button.it{background:none;cursor:pointer}
-.rt .it span,.rt .it small{overflow:hidden;text-overflow:ellipsis}
-.rt .it small{flex:none;max-width:60%;font-weight:400;font-size:12.5px;color:var(--muted)}
-:is(.cta,.it,.chg,.rt summary):focus-visible{outline:2px solid var(--forest);outline-offset:2px}
-[hidden]{display:none!important}
-@media (min-width:641px){.rt .menu{left:auto;right:0}}
+${PROMPT_MENU_CSS}
+:is(.cta,.chg):focus-visible{outline:2px solid var(--forest);outline-offset:2px}
 .cta .in{margin-left:-4px}
 @media (max-width:640px){.cta .in{display:none}}`;
 

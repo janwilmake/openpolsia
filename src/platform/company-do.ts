@@ -2,6 +2,7 @@ import type { DryRunVersion } from "../capabilities/hosting/app-trust";
 import { pricingV3BillingOn } from "./pricing";
 import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
+import { forgetOutsideEu } from "./outside-eu";
 import { companyCap } from "../capabilities/payments/wallet";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
@@ -1643,7 +1644,8 @@ export class CompanyDO extends DurableObject<Env> {
         apps,
         env: this.env,
         companyId: own,
-        repoCtx: () => this.ownRepoCtx(own)
+        repoCtx: () => this.ownRepoCtx(own),
+        sql: this.ctx.storage.sql
       },
       String(step),
       a && typeof a === "object" ? a : {}
@@ -2318,8 +2320,11 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(why ? await this.apps.emailKept(app, rule, why) : await this.apps.deliverEmail(app, rule, request.body, Number(request.headers.get("x-mail-size")), request.headers.get("x-mail-note")));
     }
     if (url.pathname === "/phone/changed" && request.method === "POST") {
-      // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts)
+      // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts,
+      // and the founder's yes to services outside the EU, outside-eu.ts: this object's copy
+      // of it, so the retry right after the yes goes through)
       forgetSwitch();
+      forgetOutsideEu();
       this.apps.phoneChanged();
       return Response.json({ ok: true });
     }

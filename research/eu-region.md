@@ -10,10 +10,29 @@
 | Apps' objects (`APP_HOST`), with their facets: app databases, D1, KV, queues | `hostStub` uses `APP_HOST.jurisdiction("eu")` when the spec has `region: "eu"` |
 | Cron and import runners (`APP_CRON`, `APP_IMPORT`) | the same jurisdiction (transient run state) |
 | Files, apps' R2 buckets, the trash, staged uploads | R2 bucket `openpolsia-files-eu` (jurisdiction `eu`), bound as `FILES_EU` |
+| Account exports (`account-exports/<hash>/`, a few days; for every account, EU company or not: an export holds its companies' data) | `FILES_EU` too (account.ts through `exportsBucket`, region-files.ts; `env.FILES` routes `account-exports/` keys to the default). One from before 24 Dec 2026 is still downloaded from the default bucket, and the prune and an account's deletion delete in both (`filesEverywhere`), until it expires (3 days) |
 
-Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_REGION` copies near visitors (worldwide, as for every company), Git repos (Artifacts), account exports (`account-exports/`, default bucket: account-level like D1), providers outside the EU. Requests are processed wherever Cloudflare receives them.
+An EU company never gets copies near visitors (`APP_COPIES` in KV, `APP_REGION` objects: worldwide), whatever `APP_NEAR` says: its visits always go to its own object (below).
 
-The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU company's name on /dashboard, its page's header and /billing (chips and header), to `/security#eu`.
+Not in the EU: the platform's D1 (Western Europe), Git repos (Artifacts), the platform's logs (below), and providers outside the EU for every company, EU ones too. Mail: sent and stored by Resend in the US (decided 24 Dec 2026: mail stays on Resend for every company). Payments: Stripe. Requests are processed wherever Cloudflare receives them. AI models outside the EU, phone and Git repos work only after the founder's yes (below).
+
+## Services outside the EU: only after the founder's yes
+
+24 Dec 2026, the founder's decision. In an EU company, AI models outside the EU, phone and Git repos work only after the founder's yes. One switch for the three (`outside-eu.ts`), off by default; other companies don't read it (their region comes from the list, no D1 read).
+
+| Service | What leaves, to whom | Where it is refused |
+|---|---|---|
+| AI models | what a model is sent: to Workers AI (worldwide, no EU pin; it stores nothing) or the maker (Anthropic, OpenAI, Google) | apps' `env.AI` and the libraries (the company's hold before each call: `apps.ts aiHold`, `app-ai.ts reserveAi` only maps it to a 403 `outside_eu`; the check is not in an app's door), readFile's image descriptions (`file-read.ts`), meeting transcripts and summaries (`meet-events.ts`), live captions in a meeting preset (`meet.ts`, `transcription_enabled`: RealtimeKit's speech to text). Turning a PDF or a page into text uses no model and stays |
+| Phone | calls, texts, recordings, voicemail: Twilio, US | `enablePhone`, `buyNumber` (`phone.ts`), WhatsApp (`whatsapp.ts`), the apps' phone key (`apps.ts phoneKey`), every incoming call, text and WhatsApp message (`phone-hook.ts`, unread: 503 so Twilio tries again), a phone moved in (`phone-move.ts`). A live number (on from before, or the yes taken back) is suspended at Twilio (`suspendPhone` "eu": numbers kept, no grace), by the turn-off itself and by the 15-minute check (not a setup that isn't finished); the yes resumes it after the checks the stop skipped (card, wallet, unpaid numbers, today's and the month's cap), else it stops for that reason, its grace from then |
+| Git repos | files and history: Cloudflare Artifacts, no EU pin | `createRepo`, `importRepo`, `commitFolder`, `pushLink`, an app's live source (`repos.ts`). Existing repos stay readable; a move's copy (`copyRepoFrom`) isn't refused |
+
+- **The refusal** says in one line what leaves and to whom, and gives `https://<site>/outside-eu/<company id>`. A state that can't be read: "try again", never a guess.
+- **The yes**: that page, signed in as the owner (a POST, same origin), or the owner's yes in the chat with "Confirm in the chat" on (`confirm-in-chat.ts`, act `outsideEu`: the refused answer of phone, phoneNumber, createRepo, importRepo, commitFolder, repoPushLink or readFile gets a code). No MCP tool, description or schema changed (store-review freeze): only answers (the refusals, whoami's `outsideEu`).
+- **Off again**: the same page, the owner or an admin. Phone is suspended (numbers kept, their monthly fees go on; close phone to stop them); the apps lose the phone key at once (`/phone/changed`).
+- **Copies of the switch**: 30 s per isolate. The page and the chat wait for `/phone/changed` to the company's object (MCP tools, apps' AI), which forgets its copy, so the retry right after the yes goes through. Other isolates (the phone hook) within 30 s. A missing company id (an object that never stored it) reads as not known: refused.
+- **Stored**: `company.outside_eu_at` and `outside_eu_by` (migration 0197, apply by hand before deploy; until then every EU company reads as off), through the trash, a restore and a move. Each change in the company's activity (`company.outsideEu`). The company page shows it in one row.
+
+The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU company's name on /dashboard, its page's header and the header of /billing?company=<slug>, to `/security#eu`; /billing's company picker says " · EU" in the option.
 
 ## Routing
 
@@ -28,6 +47,7 @@ The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU c
 - **The company object checks itself** before every way in (`CompanyDO.regionGate`: each public RPC method, `fetch`, `alarm`, and `ensureInit`; a source check fails on a public method without it), until the row agrees (`ObjectRegionCheck`, `regionMismatch`): its id's jurisdiction against its row. Its company: the id it stored at /init, else its own id's name (`ctx.id.name`, filled inside the object on workerd: the workerd test proves it). A mismatch: every call refuses with a clear error, so its apps' objects and its files index are never made in the wrong region. Not known (D1 unreadable or backing off, no row): an object that ran /init, or holds tables of its own, goes on and checks again 5 s later; one with neither (a stray, or no name) refuses every call. A new company's object passes: its row is written before its first get, and it reads that row from D1 itself (within the query's 3 s), past the row back-off. The gate is the first statement of every public method (a source check).
 - **App objects**: the company object knows its region from `ctx.id.jurisdiction` and passes `region` in every `HostRef`; the version record, `delete-retry` refs and edge specs carry it, so a host can be reached without D1.
 - **Files**: `regionEnv(env)` in every entry point (worker fetch, scheduled, email, each Durable Object and WorkerEntrypoint constructor) replaces `env.FILES` with a router that picks the bucket by the key's company (`<companyId>/...`, `mcp-staging/<companyId>/...`). Other keys go to the default bucket. A router instead of `filesFor(env, id)` at ~200 call sites: new code is routed without thinking about it, and the check below fails a class without it. Copies between companies are get then put, so they cross buckets. A purged company's folder is emptied in both buckets (`filesEverywhere`), since its row is gone; its app folders' cleanup doesn't ask its object (that would make an empty one).
+- **Copies near visitors** (app-copies.ts, app-region.ts, host-near.ts): `nearOn(env, companyId, region)` takes the region, and only `null` (the default) can say yes; `undefined` (not known) is no too, so a new caller can't forget it. Each decides with the region it has without D1: the company object its own id's (`AppsHostOptions.region`, for the records, the pushes, the code's copy), an app's object its `HostSpec.region`, the edge the `AppTarget.region` that the host lookup read with the company's row (`company.region`, host-lookup.ts) or the record's `host.region` (the cache in front), `env.ASSETS` its sandbox's (the sandbox id has the region: a moved company gets new sandboxes). The company object never puts a `copy` or a number in an EU company's record, so no code is copied and no region's object registers it even if an edge asked. `node scripts/check.mjs app-near` and `host-lookup`: an EU company listed in `APP_NEAR` (or with it `on`) has nothing in KV, no region's object, no hint.
 - **Workerd on a dev machine** has no `jurisdiction()` ("not implemented"): `canBeEu` is false there and every company is in the default, as before.
 
 ## Deploy, turn on, roll back
@@ -48,6 +68,14 @@ The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU c
 - /for/teams: "From January" dropped; it says new companies of founders in Europe, never that existing ones are in the EU.
 - `whoami` shows `region` for an EU company, for the compliance-pack skill.
 
+## The owner's choice
+
+`createCompany` with `region: "eu"` makes the company in the EU wherever the founder is (`euChoiceOpen`, company-place.ts: once `EU_REGION_FROM` has come or for a test founder in `EU_REGION_USERS`, and only where the namespace holds EU objects; else a clear error and nothing is made). A company under another (`parent`) follows the same rule: the choice, else the founder's place, never the parent's region. Without `region`: as before. Not released on `/mcp` yet (src/mcp/unreleased.ts): only `/mcp/latest` lists and takes it, so a script can make EU companies before the stores see the parameter.
+
+## The owner's own move: a new EU company, then everything into it
+
+Instead of moving a company's region in place: `createCompany` region "eu", then `moveToCompany` kind "company" (src/mcp/mcp-move-company.ts, only on `/mcp/latest`): its `dryRun` is the script's plan (each app, domain bought here, repo and the phone, in order, each dry-run), and the call itself copies the rest into the new company (documents with their revision numbers and source marks, stored files get-then-put so they land in the EU bucket, company secrets sealed for it, settings where it has none, the team invited again). Then deleteCompany the old one and updateCompany slug in the new one. The recipe: skills/start-my-business/move-company.md (served only on /mcp/latest).
+
 ## Moving (for step 2)
 
 `region_moving_at` set: every call for the company (objects and files) throws `CompanyMovingError` ("being moved to another region right now. Try again in a minute."), and its object refuses at its next start. Isolates see it within 60 s while D1 answers. A move:
@@ -61,8 +89,13 @@ An isolate whose D1 reads fail keeps its earlier list (or the colo's copy it too
 **What the move tool must do besides the wait** (`REGION_MOVE_WAIT_MS` bounds only what isolates read while D1 answers):
 - **Isolates with D1 down** keep an earlier list without limit. So the first step sets a moving flag in the company's old object itself (and in each app object) before the wait, and those objects refuse every call while it is set and after the switch (they are the old copies). The wait never stands in for that flag.
 - **The copies near visitors keep the company's region**: `APP_REGION` (an `AppRegion` object per company and region, its records with each app's `HostSpec`, `region` included) and `APP_COPIES` (KV: version records and edge specs with `region`), and the `delete-retry` refs. An isolate serving an app from them reaches the app object by that `region` without D1. The move freezes them before it copies (apps turned off near visitors, or their records told to forget, as when the feature is turned off for a company), and writes them again with the new region after the switch, before the apps are on again. Then no visit reaches the old app objects by a stored region.
+- **Into the EU**: no copy near visitors is written for the company once it is there (`nearOn` says no), and its object tells its regions to forget at its next change; the old copies in KV (code, files, hints) expire after 7 days, so the move deletes them (`dropCopies`).
 - **Alarms**: the new object (and each app object) gets its alarm set again after the copy (the cron, held writes, mail counts); Cloudflare drops an alarm after 6 failed retries, so one that failed in the old object during the move is not carried over by itself.
 - After the switch, the old objects and keys are deleted only once nothing above can still reach them.
+
+## Logs
+
+The platform's own logs (Workers Logs, `console.*`) and Analytics Engine (`APP_VISITS`) are not in the EU. They hold ids (company, app, version, Stripe), counts, sizes, statuses, error codes and kinds, hostnames and fixed words; never documents, email bodies or subjects, file contents, visitors' personal data, or an app's error text (`errorKind` in log-text.ts: "TypeError", the text stays in the company's object: `last_error`, the app's logs). Errors of the platform's own calls are logged cut to 120-200 characters (`String(e).slice`); a provider's error may name what it was about.
 
 ## Checks
 

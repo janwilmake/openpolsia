@@ -165,6 +165,12 @@ export interface Env {
    *  time: off, every new company in the default as before. Routing of EU
    *  companies (company-region.ts) works either way */
   EU_REGION_FROM?: string;
+  /** "1": every write to env.DB is refused at once, reads go on
+   *  (db-read-only.ts, put in env by regionEnv): the few minutes the
+   *  platform's D1 is copied (scripts/d1-move-eu.sh). A Worker secret, so
+   *  turning it on or off is a new version without a deploy; unset or
+   *  anything else: off */
+  DB_READ_ONLY?: string;
   /** Test founders (user ids, comma-separated) whose new companies are made
    *  in the EU already, before EU_REGION_FROM (company-place.ts). A Worker
    *  secret, not a var: user ids stay out of the repo */

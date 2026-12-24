@@ -1,9 +1,10 @@
 // The EU mark: a small EU flag next to a company stored in the EU
 // (company.region = 'eu', company-region.ts, research/eu-region.md),
 // wherever the founder sees their companies: /dashboard's rows, the
-// company page's header (account-pages.ts) and /billing's company chips
-// (payments/pages/billing.ts). Inline SVG, no script: the hover text is
-// the title attribute; it goes to the EU row of /security (#eu).
+// company page's header (account-pages.ts) and the header of
+// /billing?company=<slug> (payments/pages/billing.ts; /billing's company
+// picker says " · EU" in the option instead). Inline SVG, no script: the
+// hover text is the title attribute; it goes to the EU row of /security (#eu).
 import { escapeHtml } from "../types";
 
 /** The hover text: what is stored where, no legal claim (Stripe and mail
@@ -29,12 +30,10 @@ const FLAG = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"
 /** The pages' CSS for the mark */
 export const EU_MARK_CSS = `.eu{display:inline-flex;flex:none;vertical-align:middle;margin-left:6px;line-height:0;text-decoration:none}.eu svg{display:block;width:14px;height:14px;border-radius:4px}`;
 
-/** The mark for an EU company, else "". In a link already (a chip): plain,
- *  link: false (no link in a link). */
-export function euMark(eu: boolean | undefined, o: { link?: boolean } = {}): string {
+/** The mark for an EU company (a link to /security#eu), else "". */
+export function euMark(eu: boolean | undefined): string {
   if (!eu) return "";
-  const attrs = `class="eu" title="${escapeHtml(EU_MARK_TEXT)}" aria-label="${escapeHtml(EU_MARK_LABEL)}"`;
-  return o.link === false ? `<span ${attrs} role="img">${FLAG}</span>` : `<a ${attrs} href="${EU_MARK_HREF}">${FLAG}</a>`;
+  return `<a class="eu" title="${escapeHtml(EU_MARK_TEXT)}" aria-label="${escapeHtml(EU_MARK_LABEL)}" href="${EU_MARK_HREF}">${FLAG}</a>`;
 }
 
 /** Which of these companies are stored in the EU: one read. Before

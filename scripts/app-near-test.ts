@@ -75,8 +75,8 @@ function fakeKv() {
   return kv;
 }
 
-function setup(o: { near?: string } = {}) {
-  const c = fakeCompany({ companyId: "c1" });
+function setup(o: { near?: string; region?: "eu" } = {}) {
+  const c = fakeCompany({ companyId: "c1", ...(o.region ? { region: o.region } : {}) });
   const env = c.workerEnv;
   const kv = fakeKv();
   const pending: Promise<unknown>[] = [];
@@ -167,7 +167,8 @@ function setup(o: { near?: string } = {}) {
     const visit = (app: string, path = "/", init?: RequestInit, token?: string) => {
       const req = new Request(`https://${app}--acme.openpolsia.app${path}`, init);
       Object.defineProperty(req, "cf", { value: PLACES[place] });
-      return edge.serve(req, { ...env, LOADER: l.loader }, ctx, { companyId: "c1", slug: "acme", app, env: token ? "preview" : "production", token, via: "app-host" });
+      // (the region as the company's row in D1 says it: host-lookup.ts)
+      return edge.serve(req, { ...env, LOADER: l.loader }, ctx, { companyId: "c1", slug: "acme", app, env: token ? "preview" : "production", token, via: "app-host", region: o.region ?? null });
     };
     return { edge, visit, text: async (app: string, path = "/", init?: RequestInit) => (await visit(app, path, init)).text() };
   };
@@ -206,7 +207,37 @@ await test("regions by continent and country; the switch: none, some, all", asyn
     [{ continent: "NA", longitude: "-122.4" }, "wnam"], [{ continent: "NA", longitude: "-74" }, "enam"], [{ continent: "EU", country: "NL" }, "weur"], [{ continent: "EU", country: "PL" }, "eeur"],
     [{ continent: "AS", country: "AE" }, "me"], [{ continent: "AS", country: "JP" }, "apac"], [{ continent: "OC" }, "oc"], [{ continent: "AF" }, "afr"], [{ continent: "SA" }, "sam"], [undefined, "weur"]
   ] as const) assert.equal(regionOf(cf), want);
-  assert.deepEqual([undefined, "", "c1", "c2, c1", "c10", "on"].map((v) => nearOn({ APP_NEAR: v }, "c1")), [false, false, true, true, false, true]);
+  assert.deepEqual([undefined, "", "c1", "c2, c1", "c10", "on"].map((v) => nearOn({ APP_NEAR: v }, "c1", null)), [false, false, true, true, false, true]);
+  // An EU company never; a region not known: no either
+  for (const region of ["eu", undefined] as const) assert.deepEqual(["c1", "c2, c1", "on"].map((v) => nearOn({ APP_NEAR: v }, "c1", region)), [false, false, false], String(region));
+});
+
+await test("an EU company listed in APP_NEAR (or with it on): nothing of it near visitors, no copy in KV, no region's object; served by its own object", async () => {
+  for (const near of ["c1", "on"])
+    await run({ near, region: "eu" }, async (t) => {
+      // (its apps' objects: in the EU jurisdiction of APP_HOST, here the same fake)
+      const hosts = t.env.APP_HOST;
+      hosts.jurisdiction = () => hosts;
+      await t.deploy("api", { "index.js": WORKER("v1") });
+      await t.deploy("site", { "index.html": "home", "a.css": "css" });
+      await t.deploy("db", { "index.js": `import { DurableObject } from "cloudflare:workers"; export class App extends DurableObject { fetch() { return new Response("db"); } }` });
+      await t.settle();
+      for (const place of ["NL", "US", "SG"] as const) {
+        const i = t.isolate(place);
+        assert.equal(await i.text("api"), "v1 no key");
+        assert.equal(await i.text("site", "/a.css"), "css");
+        assert.equal(await i.text("db"), "db");
+      }
+      await t.settle();
+      assert.deepEqual([t.kv.puts, t.kv.data.size, t.regions.size, t.rows().length], [0, 0, 0, 0]);
+      assert.deepEqual([t.far.near, t.far.nearCode], [0, 0]);
+      for (const app of ["api", "db"]) {
+        const rec = await t.c.apps.record(app, "production");
+        assert.ok(!("n" in rec) && !("copy" in rec.version!), app);
+        assert.equal(rec.version!.host!.region, "eu");
+      }
+      assert.equal(await t.c.apps.near.told(), null);
+    });
 });
 
 await test("a cold isolate asks the company DO nothing: the record from its region, code and files from KV", () =>
@@ -917,9 +948,22 @@ await test("each visit is one data point: numbers, fixed words, the company, the
     const json = await visit("api", "/json");
     assert.deepEqual([json.blobs[2], json.blobs[3]], ["api", "warm"]);
     assert.ok(!json.text.includes("openpolsia"));
-    const crash = await visit("api", "/crash");
+    // Nor in the platform's log: the error's kind; its text only in the company's object
+    const logged: string[] = [];
+    const real = { log: console.log, warn: console.warn, error: console.error };
+    for (const k of ["log", "warn", "error"] as const) console[k] = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+    let crash: Awaited<ReturnType<typeof visit>>;
+    try {
+      crash = await visit("api", "/crash");
+      await t.settle();
+    } finally {
+      Object.assign(console, real);
+    }
     assert.equal(crash.blobs[2], "error");
     assert.ok(!JSON.stringify(crash.blobs).includes("secret"));
+    assert.ok(logged.includes("app failed api production Error"), logged.join("\n"));
+    assert.deepEqual(logged.filter((l) => l.includes("secret")), []);
+    assert.match(String([...t.c.sql.exec("SELECT last_error FROM app WHERE name = 'api'")][0]?.last_error), /secret words/);
     // An app can't reach the dataset
     assert.ok(!/VISITS|RELEASE/.test((await visit("api", "/env")).text));
     // A live app may keep things by its bindings: they're the same next visit

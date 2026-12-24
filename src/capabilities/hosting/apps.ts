@@ -116,6 +116,7 @@
 // daily cap per company.
 
 import { holdsCustomerData, requireDpa, subprocessor } from "../../platform/subprocessors";
+import { outsideEuRefusalStrict, outsideEuState } from "../../platform/outside-eu";
 import { isDbTrouble } from "../../platform/db-retry";
 import { CARD_GATE, FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-state";
@@ -281,6 +282,7 @@ import {
 } from "./app-serve";
 import { hostOp, hostStub } from "./app-host";
 import { codeId, copyTag, nearOn, type BuiltCode } from "./app-copies";
+import { errorKind } from "../../platform/log-text";
 import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from "./app-region";
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
 import { APP_MOVE_COPY_SQL, APP_MOVE_IN_SQL, APP_MOVE_OUT_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, type MovePort } from "./app-move";
@@ -2200,6 +2202,7 @@ export class CompanyApps {
       sql: o.sql,
       env: o.env,
       companyId: o.companyId,
+      region: o.region ?? null,
       record: (app, env) => this.record(app, env),
       code: (app, env, versionId) => this.nearCode(app, env, versionId),
       file: (filesId, path) => this.fileContent(filesId, path),
@@ -2514,6 +2517,11 @@ export class CompanyApps {
    *  off. */
   async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
     if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
+    // An EU company: every model (Workers AI's run worldwide too) only after
+    // the founder's yes (outside-eu.ts; app-ai.ts reserveAi). Unread: throws
+    // (the call: "try again")
+    const outside = this.o.env?.DB ? await outsideEuRefusalStrict(this.o.env.DB, await this.o.companyId(), "ai") : null;
+    if (outside) return outside;
     const refused = (): string | null => {
       const v = this.onVersion(name, env);
       return !v ? "AI isn't available: this app is turned off or no longer here." : !this.usesOf(v).ai ? 'AI isn\'t on for this app: add "ai": true to its openpolsia.json and deploy.' : null;
@@ -5590,7 +5598,8 @@ export class CompanyApps {
     const failed = after.filter((r, i) => r.status !== before[i].status || (r.error && !before[i].error));
     if (failed.length) {
       set(had);
-      console.warn(`apps: runtime check of ${a.name} from ${fromId} to ${cur} failed: ${JSON.stringify(failed).slice(0, 300)}`);
+      // (paths and statuses: an app's error text stays out of the platform's log)
+      console.warn(`apps: runtime check of ${a.name} from ${fromId} to ${cur} failed: ${JSON.stringify(failed.map((r) => ({ path: r.path, status: r.status, ...(r.error ? { error: errorKind(r.error) } : {}) }))).slice(0, 300)}`);
       return { error: `On ${cur} the preview answers differently than on ${fromId}, so ${a.name} stays as it was.`, before, after };
     }
     return { ok: true, after };
@@ -5663,9 +5672,9 @@ export class CompanyApps {
    *  key. Preview and live never share memory, a plan change gets new
    *  gateway limits, and a replaced or deleted secret (their dates are
    *  hashed in) or a new payment key starts a new sandbox. Also what the
-   *  platform builds into it (sandboxShape), and the move it came with
-   *  (app-move.ts MoveAs.tag, the end of its id). Synchronous; call after
-   *  stripe.ensureApp. app-stores.ts reads the runtime from its place. */
+   *  platform builds into it (sandboxShape), the move it came with
+   *  (app-move.ts MoveAs.tag, the end of its id) and the company's region.
+   *  Synchronous; call after stripe.ensureApp. app-stores.ts reads the runtime from its place. */
   private sandboxId(companyId: string, name: string, env: AppEnv, v: VersionRow, tier: Tier, script?: SandboxScript): string {
     // Each listed name's level and date (resolveSecrets; the owner's
     // account secrets as last read: accountSecrets() runs before this)
@@ -5694,7 +5703,11 @@ export class CompanyApps {
     const cpuMs = this.cpuOf(v).cpuMs;
     const cpuTag = cpuMs ? `:cpu${cpuMs}` : "";
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${untrustedTag}${fullTag}${epochTag}${emailOnlyTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}`;
+    // The company's region: a company moved to another one gets new
+    // sandboxes, so none keeps the old region in its bindings (env.ASSETS:
+    // copies near visitors, app-copies.ts nearOn)
+    const regionTag = this.o.region ? `:r${this.o.region}` : "";
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${untrustedTag}${fullTag}${epochTag}${emailOnlyTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}${regionTag}`;
   }
 
   /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
@@ -5846,7 +5859,7 @@ export class CompanyApps {
     const uses = this.usesOf(v);
     // Phone: the subaccount's restricted key, PHONE_URL and PHONE_SECRET
     // (phone-keys.ts; a secret of those names can't be listed with "phone")
-    const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, trusted ? await this.phoneKey() : null) : {};
+    const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, trusted ? await this.phoneKey().catch(() => null) : null) : {};
     // vars (app-config.ts) first: a secret or a key of the same name wins
     // (deployApp refuses such a clash)
     const config = this.configOf(v);
@@ -5945,7 +5958,7 @@ export class CompanyApps {
     // Rebuilt at least every RECORD_REBUILD_MS anyway: a change that
     // forgot to call recordsChanged can't stay unseen for long
     if (hit && hit.key === key && Date.now() - hit.at < RECORD_REBUILD_MS) return hit.rec;
-    const near = nearOn(this.o.env, companyId);
+    const near = nearOn(this.o.env, companyId, this.o.region ?? null);
     const origins = near && asks ? await this.envOrigins(this.version(env === "preview" ? asks.preview_version : asks.production_version)) : null;
     const gen = this.recordGen;
     // Synchronous from here to the stamp: one consistent view of the app
@@ -6044,7 +6057,7 @@ export class CompanyApps {
   /** ... for the app's record in a region (app-region.ts), which is told of
    *  its changes from now on. */
   async nearRecord(name: string, env: AppEnv, known: string | undefined, region: string): Promise<NearRecord | NearUnchanged> {
-    const on = nearOn(this.o.env, await this.o.companyId());
+    const on = nearOn(this.o.env, await this.o.companyId(), this.o.region ?? null);
     const gen = this.recordGen;
     const rec: NearRecord = await this.record(name, env);
     // (changed while it was built: told after all)
@@ -6790,10 +6803,13 @@ export class CompanyApps {
     // (subprocessors.ts): no key in its apps. That changes the sandbox id
     // (phoneTag), so warm sandboxes with the old key aren't used again (and
     // turning the switch on rotates the key at Twilio: phoneOffForCustomerData).
-    // A switch that can't be read throws (SwitchUnreadable): the env isn't
-    // built, rather than built without the key or with it
+    // A switch that can't be read throws (SwitchUnreadable), not kept: the
+    // env is built without the key (its sandbox id too: phoneTag), and the
+    // next build asks again
     const companyId = await this.o.companyId();
-    if (this.o.env?.DB && !subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) {
+    // An EU company: Twilio only after the founder's yes (outside-eu.ts; its
+    // state unread throws too)
+    if (this.o.env?.DB && ((!subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) || !(await outsideEuState(this.o.env.DB, companyId)).on)) {
       this.phoneKeyCache = { key: null, at: Date.now() };
       return null;
     }
@@ -7231,7 +7247,7 @@ export class CompanyApps {
         const code = await this.sandboxCode(name, env, v, companyId, script);
         const classes = this.metaOf(v).classes;
         const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, ...cpu, classes, ...this.storesOf(v) } : undefined;
-        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script, cpu });
+        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier, region: this.o.region ?? null }, objects, { tail: !script, cpu });
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
         // of the script's transaction and couldn't be undone. (A secret
@@ -7292,7 +7308,9 @@ export class CompanyApps {
 
   private async recordError(name: string, env: AppEnv, raw: string) {
     const message = (await this.masker())(raw);
-    console.error("app failed", name, env, message.slice(0, 300));
+    // The platform's log: its kind only. The text is the app's (it may hold
+    // visitors' data): in the company's own object, below
+    console.error("app failed", name, env, errorKind(message));
     this.sql.exec(
       "UPDATE app SET last_error = ?, last_error_at = ?, last_error_env = ? WHERE name = ?",
       message,

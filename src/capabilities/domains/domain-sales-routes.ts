@@ -1,7 +1,7 @@
 // Routes of domains bought here (domain-sales.ts), owner only (session +
 // company ownership; the POSTs are under /api/, so the worker's cross-site
 // guard applies):
-//   GET  /dashboard/:id/domains[?buy=<name>&years=<n>][?renew=<name>][?done=<code>]
+//   GET  /dashboard/:slug/domains[?buy=<name>&years=<n>][?renew=<name>][?done=<code>]
 //   POST /api/company/:id/registrations/checkout          the purchase form -> Stripe's Checkout page
 //   POST /api/company/:id/registrations/transfer-in       a domain moved in from another registrar (domain-openprovider.ts; its form: ?transfer=<name>)
 //   POST /api/company/:id/registrations/:domain/renew     a renewal by hand -> Stripe's Checkout page
@@ -62,6 +62,7 @@ import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageIn
 import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { clearIdentity, completeIdentity, getIdentity, updateIdentity, type CompanyIdentity } from "../../platform/company-identity";
+import { companyPath } from "../../platform/company-path";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -86,7 +87,9 @@ const DONE: Record<string, string> = {
   identity_deleted: "Saved company details deleted."
 };
 
-export async function handleDomainSalesRoutes(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
+/** dashId: the company of /dashboard/<company>/domains, by its slug or id
+ *  (worker.ts dashboardRef, company-path.ts) */
+export async function handleDomainSalesRoutes(request: Request, env: Env, url: URL, auth: Auth, dashId?: string): Promise<Response | null> {
   if (!registrarConfigured(env)) return null;
   const p = url.pathname;
   const page = p.match(PAGE_RE);
@@ -98,11 +101,11 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     if (page && request.method === "GET") return signInRedirect(request, p + url.search);
     return json({ error: "Unauthorized" }, 401);
   }
-  const companyId = decodeURIComponent((page || api || moveIn)![1]);
+  const companyId = page && dashId ? dashId : decodeURIComponent((page || api || moveIn)![1]);
   const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
   if (!company) return page ? Response.redirect(url.origin + "/dashboard", 302) : json({ error: "Not found" }, 404);
-  const user = { id: session.user.id, email: String(session.user.email || "") };
-  const back = (done: string) => Response.redirect(`${url.origin}/dashboard/${encodeURIComponent(company.id)}/domains?done=${done}`, 303);
+  const user = { id: session.user.id, email: String(session.user.email || ""), name: session.user.name ?? null, image: session.user.image ?? null };
+  const back = (done: string) => Response.redirect(url.origin + companyPath(company, `domains?done=${done}`), 303);
 
   if (page) {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
@@ -199,10 +202,10 @@ function safeJson(raw: string): Record<string, string> {
  *  row of that name): being registered, registered, or not (with why, and
  *  the refund for a real one). closed: nothing the founder can fix, the
  *  ending isn't sold (now). */
-export function purchaseNotice(row: RegRow, pending = false, now = Date.now(), closed = false): { ok: boolean; text: string; again?: string } {
+export function purchaseNotice(row: RegRow, company: { slug: string }, pending = false, now = Date.now(), closed = false): { ok: boolean; text: string; again?: string } {
   const domain = row.domain;
   const box = row.sandbox ? " (sandbox)" : "";
-  const again = `/dashboard/${encodeURIComponent(row.company_id)}/domains?buy=${encodeURIComponent(domain)}&years=${row.years}`;
+  const again = companyPath(company, `domains?buy=${encodeURIComponent(domain)}&years=${row.years}`);
   // Timed out without a payment (no webhook came, the page's time is over): nothing was paid
   const stale = !!row.oneclick_at && now - Date.parse(row.oneclick_at) > ONE_CLICK_BUSY_MS;
   if (row.state === "expired" || (row.state === "checkout" && stale)) {
@@ -244,7 +247,7 @@ async function render(
   env: Env,
   url: URL,
   company: Company,
-  user: { id: string; email: string },
+  user: { id: string; email: string; name?: string | null; image?: string | null },
   o: { notice?: SalesPageInput["notice"]; /** The domain of the move-in form */ transfer?: string; buyName?: string; years?: number; form?: Record<string, string>; /** Whose name they chose on the one-button form, and the company numbers typed there */ registrant?: string; numbers?: Record<string, string>; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
   status = 200
 ): Promise<Response> {
@@ -258,7 +261,7 @@ async function render(
   }
   if (o.purchaseOf) {
     const row = await getReg(env.DB, o.purchaseOf);
-    if (row && row.company_id === company.id) o = { ...o, notice: purchaseNotice(row, !!o.pending, Date.now(), !!(await notSold(env, row.domain, user.email))) };
+    if (row && row.company_id === company.id) o = { ...o, notice: purchaseNotice(row, company, !!o.pending, Date.now(), !!(await notSold(env, row.domain, user.email))) };
   }
   const buyName = o.buyName ?? url.searchParams.get("buy");
   // The company's saved details: the summary (one button) when complete, else the form prefilled
@@ -320,6 +323,6 @@ async function render(
     regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null, retry: failedRenewalOpen(r), closed: (r.state === "failed" || r.state === "refunded") && !!(await notSold(env, r.domain, user.email)) }))
   );
   const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
-  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, moveIn, regs: items, identity, email: user.email, approvals: await pendingCount(env.DB, user.id) });
+  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name, slug: company.slug }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, moveIn, regs: items, identity, email: user.email, name: user.name ?? null, image: user.image ?? null, approvals: await pendingCount(env.DB, user.id) });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }

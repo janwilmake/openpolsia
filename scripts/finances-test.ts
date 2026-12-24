@@ -17,9 +17,19 @@ import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurrin
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
 import { statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
 import { createHash } from "node:crypto";
-import { CHART_SERIES, dailyCostsOf } from "../src/capabilities/payments/daily-costs";
-import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartHTML } from "../src/capabilities/payments/pages/daily-chart";
+import { CHART_SERIES, dailyChartsOf } from "../src/capabilities/payments/daily-costs";
+import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, paidChartHTML, salesChartHTML } from "../src/capabilities/payments/pages/daily-chart";
+import { COMPANY_PICK_SCRIPT, COMPANY_PICK_SCRIPT_HASH, PROMPT_MENU_SCRIPT_HASH, billingCompanyHTML, billingV3HTML } from "../src/capabilities/payments/pages/billing";
+import { accountPageHTML, companyPageHTML, dashboardHTML } from "../src/platform/pages/account-pages";
+import { spendLimits } from "../src/capabilities/payments/agent-spend";
+import { ROUTINES_SCRIPT } from "../src/platform/pages/routines-button";
+import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
+import { accountNav } from "../src/platform/pages/account-nav";
+import { brandOfHost } from "../src/platform/brand";
 import { EU_MARK_TEXT } from "../src/platform/pages/eu-mark";
+
+// The ECB's rates, fixed (ads-fx.ts): 1.04 US dollars to the euro, 0.80 pounds to the dollar's 1.04 (1.30 a pound)
+setRatesForTests({ USD: 1.04, GBP: 0.8 });
 
 let passed = 0;
 let failed = 0;
@@ -189,15 +199,65 @@ const env = envOf(d1);
 const acme = (await import("../src/capabilities/domains/domain-sales")).getReg;
 const priceOf = async (id: string) => usd(nextRenewalPriceCents((await acme(d1, id))!, NOW));
 
-await test("the overview: Ada's companies only, each with this month's use, sales, fees and the next charge; a former company's use as Other; a total", async () => {
-  const html = await text(await open(env, "/billing"));
-  assert.match(html, /<nav class="cos" aria-label="Companies"><a href="\/billing" aria-current="page">All<\/a><a href="\/billing\?company=acme">Acme<\/a><a href="\/billing\?company=bakery">Bakery &lt;b&gt;<\/a><a href="\/billing\?company=sum">=Sum<\/a><\/nav>/);
-  for (const not of ["Bobco", "bobco.test", "+15550100004", "$99.00", "$9.00", "$70.00", "$44.00", "$777.00", "sandbox.test", "gone.test", "+15550100003"]) assert.ok(!html.includes(not), `not shown: ${not}`);
-  assert.deepEqual(rowOf(html, /^Acme$/), ["Acme", "$4.47", "€120.00", `$1.27/mo · $${((Number((await priceOf("dr_1")).slice(1)) + Number((await priceOf("dr_2")).slice(1))).toFixed(2))}/yr`, iso(NOW + 10 * DAY).slice(0, 10)]);
-  assert.deepEqual(rowOf(html, /^Bakery/), ["Bakery <b>", "$0.00", "—", "$2.20/mo", iso(NOW + 5 * DAY).slice(0, 10)]);
-  assert.deepEqual(rowOf(html, /^=Sum$/), ["=Sum", "$0.10", "—", "$22.00/yr", renewalChargeDay((await acme(d1, "dr_9"))!.expires_at!)]);
-  assert.deepEqual(rowOf(html, /^Other$/), ["Other", "$0.75", "", "", ""]);
-  assert.deepEqual(rowOf(html, /^Total$/)?.slice(0, 3), ["Total", "$5.32", "€120.00"]);
+await test("the overview: a company picker (all, then Ada's companies by name), no table per company; the paid chart's month is Spent this month; never another founder's", async () => {
+  const r = await open(env, "/billing");
+  const csp = r.headers.get("content-security-policy")!;
+  const html = await text(r);
+  assert.ok(
+    html.includes(
+      `<form class="cos" method="get" action="/billing"><select name="company" aria-label="Company"><option value="" selected>All companies</option><option value="sum">=Sum</option><option value="acme">Acme</option><option value="bakery">Bakery &lt;b&gt;</option></select><noscript><button type="submit" class="sec sm">Go</button></noscript></form>`
+    ),
+    "sorted by name, escaped, a Go button without script"
+  );
+  assert.ok(html.includes(`<script>${COMPANY_PICK_SCRIPT}</script>`));
+  assert.equal(COMPANY_PICK_SCRIPT_HASH, "sha256-" + createHash("sha256").update(COMPANY_PICK_SCRIPT, "utf8").digest("base64"));
+  assert.ok(csp.includes(`'${COMPANY_PICK_SCRIPT_HASH}'`), csp);
+  new Function(COMPANY_PICK_SCRIPT);
+  for (const not of ['class="cos" aria-label="Companies"', "<h3>Companies", "<h3>Wallet use", "Bobco", "bobco.test", "+15550100004", "$99.00", "$9.00", "$70.00", "$44.00", "$777.00", "sandbox.test", "gone.test", "+15550100003"]) assert.ok(!html.includes(not), `not shown: ${not}`);
+  // The month: Acme's apps and phone, =Sum's apps, a former company's (unnamed)
+  assert.match(html, /<dt>Spent this month<\/dt><dd>\$5\.32 of/);
+  assert.match(html, /<p class="dc-sum"><b>\$5\.32<\/b> this month<\/p>/);
+  assert.match(html, /<i style="background:var\(--s0\)"><\/i>Acme<b>\$4\.47<\/b>/);
+  assert.match(html, /<\/i>Former companies<b>\$0\.75<\/b>/);
+});
+
+await test("the menu shows the founder's name and Google picture, and the page's CSP lets that picture load", async () => {
+  const pic = "https://lh3.googleusercontent.com/a/ada=s96-c";
+  const r = await open(env, "/billing", { ...ADA, name: "Ada Lovelace", image: pic } as any);
+  const csp = r.headers.get("content-security-policy")!;
+  const html = await text(r);
+  assert.ok(html.includes(`src="${pic}"`), "the picture in the menu");
+  assert.ok(html.includes("<span>Ada Lovelace</span>"), "the name in the menu");
+  assert.match(csp, /img-src 'self' https:\/\/googleusercontent\.com https:\/\/\*\.googleusercontent\.com/);
+  const co = await open(env, "/billing?company=acme", { ...ADA, name: "Ada Lovelace", image: pic } as any);
+  assert.match(co.headers.get("content-security-policy")!, /\*\.googleusercontent\.com/);
+  const coHtml = await text(co);
+  assert.ok(coHtml.includes(`src="${pic}"`), "the company page's menu too");
+  // The menu of /dashboard, a company's page and /account (move-test.ts checks theirs against the same accountNav)
+  const want = accountNav({ email: ADA.email, me: { name: "Ada Lovelace", image: pic }, brand: brandOfHost("openpolsia.com"), approvals: 0 });
+  const menuOf = (h: string) => h.slice(h.indexOf('<header class="opn">'), h.indexOf("</header>") + 9).replace(/ aria-current="page"/g, "");
+  assert.equal(menuOf(html), want, "/billing");
+  assert.equal(menuOf(coHtml), want, "a company's billing");
+});
+
+await test("the menu: the same markup on /dashboard, a company's page, /billing, a company's billing and /account for the same founder (picture, name, email, items, bell; only the page marked differs)", () => {
+  const email = "ada<b>@acme.example";
+  const me = { name: "Ada <b>", image: "https://lh3.googleusercontent.com/a/fake-ada=s96-c" };
+  const brand = brandOfHost("openpolsia.com");
+  const company = { id: "c1", slug: "acme", name: "Acme <b>", role: "owner", domains: [], parked: [], apps: [], repos: [], people: [] } as any;
+  const fin = { companies: [{ id: "c1", slug: "acme", name: "Acme <b>" }], company: { id: "c1", slug: "acme", name: "Acme <b>" }, recurring: [], payments: [], uses: [], sales: [], alerts: [] };
+  const billing = { email, me, approvals: 2, card: null, autoOn: false, belowUsd: 5, amountUsd: 20, balanceUsd: 0, allowance: { usd: 2, usedUsd: 0 }, purchaseLimitUsd: 50, monthlyLimitUsd: 100, spentUsd: 0, maxLimitUsd: 1000, failed: null, paused: null, companies: [], statement: null, oldInvoices: false };
+  const pages: [string, string][] = [
+    ["/dashboard", dashboardHTML({ email, me, brand, companies: [company], approvals: 2 })],
+    ["/dashboard/<company>", companyPageHTML({ email, me, brand, company, approvals: 2 })],
+    ["/billing", billingV3HTML({ ...billing, fin: { ...fin, company: null } }, brand)],
+    ["/billing?company=", billingCompanyHTML({ email, me, approvals: 2, fin }, brand)],
+    ["/account", accountPageHTML({ email, me, brand, approvals: 2 })]
+  ];
+  const menuOf = (h: string) => h.slice(h.indexOf('<header class="opn">'), h.indexOf("</header>") + 9).replace(/ aria-current="page"/g, "");
+  const want = accountNav({ email, me, brand, approvals: 2 });
+  assert.ok(want.includes('<img class="av" src="https://lh3.googleusercontent.com/a/fake-ada=s96-c"') && want.includes("<span>Ada &lt;b&gt;</span></summary>") && want.includes('aria-label="Approvals, 2 waiting"'), want);
+  for (const [path, html] of pages) assert.equal(menuOf(html), want, path);
 });
 
 await test("recurring: domains at the renewal's own price (nextRenewalPriceCents) on the charge day; numbers at their stored price; auto-renew off not in the total; the monthly top-up apart", async () => {
@@ -217,16 +277,71 @@ await test("recurring: domains at the renewal's own price (nextRenewalPriceCents
   // Fees: the numbers a month ($1.265 + $2.20), the renewing domains a year; never /12
   const year = (Number((await priceOf("dr_1")).slice(1)) + Number((await priceOf("dr_2")).slice(1)) + 22).toFixed(2);
   assert.deepEqual(rowOf(html, /^Fees$/), ["Fees", "", `$3.47/mo · $${year}/yr`, ""]);
-  // Alerts first: the domain about to end, the renewal not paid on its day, the paused phone, Stripe paused after onboarding (not before)
+  // Alerts: at the top only what isn't a recurring item's (Stripe paused after onboarding, not before);
+  // the domain about to end, the renewal not paid on its day and the paused phone inside Recurring, folded, its line counting them
   const day = (n: number) => iso(NOW + n * DAY).slice(0, 10);
+  assert.ok(html.includes(`<div class="msg warn"><ul><li><b>Acme</b> Stripe paused live payments</li></ul></div>`), html.slice(html.indexOf("msg warn"), html.indexOf("msg warn") + 300));
+  assert.ok(html.indexOf("msg warn") < html.indexOf('class="card sum"'), "alerts before the summary");
+  assert.ok(!html.slice(0, html.indexOf('class="card sum"')).includes("auto-renew off"), "no domain at the top");
   assert.ok(
     html.includes(
-      `<div class="msg warn"><ul><li><b>Bakery &lt;b&gt;</b> bakery.test ends ${day(20)}: auto-renew off</li><li><b>=Sum</b> late.test: renewal not paid yet, ends ${day(25)}</li><li><b>Bakery &lt;b&gt;</b> Phone paused: wallet empty</li><li><b>Acme</b> Stripe paused live payments</li></ul></div>`
+      `<section class="card rec"><details class="pays"><summary>Recurring · $3.47/mo · $${year}/yr <span class="pill bad">3 warnings</span></summary><div class="msg warn"><ul><li><b>Bakery &lt;b&gt;</b> bakery.test ends ${day(20)}: auto-renew off</li><li><b>=Sum</b> late.test: renewal not paid yet, ends ${day(25)}</li><li><b>Bakery &lt;b&gt;</b> Phone paused: wallet empty</li></ul></div><div class="tw"><table`
     ),
-    html.slice(html.indexOf("msg warn"), html.indexOf("msg warn") + 600)
+    html.slice(html.indexOf('class="card rec"'), html.indexOf('class="card rec"') + 700)
   );
-  assert.ok(html.indexOf("msg warn") < html.indexOf("<h3>Companies"), "alerts before the overview");
-  assert.ok(html.indexOf("<h3>Companies") < html.indexOf("Monthly top-up:") || !html.includes("Monthly top-up:"), "the overview leads");
+  assert.ok(!/<details class="pays" open/.test(html), "folded");
+  assert.ok(html.indexOf("Cost per day") < html.indexOf("Monthly top-up") && html.indexOf("Cost per day") > html.indexOf('class="card sum"'), "the charts under the summary");
+});
+
+await test("Recurring's Edit with AI: the dashboard's Delete menu (Open in Claude, Open in Grok Bot, Copy prompt) asking to change what is listed, by company name and slug; its script by its hash", async () => {
+  const r = await open(env, "/billing");
+  const csp = r.headers.get("content-security-policy")!;
+  const html = await text(r);
+  const rec = html.slice(html.indexOf('<section class="card rec">'), html.indexOf("</section>", html.indexOf('<section class="card rec">')));
+  // (in the table's order)
+  const ask = "Change my recurring costs: bakery.test (Bakery <b>, bakery), late.test (=Sum, sum), acme.test (Acme, acme), leaving.test (=Sum, sum), stalled.test (=Sum, sum), acme-old.test (Acme, acme), +15550100002 (Bakery <b>, bakery), +15550100001 (Acme, acme), the monthly top-up.";
+  const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  assert.ok(
+    rec.includes(
+      `</details><details class="rt ai"><summary title="Edit with AI" aria-label="Edit with AI">Edit with AI<svg`
+    ) &&
+      rec.includes(`<a class="it" href="${esc(`https://claude.ai/new?q=${encodeURIComponent(ask)}`)}" target="_blank" rel="noopener">Open in Claude</a>`) &&
+      rec.includes(`<a class="it" href="${esc(`https://cursor.com/grok-bot/link/v1/prompt?text=${encodeURIComponent(ask)}`)}" target="_blank" rel="noopener">Open in Grok Bot</a>`) &&
+      rec.includes(`<button type="button" class="it" data-copy="${esc(ask)}" data-ai="your AI">Copy prompt</button></div></details><div class="notice copied" id="copied" role="status" hidden></div>`),
+    rec
+  );
+  assert.ok(html.includes(`<script>${ROUTINES_SCRIPT}</script>`));
+  assert.equal(PROMPT_MENU_SCRIPT_HASH, "sha256-" + createHash("sha256").update(ROUTINES_SCRIPT, "utf8").digest("base64"), "the hash in the CSP is the script's");
+  assert.ok(csp.includes(`'${PROMPT_MENU_SCRIPT_HASH}'`), csp);
+  // One company's page: its own items, the company named once
+  const acme = await text(await open(env, "/billing?company=acme"));
+  assert.ok(acme.includes(`data-copy="Change the recurring costs of my company Acme (acme): acme.test, acme-old.test, +15550100001."`), acme.slice(acme.indexOf('class="card rec"'), acme.indexOf('class="card rec"') + 1500));
+  assert.ok(acme.includes(`<summary>Recurring · $1.27/mo · $`) && !acme.includes("warnings</span>") && !acme.includes("1 warning"), "no warning of Acme's");
+});
+
+await test("the page's order: menu, head (no email: the menu has it), stats, Cost per day, Sales per day, Card payments, Recurring (both folded), last month", async () => {
+  const html = await text(await open(env, "/billing"));
+  assert.ok(html.includes(`<div class="head"><h1>Billing</h1></div>`), "no email in the head");
+  assert.ok(!html.slice(html.indexOf("</header>")).includes("ada@acme.example"), "the email only in the menu");
+  const at = ['<header class="opn">', '<div class="head">', 'class="card sum"', "<h3>Cost per day", "<h3>Sales per day", "<summary>Card payments", "<summary>Recurring", "<h3>Last month"].map((x) => [x, html.indexOf(x)] as const);
+  for (const [x, i] of at) assert.ok(i >= 0, `on the page: ${x}`);
+  for (let i = 1; i < at.length; i++) assert.ok(at[i - 1][1] < at[i][1], `${at[i - 1][0]} before ${at[i][0]}`);
+  const acme = await text(await open(env, "/billing?company=acme"));
+  assert.ok(acme.indexOf("<summary>Card payments") < acme.indexOf("<summary>Recurring"), "the same on a company's page");
+});
+
+await test("Free this month: only for a founder who never topped up (a top-up, auto-recharge or monthly top-up in the ledger)", async () => {
+  const ada = await text(await open(env, "/billing"));
+  assert.ok(!ada.includes("Free this month") && ada.includes('<dl class="stats two">'), "Ada topped up");
+  const cyd = await text(await open(env, "/billing", { id: "u3", email: "cyd@none.example" }));
+  assert.match(cyd, /<dl class="stats">\n<div><dt>Free this month<\/dt><dd>\$[\d.]+ of \$[\d.]+<\/dd>/);
+  for (const kind of ["recharge", "monthly"]) {
+    const { db: dk, d1: dk1 } = freshDb();
+    dk.exec(`DELETE FROM wallet_ledger WHERE user_id = 'u1'`);
+    assert.ok((await text(await open(envOf(dk1), "/billing"))).includes("Free this month"), "none: shown");
+    dk.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', ?, 1000000, ?, ?)`).run(kind, `${kind}:x`, thisMonth(1));
+    assert.ok(!(await text(await open(envOf(dk1), "/billing"))).includes("Free this month"), kind);
+  }
 });
 
 await test("a failed domain renewal: 'failed' with its end date and a Retry button (the domain page's renew path); none once paid, ended or transferring out", async () => {
@@ -257,7 +372,10 @@ await test("a failed domain renewal: 'failed' with its end date and a Retry butt
 
 await test("payments: the wallet's top-ups, domains by card, the old plan; not a wallet renewal, a bonus, ads, a payment before the handover or another founder's", async () => {
   const html = await text(await open(env, "/billing"));
-  const pays = html.slice(html.indexOf("<h3>Payments"), html.indexOf("<h3>Wallet use"));
+  const paysAt = html.indexOf('<details class="pays"><summary>Card payments');
+  const pays = html.slice(paysAt, html.indexOf("</details>", paysAt));
+  // One line, its rows inside: this month's count and sum
+  assert.match(pays, /<summary>Card payments · \d+ this month · \$\d+\.\d\d<\/summary>/);
   const lines = [...pays.matchAll(/<tr><td>(\d{4}-\d{2}-\d{2}) ([^<]+?)(?: <small>([^<]+)<\/small>)?<\/td><td>([^<]+)<\/td><\/tr>/g)].map((m) => [m[2], m[3] || "", m[4]]);
   assert.deepEqual(
     lines.map((l) => l.join(" | ")).sort(),
@@ -275,18 +393,11 @@ await test("payments: the wallet's top-ups, domains by card, the old plan; not a
   );
   // Bob: his own renewal on what is Ada's domain now (Other), never Ada's payments
   const bob = await text(await open(env, "/billing", { id: "u2", email: "bob@bobco.example" }));
-  const bobPays = bob.slice(bob.indexOf("<h3>Payments"), bob.indexOf("<h3>Wallet use"));
+  const bobAt = bob.indexOf('<details class="pays"><summary>Card payments');
+  const bobPays = bob.slice(bobAt, bob.indexOf("</details>", bobAt));
   assert.match(bobPays, /acme\.test renewal <small>Other<\/small><\/td><td>\$11\.00/);
   for (const not of ["sold.test", "acme.test (1 year)", "Acme", "Ada", "$20.00"]) assert.ok(!bobPays.includes(not), `Bob doesn't see: ${not}`);
   assert.match(pays, /href="\/billing\?csv=1">CSV<\/a>/);
-});
-
-await test("wallet use per month and company: this month and last, kinds in small, a former company as Other", async () => {
-  const html = await text(await open(env, "/billing"));
-  const uses = html.slice(html.indexOf("<h3>Wallet use"));
-  assert.deepEqual(rowOf(uses, new RegExp(`^${MONTH} Acme`)), [`${MONTH} Acme Apps and AI $3.20, Phone and WhatsApp $1.27`, "$4.47"]);
-  assert.deepEqual(rowOf(uses, new RegExp(`^${LAST} Bakery`)), [`${LAST} Bakery <b> Apps and AI $0.50`, "$0.50"]);
-  assert.deepEqual(rowOf(uses, new RegExp(`^${MONTH} Other`)), [`${MONTH} Other Apps and AI $0.75`, "$0.75"]);
 });
 
 await test("ads in the wallet use, the CSV and the statement: what was set aside, less what came back (below zero in a month with only money back); not in the monthly limit", async () => {
@@ -295,9 +406,11 @@ await test("ads in the wallet use, the CSV and the statement: what was set aside
   const add = (usd: number, at: string) => d3.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, created_at) VALUES ('u1', 'ads_balance', ?, 'c1', ?, ?)`).run(usd * 1e6, `ads:${Math.random()}`, at);
   add(-110, lastMonthStart);
   add(99, thisMonth(2));
+  const csv = await (await open(envOf(one), "/billing?company=acme&csv=1")).text();
+  assert.match(csv, /,Acme,wallet use,Ads,110\.0000,USD/);
+  assert.match(csv, /,Acme,wallet use,Ads,-99\.0000,USD/);
   const html = await text(await open(envOf(one), "/billing?company=acme"));
-  assert.match(html, /Ads \$110\.00/);
-  assert.match(html, /Ads -\$99\.00/);
+  assert.ok(!/Ads -?\$(110|99)\.00/.test(html), "ads are not in Cost per day (as not in the limit)");
   const s = await statementOf(one, "u1", lastMonthStart.slice(0, 7));
   assert.deepEqual(s.companies.find((c) => /Acme, ads/.test(c.name))?.usd, 110);
   assert.equal(await walletSpendCents(one, "u1"), limitBefore, "the limit doesn't count ads");
@@ -307,7 +420,8 @@ await test("one company (?company=acme, or its id): its own items, payments and 
   for (const key of ["acme", "c1"]) {
     const html = await text(await open(env, `/billing?company=${key}`));
     assert.match(html, /<h1>Acme<\/h1><p class="muted"><a href="\/billing">All companies<\/a><\/p>/);
-    assert.match(html, /<a href="\/billing\?company=acme" aria-current="page">Acme<\/a>/);
+    assert.match(html, /<div class="cos"><span class="co"><span>Acme<\/span><a href="\/billing" aria-label="All companies" title="All companies">×<\/a><\/span><\/div>/, "its name as a pill, × back to all");
+    assert.ok(!html.includes("<select"), "no picker on a company's page");
     for (const not of ["bakery.test", "+15550100002", "Wallet top-up", "Company plan", "Monthly top-up", "Bobco", "$999.00", "Save limits", "Add card"]) assert.ok(!html.includes(not), `not shown: ${not}`);
     assert.match(html, /<span class="k">Used this month<\/span><b class="big">\$4\.47<\/b>/);
     assert.match(html, /<dt>Sales this month<\/dt><dd class="lines">€120\.00<\/dd>/);
@@ -343,7 +457,7 @@ await test("a founder with none: the page as before, no companies, recurring or 
   const html = await text(await open(env, "/billing", { id: "u3", email: "cyd@none.example" }));
   assert.match(html, /<h1>Billing<\/h1>/);
   assert.match(html, /<h2>Monthly top-up<\/h2>/);
-  for (const not of ['class="cos"', "<h3>Companies", "<h3>Recurring", "<h3>Payments", "<h3>Wallet use", "msg warn", "Acme", "Bobco"]) assert.ok(!html.includes(not), not);
+  for (const not of ['class="cos"', "<h3>Companies", "<h3>Recurring", "<summary>Recurring", "Edit with AI", "<h3>Payments", "<h3>Wallet use", "msg warn", "Acme", "Bobco"]) assert.ok(!html.includes(not), not);
   const csv = await open(env, "/billing?csv=1", { id: "u3", email: "cyd@none.example" });
   assert.equal(await csv.text(), "date,company,type,item,amount,currency\r\n");
 });
@@ -419,98 +533,299 @@ await test("financesOf reads D1 only: a few statements per view, the same for 1 
   assert.ok(financesCsv({ companies, payments: [], uses: [] }).startsWith("date,"));
 });
 
-// ---------- The daily chart (daily-costs.ts, pages/daily-chart.ts) ----------
+// ---------- The charts (daily-costs.ts, pages/daily-chart.ts) ----------
 
 const TODAY = iso(NOW).slice(0, 10);
-const dayRow = (d: DatabaseSync, company: string, day: string, usd: number, items: Record<string, number>) =>
-  d.prepare(`INSERT INTO company_usage_day (company_id, day, cost_usd, items, updated_at) VALUES (?, ?, ?, ?, 'x')`).run(company, day, usd, JSON.stringify(items));
-
-await test("the daily chart: a bar per day stacked by Ada's companies, each part's company, cost and items on hover, today not complete, where the free $2 ran out, the month and the mark-up; Bob's not in it", async () => {
+const D = (n: number) => `${MONTH}-${String(n).padStart(2, "0")}`;
+/** A fresh account: only these rows in the wallet (Ada's top-up and use go) */
+function chartDb() {
   const { db: dbc, d1: d1c } = freshDb();
-  dayRow(dbc, "c1", `${MONTH}-01`, 0.8, { rows_written: 0.72, requests: 0.08 });
-  dayRow(dbc, "c2", `${MONTH}-01`, 1.5, { storage_byte_ms: 1.5 });
-  dayRow(dbc, "c4", TODAY, 0.1, { emails: 0.1 });
-  dayRow(dbc, "c3", `${MONTH}-01`, 9.99, { rows_written: 9.99 }); // Bob's
-  dbc.prepare(`INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c1', ?, '', 'markup_usd', 0.03), ('c3', ?, '', 'markup_usd', 0.9)`).run(MONTH, MONTH);
-  const r = await open(envOf(d1c), "/billing");
-  const csp = r.headers.get("content-security-policy")!;
-  const html = await text(r);
-  assert.match(html, /<section class="card dc"><h3>Daily cost<small>\w+, at cost<\/small><\/h3>/);
-  const day1 = html.match(new RegExp(`<g data-day="${MONTH}-01"[^>]*>([\\s\\S]*?)</g>`))![1];
-  assert.equal([...day1.matchAll(/<rect class="seg"/g)].length, 2, "two companies that day");
-  assert.match(day1, /data-s="0" data-tip="Bakery &lt;b&gt;&#10;1 \w{3}: \$1\.50&#10;Database storage \$1\.50"/, "the dearest company first, escaped");
-  assert.match(day1, /data-s="1" data-tip="Acme&#10;1 \w{3}: \$0\.80&#10;Database rows written \$0\.72 · Visits to your apps \$0\.08"/, "its items, dearest first");
-  assert.match(day1, /<rect class="hit"[^>]*tabindex="0" data-tip="1 \w{3}(?: \(today, so far\))?: \$2\.30&#10;Bakery &lt;b&gt; \$1\.50 · Acme \$0\.80"/, "the whole day for a finger");
-  assert.match(html, new RegExp(`<g data-day="${TODAY}" class="today" data-partial="1">`), "today: not complete");
-  assert.match(html, /\(today, so far\)/);
-  assert.match(html, /<line class="free" x1="[\d.]+"/);
-  assert.match(html, /free \$2\.00 used/);
-  assert.match(html, /<p class="dc-sum"><b>\$2\.40<\/b> this month \+ \$0\.03 \(10% above the free \$2\.00\)<\/p>/, "the bars' month, our 10% apart");
-  assert.match(html, /<li><i style="background:var\(--s0\)"><\/i>Bakery &lt;b&gt;<b>\$1\.50<\/b><\/li><li><i style="background:var\(--s1\)"><\/i>Acme<b>\$0\.80<\/b><\/li><li><i style="background:var\(--s2\)"><\/i>=Sum<b>\$0\.10<\/b><\/li>/, "the legend: each company's month");
-  for (const not of ["$9.99", "Bobco", "$0.90"]) assert.ok(!html.includes(not), `not shown: ${not}`);
-  // The tooltip's one script, allowed by its hash only
+  dbc.exec(`DELETE FROM wallet_ledger; DELETE FROM stripe_charge`);
+  const led = (o: { kind: string; usd: number; company?: string | null; day?: string | null; ref: string; note?: string; at: string; user?: string }) =>
+    dbc
+      .prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, day, ref, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(o.user ?? "u1", o.kind, Math.round(o.usd * 1e6), o.company === undefined ? "c1" : o.company, o.day ?? null, o.ref, o.note ?? null, o.at);
+  const bought = (o: { kind: string; cents: number; company: string | null; what: string; status: string; paidWith: string | null; at: string; ref: string }) =>
+    dbc
+      .prepare(`INSERT INTO agent_purchase (id, user_id, company_id, kind, ref, what, cents, status, paid_with, created_at, updated_at) VALUES (?, 'u1', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(`ap_${o.ref}`, o.company, o.kind, o.ref, o.what, o.cents, o.status, o.paidWith, o.at, o.at);
+  const used = (company: string, day: string, items: Record<string, number>) =>
+    dbc.prepare(`INSERT INTO company_usage_day (company_id, day, cost_usd, items, updated_at) VALUES (?, ?, ?, ?, 'x')`).run(company, day, Object.values(items).reduce((a, b) => a + b, 0), JSON.stringify(items));
+  return { dbc, d1c, led, bought, used };
+}
+/** A tooltip's text, its lines (nested ones indented) */
+const tipOf = (html: string, id: string) => {
+  const t = html.match(new RegExp(`<template id="${id}">([\\s\\S]*?)</template>`))?.[1];
+  assert.ok(t, `tooltip ${id}`);
+  return t!;
+};
+
+await test("Cost per day: the month's total is Spent this month to the cent (app usage, a domain from the wallet and by card, a phone number, calls, a refund, last month's usage booked on the 1st); ads, top-ups, Bob's and a wallet-paid purchase not counted", async () => {
+  const { dbc, d1c, led, bought, used } = chartDb();
+  // Acme's apps: booked for the 1st and the 2nd (the reconcile books through yesterday); what they used each day
+  led({ kind: "spend", usd: -1.234567, day: D(1), ref: "spend:c1:m:0", note: "apps", at: thisMonth(2) });
+  led({ kind: "spend", usd: -0.5, day: D(2), ref: "spend:c1:m:1", note: "apps", at: thisMonth(3) });
+  used("c1", D(1), { requests: 0.42, rows_written: 1.1 });
+  used("c1", D(2), { requests: 0.08, ai_neurons: 0.03 });
+  // A domain from the wallet, one by card (the agent), one by card under way
+  led({ kind: "domain", usd: -78.9, company: "c2", ref: "domain:renew:dr_3:x", note: "renewal of bakery.test (1 year)", at: thisMonth(1) });
+  bought({ kind: "domain", cents: 3054, company: "c1", what: "acme-new.test (1 year)", status: "charged", paidWith: "card", at: thisMonth(1), ref: "domain:dr_n" });
+  bought({ kind: "domain", cents: 1200, company: "c4", what: "sum-shop.test (1 year)", status: "pending", paidWith: null, at: thisMonth(1), ref: "domain:dr_p" });
+  // Not counted (as the limit doesn't): a purchase paid from the wallet (its ledger row counts), one that fell back
+  bought({ kind: "domain", cents: 9999, company: "c1", what: "x.test (1 year)", status: "charged", paidWith: "wallet", at: thisMonth(1), ref: "domain:dr_w" });
+  bought({ kind: "domain", cents: 8888, company: "c1", what: "y.test (1 year)", status: "fallback", paidWith: null, at: thisMonth(1), ref: "domain:dr_f" });
+  // A phone number and its calls; a renewal charged and given back (nets out)
+  led({ kind: "phone", usd: -4.97, ref: "phone:buy:b1", note: "phone number +15550109999, first month", at: thisMonth(1) });
+  led({ kind: "phone", usd: -0.33, day: D(1), ref: "phone:usage:c1:AC1:d:0", note: "phone calls, texts and WhatsApp", at: thisMonth(2) });
+  led({ kind: "domain", usd: -11, company: "c4", ref: "domain:renew:dr_9:y", note: "renewal of late.test (1 year)", at: thisMonth(1) });
+  led({ kind: "domain", usd: 11, company: "c4", ref: "domain:renew:dr_9:y:back", note: "renewal of late.test (1 year): paid already, given back", at: thisMonth(1) });
+  // Given back for last month's social account: its own part, below zero
+  led({ kind: "social", usd: 3, ref: "unipile:old:back", note: "LinkedIn account through Unipile not connected: given back", at: thisMonth(1) });
+  // Last month's usage, booked on the 1st (for its last day): this month's spend, on the 1st
+  led({ kind: "spend", usd: -0.7, company: "c2", day: `${LAST}-28`, ref: "spend:c2:last:0", note: "apps", at: thisMonth(1) });
+  // A row of the account (no company)
+  led({ kind: "app_domain", usd: -0.2, company: null, ref: "app_domains:x", note: "App users' domains", at: thisMonth(1) });
+  // Never: ads, a top-up, Bob's, last month's
+  led({ kind: "ads_balance", usd: -55.55, ref: "ads:1", at: thisMonth(1) });
+  led({ kind: "ads", usd: -7, ref: "ads:2", at: thisMonth(1) });
+  led({ kind: "topup", usd: 100, company: null, ref: "pi:1", at: thisMonth(1) });
+  led({ kind: "spend", usd: -9.99, company: "c3", ref: "spend:c3:m:0", at: thisMonth(1), user: "u2" });
+  led({ kind: "spend", usd: -6, ref: "spend:c1:last:0", at: lastMonthStart });
+  const spent = (await spendLimits(d1c, "u1", NOW)).spentCents;
+  const c = await dailyChartsOf(d1c, "u1", { now: NOW });
+  assert.equal(Math.round(c.paid!.total * 100), spent, "the chart's month is SPENT");
+  assert.equal(spent, Math.ceil((1.234567 + 0.5 + 78.9 + 4.97 + 0.33 - 3 + 0.7 + 0.2) * 100) + 3054 + 1200);
+  const html = await text(await open(envOf(d1c), "/billing"));
+  const money = `\\$${(spent / 100).toFixed(2)}`;
+  assert.match(html, new RegExp(`<dt>Spent this month</dt><dd>${money} of`));
+  assert.match(html, new RegExp(`<section class="card dc"><h3>Cost per day<small>(<a href="/billing\\?month=${LAST}">‹ \\w{3} \\d{4}</a> · )?\\w+ \\d{4} · <a href="/billing\\?csv=1">CSV</a></small></h3>`));
+  assert.match(html, new RegExp(`<p class="dc-sum"><b>${money}</b> this month</p><p class="dc-note">Today's app usage is charged tomorrow\\.</p>`));
+  const charts = html.slice(html.indexOf('<section class="card dc">'), html.indexOf(`<script>${DAILY_CHART_SCRIPT}`));
+  for (const not of ["at cost", "10%", "free $2", "$55.55", "$7.00", "$9.99", "$99.99", "$88.88", "$6.00", "Bobco", "dr_", "ap_", "spend:", "pi:"]) assert.ok(!charts.includes(not), `not in the chart: ${not}`);
+  assert.ok(!html.includes("Bobco") && !html.includes("$55.55"), "nor on the page");
+  // Acme on the 1st: App usage as booked, its parts as measured; the phone number and the calls
+  const acme = c.paid!.series.findIndex((x) => x.name === "Acme");
+  const day1 = tipOf(html, `dcp-0-${acme}`);
+  assert.ok(day1.startsWith(`<b>Acme</b><span>1 ${new Date(NOW).toUTCString().slice(8, 11)}`), day1);
+  assert.ok(
+    day1.includes(`<li><span>App usage</span><span>$1.23</span><ul class="sub"><li class="m">measured</li><li><span>Database rows written</span><span>$1.10</span></li><li><span>Visits to your apps</span><span>$0.42</span></li></ul></li>`),
+    day1
+  );
+  assert.ok(day1.includes(`<li><span>Domains</span><span>$30.54</span><ul class="sub"><li><span>acme-new.test</span><span>$30.54</span></li></ul></li>`), "by card, its name");
+  assert.ok(day1.includes(`<li><span>Phone numbers</span><span>$4.97</span><ul class="sub"><li><span>+15550109999</span><span>$4.97</span></li></ul></li>`));
+  assert.ok(day1.includes(`<li><span>Calls and texts</span><span>$0.33</span></li>`));
+  assert.ok(day1.includes(`<li><span>Social accounts</span><span>-$3.00</span><ul class="sub"><li><span>LinkedIn, given back</span><span>-$3.00</span></li></ul></li>`), "an older charge given back: its own part");
+  // Bakery: its domain from the wallet, and last month's usage booked on the 1st (no measured parts: not this month's day)
+  const bakery = tipOf(html, `dcp-0-${c.paid!.series.findIndex((x) => x.name === "Bakery <b>")}`);
+  assert.ok(bakery.startsWith("<b>Bakery &lt;b&gt;</b>"), "escaped");
+  assert.ok(bakery.includes(`<li><span>Domains</span><span>$78.90</span><ul class="sub"><li><span>bakery.test</span><span>$78.90</span></li></ul></li><li><span>App usage</span><span>$0.70</span></li>`), bakery);
+  // =Sum: the renewal given back is gone, the pending one counts
+  const sum = tipOf(html, `dcp-0-${c.paid!.series.findIndex((x) => x.name === "=Sum")}`);
+  assert.ok(sum.includes("sum-shop.test") && !sum.includes("late.test"), sum);
+  assert.ok(c.paid!.series.some((x) => x.name === "Account" && Math.abs(x.amount - 0.2) < 1e-9), "rows without a company: Account");
+  // The legend: Acme's whole month, its apps' parts summed over its days
+  const month = tipOf(html, `dcp-l${acme}`);
+  assert.ok(
+    month.includes(
+      `<li><span>App usage</span><span>$1.73</span><ul class="sub"><li class="m">measured</li><li><span>Database rows written</span><span>$1.10</span></li><li><span>Visits to your apps</span><span>$0.50</span></li><li><span>AI (Workers AI neurons)</span><span>$0.03</span></li></ul></li>`
+    ),
+    month
+  );
+  assert.match(html, new RegExp(`<li tabindex="0" data-tip="dcp-l${acme}"><i style="background:var\\(--s${acme}\\)"></i>Acme<b>`));
+  // The one script, by its hash; the day's hit target lists its companies
   assert.ok(html.includes(`<script>${DAILY_CHART_SCRIPT}</script>`));
   assert.equal(DAILY_CHART_SCRIPT_HASH, "sha256-" + createHash("sha256").update(DAILY_CHART_SCRIPT, "utf8").digest("base64"), "the hash in the CSP is the script's");
-  assert.ok(csp.split(";").map((d) => d.trim()).includes(`script-src '${DAILY_CHART_SCRIPT_HASH}'`), csp);
   new Function(DAILY_CHART_SCRIPT);
-  const one = await open(envOf(d1c), "/billing?company=acme");
-  assert.ok(!(one.headers.get("content-security-policy") || "").includes("script-src"), "one company's page runs no script");
+  assert.match(tipOf(html, "dcp-0"), /^<b>1 \w{3}(?: \(today, so far\))?: \$\d+\.\d\d<\/b><ul><li><span>Bakery &lt;b&gt;<\/span>/);
+  void dbc;
 });
 
-await test("the daily chart: past 8 companies the cheapest are one \"Other\" (its items summed), in its neutral color; the hues follow the ranking", async () => {
-  const { db: dbc, d1: d1c } = freshDb();
-  const companies = Array.from({ length: 10 }, (_, i) => ({ id: `k${i}`, name: `Co ${i}` }));
-  companies.forEach((c, i) => dayRow(dbc, c.id, `${MONTH}-01`, (10 - i) / 10, { rows_written: (10 - i) / 20, requests: (10 - i) / 20 }));
-  dayRow(dbc, "k9", TODAY === `${MONTH}-01` ? `${MONTH}-02` : TODAY, 0.05, { emails: 0.05 });
-  const d = (await dailyCostsOf(d1c, companies, NOW))!;
-  assert.equal(CHART_SERIES, 8);
-  assert.deepEqual(d.series.map((s) => s.name), ["Co 0", "Co 1", "Co 2", "Co 3", "Co 4", "Co 5", "Co 6", "Co 7", "Other"]);
-  assert.equal(d.series[8].id, null);
-  assert.equal(d.series[8].count, 2);
-  assert.ok(Math.abs(d.series[8].usd - (0.2 + 0.1 + 0.05)) < 1e-9);
-  const other = d.cells[`${MONTH}-01`].find((c) => c.s === 8)!;
-  assert.ok(Math.abs(other.usd - 0.3) < 1e-9 && Math.abs(other.items[0].usd - 0.15) < 1e-9, "Other's items summed");
-  assert.equal(d.days.length, new Date(Date.UTC(Number(MONTH.slice(0, 4)), Number(MONTH.slice(5)), 0)).getUTCDate(), "every day of the month");
-  const html = dailyChartHTML(d);
-  assert.match(html, /fill="var\(--so\)" data-s="8" data-tip="Other \(2 companies\)&#10;/);
-  assert.ok(html.includes("<i style=\"background:var(--s7)\"></i>Co 7") && !html.includes("var(--s8)"), "8 hues, never a 9th");
+await test("Sales per day: live sales per day and company in USD (euros at the ECB's rate), the count and refunds in the tooltip; a company has the same color in both charts; one chart for every currency", async () => {
+  const { dbc, d1c, led } = chartDb();
+  led({ kind: "spend", usd: -1, company: "c2", day: D(1), ref: "s:1", at: thisMonth(2) });
+  led({ kind: "spend", usd: -0.5, company: "c1", day: D(1), ref: "s:2", at: thisMonth(2) });
+  const charge = (id: string, company: string, cur: string, captured: number, refunded: number, at: string, mode = "live") =>
+    dbc.prepare(`INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'x')`).run(id, company, mode, cur, captured, refunded, at);
+  charge("ch_a", "c1", "eur", 12000, 2000, thisMonth(1));
+  charge("ch_b", "c1", "eur", 3000, 0, thisMonth(1));
+  charge("ch_c", "c4", "eur", 500, 0, thisMonth(1));
+  charge("ch_t", "c1", "eur", 99900, 0, thisMonth(1), "test");
+  charge("ch_bob", "c3", "eur", 77700, 0, thisMonth(1));
+  const c = await dailyChartsOf(d1c, "u1", { now: NOW });
+  const sales = c.sales!;
+  assert.equal(sales.currency, null, "in USD");
+  assert.equal(Math.round(sales.total * 100), 16120, "€155.00 at $1.04: not the test mode sale, nor Bob's");
+  assert.deepEqual(c.rates, [{ currency: "eur", usdPer: 1.04 }]);
+  assert.deepEqual(c.unconverted, []);
+  const colorOf = (d: typeof sales, name: string) => d.series.find((x) => x.name === name)?.color;
+  assert.equal(colorOf(sales, "Acme"), colorOf(c.paid!, "Acme"), "Acme: one color");
+  assert.ok(colorOf(sales, "=Sum") !== undefined && ![colorOf(c.paid!, "Acme"), colorOf(c.paid!, "Bakery <b>")].includes(colorOf(sales, "=Sum")), "only in sales: a color of its own");
+  const html = await text(await open(envOf(d1c), "/billing"));
+  assert.ok(html.indexOf("Cost per day") < html.indexOf("<h3>Sales per day<small>"), "under Cost per day");
+  const acme = tipOf(html, `dcs-0-${sales.series.findIndex((x) => x.name === "Acme")}`);
+  assert.ok(acme.includes(`<li><span>2 sales</span><span>$156.00</span><ul class="sub"><li><span>Refunds</span><span>-$20.80</span></li></ul></li>`), acme);
+  assert.ok(html.includes(`<p class="dc-sum"><b>$161.20</b> this month</p><p class="dc-note">In USD at today's ECB rate: EUR $1.04.</p>`), "the total in USD, the rate named");
+  assert.ok(!html.slice(html.indexOf("<h3>Sales per day")).split("</section>")[0].includes("€"), "no euros in the chart");
+  // Dollars, euros, pounds and yen (no decimals): one chart, all in USD
+  charge("ch_usd", "c2", "usd", 100, 0, thisMonth(1));
+  charge("ch_gbp", "c2", "gbp", 1000, 0, thisMonth(1));
+  const two = await text(await open(envOf(d1c), "/billing"));
+  assert.equal((two.match(/<h3>Sales per day/g) || []).length, 1, "one chart");
+  assert.ok(two.includes(`<p class="dc-sum"><b>$175.20</b> this month</p><p class="dc-note">In USD at today's ECB rates: EUR $1.04, GBP $1.3.</p>`), two.slice(two.indexOf("<h3>Sales per day"), two.indexOf("<h3>Sales per day") + 3000));
+  const yen = await dailyChartsOf(d1c, "u1", { now: NOW, usdPer: async (cur) => ({ EUR: 1.04, GBP: 1.3, JPY: 0.0065 })[cur]! });
+  charge("ch_jpy", "c2", "jpy", 2000, 0, thisMonth(1));
+  const withYen = await dailyChartsOf(d1c, "u1", { now: NOW, usdPer: async (cur) => ({ EUR: 1.04, GBP: 1.3, JPY: 0.0065 })[cur]! });
+  assert.equal(Math.round((withYen.sales!.total - yen.sales!.total) * 100), 1300, "¥2,000 at $0.0065: $13.00 (no cents in yen)");
+  // A currency without a rate now: left out, and said so
+  const none = await dailyChartsOf(d1c, "u1", { now: NOW, usdPer: async (cur) => (cur === "EUR" ? 1.04 : Promise.reject(new Error("no rate"))) });
+  assert.deepEqual(none.unconverted, ["gbp", "jpy"]);
+  assert.equal(Math.round(none.sales!.total * 100), 16120 + 100);
+  const out = salesChartHTML(none, { month: () => "" });
+  assert.ok(out.includes(`<p class="dc-note">In USD at today's ECB rate: EUR $1.04. Not in it: sales in GBP, JPY (no exchange rate right now).</p>`), out);
+  // Only sales without a rate: the card says so
+  const only = salesChartHTML({ ...none, sales: null, rates: [], unconverted: ["gbp"] }, { month: () => "" });
+  assert.ok(only.includes(`<p class="dc-note">Not in it: sales in GBP (no exchange rate right now).</p>`), only);
 });
 
-await test("the daily chart: nothing when there is no usage, no company, or no day table yet (the page still opens)", async () => {
-  const none = await text(await open(env, "/billing"));
-  assert.ok(!none.includes('class="card dc"') && !none.includes("<script>"), "Ada: no days mirrored yet");
-  const cyd = await text(await open(env, "/billing", { id: "u3", email: "cyd@none.example" }));
-  assert.ok(!cyd.includes('class="card dc"'), "Cyd: no company");
-  const { db: dbc, d1: d1c } = freshDb();
-  dbc.exec("DROP TABLE company_usage_day");
-  const err = console.error;
-  console.error = () => {};
-  try {
-    assert.ok(!(await text(await open(envOf(d1c), "/billing"))).includes('class="card dc"'), "no table: no chart, no error page");
-  } finally {
-    console.error = err;
+await test("Sales per day's colors: the 8 companies that sold most a color each; one also in Cost per day keeps its color there; one only in sales a color no company in Cost per day has, else one of a company not in Sales per day", async () => {
+  const { dbc, d1c, led } = chartDb();
+  const charge = (id: string, company: string, cents: number) =>
+    dbc.prepare(`INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, created_at, updated_at) VALUES (?, ?, 'live', 'usd', ?, 0, ?, 'x')`).run(id, company, cents, thisMonth(1));
+  for (let i = 0; i < 12; i++) dbc.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, 'u1', ?, ?, 'manual', 'x', 1)`).run(`k${i}`, `Co ${i}`, `co-${i}`);
+  // Two companies in Cost per day; sales of ten, k0 (cost) the 5th largest, k11 (no cost) the smallest
+  led({ kind: "spend", usd: -5, company: "k0", day: D(1), ref: "c0", at: thisMonth(2) });
+  led({ kind: "spend", usd: -4, company: "k1", day: D(1), ref: "c1", at: thisMonth(2) });
+  for (const [i, cents] of [[2, 9000], [3, 8000], [4, 7000], [5, 6000], [0, 5500], [6, 5000], [7, 4000], [8, 3000], [9, 2000], [11, 1000]] as const) charge(`ch_k${i}`, `k${i}`, cents);
+  const few = await dailyChartsOf(d1c, "u1", { now: NOW });
+  const costColor = new Map(few.paid!.series.map((x) => [x.name, x.color]));
+  const s = few.sales!.series;
+  assert.deepEqual(s.map((x) => x.name), ["Co 2", "Co 3", "Co 4", "Co 5", "Co 0", "Co 6", "Co 7", "Co 8", "Other"], "the 8 that sold most, the rest Other");
+  assert.equal(s.find((x) => x.name === "Co 0")!.color, costColor.get("Co 0"), "in both: one color");
+  assert.deepEqual([costColor.get("Co 0"), costColor.get("Co 1")], [0, 1]);
+  // Co 0 keeps 0; the others take 2 to 7 (no company in Cost per day has them), then Co 1's (not in Sales per day)
+  assert.deepEqual(s.map((x) => x.color), [2, 3, 4, 5, 0, 6, 7, 1, null]);
+  assert.equal(s.at(-1)!.count, 2);
+  // Ten companies in Cost per day (all 8 colors used): one only in sales takes the color of one not in Sales per day
+  for (let i = 2; i < 10; i++) led({ kind: "spend", usd: -(1 - i / 100), company: `k${i}`, day: D(1), ref: `c${i}`, at: thisMonth(2) });
+  led({ kind: "spend", usd: -0.5, company: "k10", day: D(1), ref: "c10", at: thisMonth(2) });
+  dbc.prepare(`DELETE FROM stripe_charge WHERE company_id IN ('k2', 'k3')`).run();
+  dbc.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('k12', 'u1', 'Co 12', 'co-12', 'manual', 'x', 1)`).run();
+  charge("ch_k12", "k12", 99999);
+  const full = await dailyChartsOf(d1c, "u1", { now: NOW });
+  const cost = new Map(full.paid!.series.filter((x) => x.id !== null).map((x) => [x.name, x.color]));
+  assert.equal(new Set([...cost.values()].filter((c) => c !== null)).size, 8, "Cost per day uses all 8");
+  const fs = full.sales!.series;
+  for (const x of fs) if (x.id !== null && cost.get(x.name) !== undefined && cost.get(x.name) !== null) assert.equal(x.color, cost.get(x.name), `${x.name}: its Cost per day color`);
+  const ownFull = fs.filter((x) => x.id !== null);
+  assert.equal(ownFull.length, 8);
+  assert.equal(new Set(ownFull.map((x) => x.color)).size, 8, "none twice");
+  const inSales = new Set(ownFull.map((x) => x.name));
+  const co12 = fs.find((x) => x.name === "Co 12")!;
+  assert.ok(co12.color !== null && [...cost].some(([name, c]) => c === co12.color && !inSales.has(name)), "a color of a company not in Sales per day");
+});
+
+await test("the charts step by month (?month=, with ?company=): back as far as the ledger goes, never past this month; an empty month says so; one company's page shows its own", async () => {
+  const { d1c, led } = chartDb();
+  led({ kind: "spend", usd: -2, ref: "a", at: lastMonthStart });
+  led({ kind: "spend", usd: -1, company: "c2", ref: "b", at: thisMonth(1) });
+  const now = await text(await open(envOf(d1c), "/billing"));
+  assert.match(now, new RegExp(`<a href="/billing\\?month=${LAST}">‹ \\w{3} \\d{4}</a> · \\w+ \\d{4} · <a href="/billing\\?csv=1">CSV</a>`));
+  assert.ok(!now.includes("›</a>"), "nothing after this month");
+  const last = await text(await open(envOf(d1c), `/billing?month=${LAST}`));
+  const LAST_WORDS = `${new Date(lastMonthStart).toLocaleString("en", { month: "long", timeZone: "UTC" })} ${LAST.slice(0, 4)}`;
+  assert.ok(last.includes(`<p class="dc-sum"><b>$2.00</b> in ${LAST_WORDS}</p>`), "a past month: in that month");
+  const lastChart = last.slice(last.indexOf('<section class="card dc">'), last.indexOf("</section>", last.indexOf('<section class="card dc">')));
+  assert.ok(!lastChart.includes("charged tomorrow") && !lastChart.includes("today"), "a past month: no today");
+  assert.ok(last.includes(`<a href="/billing?month=${MONTH}">`) && !last.includes("‹"), "on to this month; nothing before the ledger");
+  // Past this month, or nonsense: this month
+  assert.ok((await text(await open(envOf(d1c), "/billing?month=2999-01"))).includes("<b>$1.00</b> this month"));
+  // One company: its own, the links keep it; a month it paid nothing in
+  const r = await open(envOf(d1c), `/billing?company=acme&month=${MONTH}`);
+  const acme = await text(r);
+  assert.ok(acme.includes(`<a href="/billing?company=acme&amp;month=${LAST}">`), "the company kept");
+  assert.match(acme, /<section class="card dc"><h3>Cost per day<small>.*<\/small><\/h3><p class="dc-note">Nothing paid\.<\/p><\/section>/);
+  assert.ok(!acme.includes("Bakery"), "only Acme's");
+  assert.ok(r.headers.get("content-security-policy")!.includes(`'${DAILY_CHART_SCRIPT_HASH}'`));
+  const acmeLast = await text(await open(envOf(d1c), `/billing?company=acme&month=${LAST}`));
+  assert.ok(acmeLast.includes(`<b>$2.00</b> in ${LAST_WORDS}`));
+  // A month with only money given back: its total, below zero (not "Nothing paid.")
+  led({ kind: "social", usd: 3, company: "c2", ref: "old:back", note: "LinkedIn account through Unipile not connected: given back", at: lastMonthStart });
+  const bakeryLast = await text(await open(envOf(d1c), `/billing?company=bakery&month=${LAST}`));
+  // (rounded as SPENT rounds the wallet: up, toward zero below it)
+  assert.ok(bakeryLast.includes(`<p class="dc-sum"><b>-$2.99</b> in ${LAST_WORDS}</p>`) && !bakeryLast.includes("Nothing paid."), "credits only");
+});
+
+await test("App usage's measured parts: only the days this user was booked for (a company that changed hands: never the other owner's days), for the day and the month", async () => {
+  const { d1c, led, used } = chartDb();
+  // Ada paid Bakery's 1st; the 2nd and 3rd were someone else's (it moved): mirrored, not booked to her
+  led({ kind: "spend", usd: -1, company: "c2", day: D(1), ref: "m:1", at: thisMonth(2) });
+  used("c2", D(1), { requests: 0.4 });
+  used("c2", D(2), { rows_written: 7.77 });
+  used("c2", D(3), { ai_neurons: 8.88 });
+  const html = await text(await open(envOf(d1c), "/billing"));
+  const c = await dailyChartsOf(d1c, "u1", { now: NOW });
+  const s = c.paid!.series.findIndex((x) => x.name === "Bakery <b>");
+  for (const id of [`dcp-0-${s}`, `dcp-l${s}`]) {
+    const t = tipOf(html, id);
+    assert.ok(t.includes(`<li><span>App usage</span><span>$1.00</span><ul class="sub"><li class="m">measured</li><li><span>Visits to your apps</span><span>$0.40</span></li></ul></li>`), t);
+    assert.ok(!t.includes("$7.77") && !t.includes("$8.88"), `${id}: not the other owner's days`);
   }
-  assert.equal(dailyChartHTML(null), "");
 });
 
-await test("the EU mark (eu-mark.ts): on the chip of a company stored in the EU, inside its link, not on the others; on its own page's header, to /security#eu", async () => {
+await test("the charts: nothing without spend or sales, or for a founder with none (the page still opens); no day table: the paid lines alone", async () => {
+  const { d1c, led } = chartDb();
+  const none = await text(await open(envOf(d1c), "/billing"));
+  assert.ok(!none.includes('class="card dc"') && !none.includes(DAILY_CHART_SCRIPT), "nothing paid, ever: no chart");
+  const cyd = await text(await open(env, "/billing", { id: "u3", email: "cyd@none.example" }));
+  assert.ok(!cyd.includes('class="card dc"'), "Cyd: nothing");
+  const { dbc: d0, d1c: d1n, led: led0 } = chartDb();
+  led0({ kind: "spend", usd: -1, day: D(1), ref: "x", at: thisMonth(2) });
+  d0.exec("DROP TABLE company_usage_day");
+  const html = await text(await open(envOf(d1n), "/billing"));
+  assert.match(html, /<li><span>App usage<\/span><span>\$1\.00<\/span><\/li>/);
+  assert.equal(dailyChartsHTML(null, { month: () => "" }), "");
+  assert.equal(paidChartHTML({ month: MONTH, prev: null, next: null, companyId: null, paid: null, sales: null, rates: [], unconverted: [] }, { month: () => "" }), "");
+  void led;
+});
+
+await test("the charts: past 8 colors the rest are one \"Other\" in its neutral color", async () => {
+  const { dbc, d1c, led } = chartDb();
+  for (let i = 0; i < 10; i++) {
+    dbc.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, 'u1', ?, ?, 'manual', 'x', 1)`).run(`k${i}`, `Co ${i}`, `co-${i}`);
+    led({ kind: "spend", usd: -(10 - i), company: `k${i}`, day: D(1), ref: `k${i}`, at: thisMonth(2) });
+  }
+  const c = await dailyChartsOf(d1c, "u1", { now: NOW });
+  assert.equal(CHART_SERIES, 8);
+  assert.deepEqual(c.paid!.series.map((s) => s.name), ["Co 0", "Co 1", "Co 2", "Co 3", "Co 4", "Co 5", "Co 6", "Co 7", "Other"]);
+  assert.deepEqual(c.paid!.series.map((s) => s.color), [0, 1, 2, 3, 4, 5, 6, 7, null]);
+  assert.equal(c.paid!.series[8].count, 2);
+  const html = await text(await open(envOf(d1c), "/billing"));
+  assert.match(html, /fill="var\(--so\)" data-s="8"/);
+  assert.ok(tipOf(html, "dcp-0-8").startsWith("<b>Other (2 companies)</b>"));
+  assert.ok(!html.includes("var(--s8)"), "8 hues, never a 9th");
+  void TODAY;
+});
+
+await test("the EU mark (eu-mark.ts): \" · EU\" in the picker's option of a company stored in the EU, not the others'; the mark on its own page's header, to /security#eu", async () => {
   db.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'c2'`);
   try {
-    const mark = `<span class="eu" title="${EU_MARK_TEXT}" aria-label="Stored in the EU" role="img"><svg `;
-    for (const path of ["/billing", "/billing?company=acme"]) {
-      const html = await text(await open(env, path));
-      const chip = (slug: string) => html.match(new RegExp(`<a href="/billing\\?company=${slug}"[^>]*>[\\s\\S]*?</a>`))?.[0] || "";
-      assert.ok(chip("bakery").startsWith(`<a href="/billing?company=bakery">Bakery &lt;b&gt;${mark}`), `${path}: ${chip("bakery").slice(0, 120)}`);
-      for (const slug of ["acme", "sum"]) assert.ok(chip(slug) && !chip(slug).includes('class="eu"'), `${path}: ${slug} has none`);
-      assert.equal(html.split('class="eu"').length - 1, 1, `${path}: one mark`);
-      assert.ok(html.includes(".eu svg{display:block;width:14px;height:14px"), "its CSS");
-    }
+    const html = await text(await open(env, "/billing"));
+    assert.ok(
+      html.includes(`<option value="sum">=Sum</option><option value="acme">Acme</option><option value="bakery">Bakery &lt;b&gt; · EU</option></select>`),
+      html.slice(html.indexOf('<form class="cos"'), html.indexOf('<form class="cos"') + 400)
+    );
+    assert.equal(html.split(" · EU").length - 1, 1, "only Bakery's option");
+    assert.ok(!html.includes('class="eu"'), "no flag on /billing itself");
     const bakery = await text(await open(env, "/billing?company=bakery"));
     assert.ok(bakery.includes(`<h1>Bakery &lt;b&gt;<a class="eu" title="${EU_MARK_TEXT}" aria-label="Stored in the EU" href="/security#eu"><svg `), "its own page's header: the mark, a link there");
+    assert.equal(bakery.split('class="eu"').length - 1, 1, "one mark");
+    assert.ok(bakery.includes(".eu svg{display:block;width:14px;height:14px"), "its CSS");
+    assert.ok(!(await text(await open(env, "/billing?company=acme"))).includes('class="eu"'), "another company's page: none");
   } finally {
     db.exec(`UPDATE "company" SET region = NULL WHERE id = 'c2'`);
   }
-  assert.ok(!(await text(await open(env, "/billing"))).includes('class="eu"'), "none in the EU: no mark");
+  const after = await text(await open(env, "/billing"));
+  assert.ok(!after.includes('class="eu"') && !after.includes(" · EU"), "none in the EU: no mark");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

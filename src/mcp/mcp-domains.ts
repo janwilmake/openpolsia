@@ -117,7 +117,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
     return dnsActions(env, state, a, dnsOnly.row, dnsOnly.company);
   }
   const { row, company } = found!;
-  const page = domainsPageUrl(state.origin, company.id);
+  const page = domainsPageUrl(state.origin, { slug: company.slug ?? company.id });
   if (!company.slug && a.action !== "dns" && a.action !== "transferOut") return fail(`${row.domain}'s company was deleted: it ends on ${String(row.expires_at || "").slice(0, 10) || "its date"} and isn't renewed. transferOut takes it to another registrar.`);
 
   switch (a.action) {

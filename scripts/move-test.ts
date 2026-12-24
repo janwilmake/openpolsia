@@ -10,18 +10,18 @@
 //   without an app (parked) (two D1 reads with 30 companies, 100 domains,
 //   parked domains and repos, no company DO call); an app with only a
 //   preview through /dashboard/app/<company>/<app>/preview (members only),
-//   /dashboard/<company> its addresses and repos, /mcp in a browser the connected agents with Revoke (names
-//   escaped; another user's grant can't be revoked) and the landing's
-//   "Also works in" row while MCP clients get /mcp as before, /account
+//   /dashboard/<company> its addresses and repos, /mcp in a browser 301 to /account#agents: the connected agents
+//   with Revoke and Revoke all (names escaped; another user's grant can't be revoked) and /start's three
+//   AIs, while MCP clients get /mcp as before, /account
 //   Export and Delete (the emailed-link POSTs only), Log out a same-origin
 //   POST. The company DO writes its repo names to D1 when they change.
 //   Signed out: to Google, and back to the same address after.
 // - Every return address into /dashboard lands somewhere that works:
 //   Stripe Checkout and the billing portal (/dashboard?billing=...),
 //   Stripe's onboarding return and refresh (/api/company/:id/stripe/onboard
-//   -> /dashboard/:id?payments=...), Connect with Cloudflare's expired
+//   -> /dashboard/:slug?payments=...), Connect with Cloudflare's expired
 //   state (/dashboard?domain_cf=expired); one line each, from a fixed list
-//   (nothing from the URL shown). /dashboard/:id/domain stays the domain
+//   (nothing from the URL shown). /dashboard/:slug/domain stays the domain
 //   page (Cloudflare's result, the replace question, the email records and
 //   their takeover); another founder's company there goes to /dashboard.
 // - "/" is the landing page (public/mcp.html), as /mcp is for browsers;
@@ -49,9 +49,11 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { recordSent } from "../src/capabilities/email/mail-record";
 import { CompanyDO } from "../src/platform/company-do";
-import { ADD_TO_CLAUDE_URL, agentsPageHTML, dashboardHTML, movedNotice } from "../src/platform/pages/account-pages";
+import { ADD_TO_CLAUDE_URL, accountPageHTML, dashboardHTML, movedNotice } from "../src/platform/pages/account-pages";
 import { domainSalesPageHTML } from "../src/capabilities/domains/pages/domain-sales-page";
 import { billingMessageHTML } from "../src/capabilities/payments/pages/billing";
+import { accountNav } from "../src/platform/pages/account-nav";
+import { brandOfHost } from "../src/platform/brand";
 import { handleInboundMail, type InboundMail } from "../src/capabilities/email/inbound-mail";
 import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/platform/signup-source";
 import { createCard } from "../src/platform/cards";
@@ -267,21 +269,39 @@ main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 
 const menuOf = (html: string) => html.slice(html.indexOf('<header class="opn">'), html.indexOf("</header>") + 9);
 
-await test("the menu on every signed-in page: the brand to /dashboard, Companies, Billing, Agents; the email with Log out (a POST); Account at the right; the page marked", async () => {
-  for (const [path, current] of [["/dashboard", "/dashboard"], ["/dashboard/c1", "/dashboard"], ["/dashboard/c1/domain?app=site", "/dashboard"], ["/account", "/account"]] as const) {
+await test("the menu on every signed-in page: the brand to /dashboard, Companies, Billing; the bell to Approvals; the name opening the email, Account and Log out (a POST); the page marked", async () => {
+  for (const [path, current] of [["/dashboard", "/dashboard"], ["/dashboard/acme", "/dashboard"], ["/dashboard/acme/domain?app=site", "/dashboard"], ["/account", "/account"]] as const) {
     const p = await page(path);
     assert.equal(p.status, 200, path);
     const menu = menuOf(p.html);
     assert.ok(menu.includes('<a class="opn-brand" href="/">'), `${path}: the brand to the landing page`);
-    for (const [href, label] of [["/dashboard", "Companies"], ["/billing", "Billing"], ["/mcp", "Agents"], ["/account", "Account"]]) assert.ok(menu.includes(`href="${href}"`) && menu.includes(`>${label}</a>`), `${path}: ${label}`);
+    for (const [href, label] of [["/dashboard", "Companies"], ["/billing", "Billing"], ["/account", "Account"]]) assert.ok(menu.includes(`href="${href}"`) && menu.includes(`>${label}</a>`), `${path}: ${label}`);
+    assert.ok(!menu.includes('href="/mcp"') && !menu.includes(">Agents</a>"), `${path}: no Agents item`);
+    assert.match(menu, /<a class="opn-bell" href="\/approvals" aria-label="Approvals, 0 waiting" title="Approvals"><svg[^>]*>[\s\S]*?<\/svg><\/a>/, `${path}: the bell, no number at 0`);
     assert.equal((menu.match(/aria-current="page"/g) || []).length, 1, path);
     assert.ok(menu.includes(`<a class="opn-l" href="${current}" aria-current="page">`), `${path}: ${current} marked`);
-    assert.ok(menu.includes(">founder@example.com</span>"), path);
-    assert.ok(menu.includes('<form method="post" action="/sign-out"><button type="submit">Log out</button></form>'), path);
+    assert.ok(menu.includes("<span>Ada &lt;b&gt;Founder&lt;/b&gt;</span></summary>"), `${path}: the name opens it`);
+    assert.ok(menu.includes('<span class="opn-em" title="founder@example.com">founder@example.com</span>'), path);
+    assert.ok(/<div class="opn-dd">[\s\S]*>Account<\/a><form method="post" action="\/sign-out"><button type="submit">Log out<\/button><\/form><\/div><\/details>/.test(menu), path);
     assert.ok(!menu.includes("<script") && !menu.includes("onclick"), `${path}: no script in the menu`);
   }
-  const mcp = await call("/mcp", { headers: { cookie: founder, accept: "text/html" } });
-  assert.ok(menuOf(await mcp.text()).includes('<a class="opn-l" href="/mcp" aria-current="page">Agents</a>'));
+});
+
+await test("the same menu on /dashboard, a company's page and /account: picture, name, email, items and bell, as accountNav makes it for the signed-in founder (only the page marked differs; /billing's: finances-test.ts)", async () => {
+  const before = main.prepare(`SELECT image FROM "user" WHERE id = 'u1'`).get() as { image: string | null };
+  main.prepare(`UPDATE "user" SET image = 'https://lh3.googleusercontent.com/a/fake-menu=s96-c' WHERE id = 'u1'`).run();
+  try {
+    const pic = "https://lh3.googleusercontent.com/a/fake-menu=s96-c";
+    const want = accountNav({ email: "founder@example.com", me: { name: "Ada <b>Founder</b>", image: pic }, brand: brandOfHost(new URL(ORIGIN).hostname), approvals: 0 });
+    assert.ok(want.includes(`<img class="av" src="${pic}"`), want);
+    for (const path of ["/dashboard", "/dashboard/acme", "/account"]) {
+      const p = await page(path);
+      assert.equal(p.status, 200, path);
+      assert.equal(menuOf(p.html).replace(/ aria-current="page"/g, ""), want, path);
+    }
+  } finally {
+    main.prepare(`UPDATE "user" SET image = ? WHERE id = 'u1'`).run(before?.image ?? null);
+  }
 });
 
 await test("/dashboard: every company of the founder's, A to Z, each with one list A to Z: its apps (by domain or name), repos without an app, parked domains; no company DO call", async () => {
@@ -292,7 +312,7 @@ await test("/dashboard: every company of the founder's, A to Z, each with one li
   assert.match(html, /<h1>Companies<small>2<\/small><\/h1>/);
   assert.ok(html.indexOf("Acme") < html.indexOf("Beta &lt;i&gt;Co&lt;/i&gt;"), "A to Z, names escaped");
   assert.ok(!html.includes("<i>Co</i>"));
-  assert.ok(html.includes('<a class="name" href="/dashboard/c1">Acme</a>'));
+  assert.ok(html.includes('<a class="name" href="/dashboard/acme">Acme</a>'));
   const row = html.slice(html.indexOf('<span class="doms">'), html.indexOf("</li>", html.indexOf('<span class="doms">')));
   const T = ' target="_blank" rel="noopener"';
   // The website on www.acme.test and acme.test (its alias): one entry, the bare domain, to the live address; its repo as an icon
@@ -311,7 +331,7 @@ await test("/dashboard: every company of the founder's, A to Z, each with one li
   assert.ok(row.includes(`<span class="rp"><svg`) && row.includes(`</svg><a href="https://openpolsia.com/repo/acme/booking"${T}>booking</a></span>`));
   assert.ok(!html.includes("secret-repo") && !html.includes("secret-app"), "another founder's repos and apps aren't listed");
   // Held domains without an app: parked, dim, with their renewal date
-  assert.ok(row.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">old-acme.test</a> <span class="to">renews 2027-03-01</span></span>'));
+  assert.ok(row.includes('<span><a class="dim" href="/dashboard/acme/domains" title="Parked">old-acme.test</a> <span class="to">renews 2027-03-01</span></span>'));
   assert.equal((html.match(/title="Parked"/g) || []).length, 1, "on an app, under a \"*\", the sandbox's, a lapsed one and another founder's: not parked");
   // A to Z by what is shown
   const order = [">acme.test<", ">booking<", ">crm.acme.test<", ">draft<", ">old-acme.test<", ">pipeline<", ">shop.acme.test<"].map((s) => row.indexOf(s));
@@ -365,36 +385,36 @@ await test("/dashboard: the website only once deployed (its company_app row, rep
     main.prepare(`DELETE FROM company_app WHERE company_id = ? AND name = 'site'`).run(company);
     if (live !== null) main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES (?, 'site', ?)`).run(company, live);
   };
-  const betaRow = (html: string) => html.slice(html.indexOf('<a class="name" href="/dashboard/c3">'), html.indexOf("</li>", html.indexOf('<a class="name" href="/dashboard/c3">')));
-  const acmeRow = (html: string) => html.slice(html.indexOf('<a class="name" href="/dashboard/c1">'), html.indexOf("</li>", html.indexOf('<a class="name" href="/dashboard/c1">')));
+  const betaRow = (html: string) => html.slice(html.indexOf('<a class="name" href="/dashboard/beta">'), html.indexOf("</li>", html.indexOf('<a class="name" href="/dashboard/beta">')));
+  const acmeRow = (html: string) => html.slice(html.indexOf('<a class="name" href="/dashboard/acme">'), html.indexOf("</li>", html.indexOf('<a class="name" href="/dashboard/acme">')));
   try {
     // Not indexed yet (no row): shown, live
     let html = (await page("/dashboard")).html;
     assert.ok(betaRow(html).includes(`<a href="https://beta.firmkit.cloud"${T}>site</a>`), betaRow(html));
-    assert.ok((await page("/dashboard/c3")).html.includes(">website<"));
+    assert.ok((await page("/dashboard/beta")).html.includes(">website<"));
     // None deployed (its address says "Not live yet"): no entry, no website address
     siteRow("c3", -1);
     html = (await page("/dashboard")).html;
     assert.ok(!betaRow(html).includes("beta.firmkit.cloud") && !betaRow(html).includes(">site</a>"), betaRow(html));
-    const pageC3 = (await page("/dashboard/c3")).html;
+    const pageC3 = (await page("/dashboard/beta")).html;
     assert.ok(!pageC3.includes(">website<") && !pageC3.includes("beta.firmkit.cloud</a>"), "no website address on its page");
     assert.ok(!pageC3.includes("<h2>Apps</h2>"), "the website's row isn't an app");
     // Only a preview: dim, to its preview
     siteRow("c3", 0);
     html = (await page("/dashboard")).html;
     assert.ok(betaRow(html).includes('<a class="dim" title="Preview" href="/dashboard/app/c3/site/preview">site</a>'), betaRow(html));
-    assert.ok(!(await page("/dashboard/c3")).html.includes(">website<"));
+    assert.ok(!(await page("/dashboard/beta")).html.includes(">website<"));
     // Live (a static website on its own domain): the domain links to it as before, not "No live app"
     siteRow("c1", 1);
     html = (await page("/dashboard")).html;
     assert.ok(acmeRow(html).includes(`<span><a href="https://www.acme.test"${T}>acme.test</a><a class="ri" href="https://openpolsia.com/repo/acme/site"`), acmeRow(html));
     assert.ok(!acmeRow(html).includes("No live app"), acmeRow(html));
     assert.ok(!acmeRow(html).includes(">site</a>"), "the website's row isn't an app of its own");
-    assert.ok((await page("/dashboard/c1")).html.includes(">website<"));
+    assert.ok((await page("/dashboard/acme")).html.includes(">website<"));
     // None deployed but an own domain on it: that domain dim (No live app)
     siteRow("c1", -1);
     html = (await page("/dashboard")).html;
-    assert.ok(acmeRow(html).includes('<a class="dim" href="/dashboard/c1" title="No live app">acme.test</a>'), acmeRow(html));
+    assert.ok(acmeRow(html).includes('<a class="dim" href="/dashboard/acme" title="No live app">acme.test</a>'), acmeRow(html));
   } finally {
     siteRow("c1", null);
     siteRow("c3", null);
@@ -442,15 +462,15 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     assert.match(html, /<h1>Companies<small>31<\/small><\/h1>/);
     assert.equal((html.match(/<li><span class="co">/g) || []).length, 31);
     // A member's company: listed with the role; its page without settings
-    assert.ok(html.includes('<a class="name" href="/dashboard/c1">Acme</a><span class="pill off">member</span>'));
-    const member = await page("/dashboard/c1", many);
+    assert.ok(html.includes('<a class="name" href="/dashboard/acme">Acme</a><span class="pill off">member</span>'));
+    const member = await page("/dashboard/acme", many);
     assert.equal(member.status, 200);
     assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here") && !member.html.includes("/billing?company="));
     // Apps in the same read: one on a live own domain (shown as it), one whose own is still pending (dim, to its apps-domain address)
     assert.ok(html.includes('<span><a href="https://d1.co29.test" target="_blank" rel="noopener">d1.co29.test</a></span>'));
     assert.ok(html.includes('<span><a class="dim" title="Pending" href="https://app2--co0.openpolsia.app" target="_blank" rel="noopener">d2.co0.test</a></span>'));
     // A domain of an app not listed (app3): its own entry, dim
-    assert.ok(html.includes('<span><a class="dim" href="/dashboard/m0" title="No live app">d3.co0.test</a></span>'));
+    assert.ok(html.includes('<span><a class="dim" href="/dashboard/co0" title="No live app">d3.co0.test</a></span>'));
     // Repos in the same read: the website's as an icon, the others their own entry
     assert.ok(html.includes('<a href="https://openpolsia.com/repo/co29/app-29" target="_blank" rel="noopener">app-29</a>'));
     assert.ok(html.includes('<a class="ri" href="https://openpolsia.com/repo/co29/site"'));
@@ -467,23 +487,23 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     assert.ok(!html.includes("other@example.com") && !html.includes("<b>Founder"), "nobody outside the companies they share; names escaped");
     // A parked domain each, in the same read (and c1's for its member, linked to its page)
     assert.equal((html.match(/title="Parked"/g) || []).length, 31);
-    assert.ok(html.includes('<a class="dim" href="/dashboard/m29/domains" title="Parked">parked-co29.test</a>') && html.includes('<a class="dim" href="/dashboard/c1" title="Parked">old-acme.test</a>'));
+    assert.ok(html.includes('<a class="dim" href="/dashboard/co29/domains" title="Parked">parked-co29.test</a>') && html.includes('<a class="dim" href="/dashboard/acme" title="Parked">old-acme.test</a>'));
   } finally {
     (DB as any).prepare = prepare;
   }
 });
 
 await test("/dashboard/<company>: its addresses (live or pending with where the app runs, Settings per app), its apps-domain and email address, its repos, the domain pages; another founder's goes to /dashboard", async () => {
-  for (const path of ["/dashboard/c1", "/dashboard/c1/tasks", "/dashboard/c1/documents", "/dashboard/c1/emails"]) {
+  for (const path of ["/dashboard/acme", "/dashboard/acme/tasks", "/dashboard/acme/documents", "/dashboard/acme/emails"]) {
     const { status, html } = await page(path);
     assert.equal(status, 200, path);
     assert.match(html, /<h1>Acme<\/h1>/, path);
   }
-  const { html } = await page("/dashboard/c1");
-  assert.ok(html.includes('<a href="https://www.acme.test" target="_blank" rel="noopener">www.acme.test</a></span><span class="end">website <span class="pill">Live</span><a href="/dashboard/c1/domain?app=site">Settings</a>'));
+  const { html } = await page("/dashboard/acme");
+  assert.ok(html.includes('<a href="https://www.acme.test" target="_blank" rel="noopener">www.acme.test</a></span><span class="end">website <span class="pill">Live</span><a href="/dashboard/acme/domain?app=site">Settings</a>'));
   assert.ok(
     html.includes(
-      '<span class="name">shop.acme.test</span><span class="runs">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span><span class="end">shop <span class="pill off">Pending</span><a href="/dashboard/c1/domain?app=shop">Settings</a>'
+      '<span class="name">shop.acme.test</span><span class="runs">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span><span class="end">shop <span class="pill off">Pending</span><a href="/dashboard/acme/domain?app=shop">Settings</a>'
     )
   );
   assert.ok(html.includes('<li><span class="name">old-acme.test</span><span class="end">parked · renews 2027-03-01</span></li>'));
@@ -503,15 +523,64 @@ await test("/dashboard/<company>: its addresses (live or pending with where the 
   assert.ok(!/www\.acme\.test<\/a><\/span><span class="runs">/.test(html) && !/crm\.acme\.test<\/a><\/span><span class="runs">/.test(html), "a live domain: no arrow");
   assert.equal((html.match(/class="runs"/g) || []).length, 1, "only the pending one");
   assert.ok(html.indexOf("<h2>Addresses</h2>") < html.indexOf("<h2>Apps</h2>") && html.indexOf("<h2>Apps</h2>") < html.indexOf("<h2>Repos</h2>"));
-  assert.ok(!(await page("/dashboard/c3")).html.includes("<h2>Apps</h2>"), "no Apps card without a live app");
+  assert.ok(!(await page("/dashboard/beta")).html.includes("<h2>Apps</h2>"), "no Apps card without a live app");
   assert.ok(html.includes("website, preview"));
   assert.ok(html.includes(">acme.openpolsia.app</a>") && html.includes("acme@openpolsia.app"));
-  assert.ok(html.includes('<a href="/dashboard/c1/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/c1/domains">Domains bought here</a><a href="/billing?company=acme">Billing</a>'));
+  assert.ok(html.includes('<a href="/dashboard/acme/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/acme/domains">Domains bought here</a><a href="/billing?company=acme">Billing</a>'));
   assert.ok(!html.includes("www.other.test"));
-  for (const path of ["/dashboard/c2", "/dashboard/nope"]) {
-    const other = await page(path);
-    assert.equal(other.status, 302, path);
-    assert.equal(other.location, ORIGIN + "/dashboard", path);
+  const other = await page("/dashboard/other");
+  assert.equal(other.status, 302);
+  assert.equal(other.location, ORIGIN + "/dashboard");
+});
+
+await test("/dashboard/<company> is its slug (company-path.ts): the id or an old slug answers a GET with a 301 to the slug's path, query kept; a POST by id is served, not redirected; no such company 404", async () => {
+  main.exec(`CREATE TABLE IF NOT EXISTS slug_hold (slug TEXT PRIMARY KEY, company_id TEXT NOT NULL, reason TEXT NOT NULL, held_until TEXT NOT NULL, created_at TEXT NOT NULL)`);
+  main.exec(`CREATE TABLE IF NOT EXISTS slug_rename (company_id TEXT PRIMARY KEY, old_slug TEXT NOT NULL, base TEXT NOT NULL, n INTEGER, new_slug TEXT, renamed_at TEXT)`);
+  const soon = new Date(Date.now() + 30 * 86400_000).toISOString();
+  main.prepare(`INSERT INTO slug_hold (slug, company_id, reason, held_until, created_at) VALUES ('acme-old', 'c1', 'rename', ?, ?)`).run(soon, now);
+  main.prepare(`INSERT INTO slug_rename (company_id, old_slug, base, new_slug, renamed_at) VALUES ('c3', 'beta_co', 'beta', 'beta', ?)`).run(now);
+  try {
+    // By its slug: the page
+    for (const path of ["/dashboard/acme", "/dashboard/acme/domain?app=site", "/dashboard/acme/dpa"]) assert.equal((await page(path)).status, 200, path);
+    // By its id or an old slug: 301 to the same path under the slug of now, with the query
+    for (const [from, to] of [
+      ["/dashboard/c1", "/dashboard/acme"],
+      ["/dashboard/c1/", "/dashboard/acme/"],
+      ["/dashboard/c1/domain?app=site&domain_cf=done", "/dashboard/acme/domain?app=site&domain_cf=done"],
+      ["/dashboard/c1/domains?buy=acme.test&years=2", "/dashboard/acme/domains?buy=acme.test&years=2"],
+      ["/dashboard/c1/tasks", "/dashboard/acme/tasks"],
+      ["/dashboard/acme-old/domain?app=shop", "/dashboard/acme/domain?app=shop"],
+      ["/dashboard/beta_co", "/dashboard/beta"],
+      // Another founder's: to its slug too (slugs are public: its hosts, its email), then to /dashboard
+      ["/dashboard/c2", "/dashboard/other"]
+    ]) {
+      const r = await call(from, { headers: { cookie: founder } });
+      assert.equal(r.status, 301, from);
+      assert.equal(r.headers.get("location"), to, from);
+    }
+    // HEAD as GET; signed out the same 301 (then sign-in under the slug)
+    assert.equal((await call("/dashboard/c1", { method: "HEAD", headers: { cookie: founder } })).headers.get("location"), "/dashboard/acme");
+    assert.equal((await call("/dashboard/c1")).headers.get("location"), "/dashboard/acme");
+    const out = await call("/dashboard/acme");
+    assert.equal(out.status, 302);
+    assert.equal(new URL(out.headers.get("location")!).searchParams.get("next"), "/dashboard/acme");
+    // A POST is never redirected (its body would go): served by the id, the slug and an old slug
+    for (const path of ["/dashboard/c1", "/dashboard/acme", "/dashboard/acme-old"]) {
+      const r = await call(path, { method: "POST", headers: sameSite, body: "x=1" });
+      assert.equal(r.status, 200, path);
+      assert.match(await r.text(), /<h1>Acme<\/h1>/, path);
+    }
+    // No company by that name (nor an id, nor an old slug, nor a hold that ended): 404, signed in or out
+    main.prepare(`INSERT INTO slug_hold (slug, company_id, reason, held_until, created_at) VALUES ('acme-gone', 'c1', 'rename', ?, ?)`).run("2020-01-01T00:00:00.000Z", now);
+    for (const path of ["/dashboard/nope", "/dashboard/nope/domain?app=site", "/dashboard/acme-gone", "/dashboard/%E0%A4%A"]) {
+      assert.equal((await page(path)).status, 404, path);
+      assert.equal((await call(path)).status, 404, path + " signed out");
+    }
+    // The page's own links: under the slug
+    const { html } = await page("/dashboard/acme");
+    assert.ok(!/href="\/dashboard\/c1[/"?#]/.test(html), "no link by the id");
+  } finally {
+    main.exec(`DROP TABLE slug_hold; DROP TABLE slug_rename`);
   }
 });
 
@@ -532,29 +601,31 @@ await test("/dashboard/app/<company>/<app>/preview: anyone in the company to the
   // No preview: back to the company's page
   const none = await page("/dashboard/app/c1/pipeline/preview");
   assert.equal(none.status, 302);
-  assert.equal(none.location, ORIGIN + "/dashboard/c1");
+  assert.equal(none.location, ORIGIN + "/dashboard/acme");
   // Signed out: to sign in, then back here
   const out = await call("/dashboard/app/c1/draft/preview");
   assert.equal(out.status, 302);
   assert.ok(new URL(out.headers.get("location")!).pathname === "/sign-in");
 });
 
-await test("/mcp in a browser: signed in, the connected agents with Revoke (escaped, only the founder's) and the address to paste; signed out, the landing page as before", async () => {
-  const res = await call("/mcp", { headers: { cookie: founder, accept: "text/html,application/xhtml+xml" } });
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("cache-control"), "no-store");
-  const html = await res.text();
-  assert.match(html, /<h1>Connected agents<\/h1>/);
+await test("/mcp in a browser: signed in, 301 to /account#agents (query kept, never cached), where the connected agents are with Revoke (escaped, only the founder's) and the address to paste; signed out, the landing page as before", async () => {
+  const res = await call("/mcp?ref=x", { headers: { cookie: founder, accept: "text/html,application/xhtml+xml" } });
+  assert.deepEqual([res.status, res.headers.get("location"), res.headers.get("cache-control")], [301, "https://openpolsia.com/account?ref=x#agents", "no-store"]);
+  assert.equal((await call("/mcp", { headers: { cookie: founder, accept: "text/html" } })).headers.get("location"), "https://openpolsia.com/account#agents");
+  const { status, html } = await page("/account");
+  assert.equal(status, 200);
+  assert.match(html, /<div class="card" id="agents"><h2>Connected agents<\/h2>/);
+  assert.ok(html.indexOf('id="agents"') < html.indexOf("<h2>About you</h2>"), "near the top");
   assert.ok(html.includes("Claude &lt;script&gt;alert(1)&lt;/script&gt;") && !html.includes("<script>alert(1)"));
   assert.ok(!html.includes("Someone else"), "another user's agent isn't listed");
   assert.match(html, /data-grant="g1" onclick="revoke\(this\)">Revoke<\/button>/);
   assert.match(html, /used 2026-12-05/);
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.ok(html.includes('value="https://openpolsia.com/mcp"'));
-  assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}"`));
-  assert.ok(html.includes(alsoWorksIn()), "the \"Also works in\" row");
+  assert.match(html, /<ul class="opts ais"><li><a class="opt" href="\/add\/claude">[\s\S]*?<li><a class="opt" href="\/add\/grok-bot">[\s\S]*?<li><a class="opt" href="\/start\/interview\/chatgpt">[\s\S]*?<\/ul><input class="url"/, "/start's three AIs");
+  assert.ok(html.includes('<a class="other" href="/agents">Other AIs</a>') && !html.includes(alsoWorksIn()), "Other AIs, no \"Also works in\" row");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
-  assert.match(agentsPageHTML({ email: "x", grants: [] }), /None yet\./);
+  assert.match(accountPageHTML({ email: "x", grants: [], approvals: 0 }), /None yet\./);
   // Signed out, or a session that isn't one: the landing page, as before
   for (const cookie of [undefined, "__Secure-better-auth.session_token=nope"]) {
     const out = await call("/mcp", { headers: { accept: "text/html", ...(cookie ? { cookie } : {}) } });
@@ -583,14 +654,29 @@ await test("/mcp for MCP clients, also with the founder's cookie: unchanged (POS
   }
 });
 
-await test("Revoke on /mcp: the founder's own grant only (same-site writes)", async () => {
+await test("Revoke on /account: the founder's own grant only (same-site writes); Revoke all: the listed ones of theirs, one POST", async () => {
   assert.equal((await call("/api/mcp/grants/g2/revoke", { method: "POST", headers: sameSite })).status, 404, "another user's grant");
   assert.equal((await call("/api/mcp/grants/g1/revoke", { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site" } })).status, 403);
   assert.equal((await call("/api/mcp/grants/g1/revoke", { method: "POST", headers: sameSite })).status, 200);
   assert.ok(q(`SELECT revoked_at FROM mcp_grant WHERE id = 'g1'`)[0].revoked_at);
   assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = 'g2'`)[0].revoked_at, null);
-  const html = await (await call("/mcp", { headers: { cookie: founder, accept: "text/html" } })).text();
-  assert.match(html, /None yet\./);
+  assert.match((await page("/account")).html, /None yet\./);
+  // Revoke all: three of one client in one row, then gone with one POST (another user's left alone)
+  for (const id of ["g3", "g4", "g5"]) grant(id, "u1", "Claude");
+  grant("g6", "u2", "Claude");
+  const three = (await page("/account")).html;
+  assert.match(three, /<li class="grp"><details><summary><span class="name">Claude ×3<\/span><span class="end">last used 2026-12-05<\/span><\/summary>/);
+  assert.equal((three.match(/>Revoke<\/button>/g) || []).length, 3);
+  assert.match(three, /data-grants="g[345] g[345] g[345]" onclick="revokeAll\(this\)">Revoke all<\/button>/);
+  const all = (ids: unknown, headers: Record<string, string> = sameSite) => call("/api/mcp/grants/revoke", { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ ids }) });
+  assert.equal((await all(["g3"], { cookie: founder, "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await all(["g3"], { "sec-fetch-site": "same-origin" })).status, 401);
+  assert.equal((await all([])).status, 400);
+  assert.equal((await all(["g6"])).status, 404, "another user's grant");
+  const done = await all(["g3", "g4", "g5", "g6"]);
+  assert.deepEqual([done.status, await done.json()], [200, { ok: true, revoked: 3 }]);
+  assert.deepEqual(q(`SELECT id FROM mcp_grant WHERE id IN ('g3', 'g4', 'g5', 'g6') AND revoked_at IS NULL`), [{ id: "g6" }]);
+  assert.match((await page("/account")).html, /None yet\./);
 });
 
 await test("/account: Export my data and Delete my account, each a button for the emailed-link POSTs (no other way), Delete red and apart; signed out to sign-in", async () => {
@@ -600,7 +686,8 @@ await test("/account: Export my data and Delete my account, each a button for th
   assert.match(html, /onclick="account\(this, '\/api\/account\/export', [^"]*\)">Export my data<\/button><span class="hint" id="export-line">We email you a link to download a copy of your data\.<\/span>/);
   assert.match(html, /<div class="card danger"><div class="act"><button type="button" class="red" [^>]*onclick="account\(this, '\/api\/account\/delete-link', [^"]*\)">Delete my account<\/button><span class="hint" id="delete-line">We email you a link to confirm\. Nothing is deleted before you do\.<\/span>/);
   assert.ok(!/\/account\/(export|delete)\//.test(html), "no export or delete link on the page itself");
-  const buttons = [...html.replace(menuOf(html), "").matchAll(/<button[^>]*>([^<]*)/g)].map((m) => m[1]);
+  // (the personal socials' icons: no text)
+  const buttons = [...html.replace(menuOf(html), "").matchAll(/<button[^>]*>([^<]*)/g)].map((m) => m[1]).filter(Boolean);
   assert.deepEqual(buttons, ["Edit", "Save", "Cancel", "Export my data", "Delete my account"], "About you's, then these two (Log out is in the menu)");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
   // Signed out: Google sign-in, back to /account
@@ -661,15 +748,15 @@ await test("Use another account: the same Log out, then the sign-in page with Go
 });
 
 await test("the billing page and the domain pages carry the same menu (Billing / Companies marked)", async () => {
-  const sales = domainSalesPageHTML({ company: { id: "c1", name: "Acme" }, regs: [], email: "founder@example.com" });
+  const sales = domainSalesPageHTML({ company: { id: "c1", name: "Acme", slug: "acme" }, regs: [], email: "founder@example.com" });
   assert.ok(menuOf(sales).includes('<a class="opn-l" href="/dashboard" aria-current="page">Companies</a>') && sales.includes(">founder@example.com</span>"));
-  assert.ok(sales.includes('<a href="/dashboard/c1">Acme</a>'));
+  assert.ok(sales.includes('<a href="/dashboard/acme">Acme</a>'));
   const msg = billingMessageHTML("Signed out", "Sign in.");
   assert.ok(menuOf(msg).includes('<a class="opn-l" href="/billing" aria-current="page">Billing</a>') && !msg.includes("Log out"));
 });
 
 await test("signed out: /dashboard pages go to the sign-in page, whose Google sign-in comes back to the same address (query kept)", async () => {
-  for (const path of ["/dashboard", "/dashboard/c1?payments=connected", "/dashboard/c1/domain?app=site&domain_cf=done"]) {
+  for (const path of ["/dashboard", "/dashboard/acme?payments=connected", "/dashboard/acme/domain?app=site&domain_cf=done"]) {
     const before = q(`SELECT value FROM verification`).length;
     const out = await call(path);
     assert.equal(new URL(out.headers.get("location")!).searchParams.get("next"), path, "the sign-in page keeps where to come back to");
@@ -699,13 +786,13 @@ await test("Stripe Checkout and the billing portal come back to /dashboard; /das
   assert.ok(!(await page("/dashboard")).html.includes('class="notice"'));
 });
 
-await test("Stripe's onboarding return and refresh (/api/company/:id/stripe/onboard): back to /dashboard/:id, the company's page with its line", async () => {
+await test("Stripe's onboarding return and refresh (/api/company/:id/stripe/onboard): back to /dashboard/:slug, the company's page with its line", async () => {
   const res = await call("/api/company/c1/stripe/onboard", { headers: { cookie: founder } });
   assert.equal(res.status, 302);
-  assert.equal(res.headers.get("location"), ORIGIN + "/dashboard/c1");
-  assert.equal((await page("/dashboard/c1")).status, 200);
-  assert.match((await page("/dashboard/c1?payments=connected")).html, /<p class="notice">Stripe: live payments are set up\.<\/p>/);
-  assert.match((await page("/dashboard/c1?payments=error")).html, /<p class="notice">Stripe's verification didn't open\. Ask Claude to run setupPayments again\.<\/p>/);
+  assert.equal(res.headers.get("location"), ORIGIN + "/dashboard/acme");
+  assert.equal((await page("/dashboard/acme")).status, 200);
+  assert.match((await page("/dashboard/acme?payments=connected")).html, /<p class="notice">Stripe: live payments are set up\.<\/p>/);
+  assert.match((await page("/dashboard/acme?payments=error")).html, /<p class="notice">Stripe's verification didn't open\. Ask Claude to run setupPayments again\.<\/p>/);
   // Another founder's company: not theirs to onboard
   assert.equal((await call("/api/company/c2/stripe/onboard", { headers: { cookie: founder } })).status, 404);
   // Signed out (the onboarding reminder's link): on to Google's sign-in, back here after; a POST stays 401
@@ -751,7 +838,8 @@ await test("Get paid's POST to Stripe's form: a country Stripe doesn't take is r
   notAlone.delete("c1");
   const ask = await owner("c1");
   assert.equal(ask.status, 403);
-  assert.equal(((await ask.json()) as any).verify, "/approvals/verify?next=%2Fget-paid%3Fcompany%3Dc1");
+  const asked = (await ask.json()) as any;
+  assert.deepEqual([asked.verify, asked.purpose], ["/approvals/verify?next=%2Fget-paid%3Fcompany%3Dc1", "owner-account"]);
   const cross = await call("/api/get-paid/owner", { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site", "content-type": "application/json" }, body: JSON.stringify({ company: "c1", seller: "x" }) });
   assert.deepEqual([cross.status, ((await cross.json()) as any).error], [403, "Cross-site request blocked"]);
 });
@@ -782,9 +870,9 @@ await test("notices come from a fixed list: nothing from the URL is shown", asyn
   assert.equal(movedNotice(new URLSearchParams("")), null);
 });
 
-await test("/dashboard/:id/domain stays the domain page: Cloudflare's result and the replace question, email on the domain and its takeover", async () => {
+await test("/dashboard/:slug/domain stays the domain page: Cloudflare's result and the replace question, email on the domain and its takeover", async () => {
   // Back from Cloudflare with a waiting question (state): the page and its script, which asks /pending
-  const back = await page("/dashboard/c1/domain?app=site&env=production&domain_cf=ask&state=s123");
+  const back = await page("/dashboard/acme/domain?app=site&env=production&domain_cf=ask&state=s123");
   assert.equal(back.status, 200);
   assert.match(back.html, /<h1>Website<small>domains<\/small><\/h1>/);
   assert.ok(back.html.includes('<div class="card"><h2>Address</h2><div class="domain-panel" data-company="c1" data-app="site" data-env="production"'), "the address panel in its card");
@@ -796,15 +884,15 @@ await test("/dashboard/:id/domain stays the domain page: Cloudflare's result and
   const claim = await call("/api/domains/cloudflare/mail-claim?company=c1&domain=example.com&local=hello", { headers: { cookie: founder } });
   assert.equal(claim.status, 302);
   const to = new URL(String(claim.headers.get("location")));
-  assert.equal(to.pathname, "/dashboard/c1/domain");
+  assert.equal(to.pathname, "/dashboard/acme/domain");
   assert.equal(to.searchParams.get("app"), "site");
   assert.ok(to.searchParams.get("mail_cf"));
   assert.equal((await page(to.pathname + to.search)).status, 200);
-  // An unknown app: back to /dashboard/:id (the company's page)
-  const unknown = await page("/dashboard/c1/domain?app=nope");
-  assert.equal(unknown.location, ORIGIN + "/dashboard/c1");
+  // An unknown app: back to /dashboard/:slug (the company's page)
+  const unknown = await page("/dashboard/acme/domain?app=nope");
+  assert.equal(unknown.location, ORIGIN + "/dashboard/acme");
   // Another founder's company: to /dashboard, nothing of it shown
-  const other = await page("/dashboard/c2/domain?app=site");
+  const other = await page("/dashboard/other/domain?app=site");
   assert.equal(other.status, 302);
   assert.equal(other.location, ORIGIN + "/dashboard");
 });
@@ -1718,13 +1806,13 @@ await test("Firmkit: the signed-in pages on firmkit.ai say Firmkit (menu, Add to
   assert.match(html, /<title>Companies — Firmkit<\/title>/);
   assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"));
   assert.ok(html.includes(">OpenPolsia Fans</a>") && html.includes('<a href="https://opfans.openpolsia.app" target="_blank" rel="noopener">site</a>'), "the company's name and its brand's address as they are");
-  for (const path of ["/account", "/dashboard/c1"]) {
+  for (const path of ["/account", "/dashboard/acme"]) {
     const p = await page(FK + path);
     assert.equal(p.status, 200, path);
     assert.doesNotMatch(p.html.replace(/acme(@|\.)openpolsia\.app/g, ""), /Open ?Polsia|openpolsia\.com/, path);
   }
   grant("g9", "u1", "OpenPolsia bot (openpolsia.app)");
-  const agents = await (await call(FK + "/mcp", { headers: { cookie: founder, accept: "text/html" } })).text();
+  const agents = (await page(FK + "/account")).html;
   main.prepare(`DELETE FROM mcp_grant WHERE id = 'g9'`).run();
   assert.ok(agents.includes('<span class="name">OpenPolsia bot (openpolsia.app)</span>'), "the agent's name unchanged");
   assert.ok(agents.includes('value="https://firmkit.ai/mcp"') && agents.includes("<span>Firmkit</span>"));

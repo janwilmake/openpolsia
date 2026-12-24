@@ -486,4 +486,4 @@ export async function socialsShared(db: D1Database, userId: string, companyId: s
 
 /** What their AI tells them then */
 export const sharedLine = (companyName: string, networks: string[], origin: string): string =>
-  `Tell the person this now, in one sentence: "${companyName}" can use the social accounts they connected to their own account (${networks.join(", ")}) in full, and so can the other people there. To stop: disconnect the account on ${origin}/dashboard, or leave the company.`;
+  `Tell the person this now, in one sentence: "${companyName}" can use the social accounts they connected to their own account (${networks.join(", ")}) in full, and so can the other people there. To stop: disconnect the account on ${origin}/account#socials, or leave the company.`;

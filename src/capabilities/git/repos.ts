@@ -58,6 +58,7 @@ import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Car
 import { addTrash, inTrash, trashData, trashDocuments, trashReplaced, MAX_TRASH_DOCUMENTS, TRASH_DAYS, type TrashHandler, type Trashed } from "../../platform/trash";
 import { reserveDailyCount, releaseDailyCount } from "../email/mail";
 import { reserveDailyCap } from "../../platform/caps";
+import { outsideEuRefusal } from "../../platform/outside-eu";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { b64url, fromB64url } from "../../platform/encode";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
@@ -138,6 +139,10 @@ const docsCommitOf = (r: RepoRow) => (r.docs_commit ?? r.last_commit) || "";
 type Err = { error: string; paywall?: PaywallFeature };
 const fail = (error: string): Err => ({ error });
 const NO_BINDING = "Git repositories aren't available right now.";
+/** An EU company: Artifacts (no EU pin) only after the founder's yes
+ *  (outside-eu.ts): new repos, imports, commits, push links and an app's
+ *  live source. Reading what is there, and a move's copy, stay. */
+const outsideEu = (ctx: RepoCtx): Promise<string | null> => outsideEuRefusal(ctx.db, ctx.companyId, "repos");
 
 // ---------- Names and folders ----------
 
@@ -527,6 +532,14 @@ function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined
 
 export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: string }, sourceApp?: string): Promise<{ repo: RepoView } | (Err & { taken?: true })> {
   if (!ctx.artifacts) return fail(NO_BINDING);
+  const outside = await outsideEu(ctx);
+  if (outside) return fail(outside);
+  return makeRepo(ctx, input, sourceApp);
+}
+
+/** createRepo without the EU check: a move's copy (copyRepoFrom) */
+async function makeRepo(ctx: RepoCtx, input: { name: string; folder?: string }, sourceApp?: string): Promise<{ repo: RepoView } | (Err & { taken?: true })> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
   const placed = reserveRow(ctx, input.name, input.folder, sourceApp);
   if ("error" in placed) return placed;
   const { name, artifactName } = placed;
@@ -592,6 +605,8 @@ export async function importRepo(
   if (!ctx.artifacts) return fail(NO_BINDING);
   const url = String(input.url ?? "").trim();
   const bundle = String(input.bundle ?? "").trim();
+  const outside = await outsideEu(ctx);
+  if (outside) return fail(outside);
   if (!url === !bundle) return fail("Give url (a public https repository) or bundle (the path of an uploaded git bundle in the company files): one of them.");
   let base: string | null = null;
   if (url) {
@@ -770,7 +785,7 @@ export async function copyRepoFrom(
 ): Promise<{ repo: RepoView; branches: number; tags: number; commits: number; refs: Record<string, string> } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   if (input.empty) {
-    const made = await createRepo(ctx, { name: input.name, folder: input.folder });
+    const made = await makeRepo(ctx, { name: input.name, folder: input.folder });
     if ("error" in made) return made;
     if (input.public) ctx.sql.exec("UPDATE repo SET public = 1 WHERE name = ?", made.repo.name);
     return { repo: listRepos(ctx.sql).find((r) => r.name === made.repo.name)!, branches: 0, tags: 0, commits: 0, refs: {} };
@@ -922,6 +937,8 @@ export interface PushLink {
  *  `hours`. The pages and commitFolder follow what is pushed (syncHead). */
 export async function pushLink(ctx: RepoCtx, input: { repo: string; hours?: number }): Promise<PushLink | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
+  const outside = await outsideEu(ctx);
+  if (outside) return fail(outside);
   const found = getRow(ctx.sql, input.repo);
   if (!found) return fail(`No repo named "${input.repo}".`);
   if (found.source_app) return fail(sourceRepoRefusal(found));
@@ -979,7 +996,13 @@ export type CommitResult =
  *  When the branch has commits the documents don't (a git push), their
  *  changes are written into the documents first (mergePush), unless a
  *  file changed on both sides. */
-export function commitFolder(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
+export async function commitFolder(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
+  const outside = await outsideEu(ctx);
+  if (outside) return fail(outside);
+  return commitFolderNow(ctx, input);
+}
+
+function commitFolderNow(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
   const row = getRow(ctx.sql, input.repo);
   if (!row) return Promise.resolve(fail(`No repo named "${input.repo}". Use createRepo first.`));
   if (row.source_app) return Promise.resolve(fail(sourceRepoRefusal(row)));
@@ -1394,6 +1417,8 @@ export function commitSourceFiles(
   if (!ctx.artifacts) return Promise.resolve(fail(NO_BINDING));
   const artifacts = ctx.artifacts;
   return serialized(found.artifact_name, async () => {
+    const outside = await outsideEu(ctx);
+    if (outside) return fail(outside);
     const row = getRow(ctx.sql, name);
     if (!row || row.artifact_name !== found.artifact_name) return fail(`No live source repo named "${name}".`);
     if (files.size > MAX_COMMIT_FILES) return fail(`Too many files for one commit (${files.size}, at most ${MAX_COMMIT_FILES}).`);

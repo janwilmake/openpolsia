@@ -13,3 +13,7 @@ export function pictureOf(v: unknown): string | null {
     return null;
   }
 }
+
+/** CSP img-src of every page with the menu (account-nav.ts avatar): our own
+ *  images and Google's picture hosts (pictureOf above). */
+export const PICTURE_IMG_SRC = "img-src 'self' https://googleusercontent.com https://*.googleusercontent.com";

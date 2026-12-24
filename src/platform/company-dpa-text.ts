@@ -2,6 +2,8 @@
 // (company-dpa.ts has the rest): apart, so the company page
 // (account-pages.ts) takes only these, not the database and page code.
 
+import { companyPath } from "./company-path";
+
 export const DPA_LABEL = "Data processing agreement";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -20,7 +22,8 @@ export function dpaVersionOf(rendered: string): string | null {
   return m ? isoOfDay(m[1]) : null;
 }
 
-export const dpaPath = (companyId: string) => `/dashboard/${encodeURIComponent(companyId)}/dpa`;
+/** The filled-in copy (company-path.ts: under its slug) */
+export const dpaPath = (company: { slug: string }) => companyPath(company, "dpa");
 
 export interface DpaDetails {
   legalName: string;

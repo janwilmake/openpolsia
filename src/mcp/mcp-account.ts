@@ -52,6 +52,7 @@ import { signInRedirect } from "../platform/sign-in";
 import { reserveDailyLimit } from "../platform/caps";
 import { payLifts } from "../platform/paid-limits";
 import { NEW_COMPANIES_PER_DAY, createCompanyRecord, mayMakeCompany } from "../platform/companies";
+import { euChoiceOpen } from "../platform/company-place";
 import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
 import { connectionApp } from "./mcp-clients";
@@ -71,7 +72,7 @@ import { CONSENT_HEADERS, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShow
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl } from "../platform/billing-urls";
 import { BILLING_CHART_HEADERS, BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
-import { dailyCostsOf } from "../capabilities/payments/daily-costs";
+import { chartMonth, dailyChartsOf } from "../capabilities/payments/daily-costs";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
 import { euCompanyIds } from "../platform/pages/eu-mark";
 import { AUTOPAY_CONSENT, OPEN_LIMITS, setAutoPay } from "../capabilities/hosting/app-open-pages";
@@ -112,6 +113,7 @@ import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
 import { closedFor, closedLine } from "../platform/ai-access";
 import { companyDo } from "../platform/company-region";
+import { wrapUntrusted } from "../platform/cards";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 /** New sessions per grant and day (more: answered without a session) */
@@ -368,7 +370,9 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
         method: { type: "string", enum: ["idea", "existing"] },
         text: { type: "string", description: "The founder's words" },
         link: { type: "string", description: "Optional: the website or social profile the founder gave (https)" },
-        parent: { type: "string", description: "Optional: the founder's company (id or slug) to show it under, e.g. their agency" }
+        parent: { type: "string", description: "Optional: the founder's company (id or slug) to show it under, e.g. their agency" },
+        // Not on /mcp yet (unreleased.ts): only /mcp/latest lists it
+        region: { type: "string", enum: ["eu"], description: 'Optional: "eu" makes it an EU company (its own data, app databases and files stored only in the EU), wherever the founder is; also under a parent. Left out: in the EU when the founder is in Europe' }
       },
       required: ["method"],
       additionalProperties: false
@@ -583,7 +587,8 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   if (name === CONFIRM_TOOL.name) return runConfirmTool(env, ctx, state, a);
   if (name === INVITES_TOOL.name) return runInvitesTool(env, ctx, state);
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
-  if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
+  // (kind "company" invites the old company's team again: the members tool, as the founder)
+  if (name === MOVE_TOOL.name) return runMoveTool(env, state, a, { invite: (x) => runMembersTool(env, waitUntil, state, x) });
   if (FOUNDER_TOOL_NAMES.includes(name)) return runFounderTool(db, { userId, origin: state.origin }, name, a);
   const ideas = await runIdeasTool(env, { userId, grant: state.grant, origin: state.origin }, name, a);
   if (ideas) return ideas;
@@ -698,6 +703,11 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       if (a.parent !== undefined && a.parent !== null && typeof a.parent !== "string") return fail("parent: the id or slug of another company of the founder's.");
       const placed = a.parent ? await checkPlacement(db, userId, null, a.parent) : null;
       if (placed && "error" in placed) return fail(placed.error);
+      // The owner's choice of region wins (company-place.ts euChoiceOpen); a
+      // company under another follows the same rule, not its parent's region
+      if (a.region !== undefined && a.region !== null && a.region !== "eu") return fail('region: "eu", or leave it out.');
+      const region = a.region === "eu" ? "eu" : undefined;
+      if (region && !euChoiceOpen(env, userId)) return fail(`region "eu": EU companies can't be made here yet. Leave region out to make it as usual.`);
       const user = await founder(env, userId);
       if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
       if (!(await mayMakeCompany(db, userId))) {
@@ -706,7 +716,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       // Made over firmkit.ai (or firmkit.cc): a Firmkit company, whatever host the founder
       // signed up on; over openpolsia.com: the founder's brand, as before
       const site = linkSite(state.origin).brand;
-      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id);
+      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id, region ? { region } : {});
       const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active, role: "owner", owner_id: userId };
       const under = placed?.parent ? await savePlacement(db, userId, c.id, placed.parent.id).catch((e) => ({ error: String(e).slice(0, 120) })) : null;
       // The first company the founder chose when they connected is made now
@@ -720,6 +730,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       if (!stays) state.company = c;
       return answer({
         company: companyView(c),
+        ...(region ? { region: "EU: this company's own data, app databases and files are stored only in the EU" } : {}),
         ...(placed?.parent ? (under && "error" in under ? { parentError: `Not put under "${placed.parent.name}": ${under.error}` } : { parent: { id: placed.parent.id, name: placed.parent.name, slug: placed.parent.slug } }) : {}),
         workingOn: state.sessionHash
           ? "This session works on it now; other chats keep their company."
@@ -830,8 +841,17 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
 
 /** What the founder still has to do after a restore. */
-const restoredText = (r: { company: { slug: string }; slugWas?: string; again: string[] }) =>
-  [r.slugWas ? `Its name ${r.slugWas} was taken meanwhile: it is now ${r.company.slug}, also in its web and email address.` : "", r.again.length ? `Not back: ${r.again.join("; ")}.` : ""].filter(Boolean).join(" ") || "Everything is as it was.";
+const restoredText = (r: { company: { slug: string }; slugWas?: string; slugTo?: string; again: string[] }) =>
+  [
+    r.slugTo
+      ? `Its name ${r.slugWas} went to another company of yours after the delete: it is now ${r.company.slug}, also in its web and email address. The company that has ${r.slugWas}:\n${wrapUntrusted("that company's name", r.slugTo)}\n`
+      : r.slugWas
+        ? `Its name ${r.slugWas} was taken meanwhile: it is now ${r.company.slug}, also in its web and email address.`
+        : "",
+    r.again.length ? `Not back: ${r.again.join("; ")}.` : ""
+  ]
+    .filter(Boolean)
+    .join(" ") || "Everything is as it was.";
 
 /** restoreFromTrash for a deleted company (mcp.ts: without a company, since
  *  it is in none): the owner's own connection only. */
@@ -909,7 +929,7 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     return signInRedirect(request, BILLING_PATH + (keep.toString() ? `?${keep}` : ""));
   }
   // The card, auto-recharge and limits (pricing v3: no plan)
-  return billingV3(request, env, url, { id: session.user.id, email: session.user.email });
+  return billingV3(request, env, url, { id: session.user.id, email: session.user.email, me: { name: session.user.name ?? null, image: session.user.image ?? null } });
 }
 
 /** The agents' top-ups switch of one company on /billing (billing.ts agentPayHTML) */
@@ -929,7 +949,7 @@ async function agentPayView(db: D1Database, companyId: string, userId: string) {
  *  op topup (Stripe's page; the card saved; auto: auto-recharge on with
  *  its defaults), auto (on/off), limits (both limits, up or down: this is
  *  the founder's confirmation), portal (the old plan's invoices). */
-async function billingV3(request: Request, env: Env, url: URL, user: { id: string; email: string }): Promise<Response> {
+async function billingV3(request: Request, env: Env, url: URL, user: { id: string; email: string; me?: { name: string | null; image: string | null } }): Promise<Response> {
   const db = env.DB;
   const brand = brandOfHost(url.hostname);
   let done: string | undefined;
@@ -955,15 +975,19 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     }
     if (company) {
       const since = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
-      const [fin, month, all, eu] = await Promise.all([
+      const [fin, month, all, daily, eu] = await Promise.all([
         financesOf(db, user.id, { companies, company }),
         paymentsSummary(env, company.id, { since }).catch(() => null),
         paymentsSummary(env, company.id).catch(() => null),
+        dailyChartsOf(db, user.id, { companyId: company.id, month: chartMonth(url.searchParams.get("month")) }).catch((e) => {
+          console.error("billing v3: daily charts not read", String((e as Error)?.message || e).slice(0, 200));
+          return null;
+        }),
         euCompanyIds(db, companies.map((c) => c.id))
       ]);
       const moneyIn = all ? { month: month?.revenue.live ?? [], all: all.revenue.live } : null;
       const agentPay = await agentPayView(db, company.id, user.id).catch(() => undefined);
-      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, moneyIn, agentPay, eu: [...eu] }, brand), { headers: BILLING_PAGE_HEADERS });
+      return new Response(billingCompanyHTML({ email: user.email, me: user.me ?? null, approvals: await pendingCount(db, user.id), fin, daily, moneyIn, agentPay, eu: [...eu] }, brand), { headers: BILLING_CHART_HEADERS });
     }
   }
   // The monthly top-up's link (the agent's propose, /pricing's Start):
@@ -1050,11 +1074,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
     } else return billingPage("Billing", "Unknown action.", 400);
   }
-  // The daily chart: the companies whose usage this account pays (its own,
-  // but those someone else pays for, and others' it pays for), from D1 only
   const own = companies ?? (await ownedCompanies(db, user.id));
-  const payersOf = [...own.filter((c) => !paidBy.has(c.id)), ...paidFor];
-  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily, eu] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily, toppedUp, eu] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1067,10 +1088,13 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     monthlyOf(db, user.id),
     expiringView(db, user.id, env),
     financesOf(db, user.id, { companies: own, paidFor: [...paidFor] }),
-    dailyCostsOf(db, payersOf).catch((e) => {
-      console.error("billing v3: daily costs not read", String((e as Error)?.message || e).slice(0, 200));
+    // Cost per day (as "Spent this month") and Sales per day (in USD: other currencies at the ECB's rate)
+    dailyChartsOf(db, user.id, { month: chartMonth(url.searchParams.get("month")), paysFor: paidFor.map((c) => c.id) }).catch((e) => {
+      console.error("billing v3: daily charts not read", String((e as Error)?.message || e).slice(0, 200));
       return null;
     }),
+    // Ever topped up (a top-up, auto-recharge or monthly top-up in the ledger): no "Free this month"
+    db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE user_id = ? AND kind IN ('topup', 'recharge', 'monthly') LIMIT 1`).bind(user.id).first().then((r) => !!r, () => false),
     euCompanyIds(db, own.map((c) => c.id))
   ]);
   const ask = Number(url.searchParams.get("monthly"));
@@ -1079,7 +1103,9 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   const html = billingV3HTML(
     {
       email: user.email,
+      me: user.me ?? null,
       approvals: await pendingCount(db, user.id),
+      toppedUp,
       card: w.paymentMethod ? w.card || "saved card" : null,
       autoOn: w.autoOn,
       belowUsd: w.belowCents / 100,

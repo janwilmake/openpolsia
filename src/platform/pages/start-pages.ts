@@ -5,6 +5,7 @@
 // connection. Every text is in strings/; brand names come from the brand
 // (no brandText here: a page can show the visitor's own line).
 import { brandText, inConfig, type Brand } from "../brand";
+import { companyPath } from "../company-path";
 import { AGREED_FIELD, SIGN_IN_CHOICES_CSS, signInChoices } from "./sign-in-choices";
 import { DEFAULT_LANG, LANG_MENU_CSS, agreeHTML, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
@@ -223,7 +224,7 @@ export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">,
 const joined = (v: StartView, s: Strings) => (v.joined ? `<p class="in">${icon("check")}<span>${esc(fill(s.done.joined, { company: v.joined }))}</span></p>` : "");
 
 /** /start/socials: after joining a company by an invite, once: the icons of
- *  the dashboard's Personal socials. Connecting one comes back here. */
+ *  Personal socials on /account. Connecting one comes back here. */
 export function socialsPageHTML(v: StartView, o: { company: string; socials: PersonalSocials }): string {
   const s = stringsOf(v.lang);
   const title = fill(s.socials.title, { company: o.company });
@@ -369,7 +370,7 @@ ${c?.task && theirs ? `<p class="note">${esc(fill(s.done.joinBy, { by: c.by || c
 ${o.guide?.ref === "claude" || o.guide?.ref === "claude-cowork" ? allowHTML(v, s, vars) : ""}<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
 ${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.ideas ? `<p><a class="btn plain less" href="${esc(o.ideas)}" target="_blank" rel="noopener">${esc(s.ideas.turnOn)}</a></p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
-<p class="foot"><a href="/dashboard${c ? `/${esc(c.id)}` : ""}">${esc(s.done.dashboard)}</a><a href="/start/ai">${esc(s.connect.another)}</a>${help(s, o.guide?.ref, "nothing")}</p>`,
+<p class="foot"><a href="${c ? esc(companyPath(c)) : "/dashboard"}">${esc(s.done.dashboard)}</a><a href="/start/ai">${esc(s.connect.another)}</a>${help(s, o.guide?.ref, "nothing")}</p>`,
     { script: copyScript(s), wide: !!o.draft, both: !!plan }
   );
 }

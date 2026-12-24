@@ -1,5 +1,5 @@
 // "Email from hello@yourdomain" on the website's domain page
-// (/dashboard/:id/domain?app=site, see domain-page.ts and mail-domain.ts).
+// (/dashboard/:slug/domain?app=site, see domain-page.ts and mail-domain.ts).
 // Rendered on the server from the stored state; every button posts to
 // /api/company/:id/mail-domain[...] (mail-domain-routes.ts) and reloads the
 // page. Uses the domain panel's styles (dp-*, MAIL_PANEL_CSS). Everything from DNS, Resend or

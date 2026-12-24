@@ -20,7 +20,10 @@
 // words: a model not in the catalog (old ids Cloudflare dropped run on
 // AI_ALIASES), a model we can't bill (no price, and no neurons reported),
 // the licence exception (LICENCE_EXCLUDED), and, for a company that holds
-// customer data, a maker without a DPA with us (aiDpaCheck).
+// customer data, a maker without a DPA with us (aiDpaCheck), and in an EU
+// company every model until the founder's yes (outside-eu.ts: Workers AI's
+// run worldwide too; asked by the company's object with the hold below,
+// CompanyApps.aiHold, reserveAi).
 //
 // Before a call, the most it can cost is taken from the company's daily AI
 // allowance (AI_DAILY_NEURONS, D1 daily_cap) and held in its monthly budget
@@ -294,7 +297,11 @@ export async function reserveAi(deps: AiDeps, caller: { companyId: string; tier:
     }
     if (no) {
       await releaseDailyAmount(deps.db, key, reserved, day);
-      throw new AiError(no, 402, "budget");
+      // An EU company without the founder's yes (CompanyApps.aiHold asks
+      // outside-eu.ts; its refusal has the founder's link), else the budget.
+      // The check is in the company's object, so this door doesn't carry it
+      const eu = no.includes("/outside-eu/");
+      throw new AiError(no, eu ? 403 : 402, eu ? "outside_eu" : "budget");
     }
   }
   return {

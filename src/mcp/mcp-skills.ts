@@ -40,6 +40,7 @@ import startForSomeoneElse from "../../skills/start-my-business/for-someone-else
 import startApps from "../../skills/start-my-business/apps.md";
 import startDomainsAndEmail from "../../skills/start-my-business/domains-and-email.md";
 import startAccountAndTeam from "../../skills/start-my-business/account-and-team.md";
+import startMoveCompany from "../../skills/start-my-business/move-company.md";
 import weeklySkill from "../../skills/weekly-review/SKILL.md";
 import growSkill from "../../skills/grow/SKILL.md";
 import growList from "../../skills/grow/list.md";
@@ -102,7 +103,7 @@ const CACHE = { ttlMs: SKILL_TTL_MS, cacheScope: "public" as const };
 
 /** Each skill's files: path in the skill -> text (SKILL.md first). */
 export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
-  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs, "google-places.md": startGooglePlaces, "speed.md": startSpeed, "large-uploads.md": startLargeUploads, "landing-page.md": startLandingPage, "customer-login.md": startCustomerLogin, "for-someone-else.md": startForSomeoneElse, "brand-kit.md": startBrandKit, "apps.md": startApps, "domains-and-email.md": startDomainsAndEmail, "account-and-team.md": startAccountAndTeam },
+  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs, "google-places.md": startGooglePlaces, "speed.md": startSpeed, "large-uploads.md": startLargeUploads, "landing-page.md": startLandingPage, "customer-login.md": startCustomerLogin, "for-someone-else.md": startForSomeoneElse, "brand-kit.md": startBrandKit, "apps.md": startApps, "domains-and-email.md": startDomainsAndEmail, "account-and-team.md": startAccountAndTeam, "move-company.md": startMoveCompany },
   "weekly-review": { "SKILL.md": weeklySkill },
   grow: { "SKILL.md": growSkill, "list.md": growList, "short-links.md": growShortLinks, "survey.md": growSurvey, "waitlist.md": growWaitlist, "customers.md": growCustomers, "customers-app.md": growCustomersApp, "pipeline.md": growPipeline, "pipeline-app.md": growPipelineApp, "pipeline-views.md": growPipelineViews, "pipeline-api.md": growPipelineApi, "social.md": growSocial },
   "answer-email": { "SKILL.md": emailSkill },
@@ -201,8 +202,10 @@ export function servedSkills(brand: Brand = DEFAULT_BRAND, editions: Editions = 
   return skills;
 }
 
-/** How long to keep them: public, the same for everyone but an edition with its own */
-const cacheFor = (editions: Editions) => (editions.skillsKey ? { ...CACHE, cacheScope: "private" as const } : CACHE);
+/** How long to keep them: public, the same for everyone but an edition with
+ *  its own (the stable edition's are the same for everyone at its address:
+ *  /mcp and /mcp/latest are two servers to a host's cache) */
+const cacheFor = (editions: Editions) => (editions.skillsKey.split("+").some((id) => id && id !== "stable") ? { ...CACHE, cacheScope: "private" as const } : CACHE);
 
 const entry = (s: ServedSkill) => ({
   uri: s.uri,

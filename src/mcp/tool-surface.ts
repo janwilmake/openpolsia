@@ -579,7 +579,7 @@ const offers = (act: Act, def: McpToolDef | undefined): boolean => {
 
 /** May this connection make such a call? (mcp.ts: a trial, a build; what
  *  ChatGPT doesn't get isn't in the list it gives) */
-type Allows = (tool: string, args: Args) => boolean;
+type Allows = (tool: string, args: Args, listed: { name: string; args: Args }) => boolean;
 
 /** tools/list: the working tools (as mcp.ts has them for this connection)
  *  as the tools an AI sees. An action whose tool isn't there, or that the
@@ -592,7 +592,9 @@ export function listedTools(working: McpToolDef[], allows: Allows = () => true):
   const add = (l: Listed) => {
     if (done.has(l.name)) return;
     done.add(l.name);
-    const acts = Object.entries(l.acts).filter(([, a]) => offers(a, defs.get(a.tool)) && (!a.also || defs.has(a.also)) && allows(a.tool, a.set ?? {}));
+    const by = byOf(l);
+    // listed: the call as an AI makes it (the action's key; editions.ts hidesListed)
+    const acts = Object.entries(l.acts).filter(([key, a]) => offers(a, defs.get(a.tool)) && (!a.also || defs.has(a.also)) && allows(a.tool, a.set ?? {}, { name: l.name, args: by ? { [by]: key } : {} }));
     if (acts.length) out.push(listed(l, acts, defs));
   };
   for (const t of working) {

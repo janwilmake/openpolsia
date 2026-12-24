@@ -85,7 +85,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     const on = (await request.json<{ on?: unknown }>().catch(() => null))?.on;
     if (typeof on !== "boolean" || (on && request.headers.get("origin") !== url.origin)) return Response.json({ ok: false, error: "Try again." }, { status: 400 });
     if (on && !(await useStepup(request, env, session.user.id, FOR_CHAT))) {
-      return Response.json({ ok: false, error: "Turning it on needs your passkey.", verify: verifyHref("/account") }, { status: 403, headers: { "Cache-Control": "no-store" } });
+      return Response.json({ ok: false, error: "Turning it on needs your passkey.", verify: verifyHref("/account"), purpose: FOR_CHAT }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
     await setConfirmInChat(env, session.user.id, on);
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store", ...(on ? { "Set-Cookie": STEPUP_CLEAR } : {}) } });
@@ -105,9 +105,9 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
   // "Personal socials" (account-socials.ts): a form's button, on to the
   // connect page or back here
   if (p === ACCOUNT_SOCIALS_API) {
-    if (request.method !== "POST") return pageOf("Not here", "Use the icons on your dashboard (/dashboard).", 405);
+    if (request.method !== "POST") return pageOf("Not here", "Use the icons on your account page (/account).", 405);
     const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) return signInRedirect(request, "/dashboard");
+    if (!session) return signInRedirect(request, "/account");
     const body = await request.text().catch(() => "");
     const r = await changeAccountSocials(env, session.user.id, url.origin, new URLSearchParams(body.length <= 500 ? body : ""), (x) => ctx.waitUntil(x));
     if ("error" in r) return pageOf("Not connected", r.error, r.status);

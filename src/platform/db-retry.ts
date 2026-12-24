@@ -2,6 +2,7 @@
 // lost): what that says nothing about is never decided on it. Reads are
 // tried again shortly, and what still fails answers 503, never a 404, a 401
 // or someone else's page.
+import { D1_READ_ONLY_MESSAGE } from "./db-read-only";
 
 /** D1 (or the way to it) failed, not the query: Cloudflare's messages for
  *  an overloaded or reset database, or one that runs a migration file
@@ -9,6 +10,8 @@
  *  of ours isn't one: it won't pass by itself. */
 export function isDbTrouble(e: unknown): boolean {
   const text = String((e as Error)?.message || e);
+  // The read-only switch (db-read-only.ts): a write refused for a few minutes
+  if (text.includes(D1_READ_ONLY_MESSAGE)) return true;
   return /D1 DB\b|long-running import|Network connection lost|Cannot resolve D1|Internal error (in|while starting up) D1|caused object to be reset|internal error; reference|Failed to parse body as JSON/i.test(text) && !/SQLITE_(ERROR|CONSTRAINT)|no such (table|column)/i.test(text);
 }
 
@@ -67,7 +70,7 @@ const SHORT = "Temporarily unavailable. Please try again in a moment.";
 /** The answer while the database has trouble: 503 (clients and search
  *  engines come back), never cached: a page for a browser, JSON for a
  *  client that takes it and for the platform's APIs, else a line of text. */
-export function dbTroubleResponse(request: Request, text = TEXT): Response {
+export function dbTroubleResponse(request: Request, text = TEXT, short = SHORT): Response {
   const headers = { "Cache-Control": "no-store", "Retry-After": "5" };
   const accept = (request.headers.get("accept") || "").toLowerCase();
   if (accept.includes("text/html")) {
@@ -77,6 +80,6 @@ export function dbTroubleResponse(request: Request, text = TEXT): Response {
       { status: 503, headers: { ...headers, "Content-Type": "text/html;charset=utf-8" } }
     );
   }
-  if (accept.includes("json") || /^\/(api|mcp|oauth|webhooks?)(\/|$)/.test(new URL(request.url).pathname)) return Response.json({ error: SHORT }, { status: 503, headers });
-  return new Response(SHORT + "\n", { status: 503, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
+  if (accept.includes("json") || /^\/(api|mcp|oauth|webhooks?)(\/|$)/.test(new URL(request.url).pathname)) return Response.json({ error: short }, { status: 503, headers });
+  return new Response(short + "\n", { status: 503, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
 }

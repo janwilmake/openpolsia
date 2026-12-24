@@ -85,7 +85,7 @@ export const en = {
   start: {
     back: "Back"
   },
-  // After joining a company by an invite, once (/start/socials); connect and connected also name the dashboard's icons
+  // After joining a company by an invite, once (/start/socials); connect and connected also name the icons on /account
   socials: {
     title: "Add your socials to {company}",
     shared: `${ALL_SHARED_WITH} ${SHARED_ENDS}`,

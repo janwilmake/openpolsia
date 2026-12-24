@@ -24,13 +24,14 @@
 //   address), its repos and its domain pages; for admins and the owner
 //   its secrets with their level (the owner's account secrets and their
 //   switch here: the owner only; moving one is the MCP's moveSecret).
-// - /account: About you (who the founder is, founder-intro.ts: text, links,
+// - /account: Connected agents (id agents; /mcp in a browser, signed in,
+//   sends here): the MCP address to paste, the landing page's "Also works
+//   in" row (landing.ts), the agents one row per client with Revoke (POST
+//   /api/mcp/grants/:id/revoke) and Revoke all (POST /api/mcp/grants/revoke,
+//   worker.ts); About you (who the founder is, founder-intro.ts: text, links,
 //   Edit, Delete); Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
-// - /mcp in a browser, signed in: the connected agents with Revoke (POST
-//   /api/mcp/grants/:id/revoke, worker.ts), the MCP address to paste and
-//   the landing page's "Also works in" row (landing.ts).
 // The return addresses of Stripe and Cloudflare that land on /dashboard
 // (and /dashboard/<company>) get one line (NOTICES), from a fixed list:
 // nothing from the URL is shown. New terms the founder was notified of get
@@ -38,6 +39,7 @@
 // accepted them (from before sign-in asked; it blocks nothing). The site's look (public/pricing.html, the billing page).
 import { escapeHtml } from "../types";
 import type { PasskeyLine } from "../stepup";
+import { PASSKEY_HERE_SCRIPT } from "../passkey-client";
 import type { DashboardInvite } from "../waitlist";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
@@ -47,7 +49,8 @@ import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { MAIL_STEPS_HINT, MAIL_STEPS_LABEL } from "../mail-steps";
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
-import { ALSO_CSS, alsoWorksIn, type WaitlistView } from "./landing";
+import { ALSO_CSS, type WaitlistView } from "./landing";
+import { startAiAddPath, startAiOptions } from "./start-ais";
 import { interviewCard } from "./interview-card";
 import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
@@ -62,6 +65,8 @@ import { moneyText } from "../../capabilities/payments/money";
 import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
 import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
+import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
+import { companyPath } from "../company-path";
 import { DPA_LABEL, dpaPath, type DpaAcceptance } from "../company-dpa-text";
 import { EU_MARK_CSS, euMark } from "./eu-mark";
 
@@ -155,13 +160,14 @@ export const CONFIRM_RISK =
   "Your AI can do what now needs your click (payments, limits, keys, handovers) once you say yes in the chat. At your own risk: an AI can get it wrong or be tricked.";
 /** What stays out of it, in one line (beside the switch, /help's voice) */
 export const CONFIRM_STILL = "Still in the browser: rules, your first card, Stripe's identity check, connecting accounts and deleting your account.";
-const CONFIRM_SCRIPT = `function confirmInChat(box) {
+const CONFIRM_SCRIPT = `${PASSKEY_HERE_SCRIPT}
+function confirmInChat(box, retried) {
   var on = box.checked;
   box.disabled = true;
   var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
   fetch('/api/account/confirm-in-chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
     .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) box.disabled = false; else if (d && d.verify) { box.checked = false; location.href = d.verify; } else back(); })
+    .then(function(d) { if (d && d.ok) box.disabled = false; else if (d && d.verify) { box.checked = false; if (retried) { location.href = d.verify; return; } passkeyHere(d.purpose).then(function() { box.checked = on; confirmInChat(box, true); }, function() { location.href = d.verify; }); } else back(); })
     .catch(back);
 }`;
 
@@ -255,12 +261,25 @@ function dpaAccept(f) {
   return false;
 }`;
 
-const REVOKE_SCRIPT = `function revoke(btn) {
+// Revoke one grant, or all of a client's (one POST); then /account#agents again
+const REVOKE_SCRIPT = `function revoked() {
+  history.replaceState(null, '', location.pathname + location.search + '#agents');
+  location.reload();
+}
+function revoke(btn) {
   var id = btn.getAttribute('data-grant');
   if (!id || !confirm('Revoke this agent? It stops working at once.')) return;
   btn.disabled = true;
   fetch('/api/mcp/grants/' + encodeURIComponent(id) + '/revoke', { method: 'POST', credentials: 'include' })
-    .then(function(r) { if (r.ok) location.reload(); else btn.disabled = false; })
+    .then(function(r) { if (r.ok) revoked(); else btn.disabled = false; })
+    .catch(function() { btn.disabled = false; });
+}
+function revokeAll(btn) {
+  var ids = (btn.getAttribute('data-grants') || '').split(' ').filter(Boolean);
+  if (!ids.length || !confirm('Revoke these ' + ids.length + ' agents? They stop working at once.')) return;
+  btn.disabled = true;
+  fetch('/api/mcp/grants/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ ids: ids }) })
+    .then(function(r) { if (r.ok) revoked(); else btn.disabled = false; })
     .catch(function() { btn.disabled = false; });
 }`;
 
@@ -389,6 +408,23 @@ ul.rows{list-style:none}
 .url{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:8px 10px;width:100%;max-width:320px}
 .connect{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0}
 .connect .also{flex-basis:100%;margin-top:4px}
+.ais{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;list-style:none;flex-basis:100%}
+.ais .opt{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 12px;border:1px solid var(--rule);border-radius:12px;background:var(--card);font-weight:600;text-decoration:none;min-width:0}
+.ais .opt:hover{border-color:var(--forest);background:var(--leaf)}
+.ais .opt>span:not(.tile){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ais .opt .tile{width:32px;height:32px;border-radius:9px}
+.ais .opt .tile .logo{width:18px;height:18px}
+.ais .opt>.ico{width:16px;height:16px;margin-left:auto;flex:none;color:var(--muted)}
+@media (max-width:520px){.ais{grid-template-columns:1fr}}
+.connect .other{font-size:13.5px;color:var(--muted)}
+.rows.agents{border-top:1px solid var(--rule)}
+.rows li.grp{display:block;padding:0}
+.grp summary{display:flex;align-items:center;gap:10px 14px;padding:9px 0;cursor:pointer;list-style:none;min-width:0}
+.grp summary::-webkit-details-marker{display:none}
+.grp summary .name::after{content:" ▸";color:var(--muted);font-weight:400}
+.grp details[open] summary .name::after{content:" ▾"}
+.grp .rows{padding-left:16px}
+.grp .rows .name{font-weight:400;color:var(--muted)}
 .links{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:14px}
 .links a{color:var(--forest)}
 .empty{padding:28px 0 8px;display:grid;gap:14px;justify-items:start}
@@ -446,8 +482,6 @@ const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 /** Own domains (a globe) */
 const DOMAIN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>`;
 
-const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
-
 /** A signed-in page: the menu, the body, the footer, the page's scripts. */
 /** The signed-in person's name and picture, for the menu (account-nav.ts) */
 export type Me = { id?: string; name?: string | null; image?: string | null } | null;
@@ -482,8 +516,7 @@ function lines(notice: string | null | undefined, terms: TermsNotice | null | un
 const ext = (host: string, cls = "") => `<a${cls ? ` class="${cls}"` : ""} href="https://${escapeHtml(host)}" target="_blank" rel="noopener">${escapeHtml(host)}</a>`;
 /** A link to a full https address, shown without "https://" */
 const extUrl = (url: string) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(url.replace(/^https:\/\//, ""))}</a>`;
-const companyPath = (id: string) => `/dashboard/${encodeURIComponent(id)}`;
-const domainPagePath = (id: string, app: string) => `${companyPath(id)}/domain?app=${encodeURIComponent(app)}`;
+const domainPagePath = (c: { slug: string }, app: string) => companyPath(c, `domain?app=${encodeURIComponent(app)}`);
 
 /** "renews 2027-03-01" (auto-renew on) or "ends 2027-03-01"; "" without a date */
 const parkedWhen = (p: OverviewParked) => (p.ends ? `${p.renews ? "renews" : "ends"} ${escapeHtml(p.ends)}` : "");
@@ -587,9 +620,9 @@ function companyEntries(c: OverviewCompany): Entry[] {
   // Domains of an app not listed: to the company's page, dim
   for (const app of new Set(prod.map((d) => d.app))) {
     if (entries.has(app)) continue;
-    for (const g of domainGroups(domainsOf(app))) extra.push({ key: g.label, kind: "domain", head: `<a class="dim" href="${companyPath(c.id)}" title="No live app">${escapeHtml(g.label)}</a>`, repos: [] });
+    for (const g of domainGroups(domainsOf(app))) extra.push({ key: g.label, kind: "domain", head: `<a class="dim" href="${companyPath(c)}" title="No live app">${escapeHtml(g.label)}</a>`, repos: [] });
   }
-  const parkedTo = c.role === "owner" ? `${companyPath(c.id)}/domains` : companyPath(c.id);
+  const parkedTo = c.role === "owner" ? companyPath(c, "domains") : companyPath(c);
   for (const p of c.parked) {
     extra.push({ key: p.domain, kind: "domain", head: `<a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}`, repos: [] });
   }
@@ -746,7 +779,7 @@ function companyRow(c: OverviewCompany, i: number, list: OverviewCompany[]): str
   const arrow = under.length
     ? `<button type="button" class="tg" hidden data-id="${escapeHtml(c.id)}" data-n="${under.length}" aria-expanded="true" aria-label="Companies under ${escapeHtml(c.name)}">${ARROW_ICON}</button>`
     : "";
-  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${euMark(c.eu)}${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
+  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c)}">${escapeHtml(c.name)}</a>${euMark(c.eu)}${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
     .join("")}${extrasHtml(c)}</span>${under.length ? totalsHtml(c, under) : ""}${bin(c)}</li>`;
 }
@@ -755,8 +788,6 @@ export function siteFooter(brand: Brand): string {
   return `<a href="/pricing">Pricing</a><a href="/help">Help</a><a href="/docs">Docs</a><a href="/security">Security</a><a href="/status">Status</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="${escapeHtml(brand.repo)}">Source</a>`;
 }
 
-const addToClaude = (brand: Brand, big = false) =>
-  `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
 /** The dashboard's Add to ▾: Claude (the connector link), Grok Bot (its guide; Grok is under Other)
  *  and every other AI (/agents); a menu like Turn on daily ideas' */
@@ -781,7 +812,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  first-run.ts), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their own social accounts, on top (not when only passing) */ socials?: PersonalSocials | null; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -791,7 +822,6 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
   const passkey = passkeyNotice(i.passkey);
-  const socials = i.socials && !i.passing ? personalSocialsHTML(i.socials) : "";
   // With more than one company of their own: which one it is about, also to their AI
   const owned = i.companies.filter((c) => c.role === "owner");
   const about = owned.length > 1 ? owned.find((c) => c.id === i.stepCompany)?.name : undefined;
@@ -805,13 +835,13 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${passkey}${socials}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
+    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
-    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}${interviewCard(i.waiting.lang, brand.name)}
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${interviewCard(i.waiting.lang, brand.name)}
 <div class="empty">${who}</div>${loose}`
     : i.invites?.length || i.passing
-    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}<h1>Companies</h1>
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty">${(i.invites ?? [])
         .map((v) => {
           const what = `<span>${v.by ? `${escapeHtml(v.by)} invites you` : "You're invited"} to ${v.role === "owner" ? "take over" : "join"} <strong>${escapeHtml(v.company)}</strong>${v.role === "admin" ? " as an admin" : ""}.`;
@@ -820,7 +850,7 @@ ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}"
             : `${what} Open the link in our email to <strong>${escapeHtml(i.email)}</strong>.</span><form class="other" method="post" action="/invite/${escapeHtml(v.id)}"><button type="submit" name="intent" value="send-again">Send it again</button></form>`;
         })
         .join("")}${who}</div>${loose}`
-    : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${socials}<h1>Companies</h1>
+    : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span>${toAI ? `${ROUTINES_LINE}${next}` : `<a class="cta big" href="/start">Get started</a>`}${otherAccount}</div>${loose}`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n || toAI ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
@@ -884,10 +914,10 @@ function autoConnectCard(companyId: string, v: AutoConnectView, owner: boolean, 
 
 /** The DPA accepted for the company (company-dpa.ts): its state and the
  *  copy for everyone in the team; the form for the owner and admins. */
-function dpaCard(companyId: string, last: DpaAcceptance | null, old: boolean, admin: boolean, ownerEmail: string | null): string {
+function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | null, old: boolean, admin: boolean, ownerEmail: string | null): string {
   const esc = escapeHtml;
   const state = last
-    ? `<li><span class="name">${esc(last.legalName)}</span><span class="end">${esc(last.acceptedAt.slice(0, 10))}${last.acceptedBy ? `, ${esc(last.acceptedBy)}` : ""}${old ? ` <span class="pill off">New version</span>` : ""} <a href="${dpaPath(companyId)}">Copy</a></span></li>`
+    ? `<li><span class="name">${esc(last.legalName)}</span><span class="end">${esc(last.acceptedAt.slice(0, 10))}${last.acceptedBy ? `, ${esc(last.acceptedBy)}` : ""}${old ? ` <span class="pill off">New version</span>` : ""} <a href="${dpaPath(company)}">Copy</a></span></li>`
     : "";
   if (!admin) return last ? `<div class="card" id="dpa"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul></div>` : "";
   const f = (name: string, label: string, value: string, extra = "") =>
@@ -898,9 +928,18 @@ function dpaCard(companyId: string, last: DpaAcceptance | null, old: boolean, ad
     last?.address ?? "",
     ' required maxlength="300" autocomplete="street-address"'
   )}${f("contactEmail", "Privacy contact", last?.contactEmail ?? "", ` type="email" maxlength="254" placeholder="${esc(ownerEmail || "the owner's email")}"`)}<label class="sw"><input type="checkbox" name="accept" required>I accept the <a href="/dpa" target="_blank">DPA</a> on behalf of&nbsp;<span id="dpa-name">${esc(last?.legalName || "the business")}</span></label><button type="submit">Accept</button></form>`;
-  return `<div class="card" id="dpa" data-company="${esc(companyId)}"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul>${
+  return `<div class="card" id="dpa" data-company="${esc(company.id)}"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul>${
     last && !old ? `<details><summary class="muted">Change</summary>${form}</details>` : form
   }</div>`;
+}
+
+/** An EU company: one row, its services outside the EU on or off; Allow for
+ *  the owner, Turn off for the owner and admins (the page: outside-eu-page.ts) */
+function outsideEuRow(companyId: string, v: { on: boolean; at: string | null }, role: string): string {
+  const act = v.on ? (role === "owner" || role === "admin" ? "Turn off" : "") : role === "owner" ? "Allow" : "";
+  return `<div class="card" id="outside-eu"><ul class="rows"><li><span class="name" title="AI models, phone and Git repos">${escapeHtml(OUTSIDE_EU_LABEL)}</span><span class="end"><span class="pill${v.on ? "" : " off"}">${v.on ? "On" : "Off"}</span>${
+    act ? `<a href="${escapeHtml(outsideEuPath(companyId))}">${act}</a>` : ""
+  }</span></li></ul></div>`;
 }
 
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
@@ -911,7 +950,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  signups: the emails about its sign-ups (signup-mail.ts), the same.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -921,13 +960,13 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     .map(
       (d) =>
         `<li><span class="name">${d.live ? ext(d.hostname) : escapeHtml(d.hostname)}</span>${!d.live && d.runsAt ? `<span class="runs">→ ${extUrl(d.runsAt)}</span>` : ""}<span class="end">${appLabel(d)} <span class="pill${d.live ? "" : " off"}">${d.live ? "Live" : "Pending"}</span>${
-          admin ? `<a href="${domainPagePath(c.id, d.app)}">Settings</a>` : ""
+          admin ? `<a href="${domainPagePath(c, d.app)}">Settings</a>` : ""
         }</span></li>`
     )
     .join("");
   const links = [
-    admin ? `<a href="${domainPagePath(c.id, "site")}">Own domain</a>` : "",
-    c.role === "owner" ? `<a href="${companyPath(c.id)}/domains">Domains bought here</a>` : "",
+    admin ? `<a href="${domainPagePath(c, "site")}">Own domain</a>` : "",
+    c.role === "owner" ? `<a href="${companyPath(c, "domains")}">Domains bought here</a>` : "",
     // Its money on /billing (the owner pays: billing-cycle.ts)
     c.role === "owner" ? `<a href="/billing?company=${encodeURIComponent(c.slug)}">Billing</a>` : "",
     // Someone in the team who may pay for it, or does (/pay: payer-routes.ts)
@@ -951,7 +990,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
@@ -981,25 +1020,35 @@ function teamCard(companyId: string, t: TeamCardView): string {
   return `<div class="card" id="team"><h2>Team</h2><ul class="rows">${t.people.map(row).join("")}</ul>${note}</div>`;
 }
 
+const revokeButton = (g: GrantListItem) => `<button type="button" data-grant="${escapeHtml(g.id)}" onclick="revoke(this)">Revoke</button>`;
+const usedOn = (at: string | null) => (at ? escapeHtml(at.slice(0, 10)) : "");
+
+/** The connected agents, one row per client name: one grant as it is, more
+ *  as "Claude ×6 · last used ..." that opens to each grant, and Revoke all */
 function agentRows(grants: GrantListItem[]): string {
   if (!grants.length) return `<li class="none"><span class="muted">None yet.</span></li>`;
-  return grants
-    .map(
-      (g) =>
-        `<li><span class="name">${escapeHtml(g.client)}</span><span class="end">${g.lastUsedAt ? `used ${escapeHtml(g.lastUsedAt.slice(0, 10))}` : "not used yet"}<button type="button" data-grant="${escapeHtml(
-          g.id
-        )}" onclick="revoke(this)">Revoke</button></span></li>`
-    )
+  const groups = new Map<string, GrantListItem[]>();
+  for (const g of grants) groups.set(g.client, [...(groups.get(g.client) ?? []), g]);
+  return [...groups]
+    .map(([client, gs]) => {
+      if (gs.length === 1) {
+        const g = gs[0];
+        return `<li><span class="name">${escapeHtml(client)}</span><span class="end">${g.lastUsedAt ? `used ${usedOn(g.lastUsedAt)}` : "not used yet"}${revokeButton(g)}</span></li>`;
+      }
+      const last = gs.map((g) => g.lastUsedAt ?? "").sort().pop() || null;
+      const each = gs
+        .map((g) => `<li><span class="name">${g.lastUsedAt ? `used ${usedOn(g.lastUsedAt)}` : "not used yet"}</span><span class="end">since ${usedOn(g.createdAt)}${revokeButton(g)}</span></li>`)
+        .join("");
+      return `<li class="grp"><details><summary><span class="name">${escapeHtml(client)} ×${gs.length}</span><span class="end">${last ? `last used ${usedOn(last)}` : "not used yet"}</span></summary><ul class="rows">${each}<li><span class="end"><button type="button" class="red" data-grants="${escapeHtml(gs.map((g) => g.id).join(" "))}" onclick="revokeAll(this)">Revoke all</button></span></li></ul></details></li>`;
+    })
     .join("");
 }
 
-/** /mcp in a browser, signed in: the connected agents and how to add one. */
-export function agentsPageHTML(i: { email: string; me?: Me; grants: GrantListItem[]; brand?: Brand; approvals: number }): string {
-  const brand = i.brand || DEFAULT_BRAND;
-  const body = `<div class="head"><h1>Connected agents</h1></div>
-<div class="card"><div class="connect">${addToClaude(brand)}<input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><span class="hint">Then ask Claude in a chat or in the Code tab.</span>${alsoWorksIn()}</div></div>
-<div class="card"><ul class="rows" id="agents">${agentRows(i.grants)}</ul></div>`;
-  return shell({ title: "Connected agents", brand, current: "agents", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
+/** /account's Connected agents (id agents; /mcp in a browser sends here):
+ *  /start's three AIs to add (first-run-pages.ts), the address to copy,
+ *  Other AIs (/agents), and the connected ones with Revoke */
+function agentsCard(brand: Brand, grants: GrantListItem[]): string {
+  return `<div class="card" id="agents"><h2>Connected agents</h2><div class="connect"><ul class="opts ais">${startAiOptions({ href: startAiAddPath })}</ul><input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><a class="other" href="/agents">Other AIs</a></div><ul class="rows agents">${agentRows(grants)}</ul></div>`;
 }
 
 /** Who the founder is (founder-intro.ts): their words and links, escaped;
@@ -1029,15 +1078,16 @@ const MAIL_STEPS_SCRIPT = `function mailSteps(box) {
     .catch(back);
 }`;
 
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; mailSteps?: boolean; approvals: number }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; mailSteps?: boolean; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
+${agentsCard(brand, i.grants ?? [])}
+${i.socials ? personalSocialsHTML(i.socials) : ""}
 ${aboutCard(i.intro ?? null)}
-<div class="card"><div class="act"><a href="/dashboard#socials">Personal socials</a><span class="hint">Your own accounts, in every company you are in.</span></div></div>
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}</span></div></div>
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="mail-steps-line"${i.mailSteps ? " checked" : ""} onchange="mailSteps(this)">${MAIL_STEPS_LABEL}</label><span class="hint" id="mail-steps-line">${escapeHtml(MAIL_STEPS_HINT)}</span></div></div>
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, MAIL_STEPS_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, MAIL_STEPS_SCRIPT, REVOKE_SCRIPT] });
 }

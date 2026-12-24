@@ -72,6 +72,7 @@
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { requireDpa } from "../../platform/subprocessors";
+import { companyPath } from "../../platform/company-path";
 import { escapeHtml, type Env } from "../../platform/types";
 import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
 import { COVERED_SQL, payersReady } from "../payments/payer-of";
@@ -385,6 +386,13 @@ export async function setDefaultMailDomain(db: D1Database, companyId: string, do
 
 /** SQL: company ?1 may have email on own domains (KEEPS_SQL); checked again inside the INSERT. */
 const ELIGIBLE_SQL = (payers: boolean) => `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${KEEPS_SQL(payers)})`;
+
+/** Whether the company may have email on own domains now (the gate,
+ *  KEEPS_SQL): a domain's move takes its email only to such a company
+ *  (mail-move.ts), else it would be paused there. */
+export async function mayHaveMailDomains(env: Pick<Env, "DB"> & { TEAM_PAYER?: string }, companyId: string): Promise<boolean> {
+  return !!(await env.DB.prepare(`SELECT 1 AS ok WHERE ${ELIGIBLE_SQL(await payersReady(env))}`).bind(companyId).first());
+}
 
 type Fail = { ok: false; error: string; status: number };
 
@@ -1071,9 +1079,9 @@ export async function checkMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
 
 // --- Emails to the founder ---
 
-function domainPageUrl(env: { BETTER_AUTH_URL?: string }, companyId: string): string {
+function domainPageUrl(env: { BETTER_AUTH_URL?: string }, company: { slug: string }): string {
   const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
-  return `${base}/dashboard/${encodeURIComponent(companyId)}/domain?app=site`;
+  return base + companyPath(company, "domain?app=site");
 }
 
 async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, row: MailDomainRow, what: "verified" | "failed" | "removed"): Promise<void> {
@@ -1125,7 +1133,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
                   `${(await appOnDomain(env.DB, row.company_id, row.domain)) ? `Apps on ${row.domain} send from it; the rest keeps` : `${company(f.company_name)} keeps`} sending from ${mailIdentity(f.slug, await verifiedMailDomain(env.DB, row.company_id), brand).address} until you ask your AI to make ${row.domain} the default.`
                 ]),
             "",
-            `Your domain page: ${domainPageUrl(env, row.company_id)}`,
+            `Your domain page: ${domainPageUrl(env, f)}`,
             "",
             "OpenPolsia"
           ]
@@ -1134,7 +1142,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
             "",
             `We couldn't find the email records for ${row.domain} within 72 hours, so we stopped setting it up. ${company(f.company_name)}'s AI keeps emailing from ${mailIdentity(f.slug, await verifiedMailDomain(env.DB, row.company_id), brand).address}.`,
             "",
-            `You can try again on your domain page: ${domainPageUrl(env, row.company_id)}`,
+            `You can try again on your domain page: ${domainPageUrl(env, f)}`,
             "",
             "OpenPolsia"
           ];
@@ -1145,7 +1153,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         to: f.email,
         subject: what === "verified" ? `${address} is ready` : what === "removed" ? `Email on ${row.domain} was removed` : `Email on ${row.domain} isn't set up`,
         text: text.join("\n"),
-        look: { links: [{ url: domainPageUrl(env, row.company_id), button: "Your domain page" }] }
+        look: { links: [{ url: domainPageUrl(env, f), button: "Your domain page" }] }
       },
       `mail-domain-${what}-${row.domain}-${row.created_at}`
     );
@@ -1206,7 +1214,7 @@ async function emailPaused(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AU
  *  domains (in the order given: To before Cc), whatever its part before
  *  the @: every address on a receiving domain arrives, and the routing
  *  rules (mail-routes.ts) decide where it goes. */
-export async function companiesForRecipients(db: D1Database, addresses: string[]): Promise<{ company_id: string; domain: string; local_part: string; address: string }[]> {
+export async function companiesForRecipients(db: D1Database, addresses: string[]): Promise<{ company_id: string; domain: string; local_part: string; address: string; domains: string[] }[]> {
   const byDomain = new Map<string, string>();
   for (const a of addresses) {
     const addr = String(a || "").trim().toLowerCase();
@@ -1225,10 +1233,11 @@ export async function companiesForRecipients(db: D1Database, addresses: string[]
     .all<{ company_id: string; domain: string; local_part: string }>();
   const order = (d: string) => domains.indexOf(d);
   const seen = new Set<string>();
-  return [...results]
-    .sort((a, b) => order(a.domain) - order(b.domain))
+  const sorted = [...results].sort((a, b) => order(a.domain) - order(b.domain));
+  // (domains: all of the company's among the recipients, the first first)
+  return sorted
     .filter((r) => (seen.has(r.company_id) ? false : (seen.add(r.company_id), true)))
-    .map((r) => ({ ...r, address: byDomain.get(r.domain)! }));
+    .map((r) => ({ ...r, address: byDomain.get(r.domain)!, domains: sorted.filter((x) => x.company_id === r.company_id).map((x) => x.domain) }));
 }
 
 // --- Admin ---
