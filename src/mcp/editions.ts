@@ -55,6 +55,11 @@ export interface Edition {
   hiddenTools: readonly string[];
   /** May it not make this call? By the working tool and its arguments */
   hides(tool: string, args?: Record<string, unknown>): boolean;
+  /** May it not make this call, by the tool's name in tools/list and the
+   *  arguments as called (before tool-surface.ts resolveCall drops an
+   *  action's key and renames arguments)? Only the stable edition goes by
+   *  that: the others hide by the working tool */
+  hidesListed?(listed: string, args?: Record<string, unknown>): boolean;
   /** What such a call gets (args: the call's arguments it hides) */
   refusal(origin: string, tool: string, args?: Record<string, unknown>): string;
   /** May it not approve or edit this card? (decideApproval; rejecting is always fine) */
@@ -97,6 +102,11 @@ export interface Editions {
   hides(tool: string, args?: Record<string, unknown>): boolean;
   /** Why this call isn't made (its arguments as sent, and as read), or null */
   refusal(origin: string, tool: string, ...args: Record<string, unknown>[]): string | null;
+  /** May it not list or make this call, by the listed tool's name and its
+   *  arguments as called (hidesListed) */
+  hidesListed(listed: string, args?: Record<string, unknown>): boolean;
+  /** Why a call by the listed name and arguments as called isn't made, or null */
+  listedRefusal(origin: string, listed: string, args: Record<string, unknown>): string | null;
   cardRefusal(origin: string, card: CardKind, decision: string): string | null;
   showsCard(card: CardKind): boolean;
   forTool<T extends EditionTool>(tool: T): T;
@@ -132,6 +142,8 @@ export function editionsOf(ids: readonly EditionId[] = []): Editions {
       }
       return null;
     },
+    hidesListed: (listed, args) => list.some((e) => e.hidesListed?.(listed, args)),
+    listedRefusal: (origin, listed, args) => list.find((e) => e.hidesListed?.(listed, args))?.refusal(origin, listed, args) ?? null,
     cardRefusal: (origin, card, decision) => (decision === "approve" || decision === "edit" ? list.find((e) => e.hiddenCard?.(card) || e.hidesCard?.(card, decision))?.refusal(origin, "decideCard") ?? null : null),
     showsCard: (card) => !list.some((e) => e.hiddenCard?.(card)),
     forTool: (tool) => list.reduce((t, e) => e.forTool?.(t) ?? t, tool),

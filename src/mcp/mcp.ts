@@ -865,7 +865,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name) && !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
-      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args) => (!trial || trialArgsProblem(tool, args) === null) && !editions.hides(tool, args))];
+      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args, listed) => (!trial || trialArgsProblem(tool, args) === null) && !editions.hides(tool, args) && !editions.hidesListed(listed.name, listed.args))];
       return done(inBrand({ tools: tools.map(withToolMeta).map((t) => editions.forTool(t)) }), PRIVATE_CACHE);
     }
     case "tools/call": {
@@ -902,7 +902,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
       // Not in this connection's edition (editions.ts): a short error, no call
       // (by the tool that does the work: adCampaign's pause and stop are ads')
-      const notHere = editions.refusal(issuer, name, args, sentArgs);
+      // ... also as it was called: an action's key and a renamed argument
+      // are only there (tool-surface.ts resolveCall; unreleased.ts)
+      const notHere = editions.refusal(issuer, name, args, sentArgs) ?? editions.listedRefusal(issuer, called, calledArgs as Record<string, unknown>);
       if (notHere) return done({ content: [{ type: "text", text: notHere }], isError: true });
       // Not offered (unipile.ts UNIPILE_CONNECT), also to a chat's cached list
       if (name === "connectUnipile" && !unipileConnectOn(env)) return done({ content: [{ type: "text", text: UNIPILE_OFF }], isError: true });

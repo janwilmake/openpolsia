@@ -9462,7 +9462,33 @@ await test("/mcp/latest: its own 401 and metadata, a token bound to it (not /mcp
   assert.equal((await pingAt(FK_MCP, t2.access_token)).status, 401);
   for (const p of ["/mcp/latest/", "/mcp/Latest", "/mcp/latest/x", "/claude/mcp/latest"]) assert.notEqual((await pingAt(FK + p, latest.access_token)).status, 200, p);
   for (const resource of [FK_LATEST + "/", FK_LATEST + "?other=1", FK_LATEST + "#x", ORIGIN + "/mcp/latest"]) assert.notEqual((await connectWithResource(FK, nine, resource)).page.status, 200, resource);
-  assert.equal((await call(FK_LATEST, { headers: { Accept: "text/html" } })).status, 200, "a browser gets the page");
+  const page = await call(FK_LATEST, { headers: { Accept: "text/html" } });
+  assert.equal(page.status, 200, "a browser gets the page");
+  assert.equal(page.headers.get("x-robots-tag"), "noindex", "not indexed: it is for developers and scripts");
+  assert.equal((await call(FK_MCP, { headers: { Accept: "text/html" } })).headers.get("x-robots-tag"), null, "/mcp's page as it was");
+});
+
+await test("the freeze, served: /mcp's and /claude/mcp's real tools/list, per client, is scripts/fixtures/mcp-frozen.json's byte for byte (mcp-freeze-test.ts)", async () => {
+  const f = JSON.parse(readFileSync(join(ROOT, "scripts/fixtures/mcp-frozen.json"), "utf8"));
+  // A founder without a company, production's switches (as the snapshot)
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('frz1', 'frz1', 'frozen@example.com', 1, ?, ?)`).run(now, now);
+  const cookie = await sessionCookie("frz1");
+  const was = env.TEAM_PAYER;
+  env.TEAM_PAYER = "true";
+  try {
+    for (const path of ["/mcp", "/claude/mcp"]) {
+      const token = (await connectWithResource(ORIGIN, cookie, ORIGIN + path)).access_token!;
+      for (const [client, name] of [["other", "Cursor"], ["claude", "Claude"], ["chatgpt", "ChatGPT"]] as const) {
+        const tools = (await rpcAt(ORIGIN + path, token, { jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/clientInfo": { name, version: "1" } } } })).result.tools as { name: string }[];
+        const frozen = (f.addresses[path][client].tools as string[]).map((k) => f.tools[k]);
+        assert.deepEqual(tools.map((t) => t.name), frozen.map((t: { name: string }) => t.name), `${path} ${client}`);
+        for (const [i, t] of tools.entries()) assert.equal(JSON.stringify(t), JSON.stringify(frozen[i]), `${path} ${client}: ${t.name}`);
+      }
+    }
+  } finally {
+    if (was === undefined) delete env.TEAM_PAYER;
+    else env.TEAM_PAYER = was;
+  }
 });
 
 await test("/mcp/latest: /mcp's tools and createCompany's region; /mcp and /claude/mcp neither list it nor take it", async () => {

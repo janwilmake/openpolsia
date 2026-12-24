@@ -6,43 +6,40 @@
 import type { Edition, EditionTool } from "./editions";
 import { UNRELEASED, type Unreleased } from "./unreleased";
 
-const ENTRIES = Object.entries(UNRELEASED) as [string, Unreleased][];
+type Entries = [string, Unreleased][];
+const entriesOf = (list: Readonly<Record<string, Unreleased>>): Entries => Object.entries(list) as Entries;
 /** The working tool behind a listed one */
 const workingOf = ([name, u]: [string, Unreleased]) => u.tool ?? name;
 
-export const STABLE_HIDDEN_TOOLS: readonly string[] = [...new Set(ENTRIES.filter(([, u]) => u.whole).flatMap((e) => [e[0], workingOf(e)]))];
-
 const has = (args: Record<string, unknown>, k: string) => Object.prototype.hasOwnProperty.call(args, k);
-const isValue = (v: unknown, of: readonly string[]) => (typeof v === "string" && of.includes(v.trim())) || (Array.isArray(v) && v.some((x) => typeof x === "string" && of.includes(x.trim())));
+const valueIn = (v: unknown, of: readonly string[]): string | undefined => (Array.isArray(v) ? v : [v]).find((x): x is string => typeof x === "string" && of.includes(x.trim()))?.trim();
 
 /** What of this call isn't released: a property or value it sends, or the
- *  tool itself. null: all released. */
-function unreleasedIn(tool: string, args: Record<string, unknown> = {}): { listed: string; property?: string; value?: string } | null {
-  for (const e of ENTRIES) {
-    const [listed, u] = e;
-    if (tool !== listed && tool !== workingOf(e)) continue;
-    if (u.whole) return { listed };
+ *  tool itself. null: all released. listed: by the name tools/list has and
+ *  the arguments as called (an action's key and a renamed argument are
+ *  only there: tool-surface.ts resolveCall), else by either name */
+function unreleasedIn(entries: Entries, tool: string, args: Record<string, unknown> = {}, listed = false): { listed: string; property?: string; value?: string } | null {
+  for (const e of entries) {
+    const [name, u] = e;
+    if (tool !== name && (listed || tool !== workingOf(e))) continue;
+    if (u.whole) return { listed: name };
     const property = (u.properties ?? []).find((k) => has(args, k));
-    if (property) return { listed, property };
+    if (property) return { listed: name, property };
     for (const [k, values] of Object.entries(u.values ?? {})) {
-      if (!has(args, k) || !isValue(args[k], values)) continue;
-      const sent = args[k];
-      const value = (Array.isArray(sent) ? sent : [sent]).find((x) => typeof x === "string" && values.includes(x.trim())) as string;
-      return { listed, property: k, value: value.trim() };
+      const value = has(args, k) ? valueIn(args[k], values) : undefined;
+      if (value !== undefined) return { listed: name, property: k, value };
     }
   }
   return null;
 }
 
-export const stableHides = (tool: string, args: Record<string, unknown> = {}): boolean => unreleasedIn(tool, args) !== null;
-
 /** As if it weren't there: the tool unknown, the argument not one of its
  *  own (arg-help.ts says it so for a name a tool doesn't have) */
-export function stableRefusal(_origin: string, tool: string, args: Record<string, unknown> = {}): string {
-  const u = unreleasedIn(tool, args) ?? { listed: tool };
-  if (!u.property) return `Unknown tool: ${u.listed}. tools/list has the tools; a chat's list can be out of date: start a new chat.`;
-  if (u.value === undefined) return `Invalid arguments for ${u.listed}: ${JSON.stringify(u.property)} is not one of its arguments. Call ${u.listed} again without it.`;
-  return `Invalid arguments for ${u.listed}: ${u.property} ${JSON.stringify(u.value)} is not one of its values. Call ${u.listed} again with one tools/list gives.`;
+function refusalOf(u: { listed: string; property?: string; value?: string } | null, tool: string): string {
+  const { listed, property, value } = u ?? { listed: tool };
+  if (!property) return `Unknown tool: ${listed}. tools/list has the tools; a chat's list can be out of date: start a new chat.`;
+  if (value === undefined) return `Invalid arguments for ${listed}: ${JSON.stringify(property)} is not one of its arguments. Call ${listed} again without it.`;
+  return `Invalid arguments for ${listed}: ${property} ${JSON.stringify(value)} is not one of its values. Call ${listed} again with one tools/list gives.`;
 }
 
 const without = (values: readonly string[]) => (p: any) => {
@@ -55,8 +52,8 @@ const without = (values: readonly string[]) => (p: any) => {
 
 /** A listed tool without its unreleased properties and values. The same
  *  object when it has none (and a schema's own key order otherwise) */
-export function forStable<T extends EditionTool>(tool: T): T {
-  const u = Object.prototype.hasOwnProperty.call(UNRELEASED, tool.name) ? UNRELEASED[tool.name] : null;
+function stableTool<T extends EditionTool>(list: Readonly<Record<string, Unreleased>>, tool: T): T {
+  const u = Object.prototype.hasOwnProperty.call(list, tool.name) ? list[tool.name] : null;
   const schema = tool.inputSchema;
   if (!u || u.whole || !schema?.properties) return tool;
   const out = (u.properties ?? []).filter((k) => has(schema.properties, k));
@@ -71,10 +68,21 @@ export function forStable<T extends EditionTool>(tool: T): T {
   return { ...tool, inputSchema };
 }
 
-export const STABLE_EDITION: Edition = {
-  id: "stable",
-  hiddenTools: STABLE_HIDDEN_TOOLS,
-  hides: stableHides,
-  refusal: stableRefusal,
-  forTool: forStable
-};
+/** The stable edition of a list (unreleased.ts; another only in a check) */
+export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNRELEASED): Edition {
+  const entries = entriesOf(list);
+  return {
+    id: "stable",
+    hiddenTools: [...new Set(entries.filter(([, u]) => u.whole).flatMap((e) => [e[0], workingOf(e)]))],
+    hides: (tool, args = {}) => unreleasedIn(entries, tool, args) !== null,
+    hidesListed: (listed, args = {}) => unreleasedIn(entries, listed, args, true) !== null,
+    refusal: (_origin, tool, args = {}) => refusalOf(unreleasedIn(entries, tool, args) ?? unreleasedIn(entries, tool, args, true), tool),
+    forTool: (tool) => stableTool(list, tool)
+  };
+}
+
+export const STABLE_EDITION: Edition = stableEdition();
+export const STABLE_HIDDEN_TOOLS: readonly string[] = STABLE_EDITION.hiddenTools;
+export const stableHides = (tool: string, args: Record<string, unknown> = {}): boolean => STABLE_EDITION.hides(tool, args);
+export const stableRefusal = (origin: string, tool: string, args: Record<string, unknown> = {}): string => STABLE_EDITION.refusal(origin, tool, args);
+export const forStable = <T extends EditionTool>(tool: T): T => STABLE_EDITION.forTool!(tool);

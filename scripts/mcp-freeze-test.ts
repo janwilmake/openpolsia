@@ -25,9 +25,9 @@ import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpInstructions, withCompanyArg } from "../src/mcp/mcp";
 import { editionIds, editionsOf, type EditionTool } from "../src/mcp/editions";
 import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS, type McpPath } from "../src/mcp/mcp-paths";
-import { listedTools } from "../src/mcp/tool-surface";
+import { listedTools, resolveCall } from "../src/mcp/tool-surface";
 import { UNRELEASED } from "../src/mcp/unreleased";
-import { forStable, stableHides, stableRefusal, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
+import { forStable, stableEdition, stableHides, stableRefusal, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
 
 let passed = 0;
 const test = async (name: string, f: () => unknown) => {
@@ -52,7 +52,7 @@ function listAt(path: McpPath, client: Client): EditionTool[] {
   const e = editionsOf(editionIds(path, CLIENTS[client]));
   const chatgpt = e.ids.includes("chatgpt");
   const working = [...accountTools(chatgpt, true, false), ...company].filter((t) => e.hasTool(t.name) && t.name !== "connectUnipile");
-  return listedTools(working, (tool, args) => !e.hides(tool, args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
+  return listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
 }
 /** The instructions at an address, for a client, per founder state */
 function instructionsAt(path: McpPath, client: Client): Record<string, string> {
@@ -187,6 +187,36 @@ await test("the stable edition: /mcp and /claude/mcp have it, /mcp/latest doesn'
   assert.deepEqual(cc.inputSchema.properties.region.enum, ["eu"]);
   const plain = listAt(MCP_LATEST_PATH, "claude").find((t) => t.name === "whoami")!;
   assert.equal(forStable(plain), plain, "a tool with nothing unreleased: the same object");
+});
+
+await test("a listed tool's action and a renamed argument: out of /mcp's list, and refused by the name and arguments as called (resolveCall drops the action's key and renames)", () => {
+  // As mcp.ts: the list, and a call's refusal by the working tool, else as called
+  const working = [...accountTools(false, true, false), ...company].filter((t) => t.name !== "connectUnipile");
+  const listWith = (e: ReturnType<typeof stableEdition>) => listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed!(listed.name, listed.args)).map((t) => e.forTool!(t));
+  const refused = (e: ReturnType<typeof stableEdition>, called: string, calledArgs: Record<string, unknown>) => {
+    const r = resolveCall(called, calledArgs, working);
+    return [r.args].some((a) => e.hides(r.name, a)) ? e.refusal(ORIGIN, r.name, r.args) : e.hidesListed!(called, calledArgs) ? e.refusal(ORIGIN, called, calledArgs) : null;
+  };
+  const status = (ts: EditionTool[]) => ts.find((t) => t.name === "domainStatus")!;
+  const before = status(listWith(stableEdition({})));
+  assert.ok(before.inputSchema.properties.action.enum.includes("probe") && before.inputSchema.properties.domain);
+  // An action: probe is domainProbe behind domainStatus, its key gone once resolved
+  const action = stableEdition({ domainStatus: { values: { action: ["probe"] } } });
+  const r = resolveCall("domainStatus", { action: "probe", domain: "example.com" }, working);
+  assert.equal(r.name, "domainProbe");
+  assert.equal(action.hides(r.name, r.args), false, "not seen by the working tool");
+  assert.equal(refused(action, "domainStatus", { action: "probe", domain: "example.com" }), `Invalid arguments for domainStatus: action "probe" is not one of its values. Call domainStatus again with one tools/list gives.`);
+  assert.equal(refused(action, "domainStatus", { action: "check" }), null);
+  const listed = status(listWith(action));
+  assert.ok(!listed.inputSchema.properties.action.enum.includes("probe"), "nor listed");
+  assert.doesNotMatch(listed.description ?? "", /\bprobe\b/, "nor its text");
+  // A renamed argument: price's domain is checkDomain's name
+  const renamed = stableEdition({ domainStatus: { properties: ["domain"] } });
+  const p = resolveCall("domainStatus", { action: "price", domain: "example.com" }, working);
+  assert.deepEqual([p.name, p.args.name, p.args.domain], ["checkDomain", "example.com", undefined]);
+  assert.equal(renamed.hides(p.name, p.args), false, "not seen by the working tool");
+  assert.equal(refused(renamed, "domainStatus", { action: "price", domain: "example.com" }), `Invalid arguments for domainStatus: "domain" is not one of its arguments. Call domainStatus again without it.`);
+  assert.equal(status(listWith(renamed)).inputSchema.properties.domain, undefined);
 });
 
 console.log(`\n${passed} passed`);

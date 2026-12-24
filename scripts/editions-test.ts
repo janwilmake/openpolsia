@@ -31,7 +31,7 @@ const workingFor = (ids: EditionId[]) => [...accountTools(ids.includes("chatgpt"
 // As mcp.ts tools/list makes it
 const listFor = (ids: EditionId[]): EditionTool[] => {
   const e = editionsOf(ids);
-  return listedTools(workingFor(ids), (tool, args) => !e.hides(tool, args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
+  return listedTools(workingFor(ids), (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
 };
 const ORIGIN = "https://firmkit.ai";
 const DIR: EditionId[] = ["claude-directory", "claude"];
