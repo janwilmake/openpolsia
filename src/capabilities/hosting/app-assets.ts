@@ -138,7 +138,9 @@ export interface AssetsBinding extends AssetsSetting {
   filesId: string;
   /** The paths it may serve */
   paths: string[];
-  /** A 304 for a request that has the file's ETag (ASSETS_304_MIN_RUNTIME) */
+  /** A 304 for a request that has the file's ETag. Every kept runtime
+   *  (r41 and on) gets it; it stays a field as it is part of the loader id
+   *  (sandboxShapeParts) */
   notModified?: true;
 }
 
@@ -205,7 +207,7 @@ export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
       remember(key, content);
     }
     // As Cloudflare's binding: the file's ETag, a 304 when the request has
-    // it (from r41 on: before, an app may take only ok answers as files);
+    // it (every kept runtime takes it: r41 and on);
     // the cache in front may keep it a minute, the browser not
     const bytes = isBase64Title(file) ? imageBytes(content) : null;
     const tag = status === 200 ? await fileTag(bytes || content, (bytes ? "img\u0000" : "") + p.filesId + "\u0000" + file) : undefined;

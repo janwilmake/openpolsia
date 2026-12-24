@@ -122,14 +122,8 @@ second per queue with up to 250 consumers. So a queue spreads:
    size limits; its dead letters go through the same send path to the
    dead-letter queue's shards. Logs name the shard: `queue jobs (shard 3):
    ...`; `batch.queue` stays the queue's name.
-6. Shards are runtime r20: a version deployed before stays one object
-   until it is deployed again or upgraded (opadmin.sh runtime-upgrade).
-   An older runtime delivers only shard 0, so promoteApp and rollbackApp
-   refuse to put a version on r19 or before live while a live queue
-   spreads over more than one object (its width above 1, or changed in
-   the last 10 s while producers may still use the old one) or any live
-   shard past the first holds messages; every shard is checked and the
-   refusal names them (deployApp always gives the current runtime).
+6. Shards are runtime r20. Every runtime before it is retired: its
+   versions run on the current one, so every app has shards.
 7. Deleting the app deletes every shard (they are the app's objects in
    `app_object`, swept like any other). Backlog per shard: queryAppDb
    className `__Queue`, objectName `jobs`, `jobs#1`, ...; the width:

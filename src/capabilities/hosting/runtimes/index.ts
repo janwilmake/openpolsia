@@ -42,29 +42,9 @@ export interface RuntimeRegistry {
 }
 
 // BEGIN FROZEN (scripts/runtime-freeze.mjs writes this block)
-import * as r34 from "./r34.js";
-import * as r35 from "./r35.js";
-import * as r36 from "./r36.js";
-import * as r37 from "./r37.js";
-import * as r38 from "./r38.js";
-import * as r39 from "./r39.js";
-import * as r40 from "./r40.js";
-import * as r41 from "./r41.js";
-import * as r42 from "./r42.js";
-import * as r43 from "./r43.js";
 import * as r44 from "./r44.js";
-export const FROZEN: Record<string, RuntimeBuild> = { r34, r35, r36, r37, r38, r39, r40, r41, r42, r43, r44 };
+export const FROZEN: Record<string, RuntimeBuild> = { r44 };
 export const FROZEN_SHA256: Record<string, string> = {
-  r34: "b0516b7cab660efbb7e2644c7675b099cfa9985b045269fd3ad6f59c9bc415b4",
-  r35: "69c435fd4561de83d748f3c224c3757fe17ee0e53bcca517a29ee3e905a7dc14",
-  r36: "e58e3d19b869b7ac040326bdbdece6fb4188bc4c3c3b4fb3d6ce2fdfec764f85",
-  r37: "df035674e1d6efc729885283ca67ccc09cfc0995d4a0916169b0bd5c536d0453",
-  r38: "c2b7a45931a89fd199c13ef14419cc0cde45397edf1183c8b57df197d68c9f8c",
-  r39: "76dba508188524194f5d837f8dc1a3c5e6e36abbeb773a8bbf8f263f96e54b3d",
-  r40: "9da5604e3dfe40e57546c7228c4ef12b9755f59704d4a6e19d1841a307728a4a",
-  r41: "800c29eaf0a3a160fa49d003835ff3403fa1ff1449a1748e124b39e5adf4e63a",
-  r42: "3fd9fbd4aa2860746c55a6b43002108bc16c7753a41472f805e4900a4bb34254",
-  r43: "b5d6b3b6077bd79a96dae41c514f82df5ab6cab82f01acbc21e2180da243eedb",
   r44: "3d0805d18f6f0cdea5cd04822f689822bf6279e1aada74064ad6ce1f53f9d8f3"
 };
 // END FROZEN
@@ -76,8 +56,7 @@ export const BASELINE_RUNTIME = runtimeOrder(Object.keys(FROZEN))[0];
 /** A runtime marked insecure: every version on it runs on the current
  *  runtime from the next platform deploy (one log line per company when its
  *  rows move). Add the reason, e.g. r17: "the query rollback can be skipped". */
-const ROLLBACK = "an app could schedule a rollback of its object (r44 blocks it)";
-export const INSECURE_RUNTIMES: Record<string, string> = { r34: ROLLBACK, r35: ROLLBACK, r36: ROLLBACK, r37: ROLLBACK, r38: ROLLBACK, r39: ROLLBACK, r40: ROLLBACK, r41: ROLLBACK, r42: ROLLBACK, r43: ROLLBACK };
+export const INSECURE_RUNTIMES: Record<string, string> = {};
 
 /** Set by the production build only (wrangler.json, env prod): app-runtime.ts
  *  isn't in it, as the frozen files have all it needs. Both deploys refuse
