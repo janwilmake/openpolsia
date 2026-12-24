@@ -52,6 +52,8 @@ import { CompanyDO } from "../src/platform/company-do";
 import { ADD_TO_CLAUDE_URL, accountPageHTML, dashboardHTML, movedNotice } from "../src/platform/pages/account-pages";
 import { domainSalesPageHTML } from "../src/capabilities/domains/pages/domain-sales-page";
 import { billingMessageHTML } from "../src/capabilities/payments/pages/billing";
+import { accountNav } from "../src/platform/pages/account-nav";
+import { brandOfHost } from "../src/platform/brand";
 import { handleInboundMail, type InboundMail } from "../src/capabilities/email/inbound-mail";
 import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/platform/signup-source";
 import { createCard } from "../src/platform/cards";
@@ -282,6 +284,23 @@ await test("the menu on every signed-in page: the brand to /dashboard, Companies
     assert.ok(menu.includes('<span class="opn-em" title="founder@example.com">founder@example.com</span>'), path);
     assert.ok(/<div class="opn-dd">[\s\S]*>Account<\/a><form method="post" action="\/sign-out"><button type="submit">Log out<\/button><\/form><\/div><\/details>/.test(menu), path);
     assert.ok(!menu.includes("<script") && !menu.includes("onclick"), `${path}: no script in the menu`);
+  }
+});
+
+await test("the same menu on /dashboard, a company's page and /account: picture, name, email, items and bell, as accountNav makes it for the signed-in founder (only the page marked differs; /billing's: finances-test.ts)", async () => {
+  const before = main.prepare(`SELECT image FROM "user" WHERE id = 'u1'`).get() as { image: string | null };
+  main.prepare(`UPDATE "user" SET image = 'https://lh3.googleusercontent.com/a/fake-menu=s96-c' WHERE id = 'u1'`).run();
+  try {
+    const pic = "https://lh3.googleusercontent.com/a/fake-menu=s96-c";
+    const want = accountNav({ email: "founder@example.com", me: { name: "Ada <b>Founder</b>", image: pic }, brand: brandOfHost(new URL(ORIGIN).hostname), approvals: 0 });
+    assert.ok(want.includes(`<img class="av" src="${pic}"`), want);
+    for (const path of ["/dashboard", "/dashboard/c1", "/account"]) {
+      const p = await page(path);
+      assert.equal(p.status, 200, path);
+      assert.equal(menuOf(p.html).replace(/ aria-current="page"/g, ""), want, path);
+    }
+  } finally {
+    main.prepare(`UPDATE "user" SET image = ? WHERE id = 'u1'`).run(before?.image ?? null);
   }
 });
 

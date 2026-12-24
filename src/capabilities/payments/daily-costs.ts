@@ -1,4 +1,4 @@
-// The billing page's two daily charts (pages/daily-chart.ts). "Paid per
+// The billing page's two daily charts (pages/daily-chart.ts). "Cost per
 // day": what the account
 // paid each UTC day this month, per company, from the same rows as "Spent
 // this month" (agent-spend.ts SPENT: the wallet's spend kinds, what came
@@ -9,9 +9,14 @@
 // is the month so far minus what was booked before: late corrections, the
 // free part).
 // "Sales per day": the owner's companies' live sales (stripe_charge, as
-// the Sales of finances.ts salesOf), per day of the charge, a chart per
-// currency; refunds and lost disputes as a part (on the charge's day: when
-// they happened is not stored). A company has one color in both charts.
+// the Sales of finances.ts salesOf), per day of the charge, one chart in
+// USD: other currencies at today's ECB reference rate (ads/ads-fx.ts, the
+// one exchange rate source; a currency without a rate is left out and
+// named); refunds and lost disputes as a part (on the charge's day: when
+// they happened is not stored). Its 8 colors go to the companies that sold
+// most; a company in both charts has one color in both, one only in sales
+// a color no company in Cost per day has, while there is one (8 hues, the
+// palette's: past them a color of a company not in this chart).
 // A wallet row sits on its `day` (usage and phone: the day it was booked
 // for, the reconcile books through yesterday) when that is in this month,
 // else on the day it was booked (created_at): a last month's usage booked
@@ -20,6 +25,8 @@ import { CARD_SPEND_WHERE, spentCentsOf } from "./agent-spend";
 import { SPEND_KINDS_SQL, WALLET_SPEND_WHERE } from "../../platform/pricing";
 import { LIVE_SALES_SQL } from "./finances";
 import { USAGE_METRICS, dayOf, monthOf, type UsageMetric } from "../../platform/usage";
+import { usdPerUnit } from "../ads/ads-fx";
+import { decimalsOf } from "./money";
 
 /** Colors in the palette; past them companies are "Other". */
 export const CHART_SERIES = 8;
@@ -56,7 +63,7 @@ export interface DayChart {
   series: { id: string | null; name: string; amount: number; count?: number; color: number | null; lines: PaidLine[] }[];
   /** Per day: a cell per series, in series order */
   cells: Record<string, DailyCell[]>;
-  /** The month so far (Paid per day: "Spent this month") */
+  /** The month so far (Cost per day: "Spent this month") */
   total: number;
   /** Any app usage this month: today's comes tomorrow */
   usage?: boolean;
@@ -70,8 +77,12 @@ export interface DailyCharts {
   /** Only this company's (its page) */
   companyId: string | null;
   paid: DayChart | null;
-  /** One per currency, the largest first */
-  sales: DayChart[];
+  /** In USD (currency null), every currency converted; null: no sales */
+  sales: DayChart | null;
+  /** The rates the sales were converted at (USD per unit), other currencies only */
+  rates: { currency: string; usdPer: number }[];
+  /** Currencies sold in without a rate now: not in the sales chart */
+  unconverted: string[];
 }
 
 interface Row {
@@ -171,9 +182,11 @@ const toLines = (acc: Acc, scale: number): PaidLine[] =>
       return { label: g.n ? `${g.n} ${g.n === 1 ? "sale" : "sales"}` : label, amount: g.amount / scale, ...(subs.length ? { subs } : {}), ...(g.used.size && subs.length ? { measured: true } : {}) };
     });
 
-/** A month's chart from its parts. colors: the slots companies have
- *  already (the paid chart's, for sales); the rest take the free slots,
- *  the dearest first; past the palette "Other". */
+/** A month's chart from its parts: the CHART_SERIES largest companies a
+ *  color each, the rest "Other". colors: the slots companies have already
+ *  (the paid chart's, for sales): such a company keeps its own; one
+ *  without takes a slot none of them has, the largest first, and when
+ *  none is left one of a company not in this chart. */
 function chartOf(entries: Entry[], o: { now: number; currency: string | null; scale: number; colors?: Map<string, number>; used?: Map<string, Map<string, Record<string, number>>> }): DayChart {
   const month = monthOf(o.now);
   const names = new Map<string, string>();
@@ -183,12 +196,16 @@ function chartOf(entries: Entry[], o: { now: number; currency: string | null; sc
     byCompany.set(e.key, (byCompany.get(e.key) || 0) + e.amount);
   }
   const ranked = [...byCompany.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const top = new Set(ranked.slice(0, CHART_SERIES).map(([k]) => k));
   const taken = new Set(o.colors?.values() ?? []);
-  const free = Array.from({ length: CHART_SERIES }, (_, i) => i).filter((i) => !taken.has(i));
+  const slots = Array.from({ length: CHART_SERIES }, (_, i) => i);
+  // Free first; then the slots of companies with a color not in this chart
+  const kept = new Set([...(o.colors ?? [])].filter(([k]) => top.has(k)).map(([, c]) => c));
+  const free = [...slots.filter((i) => !taken.has(i)), ...slots.filter((i) => taken.has(i) && !kept.has(i))];
   const own: [string, number, number][] = [];
   const rest: [string, number][] = [];
   for (const [k, a] of ranked) {
-    const c = o.colors?.get(k) ?? free.shift();
+    const c = top.has(k) ? o.colors?.get(k) ?? free.shift() : undefined;
     if (c === undefined) rest.push([k, a]);
     else own.push([k, a, c]);
   }
@@ -249,7 +266,7 @@ export const chartMonth = (q: string | null, now = Date.now()) => (q && /^\d{4}-
 
 /** A month's charts of the account (or one of its companies): what it
  *  paid, and what its companies sold. */
-export async function dailyChartsOf(db: D1Database, userId: string, o: { now?: number; month?: string; companyId?: string | null; paysFor?: string[] } = {}): Promise<DailyCharts> {
+export async function dailyChartsOf(db: D1Database, userId: string, o: { now?: number; month?: string; companyId?: string | null; paysFor?: string[]; usdPer?: (currency: string) => Promise<number> } = {}): Promise<DailyCharts> {
   const now = o.now ?? Date.now();
   const month = o.month ?? monthOf(now);
   const next = monthStep(month, 1);
@@ -270,22 +287,41 @@ export async function dailyChartsOf(db: D1Database, userId: string, o: { now?: n
   const paid = paidChart((results ?? []).map((r) => ({ ...r, micros: Math.round(Number(r.micros) || 0) })), used, at, month === monthOf(now));
   const colors = new Map<string, number>();
   for (const s of paid?.series ?? []) if (s.id !== null && s.color !== null) colors.set(s.id, s.color);
-  // Sales: a chart per currency
-  const byCurrency = new Map<string, Entry[]>();
+  // Sales: one chart in USD, each currency at its rate (USD per unit)
+  const currencies = [...new Set(sold.map((r) => String(r.currency || "").toLowerCase()))];
+  const rateOf = new Map<string, number | null>(
+    await Promise.all(currencies.map(async (cur): Promise<[string, number | null]> => [cur, cur === "usd" ? 1 : await rateWithin(o.usdPer ?? usdPerUnit, cur)]))
+  );
+  const entries: Entry[] = [];
   for (const r of sold) {
     const cur = String(r.currency || "").toLowerCase();
-    const list = byCurrency.get(cur) ?? [];
-    byCurrency.set(cur, list);
+    const rate = rateOf.get(cur);
+    if (!rate) continue;
+    const usd = (n: number) => ((Number(n) || 0) / 10 ** decimalsOf(cur)) * rate;
     const back = Number(r.back) || 0;
-    list.push({ day: r.day, key: r.company, name: r.name, label: "Sales", n: Number(r.n) || 0, amount: Number(r.amount) || 0, ...(back > 0 ? { sub: "Refunds", subAmount: -back } : { sub: null }) });
+    entries.push({ day: r.day, key: r.company, name: r.name, label: "Sales", n: Number(r.n) || 0, amount: usd(r.amount), ...(back > 0 ? { sub: "Refunds", subAmount: -usd(back) } : { sub: null }) });
   }
-  const sales = [...byCurrency.entries()].map(([cur, list]) => ({ ...chartOf(list, { now: at, currency: cur, scale: 1, colors }), today: dayOf(now) })).filter((c) => c.total > 0);
-  sales.sort((a, b) => b.total - a.total);
+  const chart = entries.length ? { ...chartOf(entries, { now: at, currency: null, scale: 1, colors }), today: dayOf(now) } : null;
+  const sales = chart && chart.total > 0 ? chart : null;
+  const rates = currencies.filter((c) => c !== "usd" && rateOf.get(c)).sort().map((c) => ({ currency: c, usdPer: rateOf.get(c)! }));
+  const unconverted = currencies.filter((c) => !rateOf.get(c)).sort();
   const from = first?.m ? first.m.slice(0, 7) : month;
-  return { month, prev: month > from ? monthStep(month, -1) : null, next: month < monthOf(now) ? next : null, companyId, paid, sales };
+  return { month, prev: month > from ? monthStep(month, -1) : null, next: month < monthOf(now) ? next : null, companyId, paid, sales, rates, unconverted };
 }
 
-/** "Paid per day": the rows of "Spent this month". null: nothing paid. */
+/** A rate (USD per unit), or null: none, or none within a few seconds (the page doesn't wait on the ECB) */
+async function rateWithin(usdPer: (currency: string) => Promise<number>, currency: string): Promise<number | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), 4000)));
+  try {
+    const r = await Promise.race([usdPer(currency.toUpperCase()).catch(() => null), late]);
+    return r && r > 0 && Number.isFinite(r) ? r : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** "Cost per day": the rows of "Spent this month". null: nothing paid. */
 function paidChart(rows: Row[], used: { company: string; day: string; items: string }[], at: number, current: boolean): DayChart | null {
   if (!rows.length) return null;
   // The total exactly as SPENT counts it
