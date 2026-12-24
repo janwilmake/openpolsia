@@ -6,7 +6,8 @@ import type { CompanyApps } from "../capabilities/hosting/apps";
 import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
 import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { copyAppFilesPage } from "../capabilities/files/files-cron";
-import { copyDocFilesPage, trashFolder } from "../capabilities/files/doc-files";
+import { copyCompanyFilesPage, copyDocFilesPage, filesPrefix, trashFolder } from "../capabilities/files/doc-files";
+import { companyLeft, companySecretsIn, companySecretsOut, docsIn, docsOut, moveInState, saveMoveIn, type MovedDoc } from "./company-move-steps";
 import { MoveInSteps, MoveOutSteps, moveUsageReport } from "../capabilities/hosting/app-move-steps";
 import { copyBeat } from "../capabilities/hosting/app-move-copy";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
@@ -221,6 +222,51 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
       }
       return read({ ok: true, errors });
     }
+    // A whole company (company-move-steps.ts; mcp-move-company.ts): what
+    // is left in the old one (with its stored files, counted), its
+    // documents and company secrets, its files; how far a move into this one got
+    case "companyLeft": {
+      const left = companyLeft(apps.moveOut.p.sql);
+      let files = 0;
+      let fileBytes = 0;
+      let cursor: string | undefined;
+      let more = false;
+      for (let i = 0; d.env.FILES && i < 20; i++) {
+        const l = await d.env.FILES.list({ prefix: filesPrefix(d.companyId), limit: 1000, ...(cursor ? { cursor } : {}) });
+        for (const o of l.objects) {
+          files++;
+          fileBytes += o.size;
+        }
+        more = l.truncated;
+        if (!l.truncated) break;
+        cursor = (l as { cursor?: string }).cursor;
+      }
+      return read({ ...left, files, fileBytes, ...(more ? { filesMore: true } : {}) });
+    }
+    case "docsOut":
+      return read(docsOut(apps.moveOut.p.sql, a.cursor ? s(a.cursor) : null));
+    case "docsIn": {
+      const r = docsIn(apps.moveIn.p.sql, (Array.isArray(a.docs) ? a.docs : []) as MovedDoc[]);
+      saveMoveIn(apps.moveIn.p.sql, s(a.from), { docsCursor: a.cursor ? s(a.cursor) : null, docsDone: !a.cursor });
+      return wrote(r);
+    }
+    case "companySecretsOut": {
+      const secret = apps.moveOut.p.authSecret();
+      if (!secret) return read({ error: "Secrets aren't available right now." });
+      return read(await companySecretsOut(apps.moveOut.p.sql, secret, d.companyId, s(a.to)));
+    }
+    case "companySecretsIn": {
+      const secret = apps.moveIn.p.authSecret();
+      if (!secret) return read({ error: "Secrets aren't available right now." });
+      return wrote(await companySecretsIn(apps.moveIn.p.sql, secret, d.companyId, Array.isArray(a.sealed) ? a.sealed : []));
+    }
+    case "companyFilesPage": {
+      const r = await copyCompanyFilesPage(d.env, { from: s(a.from), to: d.companyId, cursor: a.cursor ? s(a.cursor) : null, ...(Number(a.limit) > 0 ? { limit: Number(a.limit) } : {}) });
+      saveMoveIn(apps.moveIn.p.sql, s(a.from), { filesCursor: r.cursor, filesDone: !r.cursor });
+      return read(r);
+    }
+    case "companyMoveIn":
+      return read(a.restart === true ? saveMoveIn(apps.moveIn.p.sql, s(a.from), { restart: true }) : moveInState(apps.moveIn.p.sql, s(a.from)));
     // A repo (repos.ts)
     case "repoSource":
       return read(await repoMoveSource(await d.repoCtx(), s(a.name)));

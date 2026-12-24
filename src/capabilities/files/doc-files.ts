@@ -757,3 +757,39 @@ export async function copyDocFilesPage(
   }
   return { copied, bytes, cursor: list.truncated ? ((list as { cursor?: string }).cursor ?? null) : null };
 }
+
+/** One page of all of a company's files (<companyId>/files/, every kind:
+ *  what is left after its apps moved) to another company, a whole
+ *  company's move (mcp-move-company.ts). Get, then put: each in its own
+ *  company's bucket (region-files.ts), so into an EU company's in the EU.
+ *  A file there already is never replaced: the same bytes (etag) count as
+ *  already there, other bytes as the new company's own (conflicts). */
+export async function copyCompanyFilesPage(
+  env: DocFilesEnv,
+  o: { from: string; to: string; cursor?: string | null; limit?: number }
+): Promise<{ copied: number; bytes: number; already: number; conflicts: string[]; cursor: string | null }> {
+  const out = { copied: 0, bytes: 0, already: 0, conflicts: [] as string[], cursor: null as string | null };
+  if (!env.FILES) return out;
+  const fromPrefix = filesPrefix(o.from);
+  const toPrefix = filesPrefix(o.to);
+  const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { cursor: o.cursor } : {}) });
+  const index = fileIndex(env, o.to);
+  for (const head of list.objects) {
+    const path = head.key.slice(fromPrefix.length);
+    const key = toPrefix + path;
+    const there = await env.FILES.head(key);
+    if (there) {
+      if (there.etag === head.etag && there.size === head.size) out.already++;
+      else out.conflicts.push(path);
+      continue;
+    }
+    const obj = await env.FILES.get(head.key);
+    if (!obj) continue;
+    await env.FILES.put(key, obj.body, { httpMetadata: obj.httpMetadata, ...(obj.customMetadata ? { customMetadata: obj.customMetadata } : {}) });
+    await index.put([{ key, size: obj.size, ver: [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("") }]);
+    out.copied++;
+    out.bytes += obj.size;
+  }
+  out.cursor = list.truncated ? ((list as { cursor?: string }).cursor ?? null) : null;
+  return out;
+}

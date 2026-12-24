@@ -63,6 +63,13 @@ import { fanOutEvent, handleConnectWebhook, newApiKey, registerKey, resolveKey, 
 import { seal } from "../src/platform/secrets";
 import { oldRuntimeFtsHint } from "../src/capabilities/hosting/runtime-api";
 import { fileObjects, withFileIndex } from "./file-index-fakes";
+import { COMPANY_MOVE_LIMITS } from "../src/mcp/mcp-move-company";
+import { DOCS_PAGE } from "../src/platform/company-move-steps";
+import { DOC_REV_SQL } from "../src/platform/doc-store";
+import { regionEnv } from "../src/platform/region-files";
+import { resetCompanyRegions } from "../src/platform/company-region";
+import { sealName } from "../src/mcp/routine-triggers";
+import { open as openSealed } from "../src/platform/secrets";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 // No wait for the edge's host cache after a domain switch here
@@ -3336,6 +3343,230 @@ await smallJobTest("a background move calls neither company DO back from an obje
   for (const [k, b] of Object.entries(sizes)) if (b > 0) assert.ok(there[k] > 0, `${k}: ${b} here, ${there[k]} there`);
   const { job: end } = await runJob(w);
   assert.equal(end.status, "done", end.last_error);
+});
+
+// ---------- A whole company (kind "company", mcp-move-company.ts) ----------
+
+/** kind "company" as the founder (or another user), with the team's invites recorded */
+async function moveCompany(w: ReturnType<typeof world>, a: Record<string, unknown>, userId = "u1") {
+  const invites: Record<string, unknown>[] = [];
+  const invite = async (x: Record<string, unknown>) => {
+    invites.push(x);
+    // As the members tool: an open invite in the new company
+    w.db.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'u1', ?, ?)`).run(`inv_${invites.length}_${Date.now()}`, `h${Math.random()}`, String(x.company), String(x.email), String(x.role), new Date().toISOString(), Date.now() + 86400_000);
+    return { content: [{ type: "text" as const, text: JSON.stringify({ invited: x.email, role: x.role, emailed: true }) }] };
+  };
+  const r = await runMoveTool(w.env, { grant: { id: "g1", user_id: userId, client_name: "Claude Code", client_id: "c" }, origin: "https://openpolsia.com" } as any, { kind: "company", name: "acme", from: "acme", to: "beta", ...a }, { invite });
+  const text = (r as any).content[0].text as string;
+  return { error: !!r.isError, body: JSON.parse(text), text, invites };
+}
+/** What a dry run must leave as it was: D1's rows and both companies' tables */
+function snapshot(w: ReturnType<typeof world>) {
+  const tables = (w.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).all() as any[]).map((r) => String(r.name));
+  const d1 = Object.fromEntries(tables.map((t) => [t, (w.db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get() as any).n]));
+  const objects = Object.fromEntries(
+    Object.entries(w.companies).map(([id, c]) => [id, [...c.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'")].map((r: any) => `${r.name}:${([...c.sql.exec(`SELECT COUNT(*) AS n FROM "${r.name}"`)][0] as any).n}`).join(",")])
+  );
+  return JSON.stringify({ d1, objects, r2: [...w.r2.objects.keys()].sort() });
+}
+
+await test('kind "company" dryRun: the plan, in order (each app withDomains as needed, the phone with its app, the domains bought here, the repo, then kind "company"), with each step\'s blockers; nothing changes', async () => {
+  const w = world();
+  try {
+    const now = new Date().toISOString();
+    await notesApp(w);
+    await staticSite(w, "c1", "acme");
+    w.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('shop.acme-shop.example', 'c1', 'notes', 'production', 'active', 't', 'cf_1', ?, ?)`).run(now, now);
+    const reg = w.db.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES (?, ?, 'c1', 'u1', 1, 'registered', 1000, 1000, 1300, '{}', ?, ?, ?)`);
+    reg.run("dr_1", "acme-shop.example", now, now, now);
+    reg.run("dr_2", "acme-mail.example", now, now, now);
+    w.db.prepare(`INSERT INTO mail_domain (company_id, domain, status, created_at) VALUES ('c1', 'acme-mail.example', 'verified', ?)`).run(now);
+    w.db.prepare(`INSERT INTO company_repo (company_id, name) VALUES ('c1', 'notes-repo')`).run();
+    w.stubs.set("repoSource", () => ({ error: "the repo stub" }));
+    w.db.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, status, created_at, updated_at) VALUES ('c1', 'u1', 'AC1', 'active', ?, ?)`).run(now, now);
+    w.db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN1', 'c1', '+14155550123', 'US', 'local', 'site', 1, ?, ?, ?)`).run(now, now, now);
+    w.companies.c1.write("plans/q1.md", "# Q1");
+    // (An app's own dry run sets up the target's bookkeeping once: its usage
+    // settings, the files' total. After it, the plan changes nothing at all)
+    assert.equal((await w.move({ name: "notes", withDomains: true, dryRun: true })).error, false);
+    const before = snapshot(w);
+    const dry = await moveCompany(w, { dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(snapshot(w), before, "a dry run changes nothing");
+    assert.deepEqual(
+      dry.body.steps.map((s: any) => s.args),
+      [
+        { kind: "app", name: "notes", from: "acme", to: "beta", withDomains: true },
+        { kind: "phone", name: "phone", from: "acme", to: "beta" },
+        { kind: "domain", name: "acme-mail.example", from: "acme", to: "beta" },
+        { kind: "domain", name: "acme-shop.example", from: "acme", to: "beta" },
+        { kind: "repo", name: "notes-repo", from: "acme", to: "beta" },
+        { kind: "company", name: "acme", from: "acme", to: "beta" }
+      ]
+    );
+    const [app, phone, mail, shop, repo] = dry.body.steps;
+    assert.equal(app.blockers, undefined, JSON.stringify(app));
+    assert.match(mail.blockers.join(" "), /email runs on acme-mail\.example.*setupEmail removeDomain in acme.*then this step, then setupEmail domain in beta/);
+    assert.match(shop.note, /shop\.acme-shop\.example\) move with their apps first/);
+    assert.equal(shop.blockers, undefined);
+    assert.match(repo.blockers[0], /the repo stub/);
+    assert.match(phone.what, /\+14155550123.*with the app site/);
+    assert.equal(dry.body.blocked, true);
+    assert.match(dry.body.carries.documents, /outside the apps' folders/);
+    assert.match(dry.body.carries.secrets, /API_KEY/);
+    assert.ok(dry.body.stays.some((x: string) => /social accounts/.test(x)) && dry.body.stays.some((x: string) => /newsletter/.test(x)));
+    assert.match(dry.body.afterwards.join(" "), /deleteCompany \{company: "acme"\}.*updateCompany \{company: "beta", slug: "acme"\}/);
+    assert.ok(!dry.text.includes(SECRET_VALUE));
+    // Without dryRun: refused while apps, domains, the repo and the phone are there, with the steps
+    const run = await moveCompany(w, {});
+    assert.equal(run.error, true);
+    assert.match(run.body.error, /still has what moves by its own call/);
+    assert.deepEqual(run.body.steps.map((s: any) => s.args.kind), ["app", "phone", "domain", "domain", "repo"]);
+    assert.equal(snapshot(w), before, "refused: nothing changed");
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test('kind "company": the owner of both only, the source by name, no other kind\'s arguments; not at deleteCompany\'s move', async () => {
+  const w = world();
+  try {
+    const now = new Date().toISOString();
+    // Bob is an admin of acme and owns other
+    w.db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`).run(now);
+    assert.match((await moveCompany(w, { to: "other", dryRun: true }, "u2")).body.error, /Only between companies the founder owns: they are an admin of Acme/);
+    assert.match((await moveCompany(w, { name: "beta", dryRun: true })).body.error, /name: the company that moves, the same as from \("acme"\)/);
+    assert.match((await moveCompany(w, { withDomains: true, dryRun: true })).body.error, /withDomains isn't for kind "company"/);
+    assert.match((await moveCompany(w, { to: "acme", dryRun: true })).body.error, /same company/);
+    const auto = await runMoveTool(w.env, { grant: { id: "g", user_id: "u1", client_name: "x", client_id: "claude-auto-connect" }, origin: "https://openpolsia.com" } as any, { kind: "company", name: "acme", from: "acme", to: "beta", dryRun: true });
+    assert.ok(auto.isError);
+    const del = await runMoveTool(w.env, { grant: { id: "g", user_id: "u1", client_name: "x" }, origin: "https://openpolsia.com" } as any, { kind: "company", name: "acme", from: "acme", to: "beta" }, { onlyRegistration: true });
+    assert.match((del as any).content[0].text, /founder's own call/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test('kind "company": documents (revisions, source marks, skills) and stored files into an EU company\'s bucket, secrets without their values, settings where the target has none, the team invited again; a cut-off call goes on; again: nothing doubled, the target\'s own kept', async () => {
+  const w = world();
+  const pages = { ...DOCS_PAGE };
+  const limits = { ...COMPANY_MOVE_LIMITS };
+  try {
+    resetCompanyRegions();
+    const now = new Date().toISOString();
+    w.db.prepare(`UPDATE "company" SET region = 'eu' WHERE id = 'c2'`).run();
+    // Files by region, as regionEnv routes them (region-files.ts)
+    const eu = memoryR2();
+    const routed = regionEnv({ DB: w.d1, FILES: w.r2, FILES_EU: eu } as any).FILES;
+    for (const c of Object.values(w.companies)) c.workerEnv.FILES = routed;
+    const { c1, c2 } = w.companies;
+    for (const c of [c1, c2]) c.sql.exec(DOC_REV_SQL);
+    c1.write("FIRM.md", "# Acme v1");
+    c1.sql.exec("UPDATE document SET content = '# Acme v2' WHERE title = 'FIRM.md'");
+    c1.sql.exec("UPDATE document SET content = '# Acme v3' WHERE title = 'FIRM.md'");
+    c1.write("research/market.md", "from the web");
+    const marked = ([...c1.sql.exec("SELECT id FROM document WHERE title = 'research/market.md'")][0] as any).id;
+    c1.sql.exec("INSERT INTO document_source (id, host, saved_at) VALUES (?, 'example.org', ?)", marked, now);
+    c1.write("skills/pricing/SKILL.md", "---\nname: pricing\ndescription: Our prices\n---\nHow we price.");
+    c1.write("notes.md", "acme's notes");
+    c1.write("apps/old/readme.md", "a folder without an app");
+    c2.write("notes.md", "beta's own notes");
+    await w.r2.put("c1/files/img/logo.png", "png bytes");
+    await w.r2.put("c1/files/docs/deck.pdf", "pdf bytes");
+    assert.ok(!("error" in (await saveSecret(c1.sql, "test-auth-secret", "c1", { name: "API_KEY", value: SECRET_VALUE }))));
+    assert.ok(!("error" in (await saveSecret(c1.sql, "test-auth-secret", "c1", { name: "SHARED", value: "same-value-123" }))));
+    assert.ok(!("error" in (await saveSecret(c2.sql, "test-auth-secret", "c2", { name: "SHARED", value: "beta-own-value" }))));
+    w.db.prepare(`INSERT INTO company_identity (company_id, name, street, city, postal_code, country, updated_by, updated_at) VALUES ('c1', 'Ada', 'Main 1', 'Utrecht', '3511', 'NL', 'page', ?)`).run(now);
+    w.db.prepare(`INSERT INTO company_dpa (company_id, legal_name, reg_no, address, dpa_version, accepted_by, accepted_at, via) VALUES ('c1', 'Acme BV', '123', 'Main 1', '2026-12-01', 'u1', '2026-12-02T00:00:00Z', 'page')`).run();
+    w.db.prepare(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c1', 'u1', 4200, ?)`).run(now);
+    w.db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', 'signup', 'trig_1', ?, ?, ?)`).run(await seal("test-auth-secret", "c1", sealName("signup"), "routine-token-xyz"), now, now);
+    w.db.prepare(`UPDATE "company" SET context_stage = 'first customers' WHERE id = 'c1'`).run();
+    w.db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', ?)`).run(now);
+
+    // A call that stops after one page of documents
+    DOCS_PAGE.rows = 1;
+    COMPANY_MOVE_LIMITS.steps = 2;
+    const first = await moveCompany(w, {});
+    assert.equal(first.error, false, first.text);
+    assert.equal(first.body.done, false);
+    assert.equal(first.body.documents.copied, 1);
+    assert.equal(first.body.documents.more, true);
+    assert.equal(first.invites.length, 0, "the team once the rest is there");
+    assert.match(first.body.next, /the same call again goes on/);
+    // The same call again goes on, to the end
+    COMPANY_MOVE_LIMITS.steps = 300;
+    const second = await moveCompany(w, {});
+    assert.equal(second.error, false, second.text);
+    assert.equal(second.body.done, true, second.text);
+    assert.equal(first.body.documents.copied + second.body.documents.copied, 4, "every document but beta's own notes.md");
+    assert.deepEqual(second.body.documents.conflicts, ["notes.md"]);
+    // Documents: the same id, revision and source mark
+    const doc = (c: typeof c1, title: string) => [...c.sql.exec("SELECT d.id, d.content, r.rev, s.host FROM document d LEFT JOIN document_rev r ON r.id = d.id LEFT JOIN document_source s ON s.id = d.id WHERE d.title = ?", title)].map((r: any) => ({ ...r }));
+    const strip = (l: any[]) => l.map(({ id: _, ...r }) => r);
+    assert.deepEqual(strip(doc(c2, "FIRM.md")), strip(doc(c1, "FIRM.md")));
+    // Its id, unless the target's own document has it (here beta's notes.md: d1): a new one
+    assert.notEqual(doc(c2, "FIRM.md")[0].id, "d1");
+    assert.equal(doc(c2, "research/market.md")[0].id, doc(c1, "research/market.md")[0].id);
+    assert.equal(doc(c2, "FIRM.md")[0].rev, 3, "its revision number");
+    assert.equal(doc(c2, "research/market.md")[0].host, "example.org", "untrusted stays untrusted");
+    assert.equal(doc(c2, "skills/pricing/SKILL.md").length, 1);
+    assert.equal(doc(c2, "apps/old/readme.md").length, 1);
+    assert.equal(doc(c2, "notes.md")[0].content, "beta's own notes", "the target's own kept");
+    // Files: into the EU bucket, none in the default one
+    assert.deepEqual([...eu.objects.keys()].filter((k) => k.startsWith("c2/")).sort(), ["c2/files/docs/deck.pdf", "c2/files/img/logo.png"]);
+    assert.ok(![...w.r2.objects.keys()].some((k) => k.startsWith("c2/")), [...w.r2.objects.keys()].join(", "));
+    assert.equal(second.body.files.copied, 2);
+    // Secrets: by name only; the target's own value kept
+    assert.deepEqual(first.body.secrets.added, ["API_KEY"], "secrets in the first call");
+    assert.deepEqual(second.body.secrets.already, ["API_KEY"]);
+    assert.deepEqual(second.body.secrets.kept, ["SHARED"]);
+    for (const t of [first.text, second.text]) assert.ok(!t.includes(SECRET_VALUE) && !t.includes("same-value-123") && !t.includes("routine-token-xyz"), "no value in an answer");
+    const sec = [...c2.sql.exec("SELECT name, value_enc FROM company_secret ORDER BY name")] as any[];
+    assert.equal(await openSealed("test-auth-secret", "c2", "API_KEY", sec.find((r) => r.name === "API_KEY").value_enc), SECRET_VALUE, "sealed for beta");
+    assert.equal(await openSealed("test-auth-secret", "c2", "SHARED", sec.find((r) => r.name === "SHARED").value_enc), "beta-own-value");
+    // Settings
+    assert.deepEqual(w.q(`SELECT name, city, country, updated_by FROM company_identity WHERE company_id = 'c2'`), [{ name: "Ada", city: "Utrecht", country: "NL", updated_by: "move" }]);
+    assert.deepEqual(w.q(`SELECT legal_name, accepted_by, accepted_at, via FROM company_dpa WHERE company_id = 'c2'`), [{ legal_name: "Acme BV", accepted_by: "u1", accepted_at: "2026-12-02T00:00:00Z", via: "move" }]);
+    assert.equal(w.q(`SELECT cap_cents FROM wallet_company WHERE company_id = 'c2'`)[0].cap_cents, 4200);
+    const trig = w.q(`SELECT trigger_id, token_enc FROM routine_trigger WHERE company_id = 'c2'`)[0];
+    assert.equal(trig.trigger_id, "trig_1");
+    assert.equal(await openSealed("test-auth-secret", "c2", sealName("signup"), trig.token_enc), "routine-token-xyz", "its token sealed for beta");
+    assert.equal(w.q(`SELECT context_stage FROM "company" WHERE id = 'c2'`)[0].context_stage, "first customers");
+    assert.ok(first.body.settings.carried.includes("the DPA accepted"), JSON.stringify(first.body.settings));
+    assert.equal(first.body.settings.carried.length, 5, JSON.stringify(first.body.settings));
+    assert.equal(second.body.settings.already.length, 5, "carried before: not the target's own");
+    // The team: invited again with their role, not added
+    assert.deepEqual(second.invites.map((x) => [x.company, x.email, x.role]), [["c2", "bob@other.example", "member"]]);
+    assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c2'`)[0].n, 0);
+    assert.match(second.body.next, /deleteCompany \{company: "acme"\}/);
+    assert.ok(w.q(`SELECT action, detail FROM company_audit WHERE company_id = 'c2'`).some((r: any) => /^company acme: acme -> beta/.test(r.detail)), "in both companies' activity");
+    // Again: nothing doubled or overwritten
+    DOCS_PAGE.rows = 200;
+    const third = await moveCompany(w, {});
+    assert.equal(third.body.done, true);
+    assert.equal(third.body.documents.copied, 0);
+    assert.equal(third.body.files.copied, 0);
+    assert.equal(third.body.files.already, 2);
+    assert.deepEqual(third.body.secrets.added, []);
+    assert.equal(third.invites.length, 0, "invited already");
+    assert.equal(third.body.team[0].result, "invited already");
+    assert.equal(([...c2.sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'FIRM.md'")][0] as any).n, 1);
+    assert.equal(third.body.settings.kept, undefined);
+    // The target's own setting (another cap there): kept, and said
+    w.db.prepare(`UPDATE wallet_company SET cap_cents = 100 WHERE company_id = 'c2'`).run();
+    const own = await moveCompany(w, {});
+    assert.deepEqual(own.body.settings.kept, ["the wallet cap: beta's own"]);
+    assert.equal(w.q(`SELECT cap_cents FROM wallet_company WHERE company_id = 'c2'`)[0].cap_cents, 100);
+    // A document added in the old company since: the next call takes it
+    c1.write("plans/later.md", "later");
+    const fourth = await moveCompany(w, {});
+    assert.equal(fourth.body.documents.copied, 1);
+  } finally {
+    Object.assign(DOCS_PAGE, pages);
+    Object.assign(COMPANY_MOVE_LIMITS, limits);
+    resetCompanyRegions();
+    w.cleanup();
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

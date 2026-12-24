@@ -1,0 +1,15 @@
+# Moving a whole company into a new one
+
+For a founder who wants a company in another place, for example in the EU: a new company, then everything into it, then the old one deleted. Each step is one tool call with exact arguments; no step needs a judgement of yours, only the founder's yes before you start and before the delete.
+
+1. **The new company.** `createCompany` with the founder's name for it and `region: "eu"` (for the EU). Its answer gives its slug: that is `to`. The old company's slug is `from`.
+2. **The plan.** `moveToCompany {kind: "company", name: from, from, to, dryRun: true}`. It changes nothing. It answers:
+   - `steps`: every call to make, in order, each with `args` to send exactly as they are: each app (with withDomains when it has its own domains, withPayments on the last app that uses the old company's own Stripe account), the phone (it takes the app that answers it), each domain bought there (its addresses went with their apps: this moves the registration), each repo, and last `kind: "company"` itself. An app's step has its `background` estimate (minutes).
+   - `blockers` on a step: what stops it now, and how to clear it (for example the company's email on a domain: by hand, in the order it gives). `blocked: true` when any step has one: clear them with the founder, then ask for the plan again.
+   - `carries`: what the last step brings (documents, files, secrets, settings, team), `stays`: what stays with the old company and goes with its delete, `manual`: what to do by hand.
+   Show the founder the plan in a few lines (what moves, what stays, how long) and ask once.
+3. **Run each step** in order, with its `args`. An app moves in the background: send the same args again until its answer says `moved` (or `status: "done"`); `status: "paused"` stopped on an error: the same call goes on. A step that fails says why: stop and tell the founder.
+4. **The rest.** The last step, `moveToCompany {kind: "company", name: from, from, to}`: the company's documents (with their revision numbers), its stored files (into the new company's region), its company secrets (values never shown), its saved identity and postal address, the DPA it accepted, its wallet cap, routine triggers, one-liner, stage and KPIs (each only where the new company has none of its own), and its team invited again with their roles (they accept the invite; an admin waits for the founder's confirm link). Nothing of the new company's own is overwritten: the answer names what was kept. Send it again until `done: true`; a second call goes on where the first stopped. It refuses while an app, a domain bought there, a repo or the phone is still in the old company, and lists those steps.
+5. **Check** the new company: `listApps`, `listFiles`, `listSecrets`, `team`, `domainStatus list`.
+6. **Delete the old company**: `deleteCompany {company: from}`; its first call lists what goes. On the founder's yes in the chat, the second call with its code.
+7. **The old slug**: `updateCompany {company: to, slug: from}`. The new company takes the old company's slug, so its addresses (email, links) stay the same.

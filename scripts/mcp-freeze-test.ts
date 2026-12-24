@@ -26,7 +26,8 @@ import { mcpInstructions, withCompanyArg } from "../src/mcp/mcp";
 import { editionIds, editionsOf, type EditionTool } from "../src/mcp/editions";
 import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS, type McpPath } from "../src/mcp/mcp-paths";
 import { listedTools, resolveCall } from "../src/mcp/tool-surface";
-import { UNRELEASED } from "../src/mcp/unreleased";
+import { UNRELEASED, UNRELEASED_SKILL_FILES } from "../src/mcp/unreleased";
+import { servedSkills } from "../src/mcp/mcp-skills";
 import { forStable, stableEdition, stableHides, stableRefusal, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
 
 let passed = 0;
@@ -217,6 +218,36 @@ await test("a listed tool's action and a renamed argument: out of /mcp's list, a
   assert.equal(renamed.hides(p.name, p.args), false, "not seen by the working tool");
   assert.equal(refused(renamed, "domainStatus", { action: "price", domain: "example.com" }), `Invalid arguments for domainStatus: "domain" is not one of its arguments. Call domainStatus again without it.`);
   assert.equal(status(listWith(renamed)).inputSchema.properties.domain, undefined);
+});
+
+await test('moveToCompany kind "company": out of /mcp\'s and /claude/mcp\'s list, refused there by the listed name and by the working tool (move), as called; only /mcp/latest lists and takes it; its recipe skill file only there', async () => {
+  const working = [...accountTools(false, true, false), ...company].filter((t) => t.name !== "connectUnipile");
+  const args = { kind: "company", name: "acme", from: "acme", to: "acme-eu", dryRun: true };
+  const r = resolveCall("moveToCompany", args, working);
+  assert.equal(r.name, "move");
+  for (const path of [MCP_PATH, CLAUDE_DIRECTORY_PATH] as McpPath[]) {
+    for (const client of Object.keys(CLIENTS) as Client[]) {
+      const e = editionsOf(editionIds(path, CLIENTS[client]));
+      const kinds = listAt(path, client).find((t) => t.name === "moveToCompany")?.inputSchema.properties.kind.enum;
+      if (kinds) assert.ok(!kinds.includes("company") && kinds.includes("phone"), `${path} ${client}: ${kinds}`);
+      assert.equal(e.hides(r.name, r.args), true, `${path} ${client}: by the working tool`);
+      assert.equal(e.hidesListed("moveToCompany", args), true, `${path} ${client}: by the name as called`);
+      assert.equal(e.refusal(ORIGIN, "moveToCompany", args), `Invalid arguments for moveToCompany: kind "company" is not one of its values. Call moveToCompany again with one tools/list gives.`);
+      // (another kind goes through)
+      assert.equal(e.hidesListed("moveToCompany", { ...args, kind: "app" }) || e.hides("move", { ...args, kind: "app" }), false);
+      const files = (await servedSkills(undefined, e)).flatMap((s) => s.files.map((f) => `${s.name}/${f.path}`));
+      for (const f of UNRELEASED_SKILL_FILES) assert.ok(!files.includes(f), `${path} ${client}: ${f} not served`);
+      assert.ok(files.includes("start-my-business/account-and-team.md"));
+    }
+  }
+  const latest = editionsOf(editionIds(MCP_LATEST_PATH, CLIENTS.claude));
+  assert.ok(listAt(MCP_LATEST_PATH, "claude").find((t) => t.name === "moveToCompany")!.inputSchema.properties.kind.enum.includes("company"));
+  assert.equal(latest.hides(r.name, r.args) || latest.hidesListed("moveToCompany", args), false);
+  const files = (await servedSkills(undefined, latest)).flatMap((s) => s.files.map((f) => `${s.name}/${f.path}`));
+  for (const f of UNRELEASED_SKILL_FILES) assert.ok(files.includes(f), `${f} at /mcp/latest`);
+  // No released skill file names an unreleased one
+  const released = (await servedSkills(undefined, editionsOf(editionIds(MCP_PATH, CLIENTS.other)))).flatMap((s) => s.files);
+  for (const f of UNRELEASED_SKILL_FILES) for (const x of released) assert.ok(!x.text.includes(f.split("/").pop()!), `${x.path} names ${f}`);
 });
 
 console.log(`\n${passed} passed`);

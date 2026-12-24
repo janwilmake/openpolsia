@@ -44,8 +44,10 @@ import type { PhoneAppSettings } from "../capabilities/phone/phone-settings";
 import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 import { companyDo } from "../platform/company-region";
+import { runCompanyMove, type Invite } from "./mcp-move-company";
 
-const KINDS = ["domain", "app", "repo", "phone"] as const;
+// "company": a whole company, by a script (mcp-move-company.ts; only at /mcp/latest: unreleased.ts)
+const KINDS = ["domain", "app", "repo", "phone", "company"] as const;
 type Kind = (typeof KINDS)[number];
 
 export const MOVE_TOOL: McpToolDef = {
@@ -138,10 +140,12 @@ export type Mover = Pick<McpState, "origin"> & { grant: Pick<McpState["grant"], 
 /** onlyRegistration (deleteCompany's move, never the tool): a bought domain
  *  without its addresses, email and "*" (domain-manage.ts planDomainMove).
  *  lock: the source's, held by the delete it runs for. */
-export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>, o: { onlyRegistration?: boolean; lock?: CompanyLock } = {}): Promise<McpCallAnswer> {
+export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>, o: { onlyRegistration?: boolean; lock?: CompanyLock; invite?: Invite } = {}): Promise<McpCallAnswer> {
   const userId = state.grant.user_id;
-  if (!KINDS.includes(a.kind)) return fail(`kind: ${KINDS.map((k) => `"${k}"`).join(", ")}`);
+  if (!KINDS.includes(a.kind)) return fail(`kind: ${KINDS.filter((k) => k !== "company").map((k) => `"${k}"`).join(", ")}`);
   const kind = a.kind as Kind;
+  // A whole company: its plan (dryRun), then the rest after each step (never for deleteCompany's move)
+  if (kind === "company") return o.onlyRegistration || o.lock ? fail('kind "company" is the founder\'s own call.') : runCompanyMove(env, state, a, { move: (e, s, x) => runMoveTool(e, s, x), invite: o.invite });
   if (typeof a.name !== "string" || !a.name.trim()) return fail(kind === "domain" ? "name: e.g. example.com or app.example.com" : kind === "phone" ? 'name: one of the company\'s numbers, or "phone"' : `name: the ${kind}'s name`);
   if (typeof a.from !== "string" || !a.from || typeof a.to !== "string" || !a.to) return fail("from and to: the two companies (slug or id; listCompanies)");
   if (a.app !== undefined && kind !== "domain") return fail('app is for kind "domain" only (the app the address goes to).');

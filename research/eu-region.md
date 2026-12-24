@@ -50,6 +50,10 @@ Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_RE
 
 `createCompany` with `region: "eu"` makes the company in the EU wherever the founder is (`euChoiceOpen`, company-place.ts: once `EU_REGION_FROM` has come or for a test founder in `EU_REGION_USERS`, and only where the namespace holds EU objects; else a clear error and nothing is made). A company under another (`parent`) follows the same rule: the choice, else the founder's place, never the parent's region. Without `region`: as before. Not released on `/mcp` yet (src/mcp/unreleased.ts): only `/mcp/latest` lists and takes it, so a script can make EU companies before the stores see the parameter.
 
+## The owner's own move: a new EU company, then everything into it
+
+Instead of moving a company's region in place: `createCompany` region "eu", then `moveToCompany` kind "company" (src/mcp/mcp-move-company.ts, only on `/mcp/latest`): its `dryRun` is the script's plan (each app, domain bought here, repo and the phone, in order, each dry-run), and the call itself copies the rest into the new company (documents with their revision numbers and source marks, stored files get-then-put so they land in the EU bucket, company secrets sealed for it, settings where it has none, the team invited again). Then deleteCompany the old one and updateCompany slug in the new one. The recipe: skills/start-my-business/move-company.md (served only on /mcp/latest).
+
 ## Moving (for step 2)
 
 `region_moving_at` set: every call for the company (objects and files) throws `CompanyMovingError` ("being moved to another region right now. Try again in a minute."), and its object refuses at its next start. Isolates see it within 60 s while D1 answers. A move:
