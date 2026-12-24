@@ -118,6 +118,7 @@ const TESTS = {
   trash: ["trash-test", "delete-retry-test"], // delete-retry-test: failed deletes of a deleted company's app databases and repos kept and retried until done (delete-retry.ts)
   "delete-retry": ["delete-retry-test"], // also in trash
   "tool-search": ["tool-search-test", "tool-surface-test", "editions-test"], // the MCP tools' descriptions: how they open, their length, and whether a search finds the right tool for what founders ask (research/tool-findability.md)
+  "mcp-freeze": ["mcp-freeze-test"], // the freeze (src/mcp/unreleased.ts): /mcp and /claude/mcp serve the tools and instructions of scripts/fixtures/mcp-frozen.json byte for byte, per client; /mcp/latest is /mcp plus exactly the unreleased parts; a call with one is refused at the frozen addresses (OP_FREEZE_UPDATE=1 writes the snapshot, for a release)
   usage: ["usage-test"],
   wallet: ["wallet-test", "pricing-v3-test", "monthly-topup-test", "finances-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links; the monthly top-up, the card bonus, credit lots and expiry; finances-test: /billing's money across companies (recurring, payments, wallet use, sales, the CSV)
   ads: ["ads-test"], // first-party ads: drafts, the card, the wallet reservation and release, Google, Meta and Snapchat faked, the tick, caps, kill switch, currency, Snap sign-in

@@ -1,0 +1,192 @@
+// The freeze: what /mcp and /claude/mcp serve stays what the stores reviewed
+// (src/mcp/unreleased.ts). Their tools/list (every tool as served: name,
+// title, description, inputSchema, annotations, _meta) and their server
+// instructions, per client (ChatGPT, Claude, any other) and per founder
+// state, are compared with scripts/fixtures/mcp-frozen.json, byte for byte.
+// Then /mcp/latest: the same as /mcp plus exactly what unreleased.ts lists.
+//
+// When this fails, a change reached /mcp or /claude/mcp. Not meant: put it in
+// unreleased.ts (it is then only on /mcp/latest). Meant (a release): update
+// the snapshot in the same PR and say so in its body:
+//   OP_FREEZE_UPDATE=1 node scripts/check.mjs mcp-freeze
+// and sync the stores' listings where they need it (the directory's portal:
+// "Sync from server", mcp-claude-directory.ts).
+//
+// As mcp.ts tools/list makes it, with production's switches (TEAM_PAYER on;
+// UNIPILE_CONNECT, MCP_FILES and Claude's auto-connect off) and the
+// company tools as a founder without a company gets them (the same list).
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { accountTools } from "../src/mcp/mcp-account";
+import { appTools } from "../src/mcp/mcp-apps";
+import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
+import { withToolMeta } from "../src/mcp/mcp-tool-meta";
+import { mcpInstructions, withCompanyArg } from "../src/mcp/mcp";
+import { editionIds, editionsOf, type EditionTool } from "../src/mcp/editions";
+import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS, type McpPath } from "../src/mcp/mcp-paths";
+import { listedTools } from "../src/mcp/tool-surface";
+import { UNRELEASED } from "../src/mcp/unreleased";
+import { forStable, stableHides, stableRefusal, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
+
+let passed = 0;
+const test = async (name: string, f: () => unknown) => {
+  await f();
+  passed++;
+  console.log(`ok ${name}`);
+};
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+const FIXTURE = join(ROOT, "scripts/fixtures/mcp-frozen.json");
+const ORIGIN = "https://openpolsia.com";
+const CLIENTS = {
+  other: { client_id: "c1", client_name: "Cursor" },
+  claude: { client_id: "https://claude.ai/oauth/claude-code-client-metadata", client_name: "Claude" },
+  chatgpt: { client_id: "https://chatgpt.com/oauth/client.json", client_name: "ChatGPT" }
+} as const;
+type Client = keyof typeof CLIENTS;
+
+const company = [...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg);
+/** tools/list at an address, for a client */
+function listAt(path: McpPath, client: Client): EditionTool[] {
+  const e = editionsOf(editionIds(path, CLIENTS[client]));
+  const chatgpt = e.ids.includes("chatgpt");
+  const working = [...accountTools(chatgpt, true, false), ...company].filter((t) => e.hasTool(t.name) && t.name !== "connectUnipile");
+  return listedTools(working, (tool, args) => !e.hides(tool, args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
+}
+/** The instructions at an address, for a client, per founder state */
+function instructionsAt(path: McpPath, client: Client): Record<string, string> {
+  const editions = editionIds(path, CLIENTS[client]);
+  const o = { chatgpt: editions.includes("chatgpt"), editions, origin: ORIGIN };
+  const co = { id: "c1", name: "Acme", slug: "acme", role: "owner" as const };
+  return {
+    noCompany: mcpInstructions(null, null, o),
+    company: mcpInstructions(co, null, o),
+    several: mcpInstructions(co, null, { ...o, sessionless: true, choose: true })
+  };
+}
+
+const FROZEN: McpPath[] = [MCP_PATH, CLAUDE_DIRECTORY_PATH];
+type Served = { tools: EditionTool[]; instructions: Record<string, string> };
+// As JSON parses it back (no undefined keys), so the comparison is of what is served
+const served: Record<string, Record<Client, Served>> = JSON.parse(JSON.stringify(Object.fromEntries(FROZEN.map((p) => [p, Object.fromEntries((Object.keys(CLIENTS) as Client[]).map((c) => [c, { instructions: instructionsAt(p, c), tools: listAt(p, c) }]))]))));
+
+/** The snapshot: each different tool and text once (most are the same at
+ *  both addresses and for every client), each address's lists by key */
+function snapshot() {
+  const tools: Record<string, EditionTool> = {};
+  const texts: Record<string, string> = {};
+  const keyIn = <T>(pool: Record<string, T>, name: string, v: T) => {
+    const json = JSON.stringify(v);
+    for (let n = 1; ; n++) {
+      const key = n === 1 ? name : `${name} (${n})`;
+      if (!(key in pool)) return ((pool[key] = v), key);
+      if (JSON.stringify(pool[key]) === json) return key;
+    }
+  };
+  const addresses = Object.fromEntries(
+    FROZEN.map((p) => [p, Object.fromEntries((Object.keys(CLIENTS) as Client[]).map((c) => [c, { tools: served[p][c].tools.map((t) => keyIn(tools, t.name, t)), instructions: Object.fromEntries(Object.entries(served[p][c].instructions).map(([k, v]) => [k, keyIn(texts, k, v)])) }]))])
+  );
+  return { addresses, tools, instructions: texts };
+}
+/** An address's tools and instructions as the snapshot has them */
+const frozenAt = (f: ReturnType<typeof snapshot>, p: string, c: Client): Served | null => {
+  const a = f.addresses?.[p]?.[c];
+  return a ? { tools: a.tools.map((k: string) => f.tools[k]), instructions: Object.fromEntries(Object.entries(a.instructions).map(([k, v]) => [k, f.instructions[v as string]])) } : null;
+};
+
+if (process.env.OP_FREEZE_UPDATE === "1") {
+  const note = "What /mcp and /claude/mcp serve (tools/list and instructions, per client), as the stores reviewed it. Made by scripts/mcp-freeze-test.ts: change it only for a release (OP_FREEZE_UPDATE=1 node scripts/check.mjs mcp-freeze); anything not released goes in src/mcp/unreleased.ts instead. addresses: per address and client, the keys of its tools (in order) and texts below.";
+  writeFileSync(FIXTURE, JSON.stringify({ _note: note, ...snapshot() }, null, 1) + "\n");
+  console.log(`wrote ${FIXTURE}`);
+}
+const fixture = JSON.parse(readFileSync(FIXTURE, "utf8"));
+const howTo = "a change reached a frozen address: put it in src/mcp/unreleased.ts, or (a release) update the snapshot as scripts/mcp-freeze-test.ts says";
+
+await test("/mcp and /claude/mcp: tools/list and the instructions as frozen, per client, byte for byte", () => {
+  for (const p of FROZEN) {
+    for (const c of Object.keys(CLIENTS) as Client[]) {
+      const [was, is] = [frozenAt(fixture, p, c), served[p][c]];
+      assert.ok(was, `${p} ${c}: not in the snapshot`);
+      assert.deepEqual(is.tools.map((t) => t.name), was.tools.map((t) => t.name), `${p} ${c}: the tools' names (${howTo})`);
+      for (const [i, t] of is.tools.entries()) assert.equal(JSON.stringify(t), JSON.stringify(was.tools[i]), `${p} ${c}: ${t.name} (${howTo})`);
+      assert.deepEqual(Object.keys(is.instructions), Object.keys(was.instructions));
+      for (const k of Object.keys(was.instructions)) assert.equal(is.instructions[k], was.instructions[k], `${p} ${c}: the instructions, ${k} (${howTo})`);
+    }
+  }
+  assert.deepEqual(Object.keys(fixture.addresses).sort(), [...FROZEN].sort(), "the snapshot is of the frozen addresses only");
+  // Nothing in it that no address uses (a hand edit)
+  assert.equal(JSON.stringify(snapshot()), JSON.stringify({ addresses: fixture.addresses, tools: fixture.tools, instructions: fixture.instructions }));
+});
+
+await test("/mcp/latest: /mcp and exactly what unreleased.ts lists; the instructions the same", () => {
+  assert.ok(MCP_PATHS.includes(MCP_LATEST_PATH));
+  for (const c of Object.keys(CLIENTS) as Client[]) {
+    const latest = listAt(MCP_LATEST_PATH, c);
+    const stable = served[MCP_PATH][c].tools;
+    const whole = Object.entries(UNRELEASED).filter(([, u]) => u.whole).map(([n]) => n);
+    // Without the unreleased parts, /mcp/latest is /mcp
+    assert.deepEqual(JSON.parse(JSON.stringify(latest.filter((t) => !whole.includes(t.name)).map(forStable))), stable, c);
+    for (const n of whole) assert.ok(latest.some((t) => t.name === n), `${c}: ${n} on /mcp/latest`);
+    assert.deepEqual(instructionsAt(MCP_LATEST_PATH, c), served[MCP_PATH][c].instructions, `${c}: the instructions`);
+  }
+});
+
+await test("unreleased.ts: each entry names a tool, property and value the code has, and /mcp has none of them", () => {
+  const latest = listAt(MCP_LATEST_PATH, "other");
+  const atMcp = served[MCP_PATH].other.tools;
+  for (const [name, u] of Object.entries(UNRELEASED)) {
+    const t = latest.find((x) => x.name === name);
+    assert.ok(t, `${name}: no such tool on /mcp/latest`);
+    const mine = atMcp.find((x) => x.name === name);
+    if (u.whole) {
+      assert.equal(mine, undefined, `${name} on /mcp`);
+      assert.ok(STABLE_HIDDEN_TOOLS.includes(name) && STABLE_HIDDEN_TOOLS.includes(u.tool ?? name));
+      assert.match(stableRefusal(ORIGIN, u.tool ?? name, {}), /^Unknown tool/);
+      continue;
+    }
+    assert.ok(mine, `${name} on /mcp`);
+    for (const k of u.properties ?? []) {
+      assert.ok(t!.inputSchema.properties[k], `${name}: no property ${k} in the code`);
+      assert.equal(mine!.inputSchema.properties[k], undefined, `${name} ${k} on /mcp`);
+      assert.ok(!(mine!.inputSchema.required ?? []).includes(k));
+      assert.ok(stableHides(u.tool ?? name, { [k]: "x" }));
+      assert.equal(stableRefusal(ORIGIN, u.tool ?? name, { [k]: "x" }), `Invalid arguments for ${name}: "${k}" is not one of its arguments. Call ${name} again without it.`);
+    }
+    for (const [k, values] of Object.entries(u.values ?? {})) {
+      const of = (s: any) => s?.enum ?? s?.items?.enum ?? [];
+      for (const v of values) {
+        assert.ok(of(t!.inputSchema.properties[k]).includes(v), `${name}: ${k} has no value ${v} in the code`);
+        assert.ok(!of(mine!.inputSchema.properties[k]).includes(v), `${name} ${k} ${v} on /mcp`);
+        assert.ok(stableHides(u.tool ?? name, { [k]: v }));
+      }
+    }
+  }
+});
+
+await test("the stable edition: /mcp and /claude/mcp have it, /mcp/latest doesn't; a call with an unreleased argument is refused there only", () => {
+  for (const c of Object.values(CLIENTS)) {
+    assert.ok(editionIds(MCP_PATH, c).includes("stable"));
+    assert.ok(editionIds(CLAUDE_DIRECTORY_PATH, c).includes("stable"));
+    assert.ok(!editionIds(MCP_LATEST_PATH, c).includes("stable"));
+  }
+  const at = (p: McpPath) => editionsOf(editionIds(p, CLIENTS.claude));
+  const args = { method: "idea", text: "Bakery", region: "eu" };
+  assert.equal(at(MCP_PATH).refusal(ORIGIN, "createCompany", args), `Invalid arguments for createCompany: "region" is not one of its arguments. Call createCompany again without it.`);
+  assert.ok(at(CLAUDE_DIRECTORY_PATH).refusal(ORIGIN, "createCompany", args));
+  assert.equal(at(MCP_LATEST_PATH).refusal(ORIGIN, "createCompany", args), null);
+  // Without it, or with another tool: as before
+  for (const p of [MCP_PATH, CLAUDE_DIRECTORY_PATH]) {
+    assert.equal(at(p).refusal(ORIGIN, "createCompany", { method: "idea", text: "Bakery" }), null);
+    assert.equal(at(p).refusal(ORIGIN, "updateCompany", { region: "eu" }), null);
+  }
+  // A null is an argument too (arg-help.ts: a name not among a tool's)
+  assert.ok(at(MCP_PATH).refusal(ORIGIN, "createCompany", { method: "idea", text: "x", region: null }));
+  // The latest has it; /mcp's createCompany is the very object it was
+  const cc = listAt(MCP_LATEST_PATH, "claude").find((t) => t.name === "createCompany")!;
+  assert.deepEqual(cc.inputSchema.properties.region.enum, ["eu"]);
+  const plain = listAt(MCP_LATEST_PATH, "claude").find((t) => t.name === "whoami")!;
+  assert.equal(forStable(plain), plain, "a tool with nothing unreleased: the same object");
+});
+
+console.log(`\n${passed} passed`);
