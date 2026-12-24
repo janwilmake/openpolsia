@@ -51,7 +51,10 @@ export type TextEdit = readonly [latest: string, released: string];
 
 /** A listed tool's texts (its description, its inputSchema's and
  *  outputSchema's), by the name tools/list has */
-export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {};
+export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
+  decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]]
+};
 
 /** The server instructions (mcp.ts mcpInstructions), in every founder state */
 export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [];

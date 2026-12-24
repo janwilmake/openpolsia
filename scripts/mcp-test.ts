@@ -210,7 +210,8 @@ import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/platform/secrets";
 import { createCard } from "../src/platform/cards";
 import { SKILL_CODE_FILES, SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
-import { UNRELEASED_SKILL_FILES } from "../src/mcp/unreleased";
+import { UNRELEASED_SKILL_FILES, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { forStable, STABLE_EDITION } from "../src/mcp/mcp-stable";
 import { FIRST_LIVE_SKILLS, NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/signup-template";
 import { linkSite, BRANDS } from "../src/platform/brand";
@@ -9624,7 +9625,7 @@ await test("the freeze, served: /mcp's and /claude/mcp's real tools/list, per cl
   }
 });
 
-await test("/mcp/latest: /mcp's tools, createCompany's region and moveToCompany's kind \"company\"; /mcp and /claude/mcp neither list nor take them", async () => {
+await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's kind \"company\" and the texts and views unreleased.ts lists; /mcp and /claude/mcp neither list nor take them", async () => {
   const latest = (await connectWithResource(FK, nine, FK_LATEST)).access_token!;
   const full = (await connectWithResource(FK, nine, FK_MCP)).access_token!;
   const dir = (await connectWithResource(FK, nine, FK_DIR)).access_token!;
@@ -9642,9 +9643,24 @@ await test("/mcp/latest: /mcp's tools, createCompany's region and moveToCompany'
   const moveOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "moveToCompany")).replace(',"company"]', "]");
   assert.equal(moveOf(l), moveOf(m), "moveToCompany: only the value differs");
   const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany"));
-  assert.equal(others(l), others(m), "nothing else differs");
+  assert.equal(others(l.map(forStable)), others(m), "nothing else differs, but the texts and views unreleased.ts puts back");
+  // Those: the code's at /mcp/latest, the old ones at /mcp
+  for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {
+    const [at, was] = [JSON.stringify(l.find((t) => t.name === name)), JSON.stringify(m.find((t) => t.name === name))];
+    for (const [from, to] of edits) assert.ok(at.includes(JSON.stringify(from).slice(1, -1)) && !was.includes(JSON.stringify(from).slice(1, -1)) && was.includes(JSON.stringify(to).slice(1, -1)), `${name}: "${from}"`);
+  }
+  const readAt = async (url: string, token: string, uri: string) => await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri } });
+  const listedAt = async (url: string, token: string) => ((await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "resources/list" })).result.resources as { uri: string }[]).map((r) => r.uri);
+  for (const [uri, kept] of Object.entries(UNRELEASED_VIEWS)) {
+    assert.ok((await listedAt(FK_LATEST, latest)).includes(uri) && !(await listedAt(FK_MCP, full)).includes(uri) && (await listedAt(FK_MCP, full)).includes(kept.uri), uri);
+    const [now, before] = [(await readAt(FK_LATEST, latest, uri)).result.contents[0].text, (await readAt(FK_MCP, full, kept.uri)).result.contents[0].text];
+    assert.notEqual(now, before, `${kept.uri} at /mcp: the old view`);
+    assert.ok((await readAt(FK_MCP, full, uri)).error, `${uri} isn't at /mcp yet`);
+    assert.equal((await readAt(FK_LATEST, latest, kept.uri)).result.contents[0].text, now, `${kept.uri} at /mcp/latest: the new one`);
+  }
   const instructions = async (url: string, token: string) => (await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Cursor", version: "1" } } })).result.instructions;
-  assert.equal(await instructions(FK_LATEST, latest), await instructions(FK_MCP, full));
+  const latestText = await instructions(FK_LATEST, latest);
+  assert.equal(STABLE_EDITION.instructions?.(latestText) ?? latestText, await instructions(FK_MCP, full), "/mcp's: the code's, with the old texts (unreleased.ts)");
   // A call with it at /mcp: as if it weren't there; nothing is made
   const companiesNow = () => q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'fku1'`)[0].n;
   const n = companiesNow();
