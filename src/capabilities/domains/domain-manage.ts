@@ -11,8 +11,9 @@
 //   renewal is paid by hand on the page, which turns it on).
 // - planDomainMove / applyDomainMove: to another company of the same owner
 //   (the move tool, mcp-move.ts; the card and the registrant stay: they
-//   are the owner's), with the addresses on it, no downtime. Not while the
-//   old company's email or "*" runs on it. Within one company: one address
+//   are the owner's), with the addresses on it and its email setup
+//   (mail-move.ts), no downtime. Not while the old company's "*" runs on
+//   it. Within one company: one address
 //   to another app (onlyAddress), no downtime either.
 // Owner only: the caller must own the company the domain is in (and the
 // target company).
@@ -26,6 +27,7 @@ import { setAutoRenew } from "./registrar";
 import { FOUNDER_ROW, TWIN_SQL, promotePrimary, twinHostname } from "./domains";
 import { ADDED_BY_APP } from "./hostname";
 import { followDomainMove } from "../analytics/gsc";
+import { afterMailMove, mailApps, mailMoveStatements, mapMailApps, type MailMovePlan } from "../email/mail-move";
 
 const DAY = 86_400_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
@@ -220,9 +222,10 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
 // again), and the worker reads custom_domain on every request, so it serves
 // the new company's app from the next request on. That is why the app it
 // goes to must serve already (a live version for a live address): no
-// downtime. A domain bought here moves with every address on it; a mail
-// domain or a "*" on it stops that (they are per company), with what to do
-// instead.
+// downtime. A domain bought here moves with every address on it and with
+// its email setup (mail-move.ts: the same Resend domain and DNS records,
+// its rules and forward addresses; the mail history stays); a "*" on it
+// stops that (it is per company), with what to do instead.
 
 /** One address (custom_domain) that moves, and the app it goes to. */
 export interface HostnameMove {
@@ -258,6 +261,8 @@ export interface DomainMovePlan {
   /** An app's move: the hostnames it added for its own users
    *  (app-user-domains.ts) go along, all at once, to the app it becomes */
   appUsers?: { fromApp: string; toApp: string; count: number };
+  /** The email on a bought domain, going along (mail-move.ts) */
+  mail?: MailMovePlan;
 }
 
 /** A host name as typed: lower case, no scheme, path or final dot (www
@@ -295,6 +300,9 @@ export async function planDomainMove(
      *  addresses, email and "*" stay behind, for a company that is deleted
      *  next (delete-keeps.ts). setupDomain there puts an app on it. */
     onlyRegistration?: boolean;
+    /** The email on the domain, planned to go along (mail-move.ts
+     *  planMailMove); without it, a domain with email isn't moved */
+    mail?: (domains: string[]) => Promise<MailMovePlan | { error: string }>;
   }
 ): Promise<DomainMovePlan | { error: string }> {
   const name = moveHostname(o.name);
@@ -305,6 +313,7 @@ export async function planDomainMove(
   const stays: string[] = [];
   let rows: { hostname: string; app_name: string | null; env: string | null; status: string | null; move: string | null; is_primary: number | null }[] = [];
   let registration: RegRow | null = null;
+  let mailPlan: MailMovePlan | undefined;
 
   if (o.ofApp) {
     rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND app_name = ? AND ${FOUNDER_ROW()} ORDER BY hostname`, o.from.id, o.ofApp);
@@ -330,14 +339,9 @@ export async function planDomainMove(
         .map((r) => (r.hostname === name ? www?.hostname : r.hostname))
         .filter(Boolean)
         .map((h) => `moveToCompany {kind: "domain", name: "${h}", from: "${o.from.slug}", to: "${o.to.slug}"}`);
-      if (mail.length) {
-        return {
-          error:
-            `Email of ${o.from.slug} runs on ${mail.map((m) => m.domain).join(", ")}: the company's email moves with its own setup, so ${name} can't move while it is there. ` +
-            (byAddress.length ? `Keep the registration in ${o.from.slug} and move only its addresses (no downtime): ${byAddress.join("; ")}. ` : "") +
-            `Or remove the email in ${o.from.slug} first (setupEmail removeDomain), move ${name}, then setupEmail domain in ${o.to.slug}.`
-        };
-      }
+      // "*" stays refused: its claim on the zone is proven per company
+      // (domain_wildcard, domain_history "*.<zone>", other companies'
+      // claims) and the catch-all's edge route serves the old company's app
       const wild = await all<{ zone: string }>(`SELECT zone FROM domain_wildcard WHERE company_id = ? AND (zone = ? OR zone LIKE ?)`, o.from.id, name, like);
       if (wild.length) {
         return {
@@ -346,6 +350,20 @@ export async function planDomainMove(
             (byAddress.length ? `Move single addresses instead: ${byAddress.join("; ")}. ` : "") +
             `Or remove *.${wild[0].zone} in ${o.from.slug} first (setupDomain remove), move ${name}, and add "*" again in ${o.to.slug}.`
         };
+      }
+      // Its email goes along (mail-move.ts), when the caller can plan it
+      if (mail.length && !o.mail) {
+        return {
+          error:
+            `Email of ${o.from.slug} runs on ${mail.map((m) => m.domain).join(", ")}: the company's email moves with its own setup, so ${name} can't move while it is there. ` +
+            (byAddress.length ? `Keep the registration in ${o.from.slug} and move only its addresses (no downtime): ${byAddress.join("; ")}. ` : "") +
+            `Or remove the email in ${o.from.slug} first (setupEmail removeDomain), move ${name}, then setupEmail domain in ${o.to.slug}.`
+        };
+      }
+      if (mail.length && o.mail) {
+        const m = await o.mail(mail.map((x) => x.domain));
+        if ("error" in m) return { error: m.error };
+        if (m.domains.length) mailPlan = m;
       }
     } else {
       const row = await db.prepare(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE hostname = ? AND company_id = ? AND ${FOUNDER_ROW()}`).bind(name, o.from.id).first<(typeof rows)[number]>();
@@ -413,8 +431,12 @@ export async function planDomainMove(
     const same = hostnames.find((h) => h.toApp === h.fromApp);
     if (same) return { error: `${same.hostname} serves ${same.toApp} already. Give app: the app of ${o.to.slug} it should serve.` };
   }
-  if (hostnames.length) {
-    const apps = await o.targetApps([...new Set(hostnames.map((h) => h.toApp))]);
+  // Mail to an app goes to the app the domain's addresses of it go to, else
+  // the app of the same name; each must be live there too
+  if (mailPlan) mailPlan = mapMailApps(mailPlan, (a) => hostnames.find((h) => h.fromApp === a)?.toApp);
+  const toMailApps = mailPlan ? mailApps(mailPlan) : [];
+  if (hostnames.length || toMailApps.length) {
+    const apps = await o.targetApps([...new Set([...hostnames.map((h) => h.toApp), ...toMailApps.map((m) => m.app)])]);
     for (const h of hostnames) {
       const t = apps[h.toApp];
       if (t === "pending") continue;
@@ -433,6 +455,19 @@ export async function planDomainMove(
         };
       }
     }
+    for (const m of toMailApps) {
+      const t = apps[m.app];
+      if (t === "pending") continue;
+      if (!t || t.off || !t.production) {
+        const domain = m.rule.slice(m.rule.indexOf("@") + 1);
+        return {
+          error:
+            `Mail to ${m.rule} goes to the app ${m.from} in ${o.from.slug}, and its email moves with ${name} to ${m.app} in ${o.to.slug}, which ${!t ? "isn't there" : t.off ? "is turned off" : "isn't live yet"}. ` +
+            (!t ? `Move or deploy that app there first and put it live (moveToCompany kind "app", or deployApp and promoteApp)` : t.off ? `Turn it on there first (setAppEnabled)` : `promoteApp {app: "${m.app}"} there first`) +
+            `, or send that mail to the inbox in ${o.from.slug} first (setupEmail address {domain: "${domain}", address: "${m.rule.startsWith("*@") ? "*" : m.rule}", goesTo: "inbox"}). Mail never goes to an app that isn't there.`
+        };
+      }
+    }
   }
   const aliases = hostnames.length
     ? (
@@ -448,7 +483,7 @@ export async function planDomainMove(
     ? Number((await db.prepare(`SELECT COUNT(*) AS n FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by = '${ADDED_BY_APP}'`).bind(o.from.id, o.ofApp).first<{ n: number }>().catch(() => null))?.n) || 0
     : 0;
   const appUsers = users ? { appUsers: { fromApp: o.ofApp!, toApp: app || o.ofApp!, count: users } } : {};
-  return { name, hostnames, ...(toTwin.length ? { toTwin } : {}), ...(flagged.size ? { twinsBefore: [...flagged] } : {}), aliases, registration, stays, ...appUsers };
+  return { name, hostnames, ...(toTwin.length ? { toTwin } : {}), ...(flagged.size ? { twinsBefore: [...flagged] } : {}), aliases, registration, stays, ...appUsers, ...(mailPlan ? { mail: mailPlan } : {}) };
 }
 
 /** Which of these addresses send page loads on to their twin by a move's
@@ -497,6 +532,8 @@ export function reverseDomainMove(plan: DomainMovePlan, holder?: string): Domain
     hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })),
     ...(plan.appUsers ? { appUsers: { ...plan.appUsers, fromApp: plan.appUsers.toApp, toApp: plan.appUsers.fromApp } } : {}),
     registration: null,
+    // (Only an app's move is undone this way: its plan has no email)
+    mail: undefined,
     back: { holder }
   };
 }
@@ -515,7 +552,7 @@ export async function applyDomainMove(
   to: { id: string },
   connectApp?: string | null,
   now = Date.now()
-): Promise<{ ok: true; connected?: string; connectError?: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; connected?: string; connectError?: string; forwards?: string[] } | { ok: false; error: string }> {
   const db = env.DB;
   const at = nowIso(now);
   const forward: D1PreparedStatement[] = [];
@@ -552,6 +589,17 @@ export async function applyDomainMove(
         .bind(from.id, reg.app_name, reg.connected_at ?? null, reg.connect_error ?? null, at, reg.id, to.id)
     );
   }
+  // Its email (mail-move.ts): the mail domains, their rules and forward
+  // addresses, in the same batch (mail arriving now finds one company or
+  // the other, never half of each)
+  const checks = new Map<number, (changes: number) => boolean>();
+  if (plan.mail && !plan.back) {
+    for (const m of mailMoveStatements(db, plan.mail, from, to, mayMoveSql("?2", "?1"))) {
+      checks.set(forward.length, m.ok);
+      forward.push(m.forward);
+      back.push(m.back);
+    }
+  }
   // The app's users' own hostnames: all of them, last (any number of rows)
   const users = plan.appUsers;
   if (users) {
@@ -563,13 +611,16 @@ export async function applyDomainMove(
   const results = await db.batch(forward);
   const many = users ? forward.length - 1 : -1;
   // (the app's users' hostnames: none moved while there were some is a change too)
-  if (results.some((r, i) => (i === many ? users!.count > 0 && (r.meta?.changes ?? 1) === 0 : (r.meta?.changes ?? 1) !== 1))) {
+  if (results.some((r, i) => (i === many ? users!.count > 0 && (r.meta?.changes ?? 1) === 0 : checks.has(i) ? !checks.get(i)!(r.meta?.changes ?? 1) : (r.meta?.changes ?? 1) !== 1))) {
     // Only what this run moved: a row another run moved there stays there
     const mine = back.filter((_, i) => (results[i].meta?.changes ?? 0) >= 1);
     if (mine.length) await db.batch(mine).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
     return { ok: false, error: "It changed meanwhile (an address, or one of the companies): nothing moved. Try again." };
   }
   await keepTwins(db, plan, to.id);
+  // (the forward addresses waiting there asked for its own confirmation: what that said)
+  const mailAsked = plan.mail && !plan.back ? await afterMailMove(env, plan.mail, from, to, now) : [];
+  const asked = mailAsked.length ? { forwards: mailAsked } : {};
   // The app environments they left: the oldest address left is main there
   // when the main one moved
   const left = new Map(plan.hostnames.map((h) => [`${h.fromApp}:${h.env}`, { app: h.fromApp, env: h.env }]));
@@ -607,8 +658,8 @@ export async function applyDomainMove(
     const moved = await db.prepare(`SELECT * FROM domain_registration WHERE id = ?`).bind(reg.id).first<RegRow>();
     if (moved) {
       const c = await connectBought(env, moved);
-      return c.ok ? { ok: true, connected: regApp } : { ok: true, connectError: c.error };
+      return c.ok ? { ok: true, connected: regApp, ...asked } : { ok: true, connectError: c.error, ...asked };
     }
   }
-  return { ok: true };
+  return { ok: true, ...asked };
 }

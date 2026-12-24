@@ -1644,7 +1644,8 @@ export class CompanyDO extends DurableObject<Env> {
         apps,
         env: this.env,
         companyId: own,
-        repoCtx: () => this.ownRepoCtx(own)
+        repoCtx: () => this.ownRepoCtx(own),
+        sql: this.ctx.storage.sql
       },
       String(step),
       a && typeof a === "object" ? a : {}
