@@ -32,8 +32,8 @@
 // (sign-in.ts firstStop), /start for someone without a company or a team
 // (start-flow.ts) and the dashboard's empty state (account-pages.ts). With a
 // company, a team or an open invite: where they went before. The waiting
-// list's own pages stay for the door pages' form (for-doors.ts: Jan
-// onboards those by call) and Jan's welcome links (waitlist.ts).
+// list's own pages stay for the door page's form (/for/teams, for-teams.ts:
+// Jan onboards those by call) and Jan's welcome links (waitlist.ts).
 //
 // A new account (made from WELCOME_FROM on) with no website or social yet
 // (founder_intro: none from the home page's field, an emailed link or a

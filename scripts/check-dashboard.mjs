@@ -73,7 +73,7 @@ writeFileSync(
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
     `export { dashboardHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
-    `export { GUIDE_PAGES, GUIDE_REDIRECTS, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt, llmsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
+    `export { GUIDE_PAGES, GUIDE_REDIRECTS, REMOVED_FOR_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt, llmsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
     `export { SEO_HOME, SITE_INDEXNOW_KEY, SITE_INDEXNOW_PATH, homeUrl, sitePage } from ${JSON.stringify(join(root, "src/platform/site-seo.ts"))};`,
     `export { default as mcpPageHTML } from ${JSON.stringify(join(root, "public/mcp.html"))};`,
@@ -81,7 +81,6 @@ writeFileSync(
     `export { default as docsPageHTML } from ${JSON.stringify(join(root, "public/docs.html"))};`,
     `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
     `export { inSiteLook, withSiteFooter, INFO_PAGES, SITE_FOOTER_MARKER } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
-    `export { MAKER_SALE_JS, COUNTRIES, ETSY_SOURCES } from ${JSON.stringify(join(root, "src/platform/pages/for-makers.ts"))};`,
     `export { COMPANIONS, GAPS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
@@ -912,7 +911,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/for/makers", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/si-domain"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/ai-agencies", "/for/teams", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/si-domain"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -960,7 +959,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     } catch {}
     const types = (ld?.["@graph"] || []).map((x) => x["@type"]);
     check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
-    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder" && path !== "/alternatives" && path !== "/for/smb") {
+    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder" && path !== "/alternatives") {
       const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
       const shown = (html.match(/<details(?! class="other")/g) || []).length;
       check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
@@ -1063,10 +1062,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     !m.GUIDE_PAGES["/claude"].includes("for connector tools") && m.GUIDE_PAGES["/claude"].includes('href="/help#admin"') && m.GUIDE_PAGES["/claude-cowork"].includes("Cowork → Permissions") && Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/help">Help</a>')) && readFileSync(join(root, "public/docs.html"), "utf8").includes('<a href="/help">') && m.llmsTxt("https://openpolsia.com").includes("/help")
   );
 
-  // /mkb: gone, a 301 to /for/smb (GUIDE_REDIRECTS); every guide in English
+  // /mkb: gone, a 301 to the home page (GUIDE_REDIRECTS; /for/smb, where it went, is gone too); every guide in English
   check(
-    "/mkb: gone, a 301 to /for/smb; not a page, not in the sitemap, linked nowhere; every guide in English",
-    m.GUIDE_REDIRECTS["/mkb"] === "/for/smb" &&
+    "/mkb: gone, a 301 to the home page; not a page, not in the sitemap, linked nowhere; every guide in English",
+    m.GUIDE_REDIRECTS["/mkb"] === "/" &&
       !paths.includes("/mkb") &&
       !m.SITE_PATHS.includes("/mkb") &&
       !m.llmsTxt("https://openpolsia.com").includes("/mkb") &&
@@ -1074,22 +1073,22 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/mkb"')
   );
 
-  // /for/smb (for-doors.ts smbPage): what do you want off your plate, a card per page, the form; no prices, no feature lists
-  const smb = m.GUIDE_PAGES["/for/smb"];
-  const ag = m.GUIDE_PAGES["/for/ai-agencies"];
+  // The audience pages taken down on 24 Dec 2026 (guides.ts REMOVED_FOR_PAGES): no page, a 301 each; links: removed-pages-test.ts
   check(
-    "/for/smb: the four cards (social media, Google, website, hiring) to their pages, the waiting-list form at the bottom; no prices, no Add to Claude",
-    !!smb &&
-      smb.includes("<h1>What do you want off your plate?</h1>") &&
-      ["/for/social-media", "/for/seo", "/for/website", "/for/hiring"].every((p) => smb.includes(`<a class="sm-card" href="${p}">`)) &&
-      smb.indexOf('<form class="join" method="post" action="/waitlist" novalidate>') > smb.indexOf('class="sm-card"') &&
-      !/[€$]\d|connectorUrl|class="pricing"/.test(smb.split("<main>")[1].split("</main>")[0])
+    "removed audience pages: none is a page or in the sitemap; /for/agencies a 301 to /for/ai-agencies, the others to the home page",
+    m.REMOVED_FOR_PAGES.length === 8 &&
+      m.REMOVED_FOR_PAGES.every((p) => !paths.includes(p) && !m.SITE_PATHS.includes(p) && m.GUIDE_REDIRECTS[p] === (p === "/for/agencies" ? "/for/ai-agencies" : "/")) &&
+      paths.filter((p) => p.startsWith("/for/")).sort().join(" ") === "/for/ai-agencies /for/teams"
   );
   // /for/ai-agencies (for-ai-agencies.ts; /for/agencies is a 301 to it)
+  const ag = m.GUIDE_PAGES["/for/ai-agencies"];
   check(
-    "/for/ai-agencies: for AI agencies; parent company, handover as owner, payments and domains in the client's name, the builder share as on /pricing; Add to Claude with ref ai-agencies; /for/agencies a 301 to it",
+    "/for/ai-agencies: for AI agencies rolling out the company brain at organisations of 50 to 200 people; parent company, handover as owner, payments and domains in the client's name, the builder share as on /pricing; links /for/teams and /cofounder; Add to Claude with ref ai-agencies; /for/agencies a 301 to it",
     !!ag &&
       ag.includes("<h1>A home for the AI you build for clients.</h1>") &&
+      ag.includes("organisations of 50 to 200 people") &&
+      ag.includes('href="/for/teams"') &&
+      ag.includes('href="/cofounder"') &&
       ag.includes("with your agency as its parent") &&
       ag.includes("Invite the client as owner") &&
       ag.includes("in the client's name from day 1") &&
@@ -1102,7 +1101,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/for/agencies"')
   );
   // The footer (site-kit.ts): Who it's for, Your AI (Claude, Grok, Grok Bot, All AIs), What it does, OpenPolsia, in that order; each "For" page once
-  const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/teams", "For teams"], ["/for/social-media", "For social media"], ["/for/seo", "For SEO/AEO"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"], ["/for/makers", "For makers"]];
+  const forLinks = [["/for/teams", "For teams"], ["/for/ai-agencies", "For AI agencies"]];
   check(
     "footer: Who it's for (every For page, once, in this order), Your AI (Claude, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
     Object.values(m.GUIDE_PAGES).every((h) => {
@@ -1122,86 +1121,39 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // Every client page keeps a link: /agents lists them all, and they stay in the sitemap
   check("/agents links every client page; every client page is in the sitemap", clientPaths.every((p) => m.GUIDE_PAGES["/agents"].includes(`href="${p}"`) && m.SITE_PATHS.includes(p)));
   check(
-    "/for/smb and /for/ai-agencies: in every guide's menu and footer, and in the landing page's footer",
-    Object.values(m.GUIDE_PAGES).every((h) => ["/for/smb", "/for/ai-agencies"].every((p) => (h.match(new RegExp(`<a (class="hide-s" )?href="${p}">`, "g")) || []).length >= 2)) &&
-      ["/for/smb", "/for/ai-agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a href="${p}">`))
+    "/for/teams and /for/ai-agencies: in every guide's menu and footer, and in the landing page's footer",
+    Object.values(m.GUIDE_PAGES).every((h) => ["/for/teams", "/for/ai-agencies"].every((p) => (h.match(new RegExp(`<a (class="hide-s" )?href="${p}">`, "g")) || []).length >= 2)) &&
+      ["/for/teams", "/for/ai-agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a href="${p}">`))
   );
-
-  // The door pages (for-doors.ts): the waiting-list form, the other two doors, the plans at the bottom; no tool names; the home page shows no prices
-  for (const p of ["/for/social-media", "/for/seo", "/for/website"]) {
-    const html = m.GUIDE_PAGES[p];
-    check(`${p}: the waiting-list form, the other two doors, the plans at the bottom; no tool names`, !!html && html.includes('<form class="join" method="post" action="/waitlist" novalidate>') && html.includes('name="op_hp"') && ["/for/social-media", "/for/seo", "/for/website"].filter((o) => o !== p).every((o) => html.includes(`href="${o}"`)) && html.indexOf('<section class="pricing"') > html.indexOf('<div class="faq">') && ["€400", "€800", "from €1,500", "Prices excl. VAT. Cancel monthly. Ad budget not included.", 'href="/call"'].every((t) => html.includes(t)) && !/<code>|class="mock |popular|discount|guarantee/i.test(html));
-  }
-  // /for/hiring (for-doors.ts hiringPage): the form, the plans by open roles, no fee per hire; not a door (no "Also included", no door links it there)
-  {
-    const html = m.GUIDE_PAGES["/for/hiring"];
-    check(
-      "/for/hiring: the waiting-list form, the plans by open roles with /call for Team, no fee per hire, no tool names; not one of the doors",
-      !!html &&
-        html.includes('<form class="join" method="post" action="/waitlist" novalidate>') &&
-        html.includes("<h1>Hire without the agency fee.</h1>") &&
-        ["€400", "€800", "from €1,500", "One open role.", "Up to 3 open roles at once.", "4 or more open roles at once.", "Prices excl. VAT. Cancel monthly. No fee per hire.", '<a class="pr-cta" href="/call">Talk to us</a>'].every((t) => html.includes(t)) &&
-        !html.includes('class="dr-also"') &&
-        !html.includes('href="/start"') &&
-        !/<code>|class="mock |popular|discount|guarantee/i.test(html) &&
-        ["/for/social-media", "/for/seo", "/for/website"].every((p) => !(m.GUIDE_PAGES[p].match(/<div class="dr-also">[\s\S]*?<\/div><\/div>/)?.[0] || "").includes("/for/hiring")) &&
-        m.SITE_PATHS.includes("/for/hiring") &&
-        Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/for/hiring">For hiring</a>'))
-    );
-  }
-  // /for/seo (for-doors.ts): the audit first, the monthly work, the honest line; /for/google is a 301 to it
-  {
-    const seo = m.GUIDE_PAGES["/for/seo"];
-    check(
-      "/for/seo: Google and AI answers; the audit, then the monthly work; no promise an AI names you, no paid backlinks; Soon only on the Google Business Profile; /for/google a 301 to it, linked nowhere",
-      !!seo &&
-        seo.includes("<h1>Found on Google and in AI answers.</h1>") &&
-        seo.indexOf("It starts with an audit") < seo.indexOf("What we handle") &&
-        seo.includes("No one can promise an AI will name you.") &&
-        seo.includes("No paid backlinks.") &&
-        (seo.split("<main>")[1].split("</main>")[0].match(/class="soon"/g) || []).length === 1 &&
-        seo.includes('Google Business Profile kept fresh, and every review answered. <span class="soon">Soon</span>') &&
-        m.GUIDE_REDIRECTS["/for/google"] === "/for/seo" &&
-        !m.SITE_PATHS.includes("/for/google") &&
-        Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/for/google"'))
-    );
-  }
-  // The one-off starter (for-doors.ts pricingBlock): on every door and /for/hiring, before the monthly plans, with the 30-day credit; never on /for/smb or the home page
-  for (const p of ["/for/social-media", "/for/seo", "/for/website", "/for/hiring"]) {
-    const html = m.GUIDE_PAGES[p];
-    const i = html.indexOf('<div class="pr-starter">');
-    check(`${p}: the €1,000 one-off starter before the monthly plans, with its 30-day credit and Get started`, i > 0 && i < html.indexOf('<div class="pr-tiers">') && html.includes("Start with a one-off: <b>€1,000</b>") && html.includes("If you continue monthly within 30 days, the €1,000 counts toward your first month.") && html.slice(i, html.indexOf('<div class="pr-tiers">')).includes('<a class="pr-cta" href="#w-url">Get started</a>'));
-  }
-  check("/for/smb: no starter, no prices", !/class="pr-starter"|€1,000/.test(m.GUIDE_PAGES["/for/smb"].split("<main>")[1].split("</main>")[0]));
   check("home page: no prices", !/€400|€800|€1,000|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));
 
-  // The company-brain line (for-doors.ts KEEP_LINE): once on every page doorPage builds, right after How we work
-  for (const p of ["/for/social-media", "/for/seo", "/for/website", "/for/hiring"]) {
-    const html = m.GUIDE_PAGES[p];
-    const line = '<p class="dr-note dr-keep">Everything we learn about your business stays yours: in your own files, ready for any AI you use.</p>';
-    check(`${p}: the line that what we learn stays theirs, once, in How we work`, html.split(line).length === 2 && html.indexOf(line) > html.indexOf("<h2>How we work</h2>") && html.indexOf(line) < html.indexOf("<h2>Questions</h2>"));
-  }
-
-  // /for/teams (for-teams.ts): the team's skills and apps in every AI, no lock-in; an example apps panel; the waiting-list form and /call; the honest line about bigger rollouts; no prices; in the sitemap
+  // /for/teams (for-teams.ts): for organisations of 50 to 200 people; their pain first, then the company brain, then the honest compliance part; one CTA (the waiting-list form); no prices; in the sitemap
   {
     const tm = m.GUIDE_PAGES["/for/teams"];
     const tmMain = (tm || "").split("<main>")[1]?.split("</main>")[0] || "";
+    const h2s = [...tmMain.matchAll(/<h2>([^<]+)<\/h2>/g)].map((x) => x[1]);
     check(
-      "/for/teams: the team's skills and apps in every AI; the example apps panel (a made-up company); Claude, Grok, Gemini, ChatGPT; the waiting-list form and Talk to us to /call; SSO, audit logs and per-folder rights only as \"talk to us\"; no prices, no Add to Claude; in the sitemap and on both brands",
+      "/for/teams: the pain first (hero and cards), then the company brain, then GDPR, ISO 27001 and the EU AI Act as our own badges, set up with the organisations we onboard; never certified or compliant (certified today: not yet); EU storage and the DPA linked; one CTA, a call with Jan (/call), no waiting-list form; no prices, no Add to Claude, no made-up company; in the sitemap and on both brands",
       !!tm &&
-        tmMain.includes("<h1>Your team's skills and apps. In every AI.</h1>") &&
-        tmMain.includes('class="tm-shotwin"') && tmMain.includes("Apps of Tidewater.") &&
-        ["Claude", "Grok", "Gemini", "ChatGPT", "any AI with MCP", "Switch AI and keep everything."].every((t) => tmMain.includes(t)) &&
-        tmMain.includes('<form class="join" method="post" action="/waitlist" novalidate>') &&
-        tmMain.includes('name="op_hp"') &&
-        (tmMain.match(/href="\/call">Talk to us/g) || []).length >= 2 &&
-        tmMain.includes("For larger rollouts, with single sign-on, audit logs or rights per folder: talk to us.") &&
-        !/we (offer|support|have) (single sign-on|SSO|audit logs)|enterprise/i.test(tmMain) &&
-        !/[€$]\d|class="pricing"|connectorUrl|href="\/pricing"/.test(tmMain) &&
+        tmMain.includes("<h1>Every team uses AI its own way. Who keeps control?</h1>") &&
+        h2s[0] === "What gets in the way" &&
+        h2s[1] === "One company brain" &&
+        h2s[2] === "GDPR, ISO 27001 and the EU AI Act" &&
+        ["GDPR", "ISO 27001", "EU AI Act"].every((n) => tmMain.includes(`</svg>${n}</span>`)) &&
+        tmMain.includes("For organisations we onboard: GDPR, ISO 27001 and EU AI Act, set up with you.") &&
+        tmMain.includes("ISO 27001 certified today?</summary><p>Not yet.") &&
+        !/\b(is|are|we're|fully|already) (ISO[ -]?27001 |SOC ?2 )?(certified|compliant)\b|compliant out of the box|guarantee|per-person audit|single sign-on (is|are) (here|available)|<img/i.test(tmMain) &&
+        tmMain.includes('href="/security#eu"') &&
+        tmMain.includes('href="/dpa"') &&
+        (tmMain.match(/<a class="btn [^"]+" href="\/call">/g) || []).length === 2 &&
+        (tmMain.match(/class="btn /g) || []).length === 2 &&
+        !tmMain.includes('<form class="join"') &&
+        !/[€$]\d|class="pricing"|connectorUrl|href="\/pricing"|Tidewater|data:image/.test(tmMain) &&
         m.SITE_PATHS.includes("/for/teams") &&
         m.sitemapXml().includes("/for/teams</loc>") &&
-        m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("<h1>Your team's skills and apps. In every AI.</h1>") &&
-        !m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("OpenPolsia")
+        m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("Is Firmkit ISO 27001 certified today?") &&
+        !m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("OpenPolsia"),
+      h2s.join(" | ")
     );
   }
 
@@ -1221,25 +1173,6 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       m.SITE_PATHS.includes("/can-chatgpt-build-a-website") &&
       ["/chatgpt", "/website", "/can-claude-build-a-website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-chatgpt-build-a-website"'))
   );
-  // /for/makers (for-makers.ts): when Etsy alone is better comes first, Etsy's rule, the example is marked, its sources; the sums, worked out by hand
-  const mk = m.GUIDE_PAGES["/for/makers"];
-  check(
-    "/for/makers: Etsy alone first, Etsy's rule on its buyers, the example marked as one, every source linked, not affiliated; in the sitemap; linked from /payments",
-    mk.indexOf("Stay with Etsy alone") > 0 && mk.indexOf("Stay with Etsy alone") < mk.indexOf("What you get") &&
-      ["Etsy doesn't allow you to send its buyers", "An example, made up to test the shop", "not affiliated with or endorsed by Etsy", ...Object.values(m.ETSY_SOURCES)].every((t) => mk.includes(t)) &&
-      m.SITE_PATHS.includes("/for/makers") && m.GUIDE_PAGES["/payments"].includes('href="/for/makers"')
-  );
-  const makerSale = new Function(`return (${m.MAKER_SALE_JS})`)();
-  const saleIn = (c, price, charged, o = {}) => makerSale({ price, charged, post: 0, material: 0, hours: 0, payment: m.COUNTRIES[c][2], fixed: m.COUNTRIES[c][3], regulatory: m.COUNTRIES[c][4], ...o });
-  const feesOf = (s) => ["etsy", "ad", "link", "own"].map((k) => s[k].fee.toFixed(2)).join(" ");
-  const us = saleIn("US", 25, 5, { post: 6, material: 4, hours: 2 });
-  check(
-    "/for/makers: the calculator: $25 + $5 in the US, the ad fee's $100 cap, our 0.30 minimum, nothing sold",
-    feesOf(us) === "3.30 7.80 2.10 3.00" && us.etsy.left.toFixed(2) === "16.70" && us.own.hour.toFixed(2) === "8.50" &&
-      (saleIn("US", 1000, 0).ad.fee - saleIn("US", 1000, 0).etsy.fee).toFixed(2) === "100.00" && saleIn("NL", 2, 0).own.fee.toFixed(2) === "0.30" &&
-      feesOf(saleIn("GB", 0, 0)) === "0.00 0.00 0.00 0.00" && mk.includes(m.MAKER_SALE_JS),
-    feesOf(us)
-  );
   // /si-domain (si-domain.ts): the registry's rules with its own links, our price from one constant, when not to pick it
   const si = m.GUIDE_PAGES["/si-domain"];
   check(
@@ -1253,11 +1186,13 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const cof =m.GUIDE_PAGES["/cofounder"];
   const cofMain = (cof || "").split("<main>")[1]?.split("</main>")[0] || "";
   check(
-    "/cofounder: distribution, sales and marketing; the first 100 paying customers; shares by agreement; /call and X; the repo and the blog post; no email address, no hours",
+    "/cofounder: an AI agency for organisations of 50 to 200 people, who brings the customers and the adoption work; the company brain is ours; links /for/ai-agencies and /for/teams; shares by agreement; /call and X; the repo and the blog post; no email address, no hours",
     !!cof &&
-      cofMain.includes("Looking for a co-founder who loves distribution") &&
-      cofMain.includes("Distribution, sales and marketing") &&
-      cofMain.includes("first 100 paying customers") &&
+      cofMain.includes("Looking for an AI agency as co-founder") &&
+      cofMain.includes("You bring the customers and the adoption work") &&
+      cofMain.includes("organisations of 50 to 200 people") &&
+      cofMain.includes('href="/for/ai-agencies"') &&
+      cofMain.includes('href="/for/teams"') &&
       cofMain.includes("Shares, by agreement.") &&
       cofMain.includes('href="/call"') &&
       cofMain.includes('href="https://x.com/janwilmake"') &&
@@ -1266,7 +1201,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !/@|mailto:/.test(cofMain) &&
       !/\bhours?\b/i.test(cofMain)
   );
-  check("/cofounder: every page's footer links it", Object.values(m.GUIDE_PAGES).every((h) => h.includes(`<a href="/cofounder">We're looking for a co-founder</a>`)));
+  check("/cofounder: every page's footer links it", Object.values(m.GUIDE_PAGES).every((h) => h.includes(`<a href="/cofounder">We're looking for an AI agency as co-founder</a>`)));
 
   // /capabilities (compare.ts): one compact table, a row per capability (capability, OpenPolsia, the usual tool, price), each row linking its own page; Add to Claude at the top and bottom
   const cmp = m.GUIDE_PAGES["/capabilities"];
@@ -1372,7 +1307,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !m.llmsTxt("https://openpolsia.com").includes("/vs/polsia") &&
       Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/vs/polsia"')) &&
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/vs/polsia"') &&
-      Object.values(m.GUIDE_REDIRECTS).every((to) => paths.includes(to))
+      Object.values(m.GUIDE_REDIRECTS).every((to) => paths.includes(to) || to === "/")
   );
   check(
     "/alternatives/polsia: what changed on 15 December, what we don't know, how to move, and that we aren't Polsia",

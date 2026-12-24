@@ -49,12 +49,10 @@ import { capabilitiesPage } from "./compare";
 import { cloudflarePage } from "./cloudflare";
 import { forAiAgenciesPage } from "./for-ai-agencies";
 import { forTeamsPage } from "./for-teams";
-import { doorPages, hiringPage, smbPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
 import { chatgptWebsitePage } from "./chatgpt-website";
 import { claudeWebsitePage } from "./claude-website";
 import { siDomainPage } from "./si-domain";
-import { makersPage } from "./for-makers";
 import { helpPage } from "./help";
 import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS, POSTS } from "./blog-posts";
@@ -431,21 +429,18 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/capabilities": capabilitiesPage(FOOTER),
   // Moving Workers from your own Cloudflare account: comparison and steps (cloudflare.ts)
   "/cloudflare": cloudflarePage(FOOTER),
-  // For local businesses: what they'd rather not do themselves, a card per page (for-doors.ts smbPage)
-  "/for/smb": smbPage(FOOTER),
   // For AI agencies: host what they build for clients, the handover, the builder share (for-ai-agencies.ts)
   "/for/ai-agencies": forAiAgenciesPage(FOOTER),
-  // For teams that use several AIs: one memory every AI reads, apps, own sign-ins (for-teams.ts)
+  // For organisations of 50 to 200 people: one company brain for every colleague's AI (for-teams.ts)
   "/for/teams": forTeamsPage(FOOTER),
-  // One page per job a local business comes to us for: socials, Google, a website (for-doors.ts)
-  ...doorPages(FOOTER, INBOX_NETWORKS.map(([n]) => n)),
-  // For businesses that need to hire: people found and approached for them (for-doors.ts)
-  "/for/hiring": hiringPage(FOOTER),
-  // For people who already sell what they make: a shop next to Etsy, when not to, a calculator (for-makers.ts)
-  "/for/makers": makersPage(FOOTER),
-  // Jan looks for a co-founder for distribution, sales and marketing (cofounder.ts)
+  // An AI agency as co-founder: they bring the customers, we the platform (cofounder.ts)
   "/cofounder": cofounderPage(FOOTER)
 };
+
+/** The audience pages taken down on 24 Dec 2026 (Firmkit downscales: only
+ *  /for/teams and /for/ai-agencies are left). Each is a 301 below, and no
+ *  page links one (scripts/check.mjs removed-pages). */
+export const REMOVED_FOR_PAGES = ["/for/smb", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/for/makers", "/for/agencies", "/for/google"] as const;
 
 /** Old addresses of a guide: a 301 to the page that took its place
  *  (worker.ts). Not in GUIDE_PAGES, so not in the sitemap. */
@@ -454,12 +449,12 @@ export const GUIDE_REDIRECTS: Record<string, string> = {
   "/vs/polsia": "/alternatives/polsia",
   // "vs doing it yourself": taken down (15 Dec 2026); the alternatives say it better
   "/vs/diy": "/alternatives",
-  // The Dutch page for MKB teams; /for/smb says it in English, for everyone
-  "/mkb": "/for/smb",
   // For AI agencies now (15 Dec 2026): the page moved with its audience
   "/for/agencies": "/for/ai-agencies",
-  // Search and AI answers now (15 Dec 2026): the Google page grew into SEO/AEO
-  "/for/google": "/for/seo"
+  // The other removed audience pages, and /mkb that pointed at one: the home
+  // page (query strings kept: worker.ts)
+  "/mkb": "/",
+  ...Object.fromEntries(REMOVED_FOR_PAGES.filter((p) => p !== "/for/agencies").map((p) => [p, "/"]))
 };
 
 /** Every page of the brand sites for search engines: the static pages in
