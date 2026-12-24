@@ -1162,7 +1162,7 @@ await test("second review (6): the privacy statement, the terms and the consent 
       assert.match(t, want, `${f}: ${want}`);
   }
   for (const f of ["public/terms.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /copied to that company's Stripe account \(it\s+sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes\s+to the owner's email address/);
-  assert.match(autoPayConsent(20), /^- The seller's Stripe gets my card \(brand, last 4, expiry, name\) and emails me the receipt$/m);
+  assert.match(autoPayConsent(20), /^- The seller charges my card through its Stripe \(it sees brand, last 4, expiry, name\) and emails me the receipt$/m);
 });
 
 await test("second review (7): credit that came after the delete's check keeps the objects; an old incarnation's objects go when another app has the name", async () => {

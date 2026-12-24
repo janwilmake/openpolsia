@@ -13,7 +13,7 @@
 export const AUTOPAY_CONSENT_HEAD = "Let this company's apps top up their credit in other apps here with my card when it runs out.";
 export const AUTOPAY_CONSENT_POINTS = [
   "About €5 at a time, at most €{eur} a month",
-  "The seller's Stripe gets my card (brand, last 4, expiry, name) and emails me the receipt",
+  "The seller charges my card through its Stripe (it sees brand, last 4, expiry, name) and emails me the receipt",
   "Refunds and disputes go through the seller · Off any time"
 ] as const;
 

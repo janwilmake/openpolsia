@@ -13,7 +13,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { agentPayView, handleBillingPage } from "../src/mcp/mcp-account";
-import { companyPageHTML } from "../src/platform/pages/account-pages";
+import { companyNotice, companyPageHTML } from "../src/platform/pages/account-pages";
 import { companyOverview } from "../src/platform/overview";
 import { autoPayConsent } from "../src/capabilities/hosting/app-open-consent";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
@@ -676,7 +676,7 @@ await test("Agents buying: the owner's Money card on the company page, not /bill
   const owner = await pageOf("u1");
   assert.equal(
     shown(owner),
-    "Let this company's apps top up their credit in other apps here with my card when it runs out.\n- About €5 at a time, at most €20 a month\n- The seller's Stripe gets my card (brand, last 4, expiry, name) and emails me the receipt\n- Refunds and disputes go through the seller · Off any time",
+    "Let this company's apps top up their credit in other apps here with my card when it runs out.\n- About €5 at a time, at most €20 a month\n- The seller charges my card through its Stripe (it sees brand, last 4, expiry, name) and emails me the receipt\n- Refunds and disputes go through the seller · Off any time",
     "the founder's words, the default most in the field"
   );
   for (const u of ["u2", "u3"]) assert.ok(!(await pageOf(u)).includes('id="money"'), `${u}: no Money card`);
@@ -696,7 +696,7 @@ await test("Agents buying: the owner's Money card on the company page, not /bill
   const saved = await post({ act: "on", eur: "35" });
   assert.equal(saved.status, 303);
   const after = await pageOf("u1");
-  assert.match(after, /On since \d{4}-\d\d-\d\d<\/span><button type="submit" name="act" value="off" formnovalidate>Turn off<\/button><button type="submit" name="act" value="on">Save<\/button>/);
+  assert.match(after, /On since \d{4}-\d\d-\d\d<\/span><button type="submit" name="act" value="on">Save<\/button><button type="submit" name="act" value="off" formnovalidate>Turn off<\/button>/);
   assert.equal(row().consent_text, shown(after));
   assert.equal(row().consent_text, autoPayConsent(35));
   // Turn off: the last consent stays on record
@@ -710,6 +710,14 @@ await test("Agents buying: the owner's Money card on the company page, not /bill
     assert.equal(r.status, 404, u.id);
     assert.equal(row().month_max_cents, 0, u.id);
   }
+  // The line after the POST only while it says what is saved (a stale or hand-made link: none)
+  const q = (s: string) => new URLSearchParams(s);
+  assert.equal(companyNotice(q("agentpay=off"), false), "Agents buying is off.");
+  assert.equal(companyNotice(q("agentpay=on"), true), "Agents buying is on.");
+  assert.equal(companyNotice(q("agentpay=on"), false), null, "says on, is off");
+  assert.equal(companyNotice(q("agentpay=off"), true), null, "says off, is on");
+  assert.equal(companyNotice(q("agentpay=on"), null), null, "not the owner's page");
+  assert.equal(companyNotice(q("agentpay=on&deleted=1"), false), "Company deleted.", "another line still shows");
   // No saved card: refused
   adb.exec(`UPDATE wallet SET payment_method_id = NULL WHERE user_id = 'u1'`);
   assert.equal((await post({ act: "on", eur: "20" })).status, 400);

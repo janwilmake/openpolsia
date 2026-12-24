@@ -92,6 +92,17 @@ const NOTICES: [string, string, string][] = [
   ["domain_cf", "*", "Connect with Cloudflare didn't finish. Ask Claude for a new link."]
 ];
 
+/** The company page's line: movedNotice, but ?agentpay=on|off only while
+ *  it says what is saved now (agentPayOn: the owner's Agents buying is on;
+ *  null: not the owner's page, so never) */
+export function companyNotice(params: URLSearchParams, agentPayOn: boolean | null): string | null {
+  const said = params.get("agentpay");
+  if (said === null || (agentPayOn !== null && said === (agentPayOn ? "on" : "off"))) return movedNotice(params);
+  const rest = new URLSearchParams(params);
+  rest.delete("agentpay");
+  return movedNotice(rest);
+}
+
 export function movedNotice(params: URLSearchParams): string | null {
   for (const [key, value, text] of NOTICES) {
     const v = params.get(key);
@@ -964,13 +975,14 @@ export interface AgentPayView {
  *  monthly most's field in it (what is stored is this text, the field's
  *  amount filled in: app-open-consent.ts), Turn on / Save / Turn off.
  *  Posts to /billing (op agentpay: the owner only, same-origin), which
- *  comes back here. */
+ *  comes back here. Save / Turn on comes first: Enter in the field is
+ *  that button, never Turn off. */
 function agentPayCard(slug: string, a: AgentPayView): string {
   const on = a.monthMaxEur > 0;
   const field = `<input aria-label="A month at most (EUR)" name="eur" type="number" min="0" max="${a.maxEur}" step="1" required value="${on ? a.monthMaxEur : a.defaultEur}">`;
   const points = AUTOPAY_CONSENT_POINTS.map((p) => `<li>${p.split("{eur}").map(escapeHtml).join(field)}</li>`).join("");
   const state = on ? `On since ${escapeHtml((a.consentedAt || "").slice(0, 10))}` : a.hasCard ? "Off" : `Off: needs a <a href="/billing">saved card</a>`;
-  return `<div class="card money" id="money"><h2>Money</h2><form class="about" method="post" action="/billing"><input type="hidden" name="op" value="agentpay"><input type="hidden" name="company" value="${escapeHtml(slug)}"><b>Agents buying in other apps</b><p>${escapeHtml(AUTOPAY_CONSENT_HEAD)}</p><ul>${points}</ul><div class="btns"><span class="muted">${state}</span>${on ? `<button type="submit" name="act" value="off" formnovalidate>Turn off</button>` : ""}<button type="submit" name="act" value="on"${a.hasCard ? "" : " disabled"}>${on ? "Save" : "Turn on"}</button></div></form></div>`;
+  return `<div class="card money" id="money"><h2>Money</h2><form class="about" method="post" action="/billing"><input type="hidden" name="op" value="agentpay"><input type="hidden" name="company" value="${escapeHtml(slug)}"><b>Agents buying in other apps</b><p>${escapeHtml(AUTOPAY_CONSENT_HEAD)}</p><ul>${points}</ul><div class="btns"><span class="muted">${state}</span><button type="submit" name="act" value="on"${a.hasCard ? "" : " disabled"}>${on ? "Save" : "Turn on"}</button>${on ? `<button type="submit" name="act" value="off" formnovalidate>Turn off</button>` : ""}</div></form></div>`;
 }
 
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
