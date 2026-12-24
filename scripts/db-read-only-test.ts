@@ -1,7 +1,9 @@
 // The platform's D1 read-only while it is copied (db-read-only.ts,
 // DB_READ_ONLY = "1"; scripts/d1-move-eu.sh), in Node with D1 on SQLite
 // (every migration):
-// - which SQL writes: each statement by its verb (an unknown one writes);
+// - which SQL writes: each statement by its verb (an unknown one writes),
+//   comments, strings and quoted names taken out in one pass from the left
+//   (a "--" or "/*" in a string is no comment, a quote in a comment no string);
 //   every statement of ours that starts with a write is one, none that
 //   starts with SELECT is (the source's own SQL, also a column named
 //   replace); comments, strings and quoted names don't count
@@ -101,6 +103,13 @@ await test("writes: INSERT, UPDATE, DELETE, REPLACE, the schema, PRAGMA x = y, a
     "INSERT INTO a SELECT * FROM b",
     "UPDATE a SET x = replace(x, 'a', 'b')",
     "WITH t AS (SELECT 1) REPLACE INTO a SELECT * FROM t",
+    "WITH x AS (SELECT '--' AS a) INSERT INTO t SELECT a FROM x",
+    "WITH x AS (SELECT '/*' AS a) UPDATE t SET b = (SELECT a FROM x)",
+    "SELECT '--'; DELETE FROM a",
+    "SELECT \"--\" FROM a; DELETE FROM a",
+    "SELECT [/*] FROM a; DELETE FROM a",
+    "/* it's */ DELETE FROM a",
+    "-- it's\nDELETE FROM a",
     "SAVEPOINT s",
     "something we don't know"
   ])
@@ -125,7 +134,10 @@ await test("writes: INSERT, UPDATE, DELETE, REPLACE, the schema, PRAGMA x = y, a
     "(SELECT 1) UNION SELECT 2",
     "VALUES (1)",
     "EXPLAIN QUERY PLAN SELECT 1",
-    "SELECT 1;"
+    "SELECT 1;",
+    "SELECT '--' AS a, '/*' AS b FROM t WHERE c = '*/ DELETE FROM t'",
+    "/* ' */ SELECT 1",
+    "-- '\nSELECT 'x; DELETE FROM a'"
   ])
     assert.equal(isWriteSql(q), false, q);
 });

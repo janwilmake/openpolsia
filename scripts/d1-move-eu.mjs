@@ -11,11 +11,17 @@
 //     it, the data is in and only the counters of deleted top rows differ).
 //     Triggers go last, after every row (so none fires on the import). A
 //     statement over D1's 100 KB limit (a big text value) becomes the row
-//     with a marker and UPDATEs that add the text in pieces. A virtual table
+//     with the value empty and UPDATEs that add it in pieces, found by the
+//     table's primary key (a marker in the value when there is none). A virtual table
 //     (D1 can't export or import it) or a big BLOB stops it.
 //   node scripts/d1-move-eu.mjs counts-sql <tables.json>
 //     The commands that count every table's rows (50 tables a command), one
 //     a line, from `wrangler d1 execute --json` of sqlite_master.
+//   node scripts/d1-move-eu.mjs same-export <a.sql> <b.sql> [--no-sequence]
+//     Two exports statement for statement, without Cloudflare's _cf_ tables;
+//     exit 1 at the first difference (named by table, never its data).
+//   node scripts/d1-move-eu.mjs bookmark <time-travel-info.json>
+//     The bookmark in `wrangler d1 time-travel info --json`; exit 1 without.
 //   node scripts/d1-move-eu.mjs compare <old.json> <new.json>
 //     The schema (tables, indexes, triggers by name) and each table's rows,
 //     old against new; exit 1 on any difference.
@@ -139,20 +145,68 @@ function pieces(literal) {
   return out;
 }
 
-/** A statement over MAX_STATEMENT_BYTES: the row with markers in its
- *  biggest text values, then UPDATEs that add each value in pieces and take
- *  the marker away. Throws when that can't make it fit. */
-export function splitBigInsert(stmt, tag = randomBytes(6).toString("hex")) {
+/** A table's name as a key: without quotes, lower case */
+const tableKey = (name) => String(name).trim().replace(/^["`[]|["`\]]$/g, "").replace(/""/g, '"').toLowerCase();
+
+/** The primary key's columns of a CREATE TABLE (as the export has it), or
+ *  null: a column's PRIMARY KEY or the table's PRIMARY KEY (a, b). */
+export function primaryKeyOf(create) {
+  const open = create.indexOf("(");
+  if (open < 0 || !/^CREATE\s+TABLE/i.test(lead(create))) return null;
+  // the definitions: split at commas outside parentheses and quotes
+  const body = create.slice(open + 1, create.lastIndexOf(")"));
+  const defs = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "'" || c === '"' || c === "`") {
+      const q = c;
+      i++;
+      while (i < body.length && !(body[i] === q && body[i + 1] !== q)) i += body[i] === q ? 2 : 1;
+    } else if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (c === "," && depth === 0) {
+      defs.push(body.slice(from, i).trim());
+      from = i + 1;
+    }
+  }
+  defs.push(body.slice(from).trim());
+  const unquote = (n) => n.trim().replace(/^"(.*)"$/s, "$1").replace(/^`(.*)`$/s, "$1").replace(/^\[(.*)\]$/s, "$1").replace(/""/g, '"');
+  for (const d of defs) {
+    const t = /^(CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\s*\(([^)]*)\)/i.exec(d);
+    if (t) return t[2].split(",").map((c) => unquote(c.trim().split(/\s+/)[0]));
+  }
+  for (const d of defs) {
+    if (/^(CONSTRAINT|UNIQUE|CHECK|FOREIGN)\b/i.test(d)) continue;
+    if (/\bPRIMARY\s+KEY\b/i.test(d)) {
+      const name = /^("(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|\S+)/.exec(d)?.[1];
+      return name ? [unquote(name)] : null;
+    }
+  }
+  return null;
+}
+
+/** A statement over MAX_STATEMENT_BYTES: the row with its biggest text
+ *  values empty, then UPDATEs that add each value in pieces. The UPDATEs
+ *  find the row by its primary key (key: its columns, from the table's
+ *  CREATE TABLE); without one (or with a NULL in it) by a marker in the
+ *  value, which they take away at the end. Throws when that can't make it
+ *  fit. */
+export function splitBigInsert(stmt, tag = randomBytes(6).toString("hex"), key = null) {
   const ins = insertValues(stmt);
   if (!ins) throw new Error(`a statement of ${bytes(stmt)} bytes that isn't a plain INSERT: ${stmt.slice(0, 80)}`);
-  const order = ins.values.map((v, k) => ({ ...v, k })).sort((a, b) => b.text.length - a.text.length);
+  const colAt = (name) => ins.cols.findIndex((c) => tableKey(c) === name.toLowerCase());
+  const keyAt = key ? key.map(colAt) : [];
+  const byKey = !!key && keyAt.every((k) => k >= 0 && !/^NULL$/i.test(ins.values[k].text) && ins.values[k].text.length < 1000);
+  const order = ins.values.map((v, k) => ({ ...v, k })).filter((v) => !(byKey && keyAt.includes(v.k))).sort((a, b) => b.text.length - a.text.length);
   const moved = [];
   let size = bytes(stmt);
   for (const v of order) {
     if (size <= MAX_STATEMENT_BYTES) break;
     if (/^X'/i.test(v.text)) throw new Error(`a BLOB of ${bytes(v.text)} bytes in ${ins.table}.${ins.cols[v.k]}: too big for one statement; move it by hand`);
     if (!v.text.startsWith("'")) throw new Error(`a value of ${bytes(v.text)} bytes in ${ins.table}.${ins.cols[v.k]} that isn't a string`);
-    const marker = `d1-move-eu:${tag}:${moved.length}:`;
+    const marker = byKey ? "" : `d1-move-eu:${tag}:${moved.length}:`;
     moved.push({ ...v, marker });
     size += bytes(`'${marker}'`) - bytes(v.text);
   }
@@ -165,13 +219,35 @@ export function splitBigInsert(stmt, tag = randomBytes(6).toString("hex")) {
   }
   row += stmt.slice(at);
   const out = [row];
+  const keyWhere = byKey ? "WHERE " + keyAt.map((k) => `${ins.cols[k]} = ${ins.values[k].text}`).join(" AND ") : "";
   for (const v of moved) {
     const col = ins.cols[v.k];
-    const where = `WHERE substr(${col}, 1, ${v.marker.length}) = '${v.marker}'`;
+    const where = byKey ? keyWhere : `WHERE substr(${col}, 1, ${v.marker.length}) = '${v.marker}'`;
     for (const p of pieces(v.text)) out.push(`UPDATE ${ins.table} SET ${col} = ${col} || ${p} ${where}`);
-    out.push(`UPDATE ${ins.table} SET ${col} = substr(${col}, ${v.marker.length + 1}) ${where}`);
+    if (!byKey) out.push(`UPDATE ${ins.table} SET ${col} = substr(${col}, ${v.marker.length + 1}) ${where}`);
   }
   return out;
+}
+
+/** The statements of an export that a comparison counts: not those of
+ *  Cloudflare's _cf_ tables (and, with sequence false, not sqlite_sequence's) */
+export function comparable(sql, { sequence = true } = {}) {
+  return splitSql(sql).filter((s) => {
+    const head = lead(s.slice(0, 2000)).slice(0, 300);
+    if (/^(CREATE\s+TABLE(\s+IF\s+NOT\s+EXISTS)?|INSERT\s+INTO|DELETE\s+FROM|CREATE\s+(UNIQUE\s+)?INDEX(\s+IF\s+NOT\s+EXISTS)?\s+\S+\s+ON)\s+"?_cf_/i.test(head)) return false;
+    if (!sequence && /^(DELETE\s+FROM|INSERT\s+INTO)\s+"?sqlite_sequence"?\b/i.test(head)) return false;
+    return true;
+  });
+}
+
+/** Two exports, statement by statement (without _cf_): null when the same,
+ *  else where they part, without the data (a table's name, a position) */
+export function sameExport(a, b, o = {}) {
+  const x = comparable(a, o);
+  const y = comparable(b, o);
+  const what = (s) => (s === undefined ? "nothing" : (/^\s*(INSERT\s+INTO|CREATE\s+\w+(\s+IF\s+NOT\s+EXISTS)?|DELETE\s+FROM)\s+("(?:[^"]|"")+"|\S+)/i.exec(lead(s)) || [])[0]?.slice(0, 80) || "a statement");
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if (x[i] !== y[i]) return `statement ${i + 1} of ${x.length} / ${y.length}: ${what(x[i])} against ${what(y[i])}`;
+  return null;
 }
 
 /** The export made ready for import (see the top). */
@@ -180,9 +256,12 @@ export function prepareImport(sql, tag) {
   const triggers = [];
   const sequence = [];
   const notes = { statements: 0, dropped: [], triggers: 0, split: [], longest: 0, beginTransactionInData: 0 };
+  const keys = new Map();
   for (const s of splitSql(sql)) {
     notes.statements++;
     const head = lead(s.slice(0, 2000)).slice(0, 300);
+    const created = /^CREATE\s+TABLE(\s+IF\s+NOT\s+EXISTS)?\s+("(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[^\s(]+)/i.exec(head);
+    if (created) keys.set(tableKey(created[2]), primaryKeyOf(s));
     if (/^(BEGIN(\s+(DEFERRED|IMMEDIATE|EXCLUSIVE))?(\s+TRANSACTION)?|COMMIT(\s+TRANSACTION)?|END(\s+TRANSACTION)?)$/i.test(s)) {
       notes.dropped.push(s);
       continue;
@@ -203,8 +282,10 @@ export function prepareImport(sql, tag) {
     }
     if (s.includes("BEGIN TRANSACTION")) notes.beginTransactionInData++;
     if (bytes(s) > MAX_STATEMENT_BYTES) {
-      const parts = splitBigInsert(s, tag && `${tag}${notes.split.length}`);
-      notes.split.push({ bytes: bytes(s), into: parts.length, what: head.slice(0, 60) });
+      const table = insertValues(s)?.table;
+      const key = table ? keys.get(tableKey(table)) ?? null : null;
+      const parts = splitBigInsert(s, tag && `${tag}${notes.split.length}`, key);
+      notes.split.push({ bytes: bytes(s), into: parts.length, what: head.slice(0, 60), byKey: !!key });
       keep.push(...parts);
     } else keep.push(s);
   }
@@ -259,9 +340,25 @@ if (cmd === "prepare") {
   writeFileSync(join(outDir, "import.sql"), importSql, { flag: "wx" });
   writeFileSync(join(outDir, "sequence.sql"), sequenceSql, { flag: "wx" });
   console.log(
-    `prepared: ${notes.statements} statements; dropped ${notes.dropped.length}${notes.dropped.length ? ` (${notes.dropped.join("; ").slice(0, 200)})` : ""}; ${notes.triggers} triggers moved last; ${notes.split.length} big rows split; longest statement ${notes.longest} bytes; sqlite_sequence ${sequenceSql ? "in sequence.sql" : "none"}`
+    `prepared: ${notes.statements} statements; dropped ${notes.dropped.length}${notes.dropped.length ? ` (${notes.dropped.join("; ").slice(0, 200)})` : ""}; ${notes.triggers} triggers moved last; ${notes.split.length} big rows split (${notes.split.filter((x) => x.byKey).length} by their primary key); longest statement ${notes.longest} bytes; sqlite_sequence ${sequenceSql ? "in sequence.sql" : "none"}`
   );
   if (notes.beginTransactionInData) console.log(`note: "BEGIN TRANSACTION" is in ${notes.beginTransactionInData} statements' data: wrangler's local import would change it (its remote import doesn't); for a local rehearsal only`);
+} else if (cmd === "same-export") {
+  // <a.sql> <b.sql> [--no-sequence]: exit 1 when they differ (without _cf_)
+  const diff = sameExport(readFileSync(args[0], "utf8"), readFileSync(args[1], "utf8"), { sequence: !args.includes("--no-sequence") });
+  if (diff) {
+    console.log(`DIFFERENT: ${diff}`);
+    process.exit(1);
+  }
+  console.log("the same, statement for statement (without _cf_ tables)");
+} else if (cmd === "bookmark") {
+  // <time-travel-info.json>: the bookmark, or nothing (exit 1)
+  let b = "";
+  try {
+    b = String(JSON.parse(readFileSync(args[0], "utf8"))?.bookmark ?? "");
+  } catch {}
+  if (!/^[\w-]{8,}$/.test(b)) process.exit(1);
+  console.log(b);
 } else if (cmd === "counts-sql") {
   const tables = rowsOf(JSON.parse(readFileSync(args[0], "utf8"))).filter((r) => r.type === "table").map((r) => r.name);
   for (const q of countQueries(tables)) console.log(q);

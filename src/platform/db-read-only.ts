@@ -29,15 +29,40 @@ export const isReadOnlyError = (e: unknown): boolean => String((e as Error)?.mes
 /** "1": the switch is on (anything else, unset or empty: off). */
 export const readOnlyOn = (env: { DB_READ_ONLY?: string } | null | undefined): boolean => String(env?.DB_READ_ONLY ?? "").trim() === "1";
 
-/** The SQL without comments, string literals and quoted names. */
+/** The SQL without comments, string literals and quoted names, in one pass
+ *  from the left: a "--" or "/*" inside a string is the string's, a quote
+ *  inside a comment the comment's. */
 function bare(sql: string): string {
-  return String(sql)
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\/\*[\s\S]*?(\*\/|$)/g, " ")
-    .replace(/'(?:[^']|'')*('|$)/g, "''")
-    .replace(/"(?:[^"]|"")*("|$)/g, '""')
-    .replace(/`(?:[^`]|``)*(`|$)/g, '""')
-    .replace(/\[[^\]]*(\]|$)/g, '""');
+  const s = String(sql);
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "-" && s[i + 1] === "-") {
+      const end = s.indexOf("\n", i);
+      i = end < 0 ? s.length : end;
+      out += " ";
+    } else if (c === "/" && s[i + 1] === "*") {
+      const end = s.indexOf("*/", i + 2);
+      i = end < 0 ? s.length : end + 2;
+      out += " ";
+    } else if (c === "'" || c === '"' || c === "`" || c === "[") {
+      const close = c === "[" ? "]" : c;
+      i++;
+      while (i < s.length) {
+        if (s[i] === close) {
+          if (close !== "]" && s[i + 1] === close) i += 2;
+          else break;
+        } else i++;
+      }
+      i++;
+      out += c === "'" ? "''" : '""';
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
 }
 
 /** Writes anything: each statement by its verb. SELECT, VALUES, EXPLAIN and

@@ -5,15 +5,21 @@
 //   BEGIN ... END with CASE ... END in it
 // - the export made ready: BEGIN TRANSACTION / COMMIT and _cf_ tables out,
 //   sqlite_sequence apart, triggers last, a row over 100 KB as the row and
-//   UPDATEs in pieces (also in a WITHOUT ROWID table, two big values in one
+//   UPDATEs in pieces that find the row by its primary key (a marker in the
+//   value without one; also in a WITHOUT ROWID table, two big values in one
 //   row, quotes cut nowhere); a virtual table and a big BLOB stop it
+// - two exports compared statement for statement without _cf_ tables, a
+//   difference named by table and position, never its data
 // - the round trip: every migration and rows in most tables (awkward text,
 //   unicode, NULL, BLOBs, 150 KB values, an AUTOINCREMENT table whose top
 //   row was deleted, the triggers' tables) exported, prepared, imported into
 //   an empty D1 the way wrangler does; the counts compare equal and the new
 //   database's export is byte for byte the old one's; one row less is a
 //   difference
-// - the shell script: never deletes, prints no link, asks the switch
+// - the shell script: never deletes, prints no link, asks the switch, waits
+//   for the bookmark to stay, checks it again (B1 = B2) or exports the old
+//   database twice, exports the new one again; --target only
+//   openpolsia-db-eu*, --rehearsal never into openpolsia-db-eu
 //
 // Run: node scripts/check.mjs d1-move-eu
 import assert from "node:assert/strict";
@@ -22,7 +28,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Miniflare } from "miniflare";
 // @ts-ignore: a plain .mjs of the scripts
-import { MAX_STATEMENT_BYTES, compare, countQueries, prepareImport, splitBigInsert, splitSql } from "./d1-move-eu.mjs";
+import { MAX_STATEMENT_BYTES, compare, countQueries, prepareImport, primaryKeyOf, sameExport, splitBigInsert, splitSql } from "./d1-move-eu.mjs";
+import { spawnSync } from "node:child_process";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -96,6 +103,43 @@ await test("a row over 100 KB: the row with markers in its biggest values, UPDAT
   assert.deepEqual({ ...(db.prepare("SELECT * FROM t").get() as any) }, { id: "k1", a: big, b: null, c: "é".repeat(60_000) });
   assert.equal(parts.filter((p) => p.startsWith("INSERT")).length, 1);
   assert.ok(parts.some((p) => /SET "c" =/.test(p)) && parts.some((p) => /SET "a" =/.test(p)), "both big values moved");
+  assert.ok(parts.slice(1).every((p) => /WHERE substr\("[ac]", 1, \d+\) = 'd1-move-eu:tag:\d:'$/.test(p)), "without a key: by the marker");
+});
+
+await test("a row over 100 KB with a primary key: the UPDATEs find it by its key (no scan, no marker), also a key of two columns", () => {
+  const big = "it's ".repeat(30_000);
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE t (id TEXT PRIMARY KEY, a TEXT, b TEXT) WITHOUT ROWID; CREATE TABLE u (x TEXT, y INTEGER, a TEXT, PRIMARY KEY (x, y))`);
+  const one = splitBigInsert(`INSERT INTO "t" ("id","a","b") VALUES('k''1','${big.replace(/'/g, "''")}','small')`, "tag", ["id"]);
+  const two = splitBigInsert(`INSERT INTO "u" ("x","y","a") VALUES('k',2,'${big.replace(/'/g, "''")}')`, "tag", ["x", "y"]);
+  for (const p of [...one, ...two]) assert.ok(Buffer.byteLength(p) <= MAX_STATEMENT_BYTES);
+  assert.match(one[0], /VALUES\('k''1','','small'\)$/);
+  assert.ok(one.slice(1).every((p) => p.endsWith(`WHERE "id" = 'k''1'`)), one.slice(1).map((p) => p.slice(-40)).join("\n"));
+  assert.ok(two.slice(1).every((p) => p.endsWith(`WHERE "x" = 'k' AND "y" = 2`)));
+  assert.ok(![...one, ...two].some((p) => p.includes("d1-move-eu:")), "no marker");
+  for (const p of [...one, ...two]) db.exec(p);
+  assert.deepEqual({ ...(db.prepare("SELECT * FROM t").get() as any) }, { id: "k'1", a: big, b: "small" });
+  assert.deepEqual({ ...(db.prepare("SELECT * FROM u").get() as any) }, { x: "k", y: 2, a: big });
+  // a NULL in the key: the marker
+  assert.ok(splitBigInsert(`INSERT INTO "u" ("x","y","a") VALUES(NULL,2,'${big}')`.replace(/it's/g, "its"), "tag", ["x", "y"]).slice(1).every((p) => p.includes("d1-move-eu:tag:")));
+  // the key of a CREATE TABLE
+  assert.deepEqual(primaryKeyOf(`CREATE TABLE "user" ("id" text not null primary key, "name" text)`), ["id"]);
+  assert.deepEqual(primaryKeyOf(`CREATE TABLE x (a TEXT, b TEXT DEFAULT (lower('x,y')), PRIMARY KEY (a, b)) WITHOUT ROWID`), ["a", "b"]);
+  assert.deepEqual(primaryKeyOf(`CREATE TABLE d1_migrations(\n id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)`), ["id"]);
+  assert.equal(primaryKeyOf(`CREATE TABLE y (a TEXT, b TEXT, UNIQUE (a))`), null);
+});
+
+await test("two exports, statement for statement without _cf_ tables: the same, or where they part (a table and a position, never the data)", () => {
+  const a = `PRAGMA defer_foreign_keys=TRUE;\nCREATE TABLE "_cf_KV" (k TEXT);\nINSERT INTO "_cf_KV" VALUES('one');\nCREATE TABLE t (x TEXT);\nINSERT INTO "t" ("x") VALUES('secret 1');\nINSERT INTO "sqlite_sequence" ("name","seq") VALUES('t',5);`;
+  const b = a.replace(`VALUES('one')`, `VALUES('two')`);
+  assert.equal(sameExport(a, b), null, "_cf_ left out");
+  const c = a.replace("secret 1", "secret 2");
+  const diff = sameExport(a, c);
+  assert.match(diff, /statement 3 of 4 \/ 4: INSERT INTO "t"/);
+  assert.ok(!diff.includes("secret"), "no data in the message");
+  assert.match(sameExport(a, a.replace(/\nINSERT INTO "t"[^\n]*/, "")), /INSERT INTO "t" against INSERT INTO "sqlite_sequence"/);
+  assert.match(sameExport(a, a.replace(/\nINSERT INTO "sqlite_sequence"[^\n]*/, "")), /against nothing/);
+  assert.equal(sameExport(a, a.replace(/\nINSERT INTO "sqlite_sequence"[^\n]*/, ""), { sequence: false }), null, "--no-sequence");
 });
 
 await test("counting: one statement a table (D1 allows few terms in a compound SELECT), 50 a command, no sqlite_ or _cf_ table; compare finds a missing table, index and row", () => {
@@ -207,6 +251,8 @@ try {
     assert.ok(notes.split.length >= 12, `${notes.split.length} rows split`);
     assert.equal(notes.triggers, 3, "the three triggers moved last");
     assert.ok(notes.longest <= MAX_STATEMENT_BYTES);
+    const byKey = notes.split.filter((x: any) => x.byKey).length;
+    assert.ok(byKey >= notes.split.length - 2, `${byKey} of ${notes.split.length} split rows by their primary key`);
   });
 
   await test("imported the way wrangler does (one batch: a transaction), the AUTOINCREMENT counters after: the same tables, indexes, triggers and rows", async () => {
@@ -222,6 +268,7 @@ try {
     const again = await exportOf(newDb);
     assert.equal(again.length, exported.length);
     assert.ok(again === exported, "the same export");
+    assert.equal(sameExport(exported, again), null);
   });
 
   await test("one row less in the new database is a difference", async () => {
@@ -241,11 +288,39 @@ await test("the shell script: never deletes, hides wrangler's links, asks the sw
     .join("\n");
   assert.ok(!/\brm\b|DELETE|DROP|wrangler d1 delete|secret (put|delete)/i.test(code.replace(/echo "[^"]*"/g, "")), "nothing deleted, no switch flipped by the script");
   assert.match(code, /sed -E 's#https\?:\/\/\[\^\[:space:\]\]\+#<link hidden>#g'/);
-  assert.ok(code.indexOf('"readOnly":true') < code.indexOf("d1 export"), "the switch before the export");
-  assert.match(code, /is not empty/);
+  const at = (s: string) => {
+    const i = code.indexOf(s);
+    assert.ok(i >= 0, s);
+    return i;
+  };
+  // the move's order: the switch, 2 minutes, the bookmark still 60 s (B1), empty, export, import, compare, re-export, B2
+  const order = ['"readOnly":true', "sleep 120", "-lt 60 ]", 'B1="$last"', "is not empty", 'export_to "$OLD_DB" "$WORK/export.sql"', '--file "$WORK/import.sql"', 'compare "$OUT/old.json" "$OUT/new.json"', 'export_to "$NEW_DB" "$OUT/export-of-new.sql"', "same-export \"$WORK/export.sql\" \"$OUT/export-of-new.sql\"", 'B2="$(bookmark "$OLD_DB"'];
+  order.reduce((prev, s) => {
+    const i = at(s);
+    assert.ok(i > prev, `${s} after the step before`);
+    return i;
+  }, -1);
+  assert.match(code, /something wrote to the old database: don't ship #902/);
+  assert.match(code, /export_to "\$OLD_DB" "\$WORK\/export-old-again.sql"/, "no bookmark: a second export");
+  assert.match(code, /d1 time-travel info "\$db" --env prod --json/);
   assert.match(code, /--remote --env prod/);
-  assert.match(code, /node "\$SQLJS" compare old\.json new\.json/);
   assert.match(code, /set -euo pipefail/);
+  assert.match(code, /OLD_DB="openpolsia-db"\n/, "the source fixed");
+  for (const step of ["1. switch", "2. export", "3. prepare", "4. import", "5. compare", "6. re-export", "7. the old database"]) assert.ok(code.includes(`took "${step}`), `a timing for ${step}`);
+});
+
+await test("the shell script's targets: only openpolsia-db-eu*, a rehearsal never into openpolsia-db-eu (refused before anything runs)", () => {
+  const run = (...args: string[]) => spawnSync("bash", [join(ROOT, "scripts/d1-move-eu.sh"), "/nonexistent/d1-move-eu-test", ...args], { encoding: "utf8", env: { ...process.env, PATH: process.env.PATH } });
+  for (const [args, re] of [
+    [["--target", "openpolsia-db"], /must start with openpolsia-db-eu/],
+    [["--target", "other-db-eu"], /must start with openpolsia-db-eu/],
+    [["--rehearsal"], /never openpolsia-db-eu/],
+    [["--rehearsal", "--target", "openpolsia-db-eu"], /never openpolsia-db-eu/]
+  ] as [string[], RegExp][]) {
+    const r = run(...args);
+    assert.equal(r.status, 2, args.join(" ") + ": " + r.stderr);
+    assert.match(r.stderr, re);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
