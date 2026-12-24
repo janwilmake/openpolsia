@@ -2659,8 +2659,9 @@ export class CompanyDO extends DurableObject<Env> {
     // A stop under the account's free allowance holds for all its companies
     // at once (the allowance and the wallet are the account's, a paused
     // wallet is our fault): one email, not one per company (24 Dec 2026: 33).
-    // A company's own wallet cap stays per company.
-    const accountStop = kind === "reached" && !!s.allowance && s.stop !== "cap" && !!who && !who.arrangement;
+    // A company's own wallet cap, and a charge that failed in one company
+    // (unchecked), stay per company.
+    const accountStop = kind === "reached" && !!s.allowance && s.stop !== "cap" && s.stop !== "unchecked" && !!who && !who.arrangement;
     const { title, line, next } =
       texts?.owner ??
       (l
@@ -2675,9 +2676,13 @@ export class CompanyDO extends DurableObject<Env> {
       kind === "warn" && s.allowance && who && !who.arrangement
         ? `free_used:${who.userId}:${s.month}:${s.wallet ? "wallet" : "none"}`
         : accountStop
-          ? `stopped:${who!.userId}:${s.month}:${s.stop || "included"}`
+          ? // per day: a wallet empty again after a top-up, or paused again
+            // later, is told again
+            `stopped:${who!.userId}:${new Date().toISOString().slice(0, 10)}:${s.stop || "included"}`
           : null;
-    if (shared && !(await claimAccountAlert(this.env.DB, shared))) return;
+    const to = (await this.ctx.storage.get("userEmail")) as string;
+    // Only a company that can send takes the account's claim
+    if (shared && to && this.env.RESEND_API_KEY && !(await claimAccountAlert(this.env.DB, shared))) return;
     if (texts && pays && this.env.RESEND_API_KEY && (await reserveDailyCap(this.env.DB, "usage_email"))) {
       const t = texts.payer;
       await sendPlatformEmail(
@@ -2691,7 +2696,6 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       console.error("budget card failed", String(e).slice(0, 200));
     }
-    const to = (await this.ctx.storage.get("userEmail")) as string;
     const sent =
       !!to &&
       !!this.env.RESEND_API_KEY &&

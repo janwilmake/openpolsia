@@ -99,10 +99,10 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus, o: { a
     };
   }
   if (o.account) {
-    const reason = s.stop === "empty" ? ", and your wallet has no credit left" : s.stop === "unchecked" ? ", and your wallet couldn't be charged: a fault on our side" : "";
+    const empty = s.stop === "empty";
     return {
-      title: s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "unchecked" ? "Your apps are paused: a fault on our side" : "Your apps are paused: this month's free usage is used",
-      line: `Used up: ${free}${reason}. Apps in your companies that need more wait: ${PAUSED_PAGE}, scheduled jobs wait. Your websites' pages and files stay online. Each company's usage is on its dashboard.`,
+      title: empty ? "Your apps are paused: your wallet is empty" : "Your apps are paused: this month's free usage is used",
+      line: `Used up: ${free}${empty ? ", and your wallet has no credit left" : ""}. Apps ${empty ? "your wallet pays for" : "your wallet doesn't pay for"} that need more wait: ${PAUSED_PAGE}, scheduled jobs wait. Your websites' pages and files stay online. Each company's usage is on its dashboard.`,
       next
     };
   }
